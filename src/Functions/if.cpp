@@ -695,28 +695,35 @@ private:
         const size_t rows = cond.size();
         res_offsets.resize(rows);
 
-        /// In both loops the choice is between the two columns, and the views are taken from the chosen column
-        /// inside the loop, not from both columns before it. A view is a pair of values, and a choice between values
-        /// that are known before the loop is a choice that the compiler may turn into a branch. That branch follows
-        /// the condition, which is data: for a random condition it is mispredicted for half of the rows. It happened
-        /// both ways: with the views taken before the loop, the row number of a constant array was chosen by a branch
-        /// on AArch64 (15% slower), and with the views in an array indexed by the condition, the argument was chosen
-        /// by a branch on x86-64 (up to 17% slower). `__builtin_unpredictable` does not prevent it inside a loop.
-        const ColumnString::Offset * then_offsets = then_offsets_column.getData().data();
-        const ColumnString::Offset * else_offsets = else_offsets_column.getData().data();
-        const ColumnString::Offset * then_string_offsets = then_strings.getOffsets().data();
-        const ColumnString::Offset * else_string_offsets = else_strings.getOffsets().data();
-        const UInt8 * then_chars = then_strings.getChars().data();
-        const UInt8 * else_chars = else_strings.getChars().data();
+        /// The choices in the loops follow the condition, which is data: a branch on it is mispredicted for half of
+        /// the rows of a random condition. The compiler turns a plain choice between values known before the loop into
+        /// such a branch (on AArch64 and on x86-64), and `__builtin_unpredictable` does not prevent it inside a loop.
+        /// So both sides are put in an array, and the index into it is hidden from the compiler: the choice is a load.
+        struct Side
+        {
+            const ColumnString::Offset * offsets;
+            const ColumnString::Offset * string_offsets;
+            const UInt8 * chars;
+            size_t row_mask;
+        };
+        const Side sides[2] = {
+            {else_offsets_column.getData().data(), else_strings.getOffsets().data(), else_strings.getChars().data(), else_is_const ? 0 : ~size_t(0)},
+            {then_offsets_column.getData().data(), then_strings.getOffsets().data(), then_strings.getChars().data(), then_is_const ? 0 : ~size_t(0)}};
+        auto choose_side = [&](size_t i) -> const Side &
+        {
+            size_t index = cond[i] != 0;
+            __asm__("" : "+r"(index));
+            return sides[index];
+        };
 
         size_t elements = 0;
         size_t chars = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            const bool from_then = cond[i];
-            const ColumnString::Offset * offsets = from_then ? then_offsets : else_offsets;
-            const ColumnString::Offset * string_offsets = from_then ? then_string_offsets : else_string_offsets;
-            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            const Side & side = choose_side(i);
+            const ColumnString::Offset * offsets = side.offsets;
+            const ColumnString::Offset * string_offsets = side.string_offsets;
+            const ssize_t row = i & side.row_mask;
             elements += offsets[row] - offsets[row - 1];
             chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
             res_offsets[i] = elements;
@@ -733,18 +740,17 @@ private:
         ColumnString::Offset out_chars_offset = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            const bool from_then = cond[i];
-            const ColumnString::Offset * offsets = from_then ? then_offsets : else_offsets;
-            const ColumnString::Offset * string_offsets = from_then ? then_string_offsets : else_string_offsets;
-            const UInt8 * chars_data = from_then ? then_chars : else_chars;
-            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            const Side & side = choose_side(i);
+            const ColumnString::Offset * offsets = side.offsets;
+            const ColumnString::Offset * string_offsets = side.string_offsets;
+            const ssize_t row = i & side.row_mask;
 
             const ssize_t begin = offsets[row - 1];
             const size_t size = offsets[row] - offsets[row - 1];
             const size_t chars_begin = string_offsets[begin - 1];
             const size_t chars_size = string_offsets[begin + ssize_t(size) - 1] - chars_begin;
 
-            memcpy(out_chars + out_chars_offset, chars_data + chars_begin, chars_size);
+            memcpy(out_chars + out_chars_offset, side.chars + chars_begin, chars_size);
             for (size_t k = 0; k < size; ++k)
                 out_offsets[k] = string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
             out_offsets += size;
