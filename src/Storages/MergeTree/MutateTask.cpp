@@ -2362,7 +2362,7 @@ static NameToNameVector collectFilesForRenames(
     /// Ownership must come from each surviving index's own `getSubstreams`, and only for the
     /// extension that substream declares: claiming a substream or extension the type does not write
     /// would protect, and so leak, a file of the index being dropped.
-    static const std::array<String, 4> owned_substream_suffixes = {"", ".dct", ".pst", ".pos"};
+    static const std::array<String, 5> owned_substream_suffixes = {"", ".dct", ".pst", ".pos", ".bsb"};
     static const std::array<String, 2> owned_index_extensions = {".idx2", ".idx"};
 
     NameSet surviving_index_owned_files;
@@ -2405,7 +2405,8 @@ static NameToNameVector collectFilesForRenames(
         if (command.type == MutationCommand::Type::DROP_INDEX)
         {
             /// The index type is gone from metadata by now, so enumerate every suffix any skip
-            /// index can own (positional text adds `.pos` to `.dct`/`.pst`) and both minmax extensions.
+            /// index can own (positional text adds `.pos` to `.dct`/`.pst`, `bloom_sliced` owns `.bsb`)
+            /// and both minmax extensions.
             for (const auto & substream : owned_substream_suffixes)
             {
                 for (const auto & extension : owned_index_extensions)
@@ -5174,6 +5175,18 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
             if (index_ptr->isInert())
                 continue;
 
+            /// `bloom_sliced` stores row ids in 32-bit roaring bitmaps and cannot be built for
+            /// parts with more than UInt32 max rows. Reject the rebuild here, before any data is
+            /// written (mirroring the check for text indexes in `createBuildTextIndexesTask`);
+            /// otherwise the index aggregator would throw in the middle of writing the new part.
+            if (index_ptr->isBloomSlicedIndex() && source_part->rows_count > std::numeric_limits<UInt32>::max())
+            {
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "Cannot materialize bloom_sliced index in part {} with {} rows. Materialization of bloom_sliced index "
+                    "is not supported for parts with more than {} rows",
+                    source_part->name, source_part->rows_count, std::numeric_limits<UInt32>::max());
+            }
+
             if (dynamic_cast<const MergeTreeIndexText *>(index_ptr.get()))
                 inserted = ctx->text_indices_to_recalc.insert(index_ptr).second;
             else
@@ -5249,7 +5262,7 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
         /// all skip-index types. This both detects archive_dirty for drop-only mutations and yields
         /// the exact in-archive filenames the filter must remove (avoiding a prefix collision when
         /// two indices share a getIndexFileName prefix, e.g. `a` and `a.b` with `escape_index_filenames` = 0).
-        static const std::array<String, 4> known_substream_suffixes = {"", ".dct", ".pst", ".pos"};
+        static const std::array<String, 5> known_substream_suffixes = {"", ".dct", ".pst", ".pos", ".bsb"};
         static const std::array<String, 2> known_index_extensions = {".idx2", ".idx"};
         const bool escape_filenames = ctx->metadata_snapshot->escape_index_filenames;
 

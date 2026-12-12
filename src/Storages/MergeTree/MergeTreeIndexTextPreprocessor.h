@@ -3,6 +3,8 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Parsers/IAST_fwd.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -22,6 +24,9 @@ public:
 
     /// Applies the preprocessor expression to a constant string.
     [[nodiscard]] String processConstant(const String & input) const;
+
+    /// Like `processConstant`, but returns `std::nullopt` if the expression maps the input to NULL.
+    [[nodiscard]] std::optional<String> processConstantOrNull(const String & input) const;
 
     [[nodiscard]] bool hasActions() const { return !original_actions.getActions().empty(); }
 
