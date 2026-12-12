@@ -1,9 +1,9 @@
 #include <base/defines.h>
 #include <Common/Exception.h>
-#include <Common/checkStackSize.h>
 #include <Common/FieldVisitorDump.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/FieldVisitorWriteBinary.h>
+#include <Common/checkStackSize.h>
 #include <Core/AccurateComparison.h>
 #include <Core/DecimalComparison.h>
 #include <Core/DecimalFunctions.h>
@@ -14,8 +14,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadBufferFromString.h>
-#include <IO/readFloatText.h>
-#include <IO/WriteBufferFromString.h>
 #include <IO/readDecimalText.h>
 #include <Common/LockMemoryExceptionInThread.h>
 
@@ -32,7 +30,6 @@ namespace ErrorCodes
 extern const int BAD_TYPE_OF_FIELD;
 extern const int BAD_GET;
 extern const int CANNOT_RESTORE_FROM_FIELD_DUMP;
-extern const int CANNOT_PARSE_NUMBER;
 extern const int DECIMAL_OVERFLOW;
 extern const int INCORRECT_DATA;
 extern const int NOT_IMPLEMENTED;
@@ -201,17 +198,6 @@ void Field::destroyContainerIteratively(Types::Which old_which) noexcept
     }
 }
 
-void Field::destroyContainerOrOutOfLine(Types::Which old_which) noexcept
-{
-    switch (old_which)
-    {
-        case Types::UInt512:    delete *reinterpret_cast<UInt512 **>(&storage); break;
-        case Types::Int512:     delete *reinterpret_cast<Int512 **>(&storage); break;
-        case Types::Decimal512: delete *reinterpret_cast<DecimalField<Decimal512> **>(&storage); break;
-        default:                destroyContainerIteratively(old_which); break;
-    }
-}
-
 bool AggregateFunctionStateData::operator < (const AggregateFunctionStateData &) const
 {
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Operator < is not implemented for AggregateFunctionStateData.");
@@ -230,43 +216,6 @@ bool AggregateFunctionStateData::operator > (const AggregateFunctionStateData &)
 bool AggregateFunctionStateData::operator >= (const AggregateFunctionStateData &) const
 {
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Operator >= is not implemented for AggregateFunctionStateData.");
-}
-
-bool NumberLiteral::operator < (const NumberLiteral &) const
-{
-    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Operator < is not implemented for NumberLiteral (resolve to concrete type first).");
-}
-
-bool NumberLiteral::operator <= (const NumberLiteral &) const
-{
-    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Operator <= is not implemented for NumberLiteral (resolve to concrete type first).");
-}
-
-bool NumberLiteral::operator > (const NumberLiteral &) const
-{
-    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Operator > is not implemented for NumberLiteral (resolve to concrete type first).");
-}
-
-bool NumberLiteral::operator >= (const NumberLiteral &) const
-{
-    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Operator >= is not implemented for NumberLiteral (resolve to concrete type first).");
-}
-
-Float64 NumberLiteral::toFloat64() const
-{
-    /// Hex floats (0x1p4) and hex integers can't be parsed by readFloatText, so use strtod for them.
-    std::string_view digits = value;
-    if (digits.starts_with('-'))
-        digits.remove_prefix(1);
-    if (digits.starts_with("0x") || digits.starts_with("0X"))
-        return std::strtod(value.c_str(), nullptr);
-
-    /// Decimal/exponent literals: use ClickHouse's own precise reader so the resolved value is
-    /// deterministic and identical to how the same text is parsed elsewhere as Float64.
-    ReadBufferFromString buf(value);
-    Float64 result = 0;
-    readFloatTextPrecise(result, buf);
-    return result;
 }
 
 bool AggregateFunctionStateData::operator == (const AggregateFunctionStateData & rhs) const
@@ -302,78 +251,6 @@ const DecimalField<T> & DecimalField<T>::operator -= (const DecimalField<T> & r)
     return *this;
 }
 
-static int compareContainersThreeWay(const Field & l, const Field & r);
-
-/// -1 / 0 / +1 for a pair of container elements, ordered by type tag first and by value
-/// second, which is how the container's own lexicographical comparison orders them.
-static int compareFieldsThreeWay(const Field & l, const Field & r)
-{
-    if (l.getType() != r.getType())
-        return l.getType() < r.getType() ? -1 : 1;
-
-    switch (l.getType())
-    {
-        case Field::Types::Array:
-        case Field::Types::Tuple:
-        case Field::Types::Map:
-        case Field::Types::Object:
-            return compareContainersThreeWay(l, r);
-        default:
-            /// Probing both directions is O(1) for a scalar or opaque element, and it leaves
-            /// `operator<` the single source of truth for every per-type rule (NaN placement,
-            /// decimal rescaling, the types whose ordering throws).
-            if (l < r)
-                return -1;
-            if (r < l)
-                return 1;
-            return 0;
-    }
-}
-
-/// Each element must be visited once: `std::vector`'s own ordering compares an element type that
-/// has no `operator<=>` by asking it both `a < b` and `b < a`, which costs 2^depth on a value
-/// whose children compare equal.
-static int compareContainersThreeWay(const Field & l, const Field & r)
-{
-    auto compare_vectors = [](const auto & lv, const auto & rv)
-    {
-        const size_t common_size = std::min(lv.size(), rv.size());
-        for (size_t i = 0; i < common_size; ++i)
-            if (int cmp = compareFieldsThreeWay(lv[i], rv[i]); cmp != 0)
-                return cmp;
-        if (lv.size() == rv.size())
-            return 0;
-        return lv.size() < rv.size() ? -1 : 1;
-    };
-
-    switch (l.getType())
-    {
-        case Field::Types::Array: return compare_vectors(l.safeGet<Array>(), r.safeGet<Array>());
-        case Field::Types::Tuple: return compare_vectors(l.safeGet<Tuple>(), r.safeGet<Tuple>());
-        case Field::Types::Map:   return compare_vectors(l.safeGet<Map>(),   r.safeGet<Map>());
-        case Field::Types::Object:
-        {
-            /// A `std::map` is ordered lexicographically over its (key, value) pairs.
-            const auto & lm = l.safeGet<Object>();
-            const auto & rm = r.safeGet<Object>();
-            auto lit = lm.begin();
-            auto rit = rm.begin();
-            for (; lit != lm.end() && rit != rm.end(); ++lit, ++rit)
-            {
-                if (lit->first != rit->first)
-                    return lit->first < rit->first ? -1 : 1;
-                if (int cmp = compareFieldsThreeWay(lit->second, rit->second); cmp != 0)
-                    return cmp;
-            }
-            if (lit == lm.end() && rit == rm.end())
-                return 0;
-            return lit == lm.end() ? -1 : 1;
-        }
-        default:
-            throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "Bad type of Field");
-    }
-}
-
 bool Field::operator< (const Field & rhs) const
 {
     if (which < rhs.which)
@@ -388,11 +265,9 @@ bool Field::operator< (const Field & rhs) const
         case Types::UInt64:  return get<UInt64>()  < rhs.get<UInt64>();
         case Types::UInt128: return get<UInt128>() < rhs.get<UInt128>();
         case Types::UInt256: return get<UInt256>() < rhs.get<UInt256>();
-        case Types::UInt512: return get<UInt512>() < rhs.get<UInt512>();
         case Types::Int64:   return get<Int64>()   < rhs.get<Int64>();
         case Types::Int128:  return get<Int128>()  < rhs.get<Int128>();
         case Types::Int256:  return get<Int256>()  < rhs.get<Int256>();
-        case Types::Int512:  return get<Int512>()  < rhs.get<Int512>();
         case Types::UUID:    return get<UUID>()    < rhs.get<UUID>();
         case Types::IPv4:    return get<IPv4>()    < rhs.get<IPv4>();
         case Types::IPv6:    return get<IPv6>()    < rhs.get<IPv6>();
@@ -400,18 +275,16 @@ bool Field::operator< (const Field & rhs) const
             static constexpr int nan_direction_hint = 1; /// Put NaN at the end
             return FloatCompareHelper<Float64>::less(get<Float64>(), rhs.get<Float64>(), nan_direction_hint);
         case Types::String:  return get<String>()  < rhs.get<String>();
-        case Types::Array:   [[fallthrough]];
-        case Types::Tuple:   [[fallthrough]];
-        case Types::Map:     [[fallthrough]];
-        case Types::Object:  return compareContainersThreeWay(*this, rhs) < 0;
+        case Types::Array:   return get<Array>()   < rhs.get<Array>();
+        case Types::Tuple:   return get<Tuple>()   < rhs.get<Tuple>();
+        case Types::Map:     return get<Map>()     < rhs.get<Map>();
+        case Types::Object:  return get<Object>()  < rhs.get<Object>();
         case Types::Decimal32:  return get<DecimalField<Decimal32>>()  < rhs.get<DecimalField<Decimal32>>();
         case Types::Decimal64:  return get<DecimalField<Decimal64>>()  < rhs.get<DecimalField<Decimal64>>();
         case Types::Decimal128: return get<DecimalField<Decimal128>>() < rhs.get<DecimalField<Decimal128>>();
         case Types::Decimal256: return get<DecimalField<Decimal256>>() < rhs.get<DecimalField<Decimal256>>();
-        case Types::Decimal512: return get<DecimalField<Decimal512>>() < rhs.get<DecimalField<Decimal512>>();
         case Types::AggregateFunctionState:  return get<AggregateFunctionStateData>() < rhs.get<AggregateFunctionStateData>();
         case Types::CustomType:  return get<CustomType>() < rhs.get<CustomType>();
-        case Types::Number:  return get<NumberLiteral>() < rhs.get<NumberLiteral>();
     }
 
     throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "Bad type of Field");
@@ -431,11 +304,9 @@ bool Field::operator<= (const Field & rhs) const
         case Types::UInt64:  return get<UInt64>()  <= rhs.get<UInt64>();
         case Types::UInt128: return get<UInt128>() <= rhs.get<UInt128>();
         case Types::UInt256: return get<UInt256>() <= rhs.get<UInt256>();
-        case Types::UInt512: return get<UInt512>() <= rhs.get<UInt512>();
         case Types::Int64:   return get<Int64>()   <= rhs.get<Int64>();
         case Types::Int128:  return get<Int128>()  <= rhs.get<Int128>();
         case Types::Int256:  return get<Int256>()  <= rhs.get<Int256>();
-        case Types::Int512:  return get<Int512>()  <= rhs.get<Int512>();
         case Types::UUID:    return get<UUID>().toUnderType() <= rhs.get<UUID>().toUnderType();
         case Types::IPv4:    return get<IPv4>()    <= rhs.get<IPv4>();
         case Types::IPv6:    return get<IPv6>()    <= rhs.get<IPv6>();
@@ -448,18 +319,16 @@ bool Field::operator<= (const Field & rhs) const
                 || FloatCompareHelper<Float64>::equals(f1, f2, nan_direction_hint);
         }
         case Types::String:  return get<String>()  <= rhs.get<String>();
-        case Types::Array:   [[fallthrough]];
-        case Types::Tuple:   [[fallthrough]];
-        case Types::Map:     [[fallthrough]];
-        case Types::Object:  return compareContainersThreeWay(*this, rhs) <= 0;
+        case Types::Array:   return get<Array>()   <= rhs.get<Array>();
+        case Types::Tuple:   return get<Tuple>()   <= rhs.get<Tuple>();
+        case Types::Map:     return get<Map>()     <= rhs.get<Map>();
+        case Types::Object:  return get<Object>()  <= rhs.get<Object>();
         case Types::Decimal32:  return get<DecimalField<Decimal32>>()  <= rhs.get<DecimalField<Decimal32>>();
         case Types::Decimal64:  return get<DecimalField<Decimal64>>()  <= rhs.get<DecimalField<Decimal64>>();
         case Types::Decimal128: return get<DecimalField<Decimal128>>() <= rhs.get<DecimalField<Decimal128>>();
         case Types::Decimal256: return get<DecimalField<Decimal256>>() <= rhs.get<DecimalField<Decimal256>>();
-        case Types::Decimal512: return get<DecimalField<Decimal512>>() <= rhs.get<DecimalField<Decimal512>>();
         case Types::AggregateFunctionState:  return get<AggregateFunctionStateData>() <= rhs.get<AggregateFunctionStateData>();
         case Types::CustomType:  return get<CustomType>() <= rhs.get<CustomType>();
-        case Types::Number:  return get<NumberLiteral>() <= rhs.get<NumberLiteral>();
     }
 
     throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "Bad type of Field");
@@ -489,18 +358,14 @@ bool Field::operator== (const Field & rhs) const
         case Types::Object:  return get<Object>()  == rhs.get<Object>();
         case Types::UInt128: return get<UInt128>() == rhs.get<UInt128>();
         case Types::UInt256: return get<UInt256>() == rhs.get<UInt256>();
-        case Types::UInt512: return get<UInt512>() == rhs.get<UInt512>();
         case Types::Int128:  return get<Int128>()  == rhs.get<Int128>();
         case Types::Int256:  return get<Int256>()  == rhs.get<Int256>();
-        case Types::Int512:  return get<Int512>()  == rhs.get<Int512>();
         case Types::Decimal32:  return get<DecimalField<Decimal32>>()  == rhs.get<DecimalField<Decimal32>>();
         case Types::Decimal64:  return get<DecimalField<Decimal64>>()  == rhs.get<DecimalField<Decimal64>>();
         case Types::Decimal128: return get<DecimalField<Decimal128>>() == rhs.get<DecimalField<Decimal128>>();
         case Types::Decimal256: return get<DecimalField<Decimal256>>() == rhs.get<DecimalField<Decimal256>>();
-        case Types::Decimal512: return get<DecimalField<Decimal512>>() == rhs.get<DecimalField<Decimal512>>();
         case Types::AggregateFunctionState:  return get<AggregateFunctionStateData>() == rhs.get<AggregateFunctionStateData>();
         case Types::CustomType:  return get<CustomType>() == rhs.get<CustomType>();
-        case Types::Number:  return get<NumberLiteral>() == rhs.get<NumberLiteral>();
     }
 
     throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "Bad type of Field");
@@ -513,8 +378,8 @@ static DecimalField<T> readDecimalFieldBinary(ReadBuffer & buf)
     readBinary(value, buf);
     UInt32 scale = 0;
     readBinary(scale, buf);
-    /// The scale comes from the data; an out-of-range value later overruns a
-    /// fixed-size buffer in the decimal text writer, so reject it here.
+    /// The scale is attacker-controlled wire data; an out-of-range value later overruns a
+    /// fixed-size buffer in the decimal text writer, so reject it at the boundary.
     if (scale > DecimalUtils::max_precision<T>)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale {} is out of bounds (max scale: {})",
                         scale, DecimalUtils::max_precision<T>);
@@ -523,9 +388,9 @@ static DecimalField<T> readDecimalFieldBinary(ReadBuffer & buf)
 
 static Field getBinaryValue(UInt8 type, ReadBuffer & buf)
 {
-    /// Containers are read recursively, and the nesting depth comes from the data.
+    /// Container fields recurse through readFieldBinary; the nesting depth is a property of the
+    /// wire data, so bound it here as the write side (FieldVisitorWriteBinary) already does.
     checkStackSize();
-
     switch (static_cast<Field::Types::Which>(type))
     {
         case Field::Types::Null:
@@ -547,12 +412,6 @@ static Field getBinaryValue(UInt8 type, ReadBuffer & buf)
         case Field::Types::UInt256:
         {
             UInt256 value;
-            readBinary(value, buf);
-            return value;
-        }
-        case Field::Types::UInt512:
-        {
-            UInt512 value;
             readBinary(value, buf);
             return value;
         }
@@ -589,12 +448,6 @@ static Field getBinaryValue(UInt8 type, ReadBuffer & buf)
         case Field::Types::Int256:
         {
             Int256 value;
-            readBinary(value, buf);
-            return value;
-        }
-        case Field::Types::Int512:
-        {
-            Int512 value;
             readBinary(value, buf);
             return value;
         }
@@ -655,16 +508,8 @@ static Field getBinaryValue(UInt8 type, ReadBuffer & buf)
             return readDecimalFieldBinary<Decimal128>(buf);
         case Field::Types::Decimal256:
             return readDecimalFieldBinary<Decimal256>(buf);
-        case Field::Types::Decimal512:
-            return readDecimalFieldBinary<Decimal512>(buf);
         case Field::Types::CustomType:
             return Field();
-        case Field::Types::Number:
-        {
-            std::string value;
-            readStringBinary(value, buf);
-            return NumberLiteral(std::move(value));
-        }
     }
     throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown field type {}", std::to_string(type));
 }
@@ -848,7 +693,6 @@ template void readQuoted<Decimal32>(DecimalField<Decimal32> & x, ReadBuffer & bu
 template void readQuoted<Decimal64>(DecimalField<Decimal64> & x, ReadBuffer & buf);
 template void readQuoted<Decimal128>(DecimalField<Decimal128> & x, ReadBuffer & buf);
 template void readQuoted<Decimal256>(DecimalField<Decimal256> & x, ReadBuffer & buf);
-template void readQuoted<Decimal512>(DecimalField<Decimal512> & x, ReadBuffer & buf);
 
 void writeFieldText(const Field & x, WriteBuffer & buf)
 {
@@ -868,102 +712,6 @@ Field readFieldBinary(ReadBuffer & buf)
     UInt8 type = 0;
     readBinary(type, buf);
     return getBinaryValue(type, buf);
-}
-
-Field Field::resolveNumberLiteral() const
-{
-    /// Recurse into containers so nested literals (e.g. `[6.7]` used as an aggregate function
-    /// parameter, parsed as an Array of NumberLiteral) are resolved element-wise.
-    auto resolve_vector = [](const auto & container)
-    {
-        std::decay_t<decltype(container)> result;
-        result.reserve(container.size());
-        for (const auto & elem : container)
-            result.push_back(elem.resolveNumberLiteral());
-        return result;
-    };
-
-    if (which == Types::Array)
-        return resolve_vector(get<Array>());
-    if (which == Types::Tuple)
-        return resolve_vector(get<Tuple>());
-    if (which == Types::Map)
-        return resolve_vector(get<Map>());
-
-    if (which != Types::Number)
-        return *this;
-
-    const auto & num = get<NumberLiteral>();
-    const String & s = num.value;
-
-    if (s.empty())
-        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Empty numeric literal");
-
-    /// Check if this looks like a pure integer (no decimal point or exponent).
-    bool is_integer = true;
-    for (size_t i = (s[0] == '-' ? 1 : 0); i < s.size(); ++i)
-    {
-        if (s[i] == '.' || s[i] == 'e' || s[i] == 'E')
-        {
-            is_integer = false;
-            break;
-        }
-    }
-
-    if (!is_integer)
-    {
-        /// Decimal/exponent literal → resolve to Float64 (backward compat).
-        return num.toFloat64();
-    }
-
-    /// Integer literal → resolve to the smallest fitting integer type.
-    /// tryReadIntText doesn't detect overflow for wide integers, so we verify
-    /// by converting back to string and comparing with the original.
-    bool negative = !s.empty() && s[0] == '-';
-    std::string_view digits = s;
-    if (negative)
-        digits.remove_prefix(1);
-
-    auto verifyRoundtrip = [](const auto & value, std::string_view expected) -> bool
-    {
-        WriteBufferFromOwnString wb;
-        writeText(value, wb);
-        return wb.str() == expected;
-    };
-
-    if (negative)
-    {
-        {
-            ReadBufferFromString buf(s);
-            Int128 value;
-            if (tryReadIntText(value, buf) && buf.eof() && value < 0 && verifyRoundtrip(value, s))
-                return value;
-        }
-        {
-            ReadBufferFromString buf(s);
-            Int256 value;
-            if (tryReadIntText(value, buf) && buf.eof() && value < 0 && verifyRoundtrip(value, s))
-                return value;
-        }
-    }
-    else
-    {
-        {
-            ReadBufferFromString buf(s);
-            UInt128 value;
-            if (tryReadIntText(value, buf) && buf.eof() && verifyRoundtrip(value, s))
-                return value;
-        }
-        {
-            ReadBufferFromString buf(s);
-            UInt256 value;
-            if (tryReadIntText(value, buf) && buf.eof() && verifyRoundtrip(value, s))
-                return value;
-        }
-    }
-
-    /// Value doesn't fit in any integer type. Fall back to Float64 (approximate).
-    return num.toFloat64();
 }
 
 String Field::dump() const
@@ -1026,20 +774,6 @@ Field Field::restoreFromDump(std::string_view dump_)
         return value;
     }
 
-    prefix = std::string_view{"UInt512_"};
-    if (dump.starts_with(prefix))
-    {
-        UInt512 value = parseFromString<UInt512>(dump.substr(prefix.length()));
-        return value;
-    }
-
-    prefix = std::string_view{"Int512_"};
-    if (dump.starts_with(prefix))
-    {
-        Int512 value = parseFromString<Int512>(dump.substr(prefix.length()));
-        return value;
-    }
-
     prefix = std::string_view{"Float64_"};
     if (dump.starts_with(prefix))
     {
@@ -1053,8 +787,6 @@ Field Field::restoreFromDump(std::string_view dump_)
         DecimalField<Decimal32> decimal;
         ReadBufferFromString buf{dump.substr(prefix.length())};
         readQuoted(decimal, buf);
-        if (!buf.eof())
-            show_error();
         return decimal;
     }
 
@@ -1064,8 +796,6 @@ Field Field::restoreFromDump(std::string_view dump_)
         DecimalField<Decimal64> decimal;
         ReadBufferFromString buf{dump.substr(prefix.length())};
         readQuoted(decimal, buf);
-        if (!buf.eof())
-            show_error();
         return decimal;
     }
 
@@ -1075,8 +805,6 @@ Field Field::restoreFromDump(std::string_view dump_)
         DecimalField<Decimal128> decimal;
         ReadBufferFromString buf{dump.substr(prefix.length())};
         readQuoted(decimal, buf);
-        if (!buf.eof())
-            show_error();
         return decimal;
     }
 
@@ -1086,19 +814,6 @@ Field Field::restoreFromDump(std::string_view dump_)
         DecimalField<Decimal256> decimal;
         ReadBufferFromString buf{dump.substr(prefix.length())};
         readQuoted(decimal, buf);
-        if (!buf.eof())
-            show_error();
-        return decimal;
-    }
-
-    prefix = std::string_view{"Decimal512_"};
-    if (dump_.starts_with(prefix))
-    {
-        DecimalField<Decimal512> decimal;
-        ReadBufferFromString buf{dump.substr(prefix.length())};
-        readQuoted(decimal, buf);
-        if (!buf.eof())
-            show_error();
         return decimal;
     }
 
@@ -1107,43 +822,7 @@ Field Field::restoreFromDump(std::string_view dump_)
         String str;
         ReadBufferFromString buf{dump};
         readQuoted(str, buf);
-        if (!buf.eof())
-            show_error();
         return str;
-    }
-
-    /// `FieldVisitorDump` writes these as `UUID_'...'`, `IPv4_'...'`, `IPv6_'...'`.
-    prefix = std::string_view{"UUID_"};
-    if (dump.starts_with(prefix))
-    {
-        UUID value;
-        ReadBufferFromString buf{dump.substr(prefix.length())};
-        readQuoted(value, buf);
-        if (!buf.eof())
-            show_error();
-        return value;
-    }
-
-    prefix = std::string_view{"IPv4_"};
-    if (dump.starts_with(prefix))
-    {
-        IPv4 value;
-        ReadBufferFromString buf{dump.substr(prefix.length())};
-        readQuoted(value, buf);
-        if (!buf.eof())
-            show_error();
-        return value;
-    }
-
-    prefix = std::string_view{"IPv6_"};
-    if (dump.starts_with(prefix))
-    {
-        IPv6 value;
-        ReadBufferFromString buf{dump.substr(prefix.length())};
-        readQuoted(value, buf);
-        if (!buf.eof())
-            show_error();
-        return value;
     }
 
     prefix = std::string_view{"Bool_"};
@@ -1228,31 +907,21 @@ Field Field::restoreFromDump(std::string_view dump_)
     prefix = std::string_view{"AggregateFunctionState_("};
     if (dump.starts_with(prefix))
     {
-        /// `FieldVisitorDump` writes `AggregateFunctionState_('name', 'data')`. Both quoted strings
-        /// may legitimately contain embedded `,` (e.g. `quantiles(0.5, 0.9)` as the name) or `)`
-        /// (binary bytes in the serialized aggregate state), so a raw search for `,` / `)` is
-        /// quote-unaware and rejects valid round-trips. Parse the two quoted strings in order and
-        /// then require the closing paren and EOF.
-        ReadBufferFromString buf{dump.substr(prefix.length())};
+        std::string_view after_prefix = dump.substr(prefix.length());
+        size_t comma = after_prefix.find(',');
+        size_t end = after_prefix.find(')', comma + 1);
+        if ((comma == std::string_view::npos) || (end != after_prefix.length() - 1))
+            show_error();
+        std::string_view name_view = after_prefix.substr(0, comma);
+        std::string_view data_view = after_prefix.substr(comma + 1, end - comma - 1);
+        trim(name_view);
+        trim(data_view);
+        ReadBufferFromString name_buf{name_view};
+        ReadBufferFromString data_buf{data_view};
         AggregateFunctionStateData res;
-        readQuotedString(res.name, buf);
-        skipWhitespaceIfAny(buf);
-        if (!checkChar(',', buf))
-            show_error();
-        skipWhitespaceIfAny(buf);
-        readQuotedString(res.data, buf);
-        skipWhitespaceIfAny(buf);
-        if (!checkChar(')', buf))
-            show_error();
-        if (!buf.eof())
-            show_error();
+        readQuotedString(res.name, name_buf);
+        readQuotedString(res.data, data_buf);
         return res;
-    }
-
-    prefix = std::string_view{"Number_"};
-    if (dump.starts_with(prefix))
-    {
-        return NumberLiteral(String{dump.substr(prefix.length())});
     }
 
     show_error();
@@ -1289,7 +958,6 @@ template bool decimalEqual<Decimal32>(Decimal32 x, Decimal32 y, UInt32 x_scale, 
 template bool decimalEqual<Decimal64>(Decimal64 x, Decimal64 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalEqual<Decimal128>(Decimal128 x, Decimal128 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalEqual<Decimal256>(Decimal256 x, Decimal256 y, UInt32 x_scale, UInt32 y_scale);
-template bool decimalEqual<Decimal512>(Decimal512 x, Decimal512 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalEqual<DateTime64>(DateTime64 x, DateTime64 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalEqual<Time64>(Time64 x, Time64 y, UInt32 x_scale, UInt32 y_scale);
 
@@ -1297,7 +965,6 @@ template bool decimalLess<Decimal32>(Decimal32 x, Decimal32 y, UInt32 x_scale, U
 template bool decimalLess<Decimal64>(Decimal64 x, Decimal64 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalLess<Decimal128>(Decimal128 x, Decimal128 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalLess<Decimal256>(Decimal256 x, Decimal256 y, UInt32 x_scale, UInt32 y_scale);
-template bool decimalLess<Decimal512>(Decimal512 x, Decimal512 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalLess<DateTime64>(DateTime64 x, DateTime64 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalLess<Time64>(Time64 x, Time64 y, UInt32 x_scale, UInt32 y_scale);
 
@@ -1305,7 +972,6 @@ template bool decimalLessOrEqual<Decimal32>(Decimal32 x, Decimal32 y, UInt32 x_s
 template bool decimalLessOrEqual<Decimal64>(Decimal64 x, Decimal64 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalLessOrEqual<Decimal128>(Decimal128 x, Decimal128 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalLessOrEqual<Decimal256>(Decimal256 x, Decimal256 y, UInt32 x_scale, UInt32 y_scale);
-template bool decimalLessOrEqual<Decimal512>(Decimal512 x, Decimal512 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalLessOrEqual<DateTime64>(DateTime64 x, DateTime64 y, UInt32 x_scale, UInt32 y_scale);
 template bool decimalLessOrEqual<Time64>(Time64 x, Time64 y, UInt32 x_scale, UInt32 y_scale);
 
@@ -1318,11 +984,6 @@ static void writeText(const Null & x, WriteBuffer & buf)
         writeText("+Inf", buf);
     else
         writeText("NULL", buf);
-}
-
-inline void writeText(const NumberLiteral & x, WriteBuffer & buf)
-{
-    writeString(x.value, buf);
 }
 
 String fieldToString(const Field & x)
@@ -1417,21 +1078,17 @@ std::string_view fieldTypeToString(Field::Types::Which type)
         case Field::Types::Which::Decimal64: return "Decimal64"sv;
         case Field::Types::Which::Decimal128: return "Decimal128"sv;
         case Field::Types::Which::Decimal256: return "Decimal256"sv;
-        case Field::Types::Which::Decimal512: return "Decimal512"sv;
         case Field::Types::Which::Float64: return "Float64"sv;
         case Field::Types::Which::Int64: return "Int64"sv;
         case Field::Types::Which::Int128: return "Int128"sv;
         case Field::Types::Which::Int256: return "Int256"sv;
-        case Field::Types::Which::Int512: return "Int512"sv;
         case Field::Types::Which::UInt64: return "UInt64"sv;
         case Field::Types::Which::UInt128: return "UInt128"sv;
         case Field::Types::Which::UInt256: return "UInt256"sv;
-        case Field::Types::Which::UInt512: return "UInt512"sv;
         case Field::Types::Which::UUID: return "UUID"sv;
         case Field::Types::Which::IPv4: return "IPv4"sv;
         case Field::Types::Which::IPv6: return "IPv6"sv;
         case Field::Types::Which::CustomType: return "CustomType"sv;
-        case Field::Types::Which::Number: return "Number"sv;
     }
 }
 
@@ -1445,7 +1102,6 @@ template class DecimalField<Decimal32>;
 template class DecimalField<Decimal64>;
 template class DecimalField<Decimal128>;
 template class DecimalField<Decimal256>;
-template class DecimalField<Decimal512>;
 template class DecimalField<DateTime64>;
 template class DecimalField<Time64>;
 
@@ -1471,14 +1127,12 @@ template NearestFieldType<std::decay_t<UInt32>> & Field::safeGet<UInt32>() &;
 template NearestFieldType<std::decay_t<UInt64>> & Field::safeGet<UInt64>() &;
 template NearestFieldType<std::decay_t<UInt128>> & Field::safeGet<UInt128>() &;
 template NearestFieldType<std::decay_t<UInt256>> & Field::safeGet<UInt256>() &;
-template NearestFieldType<std::decay_t<UInt512>> & Field::safeGet<UInt512>() &;
 template NearestFieldType<std::decay_t<Int8>> & Field::safeGet<Int8>() &;
 template NearestFieldType<std::decay_t<Int16>> & Field::safeGet<Int16>() &;
 template NearestFieldType<std::decay_t<Int32>> & Field::safeGet<Int32>() &;
 template NearestFieldType<std::decay_t<Int64>> & Field::safeGet<Int64>() &;
 template NearestFieldType<std::decay_t<Int128>> & Field::safeGet<Int128>() &;
 template NearestFieldType<std::decay_t<Int256>> & Field::safeGet<Int256>() &;
-template NearestFieldType<std::decay_t<Int512>> & Field::safeGet<Int512>() &;
 template NearestFieldType<std::decay_t<BFloat16>> & Field::safeGet<BFloat16>() &;
 template NearestFieldType<std::decay_t<Float32>> & Field::safeGet<Float32>() &;
 template NearestFieldType<std::decay_t<Float64>> & Field::safeGet<Float64>() &;
@@ -1490,14 +1144,12 @@ template NearestFieldType<std::decay_t<Decimal32>> & Field::safeGet<Decimal32>()
 template NearestFieldType<std::decay_t<Decimal64>> & Field::safeGet<Decimal64>() &;
 template NearestFieldType<std::decay_t<Decimal128>> & Field::safeGet<Decimal128>() &;
 template NearestFieldType<std::decay_t<Decimal256>> & Field::safeGet<Decimal256>() &;
-template NearestFieldType<std::decay_t<Decimal512>> & Field::safeGet<Decimal512>() &;
 template NearestFieldType<std::decay_t<DateTime64>> & Field::safeGet<DateTime64>() &;
 template NearestFieldType<std::decay_t<Time64>> & Field::safeGet<Time64>() &;
 template NearestFieldType<std::decay_t<DecimalField<Decimal32>>> & Field::safeGet<DecimalField<Decimal32>>() &;
 template NearestFieldType<std::decay_t<DecimalField<Decimal64>>> & Field::safeGet<DecimalField<Decimal64>>() &;
 template NearestFieldType<std::decay_t<DecimalField<Decimal128>>> & Field::safeGet<DecimalField<Decimal128>>() &;
 template NearestFieldType<std::decay_t<DecimalField<Decimal256>>> & Field::safeGet<DecimalField<Decimal256>>() &;
-template NearestFieldType<std::decay_t<DecimalField<Decimal512>>> & Field::safeGet<DecimalField<Decimal512>>() &;
 template NearestFieldType<std::decay_t<DecimalField<DateTime64>>> & Field::safeGet<DecimalField<DateTime64>>() &;
 template NearestFieldType<std::decay_t<DecimalField<Time64>>> & Field::safeGet<DecimalField<Time64>>() &;
 template NearestFieldType<std::decay_t<AggregateFunctionStateData>> & Field::safeGet<AggregateFunctionStateData>() &;
@@ -1506,7 +1158,6 @@ template NearestFieldType<std::decay_t<Map>> & Field::safeGet<Map>() &;
 template NearestFieldType<std::decay_t<Object>> & Field::safeGet<Object>() &;
 template NearestFieldType<std::decay_t<Tuple>> & Field::safeGet<Tuple>() &;
 template NearestFieldType<std::decay_t<CustomType>> & Field::safeGet<CustomType>() &;
-template NearestFieldType<std::decay_t<NumberLiteral>> & Field::safeGet<NumberLiteral>() &;
 /// `unsigned long` is not covered by the list above where it is a type of its own.
 #if defined(LONG_IS_A_DISTINCT_TYPE)
 template NearestFieldType<std::decay_t<unsigned long>> & Field::safeGet<unsigned long>() &;

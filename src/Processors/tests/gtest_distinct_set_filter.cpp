@@ -1,8 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <algorithm>
-#include <array>
-#include <bit>
 #include <optional>
 #include <set>
 #include <thread>
@@ -73,7 +70,7 @@ void checkExtractionRoundTrip(
         if (filtered.hasRows())
         {
             emitted_count += filtered.getNumRows();
-            if (filter->getKeyRepresentation() == SpillKeyRepresentation::Hash128)
+            if (filter->getKeyRepresentation() == DistinctKeyRepresentation::Hash128)
             {
                 ColumnRawPtrs keys;
                 for (const auto & column : filtered.getColumns())
@@ -90,7 +87,7 @@ void checkExtractionRoundTrip(
     }
 
     const size_t expected_count = filter->getTotalRowCount();
-    auto extractor = std::move(*filter).extractSeenGroups();
+    auto extractor = std::move(*filter).extractKeys();
     filter.reset();
 
     std::vector<Columns> batches;
@@ -98,26 +95,21 @@ void checkExtractionRoundTrip(
     while (true)
     {
         auto batch = extractor->next(max_batch_rows, /*max_bytes=*/ 0);
-        if (batch.keys.empty())
+        if (batch.empty())
             break;
 
-        const size_t num_rows = batch.keys.front()->size();
+        const size_t num_rows = batch.front()->size();
         EXPECT_GT(num_rows, 0);
         EXPECT_LE(num_rows, max_batch_rows);
         extracted_count += num_rows;
 
-        /// Each `DISTINCT` key stands for the one row emitted for it.
-        ASSERT_EQ(batch.seen_rows->size(), num_rows);
-        for (size_t row = 0; row < num_rows; ++row)
-            EXPECT_EQ(batch.seen_rows->getUInt(row), 1);
-
         Columns columns;
-        for (auto & column : batch.keys)
+        for (auto & column : batch)
             columns.push_back(std::move(column));
         batches.push_back(std::move(columns));
     }
 
-    EXPECT_TRUE(extractor->next(max_batch_rows, /*max_bytes=*/ 0).keys.empty());
+    EXPECT_TRUE(extractor->next(max_batch_rows, /*max_bytes=*/ 0).empty());
     extractor.reset();
 
     /// The materialized values remain readable after the extractor and its table are released.
@@ -162,7 +154,7 @@ ColumnPtr makeStringColumn(const std::vector<String> & values)
 
 TEST(DistinctSetFilterExtraction, Key8)
 {
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt8>(), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt8>(), "k")};
     checkExtractionRoundTrip(
         header,
         {{makeNumberColumn<ColumnUInt8, UInt8>({0, 1, 1, 255})}, {makeNumberColumn<ColumnUInt8, UInt8>({255, 7})}});
@@ -170,19 +162,19 @@ TEST(DistinctSetFilterExtraction, Key8)
 
 TEST(DistinctSetFilterExtraction, Key16)
 {
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt16>(), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt16>(), "k")};
     checkExtractionRoundTrip(header, {{makeNumberColumn<ColumnUInt16, UInt16>({0, 1, 40000, 40000, 65535})}});
 }
 
 TEST(DistinctSetFilterExtraction, Key32)
 {
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt32>(), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt32>(), "k")};
     checkExtractionRoundTrip(header, {{makeNumberColumn<ColumnUInt32, UInt32>({0, 1, 2, 1000000000, 0})}});
 }
 
 TEST(DistinctSetFilterExtraction, Key64)
 {
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")};
     checkExtractionRoundTrip(header, {{makeNumberColumn<ColumnUInt64, UInt64>({0, 1, 2, 1, 0, 999999999999})}});
 }
 
@@ -192,13 +184,13 @@ TEST(DistinctSetFilterExtraction, Key64Batching)
     for (size_t i = 0; i < values.size(); ++i)
         values[i] = i % 37;
 
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")};
     checkExtractionRoundTrip(header, {{makeNumberColumn<ColumnUInt64, UInt64>(values)}}, /*max_batch_rows=*/ 10);
 }
 
 TEST(DistinctSetFilterExtraction, KeyString)
 {
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "k")};
     checkExtractionRoundTrip(
         header,
         {{makeStringColumn({"", "a", "a", "some long string that certainly does not fit inline"})},
@@ -211,15 +203,15 @@ TEST(DistinctSetFilterExtraction, KeyFixedString)
     for (const auto & value : {String(40, 'a'), String(40, 'b'), String(40, 'a'), String(40, 'c')})
         column->insertData(value.data(), value.size());
 
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeFixedString>(40), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeFixedString>(40), "k")};
     checkExtractionRoundTrip(header, {{std::move(column)}});
 }
 
 TEST(DistinctSetFilterExtraction, KeysFixedMultipleColumns)
 {
     const Block header
-        = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt32>(), "a"),
-           ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "b")};
+        = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt32>(), "a"),
+           ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "b")};
     checkExtractionRoundTrip(
         header,
         {{makeNumberColumn<ColumnUInt32, UInt32>({1, 1, 2, 2}), makeNumberColumn<ColumnUInt64, UInt64>({10, 10, 10, 20})},
@@ -231,9 +223,9 @@ TEST(DistinctSetFilterExtraction, KeysFixedReorderedBySize)
     /// The prepared-keys packing lays the columns out by size in descending order, not in the column
     /// order; the extraction must invert that permutation.
     const Block header
-        = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt8>(), "a"),
-           ColumnWithTypeAndName(make_intrusive<DataTypeUInt32>(), "b"),
-           ColumnWithTypeAndName(make_intrusive<DataTypeUInt16>(), "c")};
+        = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt8>(), "a"),
+           ColumnWithTypeAndName(std::make_shared<DataTypeUInt32>(), "b"),
+           ColumnWithTypeAndName(std::make_shared<DataTypeUInt16>(), "c")};
     checkExtractionRoundTrip(
         header,
         {{makeNumberColumn<ColumnUInt8, UInt8>({1, 1, 2}),
@@ -256,40 +248,32 @@ TEST(DistinctSetFilterExtraction, NullableKey)
         return ColumnPtr(std::move(column));
     };
 
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "k")};
     checkExtractionRoundTrip(header, {{make_column({1, {}, 2, {}, 1, 42})}});
 }
 
 TEST(DistinctSetFilterExtraction, FloatBitPatternsSurviveExtraction)
 {
-    /// NaNs with different payloads are different distinct values (binary comparison); the extraction must
-    /// preserve both. `-0.` is the same key as `0.` (see `replaceNegativeZeros`), and the set holds `0.`.
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeFloat64>(), "k")};
-
-    const Float64 nan = std::bit_cast<Float64>(0x7ff8000000000000ULL);
-    const Float64 nan_with_payload = std::bit_cast<Float64>(0x7ff8000000000001ULL);
+    /// 0. and -0. are different distinct values (binary comparison); the extraction must preserve both.
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeFloat64>(), "k")};
 
     DistinctSetFilter filter(header, {}, SizeLimits{});
-    auto column = makeNumberColumn<ColumnFloat64, Float64>({-0., 0., nan, nan_with_payload, nan, -0.});
-    Chunk filtered = filter.filter(Chunk({column}, 6));
-    ASSERT_EQ(filtered.getNumRows(), 3u);
+    auto column = makeNumberColumn<ColumnFloat64, Float64>({0., -0., 0., -0.});
+    Chunk filtered = filter.filter(Chunk({column}, 4));
+    ASSERT_EQ(filtered.getNumRows(), 2u);
 
-    auto extractor = std::move(filter).extractSeenGroups();
-    auto batch = extractor->next(3, /*max_bytes=*/ 0).keys;
+    auto extractor = std::move(filter).extractKeys();
+    auto batch = extractor->next(2, /*max_bytes=*/ 0);
     ASSERT_EQ(batch.size(), 1u);
-    EXPECT_TRUE(extractor->next(3, /*max_bytes=*/ 0).keys.empty());
+    EXPECT_TRUE(extractor->next(2, /*max_bytes=*/ 0).empty());
     const auto & extracted = assert_cast<const ColumnFloat64 &>(*batch[0]).getData();
-    ASSERT_EQ(extracted.size(), 3u);
-    std::vector<UInt64> extracted_bits;
-    for (const auto value : extracted)
-        extracted_bits.push_back(std::bit_cast<UInt64>(value));
-    std::ranges::sort(extracted_bits);
-    EXPECT_EQ(extracted_bits, (std::vector<UInt64>{0, 0x7ff8000000000000ULL, 0x7ff8000000000001ULL}));
+    ASSERT_EQ(extracted.size(), 2u);
+    EXPECT_NE(std::signbit(extracted[0]), std::signbit(extracted[1]));
 }
 
 TEST(DistinctSetFilterSemantics, ThrowModeAllowsReachingTheLimitExactly)
 {
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")};
 
     SizeLimits limits(/*max_rows=*/ 2, /*max_bytes=*/ 0, OverflowMode::THROW);
     DistinctSetFilter filter(header, {}, limits);
@@ -301,7 +285,7 @@ TEST(DistinctSetFilterSemantics, ThrowModeAllowsReachingTheLimitExactly)
 
 TEST(DistinctSetFilterSemantics, BreakModeKeepsTheCrossingChunkAndReportsTheLimit)
 {
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")};
 
     SizeLimits limits(/*max_rows=*/ 2, /*max_bytes=*/ 0, OverflowMode::BREAK);
     DistinctSetFilter filter(header, {}, limits);
@@ -321,9 +305,9 @@ TEST(DistinctSetFilterSemantics, LowCardinalityPathMatchesGenericPath)
 {
     /// The `LowCardinality` fast path must produce exactly the same distinct rows as the generic hash path
     /// over the equal data.
-    auto lc_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto lc_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const Block lc_header = {ColumnWithTypeAndName(lc_type, "k")};
-    const Block str_header = {ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "k")};
+    const Block str_header = {ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "k")};
 
     const std::vector<std::vector<String>> chunks_data
         = {{"a", "b", "a"}, {"b", "c", "c"}, {"a", "d"}, {"d", "d", "d"}};
@@ -357,8 +341,8 @@ TEST(DistinctSetFilterExtraction, Keys32TwoSmallColumns)
 {
     /// `UInt8` and `UInt16` use `keys32`, with the wider column packed first.
     const Block header
-        = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt8>(), "a"),
-           ColumnWithTypeAndName(make_intrusive<DataTypeUInt16>(), "b")};
+        = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt8>(), "a"),
+           ColumnWithTypeAndName(std::make_shared<DataTypeUInt16>(), "b")};
 
     checkExtractionRoundTrip(
         header,
@@ -369,9 +353,9 @@ TEST(DistinctSetFilterExtraction, Keys256MultipleColumns)
 {
     /// Three `UInt64` columns occupy 24 bytes and use `keys256`.
     const Block header
-        = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "a"),
-           ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "b"),
-           ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "c")};
+        = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "a"),
+           ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "b"),
+           ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "c")};
 
     checkExtractionRoundTrip(
         header,
@@ -397,8 +381,8 @@ TEST(DistinctSetFilterExtraction, NullableKeys256TwoColumns)
 
     /// Two nullable `UInt64` columns need 16 value bytes plus a null bitmap and use `nullable_keys256`.
     const Block header
-        = {ColumnWithTypeAndName(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "a"),
-           ColumnWithTypeAndName(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "b")};
+        = {ColumnWithTypeAndName(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "a"),
+           ColumnWithTypeAndName(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "b")};
 
     checkExtractionRoundTrip(
         header, {{make_column({1, {}, 1, {}, 1}), make_column({2, 2, {}, {}, 2})}});
@@ -421,8 +405,8 @@ TEST(DistinctSetFilterExtraction, MixedNullableAndPlainColumns)
 
     /// A nullable and a plain column use `nullable_keys128`, exercising both nullability paths in unpacking.
     const Block header
-        = {ColumnWithTypeAndName(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt32>()), "a"),
-           ColumnWithTypeAndName(make_intrusive<DataTypeUInt32>(), "b")};
+        = {ColumnWithTypeAndName(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt32>()), "a"),
+           ColumnWithTypeAndName(std::make_shared<DataTypeUInt32>(), "b")};
 
     checkExtractionRoundTrip(
         header,
@@ -458,7 +442,7 @@ TEST(DistinctLowCardinalityFilter, ReleasesDisabledDictionaryState)
         ThreadStatus thread_status;
         thread_status.memory_tracker.setParent(&query);
         thread_status.untracked_memory_limit = 0;
-        const auto type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+        const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
         const size_t dictionary_size = 200000;
         const Columns dictionaries{
             makeLowCardinalityColumnWithLargeDictionary(type, dictionary_size, 6),
@@ -492,7 +476,7 @@ TEST(DistinctLowCardinalityFilter, ReleasesDisabledDictionaryState)
 
 TEST(DistinctLowCardinalityFilter, RetainsUsefulDictionaryState)
 {
-    const auto type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const auto dictionary = makeLowCardinalityColumnWithLargeDictionary(type, 100, 2);
     const auto repeated = dictionary->cut(0, 1);
     DistinctLowCardinalityFilter filter;
@@ -512,7 +496,7 @@ TEST(DistinctLowCardinalityFilter, RetainsUsefulDictionaryState)
 
 TEST(DistinctSetFilterSemantics, DisabledLowCardinalityStateDoesNotConsumeByteLimit)
 {
-    const auto type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const Block header = {ColumnWithTypeAndName(type, "k")};
     const size_t dictionary_size = 200000;
     const auto small_dictionary = makeLowCardinalityColumnWithLargeDictionary(type, 4, 4);
@@ -546,7 +530,7 @@ TEST(DistinctSetFilterSemantics, LowCardinalityBitmapsCountTowardsTheByteSize)
     /// The `LowCardinality` fast path keeps a bitmap of the seen indices per dictionary. Its size is that
     /// of the dictionary, not of the data seen, so a few rows over a large dictionary occupy far more than
     /// their keys in the set, and the reported size must include it.
-    auto lc_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto lc_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const Block header = {ColumnWithTypeAndName(lc_type, "k")};
     const size_t dictionary_size = 200000;
 
@@ -559,9 +543,9 @@ TEST(DistinctSetFilterSemantics, ByteLimitSeesTheLowCardinalityBitmaps)
 {
     /// The same three rows stay far below the limit as plain strings; over a large dictionary the bitmap
     /// of the fast path exceeds it, and the limit must notice.
-    auto lc_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto lc_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const Block lc_header = {ColumnWithTypeAndName(lc_type, "k")};
-    const Block str_header = {ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "k")};
+    const Block str_header = {ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "k")};
     const size_t dictionary_size = 200000;
     SizeLimits limits(/*max_rows=*/ 0, /*max_bytes=*/ dictionary_size / 2, OverflowMode::THROW);
 
@@ -574,7 +558,7 @@ TEST(DistinctSetFilterSemantics, ByteLimitSeesTheLowCardinalityBitmaps)
 
 TEST(DistinctSetFilterSemantics, DuplicateKeysEnforceByteLimit)
 {
-    auto type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const Block header = {ColumnWithTypeAndName(type, "k")};
     const size_t dictionary_size = 200000;
 
@@ -619,7 +603,7 @@ TEST(DistinctSetFilterExtraction, CompositeFingerprints)
 {
     /// Composite variable-width keys retain the same fingerprints used for hash-table equality.
     const Block header
-        = {ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "a"), ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "b")};
+        = {ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "a"), ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "b")};
     checkExtractionRoundTrip(
         header,
         {{makeStringColumn({"a", "b", "a"}), makeStringColumn({"x", "y", "x"})}, {makeStringColumn({"a", "c"}), makeStringColumn({"y", "z"})}},
@@ -628,7 +612,7 @@ TEST(DistinctSetFilterExtraction, CompositeFingerprints)
 
 TEST(DistinctSetFilterExtraction, LowCardinalityFingerprints)
 {
-    auto lc_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto lc_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const Block header = {ColumnWithTypeAndName(lc_type, "k")};
 
     std::vector<Columns> chunks;
@@ -644,7 +628,7 @@ TEST(DistinctSetFilterExtraction, LowCardinalityFingerprints)
 
 TEST(DistinctSetFilterExtraction, NullableStringFingerprints)
 {
-    auto type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
+    auto type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
     const Block header = {ColumnWithTypeAndName(type, "k")};
 
     auto column = type->createColumn();
@@ -658,7 +642,7 @@ TEST(DistinctSetFilterExtraction, NullableStringFingerprints)
 
 TEST(DistinctSetFilterExtraction, ByteTargetSplitsVariableWidthKeys)
 {
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "k")};
     std::vector<String> values;
     for (size_t i = 0; i < 100; ++i)
         values.push_back(std::to_string(i) + String(1000 + i, 'x'));
@@ -667,14 +651,14 @@ TEST(DistinctSetFilterExtraction, ByteTargetSplitsVariableWidthKeys)
     const auto expected = collectRows({input}, values.size());
     DistinctSetFilter filter(header, {}, SizeLimits{});
     filter.filter(Chunk({std::move(input)}, values.size()));
-    auto extractor = std::move(filter).extractSeenGroups();
+    auto extractor = std::move(filter).extractKeys();
 
     RowsMultiset extracted;
     size_t batch_count = 0;
     while (true)
     {
         const size_t byte_target = batch_count % 2 == 0 ? 4096 : 8192;
-        auto batch = extractor->next(1000, byte_target).keys;
+        auto batch = extractor->next(1000, byte_target);
         if (batch.empty())
             break;
         ASSERT_EQ(batch.size(), 1);
@@ -697,17 +681,17 @@ TEST(DistinctSetFilterExtraction, ByteTargetSplitsVariableWidthKeys)
 
 TEST(DistinctSetFilterExtraction, KeyLargerThanByteTargetMakesProgress)
 {
-    const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "k")};
+    const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "k")};
     const String value(16384, 'x');
     DistinctSetFilter filter(header, {}, SizeLimits{});
     filter.filter(Chunk({makeStringColumn({value})}, 1));
-    auto extractor = std::move(filter).extractSeenGroups();
+    auto extractor = std::move(filter).extractKeys();
 
-    auto batch = extractor->next(1000, /*max_bytes=*/ 1024).keys;
+    auto batch = extractor->next(1000, /*max_bytes=*/ 1024);
     ASSERT_EQ(batch.size(), 1);
     ASSERT_EQ(batch.front()->size(), 1);
     EXPECT_GT(batch.front()->allocatedBytes(), 1024);
-    EXPECT_TRUE(extractor->next(1000, /*max_bytes=*/ 1024).keys.empty());
+    EXPECT_TRUE(extractor->next(1000, /*max_bytes=*/ 1024).empty());
     extractor.reset();
     EXPECT_EQ((*batch.front())[0].safeGet<String>(), value);
 }
@@ -717,7 +701,7 @@ TEST(DistinctSetFilterExtraction, ReturnedColumnsSurviveEarlyExtractorDestructio
     for (const size_t key_count : {1, 2})
     {
         SCOPED_TRACE(key_count);
-        auto type = make_intrusive<DataTypeString>();
+        auto type = std::make_shared<DataTypeString>();
         Block header = {ColumnWithTypeAndName(type, "a")};
         Columns columns = {makeStringColumn({"first", "second", "third"})};
         if (key_count == 2)
@@ -735,8 +719,8 @@ TEST(DistinctSetFilterExtraction, ReturnedColumnsSurviveEarlyExtractorDestructio
             expected_hashes.insert(ColumnsHashing::hash128(row, keys.size(), keys));
         DistinctSetFilter filter(header, {}, SizeLimits{});
         filter.filter(Chunk(std::move(columns), 3));
-        auto extractor = std::move(filter).extractSeenGroups();
-        auto batch = extractor->next(1, /*max_bytes=*/ 0).keys;
+        auto extractor = std::move(filter).extractKeys();
+        auto batch = extractor->next(1, /*max_bytes=*/ 0);
         ASSERT_EQ(batch.size(), 1);
         ASSERT_EQ(batch.front()->size(), 1);
         extractor.reset();
@@ -757,7 +741,7 @@ TEST(DistinctSetFilterGrowth, PreparationAndGrowthEstimationDoNotInsertRows)
     for (const bool populated : {false, true})
     {
         SCOPED_TRACE(populated);
-        const Block header = {ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k")};
+        const Block header = {ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")};
         DistinctSetFilter filter(header, {}, SizeLimits{});
         if (populated)
             filter.filter(Chunk({makeColumn({1, 2, 3, 4})}, 4));
@@ -786,7 +770,7 @@ TEST(DistinctSetFilterGrowth, PreparationAndGrowthEstimationDoNotInsertRows)
 
 TEST(DistinctSetFilterGrowth, FixedTablesNeedNoGrowthMemory)
 {
-    for (const auto & type : DataTypes{make_intrusive<DataTypeUInt8>(), make_intrusive<DataTypeUInt16>()})
+    for (const auto & type : DataTypes{std::make_shared<DataTypeUInt8>(), std::make_shared<DataTypeUInt16>()})
     {
         SCOPED_TRACE(type->getName());
         const Block header = {ColumnWithTypeAndName(type, "k")};
@@ -808,10 +792,10 @@ TEST(DistinctSetFilterGrowth, FixedTablesNeedNoGrowthMemory)
 TEST(DistinctSetFilterGrowth, LowCardinalityBitmapGrowth)
 {
     for (const auto & nested_type : DataTypes{
-             make_intrusive<DataTypeString>(),
-             make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>())})
+             std::make_shared<DataTypeString>(),
+             std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())})
     {
-        const auto type = make_intrusive<DataTypeLowCardinality>(nested_type);
+        const auto type = std::make_shared<DataTypeLowCardinality>(nested_type);
         const Block header = {ColumnWithTypeAndName(type, "k")};
         for (const size_t dictionary_size : {3, 200000})
         {
@@ -850,7 +834,7 @@ TEST(DistinctSetFilterGrowth, LowCardinalityBitmapGrowth)
 
 TEST(DistinctSetFilterGrowth, DisabledLowCardinalityBitmapNeedsNoGrowth)
 {
-    const auto type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const Block header = {ColumnWithTypeAndName(type, "k")};
     const auto column = makeLowCardinalityColumnWithLargeDictionary(type, 5, 5);
     DistinctSetFilter filter(header, {}, SizeLimits{});
@@ -864,10 +848,10 @@ TEST(DistinctSetFilterGrowth, DisabledLowCardinalityBitmapNeedsNoGrowth)
 
 TEST(DistinctSetFilterGrowth, MultipleKeysNeedNoLowCardinalityBitmap)
 {
-    const auto type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     const Block header = {
         ColumnWithTypeAndName(type, "k"),
-        ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "other")};
+        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "other")};
     DistinctSetFilter filter(header, {}, SizeLimits{});
     Chunk input({makeLowCardinalityColumnWithLargeDictionary(type, 200000, 3), makeColumn({1, 2, 3})}, 3);
     filter.prepareForInsert(input);
@@ -879,8 +863,8 @@ TEST(DistinctSetFilterGrowth, PreparationMaterializesEveryInput)
 {
     constexpr size_t num_rows = 1024;
     const Block header = {
-        ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k"),
-        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "payload")};
+        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k"),
+        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "payload")};
     ColumnPtr constant = ColumnConst::create(makeStringColumn({String(128, 'x')}), num_rows);
     auto sparse = ColumnSparse::create(ColumnString::create());
     sparse->insertManyDefaults(num_rows - 1);
@@ -915,72 +899,20 @@ TEST(DistinctSetFilterGrowth, PreparationMaterializesEveryInput)
     }
 }
 
-TEST(DistinctSetFilterConstants, PreservesHeaderConstants)
-{
-    const DataTypes types{
-        make_intrusive<DataTypeString>(),
-        make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())};
-    for (const auto & type : types)
-    {
-        auto value_column = type->createColumn();
-        const Field value = isArray(type) ? Field(Array{Field(String(4096, 'x'))}) : Field(String(4096, 'x'));
-        value_column->insert(value);
-        const ColumnPtr constant = ColumnConst::create(std::move(value_column), 0);
-        const Block header = {
-            ColumnWithTypeAndName(constant, type, "payload"),
-            ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k")};
-
-        for (const bool prepare : {false, true})
-        {
-            for (const Names & keys : {Names{}, Names{"k"}})
-            {
-                SCOPED_TRACE(::testing::Message() << type->getName() << ", prepare=" << prepare << ", keys=" << keys.size());
-                DistinctSetFilter filter(header, keys, SizeLimits{});
-                const auto & constant_data = assert_cast<const ColumnConst &>(*constant).getDataColumn();
-                auto check_constant = [&](const Chunk & chunk)
-                {
-                    const auto * output = typeid_cast<const ColumnConst *>(chunk.getColumns()[0].get());
-                    ASSERT_NE(output, nullptr);
-                    EXPECT_EQ(output->size(), chunk.getNumRows());
-                    EXPECT_EQ(&output->getDataColumn(), &constant_data);
-                    EXPECT_EQ((*output)[0], value);
-                };
-
-                const Columns inputs{makeColumn({1, 2, 3}), makeColumn({2, 3, 4}), makeColumn({1, 2, 3})};
-                const std::array<size_t, 3> expected_rows{3, 1, 0};
-                for (size_t i = 0; i < inputs.size(); ++i)
-                {
-                    Chunk input({constant->cloneResized(3), inputs[i]}, 3);
-                    if (prepare)
-                    {
-                        filter.prepareForInsert(input);
-                        check_constant(input);
-                    }
-                    auto output = filter.filter(std::move(input));
-                    ASSERT_EQ(output.getNumRows(), expected_rows[i]);
-                    if (output.hasRows())
-                        check_constant(output);
-                }
-                EXPECT_EQ(filter.getTotalRowCount(), 4);
-            }
-        }
-    }
-}
-
 TEST(DistinctSetFilterGrowth, RetainedStringsGrowWithSpareTableCapacity)
 {
     const DataTypes types{
-        make_intrusive<DataTypeString>(),
-        make_intrusive<DataTypeFixedString>(8192),
-        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
-        make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())};
+        std::make_shared<DataTypeString>(),
+        std::make_shared<DataTypeFixedString>(8192),
+        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+        std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())};
     for (const auto & type : types)
     {
         for (const bool populated : {false, true})
         {
             SCOPED_TRACE(::testing::Message() << type->getName() << ", populated=" << populated);
             const Block header = {
-                ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "payload"),
+                ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload"),
                 ColumnWithTypeAndName(type, "key")};
             auto make_input = [&](const std::vector<String> & values)
             {
@@ -1022,12 +954,12 @@ TEST(DistinctSetFilterGrowth, RetainedStringsGrowWithSpareTableCapacity)
 
 TEST(DistinctSetFilterGrowth, PreparationMaterializesRetainedStringKeys)
 {
-    const DataTypes types{make_intrusive<DataTypeString>(), make_intrusive<DataTypeFixedString>(8192)};
+    const DataTypes types{std::make_shared<DataTypeString>(), std::make_shared<DataTypeFixedString>(8192)};
     constexpr size_t num_rows = 3;
     for (const auto & type : types)
     {
         const Block header = {
-            ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "payload"),
+            ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload"),
             ColumnWithTypeAndName(type, "key")};
         auto mutable_value = type->createColumn();
         mutable_value->insert(String(8192, 'x'));
@@ -1067,194 +999,6 @@ TEST(DistinctSetFilterGrowth, PreparationMaterializesRetainedStringKeys)
                 EXPECT_GE(estimate, filter.getTotalByteCount() - before);
                 EXPECT_EQ(filter.filter(std::move(input)).getNumRows(), 0);
             }
-        }
-    }
-}
-
-TEST(DistinctSetFilterSemantics, ExtractionRetainsMemoryUntilTheLastKey)
-{
-    const Block header{ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k")};
-    DistinctSetFilter filter(header, {}, {});
-    filter.filter(Chunk({makeNumberColumn<ColumnUInt64>(std::vector<UInt64>{1, 2, 3})}, 3));
-    const auto bytes = filter.getTotalByteCount();
-    ASSERT_GT(bytes, 0);
-    auto extractor = std::move(filter).extractSeenGroups();
-    EXPECT_EQ(extractor->getTotalByteCount(), bytes);
-    for (size_t i = 0; i < 3; ++i)
-    {
-        const auto seen = extractor->next(1, 0);
-        ASSERT_EQ(seen.keys.front()->size(), 1);
-        EXPECT_EQ(extractor->getTotalByteCount(), i == 2 ? 0 : bytes);
-    }
-}
-
-TEST(DistinctSetFilterWorkspace, PreparedKeysMatchActualAllocation)
-{
-    const auto u8 = make_intrusive<DataTypeUInt8>();
-    const auto u16 = make_intrusive<DataTypeUInt16>();
-    const auto u32 = make_intrusive<DataTypeUInt32>();
-    const auto u64 = make_intrusive<DataTypeUInt64>();
-    const std::vector<DataTypes> key_types{
-        {u8}, {u64}, {u8, u16}, {u8, u32}, {u8, u64}, {u64, u64}, {u64, u64, u64},
-        {make_intrusive<DataTypeNullable>(u8), u64},
-        {make_intrusive<DataTypeNullable>(u64), u64},
-        {make_intrusive<DataTypeFixedString>(3), u64},
-        {make_intrusive<DataTypeLowCardinality>(u64), u64},
-        {make_intrusive<DataTypeArray>(u64)}};
-
-    for (const auto & types : key_types)
-    {
-        for (const size_t rows : {0, 1, 256})
-        {
-            Columns columns;
-            ColumnRawPtrs key_columns;
-            for (const auto & type : types)
-            {
-                auto column = type->createColumn();
-                column->insertManyDefaults(rows);
-                key_columns.push_back(column.get());
-                columns.emplace_back(std::move(column));
-            }
-            Sizes key_sizes;
-            SetVariants set;
-            set.init(SetVariants::chooseMethod(key_columns, key_sizes));
-            SCOPED_TRACE(::testing::Message() << "method=" << static_cast<int>(set.type) << ", rows=" << rows);
-
-            set.callOnMethod([&]<typename Method>(const Method &)
-            {
-                typename Method::State state(key_columns, key_sizes, {});
-                size_t actual_bytes = 0;
-                if constexpr (requires { state.prepared_keys; })
-                {
-                    /// An empty array uses shared static padding without allocating a batch buffer.
-                    if (!state.prepared_keys.empty())
-                        actual_bytes = state.prepared_keys.allocated_bytes();
-                }
-                EXPECT_EQ(set.estimatePreparedKeysMemory(rows, key_sizes), actual_bytes);
-            });
-        }
-    }
-}
-
-TEST(DistinctSetFilterInsertion, CheckedPrefixPreservesKeysAndPayloads)
-{
-    const auto u8 = make_intrusive<DataTypeUInt8>();
-    const auto u16 = make_intrusive<DataTypeUInt16>();
-    const auto u32 = make_intrusive<DataTypeUInt32>();
-    const auto u64 = make_intrusive<DataTypeUInt64>();
-    const std::vector<DataTypes> key_types{
-        {u8}, {u16}, {u32}, {u64}, {u8, u16}, {u8, u32}, {u8, u64}, {u64, u64, u64},
-        {make_intrusive<DataTypeNullable>(u64)}, {make_intrusive<DataTypeNullable>(u64), u64},
-        {make_intrusive<DataTypeString>()},
-        {make_intrusive<DataTypeFixedString>(64)}, {make_intrusive<DataTypeLowCardinality>(u64)},
-        {make_intrusive<DataTypeArray>(u64)}};
-
-    for (const auto & types : key_types)
-    {
-        for (const size_t allowed_keys : {0, 2, 3})
-        {
-            Block header;
-            Columns columns;
-            Names keys;
-            for (size_t pos = 0; pos < types.size(); ++pos)
-            {
-                const auto & type = types[pos];
-                keys.push_back("k" + std::to_string(pos));
-                header.insert(ColumnWithTypeAndName(type, keys.back()));
-                auto column = type->createColumn();
-                for (const UInt64 value : {1, 1, 2, 2, 3, 3})
-                {
-                    if (isString(type) || isFixedString(type))
-                        column->insert(Field(std::to_string(value)));
-                    else if (isArray(type))
-                        column->insert(Field(Array{Field(value)}));
-                    else if (type->isNullable() && value == 1)
-                        column->insertDefault();
-                    else
-                        column->insert(Field(value));
-                }
-                columns.emplace_back(std::move(column));
-            }
-            header.insert(ColumnWithTypeAndName(u64, "payload"));
-            auto payload = ColumnUInt64::create(6);
-            iota(payload->getData().data(), 6, UInt64{0});
-            columns.emplace_back(std::move(payload));
-            Chunk input(std::move(columns), 6);
-            DistinctSetFilter filter(header, keys, SizeLimits{});
-            filter.prepareForInsert(input);
-            SCOPED_TRACE(::testing::Message() << input.dumpStructure() << ", allowed_keys=" << allowed_keys);
-            size_t checks = 0;
-            auto result = filter.filterWithInsertionCheck(input.clone(), [&](size_t) { return checks++ < allowed_keys; });
-            EXPECT_EQ(result.processed_rows, allowed_keys * 2);
-            ASSERT_EQ(result.chunk.getNumRows(), allowed_keys);
-            for (size_t row = 0; row < allowed_keys; ++row)
-                EXPECT_EQ((*result.chunk.getColumns().back())[row], Field(UInt64(row * 2)));
-
-            /// The rejected suffix must still be eligible for insertion, including dictionary indices
-            /// that were not consumed by checked insertion.
-            if (result.processed_rows < input.getNumRows())
-            {
-                Columns suffix;
-                for (const auto & column : input.getColumns())
-                    suffix.push_back(column->cut(result.processed_rows, 6 - result.processed_rows));
-                auto tail = filter.filter(Chunk(std::move(suffix), 6 - result.processed_rows));
-                ASSERT_EQ(tail.getNumRows(), 3 - allowed_keys);
-                for (size_t row = 0; row < tail.getNumRows(); ++row)
-                    EXPECT_EQ((*tail.getColumns().back())[row], Field(UInt64((row + allowed_keys) * 2)));
-            }
-
-            auto duplicates = filter.filterWithInsertionCheck(input.clone(), [&](size_t)
-            {
-                ADD_FAILURE() << "Existing keys must not request insertion memory";
-                return false;
-            });
-            EXPECT_EQ(duplicates.processed_rows, 6);
-            EXPECT_EQ(duplicates.chunk.getNumRows(), 0);
-        }
-    }
-}
-
-TEST(DistinctSetFilterInsertion, CheckedStringGrowthUsesCurrentRow)
-{
-    const auto type = make_intrusive<DataTypeString>();
-    Block header{ColumnWithTypeAndName(type, "k")};
-    auto column = ColumnString::create();
-    column->insert(Field(String(4 << 20, 'x')));
-    column->insert(Field("y"));
-    Chunk input(Columns{std::move(column)}, 2);
-    DistinctSetFilter filter(header, Names{}, SizeLimits{});
-    filter.prepareForInsert(input);
-    std::vector<size_t> estimates;
-    auto result = filter.filterWithInsertionCheck(std::move(input), [&](size_t growth)
-    {
-        estimates.push_back(growth);
-        return true;
-    });
-    ASSERT_EQ(estimates.size(), 2);
-    EXPECT_GE(estimates[0], 4 << 20);
-    EXPECT_LT(estimates[1], 1 << 20);
-    EXPECT_EQ(result.processed_rows, 2);
-    EXPECT_EQ(result.chunk.getNumRows(), 2);
-}
-
-TEST(DistinctSetFilterInsertion, CheckedPrefixRespectsSizeLimits)
-{
-    const Block header{ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k")};
-    for (const auto mode : {OverflowMode::THROW, OverflowMode::BREAK})
-    {
-        DistinctSetFilter filter(header, {}, SizeLimits(/*max_rows=*/ 2, /*max_bytes=*/ 0, mode));
-        Chunk input({makeColumn({1, 2, 3, 4})}, 4);
-        filter.prepareForInsert(input);
-        size_t checks = 0;
-        const auto can_insert = [&](size_t) { return checks++ < 3; };
-        if (mode == OverflowMode::THROW)
-            EXPECT_THROW(filter.filterWithInsertionCheck(std::move(input), can_insert), Exception);
-        else
-        {
-            auto result = filter.filterWithInsertionCheck(std::move(input), can_insert);
-            EXPECT_EQ(result.processed_rows, 3);
-            EXPECT_EQ(result.chunk.getNumRows(), 3);
-            EXPECT_TRUE(filter.isLimitReached());
         }
     }
 }

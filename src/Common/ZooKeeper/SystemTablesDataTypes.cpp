@@ -8,7 +8,7 @@ namespace Coordination
 
 DB::DataTypePtr SystemTablesDataTypes::errorCodeEnum()
 {
-    static DB::DataTypePtr result = DB::make_intrusive<DB::DataTypeEnum8>(
+    static DB::DataTypePtr result = std::make_shared<DB::DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"ZOK",                         static_cast<Int8>(Error::ZOK)},
@@ -44,7 +44,7 @@ DB::DataTypePtr SystemTablesDataTypes::errorCodeEnum()
 
 DB::DataTypePtr SystemTablesDataTypes::operationEnum()
 {
-    static DB::DataTypePtr result = DB::make_intrusive<DataTypeEnum16>(
+    static DB::DataTypePtr result = std::make_shared<DataTypeEnum16>(
         DataTypeEnum16::Values
         {
             {"Watch",               0},
@@ -83,14 +83,13 @@ DB::DataTypePtr SystemTablesDataTypes::operationEnum()
             {"CheckStat",           static_cast<Int16>(OpNum::CheckStat)},
             {"FilteredListWithStatsAndData", static_cast<Int16>(OpNum::FilteredListWithStatsAndData)},
             {"ListRecursive",               static_cast<Int16>(OpNum::ListRecursive)},
-            {"ListWithOptions",             static_cast<Int16>(OpNum::ListWithOptions)},
         });
     return result;
 }
 
 DB::DataTypePtr SystemTablesDataTypes::watchEventTypeEnum()
 {
-    static DB::DataTypePtr result = DB::make_intrusive<DataTypeEnum8>(
+    static DB::DataTypePtr result = std::make_shared<DataTypeEnum8>(
         DataTypeEnum8::Values
             {
                 {"CREATED",                 static_cast<Int8>(Event::CREATED)},
@@ -105,7 +104,7 @@ DB::DataTypePtr SystemTablesDataTypes::watchEventTypeEnum()
 
 DB::DataTypePtr SystemTablesDataTypes::watchStateEnum()
 {
-    static DB::DataTypePtr result = DB::make_intrusive<DataTypeEnum16>(
+    static DB::DataTypePtr result = std::make_shared<DataTypeEnum16>(
         DataTypeEnum16::Values
             {
                 {"EXPIRED_SESSION",         static_cast<Int16>(State::EXPIRED_SESSION)},

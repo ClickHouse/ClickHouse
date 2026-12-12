@@ -23,7 +23,7 @@ ColumnPtr ArrayAllImpl::execute(const ColumnArray & array, ColumnPtr mapped)
         if (column_filter_const->getValue<UInt8>())
             return DataTypeUInt8().createColumnConst(array.size(), 1u);
 
-        IColumn::OffsetsView offsets = array.getOffsets();
+        const IColumn::Offsets & offsets = array.getOffsets();
         auto out_column = ColumnUInt8::create(offsets.size());
         ColumnUInt8::Container & out_all = out_column->getData();
 
@@ -37,8 +37,8 @@ ColumnPtr ArrayAllImpl::execute(const ColumnArray & array, ColumnPtr mapped)
         return out_column;
     }
 
-    IColumn::FilterView filter = column_filter->getData();
-    IColumn::OffsetsView offsets = array.getOffsets();
+    const IColumn::Filter & filter = column_filter->getData();
+    const IColumn::Offsets & offsets = array.getOffsets();
     auto out_column = ColumnUInt8::create(offsets.size());
     ColumnUInt8::Container & out_all = out_column->getData();
 

@@ -9,12 +9,12 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
+#include <Parsers/StatementFactory.h>
+#include <Parsers/registerStatements.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <base/range.h>
 #include <boost/container/flat_set.hpp>
 #include <base/insertAtEnd.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -130,9 +130,9 @@ namespace
 
 
     bool parseForClauses(
-        IParserBase::Pos & pos, Expected & expected, bool alter, VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> & filters)
+        IParserBase::Pos & pos, Expected & expected, bool alter, std::vector<std::pair<RowPolicyFilterType, ASTPtr>> & filters)
     {
-        VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> res_filters;
+        std::vector<std::pair<RowPolicyFilterType, ASTPtr>> res_filters;
 
         auto parse_for_clause = [&]
         {
@@ -258,7 +258,7 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
 
     String new_short_name;
     std::optional<bool> is_restrictive;
-    VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> filters;
+    std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters;
     String storage_name;
 
     while (true)
@@ -276,7 +276,7 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
             }
         }
 
-        VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> new_filters;
+        std::vector<std::pair<RowPolicyFilterType, ASTPtr>> new_filters;
         if (parseForClauses(pos, expected, alter, new_filters))
         {
             insertAtEnd(filters, std::move(new_filters));
@@ -310,25 +310,26 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     query->names = std::move(names);
     query->new_short_name = std::move(new_short_name);
     query->is_restrictive = is_restrictive;
-    for (auto & [filter_type, filter] : filters)
-        query->addFilter(filter_type, std::move(filter));
+    query->filters = std::move(filters);
     query->roles = std::move(roles);
     query->storage_name = std::move(storage_name);
 
     return true;
 }
+}
 
-MapWithMemoryTracking<String, Documentation> ParserCreateRowPolicyQuery::getDocumentation() const
+namespace DB
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
 
-    documentation["CREATE ROW POLICY"] =
+void registerStatementRowPolicy(StatementFactory & factory)
+{
+    factory.registerStatement("CREATE ROW POLICY",
     {
         .description = R"DOCS_MD(
 Creates a [row policy](/concepts/features/security/access-rights#row-policy-management), i.e. a filter used to determine which rows a user can read from a table.
 
 <Tip>
-Row policies should only be relied on for users with read-only access across the server. Write or DDL privileges, even on other tables, can provide ways to bypass row policies.
+Row policies make sense only for users with readonly access. If a user can modify a table or copy partitions between tables, it defeats the restrictions of row policies.
 </Tip>
 
 Syntax:
@@ -411,19 +412,9 @@ CREATE ROW POLICY p1, p2 ON t1, t2
 CREATE ROW POLICY pol1 ON CLUSTER cluster1 ON table1, pol2 ON CLUSTER cluster2 ON table2
 ```
 
-## USING clause {#using-clause}
+## USING Clause {#using-clause}
 
-Defines a filter condition for a table. A user can only see rows for which the condition is true (evaluates to a non-zero value). This is similar to adding an extra `WHERE` condition to every query the user runs against the table.
-
-For example, the following policy limits `analyst_role` to rows from the EU:
-
-```sql
-CREATE ROW POLICY region_filter ON db.orders
-USING region = 'EU'
-TO analyst_role;
-```
-
-With this policy, `SELECT * FROM db.orders` returns the same rows as `SELECT * FROM db.orders WHERE region = 'EU'` would.
+Allows specifying a condition to filter rows. A user will see a row if the condition is calculated to non-zero for the row.
 
 ## TO Clause {#to-clause}
 
@@ -480,12 +471,6 @@ CREATE ROW POLICY pol2 ON mydb.table1 USING c=2 AS RESTRICTIVE TO peter, antonio
 enable the user `peter` to see table1 rows only if both `b=1` AND `c=2`, although
 any other table in mydb would have only `b=1` policy applied for the user.
 
-## Tables that read from other tables {#tables-that-read-from-other-tables}
-
-A row policy filters rows where the data is actually read. An `Alias` table returns the rows of its target table as its own, so the row policies of the target apply to reads through the alias as well, combined with the policies of the alias itself using a logical `AND`. A `Merge` table applies the policies of the tables it reads from. A matched table that reads remotely, such as a `Distributed` table, processes the query before the `Merge` table sees its rows, so the `Merge` table cannot apply that table's policy: queries to the `Merge` table by users the policy applies to are rejected with an `ILLEGAL_PREWHERE` error, as queries to that table itself are. Define the policy on the underlying local tables of each remote server instead.
-
-This does not extend to every table that reads from another table. A `Buffer` table and a materialized view read through their destination or target table do **not** inherit that table's row policies: the policy is written against the target's schema and, for a view with `SQL SECURITY DEFINER`, is evaluated for a different user than the one running the read. Define the policy on the table users actually query in those cases.
-
 ## Distributed and remote-backed tables {#distributed-and-remote-backed-tables}
 
 A row policy filters rows where the table data is actually read. A table that delegates reading to remote servers, such as a [Distributed](/reference/engines/table-engines/special/distributed) table or a wrapper over one (for example, a materialized view with a `Distributed` target), only ships the query text to the remote servers and cannot apply the policy filter to the remote read. To keep the filter from being silently dropped, queries to such a table by users the policy applies to are rejected with an `ILLEGAL_PREWHERE` error.
@@ -530,9 +515,9 @@ CREATE [ROW] POLICY [IF NOT EXISTS | OR REPLACE] policy_name [, ...]
 )",
         .parent = "CREATE",
         .related = {"ALTER ROW POLICY", "CREATE MASKING POLICY", "CREATE ROLE", "DROP", "SHOW"},
-    };
+    });
 
-    documentation["ALTER ROW POLICY"] =
+    factory.registerStatement("ALTER ROW POLICY",
     {
         .description = R"DOCS_MD(
 Changes row policy.
@@ -614,9 +599,7 @@ ALTER [ROW] POLICY [IF EXISTS] name [, ...]
 )",
         .parent = "ALTER",
         .related = {"CREATE ROW POLICY", "ALTER", "SHOW"},
-    };
-
-    return documentation;
+    });
 }
 
 }

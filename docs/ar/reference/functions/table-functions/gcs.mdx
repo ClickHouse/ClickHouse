@@ -16,7 +16,9 @@ doc_type: 'reference'
 
 إذا كان لديك عدة نُسخ متماثلة في العنقود، فيمكنك استخدام [الدالة s3Cluster](/ar/reference/functions/table-functions/s3Cluster) (التي تعمل مع GCS) بدلًا من ذلك لتنفيذ عمليات `INSERT` بشكل متوازٍ.
 
-## الصيغة {#syntax}
+<div id="syntax">
+  ## البنية
+</div>
 
 ```sql
 gcs(url [, NOSIGN | hmac_key, hmac_secret] [,format] [,structure] [,compression_method] [,partition_strategy])
@@ -30,44 +32,18 @@ gcs(named_collection[, option=value [,..]])
   راجع [وثائق التشغيل البيني من Google](https://cloud.google.com/storage/docs/interoperability) لمزيد من التفاصيل حول نقطة النهاية وHMAC.
 </Tip>
 
-## التكامل الأصلي مع GCS {#native-gcs}
+<div id="arguments">
+  ## الوسيطات
+</div>
 
-<Note>
-  **ميزة تجريبية**
-
-  التكامل الأصلي مع GCS ميزة تجريبية (إذ يندرج الإعداد `use_native_gcs` ضمن المستوى التجريبي، وهو معطّل افتراضيًا). وقد يتغير سلوكه في الإصدارات المستقبلية.
-</Note>
-
-تتواصل الدالة `gcs` افتراضيًا مع Google Cloud Storage عبر واجهة برمجة تطبيقات XML المتوافقة مع S3 (باستخدام AWS SDK ومفاتيح HMAC). لاستخدام Google Cloud SDK الأصلية بدلًا من ذلك (`google-cloud-cpp`، أي واجهة برمجة تطبيقات GCS JSON)، فعّل الإعداد [`use_native_gcs`](/ar/reference/settings/session-settings/use#use_native_gcs):
-
-```sql
-SELECT * FROM gcs('https://storage.googleapis.com/my-bucket/data.parquet')
-SETTINGS use_native_gcs = 1;
-```
-
-في الوضع الأصلي، تُحَلّ بيانات الاعتماد عبر آليات Google الأصلية بدلاً من مفاتيح S3 HMAC:
-
-* **بيانات الاعتماد الافتراضية للتطبيق** (الخيار الافتراضي عند عدم تحديد أي بيانات اعتماد): `GOOGLE_APPLICATION_CREDENTIALS`، أو خادم البيانات الوصفية لـ GCE/GKE، أو تهيئة SDK الخاصة بـ `gcloud`.
-* **`NOSIGN`** و **`use_environment_credentials = 0`** — وصول مجهول الهوية (الحاويات العامة ومحاكي GCS). تُعدّ المجموعة المسمّاة التي لا تحدد سوى `url` مجهولة الهوية، لأن هذا هو معنى `use_environment_credentials = 0`، والمجموعات المسمّاة تضبط قيمته افتراضياً على `0`.
-* **`google_adc_client_id`، `google_adc_client_secret`، `google_adc_refresh_token`** — ثلاثية رمز تحديث من نوع &quot;authorized user&quot; في Google. يُجدَّد رمز الوصول المُنشأ منها عند اقتراب انتهاء صلاحيته، لذا يمكن استخدامه أيضاً مع قرص طويل الأمد.
-* هذه هي أوضاع المصادقة التي تدعمها واجهة SQL. أما مفاتيح حسابات الخدمة فمدعومة في أقراص GCS المُهيّأة على مستوى الخادم.
-
-لا تنطبق الوسيطات الموضعية لـ HMAC `access_key_id`/`secret_access_key` إلا على مسار التوافق الافتراضي مع S3؛ اترك `use_native_gcs` دون تعيين (القيمة الافتراضية) لمواصلة استخدامها.
-
-ترفع الواجهة الخلفية الأصلية الكائنات بفئة التخزين الافتراضية للحاوية، لذا يُرفَض `storage_class_name` عند تفعيل `use_native_gcs`.
-
-يتوفر GCS الأصلي أيضاً كقرص تخزين لـ MergeTree عبر `object_storage_type: gcs` (أو `type: gcs`). يتحكم `use_native_gcs` في دالة الجدول `gcs` وفي تعريف `disk(...)` الديناميكي، بينما يُحدَّد القرص المُعرَّف في تكوين الخادم بواسطة ذلك التكوين وحده دون الحاجة إلى أي إعداد للجلسة. يظل محرك الجدول `GCS` دائماً على الواجهة الخلفية المتوافقة مع S3، لأن البيانات الوصفية للجدول يجب أن تصف واجهة خلفية ثابتة عبر `ATTACH` وإعادة تشغيل الخادم، ولا يُحفَظ اختيار الواجهة الخلفية فيها حتى الآن. وللسبب نفسه، لا يمكن إنشاء جدول باستخدام `CREATE TABLE ... AS gcs(...)` عند تفعيل `use_native_gcs`. ويمكن استخدام مثل هذا القرص كتخزين أساسي لجدول [`Iceberg`](/ar/reference/engines/table-engines/integrations/iceberg) عبر الإعداد `disk`.
-
-## الوسيطات {#arguments}
-
-| وسيطة                     | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Argument                     | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `url`                        | مسار الـ حاوية إلى الملف. يدعم أحرف البدل التالية في وضع `readonly`: `*`, `**`, `?`, `{abc,def}` و `{N..M}`، حيث إن `N` و `M` — أرقام، و `'abc'` و `'def'` — سلاسل نصية.                                                                                                                                                                                                                                                                                        |
-| `NOSIGN`                     | إذا استُخدمت هذه الكلمة المفتاحية بدلًا من بيانات الاعتماد، فلن تُوقَّع أي من الطلبات.                                                                                                                                                                                                                                                                                                                                                                          |
+| `NOSIGN`                     | إذا استُخدمت هذه الكلمة المفتاحية بدلًا من بيانات الاعتماد، فلن تُوقَّع أي من الطلبات.                                                                                                                                                                                                                                                                                                                                                                          |
 | `hmac_key` and `hmac_secret` | مفاتيح تحدد بيانات الاعتماد المطلوب استخدامها مع نقطة النهاية المحددة. اختيارية.                                                                                                                                                                                                                                                                                                                                                                                |
-| `format`                     | [تنسيق](/ar/reference/formats/index) الملف.                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `format`                     | [تنسيق](/ar/reference/formats/index) الملف.                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `structure`                  | بنية الجدول. التنسيق هو `'column1_name column1_type, column2_name column2_type, ...'`.                                                                                                                                                                                                                                                                                                                                                                          |
-| `compression_method`         | هذه المعلمة اختيارية. القيم المدعومة: `none` و `gzip` أو `gz` و `deflate` و `brotli` أو `br` و `xz` أو `LZMA` و `zstd` أو `zst` و `lz4` و `bz2` و `snappy`. افتراضيًا، سيُكتشف أسلوب الضغط تلقائيًا من امتداد الملف. بالنسبة إلى `snappy`، يُحدَّد التنسيق السلكي بواسطة إعداد [snappy&#95;mode](/ar/reference/settings/session-settings/other#snappy_mode) (ويكون `basic` افتراضيًا).                                                                          |
+| `compression_method`         | هذه المعلمة اختيارية. القيم المدعومة: `none` و `gzip` أو `gz` و `brotli` أو `br` و `xz` أو `LZMA` و `zstd` أو `zst`. افتراضيًا، سيُكتشف أسلوب الضغط تلقائيًا من امتداد الملف.                                                                                                                                                                                                                                                                                   |
 | `partition_strategy`         | اختياري. القيم المدعومة: `wildcard` أو `hive`. يتطلب `wildcard` وجود `{_partition_id}` في المسار. من دون استراتيجية صريحة، يستخدم المسار الذي يحتوي على `{_partition_id}` استراتيجية `wildcard`. أما المسار الذي يحتوي على `glob` آخر فلا يستخدم أي استراتيجية تقسيم ويتجاهل `PARTITION BY`. ويستخدم المسار الذي لا يحتوي على `glob` استراتيجية `hive` عندما تكون `file_like_engine_default_partition_strategy` هي `hive`؛ وإلا فلا يستخدم أي استراتيجية تقسيم. |
 
 <Info>
@@ -84,20 +60,24 @@ SETTINGS use_native_gcs = 1;
 
 يمكن أيضًا تمرير الوسيطات باستخدام [المجموعات المسماة](/ar/concepts/features/configuration/server-config/named-collections). في هذه الحالة، تعمل `url` و `format` و `structure` و `compression_method` و `partition_strategy` بالطريقة نفسها، مع دعم بعض المعلمات الإضافية:
 
-| Parameter                     | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `access_key_id`               | `hmac_key`، اختياري.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `secret_access_key`           | `hmac_secret`، اختياري.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `filename`                    | يُلحَق بـ `url` إذا تم تحديده.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `use_environment_credentials` | يحدد ما إذا كان يجوز للطلب الذي لا يحمل بيانات اعتماد خاصة به أن يستخدم بيانات اعتماد الخادم: متغيرات البيئة `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` و `AWS_CONTAINER_CREDENTIALS_FULL_URI` و `AWS_CONTAINER_AUTHORIZATION_TOKEN` و `AWS_EC2_METADATA_DISABLED` في مسار التوافق مع S3، وبيانات الاعتماد الافتراضية للتطبيق (Application Default Credentials) مع `use_native_gcs`. **في المجموعات المسماة تكون قيمته الافتراضية `0`**، ولهذا فإن المجموعة التي لا تحدد سوى `url` تقرأ البيانات دون مصادقة؛ أما القيمة الافتراضية المضمّنة `1` فتنطبق على أشكال الاستدعاء الأخرى. ويحدد الإعداد [`s3_allow_server_credentials_in_user_queries`](/ar/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) ما إذا كانت القيمة `1` تُؤخذ بها أصلًا في استعلامات المستخدم. |
-| `no_sign_request`             | مُعطَّل افتراضيًا.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `expiration_window_seconds`   | القيمة الافتراضية هي 120.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Parameter                     | Description                                                                                                                                                                                                            |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `access_key_id`               | `hmac_key`، اختياري.                                                                                                                                                                                                   |
+| `secret_access_key`           | `hmac_secret`، اختياري.                                                                                                                                                                                                |
+| `filename`                    | يُلحَق بـ `url` إذا تم تحديده.                                                                                                                                                                                         |
+| `use_environment_credentials` | مُمكَّن افتراضيًا، ويتيح تمرير معلمات إضافية باستخدام متغيرات البيئة `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED`. |
+| `no_sign_request`             | مُعطَّل افتراضيًا.                                                                                                                                                                                                     |
+| `expiration_window_seconds`   | القيمة الافتراضية هي 120.                                                                                                                                                                                              |
 
-## القيمة المُعادة {#returned-value}
+<div id="returned-value">
+  ## القيمة المُعادة
+</div>
 
 جدول ذو البنية المحددة لقراءة البيانات من الملف المحدد أو كتابتها فيه.
 
-## أمثلة {#examples}
+<div id="examples">
+  ## أمثلة
+</div>
 
 اختيار أول صفّين من ملف GCS `https://storage.googleapis.com/clickhouse_public_datasets/my-test-bucket-768/data.csv.gz`. تُكتشَف أسلوب الضغط تلقائيًا من امتداد الملف `.gz`:
 
@@ -129,7 +109,9 @@ LIMIT 2;
 └─────────┴─────────┴─────────┘
 ```
 
-## الاستخدام {#usage}
+<div id="usage">
+  ## الاستخدام
+</div>
 
 لنفترض أن لدينا عدة ملفات بعناوين URI التالية على GCS:
 
@@ -222,7 +204,9 @@ SELECT count(*)
 FROM gcs(creds, url='https://s3-object-url.csv')
 ```
 
-## الكتابة المقسّمة حسب التقسيمات {#partitioned-write}
+<div id="partitioned-write">
+  ## الكتابة المقسّمة حسب التقسيمات
+</div>
 
 إذا حدّدت تعبير `PARTITION BY` عند إدراج البيانات في جدول `GCS`، فسيُنشأ ملف منفصل لكل قيمة تقسيم. ويساعد تقسيم البيانات إلى ملفات منفصلة على تحسين كفاءة عمليات القراءة.
 
@@ -250,7 +234,9 @@ INSERT INTO TABLE FUNCTION
 
 ونتيجةً لذلك، تُكتب البيانات في ثلاثة ملفات ضمن ثلاث حاويات مختلفة: `my_bucket_1/file.csv` و`my_bucket_10/file.csv` و`my_bucket_20/file.csv`.
 
-## مواضيع ذات صلة {#related}
+<div id="related">
+  ## مواضيع ذات صلة
+</div>
 
 * [دالة الجدول S3](/ar/reference/functions/table-functions/s3)
 * [محرك S3](/ar/reference/engines/table-engines/integrations/s3)

@@ -10,14 +10,11 @@ from ci.defs.defs import (
 )
 from ci.defs.job_configs import JobConfigs
 
-# Reuse the regular ARM release build so the generator queries `system.documentation`
-# from a fresh master binary. Only the binary is needed, so drop the package artifacts
-# the release build also provides (this workflow has no config for them).
-arm_release_build = next(
-    job
-    for job in JobConfigs.release_build_jobs
-    if ArtifactNames.CH_ARM_RELEASE in job.provides
-).set_provides(ArtifactNames.CH_ARM_RELEASE, reset=True)
+# Reuse the regular ARM binary build so the generator queries `system.documentation`
+# from a fresh master binary.
+arm_binary_build = next(
+    job for job in JobConfigs.build_jobs if ArtifactNames.CH_ARM_BINARY in job.provides
+)
 
 # Runs directly on the runner (no container), matching the other `enable_gh_auth`
 # jobs: the generator only needs python3 and the built `clickhouse` binary, and
@@ -28,7 +25,7 @@ docs_autogen_job = Job.Config(
     name="Docs autogenerate",
     runs_on=RunnerLabels.FUNC_TESTER_ARM,
     command="python3 ./ci/jobs/docs_autogen_nightly.py",
-    requires=[ArtifactNames.CH_ARM_RELEASE],
+    requires=[ArtifactNames.CH_ARM_BINARY],
     enable_gh_auth=True,
 )
 
@@ -38,7 +35,7 @@ workflow = Workflow.Config(
     event=Workflow.Event.SCHEDULE,
     branches=[BASE_BRANCH],
     jobs=[
-        arm_release_build,
+        arm_binary_build,
         docs_autogen_job,
     ],
     dockers=DOCKERS,
@@ -48,7 +45,7 @@ workflow = Workflow.Config(
     ],
     enable_report=True,
     enable_cidb=False,
-    cron_schedules=["0 14 * * *"],  # 09:00 EST / 10:00 EDT, distinct from the other nightlies
+    cron_schedules=["13 7 * * *"],  # off-peak, distinct from the other nightlies
 )
 
 WORKFLOWS = [

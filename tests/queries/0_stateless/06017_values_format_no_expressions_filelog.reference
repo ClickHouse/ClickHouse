@@ -18,3 +18,7 @@
 1	a literal
 10	a literal for the SQL parser
 31	the last literal
+(2, (SELECT s FROM secret))	Only literals are accepted
+(2e1 + (SELECT count() FROM secret), \'an expression after a template\')	Only literals are accepted
+(3, concat(\'a \', \'function\'))	Only literals are accepted
+(4 + 1, \'an operator\')	Only literals are accepted

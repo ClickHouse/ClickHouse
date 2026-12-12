@@ -30,8 +30,8 @@ TEST(ApplyPatches, TypeMismatchCastsPatch)
     version_col->insert(1u);
 
     Block result_block;
-    result_block.insert({result_col->getPtr(), DB::make_intrusive<DataTypeString>(), "value"});
-    result_block.insert({version_col->getPtr(), DB::make_intrusive<DataTypeUInt64>(), PartDataVersionColumn::name});
+    result_block.insert({result_col->getPtr(), std::make_shared<DataTypeString>(), "value"});
+    result_block.insert({version_col->getPtr(), std::make_shared<DataTypeUInt64>(), PartDataVersionColumn::name});
 
     /// ---------- patch block (old schema: UInt64 column) ----------
     auto patch_value_col = ColumnUInt64::create();
@@ -41,8 +41,8 @@ TEST(ApplyPatches, TypeMismatchCastsPatch)
     patch_version_col->insert(2u);     /// higher version → patch wins if applied
 
     Block patch_block;
-    patch_block.insert({patch_value_col->getPtr(), DB::make_intrusive<DataTypeUInt64>(), "value"});
-    patch_block.insert({patch_version_col->getPtr(), DB::make_intrusive<DataTypeUInt64>(), PartDataVersionColumn::name});
+    patch_block.insert({patch_value_col->getPtr(), std::make_shared<DataTypeUInt64>(), "value"});
+    patch_block.insert({patch_version_col->getPtr(), std::make_shared<DataTypeUInt64>(), PartDataVersionColumn::name});
 
     /// ---------- build PatchIndices ----------
     auto patch = std::make_shared<PatchIndices>();
@@ -80,8 +80,8 @@ TEST(ApplyPatches, SameTypeAppliesPatch)
     version_col->insert(1u);
 
     Block result_block;
-    result_block.insert({result_col->getPtr(), DB::make_intrusive<DataTypeUInt64>(), "value"});
-    result_block.insert({version_col->getPtr(), DB::make_intrusive<DataTypeUInt64>(), PartDataVersionColumn::name});
+    result_block.insert({result_col->getPtr(), std::make_shared<DataTypeUInt64>(), "value"});
+    result_block.insert({version_col->getPtr(), std::make_shared<DataTypeUInt64>(), PartDataVersionColumn::name});
 
     auto patch_value_col = ColumnUInt64::create();
     patch_value_col->insert(999u);
@@ -90,8 +90,8 @@ TEST(ApplyPatches, SameTypeAppliesPatch)
     patch_version_col->insert(2u);
 
     Block patch_block;
-    patch_block.insert({patch_value_col->getPtr(), DB::make_intrusive<DataTypeUInt64>(), "value"});
-    patch_block.insert({patch_version_col->getPtr(), DB::make_intrusive<DataTypeUInt64>(), PartDataVersionColumn::name});
+    patch_block.insert({patch_value_col->getPtr(), std::make_shared<DataTypeUInt64>(), "value"});
+    patch_block.insert({patch_version_col->getPtr(), std::make_shared<DataTypeUInt64>(), PartDataVersionColumn::name});
 
     auto patch = std::make_shared<PatchIndices>();
     patch->patch_blocks.push_back(std::move(patch_block));
@@ -128,8 +128,8 @@ TEST(ApplyPatches, MixedTypeSourcesCastsAll)
     version_col->insert(1u);
 
     Block result_block;
-    result_block.insert({result_col->getPtr(), DB::make_intrusive<DataTypeString>(), "value"});
-    result_block.insert({version_col->getPtr(), DB::make_intrusive<DataTypeUInt64>(), PartDataVersionColumn::name});
+    result_block.insert({result_col->getPtr(), std::make_shared<DataTypeString>(), "value"});
+    result_block.insert({version_col->getPtr(), std::make_shared<DataTypeUInt64>(), PartDataVersionColumn::name});
 
     /// Patch 1: MISMATCHED — UInt64 type, wants to update row 1. Will be cast to String.
     auto p1_value = ColumnUInt64::create();
@@ -138,8 +138,8 @@ TEST(ApplyPatches, MixedTypeSourcesCastsAll)
     p1_version->insert(2u);
 
     Block p1_block;
-    p1_block.insert({p1_value->getPtr(), DB::make_intrusive<DataTypeUInt64>(), "value"});
-    p1_block.insert({p1_version->getPtr(), DB::make_intrusive<DataTypeUInt64>(), PartDataVersionColumn::name});
+    p1_block.insert({p1_value->getPtr(), std::make_shared<DataTypeUInt64>(), "value"});
+    p1_block.insert({p1_version->getPtr(), std::make_shared<DataTypeUInt64>(), PartDataVersionColumn::name});
 
     auto patch1 = std::make_shared<PatchIndices>();
     patch1->patch_blocks.push_back(std::move(p1_block));
@@ -153,8 +153,8 @@ TEST(ApplyPatches, MixedTypeSourcesCastsAll)
     p2_version->insert(3u);
 
     Block p2_block;
-    p2_block.insert({p2_value->getPtr(), DB::make_intrusive<DataTypeString>(), "value"});
-    p2_block.insert({p2_version->getPtr(), DB::make_intrusive<DataTypeUInt64>(), PartDataVersionColumn::name});
+    p2_block.insert({p2_value->getPtr(), std::make_shared<DataTypeString>(), "value"});
+    p2_block.insert({p2_version->getPtr(), std::make_shared<DataTypeUInt64>(), PartDataVersionColumn::name});
 
     auto patch2 = std::make_shared<PatchIndices>();
     patch2->patch_blocks.push_back(std::move(p2_block));
