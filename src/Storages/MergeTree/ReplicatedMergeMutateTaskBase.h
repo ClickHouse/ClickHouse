@@ -41,6 +41,14 @@ public:
     String getQueryId() const override { return getStorageID().getShortName() + "::" + selected_entry->log_entry->new_part_name; }
     bool executeStep() override;
 
+    /// The element of `system.merges` is created by `prepare`, when the replica has decided to execute the entry
+    /// itself instead of fetching the result, so the wait for a free thread is shown there only after the first step.
+    void setWaitingForPoolSlot(bool waiting) noexcept override
+    {
+        if (merge_mutate_entry)
+            (*merge_mutate_entry)->setWaitingForPoolSlot(waiting);
+    }
+
     bool printExecutionException() const override { return print_exception; }
 
 protected:

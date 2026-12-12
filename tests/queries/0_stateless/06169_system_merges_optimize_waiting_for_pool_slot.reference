@@ -1,0 +1,10 @@
+every slot is taken: yes
+states of the merges that hold the slots	['Running']	1
+system.merges
+t_optimize_waiting	['all_1_1_0','all_2_2_0']	all_1_2_1	0	WaitingForPoolSlot	0	0	0
+SHOW MERGES
+t_optimize_waiting	0	WaitingForPoolSlot
+active parts while the query waits	2
+merges after the queries: 0
+active parts after the queries	['all_1_2_1']
+rows	20	190
