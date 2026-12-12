@@ -41,6 +41,10 @@ NO_CHANGES_MSG = "Nothing to run"
 # so the inputs one reader accepts do not crowd out the others in a shared corpus.
 FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow")
 RUNNER_OUTPUT = "/test_output"
+DICTIONARY_RESULT_NAME = "fuzzer dictionary"
+# The tail of the update_dict.sh output kept in the report, enough for the list
+# of missing tokens and the error message after it.
+DICTIONARY_INFO_LINES = 50
 
 
 def zipdir(path, ziph):
@@ -99,10 +103,16 @@ def get_run_command(
 
 def generate_dictionary(
     fuzzers_path: Path, repo_path: Path, image: DockerImage
-) -> None:
+) -> Result:
     # The libFuzzer dictionary (all.dict) lists every function, data type and
     # keyword known to the server. It is generated here from the release binary,
     # so it never drifts from the actual SQL grammar (see tests/fuzz/update_dict.sh).
+    #
+    # A failure is returned as a failed result instead of raised: it must be
+    # reported, but it must not cancel the fuzzing of the night. The targets then
+    # run with the all.dict in place: update_dict.sh writes the binary-derived one
+    # before its source coverage check, and otherwise the source-derived one
+    # staged by the fuzzers build remains.
     clickhouse_bin = fuzzers_path / "clickhouse"
     assert clickhouse_bin.exists(), "ClickHouse release binary not found"
     original_mode = clickhouse_bin.stat().st_mode
@@ -126,12 +136,38 @@ def generate_dictionary(
         f"bash /repo/tests/fuzz/update_dict.sh"
     )
     logging.info("Generating fuzzer dictionary: %s", cmd)
+    stopwatch = Utils.Stopwatch()
     try:
-        subprocess.check_call(cmd, shell=True)
+        process = subprocess.run(
+            cmd,
+            shell=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            check=False,
+        )
     finally:
         # Everything executable in this directory is a fuzzer target to the
         # runner, so only the *_fuzzer files may stay executable in it.
         clickhouse_bin.chmod(original_mode)
+    print(process.stdout, end="", flush=True)
+
+    if process.returncode == 0:
+        return Result(
+            DICTIONARY_RESULT_NAME, Result.Status.OK, duration=stopwatch.duration
+        )
+    logging.error(
+        "Fuzzer dictionary generation failed with exit code %d, fuzzing continues",
+        process.returncode,
+    )
+    output_tail = "\n".join(process.stdout.splitlines()[-DICTIONARY_INFO_LINES:])
+    return Result(
+        DICTIONARY_RESULT_NAME,
+        Result.Status.FAIL,
+        duration=stopwatch.duration,
+        info=f"tests/fuzz/update_dict.sh exited with code {process.returncode}:\n{output_tail}",
+    )
 
 
 # Relative CPU cost of a target for `select_shard`, 1 if not listed: a target of weight 2
@@ -267,6 +303,57 @@ def zip_corpus(path):
             zip_file_path = corpus_dir / f"{fuzzer_dir.name}.zip"
             with zipfile.ZipFile(zip_file_path, "w", zipfile.ZIP_DEFLATED) as zipf:
                 zipdir(fuzzer_dir, zipf)
+
+
+def deploy_seeds(path):
+    """Unpack the imported seed sets `fuzzer/seeds/<target>/*.zip` into `seeds/<target>` for a minimization.
+
+    The seed sets are built by `tests/fuzz/seeds/make_seeds.py` and are never modified. The
+    runner passes `seeds/<target>` to the corpus merge as one more input, so a seed enters the
+    corpus exactly when it adds coverage, and a seed that the merge did not get to within its
+    time limit is not uploaded with the corpus.
+    """
+    logging.info("Download seeds...")
+    seed_sets_path = path / "seed_sets"
+    seed_sets_path.mkdir(parents=True, exist_ok=True)
+    try:
+        S3.copy_file_from_s3(
+            s3_path=f"{Settings.S3_ARTIFACT_BUCKET}/fuzzer/seeds",
+            local_path=str(seed_sets_path),
+            include_pattern="*.zip",
+            recursive=True,
+        )
+    except Exception as e:
+        error_message = str(e).lower()
+        if "does not exist" in error_message or "not found" in error_message:
+            logging.info("No seeds in S3")
+            return
+        raise
+
+    orphans = []
+    for target_dir in sorted(p for p in seed_sets_path.iterdir() if p.is_dir()):
+        target = target_dir.name
+        if not (path / target).exists():
+            orphans.append(target)
+            continue
+        seeds_dir = path / "seeds" / target
+        seeds_dir.mkdir(parents=True, exist_ok=True)
+        units = 0
+        for zip_file in sorted(target_dir.glob("*.zip")):
+            with zipfile.ZipFile(zip_file, "r") as zf:
+                for member in zf.infolist():
+                    if member.is_dir() or member.filename == "SOURCE.txt":
+                        continue
+                    (seeds_dir / Path(member.filename).name).write_bytes(zf.read(member))
+                    units += 1
+        logging.info("%s: %d seeds from %d sets", target, units, len(list(target_dir.glob("*.zip"))))
+
+    if orphans:
+        logging.warning(
+            "Seeds of targets that do not exist (not yet or no longer) in s3://%s/fuzzer/seeds/: %s",
+            Settings.S3_ARTIFACT_BUCKET,
+            ", ".join(orphans),
+        )
 
 
 def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
@@ -659,8 +746,11 @@ def main():
 
     # A minimization run replays an existing corpus, which libFuzzer takes no
     # dictionary for, and is given no release binary to generate one from.
+    job_results = []
     if not args.minimize_only:
-        generate_dictionary(fuzzers_path, repo_path, docker_image)
+        job_results.append(
+            generate_dictionary(fuzzers_path, repo_path, docker_image)
+        )
 
     result_path = temp_path / "result_path"
     result_path.mkdir(parents=True, exist_ok=True)
@@ -669,6 +759,8 @@ def main():
 
     if args.minimize_only:
         timeout = TIMEOUT_MINIMIZATION
+        # The merge of the minimization takes the seeds into the corpus where they add coverage.
+        deploy_seeds(fuzzers_path)
     else:
         timeout = TIMEOUT_MASTER if is_master else TIMEOUT_PR
     additional_envs.append(f"TIMEOUT={timeout}")
@@ -710,9 +802,10 @@ def main():
         logging.info("Run failed")
 
     results = process_results(result_path)
+    job_results += results[3]
 
     Result.create_from(
-        results=results[3],
+        results=job_results,
         stopwatch=stopwatch,
         info=f"OK: {results[0]}, ERROR: {results[1]}, FAIL: {results[2]}",
     ).complete_job()
