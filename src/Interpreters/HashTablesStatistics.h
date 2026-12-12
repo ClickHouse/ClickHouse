@@ -41,6 +41,8 @@ struct HashJoinStatsCollectingParams
 {
     StatsCollectingParams build;
     StatsCollectingParams match;
+    /// A runtime filter built outside the build input of the join reduces that input.
+    bool build_input_filtered_from_outside = false;
 };
 
 struct AggregationEntry
@@ -114,14 +116,36 @@ struct HashJoinEntry
 
     [[nodiscard]] bool shouldBeUpdated(const HashJoinEntry & new_entry) const
     {
-        return new_entry.ht_size < ht_size / MAX_OVERESTIMATION_FACTOR || ht_size < new_entry.ht_size
-            || source_rows < new_entry.source_rows;
+        auto changed = [](size_t stored, size_t observed) { return observed < stored / MAX_OVERESTIMATION_FACTOR || stored < observed; };
+        return changed(ht_size, new_entry.ht_size) || source_rows < new_entry.source_rows
+            || (new_entry.unfiltered_source_rows
+                && (!unfiltered_source_rows || changed(*unfiltered_source_rows, *new_entry.unfiltered_source_rows)));
     }
 
-    [[nodiscard]] std::string dump() const { return fmt::format("ht_size={}", ht_size); }
+    void keepFieldsMissingIn(HashJoinEntry & new_entry) const
+    {
+        if (!new_entry.unfiltered_source_rows)
+            new_entry.unfiltered_source_rows = unfiltered_source_rows;
+    }
+
+    [[nodiscard]] std::optional<size_t> rowsForInput(bool input_filtered_from_outside) const
+    {
+        return input_filtered_from_outside ? std::optional<size_t>(source_rows) : unfiltered_source_rows;
+    }
+
+    [[nodiscard]] std::string dump() const
+    {
+        return fmt::format(
+            "ht_size={}, source_rows={}, unfiltered_source_rows={}",
+            ht_size,
+            source_rows,
+            unfiltered_source_rows ? std::to_string(*unfiltered_source_rows) : "none");
+    }
 
     size_t ht_size; // the size of the shared hash table
     size_t source_rows; // the number of rows in the source table
+    /// `source_rows` of the last build whose input no runtime filter built outside it reduced.
+    std::optional<size_t> unfiltered_source_rows = {};
 };
 
 /// The last complete probe of a hash join: the rows and nonempty blocks it read, and its hash-table matches.

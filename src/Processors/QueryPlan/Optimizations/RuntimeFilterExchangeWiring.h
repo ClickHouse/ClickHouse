@@ -2,8 +2,22 @@
 
 #include <Processors/QueryPlan/QueryPlan.h>
 
+namespace DB
+{
+class ActionsDAG;
+}
+
 namespace DB::QueryPlanOptimizations
 {
+
+struct RuntimeFilterApplication
+{
+    String filter_key; /// Value of the label constant: the rendezvous key.
+    String key_column; /// The probed input column; empty when the probed key is not a plain column.
+};
+
+void collectRuntimeFilterApplications(const ActionsDAG & dag, VectorWithMemoryTracking<RuntimeFilterApplication> & out);
+void collectStepApplications(const IQueryPlanStep & step, VectorWithMemoryTracking<RuntimeFilterApplication> & out);
 
 /// Runs after the plan is cut into stages. Matches each `BuildRuntimeFilterStep` with the
 /// `__applyFilter` sites of other stages by filter key and adds the exchanges that carry the filter:

@@ -51,8 +51,13 @@ void HashTablesStatistics<Entry>::update(const Entry & new_entry, const Params &
             if (hint)
                 *entry = hint->merge(new_entry);
         }
+        if constexpr (requires { hint->keepFieldsMissingIn(*entry); })
+        {
+            if (hint)
+                hint->keepFieldsMissingIn(*entry);
+        }
         LOG_TRACE(getLogger("HashTablesStatistics"), "Statistics updated for key={}: {}", params.key, entry->dump());
-        cache->set(params.key, entry);
+        cache->set(params.key, std::move(entry));
     }
 }
 

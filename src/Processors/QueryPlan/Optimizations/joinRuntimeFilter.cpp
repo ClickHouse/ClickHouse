@@ -21,14 +21,17 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeFilterExchangeWiring.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
+#include <Storages/StorageMerge.h>
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -778,6 +781,27 @@ void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & 
 {
     Stack stack;
     traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFiltersImpl(stack, &delivered_filter_ids); });
+}
+
+bool appliesJoinRuntimeFilterBuiltOutside(const QueryPlan::Node & subtree)
+{
+    VectorWithMemoryTracking<RuntimeFilterApplication> applied;
+    UnorderedSetWithMemoryTracking<String> built;
+    VectorWithMemoryTracking<const QueryPlan::Node *> nodes_to_visit{&subtree};
+    while (!nodes_to_visit.empty())
+    {
+        const auto * node = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+        collectStepApplications(*node->step, applied);
+        /// Filter push-down moves a filter into a `Merge` read and removes its `FilterStep`.
+        if (const auto * merge = typeid_cast<const ReadFromMerge *>(node->step.get()))
+            for (const auto & filter : merge->getPushedDownFilters())
+                collectRuntimeFilterApplications(filter.actions, applied);
+        if (const auto * build_step = typeid_cast<const BuildRuntimeFilterStep *>(node->step.get()))
+            built.insert(build_step->getFilterKey());
+        nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+    }
+    return std::ranges::any_of(applied, [&](const auto & application) { return !built.contains(application.filter_key); });
 }
 
 }
