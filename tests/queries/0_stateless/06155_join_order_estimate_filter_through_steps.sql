@@ -31,6 +31,16 @@ WITH
         INNER JOIN t2 ON s.k = t2.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
 SELECT outer_alone != '' AND stacked != '' AND toUInt64OrZero(stacked) <= toUInt64OrZero(outer_alone);
 
+SELECT '-- filters with a stateful function are not merged, and the stacked ones keep at most the rows of the inner one';
+WITH
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM t1 WHERE b = 1) AS s INNER JOIN t2 ON s.k = t2.k)
+        WHERE explain LIKE '%⋈%' LIMIT 1) AS inner_alone,
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, b FROM t1 WHERE b = 1) WHERE rowNumberInAllBlocks() >= 0) AS s
+        INNER JOIN t2 ON s.k = t2.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
+SELECT inner_alone != '' AND stacked != '' AND toUInt64OrZero(stacked) <= toUInt64OrZero(inner_alone);
+
 SELECT '-- a filter above an expression is estimated as the filter the expression is merged into';
 WITH
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
@@ -38,6 +48,16 @@ WITH
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 1) WHERE explain LIKE '%⋈%' LIMIT 1) AS merged,
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, b AS a FROM t1) WHERE a = 1) AS s INNER JOIN t2 ON s.k = t2.k
+        SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
+SELECT merged != '' AND merged = over_expression;
+
+SELECT '-- a filter above an expression that computes the filtered column is estimated as the filter the expression is merged into';
+WITH
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, toFloat64(b) AS a FROM t1) WHERE a > 0) AS s INNER JOIN t2 ON s.k = t2.k
+        SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 1) WHERE explain LIKE '%⋈%' LIMIT 1) AS merged,
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, toFloat64(b) AS a FROM t1) WHERE a > 0) AS s INNER JOIN t2 ON s.k = t2.k
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
 SELECT merged != '' AND merged = over_expression;
 
