@@ -6,8 +6,8 @@
 #include <Common/NamedCollections/NamedCollectionConfiguration.h>
 #include <Common/SecretString.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Common/FieldVisitorToString.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/formatSettingValue.h>
 #include <Parsers/parseQuery.h>
 
 #include <fmt/ranges.h>
@@ -480,9 +480,9 @@ void NamedCollectionFromSQL::update(const ASTAlterNamedCollectionQuery & alter_q
     {
         auto it_override = alter_query.overridability.find(name);
         if (it_override != alter_query.overridability.end())
-            setOrUpdate<String, true>(name, convertFieldToString(value), it_override->second);
+            setOrUpdate<String, true>(name, convertSettingValueToString(value), it_override->second);
         else
-            setOrUpdate<String, true>(name, convertFieldToString(value), {});
+            setOrUpdate<String, true>(name, convertSettingValueToString(value), {});
     }
 
     for (const auto & key : alter_query.delete_keys)
