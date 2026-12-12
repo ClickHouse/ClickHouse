@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/LazilyReadFromObjectStorage.h>
+#include <Processors/Sources/LazyReadFromFileGroupsSource.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
@@ -808,6 +809,8 @@ std::unique_ptr<LazilyReadFromObjectStorage> ReadFromObjectStorageStep::keepOnly
 
     lazy_row_index_registry = std::make_shared<LazyObjectStorageFileRegistry>();
 
+    const auto main_read_leaf_columns
+        = countLeafColumns(info.format_header, info.map_columns_read_by_keys, info.map_columns_read_by_values).value_or(1);
     auto lazy_source_header = std::make_shared<const Block>(lazy_info->source_header);
     auto lazy_step = std::make_unique<LazilyReadFromObjectStorage>(
         std::move(lazy_source_header),
@@ -819,7 +822,7 @@ std::unique_ptr<LazilyReadFromObjectStorage> ReadFromObjectStorageStep::keepOnly
         std::move(*lazy_info),
         getContext(),
         max_block_size,
-        /*main_read_leaf_columns_=*/ countLeafColumns(info.format_header).value_or(1),
+        main_read_leaf_columns,
         /*max_num_streams_=*/ max_num_streams);
 
     return lazy_step;
