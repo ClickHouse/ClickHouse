@@ -254,21 +254,29 @@ bool ColumnsCache::shouldAdmit()
     return (thread_local_rng() & ((UInt64(1) << log2) - 1)) == 0;
 }
 
-void ColumnsCache::accountAdmitted(size_t admitted)
+void ColumnsCache::accountAdmitted(size_t entries, size_t bytes)
 {
-    const size_t total_admitted = recent_admitted.fetch_add(admitted, std::memory_order_relaxed) + admitted;
-    const size_t total_evicted_unused = recent_evicted_unused.load(std::memory_order_relaxed);
-    if (total_admitted + total_evicted_unused < ADMISSION_WINDOW)
+    const size_t total_entries = recent_admitted.fetch_add(entries, std::memory_order_relaxed) + entries
+        + recent_evicted_unused.load(std::memory_order_relaxed);
+    const size_t total_bytes = recent_admitted_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes
+        + recent_evicted_unused_bytes.load(std::memory_order_relaxed);
+
+    /// See `ADMISSION_WINDOW`.
+    const bool window_is_over = total_entries >= ADMISSION_WINDOW
+        || (total_entries >= ADMISSION_WINDOW_MIN_ENTRIES && total_bytes >= effective_max_size_in_bytes.load(std::memory_order_relaxed));
+    if (!window_is_over)
         return;
 
     /// Several threads can get here at once; each of them adjusts by what it takes out of the
     /// counters, which is a fair enough approximation.
-    const size_t window_admitted = recent_admitted.exchange(0, std::memory_order_relaxed);
-    const size_t window_evicted_unused = recent_evicted_unused.exchange(0, std::memory_order_relaxed);
-    if (window_admitted == 0)
+    recent_admitted.store(0, std::memory_order_relaxed);
+    recent_evicted_unused.store(0, std::memory_order_relaxed);
+    const size_t window_admitted_bytes = recent_admitted_bytes.exchange(0, std::memory_order_relaxed);
+    const size_t window_evicted_unused_bytes = recent_evicted_unused_bytes.exchange(0, std::memory_order_relaxed);
+    if (window_admitted_bytes == 0)
         return;
 
-    const double unused_ratio = static_cast<double>(window_evicted_unused) / static_cast<double>(window_admitted);
+    const double unused_ratio = static_cast<double>(window_evicted_unused_bytes) / static_cast<double>(window_admitted_bytes);
     UInt64 log2 = admission_log2.load(std::memory_order_relaxed);
     if (unused_ratio > 0.75 && log2 < MAX_ADMISSION_LOG2)
         admission_log2.store(log2 + 1, std::memory_order_relaxed);
@@ -535,7 +543,7 @@ size_t ColumnsCache::setManyImpl(
             ++entries_admitted;
         }
     }
-    accountAdmitted(entries_admitted);
+    accountAdmitted(entries_admitted, bytes_admitted);
 
     if (entries_resident)
         for (size_t entry_idx = 0; entry_idx < entries.size(); ++entry_idx)
@@ -553,7 +561,10 @@ void ColumnsCache::Shard::onEntryRemoval(size_t weight_loss, const MappedPtr & m
         return;
 
     if (!mapped->used.load(std::memory_order_relaxed))
+    {
         parent.recent_evicted_unused.fetch_add(1, std::memory_order_relaxed);
+        parent.recent_evicted_unused_bytes.fetch_add(weight_loss, std::memory_order_relaxed);
+    }
 
     /// Runs under the mutex of the shard; `index_mutex` is taken second, see `part_index`.
     std::lock_guard lock(parent.index_mutex);
@@ -731,6 +742,8 @@ void ColumnsCache::clearAll()
 
     recent_admitted.store(0, std::memory_order_relaxed);
     recent_evicted_unused.store(0, std::memory_order_relaxed);
+    recent_admitted_bytes.store(0, std::memory_order_relaxed);
+    recent_evicted_unused_bytes.store(0, std::memory_order_relaxed);
     admission_log2.store(0, std::memory_order_relaxed);
 
     /// A write that started before the stamp was advanced cannot land after this point:
