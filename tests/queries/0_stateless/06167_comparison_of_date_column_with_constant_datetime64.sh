@@ -8,19 +8,23 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # the conversion does not decrease, so the values that are less than the constant, equal to it and greater than it
 # are three ranges of the values of the type, and the column is compared with the two boundaries between them.
 # The result must be what the comparison of the converted column gives: for every date, in time zones where days
-# are skipped or start twice, for constants at the starts of such days and next to them, for every comparison
-# and both orders of the arguments.
+# are skipped or do not start at midnight, for constants at the starts of such days and next to them, for every
+# comparison and both orders of the arguments.
 
-# The number of rows where a comparison of the column `d` with the constant $1 differs from the same comparison
+# The test is one run of the client with few queries and few function calls in them: the time of a test
+# in the flaky check is the time of the analysis of its queries.
+
+# The number of rows where the comparisons of the column `d` with the constant $1 differ from the same comparisons
 # of the column converted in advance, `e`: the six comparisons, with the column on the left and on the right.
 function mismatches()
 {
-    local terms=""
+    local column="" converted=""
     for op in '=' '!=' '<' '<=' '>' '>='
     do
-        terms="${terms}((d ${op} $1) != (e ${op} $1)) + (($1 ${op} d) != ($1 ${op} e)) + "
+        column="${column}${column:+, }d ${op} $1, $1 ${op} d"
+        converted="${converted}${converted:+, }e ${op} $1, $1 ${op} e"
     done
-    echo "sum(${terms}0)"
+    echo "sum([${column}] != [${converted}])"
 }
 
 # The constants $3... of the scale $1 in the time zone $2 as `c1`, `c2`, ..., and the array of `mismatches` for them.
@@ -37,6 +41,47 @@ function constants_and_mismatches()
     echo "WITH ${constants} SELECT [${sums}] AS mismatches"
 }
 
+# Every date with the constants $3... of the scale $1 in the time zone $2. Nothing is printed unless a comparison
+# differs. `decreases` is what all of it relies on: the start of a day is not before the start of the previous day.
+function every_date()
+{
+    echo "SELECT '$2', $1, mismatches, decreases FROM
+        (
+            $(constants_and_mismatches "$@"), sum(e > next) AS decreases
+            FROM
+            (
+                SELECT
+                    toDate(number) AS d,
+                    toDateTime64(d, $1, '$2') AS e,
+                    toDateTime64(toDate(least(number + 1, 65535)), $1, '$2') AS next
+                FROM numbers(65536)
+            )
+        )
+        WHERE arraySum(mismatches) != 0 OR decreases != 0;"
+}
+
+# Pseudorandom values of `DateTime`, the ones next to a constant and the ends of the range,
+# with the constants $2... of the scale $1.
+function date_times()
+{
+    echo "SELECT $1, mismatches FROM
+        (
+            $(constants_and_mismatches "$1" UTC "${@:2}")
+            FROM
+            (
+                SELECT toDateTime(seconds, 'Asia/Kolkata') AS d, toDateTime64(d, $1, 'UTC') AS e
+                FROM
+                (
+                    SELECT intHash32(number) AS seconds FROM numbers(50000)
+                    UNION ALL SELECT toUInt32(1373760000 - 500 + number) FROM numbers(1000)
+                    UNION ALL SELECT toUInt32(number) FROM numbers(10)
+                    UNION ALL SELECT toUInt32(4294967295 - number) FROM numbers(10)
+                )
+            )
+        )
+        WHERE arraySum(mismatches) != 0;"
+}
+
 # How many values of `d` are less than the constant $1, equal to it and greater than it, with every comparison.
 function ranges()
 {
@@ -47,60 +92,39 @@ function ranges()
 
 {
     echo "SELECT 'Every date';"
-    # Nothing is printed unless a comparison differs. `decreases` is what all of it relies on:
-    # the start of a day is not before the start of the previous day.
     for time_zone in UTC Asia/Kolkata Pacific/Apia Pacific/Kiritimati America/Sao_Paulo Africa/Monrovia Asia/Tehran \
         Australia/Lord_Howe Europe/Moscow Etc/GMT+12 America/Havana Asia/Beirut
     do
-        # Every scale in `UTC`, the largest one in the rest of the time zones.
-        for scale in 0 3 9
-        do
-            if [ "$time_zone" != UTC ] && [ "$scale" != 9 ]; then continue; fi
-            echo "SELECT '${time_zone}', ${scale}, mismatches, decreases FROM
-                (
-                    $(constants_and_mismatches "$scale" "$time_zone" \
-                        '1900-01-01 00:00:00' '1969-12-31 23:59:59.999' '1970-01-01 00:00:00' '1970-01-01 14:00:00' \
-                        '1972-01-07 00:00:00' '1995-01-01 00:00:00' '2011-12-29 23:59:59.999' '2011-12-30 00:00:00' \
-                        '2011-12-30 12:00:00' '2011-12-31 00:00:00' '2013-07-14 00:00:00' '2013-07-14 00:00:00.001' \
-                        '2018-11-04 00:00:00' '2018-11-04 00:59:59.999' '2149-06-06 00:00:00' '2149-06-06 00:00:00.001' \
-                        '2200-01-01 00:00:00'),
-                        sum(e > next) AS decreases
-                    FROM
-                    (
-                        SELECT
-                            toDate(number) AS d,
-                            toDateTime64(d, ${scale}, '${time_zone}') AS e,
-                            toDateTime64(toDate(least(number + 1, 65535)), ${scale}, '${time_zone}') AS next
-                        FROM numbers(65536)
-                    )
-                )
-                WHERE arraySum(mismatches) != 0 OR decreases != 0;"
-        done
+        # The start of the first date, the start of the second date (the first two dates start together
+        # in the time zones to the east of UTC), the start of a usual date, a moment after it, the start of the last date.
+        constants=('1970-01-01 00:00:00' '1970-01-02 00:00:00' '2013-07-14 00:00:00' '2013-07-14 00:00:00.001' '2149-06-06 00:00:00')
+        case $time_zone in
+            # Before the first date and after the start of the last one.
+            UTC) constants+=('1900-01-01 00:00:00' '1969-12-31 23:59:59.999' '2149-06-06 00:00:00.001' '2200-01-01 00:00:00') ;;
+            # The day 2011-12-30 was skipped: it starts together with the next one.
+            Pacific/Apia) constants+=('2011-12-29 23:59:59.999' '2011-12-30 00:00:00' '2011-12-30 12:00:00' '2011-12-31 00:00:00') ;;
+            # The day 1994-12-31 was skipped.
+            Pacific/Kiritimati) constants+=('1994-12-31 12:00:00' '1995-01-01 00:00:00') ;;
+            # The day 2018-11-04 started at 01:00.
+            America/Sao_Paulo) constants+=('2018-11-04 00:00:00' '2018-11-04 00:59:59.999' '2018-11-04 01:00:00') ;;
+            # The day 1972-01-07 started at 00:30.
+            Africa/Monrovia) constants+=('1972-01-07 00:00:00' '1972-01-07 00:30:00') ;;
+        esac
+        every_date 9 "$time_zone" "${constants[@]}"
+    done
+    # The other scales.
+    for scale in 0 3
+    do
+        every_date "$scale" UTC '1970-01-01 00:00:00' '2013-07-14 00:00:00' '2149-06-06 00:00:00' '2200-01-01 00:00:00'
     done
 
     echo "SELECT 'DateTime';"
-    # Not every value: pseudorandom ones, the ones next to a constant and the ends of the range.
-    for scale in 0 3 9
+    date_times 9 '1900-01-01 00:00:00' '1969-12-31 23:59:59.999' '1970-01-01 00:00:00' '1970-01-01 00:00:00.001' \
+        '2013-07-13 23:59:59.999' '2013-07-14 00:00:00' '2013-07-14 00:00:00.001' '2106-02-07 06:28:14.999' \
+        '2106-02-07 06:28:15' '2106-02-07 06:28:15.001' '2106-02-07 06:28:16' '2200-01-01 00:00:00'
+    for scale in 0 3
     do
-        echo "SELECT ${scale}, mismatches FROM
-            (
-                $(constants_and_mismatches "$scale" UTC \
-                    '1900-01-01 00:00:00' '1969-12-31 23:59:59.999' '1970-01-01 00:00:00' '1970-01-01 00:00:00.001' \
-                    '2013-07-13 23:59:59.999' '2013-07-14 00:00:00' '2013-07-14 00:00:00.001' '2106-02-07 06:28:14.999' \
-                    '2106-02-07 06:28:15' '2106-02-07 06:28:15.001' '2106-02-07 06:28:16' '2200-01-01 00:00:00')
-                FROM
-                (
-                    SELECT toDateTime(seconds, 'Asia/Kolkata') AS d, toDateTime64(d, ${scale}, 'UTC') AS e
-                    FROM
-                    (
-                        SELECT intHash32(number) AS seconds FROM numbers(50000)
-                        UNION ALL SELECT toUInt32(1373760000 - 500 + number) FROM numbers(1000)
-                        UNION ALL SELECT toUInt32(number) FROM numbers(10)
-                        UNION ALL SELECT toUInt32(4294967295 - number) FROM numbers(10)
-                    )
-                )
-            )
-            WHERE arraySum(mismatches) != 0;"
+        date_times "$scale" '1970-01-01 00:00:00' '2013-07-14 00:00:00' '2106-02-07 06:28:15' '2200-01-01 00:00:00'
     done
 
     echo "SELECT 'The ranges';"
@@ -119,6 +143,9 @@ function ranges()
                 FROM (SELECT toUInt32(1373760000 - 500 + number) AS seconds FROM numbers(1000) UNION ALL SELECT 0 UNION ALL SELECT 4294967295)
             );"
     done
+    # Two dates that start together are both equal to the constant.
+    echo "WITH toDateTime64('2011-12-31 00:00:00', 9, 'Pacific/Apia') AS c
+        SELECT sum(d < c), sum(d = c), sum(d > c), sum(c != d), groupArrayIf(d, d = c) FROM (SELECT toDate(number) AS d FROM numbers(65536));"
 
     echo "SELECT 'Other forms of the arguments';"
     echo "WITH toDateTime64('2013-07-14 00:00:00', 7, 'UTC') AS c
