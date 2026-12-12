@@ -5,6 +5,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/RowSegmentation.h>
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/ReadHelpers.h>
 
@@ -309,8 +310,11 @@ static std::pair<bool, size_t> segmentationEngine(ReadBuffer & in, DB::Memory<> 
     bool need_more_data = true;
     size_t number_of_rows = 0;
 
+    RowSkipper row_skipper;
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
+        row_skipper.skip<>(in, memory, pos, number_of_rows, min_bytes, 1, max_rows);
+
         pos = find_first_symbols<'\n'>(pos, in.buffer().end());
         if (pos > in.buffer().end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
