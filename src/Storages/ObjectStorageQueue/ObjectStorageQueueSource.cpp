@@ -1515,7 +1515,7 @@ bool ObjectStorageQueueSource::FileIterator::isBlockedByForeignHeldFile(const st
     if (ordering_barriers_overflowed)
         return true;
 
-    if (foreign_held_files_per_domain.empty() && dropped_blocked_files_per_domain.empty())
+    if (foreign_held_files_per_domain.empty() && dropped_blocked_files_per_domain.empty() && blocked_files_per_domain.empty())
         return false;
 
     const auto domain = getOrderingDomain(path);
@@ -1529,7 +1529,21 @@ bool ObjectStorageQueueSource::FileIterator::isBlockedByForeignHeldFile(const st
     /// fresh listing pass lists that range again: the `processed` pointer of the domain would
     /// otherwise move past the dropped files and declare them processed forever.
     const auto dropped = dropped_blocked_files_per_domain.find(domain);
-    return dropped != dropped_blocked_files_per_domain.end() && dropped->second <= path;
+    if (dropped != dropped_blocked_files_per_domain.end() && dropped->second <= path)
+        return true;
+
+    /// A file retained behind a blocker is not processed yet, whether or not its blocker is still
+    /// registered: `recheckBlockedFilesForDomain` removes the last foreign-held barrier of the domain
+    /// before it queues the replays, and if queueing one of them throws, the file stays retained with
+    /// no barrier in front of it. A later file of the domain must not pass it: committing that file
+    /// would advance the `processed` pointer past the retained one and skip it forever. While the
+    /// blocker is registered, every retained file is above it, so this only adds the orphaned ones.
+    const auto blocked = blocked_files_per_domain.find(domain);
+    return blocked != blocked_files_per_domain.end()
+        && std::any_of(
+            blocked->second.begin(),
+            blocked->second.end(),
+            [&](const ObjectInfoPtr & object) { return object->getPath() < path; });
 }
 
 void ObjectStorageQueueSource::FileIterator::queueReplay(ObjectInfoPtr object, time_t due_time)
