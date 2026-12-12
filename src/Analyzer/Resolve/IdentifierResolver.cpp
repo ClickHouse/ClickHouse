@@ -1460,6 +1460,8 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
             {
                 JoinTreeReading reading = JoinTreeReading::ABSENT;
                 const IQueryTreeNode * source = nullptr;
+                /// The table expression (or the `ARRAY JOIN`) whose column binds the identifier, by any reading.
+                const IQueryTreeNode * column_source = nullptr;
             };
 
             const auto compare_options = IQueryTreeNode::CompareOptions{.compare_aliases = false};
@@ -1511,13 +1513,59 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                 return false;
             };
 
+            /** The side whose table expression the qualifier addresses by its alias, when the other side addresses it by
+              * a table name, as `choseSideByQualifierAliasFromJoin` decides for the lookup.
+              */
+            auto side_by_qualifier_alias = [&](const JoinTreeBinding & left, const JoinTreeBinding & right) -> std::optional<JoinTableSide>
+            {
+                if (identifier.isShort() || !left.column_source || !right.column_source)
+                    return {};
+
+                const auto & qualifier = identifier.front();
+                const bool allow_table_paths = outer_scope->context->getSettingsRef()[Setting::enable_table_namespaces];
+
+                auto addressed_by_alias = [&](const IQueryTreeNode * column_source)
+                {
+                    return column_source->hasAlias() && column_source->getAlias() == qualifier;
+                };
+
+                auto addressed_by_table_name = [&](const IQueryTreeNode * column_source)
+                {
+                    auto it = std::find_if(
+                        outer_scope->table_expression_node_to_data.begin(),
+                        outer_scope->table_expression_node_to_data.end(),
+                        [&](const auto & entry) { return entry.first.get() == column_source; });
+                    if (it == outer_scope->table_expression_node_to_data.end())
+                        return false;
+
+                    const size_t consumed = numberOfPartsMatchingTableName(identifier, 0, it->second.table_name, allow_table_paths);
+                    if (consumed > 0 && consumed < identifier.getPartsSize())
+                        return true;
+
+                    if (const auto * table_node = column_source->as<TableNode>())
+                        if (table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->cte_name == qualifier)
+                            return true;
+
+                    return false;
+                };
+
+                if (addressed_by_alias(left.column_source) && addressed_by_table_name(right.column_source))
+                    return JoinTableSide::Left;
+                if (addressed_by_alias(right.column_source) && addressed_by_table_name(left.column_source))
+                    return JoinTableSide::Right;
+                return {};
+            };
+
             std::function<JoinTreeBinding(const QueryTreeNodePtr &)> join_tree_reading = [&](const QueryTreeNodePtr & node) -> JoinTreeBinding
             {
                 if (!node)
                     return {};
 
-                /// Combines the readings of two sides of a `JOIN` (or of two consecutive tables of a `CROSS JOIN`).
-                auto combine_sides = [&](const JoinTreeBinding & left, const JoinTreeBinding & right, bool left_wins) -> JoinTreeBinding
+                /** Combines the readings of two sides of a `JOIN` (or of two consecutive tables of a `CROSS JOIN`), in the
+                  * order of the tie-breaks of `tryResolveIdentifierFromJoin`: a `USING` column, equal columns, the side
+                  * the qualifier addresses by its alias rather than by a table name, then `left_wins`.
+                  */
+                auto combine_sides = [&](const JoinTreeBinding & left, const JoinTreeBinding & right, bool left_wins, bool using_column = false) -> JoinTreeBinding
                 {
                     if (left.reading == JoinTreeReading::AMBIGUOUS || right.reading == JoinTreeReading::AMBIGUOUS)
                         return {JoinTreeReading::AMBIGUOUS, nullptr};
@@ -1525,7 +1573,11 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                         return right;
                     if (right.reading == JoinTreeReading::ABSENT)
                         return left;
-                    if (left_wins || sides_bind_equal_columns(left, right))
+                    if (using_column || sides_bind_equal_columns(left, right))
+                        return left;
+                    if (auto side = side_by_qualifier_alias(left, right))
+                        return *side == JoinTableSide::Left ? left : right;
+                    if (left_wins)
                         return left;
                     return {JoinTreeReading::AMBIGUOUS, nullptr};
                 };
@@ -1566,6 +1618,7 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                     }
 
                     bool left_wins = prefer_left_table || sides_are_equated_inner_join_keys(*join_node, left, right);
+                    bool binds_using_column = false;
                     if (join_node->isUsingJoinExpression())
                     {
                         if (const auto * using_list = join_node->getJoinExpression()->as<ListNode>())
@@ -1574,12 +1627,12 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                             {
                                 const auto * using_column = using_node->as<ColumnNode>();
                                 if (using_column && using_column->getColumnName() == identifier.front())
-                                    left_wins = true;
+                                    binds_using_column = true;
                             }
                         }
                     }
 
-                    return combine_sides(left, right, left_wins);
+                    return combine_sides(left, right, left_wins, binds_using_column);
                 }
 
                 if (const auto * cross_join_node = node->as<CrossJoinNode>())
@@ -1622,9 +1675,9 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                         switch (outerReadingOfType(type, identifier_lookup))
                         {
                             case OuterReading::READABLE:
-                                return {JoinTreeReading::READABLE, source};
+                                return {JoinTreeReading::READABLE, source, node.get()};
                             case OuterReading::BLOCKS:
-                                return {JoinTreeReading::BLOCKS, source};
+                                return {JoinTreeReading::BLOCKS, source, node.get()};
                             case OuterReading::ABSENT:
                                 break;
                         }
@@ -1726,9 +1779,9 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                 switch (reading)
                 {
                     case OuterReading::READABLE:
-                        return {JoinTreeReading::READABLE, source};
+                        return {JoinTreeReading::READABLE, source, node.get()};
                     case OuterReading::BLOCKS:
-                        return {JoinTreeReading::BLOCKS, source};
+                        return {JoinTreeReading::BLOCKS, source, node.get()};
                     case OuterReading::ABSENT:
                         return {};
                 }
