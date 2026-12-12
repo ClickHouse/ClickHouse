@@ -8,6 +8,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/Regexps.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Common/StringUtils.h>
@@ -104,7 +105,7 @@ public:
         return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         Generator generator{};
         /// Only generators that opt in (currently `ExtractAllImpl`) take the JIT compile-count threshold.
@@ -112,6 +113,9 @@ public:
             generator.init(arguments, max_substrings_includes_remaining_string, regexp_jit_min_count);
         else
             generator.init(arguments, max_substrings_includes_remaining_string);
+
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
 
         const auto & array_argument = arguments[generator.strings_argument_position];
 
@@ -162,6 +166,7 @@ public:
                     current_dst_strings_offset += token_size;
                     res_strings_offsets.push_back(current_dst_strings_offset);
                     ++j;
+                    budget.charge(token_size);
                 }
 
                 current_dst_offset += j;
@@ -173,16 +178,20 @@ public:
         if (col_str_const)
         {
             String src = col_str_const->getValue<String>();
-            Array dst;
 
             generator.set(src.data(), src.data() + src.size());
             Pos token_begin = nullptr;
             Pos token_end = nullptr;
 
             while (generator.get(token_begin, token_end))
-                dst.push_back(String(token_begin, token_end - token_begin));
+            {
+                res_strings.insertData(token_begin, token_end - token_begin);
+                budget.charge(token_end - token_begin);
+            }
+            res_offsets.push_back(res_strings.size());
 
-            return result_type->createColumnConst(col_str_const->size(), dst);
+            return ColumnConst::create(
+                ColumnArray::create(std::move(res_strings_column), std::move(res_offsets_column)), col_str_const->size());
         }
         throw Exception(
             ErrorCodes::ILLEGAL_COLUMN,
