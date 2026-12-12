@@ -101,6 +101,7 @@ namespace FailPoints
     extern const char object_storage_queue_fail_after_insert[];
     extern const char object_storage_queue_fail_startup[];
     extern const char object_storage_queue_pause_after_commit[];
+    extern const char object_storage_queue_pause_before_wait_retry_check[];
     extern const char object_storage_queue_pause_in_direct_select[];
 }
 
@@ -132,6 +133,7 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsBool parallel_inserts;
     extern const ObjectStorageQueueSettingsUInt64 buckets;
     extern const ObjectStorageQueueSettingsUInt64 tracked_file_ttl_sec;
+    extern const ObjectStorageQueueSettingsUInt64 failed_files_ttl_sec;
     extern const ObjectStorageQueueSettingsUInt64 tracked_files_limit;
     extern const ObjectStorageQueueSettingsString last_processed_path;
     extern const ObjectStorageQueueSettingsUInt64 loading_retries;
@@ -1586,6 +1588,7 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
     "after_processing",
     "tracked_files_limit",
     "tracked_file_ttl_sec",
+    "failed_files_ttl_sec",
     "polling_min_timeout_ms",
     "polling_max_timeout_ms",
     "polling_backoff_ms",
@@ -2235,6 +2238,7 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     settings[ObjectStorageQueueSetting::partition_regex] = table_metadata.partition_regex;
     settings[ObjectStorageQueueSetting::partition_component] = table_metadata.partition_component;
     settings[ObjectStorageQueueSetting::tracked_file_ttl_sec] = table_metadata.tracked_files_ttl_sec;
+    settings[ObjectStorageQueueSetting::failed_files_ttl_sec] = table_metadata.failed_files_ttl_sec;
     settings[ObjectStorageQueueSetting::tracked_files_limit] = table_metadata.tracked_files_limit;
     settings[ObjectStorageQueueSetting::buckets] = table_metadata.buckets;
 
@@ -2404,21 +2408,178 @@ void StorageObjectStorageQueue::waitForPathToBeProcessed(
 
     LOG_DEBUG(log, "Waiting for path '{}' to be processed by {}", path, getStorageID().getNameForLogs());
 
+    enum class VerifyOutcome : uint8_t
+    {
+        ConfirmedUnclaimed,
+        ActiveProcessingClaim,
+        RetryStateCheck,
+    };
+
+    const auto & processing_node_path = file_metadata->getProcessingPath();
+    auto verify_exhausted_retriable_unclaimed = [&](const Coordination::Stat & retriable_stat) -> VerifyOutcome
+    {
+        if (is_exclusive || processing_node_path.empty() || failed_node_path.empty())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Unexpected retriable marker verification for path '{}' (is_exclusive={})",
+                path, is_exclusive);
+
+        if (retriable_stat.version < 0 || retriable_stat.czxid < 0)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Invalid retriable marker stat (version={}, czxid={}) for path '{}'",
+                retriable_stat.version, retriable_stat.czxid, path);
+
+        const auto retriable_path = failed_node_path + ".retriable";
+
+        Coordination::Requests requests;
+        Coordination::Responses responses;
+        Coordination::Error code = {};
+        bool post_check_matched = true;
+        ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
+        {
+            auto zk_client = metadata->getZooKeeper();
+            requests.clear();
+            responses.clear();
+            post_check_matched = true;
+
+            const bool use_check_stat = zk_client->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT);
+            if (use_check_stat)
+            {
+                Coordination::Stat expected_stat{
+                    .czxid = retriable_stat.czxid,
+                    .mzxid = -1,
+                    .ctime = -1,
+                    .mtime = -1,
+                    .version = retriable_stat.version,
+                    .cversion = -1,
+                    .aversion = -1,
+                    .ephemeralOwner = -1,
+                    .dataLength = -1,
+                    .numChildren = -1,
+                    .pzxid = -1,
+                };
+                requests.push_back(zkutil::makeCheckRequest(
+                    retriable_path, retriable_stat.version, /* not_exists = */ false, expected_stat));
+            }
+            else
+            {
+                requests.push_back(zkutil::makeCheckRequest(retriable_path, retriable_stat.version));
+            }
+            zkutil::addCheckNotExistsRequest(requests, *zk_client, processing_node_path);
+            zkutil::addCheckNotExistsRequest(requests, *zk_client, failed_node_path);
+
+            code = zk_client->tryMulti(requests, responses);
+
+            /// Without `CHECK_STAT`, Keeper/ZooKeeper `Check` only validates `version` and not `czxid`.
+            /// Probe on the exact same session immediately after `ZOK` so per-session FIFO ordering
+            /// places this read after `tryMulti`: seeing matching `czxid` (unique per node creation) and
+            /// monotonic `version` both before and after `tryMulti` proves `.retriable` was never
+            /// deleted and recreated (no ABA) across the interval `[T_read, T_multi, T_post]`.
+            if (code == Coordination::Error::ZOK && !use_check_stat)
+            {
+                Coordination::Stat post_stat;
+                post_stat.czxid = -1;
+                post_stat.version = -1;
+                post_check_matched = zk_client->exists(retriable_path, &post_stat)
+                    && post_stat.czxid == retriable_stat.czxid
+                    && post_stat.version == retriable_stat.version;
+            }
+        });
+
+        if (code == Coordination::Error::ZOK)
+            return post_check_matched ? VerifyOutcome::ConfirmedUnclaimed : VerifyOutcome::RetryStateCheck;
+
+        if (code == Coordination::Error::ZNONODE || code == Coordination::Error::ZBADVERSION)
+            return VerifyOutcome::RetryStateCheck;
+
+        if (code == Coordination::Error::ZNODEEXISTS)
+        {
+            const size_t failed_idx = zkutil::getFailedOpIndex(code, responses);
+            if (failed_idx < requests.size())
+            {
+                const auto & failed_path = requests[failed_idx]->getPath();
+                if (failed_path == processing_node_path)
+                    return VerifyOutcome::ActiveProcessingClaim;
+                if (failed_path == failed_node_path)
+                    return VerifyOutcome::RetryStateCheck;
+            }
+        }
+
+        zkutil::KeeperMultiException::check(code, requests, responses);
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Unexpected Keeper multi error ({}) for path '{}'",
+            code, path);
+    };
+
+    /// Check whether the path has already reached a terminal `Processed` or `Failed` outcome
+    /// without mutating Keeper metadata. When only a live `.retriable` marker appears exhausted,
+    /// linearize the check against `processing_node_path`, `failed_node_path`, and the exact
+    /// `.retriable` node identity (`czxid` and `version`) in a Keeper transaction before reporting `ABORTED`.
+    auto check_path_state = [&]() -> bool
+    {
+        constexpr size_t max_consistent_check_attempts = 8;
+        for (size_t attempt = 0; attempt < max_consistent_check_attempts; ++attempt)
+        {
+            std::string failure_message;
+            UInt64 keeper_retries = 0;
+            bool is_terminal = false;
+            Coordination::Stat retriable_stat;
+            retriable_stat.czxid = -1;
+            retriable_stat.version = -1;
+            const auto state = file_metadata->getPathState(
+                failure_message, &keeper_retries, &is_terminal, &retriable_stat);
+            if (state == ObjectStorageQueueIFileMetadata::PathState::Processed)
+            {
+                LOG_DEBUG(log, "Path '{}' has been processed by {}", path, getStorageID().getNameForLogs());
+                return true;
+            }
+            FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_before_wait_retry_check);
+            if (state != ObjectStorageQueueIFileMetadata::PathState::Failed)
+                return false;
+
+            if (is_terminal)
+                throw Exception(ErrorCodes::ABORTED,
+                    "Path '{}' failed to be processed by {}: {}",
+                    path, getStorageID().getNameForLogs(), failure_message);
+
+            if (keeper_retries < metadata->getTableMetadata().loading_retries.load())
+                return false;
+
+            /// Fast read-only precheck so active retry waits do not issue a Raft multi transaction each cycle.
+            if (!is_exclusive && !processing_node_path.empty())
+            {
+                bool processing_exists = false;
+                ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
+                {
+                    processing_exists = metadata->getZooKeeper()->exists(processing_node_path);
+                });
+                if (processing_exists)
+                    return false;
+            }
+
+            switch (verify_exhausted_retriable_unclaimed(retriable_stat))
+            {
+                case VerifyOutcome::ConfirmedUnclaimed:
+                    if (keeper_retries < metadata->getTableMetadata().loading_retries.load())
+                        return false;
+                    throw Exception(ErrorCodes::ABORTED,
+                        "Path '{}' failed to be processed by {}: {}",
+                        path, getStorageID().getNameForLogs(), failure_message);
+                case VerifyOutcome::ActiveProcessingClaim:
+                    return false;
+                case VerifyOutcome::RetryStateCheck:
+                    break;
+            }
+        }
+        return false;
+    };
+
     /// Check terminal state first — if the file is already processed or permanently
     /// failed, return or throw immediately regardless of dependency/streaming guards.
-    {
-        std::string failure_message;
-        const auto state = file_metadata->getPathState(failure_message);
-        if (state == ObjectStorageQueueIFileMetadata::PathState::Processed)
-        {
-            LOG_DEBUG(log, "Path '{}' has been processed by {}", path, getStorageID().getNameForLogs());
-            return;
-        }
-        if (state == ObjectStorageQueueIFileMetadata::PathState::Failed)
-            throw Exception(ErrorCodes::ABORTED,
-                "Path '{}' failed to be processed by {}: {}",
-                path, getStorageID().getNameForLogs(), failure_message);
-    }
+    if (check_path_state())
+        return;
 
     auto event = std::make_shared<Poco::Event>();
 
@@ -2495,20 +2656,8 @@ void StorageObjectStorageQueue::waitForPathToBeProcessed(
             });
         }
 
-        std::string failure_message;
-        const auto state = file_metadata->getPathState(failure_message);
-
-        if (state == ObjectStorageQueueIFileMetadata::PathState::Processed)
-        {
-            LOG_DEBUG(log, "Path '{}' has been processed by {}", path, getStorageID().getNameForLogs());
+        if (check_path_state())
             return;
-        }
-        if (state == ObjectStorageQueueIFileMetadata::PathState::Failed)
-        {
-            throw Exception(ErrorCodes::ABORTED,
-                "Path '{}' failed to be processed by {}: {}",
-                path, getStorageID().getNameForLogs(), failure_message);
-        }
 
         constexpr UInt64 watch_timeout_ms = 1000;
         event->tryWait(watch_timeout_ms);
