@@ -326,15 +326,16 @@ public:
         Int64 attained = request->scheduling.state->attained_cost.load(std::memory_order_relaxed);
         request->scheduling.key = {levelOf(attained), next_seq++};
         requests.insert(*request);
+        pending_recheck.push_back(*request);
     }
 
     ResourceRequest * pop() override
     {
-        // Lazy re-keying: a request's stored level (levelOf(attained) at enqueue) only goes stale
-        // too LOW as the query's other requests accrue service. On pop, if the front request's true
-        // level (from current attained) exceeds its key, re-key and defer it; otherwise serve it.
-        // Restores bucketed LAS when a query has several requests queued at once (IO), a no-op with
-        // one (CPU). Bounded to ~log2(total_service) re-keys per request; the FIFO tie-break is kept.
+        // Upward-only front re-keying cannot discover a request hidden in a
+        // stale higher bucket after a negative real-vs-estimate correction.
+        // Refresh a bounded rotating sample before choosing the front.
+        refreshDownwardCorrections();
+        // The original front recheck still handles upward service changes.
         while (!requests.empty())
         {
             auto it = requests.begin();
@@ -351,6 +352,7 @@ public:
                 continue;
             }
             requests.erase(it);
+            pending_recheck.erase(pending_recheck.iterator_to(*request));
             // attained_cost is charged generically in RequestQueue::dequeueRequest.
             return request;
         }
@@ -362,21 +364,26 @@ public:
         if (!request->scheduling_hook.is_linked())
             return false;
         requests.erase(requests.iterator_to(*request));
+        pending_recheck.erase(pending_recheck.iterator_to(*request));
         return true;
     }
 
     ResourceRequest * popWorst() override
     {
+        refreshDownwardCorrections();
         if (requests.empty())
             return nullptr;
         auto it = std::prev(requests.end());
         ResourceRequest * request = &*it;
         requests.erase(it);
+        pending_recheck.erase(pending_recheck.iterator_to(*request));
         return request;
     }
 
     void pullAll(ResourceRequest::EnqueuedList & out) noexcept override
     {
+        // Release the list hook before using it for the migration list.
+        pending_recheck.clear();
         while (!requests.empty())
         {
             ResourceRequest & request = *requests.begin();
@@ -388,12 +395,36 @@ public:
     void reset() noexcept override
     {
         chassert(requests.empty());
+        chassert(pending_recheck.empty());
         next_seq = 0;
     }
 
     [[nodiscard]] bool empty() const override { return requests.empty(); }
 
 private:
+    /// Reuse the otherwise idle enqueued_hook in LAS. New arrivals join the
+    /// back, so a still-pending request cannot be skipped forever by arrivals.
+    /// At most eight candidates are inspected per selection. This bounds
+    /// overhead and correction lag in selections, not wall-clock time.
+    void refreshDownwardCorrections()
+    {
+        constexpr size_t recheck_budget = 8;
+        const size_t n = std::min(recheck_budget, pending_recheck.size());
+        for (size_t i = 0; i < n; ++i)
+        {
+            auto & request = pending_recheck.front();
+            pending_recheck.pop_front();
+            pending_recheck.push_back(request);
+            const UInt32 real_level = levelOf(request.scheduling.state->attained_cost.load(std::memory_order_relaxed));
+            if (real_level < request.scheduling.key.first)
+            {
+                requests.erase(requests.iterator_to(request));
+                request.scheduling.key.first = real_level;
+                requests.insert(request);
+            }
+        }
+    }
+
     /// Internal per-resource quantum used as the bucketing unit (not exposed as a SQL setting).
     static ResourceCost baseQuantum(CostUnit unit_)
     {
@@ -430,6 +461,7 @@ private:
     const ResourceCost base;
     UInt64 next_seq = 0;
     Set requests;
+    ResourceRequest::EnqueuedList pending_recheck;
 };
 
 /// `priority` — strict priority by the query's `workload_priority` setting. Lower value = higher
