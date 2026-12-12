@@ -30,6 +30,7 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
 #include <IO/ConnectionTimeouts.h>
+#include <Analyzer/Utils.h>
 #include <Columns/ColumnString.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -191,16 +192,22 @@ IndexAnalysisPartsRanges getIndexAnalysisFromReplicaSync(const LoggerPtr & logge
     return res;
 }
 
-ASTPtr getFilterAST(const ActionsDAG & filter_actions_dag, const NameSet & indexes_column_names, ContextMutablePtr & context, Tables * external_tables)
+ASTPtr getFilterAST(
+    const ActionsDAG & filter_actions_dag, const NameSet & indexes_column_names, ContextMutablePtr & context, Tables * external_tables,
+    size_t num_servers)
 {
+    SetsToSend sets{.send = areInAndJoinMadeGlobal(context->getSettingsRef())};
     ASTPtr predicate = tryBuildAdditionalFilterAST(filter_actions_dag,
         /*projection_names=*/ indexes_column_names,
         /*execution_name_to_projection_query_tree=*/ {},
         /*external_tables=*/ external_tables,
-        context);
-    if (!predicate)
-        return nullptr;
+        context,
+        /*dropped_conjuncts=*/ nullptr,
+        /*convert_sets_from_subqueries=*/ true,
+        sets.send ? &sets : nullptr);
 
+    if (predicate && sets.send)
+        sets.addTables(predicate, *external_tables, context->getSettingsRef(), num_servers);
     return predicate;
 }
 
@@ -249,7 +256,7 @@ public:
 
         ASTPtr filter_ast;
         if (filter_actions_dag)
-            filter_ast = getFilterAST(*filter_actions_dag, indexes_column_names, execution_context, &external_tables);
+            filter_ast = getFilterAST(*filter_actions_dag, indexes_column_names, execution_context, &external_tables, remote_replicas);
 
         if (filter_ast && sampling_filter)
             filter_ast = makeASTForLogicalAnd({filter_ast, sampling_filter});
