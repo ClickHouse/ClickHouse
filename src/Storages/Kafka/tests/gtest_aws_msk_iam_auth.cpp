@@ -9,6 +9,7 @@
 #include <IO/S3/Credentials.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_unset_environment_variable.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/scope_guard.h>
 #include <IO/S3Defines.h>
 #include <Poco/Util/MapConfiguration.h>
@@ -226,7 +227,7 @@ public:
     AwsEnvironmentVariableScope(const char * name, bool hide)
     {
         name_ = name;
-        const char * current = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+        const char * current = clickhouseGetEnv(name);
         had_value_ = current != nullptr;
         saved_value_ = had_value_ ? std::string(current) : std::string();
         if (hide)

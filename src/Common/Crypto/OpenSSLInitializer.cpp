@@ -1,4 +1,5 @@
 #include <Common/Crypto/OpenSSLInitializer.h>
+#include <base/clickhouseGetEnv.h>
 
 #include "config.h"
 
@@ -56,7 +57,7 @@ void OpenSSLInitializer::initialize()
         ///
         /// 'legacy' provider may be disabled in system config,
         /// but we're compiling it statically in the binary, so it must be loadable in any case.
-        const char * env_openssl_conf = getenv("OPENSSL_CONF"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_openssl_conf = clickhouseGetEnv("OPENSSL_CONF");
         if (env_openssl_conf)
         {
             openssl_flags |= OPENSSL_INIT_LOAD_CONFIG;

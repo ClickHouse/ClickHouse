@@ -2,6 +2,7 @@
 
 #if USE_AWS_S3
 
+#include <base/clickhouseGetEnv.h>
 #include <Common/NoDumpAllocator.h>
 #include <Common/StringUtils.h>
 #include <IO/ReadBufferFromFile.h>
@@ -242,7 +243,7 @@ ProfileConfig ProfileConfig::load(const String & path, bool is_config_file)
 
 String getEnvironmentVariable(const char * name)
 {
-    const char * value = std::getenv(name); /// NOLINT(concurrency-mt-unsafe): the environment is not changed after the start.
+    const char * value = clickhouseGetEnv(name);
     return value ? String(value) : String{};
 }
 

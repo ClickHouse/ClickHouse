@@ -7,6 +7,7 @@
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/GlueCatalog.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <base/clickhouseGetEnv.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_unset_environment_variable.h>
 #include <Poco/JSON/Parser.h>
@@ -252,7 +253,7 @@ class ScopedEnvironmentVariable
 public:
     ScopedEnvironmentVariable(const char * name_, std::optional<std::string> value) : name(name_)
     {
-        if (const char * current = ::getenv(name)) /// NOLINT(concurrency-mt-unsafe)
+        if (const char * current = clickhouseGetEnv(name))
             previous = current;
         set(value);
     }

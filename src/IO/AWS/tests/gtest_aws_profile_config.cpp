@@ -7,6 +7,7 @@
 #include <IO/AWS/HTTPClient.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/scope_guard.h>
 #include <Common/tests/gtest_unset_environment_variable.h>
 
@@ -29,7 +30,7 @@ class ScopedEnvironmentVariable
 public:
     ScopedEnvironmentVariable(const char * name_, std::optional<String> value) : name(name_)
     {
-        if (const char * current = ::getenv(name)) /// NOLINT(concurrency-mt-unsafe)
+        if (const char * current = clickhouseGetEnv(name))
             previous = current;
         set(value);
     }

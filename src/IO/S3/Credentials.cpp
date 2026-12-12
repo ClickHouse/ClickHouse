@@ -8,6 +8,7 @@
 #include <Common/NoDumpAllocator.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/EnumReflection.h>
+#include <base/clickhouseGetEnv.h>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <Server/CloudPlacementInfo.h>
@@ -527,11 +528,11 @@ std::pair<SecretString, int> AWSEC2MetadataClient::getEC2MetadataToken() const
 static String getAWSMetadataEndpoint()
 {
     auto logger = getLogger("AWSEC2InstanceProfileConfigLoader");
-    const char * endpoint_env = std::getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT"); // NOLINT(concurrency-mt-unsafe)
+    const char * endpoint_env = clickhouseGetEnv("AWS_EC2_METADATA_SERVICE_ENDPOINT");
     String ec2_metadata_service_endpoint = endpoint_env ? endpoint_env : "";
     if (ec2_metadata_service_endpoint.empty())
     {
-        const char * mode_env = std::getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE"); // NOLINT(concurrency-mt-unsafe)
+        const char * mode_env = clickhouseGetEnv("AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE");
         String ec2_metadata_service_endpoint_mode = mode_env ? mode_env : "";
         if (ec2_metadata_service_endpoint_mode.empty())
         {
@@ -1211,7 +1212,7 @@ bool SSOCredentialsProvider::writeSessionTokenFile(const String & session_name, 
     {
         /// The descriptor is still ours if the constructor of `WriteBufferFromFile` threw before taking it.
         if (fd >= 0)
-            ::close(fd);
+            [[maybe_unused]] int err = ::close(fd);
         /// Not to leave the secrets in a file that nobody reads.
         ::unlink(temporary_path.c_str());
         throw;
@@ -1468,7 +1469,7 @@ public:
         /// The values go straight into the credentials, so that the secrets get no copies in ordinary memory.
         const auto get = [](const char * name) -> std::string_view
         {
-            const char * value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+            const char * value = clickhouseGetEnv(name);
             return value ? std::string_view(value) : std::string_view();
         };
 
