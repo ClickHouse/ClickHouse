@@ -1,10 +1,13 @@
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Core/SortCursor.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
+#include <Common/HashTable/HashMap.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/PODArray.h>
 #include <Common/iota.h>
 #include <Common/logger_useful.h>
@@ -98,10 +101,16 @@ bool compareWithThreshold(const ColumnRawPtrs & raw_block_columns, size_t min_bl
 }
 
 TopKThresholdCollector::TopKThresholdCollector(
-    TopKThresholdTrackerPtr tracker_, const SortColumnDescription & description_, size_t limit_)
+    TopKThresholdTrackerPtr tracker_,
+    const SortColumnDescription & description_,
+    size_t limit_,
+    ColumnNumbers group_columns_,
+    UInt64 group_length_)
     : tracker(std::move(tracker_))
     , description(description_)
     , limit(limit_)
+    , group_columns(std::move(group_columns_))
+    , group_length(group_length_)
 {
     chassert(tracker);
     chassert(limit > 0);
@@ -128,80 +137,170 @@ int TopKThresholdCollector::compare(const IColumn & lhs, size_t lhs_row, const I
     return description.direction * lhs.compareAt(lhs_row, rhs_row, rhs, description.nulls_direction);
 }
 
-void TopKThresholdCollector::add(const IColumn & sorted, size_t rows)
+ColumnPtr TopKThresholdCollector::getBoundary()
 {
-    rows = std::min(rows, limit);
+    std::lock_guard lock(mutex);
+    return boundary;
+}
+
+void TopKThresholdCollector::removeValues()
+{
+    ColumnPtr kept;
+    PaddedPODArray<UInt32> kept_groups;
+    if (group_length)
+        kept = takeGroupValues(kept_groups);
+    else
+        kept = std::move(values);
+
+    IColumn::Permutation perm;
+    if (kept->size() >= limit)
+    {
+        auto direction = description.direction == -1 ? IColumn::PermutationSortDirection::Descending
+                                                     : IColumn::PermutationSortDirection::Ascending;
+        if (description.collator)
+            kept->getPermutationWithCollation(
+                *description.collator, direction, IColumn::PermutationSortStability::Unstable, limit, description.nulls_direction, perm);
+        else
+            kept->getPermutation(direction, IColumn::PermutationSortStability::Unstable, limit, description.nulls_direction, perm);
+
+        kept = kept->permute(perm, limit);
+
+        Field value;
+        kept->get(limit - 1, value);
+        tracker->testAndSet(value);
+        boundary = kept->cut(limit - 1, 1);
+        boundary_version.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    if (group_length)
+    {
+        values = kept->cloneEmpty();
+        values->reserve(2 * limit);
+        for (size_t row = 0; row < kept->size(); ++row)
+            addToGroup(*kept, row, kept_groups[perm.empty() ? row : perm[row]]);
+    }
+    else
+        values = IColumn::mutate(std::move(kept));
+    rows_after_remove = values->size();
+}
+
+void TopKThresholdCollector::add(const IColumn & sorted, const Block & sorted_block, const IColumn * last_boundary)
+{
+    size_t rows = sorted.size();
+
+    /// Only values before the published one can change it; `sorted` is sorted, so they are a prefix of it.
+    if (last_boundary)
+    {
+        size_t lo = 0;
+        size_t hi = rows;
+        while (lo < hi)
+        {
+            size_t mid = lo + (hi - lo) / 2;
+            if (compare(sorted, mid, *last_boundary, 0) < 0)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        rows = lo;
+    }
     if (rows == 0)
         return;
 
-    MutableColumnPtr to_merge;
+    PaddedPODArray<UInt32> groups;
+    if (group_length)
     {
-        std::lock_guard lock(mutex);
-
-        /// Only values before the published one can change it; `sorted` is sorted, so they are a prefix of it.
-        if (boundary)
+        /// `LimitByGroupFilter` groups by these columns, so rows of one of its groups have one hash here.
+        groups.assign(rows, WEAK_HASH32_INITIAL_VALUE);
+        for (size_t position : group_columns)
         {
-            size_t lo = 0;
-            size_t hi = rows;
-            while (lo < hi)
-            {
-                size_t mid = lo + (hi - lo) / 2;
-                if (compare(sorted, mid, *boundary, 0) < 0)
-                    lo = mid + 1;
-                else
-                    hi = mid;
-            }
-            rows = lo;
-            if (rows == 0)
-                return;
+            auto column = removeSpecialRepresentations(sorted_block.getByPosition(position).column->convertToFullColumnIfConst());
+            replaceNegativeZeros(column)->computeHashInto(0, rows, groups.data(), false);
         }
+    }
 
-        if (!values)
-            values = sorted.cloneEmpty();
+    if (!last_boundary)
+        mutex.lock();
+    else if (!mutex.try_lock())
+        return;
+    std::lock_guard lock(mutex, std::adopt_lock);
+
+    /// An exception like `MEMORY_LIMIT_EXCEEDED` can leave the groups inconsistent while other streams still add
+    /// values. The collector then stays `failed` and adds no more values.
+    if (failed)
+        return;
+    failed = true;
+
+    if (!values)
+        values = sorted.cloneEmpty();
+
+    if (group_length)
+    {
+        for (size_t row = 0; row < rows; ++row)
+            addToGroup(sorted, row, groups[row]);
+    }
+    else
         values->insertRangeFrom(sorted, 0, rows);
 
-        if (merging || values->size() < limit + (boundary ? 1 : 0))
-            return;
+    bool has_new_boundary = values->size() - replaced_rows >= limit && values->size() >= rows_after_remove + limit;
+    if (has_new_boundary || replaced_rows >= std::max<size_t>(limit, 1024))
+        removeValues();
 
-        to_merge = std::move(values);
-        values = to_merge->cloneEmpty();
-        merging = true;
-    }
+    failed = false;
+}
 
-    auto direction = description.direction == -1 ? IColumn::PermutationSortDirection::Descending
-                                                 : IColumn::PermutationSortDirection::Ascending;
-    while (to_merge)
+void TopKThresholdCollector::addToGroup(const IColumn & source, size_t source_row, UInt32 group)
+{
+    GroupSlots::LookupResult it = nullptr;
+    bool inserted = false;
+    group_slots.emplace(group, it, inserted);
+    if (inserted)
     {
-        IColumn::Permutation perm;
-        if (description.collator)
-            to_merge->getPermutationWithCollation(
-                *description.collator, direction, IColumn::PermutationSortStability::Unstable, limit, description.nulls_direction, perm);
-        else
-            to_merge->getPermutation(direction, IColumn::PermutationSortStability::Unstable, limit, description.nulls_direction, perm);
-
-        ColumnPtr best = to_merge->permute(perm, limit);
-
-        Field value;
-        best->get(limit - 1, value);
-        tracker->testAndSet(value);
-
-        std::lock_guard lock(mutex);
-        size_t added_meanwhile = values->size();
-        values->insertRangeFrom(*best, 0, limit);
-        boundary = best->cut(limit - 1, 1);
-
-        /// Other threads did not merge what they added meanwhile because `merging` was set.
-        if (added_meanwhile)
-        {
-            to_merge = std::move(values);
-            values = to_merge->cloneEmpty();
-        }
-        else
-        {
-            to_merge = nullptr;
-            merging = false;
-        }
+        it->getMapped() = static_cast<UInt32>(slot_rows.size() / group_length);
+        slot_rows.resize(slot_rows.size() + group_length);
+        slot_counts.push_back(0);
     }
+
+    UInt32 * rows = &slot_rows[it->getMapped() * group_length];
+    UInt32 & count = slot_counts[it->getMapped()];
+    if (count < group_length)
+        rows[count++] = static_cast<UInt32>(values->size());
+    else
+    {
+        size_t last = 0;
+        for (size_t i = 1; i < group_length; ++i)
+            if (compare(*values, rows[i], *values, rows[last]) > 0)
+                last = i;
+
+        if (compare(source, source_row, *values, rows[last]) >= 0)
+            return;
+        rows[last] = static_cast<UInt32>(values->size());
+        ++replaced_rows;
+    }
+
+    values->insertFrom(source, source_row);
+    value_groups.push_back(group);
+}
+
+ColumnPtr TopKThresholdCollector::takeGroupValues(PaddedPODArray<UInt32> & groups)
+{
+    IColumn::Permutation rows;
+    rows.reserve(values->size() - replaced_rows);
+    for (size_t slot = 0; slot < slot_counts.size(); ++slot)
+        for (size_t i = 0; i < slot_counts[slot]; ++i)
+            rows.push_back(slot_rows[slot * group_length + i]);
+
+    groups.resize(rows.size());
+    for (size_t i = 0; i < rows.size(); ++i)
+        groups[i] = value_groups[rows[i]];
+    ColumnPtr kept = values->permute(rows, rows.size());
+
+    values = nullptr;
+    value_groups.clear();
+    group_slots.clear();
+    slot_rows.clear();
+    slot_counts.clear();
+    replaced_rows = 0;
+    return kept;
 }
 
 PartialSortingTransform::PartialSortingTransform(
@@ -272,10 +371,19 @@ void PartialSortingTransform::transform(Chunk & chunk)
     sortBlock(block, description, limit);
 
     if (threshold_collector && block.rows())
-        threshold_collector->add(
-            *removeSpecialRepresentations(
-                block.safeGetByPosition(description_with_positions[0].column_number).column->convertToFullColumnIfConst()),
-            block.rows());
+    {
+        auto sorted = removeSpecialRepresentations(
+            block.safeGetByPosition(description_with_positions[0].column_number).column->convertToFullColumnIfConst());
+
+        if (UInt64 version = threshold_collector->getBoundaryVersion(); version != collector_boundary_version)
+        {
+            collector_boundary = threshold_collector->getBoundary();
+            collector_boundary_version = version;
+        }
+
+        if (!collector_boundary || threshold_collector->isBefore(*sorted, *collector_boundary))
+            threshold_collector->add(*sorted, block, collector_boundary.get());
+    }
 
     /// Check if we can use this block for optimization.
     if ((min_limit_for_partial_sort_optimization <= limit || threshold_tracker) && limit <= block.rows())

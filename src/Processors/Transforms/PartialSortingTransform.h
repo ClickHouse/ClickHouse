@@ -1,8 +1,10 @@
 #pragma once
+#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <Processors/TopKThresholdTracker.h>
+#include <Common/HashTable/HashMap.h>
 #include <Common/PODArray.h>
 
 #include <mutex>
@@ -11,21 +13,49 @@ namespace DB
 {
 
 /** One per sort, shared by the PartialSortingTransforms of all its streams. Publishes to the tracker the
-  * `limit`-th best first sort column value among the rows of all streams. Every row passes exactly one
+  * `limit`-th best first sort column value among the rows that the streams add. Every row passes exactly one
   * partial sort, so the published value is backed by `limit` distinct rows.
+  *
+  * With `group_length`, the sort is below `LIMIT group_length BY group_columns LIMIT limit`. The collector then
+  * publishes the least value `v` such that the `LIMIT BY` keeps `limit` of the added rows with values up to `v`.
+  * Of the rows with values up to `v`, the `LIMIT BY` keeps min(group_length, rows of the group) for each group,
+  * in any order of equal values. Adding rows only raises that count, so the result of the query has no row
+  * after `v`. The collector can also drop rows and compare groups by a 32-bit hash, because both only lower
+  * the count.
   */
 class TopKThresholdCollector
 {
 public:
-    TopKThresholdCollector(TopKThresholdTrackerPtr tracker_, const SortColumnDescription & description_, size_t limit_);
+    TopKThresholdCollector(
+        TopKThresholdTrackerPtr tracker_,
+        const SortColumnDescription & description_,
+        size_t limit_,
+        ColumnNumbers group_columns_ = {},
+        UInt64 group_length_ = 0);
 
     static bool isSupportedType(const IDataType & type);
 
-    /// Above it the values copied per block make the streams contend for `mutex`.
-    static constexpr size_t max_limit = 1000;
+    /// The collector keeps up to twice `limit` values, and their row numbers are 32-bit.
+    static constexpr size_t max_limit = 1 << 30;
+    /// The collector keeps this many row numbers for each group.
+    static constexpr UInt64 max_group_length = 16;
 
-    /// `sorted` is the first sort column of a sorted block; its first `rows` values are added.
-    void add(const IColumn & sorted, size_t rows);
+    /// `sorted` is the first sort column of `sorted_block`. Adds the values of its rows before `last_boundary`,
+    /// which is a value that `getBoundary` returned, or null.
+    ///
+    /// We don't want streams to wait for each other here, so with a `last_boundary` this does nothing if
+    /// another stream is adding values. The threshold is then valid but not as close to the `limit`-th value.
+    /// Without a `last_boundary` the stream waits, because a short query may publish only one value.
+    void add(const IColumn & sorted, const Block & sorted_block, const IColumn * last_boundary);
+
+    /// `add` does nothing for a block whose first row is not before the boundary. A stream checks that against
+    /// its own copy of the boundary, which it copies again when the version has changed, so the check of most
+    /// blocks reads one atomic and writes no shared memory.
+    UInt64 getBoundaryVersion() const { return boundary_version.load(std::memory_order_relaxed); }
+    /// One row: the last published value, null before it.
+    ColumnPtr getBoundary();
+    /// Whether row 0 of `sorted` is before `boundary_` in the sort order.
+    bool isBefore(const IColumn & sorted, const IColumn & boundary_) const { return compare(sorted, 0, boundary_, 0) < 0; }
 
 private:
     int compare(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
@@ -34,12 +64,43 @@ private:
     const SortColumnDescription description;
     const size_t limit;
 
-    std::mutex mutex;
+    /// Not on the cache line of `mutex`, which every `add` writes.
+    alignas(64) std::atomic<UInt64> boundary_version{0};
+
+    alignas(64) std::mutex mutex;
+    /// If `limit` values are left, removes the values after the first `limit` in sort order and publishes
+    /// the last value. Leaves the values unsorted. `add` calls it once per `limit` new values.
+    void removeValues() TSA_REQUIRES(mutex);
+
+    /// Unsorted.
     MutableColumnPtr values TSA_GUARDED_BY(mutex);
-    /// One row: the value published by the last merge, null before it.
+    size_t rows_after_remove TSA_GUARDED_BY(mutex) = 0;
+    /// One row: the last published value, null before it.
     ColumnPtr boundary TSA_GUARDED_BY(mutex);
-    /// A thread is sorting the values it took out of `values`; it puts the `limit` best back.
-    bool merging TSA_GUARDED_BY(mutex) = false;
+
+    /// The rest is for `LIMIT BY`. `values` then has the first `group_length` values of each group in sort
+    /// order, and the values they replaced, which `removeValues` removes.
+    const ColumnNumbers group_columns;
+    /// 0 without `LIMIT BY`.
+    const UInt64 group_length;
+
+    /// Appends the value to `values` if it is one of the first `group_length` values of its group. It then
+    /// replaces the last of those values if the group had `group_length` values.
+    void addToGroup(const IColumn & source, size_t source_row, UInt32 group) TSA_REQUIRES(mutex);
+    /// Returns `values` without the replaced values, and the group hash of each row. Forgets the groups.
+    ColumnPtr takeGroupValues(PaddedPODArray<UInt32> & groups) TSA_REQUIRES(mutex);
+
+    /// The group hash of each row of `values`.
+    PaddedPODArray<UInt32> value_groups TSA_GUARDED_BY(mutex);
+    /// Group hash to the number of the group. Group `i` has `slot_counts[i]` values, in the rows of `values`
+    /// at `slot_rows[i * group_length]` onwards.
+    using GroupSlots = HashMap<UInt32, UInt32>;
+    GroupSlots group_slots TSA_GUARDED_BY(mutex);
+    PaddedPODArray<UInt32> slot_rows TSA_GUARDED_BY(mutex);
+    PaddedPODArray<UInt32> slot_counts TSA_GUARDED_BY(mutex);
+    size_t replaced_rows TSA_GUARDED_BY(mutex) = 0;
+    /// An `add` threw an exception.
+    bool failed TSA_GUARDED_BY(mutex) = false;
 };
 
 using TopKThresholdCollectorPtr = std::shared_ptr<TopKThresholdCollector>;
@@ -86,6 +147,9 @@ private:
 
     TopKThresholdTrackerPtr threshold_tracker;
     TopKThresholdCollectorPtr threshold_collector;
+    /// See `TopKThresholdCollector::getBoundaryVersion`.
+    ColumnPtr collector_boundary;
+    UInt64 collector_boundary_version = 0;
 };
 
 }
