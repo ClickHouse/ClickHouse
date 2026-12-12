@@ -1308,7 +1308,8 @@ SELECT hex(reinterpretAsString([toUInt8(1), toUInt8(2), toUInt8(255)]::Array(UIn
 
     FunctionDocumentation::Description description_reinterpretAsFixedString = R"(
 Reinterprets the input value as a fixed string (assuming little endian order).
-    Null bytes at the end are ignored, for example, the function returns for UInt32 value 255 a string with a single character.
+The result has as many bytes as the type of the input value, and null bytes at the end are kept, for example, the function returns for `UInt32` value 255 a `FixedString(4)` with the bytes `FF 00 00 00`.
+Use [`reinterpretAsString`](#reinterpretAsString) to get a string without the null bytes at the end.
     )";
     FunctionDocumentation::Syntax syntax_reinterpretAsFixedString = "reinterpretAsFixedString(x)";
     FunctionDocumentation::Arguments arguments_reinterpretAsFixedString = {
