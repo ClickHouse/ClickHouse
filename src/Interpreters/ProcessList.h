@@ -83,6 +83,7 @@ struct QueryStatusInfo
     size_t read_rows;
     size_t read_bytes;
     size_t total_rows;
+    size_t total_bytes;
     size_t written_rows;
     size_t written_bytes;
     Int64 memory_usage;

@@ -467,6 +467,11 @@ void ReadFromObjectStorageStep::createIterator()
         /*ignore_archive_globs=*/ false, /*skip_object_metadata=*/ false, /*with_tags=*/ info.requested_virtual_columns.contains("_tags"),
         format_settings);
 
+    /// The sources of this step report the totals of the scan once the iterator knows them (see
+    /// `StorageObjectStorageSource::addScanTotalsFromIterator`). An iterator that cannot tell them ahead
+    /// of the read refuses, and the totals grow as the objects are opened.
+    iterator_wrapper->requestScanTotals();
+
     /// The build side registers a join runtime filter in the lookup of the thread's query context, which is not always this step's context.
     if (!join_runtime_filters_for_file_pruning.empty())
         if (auto query_context = CurrentThread::tryGetQueryContext())
