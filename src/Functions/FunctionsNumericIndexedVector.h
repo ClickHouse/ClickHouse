@@ -235,7 +235,7 @@ public:
         }
         else
         {
-            auto value_column = castColumn(arguments[1], std::make_shared<DataTypeNumber<typename VectorImpl::ValueType>>());
+            auto value_column = castColumn(arguments[1], make_intrusive<DataTypeNumber<typename VectorImpl::ValueType>>());
             std::optional<PaddedSpan<const typename VectorImpl::ValueType>> second_column_ptr;
             if (is_column_const[1])
                 second_column_ptr = typeid_cast<const ColumnVector<typename VectorImpl::ValueType> &>(
@@ -406,7 +406,7 @@ public:
                 "First argument for function {} must be a NumericIndexedVector but it has type {}",
                 getName(),
                 arguments[0]->getName());
-        return std::make_shared<DataTypeNumber<ToType>>();
+        return make_intrusive<DataTypeNumber<ToType>>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -513,7 +513,7 @@ public:
         WhichDataType which(type0->getArgumentsDataTypes()[1]->getTypeId());
 #define DISPATCH(TYPE) \
     if (which.idx == TypeIndex::TYPE) \
-        return std::make_shared<DataTypeNumber<TYPE>>(); /// NOLINT
+        return make_intrusive<DataTypeNumber<TYPE>>(); /// NOLINT
         FOR_BASIC_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
         throw Exception(
@@ -552,7 +552,7 @@ public:
         PaddedSpan<const AggregateDataPtr> container = column_ptr->getData();
 
         /// Second argument
-        auto uint64_column = castColumn(arguments[1], std::make_shared<DataTypeUInt64>());
+        auto uint64_column = castColumn(arguments[1], make_intrusive<DataTypeUInt64>());
         const IColumn * second_column_ptr = uint64_column.get();
 
         std::optional<PaddedSpan<const UInt64>> container1;
@@ -610,7 +610,7 @@ public:
                 "First argument for function {} must be a NumericIndexedVector but it has type {}",
                 getName(),
                 arguments[0]->getName());
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -701,7 +701,7 @@ public:
         tmp.push_back(type->getArgumentsDataTypes()[0]);
         tmp.push_back(type->getArgumentsDataTypes()[1]);
 
-        return std::make_shared<DataTypeMap>(tmp);
+        return make_intrusive<DataTypeMap>(tmp);
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

@@ -137,14 +137,14 @@ struct ArrayAggregateImpl
             {
                 if constexpr (aggregate_operation == AggregateOperation::average || aggregate_operation == AggregateOperation::product)
                 {
-                    result = std::make_shared<DataTypeFloat64>();
+                    result = make_intrusive<DataTypeFloat64>();
 
                     return true;
                 }
                 else if constexpr (IsDataTypeNumber<DataType>)
                 {
                     using NumberReturnType = ArrayAggregateResult<typename DataType::FieldType, aggregate_operation>;
-                    result = std::make_shared<DataTypeNumber<NumberReturnType>>();
+                    result = make_intrusive<DataTypeNumber<NumberReturnType>>();
 
                     return true;
                 }
@@ -152,7 +152,7 @@ struct ArrayAggregateImpl
                 {
                     using DecimalReturnType = ArrayAggregateResult<typename DataType::FieldType, aggregate_operation>;
                     UInt32 scale = getDecimalScale(*expression_return);
-                    result = std::make_shared<DataTypeDecimal<DecimalReturnType>>(DecimalUtils::max_precision<DecimalReturnType>, scale);
+                    result = make_intrusive<DataTypeDecimal<DecimalReturnType>>(static_cast<UInt32>(DecimalUtils::max_precision<DecimalReturnType>), scale);
 
                     return true;
                 }

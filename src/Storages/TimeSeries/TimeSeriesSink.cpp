@@ -504,7 +504,7 @@ namespace
     /// The type of the `samples` column of a samples block: `Array(Tuple(timestamp <timestamp_type>, value <value_type>))`.
     DataTypePtr makeSamplesType(const DataTypePtr & timestamp_type, const DataTypePtr & value_type)
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
             DataTypes{timestamp_type, value_type}, Strings{TimeSeriesColumnNames::Timestamp, TimeSeriesColumnNames::Value}));
     }
 
@@ -1242,7 +1242,7 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         tags_header_before_id.insert(ColumnWithTypeAndName{column_type, column_name});
     }
 
-    auto tags_map_type = typeid_cast<std::shared_ptr<const DataTypeMap>>(tags_target_metadata->columns.get(TimeSeriesColumnNames::Tags).type);
+    auto tags_map_type = typeid_cast<boost::intrusive_ptr<const DataTypeMap>>(tags_target_metadata->columns.get(TimeSeriesColumnNames::Tags).type);
     if (!tags_map_type)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have a Map type", TimeSeriesColumnNames::Tags);
     tags_header_before_id.insert(ColumnWithTypeAndName{tags_map_type, TimeSeriesColumnNames::Tags});
@@ -1424,7 +1424,7 @@ Block TimeSeriesSink::makeTagsBlock(
         add_tag_column(tuple.at(0).safeGet<String>(), tuple.at(1).safeGet<String>());
     }
 
-    auto tags_map_type = typeid_cast<std::shared_ptr<const DataTypeMap>>(tags_header_before_id.getByName(TimeSeriesColumnNames::Tags).type);
+    auto tags_map_type = typeid_cast<boost::intrusive_ptr<const DataTypeMap>>(tags_header_before_id.getByName(TimeSeriesColumnNames::Tags).type);
     auto new_tags_names = tags_map_type->getKeyType()->createColumn();
     new_tags_names->reserve(num_time_series);
     auto new_tags_values = tags_map_type->getValueType()->createColumn();

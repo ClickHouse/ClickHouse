@@ -842,39 +842,35 @@ has(LogAttributeItems, concat('k8s.pod.name', '=', 'checkout'))
   권장되는 대로 TTL 정책이 적용되어 있다면, 더 이상 쓰기를 받지 않는 이전 프라이머리 키의 테이블은 데이터가 만료됨에 따라 점차 비게 됩니다. 이러한 테이블은 지속적으로 모니터링하고, 데이터가 없어지면 주기적으로 정리해야 합니다. 현재 이 정리 프로세스는 수동입니다.
 </Info>
 
-<div id="row-lookup-block-columns">
-  ### 블록 컬럼을 활용한 행 조회 가속화 {#row-lookup-block-columns}
-</div>
+### 블록 컬럼을 활용한 행 조회(lookup) 가속화 {#row-lookup-block-columns}
 
 기본 ClickStack 로그 스키마는 쿼리 성능에 직접적인 영향을 주지는 않지만,
-ClickStack UI에서 행 상세 조회 속도를 크게 높여 주는 두 가지 MergeTree 설정을
+ClickStack UI에서 행 상세 조회(lookup) 속도를 크게 높여 주는 두 가지 MergeTree 설정을
 활성화합니다:
 
 ```sql
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
 ```
 
-이 설정을 사용하면 테이블의 모든 행에는 part 내부에서 해당 행을 고유하게 식별하는
+이 설정을 사용하면 테이블의 모든 행에는 파트 내부에서 해당 행을 고유하게 식별하는
 암묵적인 `(_block_number, _block_offset)` 쌍이 포함됩니다. ClickStack UI에서 로그 행을 클릭해 세부 정보 패널을 열면, ClickStack은
-해당 단일 행을 가져오기 위해 후속 쿼리를 실행합니다. block 컬럼이 없으면,
+해당 단일 행을 가져오기 위해 후속 쿼리를 실행합니다. 블록 컬럼이 없으면,
 행의 `WHERE` 절에는 해당 행을 구분할 수 있을 만큼 충분한 컬럼(일반적으로 프라이머리 키에
-`Body` 및 `SeverityText`를 포함한 컬럼)이 들어가야 합니다. block 컬럼이 있으면,
+`Body` 및 `SeverityText`를 포함한 컬럼)이 들어가야 합니다. 블록 컬럼이 있으면,
 프라이머리 키에 `_block_number`와 `_block_offset`만 더하면 충분합니다. `Body`와 같은 큰
-컬럼은 lookup 시 읽지 않으므로, 결과적으로 쿼리 속도가 빨라집니다.
+컬럼은 조회(lookup) 시 읽지 않으므로, 결과적으로 쿼리 속도가 빨라집니다.
 
 ClickStack은 테이블의 `CREATE` 문에서 이 설정을 감지하고,
 두 컬럼이 모두 활성화되어 있으면 더 간결한 `WHERE` 절을 자동으로 생성합니다. 별도의
 애플리케이션 구성 변경은 필요하지 않습니다.
 
-기존 로그 또는 traces 테이블에서 이 최적화를 사용하려면:
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-설정은 `ALTER` 이후에 기록되는 데이터에 적용됩니다. 기존 파트는
-머지로 재작성되기 전까지는 기존의 행별 조회를 계속 사용합니다.
+이 두 설정은 테이블을 생성할 때만 지정할 수 있습니다. 기존 테이블에서는
+`ALTER TABLE ... MODIFY SETTING`으로 변경할 수 없습니다. 기존 파트는
+기록될 당시의 컬럼 구성을 그대로 유지하므로, 해당 파트의
+`(_block_number, _block_offset)` 쌍이 고유하지 않게 되기 때문입니다. 기존 로그 또는 trace 테이블에
+이 최적화를 적용하려면 두 설정을 모두 활성화한 새 테이블을 생성한 후 `INSERT ... SELECT`로
+데이터를 복사하십시오.
+기존 테이블에서 허용되는 변경은 두 설정을 동시에 비활성화하는 것뿐입니다.
 
 <div id="exploiting-materialized-views">
   ## 최적화 5. materialized view 활용 {#exploiting-materialized-views}

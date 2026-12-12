@@ -300,7 +300,7 @@ public:
         /// Note that there is no explicit time zone argument for this function (we specify 2 as an argument number with explicit time zone).
         if (WhichDataType(arguments[0].type).isDateTime())
         {
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 3, 0, false)));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 3, 0, false)));
         }
 
         auto start_time_scale = assert_cast<const DataTypeDateTime64 &>(*arguments[0].type).getScale();
@@ -312,7 +312,7 @@ public:
         /// (wrong timestamps). This honors the documented "highest scale among all arguments".
         if (arguments.size() == 3)
             result_scale = std::max(result_scale, assert_cast<const DataTypeDecimal64 &>(*arguments[2].type).getScale());
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime64>(
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(
             result_scale, extractTimeZoneNameFromFunctionArguments(arguments, 3, 0, false)));
     }
 

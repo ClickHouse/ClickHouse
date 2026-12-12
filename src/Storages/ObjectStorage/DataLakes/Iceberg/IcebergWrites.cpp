@@ -913,7 +913,7 @@ Iceberg::Manifest IcebergWriteSession::createManifest()
         Iceberg::ManifestPartitioning{
             .spec_id = partition_spec_id,
             .spec = partititon_spec,
-            .columns = partitioner ? partitioner->getColumns() : std::vector<String>{},
+            .columns = partitioner ? partitioner->getPartitionFieldNames() : std::vector<String>{},
             .types = partitioner ? partitioner->getResultTypes() : DataTypes{}},
         write_format,
         sample_block,
@@ -1202,12 +1202,14 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     if (compaction_searcher)
                     {
                         const auto schema_id = static_cast<Int32>(current_schema_id);
+                        const auto table_format_version = metadata->getValue<Int32>(Iceberg::f_format_version);
                         const auto manifests_to_merge = compaction_searcher->getManifestsForMerge(
                             partition_key,
                             [&](const ManifestFileCacheKey & candidate)
                             {
                                 return Iceberg::readManifestIfMergeable(
-                                    candidate, partition_key, schema_id, write_format, persistent_table_components, object_storage, context);
+                                    candidate, partition_key, schema_id, table_format_version, write_format, persistent_table_components,
+                                    object_storage, context);
                             });
                         Iceberg::mergeManifests(manifest, manifests_to_merge);
                         for (const auto & merged_manifest : manifests_to_merge)

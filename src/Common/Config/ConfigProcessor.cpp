@@ -1162,6 +1162,13 @@ void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::
     }
 
 #if USE_SSL
+    decryptConfig(loaded_config, skip_zk_encryption_keys);
+#endif
+}
+
+void ConfigProcessor::decryptConfig(LoadedConfig & loaded_config [[maybe_unused]], bool skip_zk_encryption_keys [[maybe_unused]])
+{
+#if USE_SSL
     /* Some callers (e.g. during very early server startup) will not have access to Zookeeper. Such callers can specify `skip_zk_encryption_keys = false`
     (but they will not be able to decrypt encrypted elements). If there are no `encryption_codecs` tags with `from_zk` attributes, we can decrypt anyways.
 

@@ -71,21 +71,21 @@ std::pair<DataTypePtr, MutableColumnPtr> makeIndexColumn(
         {
             auto col = ColumnInt64::create();
             fill(col.get());
-            return {std::make_shared<DataTypeInt64>(), std::move(col)};
+            return {make_intrusive<DataTypeInt64>(), std::move(col)};
         }
         auto col = ColumnUInt64::create();
         fill(col.get());
-        return {std::make_shared<DataTypeUInt64>(), std::move(col)};
+        return {make_intrusive<DataTypeUInt64>(), std::move(col)};
     }
     if (dict.index_is_signed)
     {
         auto col = ColumnInt32::create();
         fill(col.get());
-        return {std::make_shared<DataTypeInt32>(), std::move(col)};
+        return {make_intrusive<DataTypeInt32>(), std::move(col)};
     }
     auto col = ColumnUInt32::create();
     fill(col.get());
-    return {std::make_shared<DataTypeUInt32>(), std::move(col)};
+    return {make_intrusive<DataTypeUInt32>(), std::move(col)};
 }
 
 template <typename T>
@@ -266,7 +266,7 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::encodeDictionaryCol
 
     auto [index_type, index_column] = makeIndexColumn(indexes, dict);
     if (value_nullable)
-        return {ColumnNullable::create(std::move(index_column), std::move(index_null_map)), std::make_shared<DataTypeNullable>(index_type)};
+        return {ColumnNullable::create(std::move(index_column), std::move(index_null_map)), make_intrusive<DataTypeNullable>(index_type)};
     return {std::move(index_column), std::move(index_type)};
 }
 
@@ -299,7 +299,7 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
     {
         const auto & nullable = assert_cast<const ColumnNullable &>(*column);
         auto [nested, nested_type] = substituteDictionaries(nullable.getNestedColumnPtr(), removeNullable(type), plan);
-        return {ColumnNullable::create(nested, nullable.getNullMapColumnPtr()), std::make_shared<DataTypeNullable>(nested_type)};
+        return {ColumnNullable::create(nested, nullable.getNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
     }
 
     /// No dictionary at this node, but a descendant has one: rebuild the container with its children
@@ -311,7 +311,7 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
         const auto & array = assert_cast<const ColumnArray &>(*column);
         const auto & array_type = assert_cast<const DataTypeArray &>(*t);
         auto [child, child_type] = substituteDictionaries(array.getDataPtr(), array_type.getNestedType(), plan.children.at(0));
-        return {ColumnArray::create(child, array.getOffsetsPtr()), std::make_shared<DataTypeArray>(child_type)};
+        return {ColumnArray::create(child, array.getOffsetsPtr()), make_intrusive<DataTypeArray>(child_type)};
     }
     if (which.isTuple())
     {
@@ -329,8 +329,8 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
             sub_types.push_back(std::move(sub_type));
         }
         auto new_type = tuple_type.hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(sub_types, tuple_type.getElementNames())
-            : std::make_shared<DataTypeTuple>(sub_types);
+            ? make_intrusive<DataTypeTuple>(sub_types, tuple_type.getElementNames())
+            : make_intrusive<DataTypeTuple>(sub_types);
         return {ColumnTuple::create(sub_columns), std::move(new_type)};
     }
     if (which.isMap())
@@ -345,7 +345,7 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
         auto [sub_value, sub_value_type] = substituteDictionaries(entries.getColumnPtr(1), map_type.getValueType(), plan.children.at(1));
         return {
             ColumnMap::create(sub_key, sub_value, nested_array.getOffsetsPtr()),
-            std::make_shared<DataTypeMap>(sub_key_type, sub_value_type)};
+            make_intrusive<DataTypeMap>(sub_key_type, sub_value_type)};
     }
 
     /// `hasAnyDictionary()` was true but no container matched — should not happen, since a dictionary only

@@ -766,14 +766,14 @@ constexpr bool isNamed(const Mapping & mapping, Enum value)
 
 DataTypePtr getClientInterfaceEnum()
 {
-    return std::make_shared<DataTypeEnum8>(enumValues(interface_names));
+    return make_intrusive<DataTypeEnum8>(enumValues(interface_names));
 }
 
 DataTypePtr getReportedClientInterfaceEnum()
 {
     auto values = enumValues(interface_names);
     values.emplace_back("Unknown", 0);
-    return std::make_shared<DataTypeEnum8>(std::move(values));
+    return make_intrusive<DataTypeEnum8>(std::move(values));
 }
 
 Int8 reportedClientInterfaceEnumValue(ClientInfo::Interface interface)
@@ -784,7 +784,7 @@ Int8 reportedClientInterfaceEnumValue(ClientInfo::Interface interface)
 
 DataTypePtr getClientHTTPMethodEnum()
 {
-    return std::make_shared<DataTypeEnum8>(enumValues(http_method_names));
+    return make_intrusive<DataTypeEnum8>(enumValues(http_method_names));
 }
 
 Int8 reportedClientHTTPMethodEnumValue(ClientInfo::HTTPMethod method)
