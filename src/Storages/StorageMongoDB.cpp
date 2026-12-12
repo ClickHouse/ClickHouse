@@ -18,6 +18,7 @@
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
 #include <Common/parseAddress.h>
+#include <Common/FieldAccurateComparison.h>
 #include <Common/FieldVisitorToString.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
@@ -26,6 +27,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Formats/BSONTypes.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
@@ -370,6 +372,147 @@ static std::string invertMongoComparison(const std::string & func)
     return func;
 }
 
+/// `Bool` is a `UInt8` that `IDataType::equals` does not tell apart, but its values are written as BSON bools.
+static bool boolDiffers(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    return isBool(removeNullable(lhs)) != isBool(removeNullable(rhs));
+}
+
+/// The source-type hint for converting a constant of type `from` to `to`. A `Bool` hint for `UInt8` (or the reverse)
+/// compares equal to the target, so it would let even strict conversion keep a value outside the target's domain.
+static const IDataType * conversionHint(const DataTypePtr & from, const DataTypePtr & to)
+{
+    if (from && boolDiffers(from, to) && removeNullable(from)->equals(*removeNullable(to)))
+        return nullptr;
+    return from.get();
+}
+
+/// The reader takes both BSON bools and BSON numbers for `Bool` and numeric columns (`BSONElementAsNumber`), but a MongoDB
+/// comparison only matches values of its bound's BSON type. A comparison between a `Bool` and a number then has to match
+/// both encodings of the bound.
+static bool isBoolNumberComparison(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    return lhs && boolDiffers(lhs, rhs) && isNativeNumber(removeNullable(lhs)) && isNativeNumber(removeNullable(rhs));
+}
+
+static bool isWideInteger(const DataTypePtr & type)
+{
+    WhichDataType which(removeNullable(type));
+    return which.isInteger() && !which.isNativeInteger();
+}
+
+/// The members of an `IN` list. A list of one member arrives as a plain constant.
+static Array listMembers(const Field & value)
+{
+    Array members;
+    if (value.getType() == Field::Types::Tuple)
+    {
+        const auto & value_tuple = value.safeGet<Tuple>();
+        members.assign(value_tuple.begin(), value_tuple.end());
+    }
+    else if (value.getType() == Field::Types::Array)
+        members = value.safeGet<Array>();
+    else
+        members.push_back(value);
+    return members;
+}
+
+/// The type of the member `index` of an `IN` list of type `list_type`, or nothing if the list type does not tell it.
+static DataTypePtr listMemberType(const DataTypePtr & list_type, size_t index)
+{
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(list_type.get()))
+        return index < tuple_type->getElements().size() ? tuple_type->getElements()[index] : nullptr;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(list_type.get()))
+        return array_type->getNestedType();
+    return list_type;
+}
+
+static bool isNonCanonicalBool(const Field & value, const DataTypePtr & type)
+{
+    return type && isBool(removeLowCardinalityAndNullable(type))
+        && (value.getType() == Field::Types::UInt64 || value.getType() == Field::Types::Bool)
+        && value.safeGet<UInt64>() > 1;
+}
+
+/// A `Bool` set probes truth values. Other column types may instead batch-cast a `Bool` member and keep its byte.
+static Field setMemberValue(const Field & member, const DataTypePtr & member_type)
+{
+    if (member_type && isBool(removeLowCardinalityAndNullable(member_type))
+        && (member.getType() == Field::Types::UInt64 || member.getType() == Field::Types::Bool))
+        return Field(member.safeGet<UInt64>() != 0);
+    return member;
+}
+
+/// Whether `value`, read from a BSON bool, satisfies the comparison with a constant, or nothing if that is not known.
+static std::optional<bool> boolSatisfies(bool value, const std::string & func_name, const Field & bound)
+{
+    switch (bound.getType())
+    {
+        case Field::Types::Bool:
+        case Field::Types::UInt64:
+        case Field::Types::Int64:
+        case Field::Types::UInt128:
+        case Field::Types::Int128:
+        case Field::Types::UInt256:
+        case Field::Types::Int256:
+        case Field::Types::Float64:
+            break;
+        default:
+            return {};
+    }
+
+    const Field read_value = static_cast<UInt64>(value);
+    if (func_name == "$eq")
+        return accurateEquals(read_value, bound);
+    if (func_name == "$ne")
+        return !accurateEquals(read_value, bound);
+    if (func_name == "$lt")
+        return accurateLess(read_value, bound);
+    if (func_name == "$lte")
+        return accurateLessOrEqual(read_value, bound);
+    if (func_name == "$gt")
+        return accurateLess(bound, read_value);
+    if (func_name == "$gte")
+        return accurateLessOrEqual(bound, read_value);
+    return {};
+}
+
+/// The BSON bools that cannot satisfy a comparison of a `Bool` column. The reader takes any other BSON value too, and
+/// converts it in ways that a MongoDB comparison cannot express, so the filter keeps every other document.
+static BSON::Document unsatisfiableBools(const std::string & func_name, const Field & const_value, const DataTypePtr & const_type)
+{
+    BSON::ArrayBuilder bools;
+    for (bool value : {false, true})
+    {
+        std::optional<bool> satisfies;
+        if (func_name == "$in" || func_name == "$nin")
+        {
+            /// A member equal to the value decides the membership; a member that is not known to differ keeps the value.
+            bool has_equal_member = false;
+            bool has_unknown_member = false;
+            const Array members = listMembers(const_value);
+            for (size_t i = 0; i < members.size(); ++i)
+            {
+                auto is_equal = boolSatisfies(value, "$eq", setMemberValue(members[i], listMemberType(const_type, i)));
+                if (!is_equal.has_value())
+                    has_unknown_member = true;
+                else if (*is_equal)
+                    has_equal_member = true;
+            }
+            if (has_equal_member)
+                satisfies = func_name == "$in";
+            else if (!has_unknown_member)
+                satisfies = func_name == "$nin";
+        }
+        else
+            satisfies = boolSatisfies(value, func_name, const_value);
+
+        if (satisfies.has_value() && !*satisfies)
+            bools.addBool(value);
+    }
+    return bools.build();
+}
+
 /// Appends a constant of the query as an element of a document (with the name) or of an array (without it).
 template <typename Builder, typename... Name>
 static void appendFieldAsBSON(Builder & builder, const Field & field, const DataTypePtr & nullable_type, bool is_oid, Name &&... name)
@@ -506,12 +649,13 @@ static const ColumnNode * getColumnNode(const QueryTreeNodePtr & node, const Joi
 std::optional<BSON::Document> StorageMongoDB::visitWhereConstant(
     const ContextPtr & context,
     const ConstantNode * const_node,
-    const JoinNode * join_node)
+    const JoinNode * join_node,
+    bool & is_superset)
 {
     if (const_node->hasSourceExpression())
     {
         if (const auto * func_node = const_node->getSourceExpression()->as<FunctionNode>())
-            return visitWhereFunction(context, func_node, join_node);
+            return visitWhereFunction(context, func_node, join_node, is_superset);
     }
     return {};
 }
@@ -520,7 +664,8 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
     const ColumnNode * column_node,
     const ConstantNode * const_node,
     const FunctionNode * func,
-    bool invert_comparison)
+    bool invert_comparison,
+    bool & is_superset)
 {
     auto func_name = mongoFuncName(func->getFunctionName());
 
@@ -539,77 +684,122 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
     auto column_type = column_node->getResultType();
     auto const_value = const_node->getValue();
 
-    bool is_const_number = WhichDataType(const_type).isNumber();
-    bool is_column_number = WhichDataType(column_type).isNumber();
+    if (!isBool(removeNullable(column_type)))
+    {
+        if (func_name == "$in" || func_name == "$nin")
+        {
+            const Array members = listMembers(const_value);
+            for (size_t i = 0; i < members.size(); ++i)
+            {
+                if (isNonCanonicalBool(members[i], listMemberType(const_type, i)))
+                {
+                    LOG_DEBUG(log, "Cannot push down a non-canonical `Bool` set member for column type {}", column_type->getName());
+                    return {};
+                }
+            }
+        }
+        else if (isNonCanonicalBool(const_value, const_type))
+        {
+            LOG_DEBUG(log, "Cannot push down a non-canonical `Bool` bound for column type {}", column_type->getName());
+            return {};
+        }
+    }
+
+    /// `$ne` and `$nin` also match a missing field, a `null` and a value of another BSON type, which the reader may convert
+    /// to an excluded value (`NULL`, the default, or a number read as a string), so the local `WHERE` drops them.
+    if (func_name == "$ne" || func_name == "$nin")
+        is_superset = true;
+
+    /// The reader wraps BSON numbers to `UInt8`, and set membership probes their truth value.
+    /// Comparing the original BSON value cannot express either conversion, even for an ordinary bound.
+    /// A BSON bool is read as 0 or 1, so the filter drops the bools that cannot match and the `WHERE` decides the rest.
+    if (isBool(removeNullable(column_type)))
+    {
+        is_superset = true;
+        return BSON::DocumentBuilder()
+            .addDocument(column_node->getColumnName(), BSON::DocumentBuilder()
+                .addArray("$nin", unsatisfiableBools(func_name, const_value, const_type)).build())
+            .build();
+    }
+
+    bool is_const_number = WhichDataType(const_type).isNumber() && !isBool(const_type);
+    bool is_column_number = WhichDataType(column_type).isNumber() && !isBool(column_type);
+
+    /// The bound in the BSON type of the constant, for a `Bool`-number comparison; the filter matches it besides the
+    /// bound converted to the column's type.
+    std::vector<std::pair<Field, DataTypePtr>> other_encodings;
 
     if (func_name == "$in" || func_name == "$nin")
     {
-        /// A list of one member arrives as a plain constant.
-        Array elements;
-        if (const_value.getType() == Field::Types::Tuple)
-        {
-            const auto & value_tuple = const_value.safeGet<Tuple>();
-            elements.assign(value_tuple.begin(), value_tuple.end());
-        }
-        else if (const_value.getType() == Field::Types::Array)
-            elements = const_value.safeGet<Array>();
-        else
-            elements.push_back(const_value);
+        Array elements = listMembers(const_value);
 
         /// The list is a `Tuple` type over an `Array` value, so the elements are converted one by one.
         /// A member converts as `IN` converts it, strictly but to the column's type; a member the type cannot
         /// hold matches nothing. A member whose conversion loses part of the value is refused like a lossy
         /// bound; `$nin` only returns more rows, which the `WHERE` drops, so it keeps the member.
-        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(const_type.get());
-        const auto * array_type = typeid_cast<const DataTypeArray *>(const_type.get());
+        /// `fieldAsBSONValue` writes no wide integer, so the members of a wide integer column are written as `Int64`s.
+        const DataTypePtr member_type = isWideInteger(column_type) ? make_intrusive<DataTypeInt64>() : column_type;
         Array converted_elements;
         converted_elements.reserve(elements.size());
         for (size_t i = 0; i < elements.size(); ++i)
         {
-            DataTypePtr element_type;
-            if (tuple_type && i < tuple_type->getElements().size())
-                element_type = tuple_type->getElements()[i];
-            else if (array_type)
-                element_type = array_type->getNestedType();
-            else if (!tuple_type)
-                element_type = const_type;
+            const DataTypePtr element_type = listMemberType(const_type, i);
+            elements[i] = setMemberValue(elements[i], element_type);
 
             /// Every element is converted: the list is written with the column's type, so a `Float64`
             /// element under an integer column would be read back as an integer.
-            if (element_type && element_type->equals(*column_type))
+            Field converted;
+            if (element_type && element_type->equals(*column_type) && !boolDiffers(element_type, column_type))
+                converted = elements[i];
+            else
             {
-                converted_elements.push_back(elements[i]);
-                continue;
+                const auto * element_hint = conversionHint(element_type, column_type);
+                converted = tryConvertFieldToType(elements[i], *column_type, element_hint, {}, /*strict=*/ true);
+                if (converted.isNull())
+                {
+                    auto value_string = applyVisitor(FieldVisitorToString(), elements[i]);
+                    LOG_DEBUG(log, "Constant value {} matches no value of column type {}", value_string, column_type->getName());
+                    continue;
+                }
+                if (func_name == "$in" && tryConvertFieldToTypeExact(elements[i], *column_type, element_hint).isNull())
+                {
+                    auto value_string = applyVisitor(FieldVisitorToString(), elements[i]);
+                    LOG_DEBUG(log, "Constant value {} is not stored as a value of column type {}", value_string, column_type->getName());
+                    return {};
+                }
             }
 
-            auto converted = tryConvertFieldToType(elements[i], *column_type, element_type.get(), {}, /*strict=*/ true);
-            if (converted.isNull())
+            if (member_type != column_type)
             {
-                auto value_string = applyVisitor(FieldVisitorToString(), elements[i]);
-                LOG_DEBUG(log, "Constant value {} matches no value of column type {}", value_string, column_type->getName());
-                continue;
+                converted = tryConvertFieldToTypeExact(converted, *member_type, nullptr);
+                if (converted.isNull())
+                {
+                    auto value_string = applyVisitor(FieldVisitorToString(), elements[i]);
+                    LOG_DEBUG(log, "Cannot write constant value {} as a BSON value of column type {}", value_string, column_type->getName());
+                    return {};
+                }
             }
-            if (func_name == "$in" && tryConvertFieldToTypeExact(elements[i], *column_type, element_type.get()).isNull())
-            {
-                auto value_string = applyVisitor(FieldVisitorToString(), elements[i]);
-                LOG_DEBUG(log, "Constant value {} is not stored as a value of column type {}", value_string, column_type->getName());
-                return {};
-            }
+
+            if (isBoolNumberComparison(element_type, member_type))
+                other_encodings.emplace_back(elements[i], element_type);
             converted_elements.push_back(std::move(converted));
         }
 
         const_value = std::move(converted_elements);
-        column_type = make_intrusive<DataTypeArray>(column_type);
+        column_type = make_intrusive<DataTypeArray>(member_type);
         const_type = column_type;
     }
 
     /// Conversion is required because MongoDB cannot perform implicit cast and the result of WHERE clause may be incorrect.
     /// But implicit conversion between numbers works well and doesn't affect the result of WHERE clause.
-    if (!const_type->equals(*column_type) && (!is_const_number || !is_column_number))
+    /// `fieldAsBSONValue` writes no wide integer, so a bound of a wide integer column is written as an `Int64`.
+    const DataTypePtr bound_type = isWideInteger(column_type) ? make_intrusive<DataTypeInt64>() : column_type;
+    if ((!const_type->equals(*column_type) || boolDiffers(const_type, column_type)) && (!is_const_number || !is_column_number))
     {
         /// The constant becomes an exact filter bound; a lossy one is refused like any other predicate MongoDB cannot take.
-        auto converted_value = tryConvertFieldToTypeExact(const_value, *column_type, const_type.get());
-
+        auto converted_value = tryConvertFieldToTypeExact(const_value, *column_type, conversionHint(const_type, column_type));
+        if (!converted_value.isNull() && bound_type != column_type)
+            converted_value = tryConvertFieldToTypeExact(converted_value, *bound_type, nullptr);
         if (converted_value.isNull())
         {
             auto value_string = applyVisitor(FieldVisitorToString(), const_value);
@@ -617,10 +807,27 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
             return {};
         }
 
-        const_type = column_type;
+        if (isBoolNumberComparison(const_type, bound_type))
+            other_encodings.emplace_back(const_value, const_type);
+        const_type = bound_type;
+        const_value = std::move(converted_value);
+    }
+    else if (isWideInteger(const_type))
+    {
+        /// A number compares with any numeric column as it is, but a wide integer is written as an `Int64` too.
+        const DataTypePtr int64_type = make_intrusive<DataTypeInt64>();
+        auto converted_value = tryConvertFieldToTypeExact(const_value, *int64_type, nullptr);
+        if (converted_value.isNull())
+        {
+            auto value_string = applyVisitor(FieldVisitorToString(), const_value);
+            LOG_DEBUG(log, "Cannot write constant value {} as a BSON value of column type {}", value_string, column_type->getName());
+            return {};
+        }
+        const_type = int64_type;
         const_value = std::move(converted_value);
     }
 
+    const bool is_oid = configuration.isOidColumn(column_node->getColumnName());
     /// A list that turned into a single value is compared with it.
     const auto value_type_id = removeNullable(const_type)->getTypeId();
     const bool is_array_value = !const_value.isNull() && (value_type_id == TypeIndex::Array || value_type_id == TypeIndex::Tuple);
@@ -629,15 +836,47 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
     if (func_name == "$nin" && !is_array_value)
         func_name = "$ne";
 
+    const auto & column_name = column_node->getColumnName();
     BSON::DocumentBuilder condition;
-    appendFieldAsBSON(condition, const_value, const_type, configuration.isOidColumn(column_node->getColumnName()), func_name);
-    return BSON::DocumentBuilder().addDocument(column_node->getColumnName(), condition.build()).build();
+    appendFieldAsBSON(condition, const_value, const_type, is_oid, func_name);
+    if (other_encodings.empty())
+        return BSON::DocumentBuilder().addDocument(column_name, condition.build()).build();
+
+    /// A list matches each member in both BSON types. A range bound only matches values of its own BSON type, so the
+    /// filter takes either bound.
+    if (func_name == "$eq" || func_name == "$ne" || func_name == "$in" || func_name == "$nin")
+    {
+        BSON::ArrayBuilder values;
+        if (is_array_value)
+        {
+            const auto members = listMembers(const_value);
+            for (size_t i = 0; i < members.size(); ++i)
+                appendFieldAsBSON(values, members[i], listMemberType(removeNullable(const_type), i), is_oid);
+        }
+        else
+            appendFieldAsBSON(values, const_value, const_type, is_oid);
+        for (const auto & [value, type] : other_encodings)
+            appendFieldAsBSON(values, value, type, is_oid);
+
+        const std::string list_name = (func_name == "$eq" || func_name == "$in") ? "$in" : "$nin";
+        return BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addArray(list_name, values.build()).build())
+            .build();
+    }
+
+    BSON::DocumentBuilder other_condition;
+    appendFieldAsBSON(other_condition, other_encodings.front().first, other_encodings.front().second, is_oid, func_name);
+    return BSON::DocumentBuilder().addArray("$or", BSON::ArrayBuilder()
+        .addDocument(BSON::DocumentBuilder().addDocument(column_name, condition.build()).build())
+        .addDocument(BSON::DocumentBuilder().addDocument(column_name, other_condition.build()).build())
+        .build()).build();
 }
 
 std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
     const ContextPtr & context,
     const FunctionNode * func,
-    const JoinNode * join_node)
+    const JoinNode * join_node,
+    bool & is_superset)
 {
     const auto & argumnet_nodes = func->getArguments().getNodes();
     if (func->getArguments().getNodes().empty())
@@ -650,23 +889,63 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
             return {};
 
         // Only these function can have exactly one argument and be passed to MongoDB.
+        const auto & function_name = func->getFunctionName();
+        if (function_name != "isNull" && function_name != "isNotNull" && function_name != "empty" && function_name != "notEmpty")
+            return {};
         /// `{column: {operator: operand}}`
         auto make_condition = [&](const BSON::Document & condition)
         {
             return BSON::DocumentBuilder().addDocument(column->getColumnName(), condition).build();
         };
-        auto null_or_empty_string = [] { return BSON::ArrayBuilder().addNull().addString("").build(); };
+        const auto column_type = removeNullable(column->getResultType());
+        if (function_name == "empty" || function_name == "notEmpty")
+        {
+            if (isArray(column_type))
+            {
+                if (function_name == "empty")
+                {
+                    /// A missing field and a `null` are read as `[]`. `$eq: null` alone would also match `[null]`, which is
+                    /// not empty.
+                    return BSON::DocumentBuilder().addArray("$or", BSON::ArrayBuilder()
+                        .addDocument(make_condition(BSON::DocumentBuilder()
+                            .addNull("$eq")
+                            .addDocument("$not", BSON::DocumentBuilder().addString("$type", "array").build()).build()))
+                        .addDocument(make_condition(BSON::DocumentBuilder().addInt32("$size", 0).build()))
+                        .build()).build();
+                }
+                return make_condition(BSON::DocumentBuilder().addString("$type", "array")
+                    .addDocument("$not", BSON::DocumentBuilder().addInt32("$size", 0).build()).build());
+            }
+            if (!isString(column_type))
+                return {};
+        }
 
-        if (func->getFunctionName() == "isNull")
+        if (!isString(column_type))
+            return make_condition(BSON::DocumentBuilder().addNull(function_name == "isNull" ? "$eq" : "$ne").build());
+
+        /// The reader reads any BSON value into a `String`: `null`, a missing field, `""` and an empty binary as an empty string
+        /// (or `NULL`), the others as non-empty strings.
+        /// A `null` also matches an array with a `null` element and an `undefined`, which the reader takes as non-`NULL`, non-empty
+        /// strings, so the filters below keep them, and the `WHERE` decides the documents they match.
+        is_superset = true;
+        if (function_name == "isNull")
             return make_condition(BSON::DocumentBuilder().addNull("$eq").build());
-        if (func->getFunctionName() == "isNotNull")
-            return make_condition(BSON::DocumentBuilder().addNull("$ne").build());
-        if (func->getFunctionName() == "empty")
-            return make_condition(BSON::DocumentBuilder().addArray("$in", null_or_empty_string()).build());
-        if (func->getFunctionName() == "notEmpty")
-            return make_condition(BSON::DocumentBuilder().addArray("$nin", null_or_empty_string()).build());
+        if (function_name == "empty")
+            return BSON::DocumentBuilder().addArray("$or", BSON::ArrayBuilder()
+                .addDocument(make_condition(BSON::DocumentBuilder()
+                    .addArray("$in", BSON::ArrayBuilder().addNull().addString("").build()).build()))
+                .addDocument(make_condition(BSON::DocumentBuilder().addString("$type", "binData").build()))
+                .build()).build();
 
-        return {};
+        BSON::ArrayBuilder excluded;
+        excluded.addNull();
+        if (function_name != "isNotNull")
+            excluded.addString("");
+        return BSON::DocumentBuilder().addArray("$or", BSON::ArrayBuilder()
+            .addDocument(make_condition(BSON::DocumentBuilder().addArray("$nin", excluded.build()).build()))
+            .addDocument(make_condition(BSON::DocumentBuilder()
+                .addArray("$type", BSON::ArrayBuilder().addString("array").addString("undefined").build()).build()))
+            .build()).build();
     }
 
     if (argumnet_nodes.size() == 2)
@@ -675,7 +954,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
         const auto * right_const = func->getArguments().getNodes().at(1)->as<ConstantNode>();
 
         if (left_column && right_const)
-            return visitWhereFunctionArguments(left_column, right_const, func, false);
+            return visitWhereFunctionArguments(left_column, right_const, func, false, is_superset);
 
         /// We cannot invert "in" and "notIn" functions.
         if (func->getFunctionName() == "in" || func->getFunctionName() == "notIn")
@@ -685,7 +964,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
         const auto * right_column = getColumnNode(func->getArguments().getNodes().at(1), join_node, getStorageID());
 
         if (left_const && right_column)
-            return visitWhereFunctionArguments(right_column, left_const, func, true);
+            return visitWhereFunctionArguments(right_column, left_const, func, true, is_superset);
     }
 
     auto func_name = mongoFuncName(func->getFunctionName());
@@ -696,7 +975,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
 
     for (const auto & elem : func->getArguments().getNodes())
     {
-        auto res_value = visitWhereNode(context, elem, join_node);
+        auto res_value = visitWhereNode(context, elem, join_node, is_superset);
         if (!res_value)
             return {};
 
@@ -709,15 +988,16 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
 std::optional<BSON::Document> StorageMongoDB::visitWhereNode(
     const ContextPtr & context,
     const QueryTreeNodePtr & where_node,
-    const JoinNode * join_node)
+    const JoinNode * join_node,
+    bool & is_superset)
 {
     checkStackSize();
 
     if (const auto * func = where_node->as<FunctionNode>())
-        return visitWhereFunction(context, func, join_node);
+        return visitWhereFunction(context, func, join_node, is_superset);
 
     if (const auto * const_expr = where_node->as<ConstantNode>())
-        return visitWhereConstant(context, const_expr, join_node);
+        return visitWhereConstant(context, const_expr, join_node, is_superset);
 
     return {};
 }
@@ -809,7 +1089,9 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
 
     if (query_tree.hasOrderBy())
     {
-        BSON::DocumentBuilder sort;
+        /// BSON ordering may differ from the local sort after reader conversions. Keep all rows, and do not
+        /// ask MongoDB to sort them without a limit: that redundant sort can exceed its memory limit.
+        options.limit = 0;
         for (const auto & child : query_tree.getOrderByNode()->getChildren())
         {
             if (const auto * sort_node = child->as<SortNode>())
@@ -817,19 +1099,11 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
                 if (sort_node->withFill() || sort_node->hasFillTo() || sort_node->hasFillFrom() || sort_node->hasFillStep())
                     on_error(sort_node);
 
-                if (const auto & column = sort_node->getExpression()->as<ColumnNode>())
-                    sort.addInt32(column->getColumnName(), sort_node->getSortDirection() == SortDirection::ASCENDING ? 1 : -1);
-                else
+                if (!sort_node->getExpression()->as<ColumnNode>())
                     on_error(sort_node);
             }
             else
                 on_error(sort_node);
-        }
-
-        if (!sort.empty())
-        {
-            options.sort = sort.build();
-            LOG_DEBUG(log, "MongoDB sort has built: '{}'", options.sort.toJSON());
         }
     }
 
@@ -856,13 +1130,18 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
         }
 
         const auto & where_node = query_tree.getWhere();
-        auto filter = visitWhereNode(context, query_tree.getWhere(), join_node);
+        bool is_superset = false;
+        auto filter = visitWhereNode(context, query_tree.getWhere(), join_node, is_superset);
 
         if (!filter)
         {
             on_error(where_node.get());
             return {};
         }
+
+        /// The limit must not discard rows before the `WHERE` drops the extra ones.
+        if (is_superset)
+            options.limit = 0;
 
         LOG_DEBUG(log, "MongoDB query has built: '{}'.", filter->toJSON());
         return std::move(*filter);
