@@ -137,6 +137,7 @@ UInt128 SerializationDynamicElement::getHash(
     const SerializationPtr & shared_variant_serialization_,
     const String & dynamic_element_name_,
     const String & nested_subcolumn_,
+    size_t nested_subcolumn_array_level_,
     const SerializationInfoSettings & serialization_info_settings_,
     bool is_null_map_subcolumn_,
     bool nullable_added_by_extraction_,
@@ -150,6 +151,7 @@ UInt128 SerializationDynamicElement::getHash(
     hash.update(dynamic_element_name_);
     hash.update(nested_subcolumn_.size());
     hash.update(nested_subcolumn_);
+    hash.update(nested_subcolumn_array_level_);
     serialization_info_settings_.updateHash(hash);
     hash.update(is_null_map_subcolumn_);
     hash.update(nullable_added_by_extraction_);
@@ -162,6 +164,7 @@ SerializationPtr SerializationDynamicElement::create(
     const SerializationPtr & shared_variant_serialization_,
     const String & dynamic_element_name_,
     const String & nested_subcolumn_,
+    size_t nested_subcolumn_array_level_,
     const SerializationInfoSettings & serialization_info_settings_,
     bool is_null_map_subcolumn_,
     bool nullable_added_by_extraction_,
@@ -170,13 +173,13 @@ SerializationPtr SerializationDynamicElement::create(
 {
     if (!nested_->supportsPooling() || !shared_variant_serialization_->supportsPooling())
         return std::shared_ptr<ISerialization>(new SerializationDynamicElement(
-            nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, serialization_info_settings_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, element_type_));
+            nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, nested_subcolumn_array_level_, serialization_info_settings_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, element_type_));
     return ISerialization::pooled(
-        getHash(nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, serialization_info_settings_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_),
+        getHash(nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, nested_subcolumn_array_level_, serialization_info_settings_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_),
         [&]
         {
             return new SerializationDynamicElement(
-                nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, serialization_info_settings_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, element_type_);
+                nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, nested_subcolumn_array_level_, serialization_info_settings_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, element_type_);
         });
 }
 
@@ -474,7 +477,7 @@ void SerializationDynamicElement::deserializeBinaryBulkWithMultipleStreams(
                             ColumnPtr value_column = std::move(tmp_column);
                             if (!type->equals(*requested_type))
                                 value_column = castColumn({value_column, type, ""}, requested_type);
-                            auto subcolumn = requested_type->getSubcolumn(nested_subcolumn, value_column);
+                            auto subcolumn = requested_type->getSubcolumn(nested_subcolumn, value_column, nested_subcolumn_array_level);
                             insertSourceValueIntoColumn(variant_column, *subcolumn, 0);
                         }
                     }
@@ -571,7 +574,7 @@ void SerializationDynamicElement::deserializeBinaryBulkWithMultipleStreams(
             if (nested_subcolumn.empty())
                 variant_reader_columns.push_back(std::move(reader_column));
             else
-                variant_reader_columns.push_back(reader_result_type->getSubcolumn(nested_subcolumn, reader_column));
+                variant_reader_columns.push_back(reader_result_type->getSubcolumn(nested_subcolumn, reader_column, nested_subcolumn_array_level));
         }
     }
 

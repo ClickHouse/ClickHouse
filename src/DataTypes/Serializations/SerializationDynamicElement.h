@@ -19,6 +19,8 @@ private:
     /// subcolumn dynamic_element_name = 'Tuple(a UInt32)' and nested_subcolumn = 'a'.
     /// Needed to extract nested subcolumn from values in shared variant.
     String nested_subcolumn;
+    /// The array level the nested subcolumn name was resolved at, which `sizeN` in it counts from.
+    size_t nested_subcolumn_array_level;
     SerializationInfoSettings serialization_info_settings;
     bool is_null_map_subcolumn;
     /// True when the extraction wrapped the requested subcolumn into Nullable or
@@ -38,6 +40,7 @@ private:
         const SerializationPtr & shared_variant_serialization_,
         const String & dynamic_element_name_,
         const String & nested_subcolumn_,
+        size_t nested_subcolumn_array_level_,
         const SerializationInfoSettings & serialization_info_settings_,
         bool is_null_map_subcolumn_,
         bool nullable_added_by_extraction_,
@@ -47,6 +50,7 @@ private:
         , shared_variant_serialization(shared_variant_serialization_)
         , dynamic_element_name(dynamic_element_name_)
         , nested_subcolumn(nested_subcolumn_)
+        , nested_subcolumn_array_level(nested_subcolumn_array_level_)
         , serialization_info_settings(serialization_info_settings_)
         , is_null_map_subcolumn(is_null_map_subcolumn_)
         , nullable_added_by_extraction(nullable_added_by_extraction_)
@@ -61,6 +65,7 @@ public:
         const SerializationPtr & shared_variant_serialization_,
         const String & dynamic_element_name_,
         const String & nested_subcolumn_,
+        size_t nested_subcolumn_array_level_,
         const SerializationInfoSettings & serialization_info_settings_,
         bool is_null_map_subcolumn_,
         bool nullable_added_by_extraction_,
@@ -70,6 +75,7 @@ public:
         const SerializationPtr & shared_variant_serialization_,
         const String & dynamic_element_name_,
         const String & nested_subcolumn_,
+        size_t nested_subcolumn_array_level_,
         const SerializationInfoSettings & serialization_info_settings_,
         bool is_null_map_subcolumn_,
         bool nullable_added_by_extraction_,

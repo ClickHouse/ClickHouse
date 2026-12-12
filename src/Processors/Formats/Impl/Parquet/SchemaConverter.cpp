@@ -2591,6 +2591,8 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node, size_t depth)
 
     size_t primitive_start = primitive_columns.size();
     size_t output_start = output_columns.size();
+    /// The remaining elements of a skipped tuple are still traversed, to advance past its subtree.
+    bool skip_tuple = false;
     VectorWithMemoryTracking<String> element_names_in_file;
     std::optional<UnorderedSetWithMemoryTracking<Int64>> element_field_ids{std::in_place};
     for (size_t i = 0; i < size_t(node.element->num_children); ++i)
@@ -2643,7 +2645,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node, size_t depth)
         }
 
         const bool skip_map_element = node.schema_context == SchemaContext::MapTuple && node.map_element_to_skip == i;
-        const bool element_requested = node.requested && (infer_tuple_structure || idx_in_output_tuple.has_value()) && !skip_map_element;
+        const bool element_requested = node.requested && !skip_tuple && (infer_tuple_structure || idx_in_output_tuple.has_value()) && !skip_map_element;
 
         DataTypePtr element_type_hint;
         if (tuple_type_hint && idx_in_output_tuple.has_value() && element_requested)
@@ -2674,7 +2676,8 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node, size_t depth)
                     /// Remove previous elements.
                     primitive_columns.resize(primitive_start);
                     output_columns.resize(output_start);
-                    return;
+                    skip_tuple = true;
+                    continue;
                 }
                 else
                 {
@@ -2707,6 +2710,9 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node, size_t depth)
             }
         }
     }
+
+    if (skip_tuple)
+        return;
 
     if (node.schema_context == SchemaContext::MapTuple && !elements.empty() && elements[0] != UINT64_MAX)
     {
