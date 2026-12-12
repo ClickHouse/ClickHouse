@@ -4,6 +4,8 @@
 #include <algorithm>
 
 #include <Core/Settings.h>
+#include <Functions/FunctionsLogical.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -798,16 +800,88 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
     return std::nullopt;
 }
 
+/// A filter copied out of the steps it was written over, rebound in place below them. `leaves`, not `dag.getInputs()`,
+/// are the nodes reading columns, named as the output columns of the step below: a rebound leaf becomes an alias.
+struct ReboundFilter
+{
+    explicit ReboundFilter(const ActionsDAG::Node & filter)
+        : dag(ActionsDAG::cloneSubDAG({&filter}, /*remove_aliases=*/ true))
+        , leaves(dag.getInputs())
+        , predicate(dag.getOutputs().front())
+    {
+    }
+
+    ActionsDAG dag;
+    ActionsDAG::NodeRawConstPtrs leaves;
+    const ActionsDAG::Node * predicate;
+};
+
+/// Rebinds `filter` from the output columns of `step`, which `actions` computes, to its input columns, and conjoins it
+/// with `conjunct`, a node of `actions`, if given, as `tryMergeFilters` merges two filters. Returns false and changes
+/// nothing if `filter` reads a name that is not exactly one output column of `step`, or is `removed_column`.
+bool rebindToInputs(
+    ReboundFilter & filter, const IQueryPlanStep & step, const ActionsDAG & actions, const ActionsDAG::Node * conjunct,
+    const String * removed_column)
+{
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> header_names;
+    for (const auto & column : *step.getOutputHeader())
+        ++header_names[column.name];
+    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> outputs;
+    for (const auto * output : actions.getOutputs())
+        outputs.emplace(output->result_name, output);
+
+    /// What each leaf reads in `actions`, or `nullptr` if it keeps its column.
+    ActionsDAG::NodeRawConstPtrs sources;
+    ActionsDAG::NodeRawConstPtrs to_copy;
+    for (const auto * leaf : filter.leaves)
+    {
+        if (header_names[leaf->result_name] != 1 || (removed_column && leaf->result_name == *removed_column))
+            return false;
+        const auto it = outputs.find(leaf->result_name);
+        const bool keeps_column = it == outputs.end() || it->second->type == ActionsDAG::ActionType::INPUT;
+        sources.push_back(keeps_column ? nullptr : it->second);
+        if (!keeps_column)
+            to_copy.push_back(it->second);
+    }
+    if (conjunct)
+        to_copy.push_back(conjunct);
+    if (to_copy.empty())
+        return true;
+
+    ActionsDAG::NodeMapping copies;
+    auto copied = ActionsDAG::cloneSubDAG(to_copy, copies, /*remove_aliases=*/ true);
+    ActionsDAG::NodeRawConstPtrs leaves = copied.getInputs();
+    for (size_t i = 0; i < filter.leaves.size(); ++i)
+    {
+        if (sources[i])
+            filter.dag.replaceWithAlias(filter.leaves[i], *copies.at(sources[i]));
+        else
+            leaves.push_back(filter.leaves[i]);
+    }
+    filter.dag.unite(std::move(copied));
+    filter.leaves = std::move(leaves);
+    if (conjunct)
+    {
+        FunctionOverloadResolverPtr and_function = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
+        filter.predicate = &filter.dag.addFunction(and_function, {copies.at(conjunct), filter.predicate}, {});
+    }
+    return true;
+}
+
 /// The statistics of the subtree rooted at `node` under `filter`, the predicate of a `FilterStep` above it, which the
 /// estimate of a read or of a sub-join accounts for. The row estimate ignores a predicate that prunes nothing at plan
 /// time (see `prunesNothingAtPlanTime`). The `FilterStep` itself records the row subset in the column statistics.
-RelationStats estimateRelationStatsUnderFilter(QueryPlan::Node & node, const ActionsDAG::Node * filter, RelationStatsOptions options)
+/// `rebound_filter`, if not null, is the scratch copy whose predicate is `filter`.
+RelationStats estimateRelationStatsUnderFilter(
+    QueryPlan::Node & node, const ActionsDAG::Node * filter, ReboundFilter * rebound_filter, RelationStatsOptions options)
 {
+    chassert(!rebound_filter || rebound_filter->predicate == filter);
+
     if (auto direct_stats = estimateDirectRelationStats(node, filter, options))
         return std::move(*direct_stats);
 
     if (const auto * reference = typeid_cast<const CommonSubplanReferenceStep *>(node.step.get()))
-        return estimateRelationStatsUnderFilter(*reference->getSubplanReferenceRoot(), filter, options);
+        return estimateRelationStatsUnderFilter(*reference->getSubplanReferenceRoot(), filter, rebound_filter, options);
 
     const auto kind = classifyUnaryStepStats(*node.step);
     /// Unsupported steps must stop before their children are visited: the result is unknown anyway.
@@ -816,13 +890,31 @@ RelationStats estimateRelationStatsUnderFilter(QueryPlan::Node & node, const Act
 
     /// A filter above an array join can read its output, which the statistics of the input do not describe.
     const ActionsDAG::Node * child_filter = kind == UnaryStepStatsKind::ArrayJoin ? nullptr : filter;
+    ReboundFilter * child_rebound_filter = child_filter ? rebound_filter : nullptr;
+    std::optional<ReboundFilter> new_rebound_filter;
+    auto rebind = [&](const ActionsDAG & actions, const ActionsDAG::Node * conjunct, const String * removed_column)
+    {
+        auto & rebound = rebound_filter ? *rebound_filter : new_rebound_filter.emplace(*filter);
+        if (rebindToInputs(rebound, *node.step, actions, conjunct, removed_column))
+        {
+            child_filter = rebound.predicate;
+            child_rebound_filter = &rebound;
+        }
+    };
+
     if (const auto * filter_step = typeid_cast<const FilterStep *>(node.step.get()))
     {
         const auto & dag = filter_step->getExpression();
         child_filter = static_cast<const ActionsDAG::Node *>(dag.tryFindInOutputs(filter_step->getFilterColumnName()));
+        child_rebound_filter = nullptr;
+        /// The rows below pass both filters. Not through `arrayJoin`, which `tryMergeFilters` does not merge either.
+        if (filter && child_filter && !dag.hasArrayJoin())
+            rebind(dag, child_filter, filter_step->removesFilterColumn() ? &filter_step->getFilterColumnName() : nullptr);
     }
+    else if (filter && kind == UnaryStepStatsKind::Expression)
+        rebind(static_cast<const ExpressionStep &>(*node.step).getExpression(), nullptr, nullptr);
 
-    auto input_stats = estimateRelationStatsUnderFilter(*node.children.front(), child_filter, options);
+    auto input_stats = estimateRelationStatsUnderFilter(*node.children.front(), child_filter, child_rebound_filter, options);
     auto stats = estimateUnaryStepStats(*node.step, std::move(input_stats));
     if (stats && kind == UnaryStepStatsKind::ArrayJoin && filter)
         forgetFilteredArrayJoinRows(*stats);
@@ -833,7 +925,7 @@ RelationStats estimateRelationStatsUnderFilter(QueryPlan::Node & node, const Act
 
 RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions options)
 {
-    return estimateRelationStatsUnderFilter(node, /*filter=*/nullptr, options);
+    return estimateRelationStatsUnderFilter(node, /*filter=*/nullptr, /*rebound_filter=*/nullptr, options);
 }
 }
 }

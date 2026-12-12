@@ -1,0 +1,45 @@
+-- Random settings limits: use_statistics=(1, 1); materialize_statistics_on_insert=(1, 1); query_plan_optimize_join_order_limit=(10, None); query_plan_optimize_join_order_randomize=(0, 0)
+-- The row estimate of a join input accounts for a filter stacked on another filter and for a filter above an
+-- expression, as when the steps are merged. https://github.com/ClickHouse/ClickHouse/issues/140497
+
+SET enable_parallel_replicas = 0;
+
+DROP TABLE IF EXISTS t1;
+DROP TABLE IF EXISTS t2;
+CREATE TABLE t1 (k UInt64, b UInt64 STATISTICS(basic, uniq)) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = '', index_granularity = 100;
+INSERT INTO t1 SELECT number, if(number = 0, 1, number + 2) FROM numbers(100000);
+CREATE TABLE t2 (k UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = '', index_granularity = 100;
+INSERT INTO t2 SELECT number FROM numbers(100);
+
+SELECT '-- a filter stacked on another filter is estimated as the merged filter';
+WITH
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, b FROM t1 WHERE k != 5) WHERE b = 1) AS s INNER JOIN t2 ON s.k = t2.k
+        SETTINGS query_plan_filter_push_down = 0, query_plan_merge_filters = 1) WHERE explain LIKE '%⋈%' LIMIT 1) AS merged,
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, b FROM t1 WHERE k != 5) WHERE b = 1) AS s INNER JOIN t2 ON s.k = t2.k
+        SETTINGS query_plan_filter_push_down = 0, query_plan_merge_filters = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
+SELECT merged != '' AND merged = stacked;
+
+SELECT '-- filters with a stateful function are not merged, and the stacked ones keep at most the rows of the outer one';
+WITH
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM t1 WHERE b = 1 AND rowNumberInAllBlocks() >= 0) AS s INNER JOIN t2 ON s.k = t2.k)
+        WHERE explain LIKE '%⋈%' LIMIT 1) AS outer_alone,
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, b FROM t1 WHERE rowNumberInAllBlocks() >= 0) WHERE b = 1 AND rowNumberInAllBlocks() >= 0) AS s
+        INNER JOIN t2 ON s.k = t2.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
+SELECT outer_alone != '' AND stacked != '' AND toUInt64OrZero(stacked) <= toUInt64OrZero(outer_alone);
+
+SELECT '-- a filter above an expression is estimated as the filter the expression is merged into';
+WITH
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, b AS a FROM t1) WHERE a = 1) AS s INNER JOIN t2 ON s.k = t2.k
+        SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 1) WHERE explain LIKE '%⋈%' LIMIT 1) AS merged,
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, b AS a FROM t1) WHERE a = 1) AS s INNER JOIN t2 ON s.k = t2.k
+        SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
+SELECT merged != '' AND merged = over_expression;
+
+DROP TABLE t1;
+DROP TABLE t2;

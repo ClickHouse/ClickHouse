@@ -1113,6 +1113,42 @@ TEST(ColumnStatsProvenance, JoinEstimateUnderPlanTimeFilterIsUnknown)
     EXPECT_TRUE(stats.column_stats.at("l").range_provenance.has(RowSubset));
 }
 
+TEST(ColumnStatsProvenance, StackedFilterReadsAColumnPassingThroughTheFilterBelow)
+{
+    tryRegisterFunctions();
+    const auto equals = FunctionFactory::instance().get("equals", getContext().context);
+    const auto type = DB::make_intrusive<DataTypeUInt64>();
+
+    QueryPlan::Node join_node;
+    join_node.step = makeOptimizedJoinStep(JoinKind::Inner, JoinStrictness::All, "l");
+
+    /// The DAG of the inner filter does not read `l`, so `l` passes through it.
+    const auto inner_header = std::make_shared<const Block>(
+        Block({ColumnWithTypeAndName(type->createColumn(), type, "l"), ColumnWithTypeAndName(type->createColumn(), type, "m")}));
+    ActionsDAG inner_dag;
+    const auto & m = inner_dag.addInput("m", type);
+    inner_dag.getOutputs() = {&inner_dag.addFunction(equals, {&m, &m}, "__inner"), &m};
+    QueryPlan::Node inner_node;
+    inner_node.step = std::make_unique<FilterStep>(inner_header, std::move(inner_dag), "__inner", true);
+    inner_node.children = {&join_node};
+
+    ActionsDAG outer_dag;
+    const auto & l = outer_dag.addInput("l", type);
+    const auto & one = outer_dag.addColumn(type->createColumnConst(1, Field(UInt64{1})), type, "1");
+    outer_dag.getOutputs() = {&outer_dag.addFunction(equals, {&l, &one}, "__outer")};
+    QueryPlan::Node outer_node;
+    outer_node.step = std::make_unique<FilterStep>(inner_node.step->getOutputHeader(), std::move(outer_dag), "__outer", true);
+    outer_node.children = {&inner_node};
+
+    /// `m = m` prunes nothing at plan time, so the estimate of the sub-join stands.
+    EXPECT_EQ(estimateReadRowsCount(inner_node).estimated_rows, 100);
+
+    /// The rows below pass `l = 1` too, which the estimate of the sub-join does not account for.
+    const auto stats = estimateReadRowsCount(outer_node);
+    EXPECT_FALSE(stats.estimated_rows.has_value());
+    EXPECT_TRUE(stats.imprecise_estimate);
+}
+
 TEST(ColumnStatsProvenance, JoinEstimatesOfEveryKindAreUnmodeled)
 {
     const std::vector join_cases{

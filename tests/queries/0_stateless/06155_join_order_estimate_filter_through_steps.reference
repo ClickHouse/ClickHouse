@@ -1,0 +1,6 @@
+-- a filter stacked on another filter is estimated as the merged filter
+1
+-- filters with a stateful function are not merged, and the stacked ones keep at most the rows of the outer one
+1
+-- a filter above an expression is estimated as the filter the expression is merged into
+1
