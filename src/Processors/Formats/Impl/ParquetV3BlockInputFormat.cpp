@@ -542,7 +542,8 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
             }
         }
 
-        if (produced_rows || (top_k_statistics_only && row_group.skipped_by_top_k.load()))
+        /// With a `TopKStringBound` the filter rejected rows beyond the threshold, so a row group that produced none may still match.
+        if (produced_rows || (top_k_statistics_only && row_group.skipped_by_top_k.load()) || reader->reader.top_k_string_bound_active)
             matched.push_back(row_group.row_group_idx);
     }
     return std::make_pair(std::move(matched), reader.file_metadata().row_groups.size());
