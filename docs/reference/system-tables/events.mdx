@@ -2292,6 +2292,22 @@ Number of data parts the coordinator assigned to a worker of a distributed query
 
 Number of the assigned data parts the worker keeps to read.
 
+### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
+
+Number of temporary files of distributed queries that waited for removal when the server stopped.
+
+### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
+
+Number of temporary files of distributed queries that were removed.
+
+### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
+
+Number of temporary files of distributed queries that a query removed itself, because the background removal was off or had too many files to remove.
+
+### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
+
+Number of temporary files of distributed queries that could not be removed.
+
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
 Number of times the INSERT of a block to a Distributed table was rejected with 'Too many bytes' exception due to high number of pending bytes.
@@ -3044,6 +3060,14 @@ Total time spent transferring batches of rows to a GPU and aggregating them ther
 
 Number of rows aggregated on a GPU by the experimental GPU aggregation.
 
+### GPUDecompressionBytes {#gpudecompressionbytes}
+
+Compressed bytes sent to a GPU to be expanded there by the experimental GPU aggregation.
+
+### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
+
+Bytes the host expanded for the experimental GPU aggregation, of blocks of a codec the GPU does not expand, as a part written before an `ALTER` of the codec of a column holds.
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 Number of marks (index granules) excluded from reading a MergeTree table by the partition key and its min-max index during index analysis.
@@ -3647,6 +3671,10 @@ Number of exists requests
 ### KeeperGetRequest {#keepergetrequest}
 
 Number of get requests
+
+### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
+
+Requests that the Keeper connection handler read from a pipelined connection without a poll of the socket in between, because they were already buffered
 
 ### KeeperLatency {#keeperlatency}
 
@@ -4347,6 +4375,10 @@ Number of projections merged (not rebuilt) during MergeTree merges.
 ### MergedRows {#mergedrows}
 
 Rows read for background merges. This is the number of rows before merge.
+
+### MergedTextIndexes {#mergedtextindexes}
+
+Number of text indexes merged (not rebuilt) during MergeTree merges.
 
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
@@ -5803,6 +5835,10 @@ Total (wall clock) time spent in processing (queries and other tasks) threads (n
 ### RebuiltProjections {#rebuiltprojections}
 
 Number of projections rebuilt from scratch during MergeTree merges.
+
+### RebuiltTextIndexes {#rebuilttextindexes}
+
+Number of text indexes rebuilt from scratch during MergeTree merges.
 
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
@@ -7728,6 +7764,10 @@ Time the pipeline spent waiting for a Vortex scan to deliver the next split
 
 Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it
 
+### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
+
+Number of buckets (ranges of 65536 rows) of Vortex files that the reader did not read, because the query condition cache knows that they have no row of the condition
+
 ### VortexScanSplits {#vortexscansplits}
 
 Number of splits delivered by Vortex scans
@@ -7835,6 +7875,10 @@ Number of 'check' requests to ZooKeeper. Usually they don't make sense in isolat
 ### ZooKeeperClose {#zookeeperclose}
 
 Number of times connection with ZooKeeper has been closed voluntary.
+
+### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
+
+Number of ZooKeeper requests that were sent with the same flush of the socket as an earlier request, on a connection with pipelined requests.
 
 ### ZooKeeperCreate {#zookeepercreate}
 

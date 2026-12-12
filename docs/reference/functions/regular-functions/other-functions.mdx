@@ -6903,6 +6903,66 @@ SELECT visibleWidth(NULL)
 └────────────────────┘
 ```
 
+## windowEnd {#windowEnd}
+
+Introduced in: v26.12.0
+
+Returns the end of the window of the current row of a stream. The end does not belong to the window.
+
+A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
+Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+    
+
+<Note>
+This function is non-deterministic: it can return different results for the same arguments.
+</Note>
+
+**Syntax**
+
+```sql
+windowEnd()
+```
+
+**Arguments**
+
+- None.
+
+**Returned value**
+
+Returns the end of the window of the current row, of the type of the `WATERMARK FOR` column. [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
+
+**Examples**
+
+## windowStart {#windowStart}
+
+Introduced in: v26.12.0
+
+Returns the start of the window of the current row of a stream. The start belongs to the window.
+
+A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
+Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+    
+
+<Note>
+This function is non-deterministic: it can return different results for the same arguments.
+</Note>
+
+**Syntax**
+
+```sql
+windowStart()
+```
+
+**Arguments**
+
+- None.
+
+**Returned value**
+
+Returns the start of the window of the current row, of the type of the `WATERMARK FOR` column. [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
+
+**Examples**
+
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 
 Introduced in: v21.11.0

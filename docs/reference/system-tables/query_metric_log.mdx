@@ -496,10 +496,15 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_ZooKeeperOtherExceptions` ([UInt64](/reference/data-types/int-uint)) — Number of exceptions while working with ZooKeeper other than ZooKeeperUserExceptions and ZooKeeperHardwareExceptions.
 - `ProfileEvent_ZooKeeperWaitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Number of microseconds spent waiting for responses from ZooKeeper after creating a request, summed across all the requesting threads.
 - `ProfileEvent_ZooKeeperBytesSent` ([UInt64](/reference/data-types/int-uint)) — Number of bytes send over network while communicating with ZooKeeper.
+- `ProfileEvent_ZooKeeperCoalescedRequests` ([UInt64](/reference/data-types/int-uint)) — Number of ZooKeeper requests that were sent with the same flush of the socket as an earlier request, on a connection with pipelined requests.
 - `ProfileEvent_ZooKeeperBytesReceived` ([UInt64](/reference/data-types/int-uint)) — Number of bytes received over network while communicating with ZooKeeper.
 - `ProfileEvent_DistributedConnectionTries` ([UInt64](/reference/data-types/int-uint)) — Total count of distributed connection attempts.
 - `ProfileEvent_DistributedConnectionUsable` ([UInt64](/reference/data-types/int-uint)) — Total count of successful distributed connections to a usable server (with required table, but maybe stale).
 - `ProfileEvent_DistributedConnectionFailTry` ([UInt64](/reference/data-types/int-uint)) — Total count when distributed connection fails with retry.
+- `ProfileEvent_DistributedQueryTemporaryFilesRemoved` ([UInt64](/reference/data-types/int-uint)) — Number of temporary files of distributed queries that were removed.
+- `ProfileEvent_DistributedQueryTemporaryFilesRemovedByQuery` ([UInt64](/reference/data-types/int-uint)) — Number of temporary files of distributed queries that a query removed itself, because the background removal was off or had too many files to remove.
+- `ProfileEvent_DistributedQueryTemporaryFilesRemoveFailed` ([UInt64](/reference/data-types/int-uint)) — Number of temporary files of distributed queries that could not be removed.
+- `ProfileEvent_DistributedQueryTemporaryFilesNotRemovedAtShutdown` ([UInt64](/reference/data-types/int-uint)) — Number of temporary files of distributed queries that waited for removal when the server stopped.
 - `ProfileEvent_DistributedConnectionMissingTable` ([UInt64](/reference/data-types/int-uint)) — Number of times we rejected a replica from a distributed query, because it did not contain a table needed for the query.
 - `ProfileEvent_ParallelReplicasExcludedReplicaWithChangedTableSchema` ([UInt64](/reference/data-types/int-uint)) — Number of times a replica of plan-based parallel replicas was excluded from a query, because its table had a different schema from the one in the shipped plan.
 - `ProfileEvent_DistributedConnectionStaleReplica` ([UInt64](/reference/data-types/int-uint)) — Number of times we rejected a replica from a distributed query, because some table needed for a query had replication lag higher than the configured threshold.
@@ -535,6 +540,8 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_GPUAggregationRows` ([UInt64](/reference/data-types/int-uint)) — Number of rows aggregated on a GPU by the experimental GPU aggregation.
 - `ProfileEvent_GPUAggregationBatches` ([UInt64](/reference/data-types/int-uint)) — Number of batches of rows sent to a GPU by the experimental GPU aggregation. One batch is one transfer and one reduction or grouping.
 - `ProfileEvent_GPUAggregationMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent transferring batches of rows to a GPU and aggregating them there.
+- `ProfileEvent_GPUDecompressionBytes` ([UInt64](/reference/data-types/int-uint)) — Compressed bytes sent to a GPU to be expanded there by the experimental GPU aggregation.
+- `ProfileEvent_GPUDecompressionHostBytes` ([UInt64](/reference/data-types/int-uint)) — Bytes the host expanded for the experimental GPU aggregation, of blocks of a codec the GPU does not expand, as a part written before an `ALTER` of the codec of a column holds.
 - `ProfileEvent_ExternalJoinWritePart` ([UInt64](/reference/data-types/int-uint)) — Number of times a temporary file was written to disk for JOIN in external memory.
 - `ProfileEvent_ExternalJoinMerge` ([UInt64](/reference/data-types/int-uint)) — Number of times temporary files were merged for JOIN in external memory.
 - `ProfileEvent_ExternalJoinCompressedBytes` ([UInt64](/reference/data-types/int-uint)) — Number of compressed bytes written for JOIN in external memory.
@@ -665,6 +672,8 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_GatheredColumns` ([UInt64](/reference/data-types/int-uint)) — Number of columns gathered during the vertical stage of merges.
 - `ProfileEvent_MergedProjections` ([UInt64](/reference/data-types/int-uint)) — Number of projections merged (not rebuilt) during MergeTree merges.
 - `ProfileEvent_RebuiltProjections` ([UInt64](/reference/data-types/int-uint)) — Number of projections rebuilt from scratch during MergeTree merges.
+- `ProfileEvent_MergedTextIndexes` ([UInt64](/reference/data-types/int-uint)) — Number of text indexes merged (not rebuilt) during MergeTree merges.
+- `ProfileEvent_RebuiltTextIndexes` ([UInt64](/reference/data-types/int-uint)) — Number of text indexes rebuilt from scratch during MergeTree merges.
 - `ProfileEvent_MergedUncompressedBytes` ([UInt64](/reference/data-types/int-uint)) — Uncompressed bytes (for columns as they stored in memory) that was read for background merges. This is the number before merge.
 - `ProfileEvent_MergeWrittenRows` ([UInt64](/reference/data-types/int-uint)) — Number of rows written during the merge.
 - `ProfileEvent_MergeTotalMilliseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent for background merges
@@ -1270,6 +1279,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_SchemaInferenceCacheInvalidations` ([UInt64](/reference/data-types/int-uint)) — Number of times a schema in cache became invalid due to changes in data
 - `ProfileEvent_KeeperPacketsSent` ([UInt64](/reference/data-types/int-uint)) — Packets sent by keeper server
 - `ProfileEvent_KeeperPacketsReceived` ([UInt64](/reference/data-types/int-uint)) — Packets received by keeper server
+- `ProfileEvent_KeeperHandlerBufferedRequests` ([UInt64](/reference/data-types/int-uint)) — Requests that the Keeper connection handler read from a pipelined connection without a poll of the socket in between, because they were already buffered
 - `ProfileEvent_KeeperRequestTotal` ([UInt64](/reference/data-types/int-uint)) — Total requests number on keeper server
 - `ProfileEvent_KeeperRequestTotalWithSubrequests` ([UInt64](/reference/data-types/int-uint)) — Total requests number on keeper server, counting each subrequest within a multi request
 - `ProfileEvent_KeeperLatency` ([UInt64](/reference/data-types/int-uint)) — Keeper latency
@@ -1867,6 +1877,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_VortexTopKFilterPushdown` ([UInt64](/reference/data-types/int-uint)) — Number of Vortex scans that compare the running threshold of `ORDER BY ... LIMIT`, skipping the zones and rows beyond it
 - `ProfileEvent_VortexScanSplits` ([UInt64](/reference/data-types/int-uint)) — Number of splits delivered by Vortex scans
 - `ProfileEvent_VortexScanEmptySplits` ([UInt64](/reference/data-types/int-uint)) — Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it
+- `ProfileEvent_VortexScanSkippedBuckets` ([UInt64](/reference/data-types/int-uint)) — Number of buckets (ranges of 65536 rows) of Vortex files that the reader did not read, because the query condition cache knows that they have no row of the condition
 - `ProfileEvent_VortexReadRequests` ([UInt64](/reference/data-types/int-uint)) — Number of read requests a Vortex scan issued through the ClickHouse read buffer
 - `ProfileEvent_VortexReadBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes a Vortex scan read through the ClickHouse read buffer
 - `ProfileEvent_VortexConvertMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent exporting decoded Vortex splits into ClickHouse chunks
