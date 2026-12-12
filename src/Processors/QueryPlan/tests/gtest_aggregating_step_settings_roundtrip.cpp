@@ -76,7 +76,7 @@ SharedHeader makeHeader()
 /// Two `String` keys: the aggregation takes a serialized method for them.
 SharedHeader makeStringKeysHeader()
 {
-    auto type = std::make_shared<DataTypeString>();
+    auto type = make_intrusive<DataTypeString>();
     return std::make_shared<const Block>(
         Block({ColumnWithTypeAndName(type->createColumn(), type, "s1"), ColumnWithTypeAndName(type->createColumn(), type, "s2")}));
 }
