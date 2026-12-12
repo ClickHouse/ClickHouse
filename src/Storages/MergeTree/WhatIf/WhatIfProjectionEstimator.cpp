@@ -495,9 +495,9 @@ String buildProjectionPart(
         if (batch.empty())
             return;
         const auto rows = concatenateBlocks(batch);
-        auto projected = projection.calculate(rows, out.read_rows - batch_rows, projection_context);
+        auto projected = projection.calculate(rows, out.read_rows - batch_rows, *read_step->getStorageMetadata(), projection_context);
         if (mutation_context)
-            mutation_projected = projection.calculate(rows, out.read_rows - batch_rows, mutation_context);
+            mutation_projected = projection.calculate(rows, out.read_rows - batch_rows, *read_step->getStorageMetadata(), mutation_context);
         batch.clear();
         batch_rows = 0;
         if (per_granule)
@@ -694,6 +694,29 @@ std::vector<size_t> simulateWriterMarks(
 }
 
 
+/// an in-memory projection part with the given granules and primary index
+MergeTreeDataPartPtr makeSyntheticProjectionPart(
+    const ProjectionDescription & projection,
+    const DataPartPtr & parent_part,
+    size_t rows,
+    const std::vector<size_t> & marks_rows_partial_sums,
+    const Columns & index_columns)
+{
+    /// `Synthetic` leaves the part directory alone, `CreateFresh` can delete a leftover `.tmp_proj`
+    auto part = const_cast<IMergeTreeDataPart &>(*parent_part)
+                    .getProjectionPartBuilder(projection.name, &projection, PartDirIntent::Synthetic, /* is_temp_projection */ true)
+                    .withPartType(MergeTreeDataPartType::Compact)
+                    .withBytesAndRows(0, rows, 0)
+                    .build();
+    part->setColumns(
+        projection.metadata->getColumns().getAllPhysical(),
+        SerializationInfoByName(SerializationInfoSettings{}),
+        projection.metadata->getMetadataVersion());
+    part->index_granularity = std::make_shared<MergeTreeIndexGranularityAdaptive>(marks_rows_partial_sums);
+    part->setIndex(index_columns, /* server_owned */ false);
+    return part;
+}
+
 /// builds an in-memory projection part of `part_rows` rows for each layout the writer can leave
 /// returns the parts and the index of the likeliest layout
 std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionParts(
@@ -706,6 +729,15 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
     size_t part_rows)
 {
     const auto & proj_key = projection.metadata->getSortingKey();
+
+    /// no row passes the filter of the projection, so the writer writes an empty projection part
+    if (part_rows == 0)
+    {
+        Columns index_columns;
+        for (const auto & type : proj_key.data_types)
+            index_columns.push_back(type->createColumn());
+        return {{makeSyntheticProjectionPart(projection, parent_part, 0, {}, index_columns)}, 0};
+    }
 
     SortDescription sort_description;
     sort_description.reserve(proj_key.column_names.size());
@@ -829,19 +861,7 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
             index_columns.push_back(std::move(index_column));
         }
 
-        /// `Synthetic` leaves the part directory alone, `CreateFresh` can delete a leftover `.tmp_proj`
-        auto part = const_cast<IMergeTreeDataPart &>(*parent_part)
-                        .getProjectionPartBuilder(projection.name, &projection, PartDirIntent::Synthetic, /* is_temp_projection */ true)
-                        .withPartType(MergeTreeDataPartType::Compact)
-                        .withBytesAndRows(0, source.rows, 0)
-                        .build();
-        part->setColumns(
-            projection.metadata->getColumns().getAllPhysical(),
-            SerializationInfoByName(SerializationInfoSettings{}),
-            projection.metadata->getMetadataVersion());
-        part->index_granularity = std::make_shared<MergeTreeIndexGranularityAdaptive>(partial_sums);
-        part->setIndex(index_columns);
-        return part;
+        return makeSyntheticProjectionPart(projection, parent_part, source.rows, partial_sums, index_columns);
     };
 
     /// equal layouts use the same part, they have the same rows and so the same groups
@@ -1012,19 +1032,14 @@ bool buildScenarios(
         if (uneven_rows)
             ++out.uneven_width_parts;
         out.merge_history_parts += part_data.merge_history_unknown || part_data.order_dependent_states;
-        /// no row passes the filter of the projection, so the writer writes no projection part
-        if (part_data.rows == 0)
+        /// a sample with no row passing the filter of the projection shows only that the granules it read have no such row
+        if (part_data.rows == 0 && part_data.read_rows < part->rows_count)
         {
-            /// a sample shows only that the granules it read have no such row
-            if (part_data.read_rows < part->rows_count)
-            {
-                result.empirical_unsupported_reason = fmt::format(
-                    "No row of the sample of part {} passes the filter of the projection, so the sample cannot show its projection "
-                    "part (see projection_scan_budget_rows)",
-                    part->name);
-                return false;
-            }
-            continue;
+            result.empirical_unsupported_reason = fmt::format(
+                "No row of the sample of part {} passes the filter of the projection, so the sample cannot show its projection "
+                "part (see projection_scan_budget_rows)",
+                part->name);
+            return false;
         }
 
         /// a sample stands for the whole part, and the filter of the projection keeps the same share of its rows
@@ -1126,28 +1141,39 @@ void setVerdict(
     size_t chosen_in,
     size_t weighed,
     std::string_view relaxing_setting,
-    UInt64 baseline_marks,
     const Scenarios & built)
 {
     const UInt64 projection_marks = *outcome.marks;
+    const UInt64 parent_marks = outcome.parent_marks;
     const UInt64 marks_low = result.estimated_marks_low;
     const UInt64 marks_high = result.estimated_marks_high;
     auto marks_text = [](UInt64 marks) { return fmt::format("{} mark{}", marks, marks == 1 ? "" : "s"); };
     const bool aggregated = built.scenarios[0]->projection.type == ProjectionDescription::Type::Aggregate;
+    /// the marks of the base table that the optimizer compares a projection of `marks` with
+    auto base_marks = [&](UInt64 marks)
+    {
+        const auto & deferred = outcome.deferred_skip_indexes;
+        if (!deferred)
+            return parent_marks;
+        return marks > deferred->above ? deferred->marks_after : deferred->marks_before;
+    };
     /// the rule against the base table: fewer marks, or the same marks and a served ORDER BY or aggregated rows
     auto beats_base = [&](UInt64 marks)
-    { return marks < baseline_marks || (marks == baseline_marks && (outcome.serves_order || aggregated)); };
+    {
+        const UInt64 base = base_marks(marks);
+        return marks < base || (marks == base && (outcome.serves_order || aggregated));
+    };
     if (chosen_in == weighed && outcome.forced)
     {
         String cost;
         if (outcome.nothing_to_serve)
             cost = "the query has no filter or ORDER BY for the projection to help with";
-        else if (projection_marks > baseline_marks)
-            cost = fmt::format("the projection reads {} instead of {} from the base table", marks_text(projection_marks), baseline_marks);
-        else if (projection_marks == baseline_marks && !outcome.serves_order && !aggregated)
+        else if (projection_marks > parent_marks)
+            cost = fmt::format("the projection reads {} instead of {} from the base table", marks_text(projection_marks), parent_marks);
+        else if (projection_marks == parent_marks && !outcome.serves_order && !aggregated)
             cost = fmt::format("the projection reads the same {} as the base table and serves no ORDER BY", marks_text(projection_marks));
         else
-            cost = fmt::format("the projection reads {} against {} from the base table", marks_text(projection_marks), baseline_marks);
+            cost = fmt::format("the projection reads {} against {} from the base table", marks_text(projection_marks), parent_marks);
         result.verdict = "chosen (forced)";
         result.verdict_reason = fmt::format("`{} = 1` overrides the cost; {}", relaxing_setting, cost);
     }
@@ -1158,7 +1184,7 @@ void setVerdict(
             "{} against {} from the base table, but the rows are not known to have the same width on {} of the {} parts read, "
             "so the granule layout depends on the blocks the writer was fed and the mark count is a model, not a measurement",
             marks_text(projection_marks),
-            baseline_marks,
+            parent_marks,
             built.uneven_width_parts,
             built.scanned_parts);
     }
@@ -1170,9 +1196,20 @@ void setVerdict(
             "does not record (the order of the rows that built order-dependent aggregate states, the memory that a merge builds "
             "aggregate states in, or the bytes of the merged parts), so the mark count is a model, not a measurement",
             marks_text(projection_marks),
-            baseline_marks,
+            parent_marks,
             built.merge_history_parts,
             built.scanned_parts);
+    }
+    else if (base_marks(marks_low) != base_marks(marks_high) && beats_base(marks_low) != beats_base(marks_high))
+    {
+        const auto & deferred = *outcome.deferred_skip_indexes;
+        result.verdict = "too close to call";
+        result.verdict_reason = fmt::format(
+            "the optimizer compares a projection of up to {} with {} of the base table, and a larger projection with the {} that the "
+            "skip indexes of the base table leave, so the comparison comes out both ways over `marks_span`",
+            marks_text(deferred.above),
+            marks_text(deferred.marks_before),
+            marks_text(deferred.marks_after));
     }
     else if ((chosen_in != 0 && chosen_in != weighed) || beats_base(marks_low) != beats_base(marks_high))
     {
@@ -1181,14 +1218,14 @@ void setVerdict(
             "{} against {} from the base table, and a part does not record the layout that a merge or `MATERIALIZE PROJECTION` "
             "would leave, so the comparison comes out both ways over `marks_span`",
             marks_text(projection_marks),
-            baseline_marks);
+            parent_marks);
     }
     else
     {
         result.verdict = chosen_in != 0 ? "chosen" : "not chosen";
-        if (projection_marks != baseline_marks)
+        if (projection_marks != parent_marks)
             result.verdict_reason
-                = fmt::format("{} would be read instead of {} from the base table", marks_text(projection_marks), baseline_marks);
+                = fmt::format("{} would be read instead of {} from the base table", marks_text(projection_marks), parent_marks);
         else if (aggregated)
             result.verdict_reason = fmt::format("the same {} would be read, of aggregated rows", marks_text(projection_marks));
         else
@@ -1197,7 +1234,7 @@ void setVerdict(
                 marks_text(projection_marks),
                 outcome.serves_order ? "serves the ORDER BY" : "serves no ORDER BY");
         /// another projection beats this one
-        if (chosen_in == 0 && projection_marks < baseline_marks)
+        if (chosen_in == 0 && projection_marks < parent_marks)
             result.verdict_reason = outcome.reason;
     }
 }
@@ -1209,7 +1246,6 @@ bool tryEstimateProjection(
     std::string_view relaxing_setting,
     ReadFromMergeTree * read_step,
     const RangesInDataParts & baseline_parts,
-    UInt64 baseline_marks,
     UInt64 projection_scan_budget_rows,
     const WeighHypotheticalProjection & weigh)
 {
@@ -1295,7 +1331,8 @@ bool tryEstimateProjection(
     result.estimated_rows = outcome.rows;
     result.estimated_marks_low = marks_low;
     result.estimated_marks_high = marks_high;
-    setVerdict(result, outcome, chosen_in, weighed, relaxing_setting, baseline_marks, built);
+    result.parent_marks = outcome.parent_marks;
+    setVerdict(result, outcome, chosen_in, weighed, relaxing_setting, built);
     result.estimate_source = WhatIfCandidateResult::Empirical;
     result.empirical_status = WhatIfCandidateResult::Ok;
     return true;
@@ -1386,13 +1423,6 @@ WhatIfCandidateResult evaluateProjection(
         return result;
     }
 
-    /// with no parts the optimizer finds no projection parts to read, whatever the settings
-    if (baseline_parts.empty())
-    {
-        result.not_applicable_reason = "The query reads no parts, so the optimizer would not consider a projection";
-        return result;
-    }
-
     /// the optimization of aggregate projections matches the aggregation of the query, not the columns that the query reads
     for (const auto & column_name : aggregate ? Names{} : read_step->getAllColumnNames())
     {
@@ -1473,6 +1503,14 @@ WhatIfCandidateResult evaluateProjection(
     /// with no parts, the optimizer still rejects a projection that the query cannot use, and WHATIF reads no data
     auto probe = std::make_shared<HypotheticalProjection>(projection->clone());
     weigh(probe);
+
+    /// neither the baseline nor the read of the optimizer has parts: the optimizer finds no projection parts to read, whatever the settings
+    if (baseline_parts.empty() && probe->outcome.parent_read.empty())
+    {
+        result.not_applicable_reason = "The query reads no parts, so the optimizer would not consider a projection";
+        return result;
+    }
+
     if (!probe->outcome.weighed)
     {
         result.not_applicable_reason = aggregate
@@ -1490,10 +1528,10 @@ WhatIfCandidateResult evaluateProjection(
 
     if (settings.empirical)
     {
-        /// an exact count can remove parts from the base read, but the optimizer weighs an aggregate projection on all of them
-        const auto & parts_to_scan = aggregate ? probe->outcome.parent_read : baseline_parts;
+        /// the optimizer weighs a projection on its own read: an exact count and deferred skip indexes remove parts only from the baseline
+        const auto & parts_to_scan = probe->outcome.parent_read;
         if (tryEstimateProjection(
-                result, *projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan, analysis.selected_marks,
+                result, *projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan,
                 settings.projection_scan_budget_rows, weigh))
             return result;
         result.empirical_status = WhatIfCandidateResult::Unsupported;
