@@ -49,6 +49,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/SubcolumnCodecs.h>
 
 #include <algorithm>
 #include <ranges>
@@ -617,6 +618,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         }
     }
 
+    setPartColumnCodecs(metadata_columns, columns);
     metadata.setColumns(std::move(metadata_columns));
     metadata.setVirtuals(createProjectionVirtuals(partition_key));
 

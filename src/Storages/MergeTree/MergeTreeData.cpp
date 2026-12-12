@@ -1668,7 +1668,8 @@ void MergeTreeData::checkProperties(
     bool allow_empty_sorting_key,
     bool allow_nullable_key_,
     ContextPtr local_context,
-    const MergeTreeSettings * alter_effective_settings) const
+    const MergeTreeSettings * alter_effective_settings,
+    bool is_projection) const
 {
     /// The settings the table will have after this operation, used by the checks that also run on load.
     const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *getSettings();
@@ -1702,7 +1703,8 @@ void MergeTreeData::checkProperties(
     /// The sorting key, the partition id and the part minmax index are computed from the block before
     /// compression, so a lossy codec (e.g. SZ3) on a column backing either key leaves them describing values
     /// the data on disk no longer holds. Not on attach, so a table stored by an earlier version stays loadable.
-    if (!is_stored_definition)
+    /// A projection part does not apply lossy codecs, see `MergeTreeDataPartWriterOnDisk::getSubstreamCodec`.
+    if (!is_stored_definition && !is_projection)
     {
         Names key_columns = new_metadata.getColumnsRequiredForSortingKey();
         const Names partition_key_columns = new_metadata.getColumnsRequiredForPartitionKey();
@@ -1953,7 +1955,8 @@ void MergeTreeData::checkProperties(
                 is_aggregate,
                 true /* allow_nullable_key */,
                 local_context,
-                alter_effective_settings);
+                alter_effective_settings,
+                /*is_projection=*/ true);
 
             projections_names.insert(projection.name);
         }
@@ -16297,6 +16300,7 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
       */
     auto patch_metadata_with_version = std::make_shared<StorageInMemoryMetadata>(*patch_metadata.metadata);
     patch_metadata_with_version->setMetadataVersion(metadata_snapshot->getMetadataVersion());
+    setPartColumnCodecs(patch_metadata_with_version->columns, metadata_snapshot->getColumns());
     patch_metadata.metadata = std::move(patch_metadata_with_version);
 
     return {std::move(pipeline), std::move(patch_metadata)};

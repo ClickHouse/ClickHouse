@@ -1,0 +1,49 @@
+patch parts, written and merged
+0	dd	['DoubleDelta']
+0	n	['Delta(1), ZSTD(1)']
+0	plain	['LZ4']
+0	secret	['AES_128_GCM_SIV']
+1	_block_offset	['Delta(1), LZ4']
+1	dd	['LZ4']
+1	n	['ZSTD(1)']
+1	plain	['LZ4']
+1	secret	['AES_128_GCM_SIV']
+merged patch
+_block_offset	['Delta(1), LZ4']
+dd	['LZ4']
+n	['ZSTD(1)']
+plain	['LZ4']
+secret	['AES_128_GCM_SIV']
+10000	6667	6667	50006668	50006668
+10000	6667	6667	50006668	50006668
+patch parts merged after a rename
+0	secret_renamed	1
+1	secret	1
+10000	6667
+patch parts merged after a type change
+d	1
+p	1
+v	1
+w	1
+['AES_128_GCM_SIV','ZSTD(1)']
+10000	3334	3333	10050995000	10050995000	10050995000	10000	3334
+projections
+main	plain	0
+main	secret	1
+a	secret	1
+p	plain	0
+p	secret	1
+10
+TOPSECRET-7	10
+TOPSECRET-77	10
+1
+lossy codec
+a	c	1
+p	c	1
+10
+0	10
+0.125	10
+0.25	10
+0	1	0
+1	1	1
+5000

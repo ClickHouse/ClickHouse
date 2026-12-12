@@ -117,7 +117,7 @@ public:
     /// codec, which can be alias to current default codec, which can be changed
     /// in runtime. If `only_generic` is true, only the codecs that do not interpret the values
     /// are kept: generic compression (`isGenericCompression`) and encryption (`isEncryption`); `NONE`
-    /// if nothing remains.
+    /// if nothing remains. `column_type` then only selects `FirstApplicable` alternatives and a type-dependent default.
     CompressionCodecPtr get(const ASTPtr & ast, const IDataType * column_type, CompressionCodecPtr current_default = nullptr, bool only_generic = false) const;
 
     /// Just wrapper for previous method.
