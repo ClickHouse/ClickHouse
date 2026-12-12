@@ -1,0 +1,19 @@
+-- the issue
+1	1
+1	1
+1
+1	1
+0
+1	1
+-- pairs, wrong signs, less, equal
+29	0	6	4
+-- setting, pairs, mismatches: vector and vector, constant and vector, vector and constant, constants
+0	29	0	0	0	0
+1	29	0	0	0	0
+-- the primary key and the filter agree
+10	45
+10	45
+0	0
+0	0
+10	45
+10	45

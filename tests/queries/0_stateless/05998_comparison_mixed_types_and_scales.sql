@@ -59,9 +59,9 @@ SELECT sum(3 < b), sum(3 <= b), sum(3 = b), sum(3 != b), sum(3 > b), sum(3 >= b)
 SELECT sum(a < b), sum(a <= b), sum(a = b), sum(a != b), sum(a > b), sum(a >= b) FROM (SELECT toDecimal32(number % 7, 2) AS a, toDecimal128(number % 5, 4) AS b FROM numbers(3000)) SETTINGS decimal_check_overflow = 0;
 SELECT sum(a < b), sum(a <= b), sum(a = b), sum(a != b), sum(a > b), sum(a >= b) FROM (SELECT toDecimal64(number % 7, 3) AS a, toUInt8(number % 5) AS b FROM numbers(3000)) SETTINGS decimal_check_overflow = 0;
 
--- An unsigned value that does not fit into the type of the comparison.
-SELECT toDecimal64(1, 0) < materialize(toUInt64(18446744073709551615)); -- { serverError DECIMAL_OVERFLOW }
-SELECT materialize(toDecimal64(1, 0)) < toUInt64(18446744073709551615); -- { serverError DECIMAL_OVERFLOW }
+-- An unsigned value that does not fit into the type of the decimal is compared in a wider type.
+SELECT toDecimal64(1, 0) < materialize(toUInt64(18446744073709551615));
+SELECT materialize(toDecimal64(1, 0)) < toUInt64(18446744073709551615);
 
 -- `DateTime64` with different scales and with `DateTime`.
 SELECT sum(a < b), sum(a <= b), sum(a = b), sum(a != b), sum(a > b), sum(a >= b) FROM (SELECT toDateTime64(1600000000 + number % 7, 3, 'UTC') AS a, toDateTime64(1600000000 + number % 5, 6, 'UTC') AS b FROM numbers(3000));
