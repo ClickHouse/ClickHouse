@@ -64,8 +64,8 @@ size_t skipRowsEndingWithNewline(char *& pos, const char * end, size_t max_rows)
 ///
 /// Such an engine searches for the end of every row separately, and with short rows that search becomes the bottleneck
 /// of parallel parsing, which runs the engine in a single thread. Called at the start of each iteration of the engine
-/// loop (through `RowSkipper`), it counts the following rows in bulk, as long as they contain none of the bytes `special` (whatever the
-/// engine handles other than a plain '\n', e.g. quotes, escapes, '\r') and none of them can end the segment.
+/// loop (through `RowSkipper`), it counts the following rows in bulk, as long as they contain none of the bytes `special`
+/// (whatever the engine handles other than a plain '\n', e.g. escapes or '\r') and none of them can end the segment.
 /// It leaves `pos` in the middle of the data the engine has not examined yet, so the engine continues as before,
 /// and decides where the segment ends exactly as before.
 ///
@@ -107,8 +107,8 @@ void skipRowsThatCanNotEndSegment(
 
 }
 
-/// Calls `detail::skipRowsThatCanNotEndSegment` only while it pays: when the special bytes are dense (e.g. a quoted value in every
-/// row), a call skips at most one row and only adds to the search of the engine, so after such a call the next
+/// Calls `detail::skipRowsThatCanNotEndSegment` only while it pays: when the special bytes are dense (e.g. an escape in
+/// every row), a call skips at most one row and only adds to the search of the engine, so after such a call the next
 /// 1, 3, ..., 63 calls do nothing. Create one for each call of the engine.
 class RowSkipper
 {
