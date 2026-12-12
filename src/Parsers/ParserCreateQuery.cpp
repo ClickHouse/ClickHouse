@@ -2889,9 +2889,14 @@ You can't decompress ClickHouse database files with external utilities like `lz4
 Compression is supported for the following table engines:
 
 - [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family. Supports column compression codecs and selecting the default compression method by [compression](/reference/settings/server-settings/settings/other#compression) settings.
-- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default and supports column compression codecs.
+- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default. `Log` and `TinyLog` support column compression codecs, `StripeLog` supports only the default compression.
 - [Set](/reference/engines/table-engines/special/set). Only supported the default compression.
 - [Join](/reference/engines/table-engines/special/join). Only supported the default compression.
+
+Since version 26.12, table engines that don't apply column codecs refuse them, for example `StripeLog`, `File`, `S3` or `SQLite`.
+`CREATE TABLE ... AS` another table drops the copied codecs for these engines, except an encryption codec, which is refused.
+Engines that store no table data of their own, such as `Memory`, `Null`, `Buffer`, `Distributed` and `Merge`, accept them.
+Tables created by earlier versions still load.
 
 ClickHouse supports general purpose codecs and specialized codecs.
 

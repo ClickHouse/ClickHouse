@@ -1133,7 +1133,7 @@ void registerStorageView(StorageFactory & factory)
         return std::make_shared<StorageView>(args.table_id, args.query, args.columns, args.comment);
     },
     SecretArgumentsSpec{},
-    {},
+    {.stores_no_table_data = true},
     Documentation{
         .description = R"DOCS_MD(
 Used for implementing views (for more information, see the `CREATE VIEW query`). It does not store data, but only stores the specified `SELECT` query. When reading from a table, it runs this query (and deletes all unnecessary columns from the query).

@@ -266,6 +266,8 @@ void StorageFactory::checkEngineFeatures(
             "TTL clause",
             [](StorageFeatures features) { return features.supports_ttl; });
 
+    checkColumnCodecsAreApplied(name, columns, mode, query, local_context);
+
     if (query.columns_list && query.columns_list->indices && !query.columns_list->indices->children.empty())
         check_feature(
             "skipping indices",
@@ -288,6 +290,39 @@ void StorageFactory::checkEngineFeatures(
             if (hasQuantizedCodec(*column.type))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
                     name, backQuote(column.name));
+        }
+    }
+}
+
+
+bool StorageFactory::refusesColumnCodecs(const String & engine_name) const
+{
+    auto it = storages.find(engine_name);
+    return it != storages.end() && !it->second.features.applies_column_codecs && !it->second.features.stores_no_table_data;
+}
+
+
+void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns,
+    LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context) const
+{
+    if (!refusesColumnCodecs(engine_name))
+        return;
+    if (isReplayedTableDefinition(mode, query, local_context) || local_context->getParentTable())
+        return;
+    for (const auto & column : columns)
+    {
+        if (!columns.hasPhysical(column.name))
+            continue;
+        if (column.codec)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "Engine {} doesn't apply column codecs, so column {} cannot have {}",
+                engine_name, backQuote(column.name), column.codec->formatForErrorMessage());
+        if (!column.subcolumn_codecs.empty())
+        {
+            const auto & [subcolumn_name, codec] = *column.subcolumn_codecs.begin();
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "Engine {} doesn't apply column codecs, so subcolumn {} cannot have {}",
+                engine_name, backQuote(column.name + "." + subcolumn_name), codec->formatForErrorMessage());
         }
     }
 }

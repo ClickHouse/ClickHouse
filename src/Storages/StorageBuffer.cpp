@@ -1919,6 +1919,7 @@ void registerStorageBuffer(StorageFactory & factory)
     {
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
+        .stores_no_table_data = true,
     },
     Documentation{
         .description = R"DOCS_MD(

@@ -1485,6 +1485,24 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             properties.columns.resetColumnTTLs();
         }
 
+        /// An engine that refuses column codecs gets the columns without the copied codecs. An encrypting one is kept, so it
+        /// is refused rather than the column stored in plaintext.
+        if (create.storage && create.storage->engine && StorageFactory::instance().refusesColumnCodecs(create.storage->engine->name))
+        {
+            for (const auto & column : as_storage_metadata->getColumns())
+            {
+                if ((column.codec || !column.subcolumn_codecs.empty()) && !hasEncryptingCodec(column))
+                    properties.columns.modify(column.name, [](ColumnDescription & copied)
+                    {
+                        copied.codec.reset();
+                        copied.subcolumn_codecs.clear();
+                        /// A `Quantized` codec also lives in the serialization of the type, see `attachQuantizeSerializationIfNeeded`.
+                        if (hasQuantizedCodec(*copied.type))
+                            copied.type = DataTypeFactory::instance().get(copied.type->getName());
+                    });
+            }
+        }
+
         properties.constraints = as_storage_metadata->getConstraints();
 
         /// The copied constraints become fresh metadata of the new table, so they are validated
@@ -3472,6 +3490,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         /// checked here.
         throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
 
+        if (const String engine = table_function->getEngineNameForAccessCheck(); !engine.empty())
+            StorageFactory::instance().checkColumnCodecsAreApplied(engine, properties.columns, mode, create, getContext());
+
         /// Classify the table function before executing it: with a static structure it returns the final storage
         /// directly, which may not have enough information to decide (e.g. `url` with a relative URL resolved
         /// against `url_base`), see `ITableFunction::hasUnreplicatedTableDataOnDisk`.
@@ -3668,6 +3689,9 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         txn->setIsCreateOrReplaceQuery();
     ContextMutablePtr create_context = Context::createCopy(current_context);
     create_context->setQueryContext(std::const_pointer_cast<Context>(current_context));
+    /// `createCopy` does not copy the parent table.
+    if (auto parent_table = current_context->getParentTable())
+        create_context->setParentTable(*parent_table);
 
     /// Before actually creating/replacing the table, check if it will lead to cyclic dependencies.
     /// For a plain create this check runs later, after the existence fast path below: a

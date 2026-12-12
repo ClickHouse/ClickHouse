@@ -26,4 +26,7 @@ void validateColumnCodecs(ColumnsDescription & columns, const CodecValidationSet
 /// enumerate it.
 ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column);
 
+/// Whether the codecs of `column` encrypt any of its streams, each resolved as `MergeTree` writes it.
+bool hasEncryptingCodec(const ColumnDescription & column);
+
 }
