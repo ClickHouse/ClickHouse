@@ -97,7 +97,7 @@ public:
     /** Mark a column that the user references explicitly, but that never becomes a selected column.
       *
       * This is needed for columns that the planner resolves away before the access check runs :
-      * an ALIAS column inlined into PREWHERE and a column used only as an indexHint argument.
+      * an ALIAS column inlined into PREWHERE, a column used only as an indexHint argument and a subcolumn read through `getSubcolumn`.
       */
     void markColumnForAccessCheck(const std::string & column_name)
     {
