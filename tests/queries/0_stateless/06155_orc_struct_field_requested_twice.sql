@@ -1,0 +1,31 @@
+-- Tags: no-fasttest
+-- no-fasttest: ORC is not in the fast test build
+
+SET engine_file_truncate_on_insert = 1;
+
+-- A whole struct and one of its fields, requested with different types.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_y.orc', ORC) SELECT tuple(toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC'), tuple(toDate32('2020-01-01'), toDateTime64('2300-01-01 00:00:00.5', 3, 'UTC')))::Tuple(y DateTime64(3, 'UTC'), x Tuple(a Date32, b DateTime64(3, 'UTC'))) AS s;
+SELECT * FROM file(currentDatabase() || '_06155_y.orc', ORC, '`s.y` DateTime64(3, \'UTC\'), `s.x` Tuple(a Int32, b DateTime64(3, \'UTC\')), `s.x.a` DateTime(\'UTC\')');
+SELECT * FROM file(currentDatabase() || '_06155_y.orc', ORC, '`s.x.a` DateTime(\'UTC\'), `s.x` Tuple(a Int32, b DateTime64(3, \'UTC\'))');
+
+-- A whole list of structs, an element of it and its size.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_l.orc', ORC) SELECT tuple([tuple(toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC'))])::Tuple(l Array(Tuple(t DateTime64(3, 'UTC')))) AS s;
+SELECT * FROM file(currentDatabase() || '_06155_l.orc', ORC, '`s.l.size0` UInt32, `s.l.t` Array(DateTime64(6, \'UTC\')), `s.l` Array(Tuple(t DateTime64(3, \'UTC\')))');
+
+-- One element of a top-level list of structs under two spellings.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_r.orc', ORC) SELECT [tuple(toDate32('2020-01-01'))]::Array(Tuple(a Date32)) AS l;
+SELECT * FROM file(currentDatabase() || '_06155_r.orc', ORC, '`l.a` Array(Int32), `l.A` Array(DateTime(\'UTC\'))') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+SELECT * FROM file(currentDatabase() || '_06155_r.orc', ORC, '`l.A` Array(DateTime(\'UTC\')), `l.a` Array(Int32)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+
+-- One field of a struct under two spellings.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_c.orc', ORC) SELECT tuple(toDate32('2200-01-01'))::Tuple(a Date32) AS S;
+SELECT * FROM file(currentDatabase() || '_06155_c.orc', ORC, '`S.a` Int32, `S.A` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1, date_time_overflow_behavior = 'saturate';
+SELECT * FROM file(currentDatabase() || '_06155_c.orc', ORC, '`S.a` Int32, `S.A` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1, date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+
+-- `null` is the null map of a struct that has a field `Null`, with and without NULL rows, and next to a whole request.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_n.orc', ORC) SELECT number AS id, [CAST(tuple(7), 'Tuple(`Null` UInt8)'), NULL][number + 1] AS d, CAST(tuple(number + 7), 'Nullable(Tuple(`Null` UInt8))') AS e, tuple(tuple(number + 7), tuple(tuple(number + 7)), [tuple(number + 7)])::Tuple(t Tuple(`Null` UInt8), x Tuple(y Tuple(`Null` UInt8)), l Array(Tuple(`Null` UInt8))) AS s FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_06155_n.orc', ORC, 'id UInt64, `d.null` UInt8, `e.null` UInt8') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+SELECT * FROM file(currentDatabase() || '_06155_n.orc', ORC, 'id UInt64, `d.null` UInt8, `d.Null` UInt8, `e.null` UInt8, `e.Null` UInt8') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+SELECT * FROM file(currentDatabase() || '_06155_n.orc', ORC, 'id UInt64, `s.t` Tuple(`Null` UInt8), `s.t.null` UInt8') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+SELECT * FROM file(currentDatabase() || '_06155_n.orc', ORC, 'id UInt64, `s.x` Tuple(y Tuple(`Null` UInt8)), `s.x.y.null` UInt8') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+SELECT * FROM file(currentDatabase() || '_06155_n.orc', ORC, 'id UInt64, `s.l` Array(Tuple(`Null` UInt8)), `s.l.null` Array(UInt8)') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
