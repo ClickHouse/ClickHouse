@@ -103,6 +103,18 @@ ClickHouse에서는 데이터를 블록 단위로 처리하며, 블록은 컬럼
 
 이 제한은 `WITH` 원소(공통 테이블 표현식(common table expression) 및 별칭이 지정된 표현식)를 쿼리에 대입할 때 생성되는 노드 수에도 동일하게 적용됩니다. `SELECT` 쿼리, `CREATE VIEW` 및 `CREATE MATERIALIZED VIEW`, 전체 정의가 포함된 `ATTACH`, `ALTER TABLE ... MODIFY QUERY`, `ALTER TABLE ... UPDATE/DELETE` 및 경량 `UPDATE`의 뮤테이션 표현식, 분산 `INSERT ... SELECT`, 그리고 `UNION`의 모든 파트로 `WITH` 원소를 전파하는 경우 등 `WITH` 원소가 대입되는 모든 곳에 적용됩니다. 제한을 초과하면 쿼리가 `TOO_BIG_AST` 오류와 함께 실패합니다.
 
+## max_external_merge_fan_in {#max_external_merge_fan_in}
+
+<SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "64"},{"label": "외부 정렬(sorting)에서 동시에 머지되는 임시 파일 수를 제한하는 새로운 설정입니다. 여기에는 `full_sorting_merge` JOIN을 위한 정렬, 외부 `DISTINCT` 및 외부 `LIMIT BY`가 포함됩니다. 남아 있는 인메모리 구간은 최종 머지에만 참여하며 이 제한에 포함되지 않습니다. 값이 `0`이면 기존처럼 팬인(fan-in)에 제한이 없습니다."}]}]} />
+
+외부 정렬(sorting)에서 동시에 머지되는 임시 파일 수를 제한합니다. 여기에는 `full_sorting_merge` 조인을 위한 정렬, 외부 `DISTINCT` 및 외부 `LIMIT BY`가 포함됩니다. 남아 있는 인메모리 구간은 최종 머지에만 참여하며 이 제한에 포함되지 않습니다. 파일 수가 이보다 많으면 디스크에서 중간 머지를 거쳐 줄어들며, 중간 머지는 재작성되는 데이터 양을 최소화하기 위해 가장 작은 파일부터 결합합니다.
+
+0이 아닌 값을 작게 지정할수록 활성 판독기 수는 줄어들지만 디스크 입출력(IO)이 더 많이 발생할 수 있습니다. 이 설정은 디스크 유출 임계값(spill threshold)을 변경하지 않으며 쿼리 전체의 메모리 사용량을 제한하지도 않습니다.
+
+가능한 값은 팬인 무제한을 의미하는 `0` 또는 `2` 이상의 정수입니다. `0`으로 설정하면 모든 임시 파일이 중간 머지 없이 곧바로 최종 머지에 참여합니다.
+
 ## max_fetch_partition_retries_count {#max_fetch_partition_retries_count}
 
 <SettingsInfoBlock type="UInt64" default_value="5" />
