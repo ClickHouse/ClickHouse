@@ -49,6 +49,41 @@ private:
     /// The first two elements are not used, but are intended to simplify arithmetic.
     Block * free_lists[16] {};
 
+    /// Blocks larger than `max_fixed_block_size` bypass `pool`, so they are linked here to be freed with the arena.
+    struct alignas(MALLOC_MIN_ALIGNMENT) LargeBlock
+    {
+        LargeBlock * prev;
+        LargeBlock * next;
+        size_t size;
+    };
+
+    static_assert(sizeof(LargeBlock) % MALLOC_MIN_ALIGNMENT == 0);
+
+    LargeBlock * large_blocks = nullptr;
+
+    char * allocLarge(size_t size)
+    {
+        /// `Allocator` rejects a size of `MAX_ALLOCATION_SIZE` or more, so adding the header cannot wrap it around.
+        const size_t total_size = size < MAX_ALLOCATION_SIZE ? size + sizeof(LargeBlock) : size;
+        auto * block = new (Allocator<false>::alloc(total_size)) LargeBlock{nullptr, large_blocks, total_size};
+        if (large_blocks)
+            large_blocks->prev = block;
+        large_blocks = block;
+        return reinterpret_cast<char *>(block + 1);
+    }
+
+    void freeLarge(char * ptr)
+    {
+        auto * block = reinterpret_cast<LargeBlock *>(ptr) - 1;
+        if (block->prev)
+            block->prev->next = block->next;
+        else
+            large_blocks = block->next;
+        if (block->next)
+            block->next->prev = block->prev;
+        Allocator<false>::free(block, block->size);
+    }
+
 public:
     explicit ArenaWithFreeLists(
         const size_t initial_size = 4096, const size_t growth_factor = 2,
@@ -57,10 +92,20 @@ public:
     {
     }
 
+    ~ArenaWithFreeLists()
+    {
+        while (large_blocks)
+        {
+            LargeBlock * next = large_blocks->next;
+            Allocator<false>::free(large_blocks, large_blocks->size);
+            large_blocks = next;
+        }
+    }
+
     char * alloc(const size_t size)
     {
         if (size > max_fixed_block_size)
-            return static_cast<char *>(Allocator<false>::alloc(size));
+            return allocLarge(size);
 
         /// find list of required size
         const auto list_idx = findFreeListIndex(size);
@@ -88,7 +133,7 @@ public:
     {
         if (size > max_fixed_block_size)
         {
-            Allocator<false>::free(ptr, size);
+            freeLarge(ptr);
             return;
         }
 
