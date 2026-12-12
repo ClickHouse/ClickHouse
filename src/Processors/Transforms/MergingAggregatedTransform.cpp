@@ -208,6 +208,12 @@ void MergingAggregatedTransform::addChunk(Columns columns, size_t num_rows, Int3
     }
 }
 
+void MergingAggregatedTransform::onCancel() noexcept
+{
+    for (const auto & grouping_set : grouping_sets)
+        grouping_set.params->cancelExecution();
+}
+
 void MergingAggregatedTransform::consume(Chunk chunk)
 {
     if (!consume_started)

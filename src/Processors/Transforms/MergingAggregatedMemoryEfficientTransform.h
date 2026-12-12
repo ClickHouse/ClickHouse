@@ -133,6 +133,7 @@ public:
 
 protected:
     void transform(Chunk & chunk) override;
+    void onCancel() noexcept override { params->cancelExecution(); }
 
 private:
     AggregatingTransformParamsPtr params;

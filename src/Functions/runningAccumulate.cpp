@@ -5,6 +5,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/RunningAggregateFunctions.h>
 #include <Functions/checkAggregateStateCanBeFinalized.h>
 #include <Interpreters/Context.h>
 #include <Common/AlignedBuffer.h>
@@ -125,6 +126,7 @@ public:
 
         AggregateFunctionPtr aggregate_function_ptr = column_with_states->getAggregateFunction();
         const IAggregateFunction & agg_func = *aggregate_function_ptr;
+        RunningAggregateFunctions::Scope scope(running_functions, aggregate_function_ptr);
 
         AlignedBuffer place(agg_func.sizeOfData(), agg_func.alignOfData());
 
@@ -184,6 +186,11 @@ public:
 
         return result_column_ptr;
     }
+
+    void cancelExecution() const override { running_functions.cancel(); }
+
+private:
+    mutable RunningAggregateFunctions running_functions;
 };
 
 }

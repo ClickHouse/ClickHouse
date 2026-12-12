@@ -1726,6 +1726,12 @@ TTLDescription TTLDescription::getTTLFromAST(
 
                 for (const auto & descr : expr_analyzer.getAnalyzedData().aggregate_descriptions)
                 {
+                    /// The table keeps the function object, and background merges run it.
+                    /// A state of a function such as `any` holds values of the argument types, so the check takes the state type.
+                    const DataTypePtr state_type = descr.function->getStateType();
+                    if (const auto * aggregate_type = findNonStorableAggregateFunctionType(*state_type))
+                        throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
+                            "Aggregate function `{}` cannot be used in TTL GROUP BY: a table cannot keep it", aggregate_type->getFunctionName());
                     if (check_settings_of_query)
                         descr.function->checkAllowedBySettings(context->getSettingsRef());
                     record_if_stored(descr.column_name);

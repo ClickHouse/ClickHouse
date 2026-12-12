@@ -1,6 +1,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/RunningAggregateFunctions.h>
 #include <Functions/checkAggregateStateCanBeFinalized.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
@@ -58,10 +59,17 @@ public:
 
         checkAggregateStateCanBeFinalized(*column_aggregate_function, result_type, getName());
 
+        RunningAggregateFunctions::Scope scope(running_functions, column_aggregate_function->getAggregateFunction());
+
         /// Column is copied here, because there is no guarantee that we own it.
         auto mut_column = IColumn::mutate(std::move(column));
         return ColumnAggregateFunction::convertToValues(std::move(mut_column));
     }
+
+    void cancelExecution() const override { running_functions.cancel(); }
+
+private:
+    mutable RunningAggregateFunctions running_functions;
 };
 
 }

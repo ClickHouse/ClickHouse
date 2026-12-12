@@ -5,6 +5,7 @@
 #include <Common/ThreadStatus.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Core/Settings.h>
@@ -274,6 +275,24 @@ bool UserDefinedSQLFunctionFactory::createFunction(const ContextMutablePtr & cur
 {
     if (const auto * create_sql_function_query = typeid_cast<const ASTCreateSQLFunctionQuery *>(create_function_query.get()))
         validateSQLFunction(create_sql_function_query->function_core, function_name);
+
+    if (const auto * create_wasm_function_query = typeid_cast<const ASTCreateWasmFunctionQuery *>(create_function_query.get());
+        create_wasm_function_query && create_wasm_function_query->is_aggregate)
+    {
+        /// So `nameIf` always means the combinator `-If` of the function `name`.
+        if (auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(function_name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The name of aggregate function '{}' cannot end with '{}': it is the suffix of an aggregate function combinator",
+                function_name, combinator->getName());
+
+        /// A case-insensitive built-in function has priority, so the new function would never run.
+        if (FunctionFactory::instance().isCaseInsensitive(function_name)
+            || AggregateFunctionFactory::instance().isCaseInsensitive(function_name)
+            || WindowFunctionFactory::instance().isCaseInsensitive(function_name))
+            throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS,
+                "Aggregate function '{}' cannot be created: a built-in function has this name, and its name is case-insensitive",
+                function_name);
+    }
 
     return registerFunction(current_context, function_name, std::move(create_function_query), throw_if_exists, replace_if_exists);
 }

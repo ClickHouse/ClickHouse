@@ -612,6 +612,27 @@ public:
         return true;
     }
 
+    /** Whether a table can keep states of this function: in a column, in an aggregate projection
+      * or in `TTL ... GROUP BY`. Such a state outlives the query, and background merges process it.
+      * Combinators propagate the wrapped function's answer.
+      */
+    virtual bool isStateStorable() const
+    {
+        if (auto nested = getNestedFunction())
+            return nested->isStateStorable();
+        return true;
+    }
+
+    /** Asks the function to stop the calls that run now, when the query is cancelled.
+      * It is for functions that run external code, which does not see the cancel flag of a processor.
+      * Other threads can call it at any time. Combinators propagate it to the wrapped function.
+      */
+    virtual void cancelExecution() const
+    {
+        if (auto nested = getNestedFunction())
+            nested->cancelExecution();
+    }
+
     /** Throws if the settings of the query scope that uses the function forbid what the function does,
       * e.g. `estimateCompressionRatio` with a codec whose enable setting is disabled. It is called where a query
       * uses the function, not by the factory: the factory also reconstructs the types of already stored states

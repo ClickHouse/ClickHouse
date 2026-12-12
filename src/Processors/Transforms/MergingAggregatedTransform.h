@@ -27,6 +27,7 @@ public:
 protected:
     void consume(Chunk chunk) override;
     Chunk generate() override;
+    void onCancel() noexcept override;
 
 private:
     LoggerPtr log = getLogger("MergingAggregatedTransform");

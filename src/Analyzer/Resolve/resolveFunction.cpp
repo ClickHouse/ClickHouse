@@ -349,7 +349,12 @@ std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(const Strin
         /// rewritten call reports that WebAssembly support is unavailable instead of failing as
         /// an unknown identifier. A WebAssembly UDF declares its arguments in the statement.
         if (const auto * wasm_function_query = stored_udf_ast->as<ASTCreateWasmFunctionQuery>())
+        {
+            /// A name of an aggregate function cannot be turned into a lambda, as for the built-in ones.
+            if (wasm_function_query->is_aggregate)
+                return {};
             return RegisteredFunctionArity{wasm_function_query->getNumberOfArguments(), false};
+        }
 
         if (const auto * create_function_query = stored_udf_ast->as<ASTCreateSQLFunctionQuery>())
         {
@@ -3230,6 +3235,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         if (!is_window_function && !is_aggregate_function)
         {
+            /// A stored WebAssembly aggregate function is not in the factory when WebAssembly support is unavailable.
+            if (const auto stored_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
+                stored_function && stored_function->as<ASTCreateWasmFunctionQuery>())
+                UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(scope.context);
+
             VectorWithMemoryTracking<String> possible_function_names;
             possible_function_names.append_range(window_function_factory.getAllRegisteredNames());
             possible_function_names.append_range(aggregate_function_factory.getAllRegisteredNames());
@@ -3290,9 +3300,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     {
         if (const auto * create_function_query = typeid_cast<const ASTCreateWasmFunctionQuery *>(user_defined_function.get()))
         {
-            UNUSED(create_function_query);
             UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(scope.context);
-            function = UserDefinedWebAssemblyFunctionFactory::instance().get(function_name, scope.context);
+            /// An aggregate function is resolved below, through `AggregateFunctionFactory`.
+            if (!create_function_query->is_aggregate)
+                function = UserDefinedWebAssemblyFunctionFactory::instance().get(function_name, scope.context);
         }
     }
 

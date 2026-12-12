@@ -545,6 +545,33 @@ bool hasAggregateFunctionType(const DataTypePtr & type)
     return anyInTypeTree(*type, [](const IDataType & t) { return WhichDataType(t).isAggregateFunction(); });
 }
 
+const DataTypeAggregateFunction * findNonStorableAggregateFunctionType(const IDataType & type)
+{
+    const DataTypeAggregateFunction * res = nullptr;
+    anyInTypeTree(type, [&](const IDataType & child)
+    {
+        const auto * aggregate_type = typeid_cast<const DataTypeAggregateFunction *>(&child);
+        if (!aggregate_type)
+            return false;
+
+        if (!aggregate_type->getFunction()->isStateStorable())
+        {
+            res = aggregate_type;
+            return true;
+        }
+
+        /// The state of a function such as `any` holds values of the argument types. They are not children in the type tree.
+        for (const auto & argument_type : aggregate_type->getArgumentsDataTypes())
+        {
+            res = findNonStorableAggregateFunctionType(*argument_type);
+            if (res)
+                return true;
+        }
+        return false;
+    });
+    return res;
+}
+
 namespace
 {
 

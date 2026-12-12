@@ -57,6 +57,8 @@ public:
 
     void work() override;
 
+    void onCancel() noexcept override { params->cancelExecution(); }
+
     void consume(Chunk chunk);
     void setRowsBeforeAggregationCounter(RowsBeforeStepCounterPtr counter) override { rows_before_aggregation.swap(counter); }
 
@@ -127,6 +129,7 @@ public:
 
     void transform(Chunk & chunk) override;
     String getName() const override { return "FinalizeAggregatedTransform"; }
+    void onCancel() noexcept override { params->cancelExecution(); }
 
 private:
     AggregatingTransformParamsPtr params;
