@@ -798,7 +798,7 @@ Block ProjectionDescription::calculateByQuery(
     {
         chassert(sample_block.has("_parent_part_offset"));
         chassert(!source_block.has("_part_offset"));
-        auto uint64 = std::make_shared<DataTypeUInt64>();
+        auto uint64 = make_intrusive<DataTypeUInt64>();
         auto column = uint64->createColumn();
         auto & offset = assert_cast<ColumnUInt64 &>(*column).getData();
         offset.resize_exact(block.rows());
