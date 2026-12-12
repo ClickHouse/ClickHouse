@@ -1627,18 +1627,18 @@ struct ConvertThroughParsingImpl
             vec_null_map_to = &col_null_map_to->getData();
         }
 
-        const ColumnString::Chars * chars = nullptr;
-        const IColumn::Offsets * offsets = nullptr;
+        std::optional<ColumnString::CharsView> chars;
+        std::optional<IColumn::OffsetsView> offsets;
         size_t fixed_string_size = 0;
 
         if constexpr (std::is_same_v<FromDataType, DataTypeString>)
         {
-            chars = &col_from_string->getChars();
-            offsets = &col_from_string->getOffsets();
+            chars = col_from_string->getChars();
+            offsets = col_from_string->getOffsets();
         }
         else
         {
-            chars = &col_from_fixed_string->getChars();
+            chars = col_from_fixed_string->getChars();
             fixed_string_size = col_from_fixed_string->getN();
         }
 
@@ -2159,10 +2159,12 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom &
     const auto & vec_from = col_from->getData();
     auto & vec_to = col_to->getData();
 
-    /// Batch path for decimal-to-decimal (excludes DateTime64 and Time64 which need special handling)
+    /// Batch path for decimal-to-decimal. Not for the conversions to DateTime64 and Time64, which need special handling,
+    /// and not for `accurateCast` from them, which reports an overflow as `CANNOT_CONVERT_TYPE`.
     if constexpr (IsDataTypeDecimal<FromDataType> && IsDataTypeDecimal<ToDataType>
-        && !std::is_same_v<DataTypeDateTime64, FromDataType> && !std::is_same_v<DataTypeDateTime64, ToDataType>
-        && !std::is_same_v<DataTypeTime64, FromDataType> && !std::is_same_v<DataTypeTime64, ToDataType>)
+        && !std::is_same_v<DataTypeDateTime64, ToDataType> && !std::is_same_v<DataTypeTime64, ToDataType>
+        && !((std::is_same_v<DataTypeDateTime64, FromDataType> || std::is_same_v<DataTypeTime64, FromDataType>)
+            && std::is_same_v<Additions, AccurateConvertStrategyAdditions>))
     {
         if constexpr (std::is_same_v<Additions, AccurateOrNullConvertStrategyAdditions>)
         {
@@ -3246,7 +3248,7 @@ struct ConvertTypesImpl
             {
                 auto col_to = ColumnString::create();
 
-                const typename ColVecType::Container & vec_from = col_from->getData();
+                typename ColVecType::ContainerView vec_from = col_from->getData();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = vec_from.size();
@@ -3382,7 +3384,7 @@ struct ConvertTypesImpl
             {
                 auto col_to = ColumnString::create();
 
-                const ColumnFixedString::Chars & data_from = col_from->getChars();
+                ColumnFixedString::CharsView data_from = col_from->getChars();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = col_from->size();
@@ -3432,7 +3434,7 @@ struct ConvertTypesImpl
             {
                 auto col_to = ColumnString::create();
 
-                const typename ColVecType::Container & vec_from = col_from->getData();
+                typename ColVecType::ContainerView vec_from = col_from->getData();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = vec_from.size();
@@ -3764,7 +3766,9 @@ struct ConvertImplGenericFromString
         const IDataType & data_type_to = *result_type;
         auto res = data_type_to.createColumn();
         auto serialization = data_type_to.getDefaultSerialization();
-        const auto * null_map = column_nullable ? &column_nullable->getNullMapData() : nullptr;
+        std::optional<NullMapView> null_map;
+        if (column_nullable)
+            null_map = column_nullable->getNullMapData();
 
         executeImpl(column_from, *res, *serialization, input_rows_count, null_map, result_type.get(), settings);
         return res;
@@ -3775,7 +3779,7 @@ struct ConvertImplGenericFromString
         IColumn & column_to,
         const ISerialization & serialization_from,
         size_t input_rows_count,
-        const PaddedPODArray<UInt8> * null_map,
+        std::optional<NullMapView> null_map,
         const IDataType * result_type,
         const FunctionConvertSettings & settings)
     {
@@ -4278,7 +4282,7 @@ public:
             }
         }
         if (null_presence.has_nullable && !isNullableOrLowCardinalityNullable(result_type))
-            result_type = std::make_shared<DataTypeNullable>(std::move(result_type));
+            result_type = make_intrusive<DataTypeNullable>(std::move(result_type));
 
         try
         {
@@ -4815,14 +4819,14 @@ public:
             if (isTime64<Name, ToDataType>(arguments))
             {
                 if (to_time64 || scale != 0)
-                    res = std::make_shared<DataTypeTime64>(scale);
+                    res = make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale));
                 else
-                    res = std::make_shared<DataTypeTime>();
+                    res = make_intrusive<DataTypeTime>();
             }
             else if (to_datetime64 || scale != 0)
-                res = std::make_shared<DataTypeDateTime64>(scale, timezone);
+                res = make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), timezone);
             else
-                res = std::make_shared<DataTypeDateTime>(timezone);
+                res = make_intrusive<DataTypeDateTime>(timezone);
         }
         else
         {
@@ -4873,7 +4877,7 @@ public:
             }
 
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime>)
-                res = std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, false));
+                res = make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, false));
             else if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected behavior for function {}: DataTypeDateTime64 is not expected here.", getName());
             else if constexpr (to_decimal)
@@ -4884,11 +4888,11 @@ public:
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected behavior for function {}: createDecimalMaxPrecision didn't return any value.", getName());
             }
             else
-                res = std::make_shared<ToDataType>();
+                res = make_intrusive<ToDataType>();
         }
 
         if constexpr (exception_mode == ConvertFromStringExceptionMode::Null)
-            res = std::make_shared<DataTypeNullable>(res);
+            res = make_intrusive<DataTypeNullable>(res);
 
         return res;
     }
