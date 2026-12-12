@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/HashJoin/JoinKeySketch.h>
@@ -62,14 +63,24 @@ UInt64 xxh3(std::string_view value)
 }
 #pragma clang diagnostic pop
 
-/// Inserts a hash of the key of each row of `rows` into `sketch`. It combines XXH3 of each `String` column with the weak hash of
-/// each other column. With `ASOF`, the last key column is not part of the key.
-void sketchKeyColumns(const HashJoinTable::InsertRows & rows, bool is_asof_join, JoinKeySketch & sketch)
+/// Whether `sketchKeyColumns` can hash `column` in chunks: its hash of a range of rows reads only those rows, and the memory it
+/// takes is at most proportional to their number.
+bool canHashInChunks(const IColumn * column)
+{
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
+        return canHashInChunks(&nullable->getNestedColumn());
+    if (const auto * tuple = typeid_cast<const ColumnTuple *>(column))
+        return std::ranges::all_of(tuple->getColumns(), [](const auto & element) { return canHashInChunks(element.get()); });
+    return typeid_cast<const ColumnString *>(column) || column->isFixedAndContiguous();
+}
+
+/// Inserts a hash of the key of each row of `rows` into `sketch`. It combines XXH3 of each `String` column of `key_columns` with
+/// the weak hash of each other column, which must be `canHashInChunks`.
+void sketchKeyColumns(const HashJoinTable::InsertRows & rows, std::span<const IColumn * const> key_columns, JoinKeySketch & sketch)
 {
     const auto & selector = rows.selector;
     if (selector.size() == 0)
         return;
-    const std::span<const IColumn * const> key_columns(rows.key_columns.data(), rows.key_columns.size() - is_asof_join);
     chassert(!key_columns.empty());
     IColumn::Filter skip_buffer;
     const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer);
@@ -77,44 +88,49 @@ void sketchKeyColumns(const HashJoinTable::InsertRows & rows, bool is_asof_join,
     /// Within its range, `selector` leaves out only the rows with a `NULL` in the `ASOF` column.
     const size_t first = selector[0];
     const size_t last = selector[selector.size() - 1] + 1;
+    const bool continuous = selector.isContinuousRange();
+    size_t next_selected = 0;
 
-    /// One call per column: the weak hash of some columns, e.g. `Variant`, hashes all their rows at each call.
-    PaddedPODArray<UInt64> key_hashes(last - first);
-    PaddedPODArray<UInt32> weak_hashes;
-    for (size_t i = 0; i < key_columns.size(); ++i)
+    static constexpr size_t chunk_rows = 2048;
+    UInt64 key_hashes[chunk_rows];
+    UInt32 weak_hashes[chunk_rows];
+    for (size_t begin = first; begin < last; begin += chunk_rows)
     {
-        const auto combine = [&](size_t row, UInt64 hash)
+        const size_t end = std::min(last, begin + chunk_rows);
+        for (size_t i = 0; i < key_columns.size(); ++i)
         {
-            UInt64 & key_hash = key_hashes[row - first];
-            key_hash = i == 0 ? hash : CityHash_v1_0_2::Hash128to64({key_hash, hash});
+            const auto combine = [&](size_t row, UInt64 hash)
+            {
+                UInt64 & key_hash = key_hashes[row - begin];
+                key_hash = i == 0 ? hash : CityHash_v1_0_2::Hash128to64({key_hash, hash});
+            };
+            if (const auto * string_column = typeid_cast<const ColumnString *>(key_columns[i]))
+            {
+                for (size_t row = begin; row < end; ++row)
+                    if (is_taken(row))
+                        combine(row, xxh3(string_column->getDataAt(row)));
+            }
+            else
+            {
+                key_columns[i]->computeHashInto(begin, end, weak_hashes, /*initial=*/true);
+                for (size_t row = begin; row < end; ++row)
+                    if (is_taken(row))
+                        combine(row, weak_hashes[row - begin]);
+            }
+        }
+
+        const auto insert = [&](size_t row)
+        {
+            if (is_taken(row))
+                sketch.insert(joinKeySketchHash(key_hashes[row - begin]));
         };
-        if (const auto * string_column = typeid_cast<const ColumnString *>(key_columns[i]))
-        {
-            for (size_t row = first; row < last; ++row)
-                if (is_taken(row))
-                    combine(row, xxh3(string_column->getDataAt(row)));
-        }
+        if (continuous)
+            for (size_t row = begin; row < end; ++row)
+                insert(row);
         else
-        {
-            weak_hashes.resize(last - first);
-            key_columns[i]->computeHashInto(first, last, weak_hashes.data(), /*initial=*/true);
-            for (size_t row = first; row < last; ++row)
-                if (is_taken(row))
-                    combine(row, weak_hashes[row - first]);
-        }
+            for (; next_selected < selector.size() && selector[next_selected] < end; ++next_selected)
+                insert(selector[next_selected]);
     }
-
-    const auto insert = [&](size_t row)
-    {
-        if (is_taken(row))
-            sketch.insert(joinKeySketchHash(key_hashes[row - first]));
-    };
-    if (selector.isContinuousRange())
-        for (size_t row = first; row < last; ++row)
-            insert(row);
-    else
-        for (const size_t row : selector)
-            insert(row);
     sketch.markChanged();
 }
 
@@ -440,9 +456,17 @@ void HashJoinTable::sketchKeys(const InsertRows & rows, JoinKeySketch & sketch) 
                     if constexpr (
                         TYPE == Type::hashed || TYPE == Type::two_level_hashed || TYPE == Type::key_packed_string
                         || TYPE == Type::two_level_key_packed_string)
-                        sketchKeyColumns(rows, std::is_same_v<Maps, HashJoin::MapsAsof>, sketch);
-                    else
-                        sketchKeysTyped<TYPE, Maps>(rows, sketch);
+                    {
+                        /// With `ASOF`, the last key column is not part of the key.
+                        const std::span<const IColumn * const> key_columns(
+                            rows.key_columns.data(), rows.key_columns.size() - std::is_same_v<Maps, HashJoin::MapsAsof>);
+                        if (std::ranges::all_of(key_columns, canHashInChunks))
+                        {
+                            sketchKeyColumns(rows, key_columns, sketch);
+                            return;
+                        }
+                    }
+                    sketchKeysTyped<TYPE, Maps>(rows, sketch);
                 });
         },
         maps);
