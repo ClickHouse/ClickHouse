@@ -28,6 +28,7 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
@@ -285,10 +286,31 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
 }
 
 
+/// True if a sorting step produces the input of `node`, through steps with one main input and no aggregation.
+static bool hasSortedInput(const QueryPlan::Node & node)
+{
+    const QueryPlan::Node * current = &node;
+    while (true)
+    {
+        const IQueryPlanStep * step = current->step.get();
+        const bool builds_beside_main_input = typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const MaterializingCTEsStep *>(step);
+        if (current->children.empty() || (current->children.size() > 1 && !builds_beside_main_input))
+            return false;
+
+        current = current->children.front();
+        step = current->step.get();
+        if (typeid_cast<const SortingStep *>(step))
+            return true;
+        if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step))
+            return false;
+    }
+}
+
 /// True if the plan contains an in-order aggregation (the planner builds one when
 /// `force_aggregation_in_order` is set). It relies on its input arriving ordered by the
 /// group keys, which the exchanges do not preserve.
 /// Also true if contains a global GROUP BY limit since it can't be enforced once aggregation is split per bucket.
+/// Also true for an order-dependent aggregation over sorted input, which needs its rows in order on one stream.
 std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(QueryPlan::Node & node, bool enable_cascades_optimizer)
 {
     auto * aggregating_step = typeid_cast<AggregatingStep *>(node.step.get());
@@ -304,6 +326,11 @@ std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(Query
     {
         return PreformattedMessage::create("make_distributed_plan does not support in-order aggregation");
     }
+
+    if (aggregationDependsOnInputOrder(*aggregating_step) && hasSortedInput(node))
+        return PreformattedMessage::create(
+            "make_distributed_plan does not support an order-dependent aggregation over sorted input: "
+            "a distributed aggregation does not keep the order of its input");
 
     /// The checks below mirror the rule-based `tryMakeDistributedAggregation`; the Cascades planner
     /// splits aggregation by its own rules.
