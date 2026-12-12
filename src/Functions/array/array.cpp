@@ -6,6 +6,8 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/Settings.h>
+#include <Core/callOnTypeIndex.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
@@ -14,10 +16,16 @@
 #include <Interpreters/castColumn.h>
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
 {
+namespace ErrorCodes
+{
+    extern const int TOO_LARGE_ARRAY_SIZE;
+}
+
 namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
@@ -85,9 +93,9 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (use_variant_as_common_type)
-            return std::make_shared<DataTypeArray>(getLeastSupertypeOrVariant(arguments, allow_lossy_numeric_supertype));
+            return make_intrusive<DataTypeArray>(getLeastSupertypeOrVariant(arguments, allow_lossy_numeric_supertype));
 
-        return std::make_shared<DataTypeArray>(getLeastSupertype(arguments, allow_lossy_numeric_supertype));
+        return make_intrusive<DataTypeArray>(getLeastSupertype(arguments, allow_lossy_numeric_supertype));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -108,6 +116,8 @@ public:
             *  then convert them to full columns.
             */
 
+        CastColumnToType cast_to_elem_type(elem_type);
+
         Columns columns_holder(num_elements);
         ColumnRawPtrs column_ptrs(num_elements);
         for (size_t i = 0; i < num_elements; ++i)
@@ -117,7 +127,9 @@ public:
             ColumnPtr preprocessed_column = arg.column;
 
             if (!arg.type->equals(*elem_type))
-                preprocessed_column = castColumn(arg, elem_type);
+                preprocessed_column = cast_to_elem_type(arg);
+            else if (!haveSameAggregateStateVersions(*arg.type, *elem_type))
+                preprocessed_column = relabelAggregateStateVersions(preprocessed_column, elem_type);
 
             preprocessed_column = preprocessed_column->convertToFullColumnIfConst();
 
@@ -163,6 +175,7 @@ private:
             || executeNumber<Decimal64>(columns, out_data, input_rows_count)
             || executeNumber<Decimal128>(columns, out_data, input_rows_count)
             || executeNumber<Decimal256>(columns, out_data, input_rows_count)
+            || executeNumber<Decimal512>(columns, out_data, input_rows_count)
             || executeNumber<DateTime64>(columns, out_data, input_rows_count) || executeString(columns, out_data, input_rows_count)
             || executeNullable(columns, out_data, input_rows_count) || executeTuple(columns, out_data, input_rows_count)
             || executeFixedString(columns, out_data, input_rows_count) || executeGeneric(columns, out_data, input_rows_count);
@@ -172,14 +185,16 @@ private:
     bool executeNumber(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const
     {
         using Container = ColumnVectorOrDecimal<T>::Container;
-        VectorWithMemoryTracking<const Container *> containers(columns.size(), nullptr);
-        for (size_t i = 0; i < columns.size(); ++i)
+        using ContainerView = ColumnVectorOrDecimal<T>::ContainerView;
+        VectorWithMemoryTracking<ContainerView> containers;
+        containers.reserve(columns.size());
+        for (const IColumn * column : columns)
         {
-            const ColumnVectorOrDecimal<T> * concrete_column = checkAndGetColumn<ColumnVectorOrDecimal<T>>(columns[i]);
+            const ColumnVectorOrDecimal<T> * concrete_column = checkAndGetColumn<ColumnVectorOrDecimal<T>>(column);
             if (!concrete_column)
                 return false;
 
-            containers[i] = &concrete_column->getData();
+            containers.push_back(concrete_column->getData());
         }
 
         ColumnVectorOrDecimal<T> & concrete_out_data = assert_cast<ColumnVectorOrDecimal<T> &>(out_data);
@@ -187,7 +202,7 @@ private:
         out_container.resize_exact(columns.size() * input_rows_count);
 
         /// `containers` has an element for every column, so the loop below indexes it without checks.
-        const Container * const * containers_data = containers.data();
+        const ContainerView * containers_data = containers.data();
         for (size_t row_i = 0; row_i < input_rows_count; ++row_i)
         {
             const size_t base = row_i * columns.size();
@@ -198,7 +213,7 @@ private:
 #pragma clang loop unroll(disable) vectorize(disable)
 #endif
             for (size_t col_i = 0; col_i < columns.size(); ++col_i)
-                out_container[base + col_i] = (*containers_data[col_i])[row_i];
+                out_container[base + col_i] = containers_data[col_i][row_i];
         }
         return true;
     }
@@ -270,6 +285,70 @@ private:
             }
         }
         return true;
+    }
+
+    template <typename T>
+    static bool executeArrayNumber(const ColumnRawPtrs & columns, ColumnArray & out_array, size_t input_rows_count)
+    {
+        using ColVecType = ColumnVectorOrDecimal<T>;
+        using ContainerView = ColVecType::ContainerView;
+        size_t result_size = 0;
+        if (common::mulOverflow(columns.size(), input_rows_count, result_size))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested arrays to construct an array");
+        VectorWithMemoryTracking<ContainerView> values;
+        VectorWithMemoryTracking<IColumn::OffsetsView> offsets;
+        values.reserve(columns.size());
+        offsets.reserve(columns.size());
+        size_t total_values = 0;
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            const auto * array = checkAndGetColumn<ColumnArray>(columns[i]);
+            if (!array)
+                return false;
+            const auto * data = checkAndGetColumn<ColVecType>(&array->getData());
+            if (!data)
+                return false;
+
+            values.push_back(data->getData());
+            offsets.push_back(array->getOffsets());
+            if (input_rows_count && common::addOverflow(total_values, static_cast<size_t>(offsets[i][input_rows_count - 1]), total_values))
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested elements to construct an array");
+        }
+
+        chassert(out_array.empty());
+        auto & result = assert_cast<ColVecType &>(out_array.getData()).getData();
+        auto & result_offsets = out_array.getOffsets();
+        result.resize_exact(total_values);
+        result_offsets.resize_exact(result_size);
+        size_t position = 0;
+        const ContainerView * values_data = values.data();
+        const IColumn::OffsetsView * offsets_data = offsets.data();
+        for (size_t row = 0; row < input_rows_count; ++row)
+        {
+            for (size_t column = 0; column < columns.size(); ++column)
+            {
+                const size_t start = offsets_data[column][static_cast<ssize_t>(row) - 1];
+                const size_t length = offsets_data[column][row] - start;
+                if (length == 1)
+                    result[position] = values_data[column][start];
+                else if (length)
+                    memcpy(result.data() + position, values_data[column].data() + start, length * sizeof(T));
+                position += length;
+                result_offsets[row * columns.size() + column] = position;
+            }
+        }
+        chassert(position == total_values);
+        return true;
+    }
+
+    static bool executeNumericArrays(const ColumnRawPtrs & columns, ColumnArray & out_array, size_t input_rows_count)
+    {
+        auto execute_number = [&]<typename Types>(Types)
+        {
+            using T = typename Types::RightType;
+            return executeArrayNumber<T>(columns, out_array, input_rows_count);
+        };
+        return callOnBasicType<void, true, true, true, true>(out_array.getData().getDataType(), execute_number);
     }
 
     bool executeNullable(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const
@@ -354,6 +433,69 @@ private:
         auto & out_offsets = out_array->getOffsets();
         auto & out_nested = out_array->getData();
         out_offsets.reserve(out_offsets.size() + input_rows_count * arrays.size());
+
+        /// When only one argument has elements, the nested column of the result consists of all its elements in order.
+        const ColumnArray * only_array_with_elements = nullptr;
+        size_t arrays_with_elements = 0;
+        for (const auto * array : arrays)
+        {
+            if (!array->getData().empty())
+            {
+                ++arrays_with_elements;
+                only_array_with_elements = array;
+            }
+        }
+
+        if (arrays_with_elements == 1 && out_nested.empty())
+        {
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                for (const auto * array : arrays)
+                {
+                    const auto & offsets = array->getOffsets();
+                    out_offsets.push_back(out_offsets.back() + offsets[i] - offsets[ssize_t(i) - 1]);
+                }
+            }
+            out_array->getDataPtr() = only_array_with_elements->getDataPtr();
+            return true;
+        }
+
+        if (executeNumericArrays(columns, *out_array, input_rows_count))
+            return true;
+
+        /// Above this average number of bytes per array, the elements are copied with one `insertRangeFrom` per array: its
+        /// virtual call is cheap compared with the copy, and it does not fill the result with defaults first.
+        static constexpr size_t max_average_bytes_to_copy_raw = 128;
+        size_t source_elements = 0;
+        for (const auto * array : arrays)
+            source_elements += array->getData().size();
+
+        if (out_nested.isFixedAndContiguous()
+            && source_elements * out_nested.sizeOfValueIfFixed() <= input_rows_count * arrays.size() * max_average_bytes_to_copy_raw)
+        {
+            const size_t value_size = out_nested.sizeOfValueIfFixed();
+            VectorWithMemoryTracking<const char *> sources(arrays.size());
+            for (size_t k = 0; k < arrays.size(); ++k)
+                sources[k] = arrays[k]->getData().getRawData().data();
+
+            const size_t old_size = out_nested.size();
+            out_nested.insertManyDefaults(source_elements);
+            char * out = const_cast<char *>(out_nested.getRawData().data()) + old_size * value_size;
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                for (size_t k = 0; k < arrays.size(); ++k)
+                {
+                    const auto & offsets = arrays[k]->getOffsets();
+                    const size_t offset = offsets[ssize_t(i) - 1];
+                    const size_t bytes = (offsets[i] - offset) * value_size;
+                    memcpy(out, sources[k] + offset * value_size, bytes);
+                    out += bytes;
+                    out_offsets.push_back(out_offsets.back() + offsets[i] - offset);
+                }
+            }
+            return true;
+        }
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             for (const auto * array : arrays)

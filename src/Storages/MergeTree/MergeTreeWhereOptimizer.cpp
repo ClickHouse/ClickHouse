@@ -3,6 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -29,6 +30,7 @@
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <Common/typeid_cast.h>
 #include <base/defines.h>
 
@@ -449,6 +451,56 @@ static bool isJoinRuntimeFilter(const RPNBuilderTreeNode & node)
     return false;
 }
 
+static bool isPlainColumn(const RPNBuilderTreeNode & node)
+{
+    return !node.isConstant() && !node.isSubqueryOrSet() && !node.isFunction();
+}
+
+/// A column, or `CAST(column, T)` where `T` is its type without `LowCardinality` (not `Bool`): the key analysis matches it as the column.
+static bool isColumn(const RPNBuilderTreeNode & node)
+{
+    if (isPlainColumn(node))
+        return true;
+
+    auto cast = node.toFunctionNodeOrNull();
+    if (!cast || (cast->getFunctionName() != "CAST" && cast->getFunctionName() != "_CAST") || cast->getArgumentsSize() != 2)
+        return false;
+
+    auto argument = cast->getArgumentAt(0);
+    if (!isPlainColumn(argument))
+        return false;
+
+    const auto & argument_type = argument.getDAGNode()->result_type;
+    const auto values_type = removeLowCardinalityAndNullable(argument_type);
+    return argument_type->lowCardinality() && !isBool(values_type) && !isSimpleAggregateFunctionOfBool(*values_type)
+        && removeLowCardinality(argument_type)->getName() == node.getDAGNode()->result_type->getName();
+}
+
+/// Whether the condition keeps only a finite set of values of its column: `column = constant` or `column IN set`.
+static bool keepsFiniteSetOfValues(const RPNBuilderTreeNode & node)
+{
+    auto function_node = node.toFunctionNodeOrNull();
+    if (!function_node)
+        return false;
+
+    const auto function_name = function_node->getFunctionName();
+    /// `column = ''` is rewritten to `empty(column)`.
+    if (function_name == "empty")
+        return function_node->getArgumentsSize() == 1 && isColumn(function_node->getArgumentAt(0));
+    if (function_node->getArgumentsSize() != 2)
+        return false;
+
+    auto lhs = function_node->getArgumentAt(0);
+    auto rhs = function_node->getArgumentAt(1);
+    if (function_name == "equals" || function_name == "isNotDistinctFrom")
+        return (isColumn(lhs) && rhs.isConstant()) || (lhs.isConstant() && isColumn(rhs));
+    if (function_name == "in" || function_name == "globalIn" || function_name == "nullIn" || function_name == "globalNullIn")
+        return isColumn(lhs) && (rhs.isConstant() || rhs.isSubqueryOrSet());
+    if (function_name == "has")
+        return lhs.isConstant() && isColumn(rhs);
+    return false;
+}
+
 /// Same test as `findLazyExecutedNodes` and `canBeExecutedOnMoreRows` in ExpressionActions.cpp.
 static bool mustFollowPrecedingConditions(const RPNBuilderTreeNode & node, ShortCircuitFunctionEvaluation short_circuit_function_evaluation)
 {
@@ -527,13 +579,18 @@ static bool computesSharedNode(const RPNBuilderTreeNode & node, const std::unord
     return false;
 }
 
-static void collectConjuncts(const RPNBuilderTreeNode & node, std::vector<RPNBuilderTreeNode> & conjuncts)
+static void collectConjuncts(
+    const RPNBuilderTreeNode & node,
+    std::vector<RPNBuilderTreeNode> & conjuncts,
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & expanded)
 {
     auto fn = node.toFunctionNodeOrNull();
     if (fn.has_value() && fn->getFunctionName() == "and")
     {
+        if (!expanded.insert(fn->getDAGNode()).second)
+            return;
         for (size_t i = 0; i < fn->getArgumentsSize(); ++i)
-            collectConjuncts(fn->getArgumentAt(i), conjuncts);
+            collectConjuncts(fn->getArgumentAt(i), conjuncts, expanded);
     }
     else
         conjuncts.push_back(node);
@@ -570,12 +627,14 @@ static bool conditionMayThrow(const ActionsDAG::Node * node)
 ///   4. Emit non-viable conjuncts individually as single-node `Condition` objects (viable=false).
 ///   5. Emit each viable group as a single multi-node `Condition`, computing `good`,
 ///      `estimated_row_count`, and `min_position_in_primary_key` for the whole group;
-///      `pk_positions` gets the key position of each member that can use the primary key.
-void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context, std::set<Int64> & pk_positions) const
+///      `pk_positions` gets the key position of each member that can use the primary key,
+///      and whether some member keeps only a finite set of values of that key column.
+void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context, MapWithMemoryTracking<Int64, bool> & pk_positions) const
 {
     /// Flatten the top-level AND chain into individual conjuncts.
     std::vector<RPNBuilderTreeNode> conjuncts;
-    collectConjuncts(node, conjuncts);
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
+    collectConjuncts(node, conjuncts, expanded);
 
     struct ConjunctInfo
     {
@@ -805,8 +864,13 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                     cond.min_position_in_primary_key = std::numeric_limits<Int64>::max() - 1;
                 /// A guard group cannot be split by key usability, so the prefix of the key counts each of its members that can use the key.
                 for (size_t idx : group.indices)
+                {
                     if (infos[idx].may_use_primary_index)
-                        pk_positions.emplace(findMinPosition(infos[idx].columns, primary_key_names_positions));
+                    {
+                        bool & keeps_finite_set = pk_positions[findMinPosition(infos[idx].columns, primary_key_names_positions)];
+                        keeps_finite_set = keeps_finite_set || keepsFiniteSetOfValues(infos[idx].node);
+                    }
+                }
             }
 
             /// Combine I/O cost with selectivity using the classic conjunctive filter ordering rule:
@@ -839,7 +903,8 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
     if (!where_optimizer_context.allow_reorder_prewhere_conditions)
     {
         std::vector<RPNBuilderTreeNode> conjuncts;
-        collectConjuncts(node, conjuncts);
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
+        collectConjuncts(node, conjuncts, expanded);
         for (const auto & conjunct : conjuncts)
         {
             NameSet columns;
@@ -869,20 +934,24 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
         return res;
     }
 
-    std::set<Int64> pk_positions;
+    MapWithMemoryTracking<Int64, bool> pk_positions;
     analyzeImpl(res, node, where_optimizer_context, pk_positions);
 
     /// E.g., if the primary key is (a, b, c) but the condition is a = 1 and c = 1,
     /// we should only put (a = 1) to the tail of PREWHERE,
     /// and treat (c = 1) as a normal column.
+    /// Likewise, for a > 1 and b = 1 only (a > 1) goes to the tail of PREWHERE.
     if (where_optimizer_context.move_primary_key_columns_to_end_of_prewhere)
     {
         Int64 min_valid_pk_pos = -1;
-        for (auto pk_pos : pk_positions)
+        for (const auto & [pk_pos, keeps_finite_set] : pk_positions)
         {
             if (pk_pos != min_valid_pk_pos + 1)
                 break;
             min_valid_pk_pos = pk_pos;
+            /// The rows that pass a range on a key column are in general not sorted by the next key columns, so the key analysis usually cannot filter by them.
+            if (!keeps_finite_set)
+                break;
         }
         for (auto & cond : res)
         {
@@ -1222,7 +1291,8 @@ bool MergeTreeWhereOptimizer::isDeterministicExpressionOverSortingKey(const RPNB
                 continue;
             }
 
-            if (sorting_key_names.contains(argument_column_name))
+            if (sorting_key_names.contains(argument_column_name)
+                && VirtualColumnUtils::isDeterministicInScopeOfQuery(argument.getDAGNode()))
                 continue;
 
             if (!isDeterministicExpressionOverSortingKey(argument, context))
