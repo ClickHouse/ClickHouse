@@ -93,7 +93,8 @@ static VectorWithMemoryTracking<IColumn::Patch::Source> createPatchSources(const
 
         /// Patch column may have a different on-disk type when it predates
         /// an ALTER MODIFY COLUMN that hasn't been materialized yet.
-        if (!result_column.column->structureEquals(*source_col))
+        /// Types stored in the same column class (e.g. `Int32` and `Date32`) still need the cast.
+        if (!patch_column.type->equals(*result_column.type) || !result_column.column->structureEquals(*source_col))
         {
             columns_holder.push_back(castColumn(patch_column, result_column.type));
             source_col = columns_holder.back().get();
