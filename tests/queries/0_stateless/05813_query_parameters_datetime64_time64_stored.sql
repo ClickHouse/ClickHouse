@@ -56,3 +56,35 @@ SELECT 'remote', {t:Time64(3)} FROM remote('127.0.0.{1,2}', system.one);
 
 DROP TABLE t_rp_time_params;
 DROP TABLE t_def_time_params;
+
+-- A `DateTime` / `DateTime64` in a type with a `Variant`, `Dynamic` or `JSON`, at the same DST overlap.
+SET param_vtup = '(1, 1730615400.123456789)', param_vdt = '(1, 1730615400)', param_vns = '1730615400.123456789', param_vs = '1730615400', param_vjson = '{"a": 1730615400}';
+SELECT 'Variant, Dynamic, JSON in query',
+    toUnixTimestamp64Nano(tupleElement({vtup:Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York'))}, 2)),
+    toUnixTimestamp(tupleElement({vdt:Tuple(Variant(UInt8, String), DateTime('America/New_York'))}, 2)),
+    toUnixTimestamp64Nano(tupleElement({vtup:Tuple(Dynamic, DateTime64(9, 'America/New_York'))}, 2)),
+    toUnixTimestamp64Nano(variantElement({vns:Variant(DateTime64(9, 'America/New_York'), String)}, 'DateTime64(9, \'America/New_York\')')),
+    toUnixTimestamp(variantElement({vs:Variant(DateTime('America/New_York'), String)}, 'DateTime(\'America/New_York\')')),
+    toUnixTimestamp({vjson:JSON(a DateTime('America/New_York'))}.a);
+SELECT 'Variant remote', toUnixTimestamp64Nano(tupleElement({vtup:Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York'))}, 2)) FROM remote('127.0.0.{1,2}', system.one);
+
+DROP TABLE IF EXISTS t_variant_dst_params;
+CREATE TABLE t_variant_dst_params (k UInt8, a Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York')) DEFAULT {vtup:Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York'))}) ENGINE = MergeTree ORDER BY k;
+DETACH TABLE t_variant_dst_params;
+ATTACH TABLE t_variant_dst_params;
+INSERT INTO t_variant_dst_params (k) VALUES (1);
+CREATE ROW POLICY p_variant_dst_params ON t_variant_dst_params USING toUnixTimestamp64Nano(tupleElement({vtup:Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York'))}, 2)) = 1730615400123456789 TO ALL;
+SELECT 'Variant DEFAULT and row policy', k, toUnixTimestamp64Nano(a.2) FROM t_variant_dst_params;
+DROP ROW POLICY p_variant_dst_params ON t_variant_dst_params;
+DROP TABLE t_variant_dst_params;
+
+-- A positive-scale `DateTime64` in a JSON path keeps its fraction, which the legacy number reading takes as seconds too.
+SET param_vjson64 = '{"a": 1730615400.000}';
+SELECT 'JSON DateTime64, legacy number reading', toUnixTimestamp64Milli({vjson64:JSON(a DateTime64(3, 'America/New_York'))}.a) SETTINGS input_format_read_datetime_number_as_raw_value = 1;
+SELECT 'JSON DateTime64, legacy number reading, remote', toUnixTimestamp64Milli({vjson64:JSON(a DateTime64(3, 'America/New_York'))}.a) FROM remote('127.0.0.{1,2}', system.one) SETTINGS input_format_read_datetime_number_as_raw_value = 1;
+
+-- Outside the overlap the parameter stays one text literal; the exact form of 10 elements would not fit.
+SET param_varr = '[(0,1730619000),(1,1730619000),(2,1730619000),(3,1730619000),(4,1730619000),(5,1730619000),(6,1730619000),(7,1730619000),(8,1730619000),(9,1730619000)]';
+SET max_ast_elements = 50;
+SELECT 'Variant text form', length({varr:Array(Tuple(Variant(UInt8, String), DateTime('America/New_York')))});
+SET max_ast_elements = DEFAULT;

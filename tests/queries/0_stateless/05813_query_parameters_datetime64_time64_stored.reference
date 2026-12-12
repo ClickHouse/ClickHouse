@@ -21,3 +21,11 @@ remote	1970-08-23 06:15:01.000	DateTime64(3, \'UTC\')
 remote	1970-08-23 06:15:01.000	DateTime64(3, \'UTC\')
 remote	12:34:56.789
 remote	12:34:56.789
+Variant, Dynamic, JSON in query	1730615400123456789	1730615400	1730615400123456789	1730615400123456789	1730615400	1730615400
+Variant remote	1730615400123456789
+Variant remote	1730615400123456789
+Variant DEFAULT and row policy	1	1730615400123456789
+JSON DateTime64, legacy number reading	1730615400000
+JSON DateTime64, legacy number reading, remote	1730615400000
+JSON DateTime64, legacy number reading, remote	1730615400000
+Variant text form	10
