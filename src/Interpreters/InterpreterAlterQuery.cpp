@@ -991,7 +991,6 @@ InterpreterAlterQuery::RowExistsColumnKind InterpreterAlterQuery::getRowExistsCo
         : RowExistsColumnKind::Regular;
 }
 
-/// Whether the command writes a TTL expression: `MODIFY TTL`, or a column declaration with a TTL.
 static bool writesTTLExpression(const ASTAlterCommand & command)
 {
     if (command.type == ASTAlterCommand::MODIFY_TTL)

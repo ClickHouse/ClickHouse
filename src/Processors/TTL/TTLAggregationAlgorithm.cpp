@@ -74,8 +74,7 @@ std::pair<AggregateDescription, TTLAggregateDescription> prepareAnyAggregate(con
     return {std::move(aggregate), std::move(set_part)};
 }
 
-/// The assignments of a table with `SQL SECURITY DEFINER` are built again with the definer's context:
-/// the prebuilt ones were built with the context that loaded the table.
+/// The prebuilt assignment expressions were built with the context that loaded the table.
 TTLDescription buildAssignmentsWithContext(TTLDescription description, const ContextPtr & context)
 {
     for (auto & set_part : description.set_parts)
