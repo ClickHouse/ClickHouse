@@ -3839,6 +3839,41 @@ void ReadFromMergeTree::buildKeyConditions(
     }
 }
 
+bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const TopKFilterInfo & top_k_filter_info)
+{
+    if (!index.isSimpleSingleColumnIndex()
+        || index.type != "minmax"
+        || top_k_filter_info.column_name != index.column_names[0])
+        return false;
+
+    /// The skip-index top-k path ranks granules via raw Field comparison
+    /// (MinMaxGranuleItem::operator<) which does not respect nulls_direction
+    /// or collation. Only allow types where raw Field ordering matches
+    /// the ORDER BY semantics.
+    /// TODO: generalize MinMaxGranuleItem comparison and getTopKMarks to use
+    /// nulls_direction/collator so this restriction can be lifted.
+    if (top_k_filter_info.data_type->isNullable()
+        || !top_k_filter_info.data_type->isValueRepresentedByNumber())
+        return false;
+
+    if (top_k_filter_info.threshold_tracker
+        && top_k_filter_info.threshold_tracker->getCollator())
+        return false;
+
+    /// The `minmax` index leaves NaN out of the granule bounds. That is harmless while NaN ranks last,
+    /// but under NULLS FIRST a granule whose finite values are all beyond the threshold would be
+    /// skipped together with the NaN rows it holds, which rank before the threshold. The max is also
+    /// NaN for an all-NaN granule and for an index granule merging an all-NaN range with finite ones,
+    /// which a DESC ranking puts first and a DESC threshold skips. So a float key needs ASC NULLS LAST;
+    /// without a threshold tracker, tryOptimizeTopK has already checked NULLS FIRST.
+    if (hasTypeThatCanContainFloat(top_k_filter_info.data_type)
+        && (top_k_filter_info.direction != 1
+            || (top_k_filter_info.threshold_tracker && top_k_filter_info.threshold_tracker->getNullsDirection() != 1)))
+        return false;
+
+    return true;
+}
+
 void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     ReadFromMergeTree::Indexes & indexes,
     const IndexAnalysisFilter & filter,
@@ -3920,42 +3955,8 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
         if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
             skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
 
-        auto can_skip_index_be_used_for_top_k_filtering = [top_k_filter_info](const MergeTreeIndexPtr & skip_index)
-        {
-                if (!top_k_filter_info || !skip_index->index.isSimpleSingleColumnIndex()
-                    || skip_index->index.type != "minmax"
-                    || top_k_filter_info->column_name != skip_index->index.column_names[0])
-                    return false;
-
-                /// The skip-index top-k path ranks granules via raw Field comparison
-                /// (MinMaxGranuleItem::operator<) which does not respect nulls_direction
-                /// or collation. Only allow types where raw Field ordering matches
-                /// the ORDER BY semantics.
-                /// TODO: generalize MinMaxGranuleItem comparison and getTopKMarks to use
-                /// nulls_direction/collator so this restriction can be lifted.
-                if (top_k_filter_info->data_type->isNullable()
-                    || !top_k_filter_info->data_type->isValueRepresentedByNumber())
-                    return false;
-
-                if (top_k_filter_info->threshold_tracker
-                    && top_k_filter_info->threshold_tracker->getCollator())
-                    return false;
-
-                /// The `minmax` index leaves NaN out of the granule bounds. That is harmless while NaN ranks last,
-                /// but under NULLS FIRST a granule whose finite values are all beyond the threshold would be
-                /// skipped together with the NaN rows it holds, which rank before the threshold. The max is also
-                /// NaN for an all-NaN granule and for an index granule merging an all-NaN range with finite ones,
-                /// which a DESC ranking puts first and a DESC threshold skips. So a float key needs ASC NULLS LAST;
-                /// without a threshold tracker, tryOptimizeTopK has already checked NULLS FIRST.
-                if (hasTypeThatCanContainFloat(top_k_filter_info->data_type)
-                    && (top_k_filter_info->direction != 1
-                        || (top_k_filter_info->threshold_tracker && top_k_filter_info->threshold_tracker->getNullsDirection() != 1)))
-                    return false;
-
-                return true;
-        };
-
-        if (settings[Setting::use_skip_indexes_for_top_k] && can_skip_index_be_used_for_top_k_filtering(index_helper))
+        if (settings[Setting::use_skip_indexes_for_top_k] && top_k_filter_info
+            && canSkipIndexBeUsedForTopKFiltering(index_helper->index, *top_k_filter_info))
         {
             skip_indexes.skip_index_for_top_k_filtering = index_helper;
             LOG_TRACE(getLogger("MergeTreeSkipIndexReader"), "Selected index {} on column {} for top-K optimization, k = {}, direction = {}, sort columns = {}",
