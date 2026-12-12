@@ -18,7 +18,12 @@ target_compile_options (_poco_xml_expat
         -Wno-unreachable-code-fallthrough
         -Wno-unused-macros
         -Wno-implicit-int-conversion
+        -Wno-unused-parameter
 )
+
+# Upstream expat builds with `-fno-strict-aliasing` and recommends it to everyone embedding it (expat 2.11.0, `Changes`):
+# the code has strict aliasing violations which the compiler does not diagnose and which can be miscompiled otherwise.
+target_compile_options (_poco_xml_expat PRIVATE -fno-strict-aliasing)
 
 target_include_directories (_poco_xml_expat PUBLIC "include")
 target_include_directories (_poco_xml_expat PRIVATE "../Foundation/include")
@@ -28,6 +33,8 @@ target_include_directories (_poco_xml_expat PRIVATE "../Foundation/include")
 file (GLOB SRCS src/*.cpp)
 add_library (_poco_xml ${SRCS})
 add_library (Poco::XML ALIAS _poco_xml)
+# `xmlparse.cpp` is expat's `xmlparse.c` compiled as C++, so it is part of this target; see the comment above.
+set_source_files_properties (src/xmlparse.cpp PROPERTIES COMPILE_OPTIONS -fno-strict-aliasing)
 add_compile_definitions (_poco_xml PRIVATE XML_GE=0)
 
 # TODO: remove these warning exclusions
