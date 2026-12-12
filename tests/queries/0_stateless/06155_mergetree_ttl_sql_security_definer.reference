@@ -6,15 +6,19 @@ ACCESS_DENIED
 17
 -- with the row policies of the definer
 [7]
--- MATERIALIZE TTL runs the TTL as the definer
+-- mutations run the TTL as the definer
 UNFINISHED
-20
+20	190
 UNFINISHED
-20
+20	190
 UNFINISHED
-20
+20	190
 UNFINISHED
-20
+20	190
+UNFINISHED
+20	190
+UNFINISHED
+20	190
 17
 -- INSERT runs the TTL as the inserting user
 inserted

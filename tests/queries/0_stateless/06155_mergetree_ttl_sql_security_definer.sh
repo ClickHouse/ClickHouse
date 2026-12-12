@@ -100,18 +100,29 @@ $CLICKHOUSE_CLIENT -q "
     DROP ROW POLICY ${u}_p2 ON ${db}.src;
 "
 
-echo "-- MATERIALIZE TTL runs the TTL as the definer"
+echo "-- mutations run the TTL as the definer"
 create_probes t3_compact "min_bytes_for_wide_part = 1000000000, materialize_ttl_recalculate_only = 0"
 create_probes t3_wide "min_bytes_for_wide_part = 0, materialize_ttl_recalculate_only = 0"
 create_probes t3_recalculate "min_bytes_for_wide_part = 0, materialize_ttl_recalculate_only = 1"
 create_probes t3_compact_recalculate "min_bytes_for_wide_part = 1000000000, materialize_ttl_recalculate_only = 1"
+create_probes t3_update "min_bytes_for_wide_part = 1000000000, materialize_ttl_recalculate_only = 1"
+# A column TTL rewrites only its column.
+$CLICKHOUSE_CLIENT --user "${u}_def" -q "
+    CREATE TABLE t3_column (id UInt32, d DateTime DEFAULT now() - INTERVAL 2 DAY, v UInt64 DEFAULT 1 TTL d + toIntervalDay(joinGet('${db}.j', 'v', toUInt32(1)) - 99))
+    ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, materialize_ttl_recalculate_only = 0 DEFINER = CURRENT_USER SQL SECURITY DEFINER"
+$CLICKHOUSE_CLIENT -q "SYSTEM STOP TTL MERGES t3_column"
+$CLICKHOUSE_CLIENT --user "${u}_def" -q "INSERT INTO t3_column (id) SELECT number FROM numbers(20)"
 $CLICKHOUSE_CLIENT -q "REVOKE SELECT ON ${db}.src FROM ${u}_def"
-for t in t3_compact t3_wide t3_recalculate t3_compact_recalculate; do
-    expect_error UNFINISHED ACCESS_DENIED $CLICKHOUSE_CLIENT -q "ALTER TABLE $t MATERIALIZE TTL SETTINGS mutations_sync = 2"
+$CLICKHOUSE_CLIENT -q "REVOKE SELECT ON ${db}.j FROM ${u}_def"
+for t in t3_compact t3_wide t3_recalculate t3_compact_recalculate t3_update t3_column; do
+    mutation="MATERIALIZE TTL"
+    [ $t = t3_update ] && mutation="UPDATE d = d WHERE 1"
+    expect_error UNFINISHED ACCESS_DENIED $CLICKHOUSE_CLIENT -q "ALTER TABLE $t $mutation SETTINGS mutations_sync = 2"
     $CLICKHOUSE_CLIENT -q "KILL MUTATION WHERE database = currentDatabase() AND table = '$t' SYNC FORMAT Null"
-    $CLICKHOUSE_CLIENT -q "SELECT count() FROM $t"
+    $CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM $t"
 done
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON ${db}.src TO ${u}_def"
+$CLICKHOUSE_CLIENT -q "GRANT SELECT ON ${db}.j TO ${u}_def"
 create_probes t3_granted "min_bytes_for_wide_part = 0, materialize_ttl_recalculate_only = 0"
 $CLICKHOUSE_CLIENT -q "ALTER TABLE t3_granted MATERIALIZE TTL SETTINGS mutations_sync = 2"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM t3_granted"
