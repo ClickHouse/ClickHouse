@@ -336,9 +336,20 @@ void ColumnVector<T>::compareColumn(
     compareColumnImpl<T>(data, value, compare_results, direction, nan_direction_hint);
 }
 
+/// `!CompareHelper<T>::equals(value, ref, nan_direction_hint)`. With `ordered_ref` (a floating point `ref` that is not
+/// `NaN`, and `nan_direction_hint != 0`) it is the same as `value != ref`.
+template <typename T, bool ordered_ref>
+ALWAYS_INLINE bool notEqualInRun(T value, T ref, int nan_direction_hint)
+{
+    if constexpr (ordered_ref)
+        return value != ref;
+    else
+        return !CompareHelper<T>::equals(value, ref, nan_direction_hint);
+}
+
 MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(
-template <typename T>
+template <typename T, bool ordered_ref>
 size_t), findFirstNotEqualImpl, MULTITARGET_FUNCTION_BODY((
     const T * data,
     size_t begin,
@@ -355,18 +366,18 @@ size_t), findFirstNotEqualImpl, MULTITARGET_FUNCTION_BODY((
     {
         UInt8 any_not_equal = 0;
         for (size_t k = 0; k < block; ++k)
-            any_not_equal |= static_cast<UInt8>(!CompareHelper<T>::equals(data[i + k], ref, nan_direction_hint));
+            any_not_equal |= static_cast<UInt8>(notEqualInRun<T, ordered_ref>(data[i + k], ref, nan_direction_hint));
         if (any_not_equal)
         {
             for (size_t k = 0; k < block; ++k)
-                if (!CompareHelper<T>::equals(data[i + k], ref, nan_direction_hint))
+                if (notEqualInRun<T, ordered_ref>(data[i + k], ref, nan_direction_hint))
                     return i + k;
         }
     }
 
     /// The tail of the array that doesn't fit into a full block.
     for (; i < end; ++i)
-        if (!CompareHelper<T>::equals(data[i], ref, nan_direction_hint))
+        if (notEqualInRun<T, ordered_ref>(data[i], ref, nan_direction_hint))
             return i;
     return end;
 })
@@ -392,13 +403,25 @@ static size_t getEqualRangeEndAssumeSortedImpl(const T * d, size_t begin, size_t
     static constexpr size_t window = std::clamp<size_t>(2048 / sizeof(T), 16, 256);
     size_t window_end = std::min(begin + window, end);
 
-    size_t hit = 0;
+    auto find_first_not_equal = [&]<bool ordered_ref>()
+    {
 #if USE_X86_64_MULTITARGET_CODE
-    if (isArchSupported(TargetArch::x86_64_v4))
-        hit = findFirstNotEqualImpl_x86_64_v4<T>(d, begin, window_end, ref, nan_direction_hint);
-    else
+        if (isArchSupported(TargetArch::x86_64_v4))
+            return findFirstNotEqualImpl_x86_64_v4<T, ordered_ref>(d, begin, window_end, ref, nan_direction_hint);
 #endif
-        hit = findFirstNotEqualImpl<T>(d, begin, window_end, ref, nan_direction_hint);
+        return findFirstNotEqualImpl<T, ordered_ref>(d, begin, window_end, ref, nan_direction_hint);
+    };
+
+    size_t hit = 0;
+    if constexpr (std::is_floating_point_v<T>)
+    {
+        if (!isNaN(ref) && nan_direction_hint != 0)
+            hit = find_first_not_equal.template operator()<true>();
+        else
+            hit = find_first_not_equal.template operator()<false>();
+    }
+    else
+        hit = find_first_not_equal.template operator()<false>();
 
     if (hit < window_end)
         return hit;
