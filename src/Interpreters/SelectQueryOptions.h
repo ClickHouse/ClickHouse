@@ -92,6 +92,9 @@ struct SelectQueryOptions
     /// The query as received from the initiator of a distributed read, not a subquery of it.
     bool is_secondary_query_root = false;
 
+    /// The plan is built only to be inspected not to be executed. Such a plan must not wait for a concurrent execution.
+    bool is_inspection_only = false;
+
     /// Overrides `Context::isCompoundTableIdentifierQualificationAllowed` for a query analyzed from an AST; unset keeps the context's value.
     std::optional<bool> allow_compound_table_identifier_qualification;
 
@@ -218,6 +221,12 @@ struct SelectQueryOptions
     SelectQueryOptions & setExplain(bool value = true)
     {
         is_explain = value;
+        return *this;
+    }
+
+    SelectQueryOptions & setInspectionOnly(bool value = true)
+    {
+        is_inspection_only = value;
         return *this;
     }
 
