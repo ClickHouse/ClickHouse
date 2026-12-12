@@ -1,0 +1,37 @@
+--- The symbols of a new partition go to the list of symbols of the table
+2024-01-01	1	B
+2024-01-01	2	A
+2024-01-02	3	B
+2024-01-02	4	C
+2024-01-03	5	
+new/2024.01.02/t/s refers to: codes
+new/2024.01.02/t/s: fd 20, 4112 bytes
+new/codes: A B C
+new: 2024.01.01 2024.01.02 2024.01.03 codes
+--- A new partition of a table in the formats of kdb+ before 3.6
+2024-01-01	1	B	[10,20]	one
+2024-01-01	2	A	[30]	tw
+2024-01-02	3	C	[40,NULL]	three
+2024-01-02	4		[]	
+2024-01-02	5	A	[50]	five
+old/2024.01.02/t/id: fe 20 07 00 00 00 00 00 03 00 00 00 00 00 00 00, 40 bytes
+old/2024.01.02/t/s: fe 63 6f 64 65 73 00 00 00 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00, 36 bytes
+old/2024.01.02/t/tags: fe 20 54 00 00 00 00 00 03 00 00 00 00 00 00 00, 40 bytes
+old/2024.01.02/t/tags#: 28 00 00 00 00 00 00 00, 24 bytes
+old/2024.01.02/t/name: fe 20 57 00 00 00 00 00 03 00 00 00 00 00 00 00, 40 bytes
+old/2024.01.02/t/name#: 74 68 72 65 65 66 69 76 65, 9 bytes
+old/codes: A B C
+old: 2024.01.01 2024.01.02 codes
+old/2024.01.02/t: .d id name name# s tags tags#
+--- Rows cannot be appended to a compressed file in such a format, so it is not created
+5
+old: 2024.01.01 2024.01.02 codes
+--- The latest partition tells the format
+2023-12-31	B
+2024-01-01	A
+2024-01-02	B
+2024-01-03	A
+mixed/2023.12.31/t/s: fd 20, 4104 bytes
+mixed/2024.01.01/t/s: fe 73, 28 bytes
+mixed/2024.01.02/t/s: fd 20, 4104 bytes
+mixed/2024.01.03/t/s: fd 20, 4104 bytes

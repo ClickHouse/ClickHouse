@@ -32,6 +32,7 @@ void registerTableFunctions()
     registerTableFunctionBigQuery(factory);
     registerTableFunctionElasticsearch(factory);
     registerTableFunctionMSSQL(factory);
+    registerTableFunctionKDB(factory);
 
 #if USE_ARROWFLIGHT
     registerTableFunctionArrowFlight(factory);

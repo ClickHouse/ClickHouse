@@ -1,0 +1,13 @@
+--- A directory with the files of something else
+--- In a partition
+db: 2024.01.01 2024.01.03 t
+db/t: unrelated
+db/2024.01.01/t: x
+--- An empty directory is a place for a table
+1
+2024-01-01	2
+--- The name of the list of symbols is not a name for a table with symbols
+Nothing is left of these tables
+2024-01-01	s
+s1: 2024.01.01 sym
+--- A column without a name

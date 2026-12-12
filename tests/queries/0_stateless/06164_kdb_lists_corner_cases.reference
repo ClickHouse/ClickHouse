@@ -1,0 +1,30 @@
+--- A table without rows does not tell what its lists are made of
+id	Nullable(Int64)
+x	String
+id	Nullable(Int64)
+x	String
+1	5
+id	Nullable(Int64)
+x	Array(Nullable(Int64))
+1	[5,6]
+--- A partition where all lists are empty does not tell that for the next partitions
+2024-01-01	[]	[]
+2024-01-02	[[1,2],[]]	['a','b']
+date	Date32
+x	Array(Array(Nullable(Int64)))
+s	Array(String)
+2024-01-01	[]	[]
+2024-01-02	[[1,2],[]]	['a','b']
+--- An array of chars is a string in kdb+, so it is not written
+--- The deepest arrays
+[[[[[[[[[[[[[[[[[1,2]]]]]]]]]]]]]]]]]	[[[[[[[[[[[[[[[['s','t']]]]]]]]]]]]]]]]
+17	16
+--- An empty symbol of a list is a null if the column is declared so, and an empty string is not
+['a',NULL,'b']	['a','','b']
+['a',NULL,'b']	['a','','b']
+['c',NULL]	['c','']
+['a','','b']	['a','','b']
+['c','']	['c','']
+--- Only the tables that were written are there
+array db deep scalar symbols
+--- Objects that refer to the same objects
