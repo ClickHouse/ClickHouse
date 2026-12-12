@@ -391,7 +391,7 @@ TEST(DistinctTransformCoalescing, KeepsChunksWithChunkInfo)
     auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
     auto transform = std::make_shared<DistinctTransform>(
         header, SizeLimits{}, /*limit_hint_=*/ 0, Names{"k"}, /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false,
-        /*max_bytes_before_pass_through_=*/ 0, /*shared_set_bytes_=*/ nullptr, /*coalesce_rows_=*/ 1000);
+        /*max_bytes_before_pass_through_=*/ 0, /*shared_set_bytes_=*/ nullptr, /*coalesce_=*/ ChunkCoalescer::Target{.rows = 1000});
 
     connect(source->getPort(), transform->getInputs().front());
 

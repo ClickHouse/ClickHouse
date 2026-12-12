@@ -34,8 +34,8 @@ Read each partition through separate port: 1
 SELECT count() = (SELECT uniqExact((a, b)) FROM test_partition_in_order) FROM (SELECT a, b FROM test_partition_in_order LIMIT 1 BY a, b SETTINGS optimize_limit_by_in_order = 1, allow_limit_by_partitions_independently = 1);
 1
 DROP TABLE test_partition_in_order;
--- Contrast: with per-partition reading disabled the in-order optimization still applies, but the
--- partition streams are collapsed into one before a single LIMIT BY (no "Skip stream merging").
+-- Contrast: with per-partition reading disabled the in-order optimization still applies, but a key
+-- can span several streams, so a final LIMIT BY limits the rows of all streams (no "Skip stream merging").
 DROP TABLE IF EXISTS test_in_order_no_partition;
 CREATE TABLE test_in_order_no_partition (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY (a, b) PARTITION BY a % 8;
 SYSTEM STOP MERGES test_in_order_no_partition;

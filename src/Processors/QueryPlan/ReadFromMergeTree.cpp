@@ -446,6 +446,7 @@ namespace Setting
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_aggregation;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_distinct;
+    extern const SettingsUInt64 max_number_of_partitions_for_independent_limit_by;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_window;
     extern const SettingsInt64 max_partitions_to_read;
     extern const SettingsUInt64 min_marks_per_part_to_load_statistics;
@@ -5274,6 +5275,12 @@ bool ReadFromMergeTree::isPartitionIndependentProcessingProfitable(ProcessorKind
             force_setting = "force_distinct_partitions_independently";
             max_partitions_setting = "max_number_of_partitions_for_independent_distinct";
             max_partitions = settings[Setting::max_number_of_partitions_for_independent_distinct];
+            break;
+        case ProcessorKind::LimitBy:
+            operation = "LIMIT BY";
+            force_setting = "force_limit_by_partitions_independently";
+            max_partitions_setting = "max_number_of_partitions_for_independent_limit_by";
+            max_partitions = settings[Setting::max_number_of_partitions_for_independent_limit_by];
             break;
         case ProcessorKind::Window:
             operation = "window functions";

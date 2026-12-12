@@ -2,6 +2,8 @@
 -- EXPLAIN output may differ
 
 SET explain_query_plan_default = 'legacy';
+-- The parallel `LIMIT BY` would partition these sortings by the `LIMIT BY` keys instead.
+SET allow_parallel_limit_by = 0;
 
 -- { echo }
 

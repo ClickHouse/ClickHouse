@@ -22,13 +22,13 @@ SELECT count() FROM (EXPLAIN PIPELINE SELECT number % 10 AS k FROM numbers(100) 
 
 -- A table partitioned by a function of the `LIMIT BY` key. With `allow_limit_by_partitions_independently`, no
 -- group spans two streams, so every stream gets its own spilling `LIMIT BY`. Without it, the streams sorted
--- by the key are prefiltered in order and then merged into a single spilling `LIMIT BY`. Both keep as many
--- rows of each key as the in-memory `LIMIT BY`.
+-- by the key are prefiltered in order and then scattered by the hash of the key, so every partition gets its
+-- own spilling `LIMIT BY` too. Both keep as many rows of each key as the in-memory `LIMIT BY`.
 CREATE TABLE limit_by_partitions (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k PARTITION BY k % 4;
 INSERT INTO limit_by_partitions SELECT number % 1000, number FROM numbers(10000);
 
 SELECT countIf(explain LIKE '%ExternalLimitByTransform × %') FROM (EXPLAIN PIPELINE SELECT k, v FROM limit_by_partitions LIMIT 2 OFFSET 1 BY k SETTINGS allow_limit_by_partitions_independently = 1, optimize_limit_by_in_order = 0, max_threads = 4);
-SELECT countIf(trimLeft(explain) = 'ExternalLimitByTransform'), countIf(explain LIKE '%LimitBySortedStreamTransform × %') FROM (EXPLAIN PIPELINE SELECT k, v FROM limit_by_partitions LIMIT 2 OFFSET 1 BY k SETTINGS allow_limit_by_partitions_independently = 0, optimize_limit_by_in_order = 1, read_in_order_two_level_merge_threshold = 100, max_threads = 4);
+SELECT countIf(explain LIKE '%ExternalLimitByTransform × %'), countIf(explain LIKE '%LimitBySortedStreamTransform × %') FROM (EXPLAIN PIPELINE SELECT k, v FROM limit_by_partitions LIMIT 2 OFFSET 1 BY k SETTINGS allow_limit_by_partitions_independently = 0, optimize_limit_by_in_order = 1, read_in_order_two_level_merge_threshold = 100, max_threads = 4);
 
 SELECT count(), sum(cityHash64(k)), uniqExact(v) = count() FROM (SELECT k, v FROM limit_by_partitions LIMIT 2 OFFSET 1 BY k) SETTINGS max_bytes_before_external_limit_by = 0;
 SELECT count(), sum(cityHash64(k)), uniqExact(v) = count() FROM (SELECT k, v FROM limit_by_partitions LIMIT 2 OFFSET 1 BY k) SETTINGS allow_limit_by_partitions_independently = 1, optimize_limit_by_in_order = 0, max_threads = 4, log_comment = '05340_external_limit_by_selection/partitions';

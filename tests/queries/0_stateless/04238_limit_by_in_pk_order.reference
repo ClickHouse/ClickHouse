@@ -72,11 +72,14 @@ LimitBySortedStreamTransform
 SELECT (SELECT count() FROM (SELECT a, b, c, z FROM test_with_offset LIMIT 5 OFFSET 2 BY a SETTINGS optimize_limit_by_in_order = 0)) = (SELECT count() FROM (SELECT a, b, c, z FROM test_with_offset LIMIT 5 OFFSET 2 BY a SETTINGS optimize_limit_by_in_order = 1));
 1
 DROP TABLE test_with_offset;
+-- The plans below that the pass does not take end in the plain `LIMIT BY`, which parallel `LIMIT BY` would
+-- scatter when the read has several streams, as it has on remote disks, so it is disabled there.
+
 -- Not optimized: BY is a middle PK column (no WHERE fixing `a`)
 DROP TABLE IF EXISTS test_middle_column;
 CREATE TABLE test_middle_column (a UInt32, b UInt32, c UInt32, z UInt32) ENGINE = MergeTree ORDER BY (a, b, c);
 INSERT INTO test_middle_column SELECT number % 1000, number % 97, number % 7, number FROM numbers_mt(1e5);
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, c, z FROM test_middle_column LIMIT 5 BY b SETTINGS optimize_limit_by_in_order = 1) WHERE explain LIKE '%LimitBy%Transform%';
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, c, z FROM test_middle_column LIMIT 5 BY b SETTINGS optimize_limit_by_in_order = 1, allow_parallel_limit_by = 0) WHERE explain LIKE '%LimitBy%Transform%';
 ExternalLimitByTransform
 SELECT (SELECT count() FROM (SELECT a, b, c, z FROM test_middle_column LIMIT 5 BY b SETTINGS optimize_limit_by_in_order = 0)) = (SELECT count() FROM (SELECT a, b, c, z FROM test_middle_column LIMIT 5 BY b SETTINGS optimize_limit_by_in_order = 1));
 1
@@ -85,7 +88,7 @@ DROP TABLE test_middle_column;
 DROP TABLE IF EXISTS test_last_column;
 CREATE TABLE test_last_column (a UInt32, b UInt32, c UInt32, z UInt32) ENGINE = MergeTree ORDER BY (a, b, c);
 INSERT INTO test_last_column SELECT number % 1000, number % 97, number % 7, number FROM numbers_mt(1e5);
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, c, z FROM test_last_column LIMIT 5 BY c SETTINGS optimize_limit_by_in_order = 1) WHERE explain LIKE '%LimitBy%Transform%';
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, c, z FROM test_last_column LIMIT 5 BY c SETTINGS optimize_limit_by_in_order = 1, allow_parallel_limit_by = 0) WHERE explain LIKE '%LimitBy%Transform%';
 ExternalLimitByTransform
 SELECT (SELECT count() FROM (SELECT a, b, c, z FROM test_last_column LIMIT 5 BY c SETTINGS optimize_limit_by_in_order = 0)) = (SELECT count() FROM (SELECT a, b, c, z FROM test_last_column LIMIT 5 BY c SETTINGS optimize_limit_by_in_order = 1));
 1
@@ -94,7 +97,7 @@ DROP TABLE test_last_column;
 DROP TABLE IF EXISTS test_skip_prefix;
 CREATE TABLE test_skip_prefix (a UInt32, b UInt32, c UInt32, z UInt32) ENGINE = MergeTree ORDER BY (a, b, c);
 INSERT INTO test_skip_prefix SELECT number % 1000, number % 97, number % 7, number FROM numbers_mt(1e5);
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, c, z FROM test_skip_prefix LIMIT 5 BY a, c SETTINGS optimize_limit_by_in_order = 1) WHERE explain LIKE '%LimitBy%Transform%';
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, c, z FROM test_skip_prefix LIMIT 5 BY a, c SETTINGS optimize_limit_by_in_order = 1, allow_parallel_limit_by = 0) WHERE explain LIKE '%LimitBy%Transform%';
 ExternalLimitByTransform
 SELECT (SELECT count() FROM (SELECT a, b, c, z FROM test_skip_prefix LIMIT 5 BY a, c SETTINGS optimize_limit_by_in_order = 0)) = (SELECT count() FROM (SELECT a, b, c, z FROM test_skip_prefix LIMIT 5 BY a, c SETTINGS optimize_limit_by_in_order = 1));
 1
@@ -103,7 +106,7 @@ DROP TABLE test_skip_prefix;
 DROP TABLE IF EXISTS test_non_pk_column;
 CREATE TABLE test_non_pk_column (a UInt32, b UInt32, c UInt32, z UInt32) ENGINE = MergeTree ORDER BY (a, b, c);
 INSERT INTO test_non_pk_column SELECT number % 1000, number % 97, number % 7, number FROM numbers_mt(1e5);
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, c, z FROM test_non_pk_column LIMIT 5 BY z SETTINGS optimize_limit_by_in_order = 1) WHERE explain LIKE '%LimitBy%Transform%';
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, c, z FROM test_non_pk_column LIMIT 5 BY z SETTINGS optimize_limit_by_in_order = 1, allow_parallel_limit_by = 0) WHERE explain LIKE '%LimitBy%Transform%';
 ExternalLimitByTransform
 SELECT (SELECT count() FROM (SELECT a, b, c, z FROM test_non_pk_column LIMIT 5 BY z SETTINGS optimize_limit_by_in_order = 0)) = (SELECT count() FROM (SELECT a, b, c, z FROM test_non_pk_column LIMIT 5 BY z SETTINGS optimize_limit_by_in_order = 1));
 1
@@ -112,7 +115,7 @@ DROP TABLE test_non_pk_column;
 DROP TABLE IF EXISTS test_order_by_non_pk;
 CREATE TABLE test_order_by_non_pk (a UInt32, b UInt32, c UInt32, z UInt32) ENGINE = MergeTree ORDER BY (a, b, c);
 INSERT INTO test_order_by_non_pk SELECT number % 1000, number % 97, number % 7, number FROM numbers_mt(1e5);
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, c, z FROM test_order_by_non_pk ORDER BY z LIMIT 5 BY a SETTINGS optimize_limit_by_in_order = 1) WHERE explain LIKE '%LimitBy%Transform%';
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, c, z FROM test_order_by_non_pk ORDER BY z LIMIT 5 BY a SETTINGS optimize_limit_by_in_order = 1, allow_parallel_limit_by = 0) WHERE explain LIKE '%LimitBy%Transform%';
 ExternalLimitByTransform
 SELECT (SELECT count() FROM (SELECT a, b, c, z FROM test_order_by_non_pk ORDER BY z LIMIT 5 BY a SETTINGS optimize_limit_by_in_order = 0)) = (SELECT count() FROM (SELECT a, b, c, z FROM test_order_by_non_pk ORDER BY z LIMIT 5 BY a SETTINGS optimize_limit_by_in_order = 1));
 1
@@ -203,7 +206,7 @@ INSERT INTO test_merge_part_1 SELECT number % 500, number % 97, number FROM numb
 INSERT INTO test_merge_part_2 SELECT number % 500 + 500, number % 97, number FROM numbers_mt(5e4);
 CREATE TABLE test_merge_wrap AS test_merge_part_1 ENGINE = Merge(currentDatabase(), '^test_merge_part_[12]$');
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, z FROM test_merge_wrap LIMIT 5 BY a SETTINGS optimize_limit_by_in_order = 1) WHERE explain LIKE '%LimitBy%Transform%';
-ExternalLimitByTransform
+ExternalLimitByTransform × 2
 LimitBySortedStreamTransform × 2
 SELECT (SELECT count() FROM (SELECT a, b, z FROM test_merge_wrap LIMIT 5 BY a SETTINGS optimize_limit_by_in_order = 0)) = (SELECT count() FROM (SELECT a, b, z FROM test_merge_wrap LIMIT 5 BY a SETTINGS optimize_limit_by_in_order = 1));
 1
@@ -221,7 +224,7 @@ INSERT INTO test_merge_nonpk_part_1 SELECT number % 500, number % 97, number FRO
 INSERT INTO test_merge_nonpk_part_2 SELECT number % 500, number % 97, number + 1000 FROM numbers_mt(5e4);
 CREATE TABLE test_merge_nonpk_wrap AS test_merge_nonpk_part_1 ENGINE = Merge(currentDatabase(), '^test_merge_nonpk_part_[12]$');
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\1') FROM (EXPLAIN PIPELINE SELECT a, b, z FROM test_merge_nonpk_wrap LIMIT 5 BY z SETTINGS optimize_limit_by_in_order = 1) WHERE explain LIKE '%LimitBy%Transform%';
-ExternalLimitByTransform
+ExternalLimitByTransform × 2
 SELECT (SELECT count() FROM (SELECT a, b, z FROM test_merge_nonpk_wrap LIMIT 5 BY z SETTINGS optimize_limit_by_in_order = 0)) = (SELECT count() FROM (SELECT a, b, z FROM test_merge_nonpk_wrap LIMIT 5 BY z SETTINGS optimize_limit_by_in_order = 1));
 1
 DROP TABLE test_merge_nonpk_wrap;
@@ -293,22 +296,23 @@ SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELEC
 Per-stream LIMIT BY columns: a
 Per-stream LIMIT BY length 3
 Per-stream LIMIT BY outer limit 10
--- The outer limit does not apply; the LIMIT BY is still pushed into the sort.
+-- The outer limit does not apply; the LIMIT BY is still pushed into the sort. Parallel LIMIT BY would
+-- partition these sorts instead, so it is disabled.
 -- No LIMIT, or one that can need more rows.
-SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c)) WHERE explain LIKE '%Per-stream LIMIT BY%';
+SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) SETTINGS allow_parallel_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
 Per-stream LIMIT BY columns: a, b, c
 Per-stream LIMIT BY length 1
-SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) LIMIT 10 WITH TIES) WHERE explain LIKE '%Per-stream LIMIT BY%';
+SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) LIMIT 10 WITH TIES SETTINGS allow_parallel_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
 Per-stream LIMIT BY columns: a, b, c
 Per-stream LIMIT BY length 1
 -- The input must be read to the end.
-SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) LIMIT 10 SETTINGS exact_rows_before_limit = 1) WHERE explain LIKE '%Per-stream LIMIT BY%';
+SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) LIMIT 10 SETTINGS exact_rows_before_limit = 1, allow_parallel_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
 Per-stream LIMIT BY columns: a, b, c
 Per-stream LIMIT BY length 1
-SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, count() AS n FROM test_outer_limit GROUP BY a WITH TOTALS ORDER BY a DESC LIMIT 1 BY (a) LIMIT 10) WHERE explain LIKE '%Per-stream LIMIT BY%';
+SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, count() AS n FROM test_outer_limit GROUP BY a WITH TOTALS ORDER BY a DESC LIMIT 1 BY (a) LIMIT 10 SETTINGS allow_parallel_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
 Per-stream LIMIT BY columns: a
 Per-stream LIMIT BY length 1
-SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, n FROM (SELECT a, count() AS n FROM test_outer_limit GROUP BY a WITH TOTALS) ORDER BY a DESC LIMIT 1 BY (a) LIMIT 10) WHERE explain LIKE '%Per-stream LIMIT BY%';
+SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, n FROM (SELECT a, count() AS n FROM test_outer_limit GROUP BY a WITH TOTALS) ORDER BY a DESC LIMIT 1 BY (a) LIMIT 10 SETTINGS allow_parallel_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
 Per-stream LIMIT BY columns: a
 Per-stream LIMIT BY length 1
 -- Disabled by the setting.

@@ -196,7 +196,7 @@ void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
     }
 }
 
-void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & /*optimization_settings*/)
+void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & optimization_settings)
 {
     if (node.children.size() != 1)
         return;
@@ -217,6 +217,20 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
     if (!reading->willOutputEachPartitionThroughSeparatePort()
         && isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, limit_by_step->getColumns()))
     {
+        /// Without the parallel hash partitioning, the `LIMIT BY` runs on a single stream, and any number of
+        /// partitions above one is better. The hash partitioning that `applyStreamDisjointness` enables later
+        /// (see `LimitByStep::canRunInParallel`) splits the input into as many streams as the threads allow,
+        /// up to a cap, so against it the partitions must give comparable parallelism, as for `DISTINCT`:
+        /// enough partitions, and none that dominates. Reading in the order of the keys does not change this,
+        /// because every partition is then merged into one sorted stream on one thread. `applyOrder`, which
+        /// runs in between, can still give the `LIMIT BY` an input order to keep: then the reading was weighed
+        /// against a partitioning that does not happen, which costs only the parallelism of the per-partition
+        /// reading.
+        if (optimization_settings.parallel_limit_by && limit_by_step->canRunInParallel()
+            && !optimization_settings.force_limit_by_partitions_independently
+            && !reading->isPartitionIndependentProcessingProfitable(ReadFromMergeTree::ProcessorKind::LimitBy))
+            return;
+
         if (reading->requestOutputEachPartitionThroughSeparatePortForLimitBy())
             limit_by_step->skipStreamMerging();
     }

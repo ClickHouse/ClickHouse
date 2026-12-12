@@ -33,9 +33,11 @@ struct HashMethodContextSettings
     /// Threshold on the hash table's buffer size below which prefetching is skipped
     /// because the table fits into caches. Zero disables the threshold.
     size_t min_bytes_for_prefetch = 0;
-    /// Whether the aggregation is a lone `count()` with its counter kept in the hash-table mapped
-    /// slot instead of a state. Caches that copy a mapped value are invalid in that mode.
-    bool simple_count = false;
+    /// The mapped value is the state itself, such as a counter that the caller updates in place, not a
+    /// pointer to a state, so it is valid only in the table cell. Caches must not store or hand out copies
+    /// of it: `emplaceKey` and `findKey` return the cell. Set by a lone `count()` aggregation and by
+    /// `LIMIT BY`, which counts the rows of every group in its cell.
+    bool mapped_in_table_only = false;
 };
 
 /// Generic context for HashMethod. Context is shared between multiple threads, all methods must be thread-safe.

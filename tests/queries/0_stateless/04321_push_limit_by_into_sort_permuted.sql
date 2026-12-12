@@ -4,6 +4,8 @@
 SET query_plan_push_limit_by_into_sort = 1;
 SET max_threads = 16;
 SET explain_query_plan_default = 'legacy';
+-- The parallel `LIMIT BY` would partition these sortings by the `LIMIT BY` keys instead.
+SET allow_parallel_limit_by = 0;
 
 -- { echo }
 

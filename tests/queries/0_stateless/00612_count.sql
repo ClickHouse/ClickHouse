@@ -11,7 +11,7 @@ SELECT arrayJoin([count(), count()]) FROM count;
 SELECT arrayJoin([count(), count()]) FROM count LIMIT 1;
 SELECT arrayJoin([count(), count()]) FROM count LIMIT 1, 1;
 SELECT arrayJoin([count(), count()]) AS x FROM count LIMIT 1 BY x;
-SELECT arrayJoin([count(), count() + 1]) AS x FROM count LIMIT 1 BY x;
+SELECT arrayJoin([count(), count() + 1]) AS x FROM count ORDER BY x LIMIT 1 BY x;
 SELECT count() FROM count HAVING count() = 1234567;
 SELECT count() FROM count HAVING count() != 1234567;
 

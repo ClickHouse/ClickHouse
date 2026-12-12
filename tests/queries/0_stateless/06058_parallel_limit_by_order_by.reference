@@ -1,0 +1,59 @@
+Int8	100	13432106683557275641
+UInt8 DESC	100	968008422976410987
+Int16 DESC	300	5292279251590122597
+UInt16	300	293264519873392585
+Decimal32	200	14581475201136614440
+UInt32	200	17585182428113260868
+DateTime64 DESC	200	14732286530951407966
+Time64	200	8454505612480888357
+UInt64	200	11772418665994232366
+ties	200	6177146016901859069
+String key	200	4585117042616793108
+two keys	700	2623530393461472555
+sparse	26	9302487340775689457
+constant	100	2396975459084774716
+large constant key	10000
+4	18428805795586769335
+0	18421523308817833130
+2	18317715716519228607
+1	18257777703750293103
+3	18212272218483982459
+keys lead	200	1347260863798435499
+computed key	50	6681191566092451140
+computed key, sorted column	50	9185881759040873982
+read in order with ties	200	2265318954146146611
+100
+200000
+the cache pauses and resumes	1	1
+the cache drops rows when the keys lead the order	1
+the cache counts the rows of a read in the sort order	1
+partitioned	1
+renamed key	1
+Partitioned for LIMIT BY columns: __table1.k
+Partitioned for LIMIT BY length 3
+Recent keys filter before sort: 1
+Recent keys filter in scatter: 1
+JSON	1
+filters, keys lead	['Recent keys filter before sort: 1']
+filters, read in order	['Recent keys filter in scatter: 1']
+filters, long window	['Recent keys filter in scatter: 1']
+keys lead the order	1
+limit before the scatter	2
+without the hint	1
+computed key	1
+read in order	1
+read in a prefix order	100	16570811917353327051
+finished per stream	1	1
+read in order, keys lead	0
+one thread	0
+one stream	200	11772418665994232366
+one stream scattered	1
+size limits	1
+break	100
+size limits, read in order	100
+outer LIMIT	0
+stateful function	0
+constant key	0
+empty window	0
+long window	1
+not partitioned	0

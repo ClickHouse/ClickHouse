@@ -1,0 +1,7 @@
+offset	2000	11251509125014382908
+outer LIMIT	10
+LimitByTransform
+ScatterByPartitionTransform
+LimitBySortedStreamTransform
+not scattered	0
+no filter in the scatter	1	0
