@@ -331,7 +331,7 @@ void NO_INLINE sliceDynamicOffsetUnbounded(Source && src, Sink && sink, const IC
     const auto * nullable = typeid_cast<const ColumnNullable *>(&offset_column);
     std::optional<NullMapView> null_map;
     if (nullable)
-        null_map = nullable->getNullMapData();
+        null_map = nullable->tryGetNullMapData();
     const IColumn * nested_column = nullable ? &nullable->getNestedColumn() : &offset_column;
 
     while (!src.isEnd())
@@ -370,7 +370,7 @@ static void sliceDynamicOffsetBoundedImpl(Source && src, Sink && sink, const ICo
     {
         const auto * offset_nullable = typeid_cast<const ColumnNullable *>(offset_column);
         if (offset_nullable)
-            offset_null_map = offset_nullable->getNullMapData();
+            offset_null_map = offset_nullable->tryGetNullMapData();
         offset_nested_column = offset_nullable ? &offset_nullable->getNestedColumn() : offset_column;
     }
 
@@ -382,7 +382,7 @@ static void sliceDynamicOffsetBoundedImpl(Source && src, Sink && sink, const ICo
     {
         const auto * length_nullable = typeid_cast<const ColumnNullable *>(length_column);
         if (length_nullable)
-            length_null_map = length_nullable->getNullMapData();
+            length_null_map = length_nullable->tryGetNullMapData();
         length_nested_column = length_nullable ? &length_nullable->getNestedColumn() : length_column;
     }
 
@@ -695,15 +695,13 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 void NO_INLINE resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
 {
     const auto * size_nullable = typeid_cast<const ColumnNullable *>(&size_column);
-    std::optional<NullMapView> size_null_map;
-    if (size_nullable)
-        size_null_map = size_nullable->getNullMapData();
+    const UInt8 * size_null_map = size_nullable ? size_nullable->getNullMapRawDataOrZeros() : nullptr;
     const IColumn * size_nested_column = size_nullable ? &size_nullable->getNestedColumn() : &size_column;
 
     while (!sink.isEnd())
     {
         size_t row_num = array_source.rowNum();
-        bool has_size = !size_null_map || (*size_null_map)[row_num];
+        bool has_size = !size_null_map || size_null_map[row_num];
 
         if (has_size)
         {

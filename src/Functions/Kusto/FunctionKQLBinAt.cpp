@@ -87,7 +87,7 @@ public:
             operands[i].values = operands[i].full.get();
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(operands[i].values))
             {
-                operands[i].nulls = nullable->getNullMapData();
+                operands[i].nulls = nullable->tryGetNullMapData();
                 operands[i].values = &nullable->getNestedColumn();
             }
         }
@@ -169,7 +169,7 @@ private:
         std::optional<NullMapView> value_nulls;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(values))
         {
-            value_nulls = nullable->getNullMapData();
+            value_nulls = nullable->tryGetNullMapData();
             values = &nullable->getNestedColumn();
         }
         const auto * value_column = checkAndGetColumn<ColumnDecimal<DateTime64>>(values);

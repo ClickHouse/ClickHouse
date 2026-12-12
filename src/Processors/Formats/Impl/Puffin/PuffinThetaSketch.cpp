@@ -210,7 +210,8 @@ void PuffinColumnThetaSketch::update(const IColumn & column)
     std::optional<NullMapView> null_map;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(full_column.get()))
     {
-        null_map = nullable->getNullMapData();
+        /// `std::nullopt` if the column has no null map, which means it has no NULLs.
+        null_map = nullable->tryGetNullMapData();
         nested = nullable->getNestedColumnPtr();
     }
     impl->update(nested, null_map);

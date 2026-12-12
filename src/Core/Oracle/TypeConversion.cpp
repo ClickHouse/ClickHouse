@@ -904,7 +904,7 @@ void fillBindColumn(
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
         nested_column = &nullable->getNestedColumn();
-        null_map = nullable->getNullMapData();
+        null_map = nullable->tryGetNullMapData();
     }
     const DataTypePtr nested_type = removeNullable(type);
     const WhichDataType which(nested_type);
