@@ -5,6 +5,7 @@
 
 #if USE_ARROWFLIGHT
 #include <Common/Logger.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/parseAddress.h>
 #include <Interpreters/Context.h>
@@ -182,13 +183,17 @@ ColumnsDescription StorageArrowFlight::getTableStructureFromData(
     UInt64 timeout_sec = context_->getSettingsRef()[Setting::arrow_flight_request_timeout_sec];
     auto stub = connection_->getStub(timeout_sec);
 
-    auto descriptor = makeDescriptor(dataset_name_, context_);
-    grpc::ClientContext call;
-    connection_->prepareCall(call, timeout_sec);
     arrow::flight::protocol::SchemaResult schema_result;
-    auto status = stub->GetSchema(&call, descriptor, &schema_result);
-    if (!status.ok())
-        throw Exception(ErrorCodes::ARROWFLIGHT_FETCH_SCHEMA_ERROR, "Failed to get table schema: {}", ArrowFlightConnection::formatError(status, call));
+    {
+        /// gRPC is not exception-safe: an allocation inside a call must not throw `MEMORY_LIMIT_EXCEEDED`.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+        auto descriptor = makeDescriptor(dataset_name_, context_);
+        grpc::ClientContext call;
+        connection_->prepareCall(call, timeout_sec);
+        auto status = stub->GetSchema(&call, descriptor, &schema_result);
+        if (!status.ok())
+            throw Exception(ErrorCodes::ARROWFLIGHT_FETCH_SCHEMA_ERROR, "Failed to get table schema: {}", ArrowFlightConnection::formatError(status, call));
+    }
 
     /// The schema is a serialized `Schema` message; it is read as a stream of that message only.
     auto schema_message = ArrowIPC::splitStream(schema_result.schema());
@@ -257,7 +262,6 @@ public:
             return;
 
         auto stub = connection->getStub(request_timeout_sec);
-        auto descriptor = makeDescriptor(dataset_name, context);
 
         /// Mirrors `ArrowFlight::flightFormatSettings`, including which schema settings it does not read from the
         /// context; see the note there.
@@ -278,6 +282,8 @@ public:
         chunks.emplace_back(std::move(chunk));
         auto encoded = ArrowIPC::encodeStream(getHeader(), chunks, format_settings);
 
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+        auto descriptor = makeDescriptor(dataset_name, context);
         grpc::ClientContext call;
         connection->prepareCall(call, request_timeout_sec);
         auto stream = stub->DoPut(&call);

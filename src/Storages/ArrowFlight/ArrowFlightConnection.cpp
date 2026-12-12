@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <limits>
 #include <Common/Base64.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Poco/String.h>
 #include <Common/logger_useful.h>
 #include <IO/ReadBufferFromFile.h>
@@ -135,6 +136,9 @@ void ArrowFlightConnection::connect(UInt64 timeout_sec) const
         if (stub)
             return;
     }
+
+    /// gRPC is not exception-safe: an allocation inside a call must not throw `MEMORY_LIMIT_EXCEEDED`.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
     /// An IPv6 address is enclosed in brackets in a gRPC target.
     const String target = (host.contains(':') && !host.starts_with('[')) ? fmt::format("[{}]:{}", host, port) : fmt::format("{}:{}", host, port);
