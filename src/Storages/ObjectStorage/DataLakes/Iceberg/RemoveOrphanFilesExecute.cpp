@@ -363,7 +363,6 @@ Pipe executeRemoveOrphanFiles(
         persistent_components.metadata_cache,
         context,
         log,
-        compression_method,
         persistent_components.table_uuid);
 
     Int32 current_format_version = latest_metadata->getValue<Int32>(f_format_version);
