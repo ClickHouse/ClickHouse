@@ -11,7 +11,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-DB="${CLICKHOUSE_DATABASE}"
+# The stress test keeps the test's database for its restart, and `t_05564_n_src` names a policy that only the disk of
+# `t_05564_r` defines, so the tables live in a Memory database; the fuzzer is off so it copies none of them elsewhere.
+DB="${CLICKHOUSE_DATABASE_1}"
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query=0"
 USER_NAME="u_05564_${DB}"
 OTHER_DB="${DB}_05564_e"
 REPLICATED_DB="${DB}_05564_l"
@@ -37,10 +40,13 @@ function cleanup()
     $CLICKHOUSE_CLIENT -m -q "
         DROP DATABASE IF EXISTS ${OTHER_DB} SYNC;
         DROP DATABASE IF EXISTS ${REPLICATED_DB} SYNC;
-        DROP USER IF EXISTS ${USER_NAME};"
+        DROP USER IF EXISTS ${USER_NAME};
+        DROP DATABASE IF EXISTS ${DB} SYNC;"
 }
 trap cleanup EXIT
 cleanup
+${CLICKHOUSE_CLIENT} -q "CREATE DATABASE ${DB} ENGINE = Memory" || exit 1
+CLICKHOUSE_CLIENT=${CLICKHOUSE_CLIENT/--database=$CLICKHOUSE_DATABASE/--database=$CLICKHOUSE_DATABASE_1}
 
 $CLICKHOUSE_CLIENT -m -q "
     CREATE USER ${USER_NAME} IDENTIFIED WITH no_password;
