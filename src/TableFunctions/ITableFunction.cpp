@@ -348,7 +348,7 @@ String ITableFunction::getAzureURIForAccessCheck(const String & container_url, c
         || hasDotSegment(path) || path.contains("//"))
         return {};
     /// A blob path is a name, used as written, but its dot and empty segments, and `\` as a separator, may be resolved on access.
-    if (hasDotSegment(blob_path) || blob_path.contains("//") || blob_path.contains('\\'))
+    if (blob_path.starts_with('/') || hasDotSegment(blob_path) || blob_path.contains("//") || blob_path.contains('\\'))
         return {};
     return prefix + blob_path;
 }

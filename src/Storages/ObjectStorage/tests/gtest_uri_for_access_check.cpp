@@ -173,4 +173,10 @@ TEST(URIForAccessCheck, AzureSystemContainer)
         "http://localhost:10000/devstoreaccount1/$logs/a.tsv");
 }
 
+/// A leading `/` in the blob path is an empty segment of the URL, so only the grant on the whole source passes.
+TEST(URIForAccessCheck, AzureLeadingSlash)
+{
+    EXPECT_EQ(DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont", "/a.tsv"), "");
+}
+
 #endif

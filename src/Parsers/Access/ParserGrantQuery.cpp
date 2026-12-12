@@ -977,7 +977,7 @@ GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/dat
 ```
 
 A storage account URL or a container with a character other than an ASCII letter, a digit, `-`, `.`, `_`, `:`, `/` or `$`, or with a dot or empty segment, needs the grant on the whole source.
-So does a blob path with `\`, a dot segment or an empty segment.
+So does a blob path that starts with `/`, or with `\`, a dot segment or an empty segment.
 So does a data lake function over a `disk`, because the disk adds a key prefix that the URL does not name.
 
 <Warning>
