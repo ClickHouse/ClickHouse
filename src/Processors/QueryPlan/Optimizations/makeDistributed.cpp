@@ -54,6 +54,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <fmt/ranges.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
@@ -441,6 +442,10 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
+    /// The distributed executor takes the query context from the current thread.
+    if (!CurrentThread::tryGetQueryContext())
+        return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
+
     /// A distributed read is bucketed and pinned to the coordinator's part list, so it cannot be
     /// served from a projection (`ReadFromMergeTree::serialize` refuses it) and
     /// `disableProjectionsForDistributedPlan` turns projection rewrites off for a distributed plan.
