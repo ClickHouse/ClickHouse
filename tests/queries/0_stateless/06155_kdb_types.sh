@@ -63,6 +63,15 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     DESCRIBE kdb('$DIR/t') SETTINGS describe_compact_output = 1, schema_inference_make_columns_nullable = 0 FORMAT TSV;
     SELECT id, h, i, j, p, d, n, v, t FROM kdb('$DIR/t') ORDER BY id SETTINGS schema_inference_make_columns_nullable = 0;
 
+    SELECT '--- The smallest integers are not written as the nulls of kdb+';
+    INSERT INTO FUNCTION kdb('$DIR/smallest')
+        SELECT toInt16(-32768) AS h, toInt32(-2147483648) AS i, toInt64('-9223372036854775808') AS j, toInt8(-128) AS i8,
+            [toInt16(-32768), 0] AS hs, [toInt32(-2147483648), 0] AS is, [toInt64('-9223372036854775808'), 0] AS js;
+    SELECT * FROM kdb('$DIR/smallest');
+    CREATE TABLE smallest (h Int16, i Int32, j Int64) ENGINE = KDB('$DIR/smallest');
+    SELECT * FROM smallest;
+    DROP TABLE smallest;
+
     SELECT '--- An integer that does not fit';
     INSERT INTO FUNCTION kdb('$DIR/u64') SELECT 18446744073709551615 AS x; -- { serverError CANNOT_CONVERT_TYPE }
     SELECT count() FROM kdb('$DIR/u64'); -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }

@@ -44,7 +44,7 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
 "
 
 echo "--- The files"
-ls -A "$DIR/t" | sort | tr '\n' ' ' | sed 's/ $/\n/'
+ls -A "$DIR/t" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $/\n/'
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT '--- The table as it is declared';
@@ -71,7 +71,7 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     INSERT INTO FUNCTION kdb('$DIR/many')
         SELECT number AS id, repeat('a', number % 200) AS str, range(number % 50) AS longs,
             arrayMap(x -> toString(x), range(number % 30)) AS strs, arrayMap(x -> toLowCardinality('s' || toString(x % 10)), range(number % 40)) AS syms
-        FROM numbers(20000) SETTINGS max_block_size = 3000;
+        FROM numbers(20000) SETTINGS max_block_size = 3000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
     SELECT count(), sum(length(str)), sum(arraySum(longs)), sum(length(strs)), sum(length(arrayStringConcat(strs))), sum(length(syms))
         FROM kdb('$DIR/many');
     SELECT uniqExact(s) FROM kdb('$DIR/many') ARRAY JOIN syms AS s;

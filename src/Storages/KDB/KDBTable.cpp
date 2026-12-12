@@ -130,7 +130,8 @@ void PathPolicy::check(const String & path) const
         throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "The path {} is not inside of {}", path, user_files_path);
 }
 
-TableLocation locateTable(const String & path_, const String & table_name, const PathPolicy & policy)
+TableLocation locateTable(
+    const String & path_, const String & table_name, const PathPolicy & policy, std::optional<PartitionKind> requested_partition_kind)
 {
     String path_string = path_;
     while (path_string.size() > 1 && path_string.back() == '/')
@@ -256,6 +257,10 @@ TableLocation locateTable(const String & path_, const String & table_name, const
         : has_months ? PartitionKind::Month
         : (has_numbers && all_numbers_are_years) ? PartitionKind::Year
         : PartitionKind::Int;
+    /// Names of four digits are years, unless the table is told to be partitioned by number:
+    /// otherwise a table with the partitions `1000` and `1001` could not be used after it is created.
+    if (res.database_partition_kind == PartitionKind::Year && requested_partition_kind == PartitionKind::Int)
+        res.database_partition_kind = PartitionKind::Int;
     res.partition_kind = *res.database_partition_kind;
 
     for (const auto & candidate : candidates)

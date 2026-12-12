@@ -1,0 +1,55 @@
+--- Partitions by number with names of four digits
+1000	7
+1000	7
+1000	9
+1001	8
+1001	8
+3
+--- The columns are found with PARTITION BY as well
+int	Int64
+x	Nullable(Int64)
+1000	7
+1000	9
+1001	8
+--- Without PARTITION BY such names are years, as they are for kdb+
+year	Int32
+x	Nullable(Int64)
+1000	7
+1000	9
+1001	8
+--- An INSERT into the table function tells the kind as well
+1000	7
+1000	9
+1001	8
+1002	10
+1003	11
+1000	7
+1000	9
+1001	8
+1002	10
+2024	12
+--- With another name the partitions are numbers for everything
+int	Int64
+x	Nullable(Int64)
+5	13
+1000	7
+1000	9
+1001	8
+1002	10
+2024	12
+1000 1001 1002 1003 2024 5
+--- The conditions on the other columns do not choose the partitions
+2024-01-01	42	1	1
+2024-01-02	0	0	2
+2024-01-03	1	2	3
+2024-01-03	1	2	3
+2024-01-01	42	1	1
+2024-01-02	0	0	2
+--- A partition in two segments
+2024-01-01	1
+2024-01-01	2
+2024-01-02	3
+2024-01-01	1
+2024-01-01	2
+2024-01-02	3
+0

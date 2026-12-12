@@ -62,8 +62,11 @@ struct TableLocation
   * Without `table_name`, `path` is the directory of a splayed table or the file of a flat table.
   * With `table_name`, `path` is the directory of a database, and the table is, in the order of search,
   * a flat table, a splayed table or a table in the partitions of the database.
+  * `requested_partition_kind` is what the query tells with `PARTITION BY`, if it does. It decides where the names
+  * of the partitions do not: a name of four digits is a year for kdb+, and it is a number as well.
   */
-TableLocation locateTable(const String & path, const String & table_name, const PathPolicy & policy);
+TableLocation locateTable(
+    const String & path, const String & table_name, const PathPolicy & policy, std::optional<PartitionKind> requested_partition_kind);
 
 /// The directory for a partition that a partitioned table does not have yet.
 /// In a segmented database, the partitions are spread over the segments by the remainder of their value, like `.Q.par` does.

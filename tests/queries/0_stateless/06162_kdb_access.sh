@@ -12,6 +12,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DIR="${CLICKHOUSE_USER_FILES_UNIQUE:?}"
 OUTSIDE="$(realpath "${CLICKHOUSE_TMP:?}")/${CLICKHOUSE_TEST_UNIQUE_NAME:?}_outside"
+# Enough steps up from any directory to get to the root.
+UP=$(printf '/..%.0s' {1..64})
 rm -rf "$DIR"
 mkdir -p "$DIR"
 
@@ -52,7 +54,7 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     -- The server does not read and does not write anywhere else.
     SELECT * FROM kdb('$OUTSIDE/t'); -- { serverError DATABASE_ACCESS_DENIED }
     SELECT * FROM kdb('$OUTSIDE', 't'); -- { serverError DATABASE_ACCESS_DENIED }
-    SELECT * FROM kdb('$DIR/../../../../../../../..$OUTSIDE/t'); -- { serverError DATABASE_ACCESS_DENIED }
+    SELECT * FROM kdb('$DIR$UP$OUTSIDE/t'); -- { serverError DATABASE_ACCESS_DENIED }
     SELECT * FROM kdb('../t'); -- { serverError DATABASE_ACCESS_DENIED }
     INSERT INTO FUNCTION kdb('$OUTSIDE/t') SELECT 1 AS x; -- { serverError DATABASE_ACCESS_DENIED }
     CREATE TABLE bad (x Int64) ENGINE = KDB('$OUTSIDE/t'); -- { serverError DATABASE_ACCESS_DENIED }

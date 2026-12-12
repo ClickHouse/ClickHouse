@@ -26,6 +26,8 @@ public:
         KDB::PathPolicy policy;
         /// How to compress the files of columns that an `INSERT` creates.
         KDB::CompressionParams compression;
+        /// What the table is partitioned by, if the query that creates it or inserts into it tells that with `PARTITION BY`.
+        std::optional<KDB::PartitionKind> requested_partition_kind;
     };
 
     StorageKDB(
@@ -63,10 +65,13 @@ public:
     static ColumnsDescription getTableStructureFromData(
         const Configuration & configuration, ContextPtr context, const ColumnsDescription & hint = {});
 
+    /// The kind of the partitions that `PARTITION BY` tells: it is the name of the column of the partitions.
+    static std::optional<KDB::PartitionKind> parsePartitionBy(const ASTPtr & partition_by);
+
+    static KDB::TableLocation locateTable(const Configuration & configuration);
+
 private:
     Configuration configuration;
-    /// What the table is partitioned by, if the query that creates it tells that with `PARTITION BY`.
-    std::optional<KDB::PartitionKind> requested_partition_kind;
 };
 
 }

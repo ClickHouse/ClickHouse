@@ -72,10 +72,14 @@ StoragePtr TableFunctionKDB::executeImpl(
 
 ColumnsDescription TableFunctionKDB::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
+    /// `PARTITION BY` of an `INSERT` tells the kind of the partitions where their names do not.
+    StorageKDB::Configuration configuration_of_query = *configuration;
+    configuration_of_query.requested_partition_kind = StorageKDB::parsePartitionBy(partition_by);
+
     /// The columns of a table that exists are the ones that its files have.
-    if (!structure_hint.empty() && !KDB::locateTable(configuration->path, configuration->table_name, configuration->policy).exists)
+    if (!structure_hint.empty() && !StorageKDB::locateTable(configuration_of_query).exists)
         return structure_hint;
-    return StorageKDB::getTableStructureFromData(*configuration, context, structure_hint);
+    return StorageKDB::getTableStructureFromData(configuration_of_query, context, structure_hint);
 }
 
 void TableFunctionKDB::parseArguments(const ASTPtr & ast_function, ContextPtr context)

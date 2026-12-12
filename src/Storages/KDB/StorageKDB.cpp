@@ -2,11 +2,9 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -61,23 +59,6 @@ namespace
 {
 
 using namespace KDB;
-
-std::optional<PartitionKind> parsePartitionBy(const ASTPtr & partition_by)
-{
-    if (!partition_by)
-        return {};
-
-    if (const auto * identifier = partition_by->as<ASTIdentifier>())
-    {
-        for (auto kind : {PartitionKind::Date, PartitionKind::Month, PartitionKind::Year, PartitionKind::Int})
-            if (identifier->name() == partitionColumnName(kind))
-                return kind;
-    }
-
-    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-        "A kdb+ table is partitioned by a column with the name `date`, `month`, `year` or `int`: the name tells the kind of the partitions. "
-        "Got: PARTITION BY {}", partition_by->formatForErrorMessage());
-}
 
 [[noreturn]] void throwTableDoesNotExist(const StorageKDB::Configuration & configuration)
 {
@@ -318,23 +299,28 @@ public:
             return;
 
         auto partition_column = partition_type->createColumn();
-        auto index_column = ColumnUInt64::create();
-        for (size_t i = 0; i < location->parts.size(); ++i)
-        {
-            partition_column->insert(Field(location->parts[i].partition_value));
-            index_column->insertValue(i);
-        }
+        for (const auto & part : location->parts)
+            partition_column->insert(Field(part.partition_value));
+        ColumnPtr all_values = std::move(partition_column);
 
+        /// The block has the column of the partition and nothing else: with another column in it,
+        /// a condition on a column of the table with the same name would be calculated on that column.
         Block block;
-        block.insert({std::move(partition_column), partition_type, partition_column_name});
-        block.insert({std::move(index_column), make_intrusive<DataTypeUInt64>(), "_kdb_part_index"});
+        block.insert({all_values, partition_type, partition_column_name});
         VirtualColumnUtils::filterBlockWithPredicate(filter_actions_dag->getOutputs().at(0), block, context);
 
-        const auto & kept = assert_cast<const ColumnUInt64 &>(*block.getByName("_kdb_part_index").column).getData();
+        /// The partitions that remain are the ones whose values remain. Partitions with the same value
+        /// (in different segments) remain together: only deterministic conditions are calculated here.
+        const IColumn & kept_values = *block.getByPosition(0).column;
+        SetWithMemoryTracking<Int64> kept;
+        for (size_t i = 0; i < kept_values.size(); ++i)
+            kept.insert(kept_values.getInt(i));
+
         VectorWithMemoryTracking<TablePart> parts;
-        parts.reserve(kept.size());
-        for (UInt64 index : kept)
-            parts.push_back(location->parts[index]);
+        parts.reserve(kept_values.size());
+        for (size_t i = 0; i < location->parts.size(); ++i)
+            if (kept.contains(all_values->getInt(i)))
+                parts.push_back(std::move(location->parts[i]));
         location->parts = std::move(parts);
     }
 
@@ -366,7 +352,7 @@ private:
     {
         if (location)
             return;
-        location = locateTable(configuration.path, configuration.table_name, configuration.policy);
+        location = StorageKDB::locateTable(configuration);
         if (!location->exists)
             throwTableDoesNotExist(configuration);
     }
@@ -415,13 +401,36 @@ StorageKDB::StorageKDB(
     ContextPtr context)
     : IStorage(table_id_)
     , configuration(configuration_)
-    , requested_partition_kind(parsePartitionBy(partition_by))
 {
+    configuration.requested_partition_kind = parsePartitionBy(partition_by);
+
     StorageInMemoryMetadata metadata;
     metadata.setColumns(columns_.empty() ? getTableStructureFromData(configuration, context) : columns_);
     metadata.setConstraints(constraints_);
     metadata.setComment(comment);
     setInMemoryMetadata(metadata);
+}
+
+std::optional<PartitionKind> StorageKDB::parsePartitionBy(const ASTPtr & partition_by)
+{
+    if (!partition_by)
+        return {};
+
+    if (const auto * identifier = partition_by->as<ASTIdentifier>())
+    {
+        for (auto kind : {PartitionKind::Date, PartitionKind::Month, PartitionKind::Year, PartitionKind::Int})
+            if (identifier->name() == partitionColumnName(kind))
+                return kind;
+    }
+
+    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+        "A kdb+ table is partitioned by a column with the name `date`, `month`, `year` or `int`: the name tells the kind of the partitions. "
+        "Got: PARTITION BY {}", partition_by->formatForErrorMessage());
+}
+
+TableLocation StorageKDB::locateTable(const Configuration & configuration)
+{
+    return KDB::locateTable(configuration.path, configuration.table_name, configuration.policy, configuration.requested_partition_kind);
 }
 
 StorageKDB::Configuration StorageKDB::getConfiguration(ASTs & args, const KDBSettings & settings, ContextPtr context)
@@ -472,7 +481,7 @@ StorageKDB::Configuration StorageKDB::getConfiguration(ASTs & args, const KDBSet
 ColumnsDescription StorageKDB::getTableStructureFromData(
     const Configuration & configuration, ContextPtr context, const ColumnsDescription & hint)
 {
-    TableLocation location = locateTable(configuration.path, configuration.table_name, configuration.policy);
+    TableLocation location = locateTable(configuration);
     if (!location.exists)
         throw Exception(ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
             "The kdb+ table {}{}{} does not exist, so its columns are not known. "
@@ -555,8 +564,9 @@ void StorageKDB::read(
 
 SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, bool)
 {
-    TableLocation location = locateTable(configuration.path, configuration.table_name, configuration.policy);
+    TableLocation location = locateTable(configuration);
 
+    const auto & requested_partition_kind = configuration.requested_partition_kind;
     std::optional<PartitionKind> partition_kind;
     if (location.exists)
     {
@@ -604,7 +614,7 @@ SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & me
 
 std::optional<UInt64> StorageKDB::totalRows(ContextPtr) const
 {
-    TableLocation location = locateTable(configuration.path, configuration.table_name, configuration.policy);
+    TableLocation location = locateTable(configuration);
     /// A flat table has to be loaded to tell the number of its rows.
     if (!location.exists || location.form == TableForm::Flat)
         return {};
@@ -738,6 +748,8 @@ ENGINE = KDB('/db', 'trade') PARTITION BY date;
 
 An `INSERT` creates the directories of the new partitions and appends rows to the tables in the partitions that exist. The partitions by year are from 0 to 9999, and the partitions by number are from 0 to 2147483647.
 
+If all partitions of a database have names of four digits, the names do not tell if the partitions are years or numbers. kdb+ takes them for years, and so does ClickHouse, unless `PARTITION BY int` tells that they are numbers: in the `CREATE TABLE` query of a `KDB` table, or in an `INSERT` into the `kdb` table function. A query that reads such table with the `kdb` table function gets the column `year`.
+
 ### Segmented databases {#segmented-databases}
 
 If the directory of the database has the file `par.txt`, its lines are the directories of the segments, where the partitions are. A line is an absolute path or a path from the directory of the database. On a server every segment has to be inside of `user_files_path` as well.
@@ -782,7 +794,7 @@ The nulls of kdb+ are values of the type: the smallest number of `short`, `int`,
 - The types whose null is not a value of the type in ClickHouse are read as [Nullable](/reference/data-types/nullable): `short`, `int`, `long`, and the temporal types. This is controlled by the setting [schema_inference_make_columns_nullable](/reference/settings/formats/schema-inference#schema_inference_make_columns_nullable): if it is `0`, they are not `Nullable`, and a null is the default value of the type.
 - `real`, `float`, `symbol`, `char` and `guid` are not read as `Nullable`: their null is a NaN, an empty string, a space and a zero UUID in ClickHouse as well. If a column of such type is declared as `Nullable` in a `CREATE TABLE` query, these values are read as `NULL`.
 - A `NULL` is written as the null of kdb+. A `NULL` of `Bool` and of `UInt8` is written as `false` and `0`, and a `NULL` of a `String` is written as an empty string.
-- A value of a number or of a temporal type that is not a null is never written as the null of kdb+: the smallest value of `Int64` is written as the next one.
+- An integer or a value of a temporal type that is not a `NULL` is never written as the null of kdb+: the smallest value of `Int16`, `Int32` and `Int64` is written as the next one.
 - The infinities of the temporal types of kdb+, and the other values out of the range of the type of ClickHouse, are read as the closest value of the type.
 
 ### Writing {#data-types-writing}

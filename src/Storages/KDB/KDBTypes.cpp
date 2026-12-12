@@ -501,13 +501,13 @@ void serializeValues(UInt8 type, const IColumn & column, const UInt8 * null_map,
             serializeConverted<UInt8, ColumnUInt8>(column, null_map, offset, count, out, 0, [](UInt8 x) { return x; });
             return;
         case TypeCode::Short:
-            serializeConverted<Int16, ColumnInt16>(column, null_map, offset, count, out, null_short, [](Int16 x) { return x; });
+            serializeConverted<Int16, ColumnInt16>(column, null_map, offset, count, out, null_short, [](Int16 x) { return avoidNull<Int16>(x); });
             return;
         case TypeCode::Int:
-            serializeConverted<Int32, ColumnInt32>(column, null_map, offset, count, out, null_int, [](Int32 x) { return x; });
+            serializeConverted<Int32, ColumnInt32>(column, null_map, offset, count, out, null_int, [](Int32 x) { return avoidNull<Int32>(x); });
             return;
         case TypeCode::Long:
-            serializeConverted<Int64, ColumnInt64>(column, null_map, offset, count, out, null_long, [](Int64 x) { return x; });
+            serializeConverted<Int64, ColumnInt64>(column, null_map, offset, count, out, null_long, [](Int64 x) { return avoidNull<Int64>(x); });
             return;
         case TypeCode::Real:
             serializeConverted<UInt32, ColumnFloat32>(column, null_map, offset, count, out, null_real_bits, [](Float32 x) { return std::bit_cast<UInt32>(x); });
