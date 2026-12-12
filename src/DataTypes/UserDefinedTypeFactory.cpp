@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -115,10 +116,180 @@ size_t getNumberOfLeadingNonTypeArguments(const String & family_name, const ASTP
     return 0;
 }
 
+/// What an argument of a type is.
+enum class ArgumentKind : uint8_t
+{
+    Type,
+    /// A value or the name of an aggregate function.
+    NonType,
+    /// A type or not, depending on the actual arguments. The parameter `F` of
+    /// `CREATE TYPE G(V, F, T) AS AggregateFunction(V, F, T)` is the aggregate function if `V` is a version
+    /// (`G(1, sum, UInt64)`), but a type if `V` is the aggregate function (`G(sum, UInt64, UInt64)`).
+    MaybeType,
+};
+
+/// The nesting of user-defined types is limited, as cycles are rejected when the types are created, but this guards
+/// against a cycle in the definitions restored from a backup before they are checked.
+constexpr size_t max_user_defined_type_nesting = 64;
+
+/// Whether `node` is just the parameter, and which one.
+std::optional<size_t> getParameterIndex(const ASTPtr & node, const std::unordered_map<String, size_t> & parameter_indexes)
+{
+    String name;
+    if (const auto * identifier = node->as<ASTIdentifier>())
+    {
+        name = identifier->name();
+    }
+    else if (const auto * data_type = node->as<ASTDataType>())
+    {
+        auto arguments = data_type->getArguments();
+        if (arguments && !arguments->children.empty())
+            return {};
+        name = data_type->name;
+    }
+    else
+    {
+        return {};
+    }
+
+    auto it = parameter_indexes.find(name);
+    if (it == parameter_indexes.end())
+        return {};
+    return it->second;
+}
+
+std::vector<ArgumentKind> getParameterKinds(const ASTCreateTypeQuery & create, size_t depth);
+
+/// The kinds of the `arguments` of the type `family_name`, built-in or user-defined.
+std::vector<ArgumentKind> getArgumentKinds(const String & family_name, const ASTPtr & arguments, size_t depth)
+{
+    size_t num_arguments = arguments ? arguments->children.size() : 0;
+    std::vector<ArgumentKind> kinds(num_arguments, ArgumentKind::Type);
+    if (!num_arguments)
+        return kinds;
+
+    size_t num_non_type_arguments = getNumberOfLeadingNonTypeArguments(family_name, arguments);
+    if (num_non_type_arguments)
+    {
+        for (size_t i = 0; i < num_non_type_arguments && i < num_arguments; ++i)
+            kinds[i] = ArgumentKind::NonType;
+        return kinds;
+    }
+
+    /// The arguments of a user-defined type are substituted for its parameters, so they are of the kinds of the
+    /// parameters: `sum` in `GenericAgg(sum, UInt64)` for `GenericAgg(F, T) AS AggregateFunction(F, T)` is not a type.
+    if (depth >= max_user_defined_type_nesting)
+        return kinds;
+    auto create_query = UserDefinedTypeFactory::instance().tryGet(family_name);
+    if (!create_query)
+        return kinds;
+    const auto * create = create_query->as<ASTCreateTypeQuery>();
+    if (!create)
+        return kinds;
+
+    auto parameter_kinds = getParameterKinds(*create, depth + 1);
+    for (size_t i = 0; i < num_arguments && i < parameter_kinds.size(); ++i)
+        kinds[i] = parameter_kinds[i];
+    return kinds;
+}
+
+/// Finds the parameters of a definition that are used in positions not holding types (see `ArgumentKind`).
+void markParameterKinds(
+    const ASTPtr & node,
+    const std::unordered_map<String, size_t> & parameter_indexes,
+    std::vector<ArgumentKind> & kinds,
+    size_t depth)
+{
+    if (!node)
+        return;
+
+    auto mark = [&](const ASTPtr & argument, ArgumentKind kind)
+    {
+        auto index = getParameterIndex(argument, parameter_indexes);
+        if (!index)
+            return;
+        /// A parameter used both as a type and not as a type can not be instantiated anyway; the strongest kind wins.
+        if (kind == ArgumentKind::NonType || (kind == ArgumentKind::MaybeType && kinds[*index] == ArgumentKind::Type))
+            kinds[*index] = kind;
+    };
+
+    if (const auto * data_type = node->as<ASTDataType>())
+    {
+        ASTPtr arguments = data_type->getArguments();
+        if (!arguments || arguments->children.empty())
+            return;
+        /// `T(...)` where `T` is a parameter can not be instantiated; nothing to infer from it.
+        if (parameter_indexes.contains(data_type->name))
+            return;
+
+        auto argument_kinds = getArgumentKinds(data_type->name, arguments, depth);
+
+        /// If the version of `AggregateFunction(V, F, T)` is a parameter, it may turn out to be a version and make the
+        /// next argument the aggregate function.
+        if (data_type->name == "AggregateFunction" && arguments->children.size() > 1
+            && getParameterIndex(arguments->children[0], parameter_indexes))
+            mark(arguments->children[1], ArgumentKind::MaybeType);
+
+        for (size_t i = 0; i < argument_kinds.size(); ++i)
+        {
+            const auto & argument = arguments->children[i];
+            if (argument_kinds[i] != ArgumentKind::Type)
+                mark(argument, argument_kinds[i]);
+            if (argument_kinds[i] != ArgumentKind::NonType)
+                markParameterKinds(argument, parameter_indexes, kinds, depth);
+        }
+        return;
+    }
+
+    if (node->as<ASTFunction>() || node->as<ASTLiteral>() || node->as<ASTIdentifier>())
+        return;
+
+    for (const auto & child : node->children)
+        markParameterKinds(child, parameter_indexes, kinds, depth);
+}
+
+std::vector<ArgumentKind> getParameterKinds(const ASTCreateTypeQuery & create, size_t depth)
+{
+    std::unordered_map<String, size_t> parameter_indexes;
+    if (create.type_parameters)
+    {
+        for (const auto & parameter : create.type_parameters->children)
+        {
+            if (const auto * identifier = parameter->as<ASTIdentifier>())
+                parameter_indexes.emplace(identifier->name(), parameter_indexes.size());
+        }
+    }
+
+    std::vector<ArgumentKind> kinds(getNumberOfParameters(create), ArgumentKind::Type);
+    if (parameter_indexes.size() != kinds.size())
+        return kinds; /// Not distinct identifiers, rejected by `getParameterNames`.
+
+    markParameterKinds(create.base_type, parameter_indexes, kinds, depth);
+    return kinds;
+}
+
+/// Whether an argument of the kind `ArgumentKind::MaybeType` names a known type. The name of an aggregate function
+/// (`sum`, `quantiles(0.5)`) does not.
+bool isKnownType(const ASTPtr & node)
+{
+    String name;
+    if (const auto * identifier = node->as<ASTIdentifier>())
+        name = identifier->name();
+    else if (const auto * data_type = node->as<ASTDataType>())
+        name = data_type->name;
+    else
+        return false;
+
+    const auto & data_type_factory = DataTypeFactory::instance();
+    return data_type_factory.hasNameOrAlias(name) || data_type_factory.hasNameOrAlias(Poco::toLower(name))
+        || UserDefinedTypeFactory::instance().has(name);
+}
+
 /// Calls `callback` for every name that is used as a type inside `node`, in the order of occurrence.
 /// If the callback returns false, the arguments of that type are not descended into.
-/// Only the positions that hold types are visited: the names of aggregate functions, settings like
-/// `Dynamic(max_types = 10)`, `Enum` elements and the skipped paths of `JSON` are not types.
+/// Only the positions that hold types are visited: the names of aggregate functions (including the ones passed to
+/// a user-defined type through its parameters), settings like `Dynamic(max_types = 10)`, `Enum` elements and the
+/// skipped paths of `JSON` are not types.
 template <typename Callback>
 void forEachTypeReference(const ASTPtr & node, Callback && callback)
 {
@@ -138,9 +309,14 @@ void forEachTypeReference(const ASTPtr & node, Callback && callback)
         if (!callback(TypeReference{.name = data_type->name, .num_arguments = num_arguments, .node = node, .arguments = arguments}))
             return;
 
-        size_t num_non_type_arguments = getNumberOfLeadingNonTypeArguments(data_type->name, arguments);
-        for (size_t i = num_non_type_arguments; i < num_arguments; ++i)
-            forEachTypeReference(arguments->children[i], callback);
+        auto argument_kinds = getArgumentKinds(data_type->name, arguments, 0);
+        for (size_t i = 0; i < num_arguments; ++i)
+        {
+            const auto & argument = arguments->children[i];
+            if (argument_kinds[i] == ArgumentKind::Type
+                || (argument_kinds[i] == ArgumentKind::MaybeType && isKnownType(argument)))
+                forEachTypeReference(argument, callback);
+        }
         return;
     }
 
@@ -586,6 +762,30 @@ ASTPtr normalizeCreateTypeQuery(const IAST & create_type_query)
 }
 
 
+namespace
+{
+
+/// The aggregate function of `AggregateFunction` or `SimpleAggregateFunction` must be an identifier or a function,
+/// as their consumers accept nothing else there. An actual argument of a user-defined type is parsed as a data type
+/// (`sum` as `ASTDataType`, `quantiles(0.5)` as `ASTDataType` with arguments), so convert it to that representation.
+ASTPtr convertToAggregateFunctionName(const ASTPtr & argument)
+{
+    const auto * argument_data_type = argument->as<ASTDataType>();
+    if (!argument_data_type)
+        return argument;
+
+    auto argument_arguments = argument_data_type->getArguments();
+    if (!argument_arguments || argument_arguments->children.empty())
+        return make_intrusive<ASTIdentifier>(argument_data_type->name);
+
+    auto function = makeASTFunction(argument_data_type->name);
+    for (const auto & argument_argument : argument_arguments->children)
+        function->arguments->children.push_back(argument_argument->clone());
+    return function;
+}
+
+}
+
 ASTPtr substituteTypeParameters(const ASTPtr & ast, const std::unordered_map<String, ASTPtr> & substitutions)
 {
     if (!ast)
@@ -594,24 +794,9 @@ ASTPtr substituteTypeParameters(const ASTPtr & ast, const std::unordered_map<Str
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         /// In a type definition, an identifier is the name of the aggregate function of `AggregateFunction` or
-        /// `SimpleAggregateFunction`, and their consumers accept only an identifier or a function there. The actual
-        /// argument is parsed as a data type (`sum` as `ASTDataType`, `quantiles(0.5)` as `ASTDataType` with arguments),
-        /// so convert it to the representation expected in this position.
+        /// `SimpleAggregateFunction`.
         if (auto it = substitutions.find(identifier->name()); it != substitutions.end())
-        {
-            if (const auto * argument_data_type = it->second->as<ASTDataType>())
-            {
-                auto argument_arguments = argument_data_type->getArguments();
-                if (!argument_arguments || argument_arguments->children.empty())
-                    return make_intrusive<ASTIdentifier>(argument_data_type->name);
-
-                auto function = makeASTFunction(argument_data_type->name);
-                for (const auto & argument_argument : argument_arguments->children)
-                    function->arguments->children.push_back(argument_argument->clone());
-                return function;
-            }
-            return it->second->clone();
-        }
+            return convertToAggregateFunctionName(it->second->clone());
     }
     else if (const auto * data_type = ast->as<ASTDataType>())
     {
@@ -661,6 +846,20 @@ ASTPtr substituteTypeParameters(const ASTPtr & ast, const std::unordered_map<Str
             update(function->arguments);
             update(function->parameters);
             update(function->window_definition);
+        }
+    }
+
+    /// The position of the aggregate function is known only after the substitution: in
+    /// `CREATE TYPE G(V, F, T) AS AggregateFunction(V, F, T)` the parser takes `V` for the aggregate function and `F`
+    /// for a type, but `G(1, sum, UInt64)` makes `V` the version and `F` the aggregate function.
+    if (const auto * data_type = result->as<ASTDataType>())
+    {
+        auto arguments = data_type->getArguments();
+        size_t num_non_type_arguments = getNumberOfLeadingNonTypeArguments(data_type->name, arguments);
+        if (num_non_type_arguments && num_non_type_arguments <= arguments->children.size())
+        {
+            auto & function_name = arguments->children[num_non_type_arguments - 1];
+            function_name = convertToAggregateFunctionName(function_name);
         }
     }
     return result;
