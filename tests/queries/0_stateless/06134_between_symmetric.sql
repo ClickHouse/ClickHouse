@@ -1,0 +1,65 @@
+-- 1. Basic BETWEEN SYMMETRIC (normal, reversed, equal, boundary, outside)
+SELECT 5 BETWEEN SYMMETRIC 1 AND 10;   -- 1
+SELECT 5 BETWEEN SYMMETRIC 10 AND 1;   -- 1
+SELECT 5 BETWEEN SYMMETRIC 5 AND 5;    -- 1
+SELECT 1 BETWEEN SYMMETRIC 10 AND 1;   -- 1 (inclusive lower)
+SELECT 10 BETWEEN SYMMETRIC 10 AND 1;  -- 1 (inclusive upper)
+SELECT 0 BETWEEN SYMMETRIC 10 AND 1;   -- 0
+SELECT 11 BETWEEN SYMMETRIC 10 AND 1;  -- 0
+
+-- 2. NOT BETWEEN SYMMETRIC
+SELECT 5 NOT BETWEEN SYMMETRIC 1 AND 10;   -- 0
+SELECT 5 NOT BETWEEN SYMMETRIC 10 AND 1;   -- 0
+SELECT 5 NOT BETWEEN SYMMETRIC 5 AND 5;    -- 0
+SELECT 1 NOT BETWEEN SYMMETRIC 10 AND 1;   -- 0
+SELECT 10 NOT BETWEEN SYMMETRIC 10 AND 1;  -- 0
+SELECT 0 NOT BETWEEN SYMMETRIC 10 AND 1;   -- 1
+SELECT 11 NOT BETWEEN SYMMETRIC 10 AND 1;  -- 1
+
+-- 3. Explicit ASYMMETRIC matches default BETWEEN / NOT BETWEEN
+SELECT 5 BETWEEN ASYMMETRIC 1 AND 10;      -- 1
+SELECT 5 BETWEEN ASYMMETRIC 10 AND 1;      -- 0
+SELECT 5 NOT BETWEEN ASYMMETRIC 1 AND 10;  -- 0
+SELECT 5 NOT BETWEEN ASYMMETRIC 10 AND 1;  -- 1
+
+-- 4. Case insensitivity
+SELECT 5 between symmetric 10 and 1;       -- 1
+SELECT 5 Not Between Symmetric 10 And 1;   -- 0
+SELECT 5 between asymmetric 10 and 1;      -- 0
+
+-- 5. Precedence (exercises tryParseOperator path)
+SELECT 5 BETWEEN SYMMETRIC 10 AND 1 AND 1 = 1;       -- 1
+SELECT 5 BETWEEN SYMMETRIC 10 AND 1 AND 1 = 0;       -- 0
+SELECT 0 BETWEEN SYMMETRIC 10 AND 1 OR 5 = 5;        -- 1
+SELECT 5 BETWEEN SYMMETRIC 2 * 5 AND 0 + 1;          -- 1
+SELECT 1 + 4 BETWEEN SYMMETRIC 12 - 2 AND 1;         -- 1
+
+-- 6. NULL three-valued logic
+SELECT NULL BETWEEN SYMMETRIC 1 AND 10;              -- \N
+SELECT NULL NOT BETWEEN SYMMETRIC 1 AND 10;          -- \N
+SELECT 5 BETWEEN SYMMETRIC 1 AND NULL;               -- \N
+SELECT 5 BETWEEN SYMMETRIC 10 AND NULL;              -- \N
+SELECT 5 BETWEEN SYMMETRIC NULL AND NULL;            -- \N
+SELECT 5 NOT BETWEEN SYMMETRIC 1 AND NULL;           -- \N
+SELECT 20 NOT BETWEEN SYMMETRIC 1 AND NULL;          -- \N
+SELECT 5 BETWEEN SYMMETRIC 1 AND 10 AND NULL;        -- \N
+
+-- 7. Other types (strings, dates, floats)
+SELECT 'b' BETWEEN SYMMETRIC 'c' AND 'a';                              -- 1
+SELECT toDate('2026-06-15') BETWEEN SYMMETRIC toDate('2026-12-31') AND toDate('2026-01-01'); -- 1
+SELECT 2.5 BETWEEN SYMMETRIC 3.0 AND 2.0;                              -- 1
+
+-- 8. Table / column evaluation (mixed normal & reversed bounds)
+CREATE TABLE t_between (id UInt32, x Int32, a Int32, b Int32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_between VALUES (1, 5, 1, 10), (2, 5, 10, 1), (3, 15, 10, 1), (4, 1, 1, 1);
+
+SELECT id FROM t_between WHERE x BETWEEN SYMMETRIC a AND b ORDER BY id;      -- 1, 2, 4
+SELECT id FROM t_between WHERE x NOT BETWEEN SYMMETRIC a AND b ORDER BY id;  -- 3
+SELECT id FROM t_between WHERE x BETWEEN ASYMMETRIC a AND b ORDER BY id;     -- 1, 4
+DROP TABLE t_between;
+
+-- 9. Nested BETWEEN SYMMETRIC (exercises between_counter)
+SELECT (5 BETWEEN SYMMETRIC 10 AND 1) BETWEEN SYMMETRIC 1 AND 0;  -- 1
+
+-- 10. Incomplete syntax must fail
+SELECT 5 BETWEEN SYMMETRIC 10; -- { clientError SYNTAX_ERROR }

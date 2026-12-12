@@ -298,9 +298,31 @@ bool ParserLeftAssociativeBinaryOperatorList::parseImpl(Pos & pos, ASTPtr & node
 }
 
 
-static ASTPtr makeBetweenOperator(bool negative, ASTs arguments)
+static ASTPtr makeBetweenOperator(bool negative, ASTs arguments, bool symmetric = false)
 {
     // SUBJECT = arguments[0], LEFT = arguments[1], RIGHT = arguments[2]
+
+    if (symmetric)
+    {
+        if (negative)
+        {
+            auto forward = makeASTOperator("or",
+                makeASTOperator("less", arguments[0], arguments[1]),
+                makeASTOperator("greater", arguments[0], arguments[2]));
+            auto reverse = makeASTOperator("or",
+                makeASTOperator("less", arguments[0], arguments[2]),
+                makeASTOperator("greater", arguments[0], arguments[1]));
+            return makeASTOperator("and", forward, reverse);
+        }
+
+        auto forward = makeASTOperator("and",
+            makeASTOperator("greaterOrEquals", arguments[0], arguments[1]),
+            makeASTOperator("lessOrEquals", arguments[0], arguments[2]));
+        auto reverse = makeASTOperator("and",
+            makeASTOperator("greaterOrEquals", arguments[0], arguments[2]),
+            makeASTOperator("lessOrEquals", arguments[0], arguments[1]));
+        return makeASTOperator("or", forward, reverse);
+    }
 
     if (negative)
     {
@@ -566,7 +588,9 @@ enum class OperatorType : uint8_t
     IsNull,
     IsTruthValue,
     StartBetween,
+    StartBetweenSymmetric,
     StartNotBetween,
+    StartNotBetweenSymmetric,
     FinishBetween,
     StartIf,
     FinishIf,
@@ -762,7 +786,9 @@ public:
             // We should not meet the starting part of the operator while finishing an element
             if (cur_op.type == OperatorType::StartIf ||
                 cur_op.type == OperatorType::StartBetween ||
-                cur_op.type == OperatorType::StartNotBetween)
+                cur_op.type == OperatorType::StartBetweenSymmetric ||
+                cur_op.type == OperatorType::StartNotBetween ||
+                cur_op.type == OperatorType::StartNotBetweenSymmetric)
                 return false;
 
             if (cur_op.type == OperatorType::FinishIf)
@@ -778,16 +804,20 @@ public:
                 if (!popOperator(tmp_op))
                     return false;
 
-                if (tmp_op.type != OperatorType::StartBetween && tmp_op.type != OperatorType::StartNotBetween)
+                if (tmp_op.type != OperatorType::StartBetween &&
+                    tmp_op.type != OperatorType::StartBetweenSymmetric &&
+                    tmp_op.type != OperatorType::StartNotBetween &&
+                    tmp_op.type != OperatorType::StartNotBetweenSymmetric)
                     return false;
 
-                bool negative = tmp_op.type == OperatorType::StartNotBetween;
+                bool negative = tmp_op.type == OperatorType::StartNotBetween || tmp_op.type == OperatorType::StartNotBetweenSymmetric;
+                bool symmetric = tmp_op.type == OperatorType::StartBetweenSymmetric || tmp_op.type == OperatorType::StartNotBetweenSymmetric;
 
                 ASTs arguments;
                 if (!popLastNOperands(arguments, 3))
                     return false;
 
-                function = makeBetweenOperator(negative, arguments);
+                function = makeBetweenOperator(negative, arguments, symmetric);
             }
             else
             {
@@ -3527,6 +3557,10 @@ bool ParserExpressionWithOptionalArguments::parseImpl(Pos & pos, ASTPtr & node, 
     {toStringView(Keyword::IS_TRUE),       Operator("isTruePredicate", 6, 1, OperatorType::IsTruthValue)},
     {toStringView(Keyword::IS_NULL),       Operator("isNull",          6,  1, OperatorType::IsNull)},
     {toStringView(Keyword::IS_NOT_NULL),   Operator("isNotNull",       6,  1, OperatorType::IsNull)},
+    {toStringView(Keyword::BETWEEN_ASYMMETRIC), Operator("",                7,  0, OperatorType::StartBetween)},
+    {toStringView(Keyword::BETWEEN_SYMMETRIC), Operator("",                7,  0, OperatorType::StartBetweenSymmetric)},
+    {toStringView(Keyword::NOT_BETWEEN_ASYMMETRIC), Operator("",                7,  0, OperatorType::StartNotBetween)},
+    {toStringView(Keyword::NOT_BETWEEN_SYMMETRIC), Operator("",                7,  0, OperatorType::StartNotBetweenSymmetric)},
     {toStringView(Keyword::BETWEEN),       Operator("",                7,  0, OperatorType::StartBetween)},
     {toStringView(Keyword::NOT_BETWEEN),   Operator("",                7,  0, OperatorType::StartNotBetween)},
     /// Function composition: `f | g` applies `f` and then `g`, and is resolved as a lambda
@@ -3596,7 +3630,9 @@ std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(s
                 || op.type == OperatorType::StartIf
                 || op.type == OperatorType::FinishIf
                 || op.type == OperatorType::StartBetween
+                || op.type == OperatorType::StartBetweenSymmetric
                 || op.type == OperatorType::StartNotBetween
+                || op.type == OperatorType::StartNotBetweenSymmetric
                 || op.type == OperatorType::Cast)
                 return;
             if (op.function_name == "match" || op.function_name == "matchCaseInsensitive"
@@ -4312,16 +4348,20 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
             if (!layers.back()->popOperator(tmp_op))
                 return Action::NONE;
 
-            if (tmp_op.type != OperatorType::StartBetween && tmp_op.type != OperatorType::StartNotBetween)
+            if (tmp_op.type != OperatorType::StartBetween
+                && tmp_op.type != OperatorType::StartBetweenSymmetric
+                && tmp_op.type != OperatorType::StartNotBetween
+                && tmp_op.type != OperatorType::StartNotBetweenSymmetric)
                 return Action::NONE;
 
-            bool negative = tmp_op.type == OperatorType::StartNotBetween;
+            bool negative = tmp_op.type == OperatorType::StartNotBetween || tmp_op.type == OperatorType::StartNotBetweenSymmetric;
+            bool symmetric = tmp_op.type == OperatorType::StartBetweenSymmetric || tmp_op.type == OperatorType::StartNotBetweenSymmetric;
 
             ASTs arguments;
             if (!layers.back()->popLastNOperands(arguments, 3))
                 return Action::NONE;
 
-            function = makeBetweenOperator(negative, arguments);
+            function = makeBetweenOperator(negative, arguments, symmetric);
         }
         else
         {
@@ -4420,7 +4460,10 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
     if (op.type == OperatorType::ArrayElement)
         layers.push_back(std::make_unique<ArrayElementLayer>());
 
-    if (op.type == OperatorType::StartBetween || op.type == OperatorType::StartNotBetween)
+    if (op.type == OperatorType::StartBetween
+        || op.type == OperatorType::StartBetweenSymmetric
+        || op.type == OperatorType::StartNotBetween
+        || op.type == OperatorType::StartNotBetweenSymmetric)
         ++layers.back()->between_counter;
 
     return Action::OPERAND;
