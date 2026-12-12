@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -27,6 +28,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeSeriesResultWriter.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
+#include <AggregateFunctions/TimeSeries/TimeSeriesBuckets.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -41,35 +43,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
 }
-
-/// Grower for the bucket maps. The stock `HashTableGrower` quadruples the buffer below `max_size_degree`,
-/// which leaves the table at a load factor as low as ~0.125; with the whole `Bucket` stored in every cell that
-/// wastes a lot of memory across many aggregation states. This one doubles the buffer and fills it up to 3/4:
-/// bucket keys are mostly consecutive, and `TrivialHash` puts a run of them in consecutive cells without collisions.
-struct TimeSeriesBucketsHashTableGrower : public HashTableGrower<4>
-{
-    [[nodiscard]] size_t maxFill() const { return bufSize() / 4 * 3; }
-    [[nodiscard]] bool overflow(size_t elems) const { return elems > maxFill(); }
-
-    void increaseSize()
-    {
-        ++size_degree;
-    }
-
-    /// `reserve` sizes the buffer here, so it follows the same 3/4 limit.
-    void set(size_t num_elems)
-    {
-        size_degree = 4;
-        while (overflow(num_elems))
-            ++size_degree;
-    }
-};
-
-/// The bucket map of the `timeSeries*ToGrid` aggregation states: maps a bucket index in `[0, bucket_count)` to
-/// the bucket's aggregate data. Also used by the `timeseries_to_grid_range_scan_vs_std_sort` example, which
-/// tunes `BUCKET_DENSITY_TO_ENABLE_RANGE_SCAN` for this exact container.
-template <typename Bucket>
-using TimeSeriesBucketsMap = HashMap<UInt64, Bucket, TrivialHash, TimeSeriesBucketsHashTableGrower>;
 
 /// Base class for time series aggregate functions that map values to a grid specified by start timestamp, end timestamp, step and window.
 /// It implements the common logic for handling input data as either scalar timestamps and values or vectors of timestamps and values of
@@ -104,7 +77,7 @@ public:
     struct State
     {
         /// Maps bucket index to the set of all timestamps and values
-        TimeSeriesBucketsMap<Bucket> buckets;
+        TimeSeriesBuckets<Bucket> buckets;
     };
 
     /// Types of timestamps and intervals with the scale of the grid: grid points, bucket bounds, windows, cut-offs
@@ -333,13 +306,10 @@ public:
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         auto & buckets = data(place)->buckets;
-        const auto & rhs_buckets = data(rhs)->buckets;
-        buckets.reserve(rhs_buckets.size());
-        for (const auto & rhs_bucket : rhs_buckets)
+        data(rhs)->buckets.forEach([&](size_t index, const Bucket & rhs_bucket)
         {
-            auto & bucket = buckets[rhs_bucket.getKey()];
-            bucket.merge(rhs_bucket.getMapped());
-        }
+            buckets.get(index, bucket_count, /* may_move_to_array = */ false).merge(rhs_bucket);
+        });
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
@@ -349,11 +319,11 @@ public:
 
         writeBinaryLittleEndian(data(place)->buckets.size(), buf);
 
-        for (const auto & entry : data(place)->buckets)
+        data(place)->buckets.forEach([&](size_t index, const Bucket & bucket)
         {
-            writeBinaryLittleEndian(entry.getKey(), buf);
-            entry.getMapped().serialize(buf);
-        }
+            writeBinaryLittleEndian(index, buf);
+            bucket.serialize(buf);
+        });
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
@@ -376,11 +346,6 @@ public:
         if (buckets_size > bucket_count)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with more buckets than expected");
 
-        /// `bucket_count` is derived from the function parameters and a huge window makes it enormous, so the
-        /// number of buckets is only reserved up to a bound and the map grows while the buckets are read. That way
-        /// a corrupted count fails with an end-of-buffer error instead of allocating memory for the claimed number.
-        data(place)->buckets.reserve(std::min(buckets_size, MAX_BUCKETS_TO_RESERVE));
-
         for (size_t i = 0; i < buckets_size; ++i)
         {
             size_t bucket_index = 0;
@@ -389,7 +354,7 @@ public:
             if (bucket_index >= bucket_count)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with index {} greater than bucket count {}", bucket_index, bucket_count);
 
-            auto & bucket = data(place)->buckets[bucket_index];
+            auto & bucket = data(place)->buckets.get(bucket_index, bucket_count);
             bucket.deserialize(buf);
 
             /// Validate that each deserialized sample falls into this bucket's timestamp range.
@@ -456,8 +421,7 @@ protected:
         /// grid point's window reaches it. When most bucket slots are populated (`use_range_scan`) looking each
         /// index up in the hash map is cheaper than sorting; otherwise collect the populated buckets and sort them once.
         /// A map with fewer cells than `bucket_count` wraps the keys into clusters, and looking up an absent key walks one.
-        const size_t num_cells = buckets.getBufferSizeInBytes() / sizeof(typename std::remove_cvref_t<decltype(buckets)>::cell_type);
-        const bool use_range_scan = (buckets.size() != 0) && num_cells >= bucket_count
+        const bool use_range_scan = (buckets.size() != 0) && buckets.hasCellPerIndex(bucket_count)
             && (static_cast<double>(buckets.size()) >= static_cast<double>(bucket_count) * BUCKET_DENSITY_TO_ENABLE_RANGE_SCAN);
         if (use_range_scan)
         {
@@ -468,9 +432,8 @@ protected:
                 const size_t window_end = bucketRangeInWindow(grid_index).second;
                 for (; next_bucket < window_end; ++next_bucket)
                 {
-                    const auto * it = buckets.find(next_bucket);
-                    if (it)
-                        aggregator.add(it->getMapped(), bucketEnd(next_bucket));
+                    if (const auto * bucket = buckets.find(next_bucket))
+                        aggregator.add(*bucket, bucketEnd(next_bucket));
                 }
                 writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
             }
@@ -479,8 +442,7 @@ protected:
         {
             VectorWithMemoryTracking<std::pair<size_t, const Bucket *>> ordered_buckets;
             ordered_buckets.reserve(buckets.size());
-            for (const auto & entry : buckets)
-                ordered_buckets.emplace_back(entry.getKey(), &entry.getMapped());
+            buckets.forEach([&](size_t index, const Bucket & bucket) { ordered_buckets.emplace_back(index, &bucket); });
             ::sort(ordered_buckets.begin(), ordered_buckets.end(),
                 [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
 
@@ -646,9 +608,6 @@ private:
     /// The serialized state is the set of buckets, so the format version is defined by the traits
     /// (which define the bucket type).
     static constexpr UInt16 FORMAT_VERSION = Traits::FORMAT_VERSION;
-
-    /// How many buckets `deserialize` reserves before reading the data. Bigger states grow while they are read.
-    static constexpr size_t MAX_BUCKETS_TO_RESERVE = 4096;
 
     /// Validates and normalizes the grid step. For a single-point grid (`start == end`) the step is irrelevant, so it
     /// is normalized to 0 (making each window a single bucket); otherwise it must be positive.
@@ -1135,7 +1094,7 @@ private:
         if (bucket_index == NO_BUCKET)
             return;  /// The sample can't contribute to any bucket.
 
-        auto & bucket = data(place)->buckets[bucket_index];
+        auto & bucket = data(place)->buckets.get(bucket_index, bucket_count);
         bucket.add(timestamp, value);
     }
 
@@ -1245,7 +1204,7 @@ private:
             /// against an infinite loop.
             const size_t count = std::max<size_t>(run, static_cast<size_t>(1));
             if (sample_class.bucket_index != NO_BUCKET)
-                state->buckets[sample_class.bucket_index].addMany(timestamps + i, values + i, count);
+                state->buckets.get(sample_class.bucket_index, bucket_count).addMany(timestamps + i, values + i, count);
             i += count;
         }
     })
