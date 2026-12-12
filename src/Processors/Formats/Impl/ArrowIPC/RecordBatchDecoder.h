@@ -21,10 +21,9 @@
 namespace DB::ArrowIPC
 {
 
-/// Where a field sits for the requested-type rules of `RecordBatchDecoder::decodeField`: its top-level field,
-/// its dotted column name and the number of List/Map levels above it. The requested types bound to that
-/// top-level field are looked up by this name, for the field itself when its parent gives it no hint, and for
-/// the fields below it.
+/// Where a field sits for the requested-type rules of `RecordBatchDecoder::decodeField`: its top-level field, its dotted
+/// column name and the number of List/Map levels above it. That field's requested types are looked up by this name, for
+/// the field itself when its parent gives it no hint, and for the fields below it.
 struct FieldPosition
 {
     String field;
@@ -54,11 +53,9 @@ struct DictionaryUse
 
 using DictionaryUses = VectorWithMemoryTracking<DictionaryUse>;
 
-/// The requested types of a header by the top-level field each column is read from, then by the dotted path of
-/// the field or subfield the column reads below it (see `RecordBatchDecoder::bindRequestedTypes`).
+/// Requested types by the top-level field a column is read from, then by the column's dotted path below it.
 using RequestedTypesByField = UnorderedMapWithMemoryTracking<String, UnorderedMapWithMemoryTracking<String, DataTypePtr>>;
 
-/// The requested types bound to the top-level field `field_name`, or null when there are none.
 const UnorderedMapWithMemoryTracking<String, DataTypePtr> * requestedTypesOf(
     const RequestedTypesByField * types, const String & field_name);
 
@@ -279,9 +276,8 @@ public:
         const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields,
         const RequestedTypesByField * target_types_) const;
 
-    /// The `target_types` of `header`: each column's type keyed by the top-level field it is read from and its name, or, with
-    /// case-insensitive matching, the path of the field it reads, resolved as `ArrowIPC::buildChunk` extracts the column. A field
-    /// read by several case variants has none.
+    /// The `target_types` of `header`: each column's type by the top-level field it is read from, then by its name or, with
+    /// case-insensitive matching, the path of the field it reads. A field read by several case variants has none.
     [[nodiscard]] RequestedTypesByField bindRequestedTypes(const Block & header) const;
 
 private:
@@ -415,7 +411,6 @@ private:
         const flatbuf::RecordBatch & batch, const PODArray<char> & body,
         const VectorWithMemoryTracking<char> * reachable_buffers,
         const RequestedTypesByField * requested_types_);
-    /// Starts decoding the top-level field `top_level_field`: only its requested types are looked up below it.
     void beginField(const String & top_level_field);
     /// Decodes one column of the current batch after the caller has validated its root node's row count,
     /// and reports its ClickHouse type. `target_hint`, `path`, and `list_depth` describe the requested-type

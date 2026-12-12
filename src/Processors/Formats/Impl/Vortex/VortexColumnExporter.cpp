@@ -50,7 +50,6 @@ void checkWrittenType(const FFI_VortexColumnView & view, const DataTypePtr & typ
 struct ColumnExporter
 {
     const FormatSettings & settings;
-    /// The requested types of the top-level field being read (null: none).
     const UnorderedMapWithMemoryTracking<String, DataTypePtr> * requested_types;
 
     [[nodiscard]] ColumnPtr read(

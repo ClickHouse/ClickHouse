@@ -2527,7 +2527,7 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
             advanceField(field);
             continue;
         }
-        /// The field name seeds the requested-type lookup in the field's own `target_types`.
+        /// The field name seeds the requested-type lookup in `target_types`.
         /// Nested fields derive their hints through `decodeField` and `decodeInner`.
         beginField(field.name);
         result.push_back(
@@ -3033,7 +3033,7 @@ UnorderedMapWithMemoryTracking<Int64, DictionaryUses> RecordBatchDecoder::collec
     UnorderedMapWithMemoryTracking<Int64, DictionaryUses> uses;
     for (const ArrowField & field : schema.fields)
     {
-        /// The same kept-field test, starting position and requested types as `decodeBatch`.
+        /// The same kept-field test and starting position as `decodeBatch`.
         if (keep_top_level_fields && !keep_top_level_fields->contains(normalizedName(field.name)))
             continue;
         collectDictionaryUses(
@@ -3106,8 +3106,7 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
 {
     const bool case_insensitive = settings.arrow.case_insensitive_column_matching;
     UnorderedSetWithMemoryTracking<String> top_level_fields;
-    /// With case-insensitive matching: the paths below each top-level field `resolveTargetHint` looks up, as
-    /// `collectDictionaryUses` builds them.
+    /// Per top-level field, the paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them.
     UnorderedMapWithMemoryTracking<String, UnorderedSetWithMemoryTracking<String>> nested_fields;
     auto collect = [](this auto && self, UnorderedSetWithMemoryTracking<String> & paths, const ArrowType & type,
                       const String & path) -> void
@@ -3163,8 +3162,7 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
     };
 
     /// As `ArrowIPC::buildChunk` finds a column: the whole name as a top-level field, else its first component as a top-level
-    /// field and the rest as a field below it. Returns that top-level field and the path of the column below it. Names
-    /// match exactly, or with `folded` up to case.
+    /// field and the rest as a field below it. Returns that top-level field and the column's path below it.
     auto bind = [&](const String & name, bool folded) -> std::optional<std::pair<String, String>>
     {
         auto find_field = [&](std::string_view field_name) -> std::optional<String>
