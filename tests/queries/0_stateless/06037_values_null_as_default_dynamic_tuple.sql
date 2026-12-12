@@ -31,3 +31,12 @@ INSERT INTO t_values_null_dynamic_mixed VALUES ([(1, NULL), (2, toDecimal64('1.2
 SELECT arrayMap(t -> toFloat64(t.b), x), y, z FROM t_values_null_dynamic_mixed;
 
 DROP TABLE t_values_null_dynamic_mixed;
+
+DROP TABLE IF EXISTS t_values_null_dynamic_typed;
+CREATE TABLE t_values_null_dynamic_typed (x Tuple(a Dynamic, b UInt8)) ENGINE = Memory;
+
+INSERT INTO t_values_null_dynamic_typed VALUES ((toUInt8(1), CAST(NULL, 'Nullable(String)')));
+
+SELECT x, dynamicType(x.a) FROM t_values_null_dynamic_typed;
+
+DROP TABLE t_values_null_dynamic_typed;

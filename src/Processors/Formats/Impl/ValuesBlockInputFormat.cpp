@@ -14,6 +14,7 @@
 #include <base/find_symbols.h>
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
+#include <Common/MakeIntrusive.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -469,13 +470,20 @@ namespace
         }
     }
 
-    /// A source type is shared by all entries of an array or a map, so only the types that consist of NULLs alone are replaced.
-    DataTypePtr replaceNullTypesWithDestinationTypes(const DataTypePtr & source_type, const DataTypePtr & destination_type)
+    /// A source type is shared by all entries of an array or a map, so there only the types that consist of NULLs alone are replaced.
+    /// A tuple has its own field values, so `original_value` (the value before NULLs were replaced) lets a tuple element
+    /// of a nullable type, such as `Nullable(String)`, take the destination type when its field was NULL.
+    DataTypePtr replaceNullTypesWithDestinationTypes(const DataTypePtr & source_type, const DataTypePtr & destination_type, const Field * original_value = nullptr)
     {
         checkStackSize();
 
+        const bool replace_default = !destination_type->isNullable() && !destination_type->getDefault().isNull();
+
         if (source_type->onlyNull())
-            return destination_type->isNullable() || destination_type->getDefault().isNull() ? source_type : destination_type;
+            return replace_default ? destination_type : source_type;
+
+        if (original_value && original_value->isNull() && source_type->isNullable())
+            return replace_default ? destination_type : source_type;
 
         const bool source_nullable = source_type->isNullable();
         const auto source_nested = removeNullable(source_type);
@@ -484,26 +492,31 @@ namespace
         const auto * destination_tuple = typeid_cast<const DataTypeTuple *>(destination_type.get());
         if (source_tuple && destination_tuple && source_tuple->getElements().size() == destination_tuple->getElements().size())
         {
+            const Tuple * original_tuple = original_value && original_value->getType() == Field::Types::Tuple ? &original_value->safeGet<Tuple>() : nullptr;
+            if (original_tuple && original_tuple->size() != source_tuple->getElements().size())
+                original_tuple = nullptr;
+
             DataTypes elements;
             for (size_t i = 0; i < source_tuple->getElements().size(); ++i)
-                elements.push_back(replaceNullTypesWithDestinationTypes(source_tuple->getElements()[i], destination_tuple->getElements()[i]));
+                elements.push_back(replaceNullTypesWithDestinationTypes(
+                    source_tuple->getElements()[i], destination_tuple->getElements()[i], original_tuple ? &(*original_tuple)[i] : nullptr));
 
             DataTypePtr result = source_tuple->hasExplicitNames()
-                ? std::make_shared<DataTypeTuple>(elements, source_tuple->getElementNames())
-                : std::make_shared<DataTypeTuple>(elements);
+                ? make_intrusive<DataTypeTuple>(elements, source_tuple->getElementNames())
+                : make_intrusive<DataTypeTuple>(elements);
             return source_nullable ? makeNullable(result) : result;
         }
 
         const auto * source_array = typeid_cast<const DataTypeArray *>(source_nested.get());
         const auto * destination_array = typeid_cast<const DataTypeArray *>(destination_type.get());
         if (source_array && destination_array && !destination_array->getNestedType()->isNullable())
-            return std::make_shared<DataTypeArray>(
+            return make_intrusive<DataTypeArray>(
                 replaceNullTypesWithDestinationTypes(source_array->getNestedType(), destination_array->getNestedType()));
 
         const auto * source_map = typeid_cast<const DataTypeMap *>(source_nested.get());
         const auto * destination_map = typeid_cast<const DataTypeMap *>(destination_type.get());
         if (source_map && destination_map)
-            return std::make_shared<DataTypeMap>(
+            return make_intrusive<DataTypeMap>(
                 replaceNullTypesWithDestinationTypes(source_map->getKeyType(), destination_map->getKeyType()),
                 replaceNullTypesWithDestinationTypes(source_map->getValueType(), destination_map->getValueType()));
 
@@ -740,8 +753,9 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     if (format_settings.null_as_default && type.hasDynamicStructure())
     {
+        const Field original_value = expression_value;
         tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
-        value_raw.second = replaceNullTypesWithDestinationTypes(value_raw.second, type.getPtr());
+        value_raw.second = replaceNullTypesWithDestinationTypes(value_raw.second, type.getPtr(), &original_value);
     }
     else if (format_settings.null_as_default)
         tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
