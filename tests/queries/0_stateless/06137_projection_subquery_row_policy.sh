@@ -108,13 +108,14 @@ as_user "$U" "CREATE TABLE t7 (y UInt64, PROJECTION p (WITH (SELECT secret FROM 
 
 echo '17. MODIFY PROJECTION changes only the settings and is accepted'
 as_user "$U" "ALTER TABLE t_admin MODIFY PROJECTION p (SELECT y ORDER BY $KEY) WITH SETTINGS (index_granularity = 128)"
-projections_of t_admin
+$CLICKHOUSE_CLIENT -q "SELECT create_table_query LIKE '%index_granularity = 128%' FROM system.tables WHERE database = currentDatabase() AND name = 't_admin'"
 
 echo '18. an ALIAS change that makes an existing projection read a table with a policy'
 as_user "$U" "ALTER TABLE t_ret MODIFY COLUMN a UInt8 ALIAS toUInt8(y) IN src_ids"
 
 echo '19. an ALIAS change that reads no table is accepted'
 as_user "$U" "ALTER TABLE t_ret MODIFY COLUMN a UInt8 ALIAS toUInt8(y % 3)"
+$CLICKHOUSE_CLIENT -q "SELECT default_expression FROM system.columns WHERE database = currentDatabase() AND table = 't_ret' AND name = 'a'"
 
 echo '20. the tables a projection reads need SELECT, not only SHOW COLUMNS'
 as_user "$G" "CREATE TABLE t_g (y UInt64, PROJECTION p (SELECT y, toUInt8(y) IN (SELECT visible FROM nogrant) AS m ORDER BY y)) ENGINE = MergeTree ORDER BY y"

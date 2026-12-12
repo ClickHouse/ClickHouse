@@ -18,3 +18,5 @@ distributed_ddl_use_initial_user_and_roles
 distributed_ddl_use_initial_user_and_roles
 10. CREATE with a projection that reads no table is accepted
 1
+11. CREATE with a projection whose subquery reads no table is accepted
+1

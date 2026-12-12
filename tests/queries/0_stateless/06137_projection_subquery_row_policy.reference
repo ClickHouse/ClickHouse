@@ -35,6 +35,7 @@ ACCESS_DENIED
 18. an ALIAS change that makes an existing projection read a table with a policy
 ACCESS_DENIED
 19. an ALIAS change that reads no table is accepted
+toUInt8(y % 3)
 20. the tables a projection reads need SELECT, not only SHOW COLUMNS
 ACCESS_DENIED
 21. the same over a table with SELECT is accepted

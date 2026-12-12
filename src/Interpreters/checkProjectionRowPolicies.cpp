@@ -19,9 +19,6 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTProjectionDeclaration.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageDummy.h>
@@ -63,8 +60,7 @@ namespace
 
 bool astCanReadTable(const IAST & ast)
 {
-    if (ast.as<ASTSubquery>() || ast.as<ASTSelectQuery>() || ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTTableIdentifier>()
-        || ast.as<ASTTableExpression>())
+    if (ast.as<ASTTableIdentifier>() || ast.as<ASTTableExpression>())
         return true;
 
     if (const auto * function = ast.as<ASTFunction>())

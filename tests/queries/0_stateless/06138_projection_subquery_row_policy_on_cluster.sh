@@ -70,6 +70,10 @@ echo '10. CREATE with a projection that reads no table is accepted'
 on_cluster "CREATE TABLE ${DB}.t_oc_plain ON CLUSTER test_shard_localhost (y UInt64, PROJECTION p (SELECT y ORDER BY y)) ENGINE = MergeTree ORDER BY y"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.projections WHERE database = currentDatabase() AND table = 't_oc_plain'"
 
+echo '11. CREATE with a projection whose subquery reads no table is accepted'
+on_cluster "CREATE TABLE ${DB}.t_oc_const ON CLUSTER test_shard_localhost (y UInt64, PROJECTION p (SELECT y ORDER BY y + (SELECT 1))) ENGINE = MergeTree ORDER BY y"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.projections WHERE database = currentDatabase() AND table = 't_oc_const'"
+
 $CLICKHOUSE_CLIENT -m -q "
     DROP ROW POLICY $P ON ${DB}.src, ${DB}.src_ids;
     DROP USER $U;
