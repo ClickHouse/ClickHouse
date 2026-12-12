@@ -1,4 +1,5 @@
 #include <memory>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <optional>
 #include <stack>
@@ -194,11 +195,12 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     {
         if (query_node.isGroupByWithGroupingSets())
         {
+            QueryTreeNodes grouping_set_keys;
+            VectorWithMemoryTracking<size_t> grouping_set_key_counts;
             for (auto & grouping_set_keys_list_node : query_node.getGroupBy().getNodes())
             {
                 auto & grouping_set_keys_list_node_typed = grouping_set_keys_list_node->as<ListNode &>();
-                grouping_sets_parameters_list.emplace_back();
-                auto & grouping_sets_parameters = grouping_sets_parameters_list.back();
+                size_t grouping_set_key_count = 0;
 
                 for (auto & grouping_set_key_node : grouping_set_keys_list_node_typed.getNodes())
                 {
@@ -208,7 +210,23 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                     if (constant_key && !aggregates_descriptions.empty() && (!check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(*constant_key)))
                         continue;
 
-                    auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, grouping_set_key_node);
+                    grouping_set_keys.push_back(grouping_set_key_node);
+                    ++grouping_set_key_count;
+                }
+
+                grouping_set_key_counts.push_back(grouping_set_key_count);
+            }
+
+            auto grouping_set_keys_results = actions_visitor.visitEach(before_aggregation_actions->dag, grouping_set_keys);
+            auto grouping_set_key_result_it = grouping_set_keys_results.begin();
+            for (size_t grouping_set_key_count : grouping_set_key_counts)
+            {
+                grouping_sets_parameters_list.emplace_back();
+                auto & grouping_sets_parameters = grouping_sets_parameters_list.back();
+
+                for (size_t i = 0; i < grouping_set_key_count; ++i, ++grouping_set_key_result_it)
+                {
+                    auto & [expression_dag_nodes, correlated_subtrees] = *grouping_set_key_result_it;
                     correlated_subtrees.assertEmpty("in aggregation keys");
                     aggregation_keys.reserve(expression_dag_nodes.size());
 
@@ -258,6 +276,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
             /// lose grouping levels: `GROUP BY CUBE(1, number)` would produce the sets of a single key.
             bool keep_constant_keys = query_node.isGroupByWithRollup() || query_node.isGroupByWithCube();
 
+            QueryTreeNodes group_by_keys;
             for (auto & group_by_key_node : query_node.getGroupBy().getNodes())
             {
                 const auto * constant_key = group_by_key_node->as<ConstantNode>();
@@ -267,7 +286,11 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                     && (!check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(*constant_key)))
                     continue;
 
-                auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, group_by_key_node);
+                group_by_keys.push_back(group_by_key_node);
+            }
+
+            for (auto & [expression_dag_nodes, correlated_subtrees] : actions_visitor.visitEach(before_aggregation_actions->dag, group_by_keys))
+            {
                 correlated_subtrees.assertEmpty("in aggregation keys");
                 aggregation_keys.reserve(expression_dag_nodes.size());
 
@@ -290,21 +313,24 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
     /// Add expressions from aggregate functions arguments
 
+    QueryTreeNodes aggregate_function_arguments;
     for (auto & aggregate_function_node : aggregate_function_nodes)
     {
         auto & aggregate_function_node_typed = aggregate_function_node->as<FunctionNode &>();
         for (const auto & aggregate_function_node_argument : aggregate_function_node_typed.getArguments().getNodes())
-        {
-            auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, aggregate_function_node_argument);
-            correlated_subtrees.assertEmpty("in aggregate function argument");
-            for (auto & expression_dag_node : expression_dag_nodes)
-            {
-                if (before_aggregation_actions_output_node_names.contains(expression_dag_node->result_name))
-                    continue;
+            aggregate_function_arguments.push_back(aggregate_function_node_argument);
+    }
 
-                before_aggregation_actions->dag.getOutputs().push_back(expression_dag_node);
-                before_aggregation_actions_output_node_names.insert(expression_dag_node->result_name);
-            }
+    for (auto & [expression_dag_nodes, correlated_subtrees] : actions_visitor.visitEach(before_aggregation_actions->dag, aggregate_function_arguments))
+    {
+        correlated_subtrees.assertEmpty("in aggregate function argument");
+        for (auto & expression_dag_node : expression_dag_nodes)
+        {
+            if (before_aggregation_actions_output_node_names.contains(expression_dag_node->result_name))
+                continue;
+
+            before_aggregation_actions->dag.getOutputs().push_back(expression_dag_node);
+            before_aggregation_actions_output_node_names.insert(expression_dag_node->result_name);
         }
     }
 
@@ -355,56 +381,50 @@ std::optional<WindowAnalysisResult> analyzeWindow(
     before_window_actions->dag = ActionsDAG(input_columns);
     before_window_actions->dag.getOutputs().clear();
 
-    std::unordered_set<std::string_view> before_window_actions_output_node_names;
+    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> before_window_actions_output_node_names;
 
+    QueryTreeNodes window_expressions;
     for (auto & window_function_node : window_function_nodes)
     {
         auto & window_function_node_typed = window_function_node->as<FunctionNode &>();
         auto & window_node = window_function_node_typed.getWindowNode()->as<WindowNode &>();
 
-        auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_window_actions->dag, window_function_node_typed.getArgumentsNode());
-        correlated_subtrees.assertEmpty("in window function arguments");
-
-        for (auto & expression_dag_node : expression_dag_nodes)
-        {
-            if (before_window_actions_output_node_names.contains(expression_dag_node->result_name))
-                continue;
-
-            before_window_actions->dag.getOutputs().push_back(expression_dag_node);
-            before_window_actions_output_node_names.insert(expression_dag_node->result_name);
-        }
-
-        std::tie(expression_dag_nodes, correlated_subtrees) = actions_visitor.visit(before_window_actions->dag, window_node.getPartitionByNode());
-        correlated_subtrees.assertEmpty("in window definition");
-
-        for (auto & expression_dag_node : expression_dag_nodes)
-        {
-            if (before_window_actions_output_node_names.contains(expression_dag_node->result_name))
-                continue;
-
-            before_window_actions->dag.getOutputs().push_back(expression_dag_node);
-            before_window_actions_output_node_names.insert(expression_dag_node->result_name);
-        }
+        window_expressions.push_back(window_function_node_typed.getArgumentsNode());
+        window_expressions.push_back(window_node.getPartitionByNode());
 
         /** We add only sort column sort expression in before WINDOW actions DAG.
           * WITH fill expressions must be constant nodes.
           */
-        auto & order_by_node_list = window_node.getOrderBy();
-        for (auto & sort_node : order_by_node_list.getNodes())
+        for (auto & sort_node : window_node.getOrderBy().getNodes())
+            window_expressions.push_back(sort_node->as<SortNode &>().getExpression());
+    }
+
+    auto window_expressions_results = actions_visitor.visitEach(before_window_actions->dag, window_expressions);
+    auto window_expression_result_it = window_expressions_results.begin();
+    auto add_outputs = [&](std::string_view where)
+    {
+        auto & [expression_dag_nodes, correlated_subtrees] = *window_expression_result_it;
+        ++window_expression_result_it;
+        correlated_subtrees.assertEmpty(where);
+
+        for (auto & expression_dag_node : expression_dag_nodes)
         {
-            auto & sort_node_typed = sort_node->as<SortNode &>();
-            std::tie(expression_dag_nodes, correlated_subtrees) = actions_visitor.visit(before_window_actions->dag, sort_node_typed.getExpression());
-            correlated_subtrees.assertEmpty("in window order definition");
+            if (before_window_actions_output_node_names.contains(expression_dag_node->result_name))
+                continue;
 
-            for (auto & expression_dag_node : expression_dag_nodes)
-            {
-                if (before_window_actions_output_node_names.contains(expression_dag_node->result_name))
-                    continue;
-
-                before_window_actions->dag.getOutputs().push_back(expression_dag_node);
-                before_window_actions_output_node_names.insert(expression_dag_node->result_name);
-            }
+            before_window_actions->dag.getOutputs().push_back(expression_dag_node);
+            before_window_actions_output_node_names.emplace(expression_dag_node->result_name, expression_dag_node);
         }
+    };
+
+    for (auto & window_function_node : window_function_nodes)
+    {
+        auto & window_node = window_function_node->as<FunctionNode &>().getWindowNode()->as<WindowNode &>();
+
+        add_outputs("in window function arguments");
+        add_outputs("in window definition");
+        for (size_t i = 0; i < window_node.getOrderBy().getNodes().size(); ++i)
+            add_outputs("in window order definition");
     }
 
     /// A window function's aggregate is created during analysis and keeps the argument types known then,
@@ -420,7 +440,8 @@ std::optional<WindowAnalysisResult> analyzeWindow(
 
             for (size_t i = 0; i < window_function.argument_names.size(); ++i)
             {
-                const auto * dag_node = before_window_actions->dag.tryFindInOutputs(window_function.argument_names[i]);
+                auto output_it = before_window_actions_output_node_names.find(window_function.argument_names[i]);
+                const auto * dag_node = output_it != before_window_actions_output_node_names.end() ? output_it->second : nullptr;
                 if (dag_node && !window_function.argument_types[i]->equals(*dag_node->result_type))
                 {
                     actual_argument_types.push_back(dag_node->result_type);
@@ -561,12 +582,17 @@ SortAnalysisResult analyzeSort(
       * WITH fill expressions must be constant nodes.
       */
     const auto & order_by_node_list = query_node.getOrderBy();
+    QueryTreeNodes sort_expressions;
     for (const auto & sort_node : order_by_node_list.getNodes())
     {
         auto & sort_node_typed = sort_node->as<SortNode &>();
-        auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_sort_actions->dag, sort_node_typed.getExpression());
-        correlated_subtrees.assertEmpty("in ORDER BY");
+        sort_expressions.push_back(sort_node_typed.getExpression());
         has_with_fill |= sort_node_typed.withFill();
+    }
+
+    for (auto & [expression_dag_nodes, correlated_subtrees] : actions_visitor.visitEach(before_sort_actions->dag, sort_expressions))
+    {
+        correlated_subtrees.assertEmpty("in ORDER BY");
 
         for (auto & action_dag_node : expression_dag_nodes)
         {

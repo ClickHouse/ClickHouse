@@ -831,7 +831,7 @@ std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> PlannerActionsVisito
         result.push_back(actions_stack.front().getNodeOrThrow(node_name));
     }
 
-    return std::make_pair(result, correlated_subtrees);
+    return std::make_pair(result, std::exchange(correlated_subtrees, {}));
 }
 
 PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitImpl(QueryTreeNodePtr node)
@@ -1491,6 +1491,26 @@ std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> PlannerActionsVisito
         correlated_columns_set,
         use_column_identifier_as_action_node_name);
     return actions_visitor_impl.visit(expression_node);
+}
+
+VectorWithMemoryTracking<std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees>>
+PlannerActionsVisitor::visitEach(ActionsDAG & actions_dag, const QueryTreeNodes & expression_nodes)
+{
+    VectorWithMemoryTracking<std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees>> results;
+    if (expression_nodes.empty())
+        return results;
+
+    PlannerActionsVisitorImpl actions_visitor_impl(
+        actions_dag,
+        planner_context,
+        correlated_columns_set,
+        use_column_identifier_as_action_node_name);
+
+    results.reserve(expression_nodes.size());
+    for (const auto & expression_node : expression_nodes)
+        results.push_back(actions_visitor_impl.visit(expression_node));
+
+    return results;
 }
 
 String calculateActionNodeName(const QueryTreeNodePtr & node,
