@@ -20,6 +20,7 @@
 #include <Access/SettingsProfilesCache.h>
 #include <Access/User.h>
 #include <Access/UsersConfigAccessStorage.h>
+#include <Access/UsersWithoutPassword.h>
 #include <Access/resolveEffectiveSettings.h>
 #include <Access/resolveSetting.h>
 #include <Backups/BackupEntriesCollector.h>
@@ -38,6 +39,7 @@
 
 #include <Poco/AccessExpireCache.h>
 #include <boost/algorithm/string/join.hpp>
+#include <chrono>
 #include <base/pathToString.h>
 #include <filesystem>
 #include <mutex>
@@ -325,7 +327,8 @@ AccessControl::AccessControl()
       one_time_password_usage_tracker(std::make_unique<OneTimePasswordUsageTracker>()),
       custom_settings_prefixes(std::make_unique<CustomSettingsPrefixes>()),
       changes_notifier(std::make_unique<AccessChangesNotifier>()),
-      password_rules(std::make_unique<PasswordComplexityRules>())
+      password_rules(std::make_unique<PasswordComplexityRules>()),
+      users_without_password(std::make_unique<UsersWithoutPassword>(*this))
 {
 }
 
@@ -391,6 +394,9 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
     /// Defaults to false for backwards compatibility — some deployments create SQL policies targeting `default`.
     setForbidSQLAccessEntitiesTargetingUsersConfig(config_.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
 
+    /// Enabled by default: it closes a way to bypass authentication. It only takes effect on a server
+    /// that accepts connections without credentials, see `getReasonsRemoteSourcesAreRestricted`.
+    setRemoteSourcesRequireAuthenticatedLocalAccess(config_.getBool("access_control_improvements.remote_sources_require_authenticated_local_access", true));
     /// Defaults to false for backwards compatibility: such dictionaries used to read as the `default` user with an empty password.
     setDictionariesWithoutCredentialsUseSQLSecurity(config_.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
@@ -407,6 +413,30 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
     addStoragesFromMainConfig(config_, config_path_, get_zookeeper_function_);
 
     role_cache = std::make_unique<RoleCache>(*this, config_.getInt("access_control_improvements.role_cache_expiration_time_seconds", 600));
+}
+
+
+String AccessControl::getReasonsRemoteSourcesAreRestricted() const
+{
+    if (!remote_sources_require_authenticated_local_access)
+        return {};
+
+    String reasons;
+    auto add_reason = [&](std::string_view reason)
+    {
+        if (!reasons.empty())
+            reasons += "; ";
+        reasons += reason;
+    };
+
+    const time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    if (users_without_password->exist(now))
+        add_reason("there are users who can log in without a password");
+    if (interserver_interface_accepts_no_credentials)
+        add_reason("the interserver interface accepts connections without credentials");
+    if (keeper_interface_accepts_no_credentials)
+        add_reason("the Keeper interface accepts connections without a password");
+    return reasons;
 }
 
 

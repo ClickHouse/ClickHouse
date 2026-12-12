@@ -1,4 +1,5 @@
 #include <Disks/DiskFromAST.h>
+#include <Access/ContextAccess.h>
 #include <Disks/getDiskConfigurationFromAST.h>
 #include <Disks/DiskSelector.h>
 #include <Disks/IStoragePolicy.h>
@@ -37,6 +38,25 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+}
+
+/// Whether a disk with this configuration connects to a network address given in the configuration.
+/// A disk on the local filesystem does not, and a wrapper (`encrypted`, `cache`) names a disk that already exists.
+/// A new type of disk counts as a remote one unless it is listed here.
+static bool isRemoteDiskType(const std::string & type, const std::string & object_storage_type)
+{
+    if (type == "local" || type == "encrypted" || type == "cache")
+        return false;
+
+    return object_storage_type != "local" && object_storage_type != "local_blob_storage"
+        && object_storage_type != "local_plain" && object_storage_type != "local_plain_rewritable";
+}
+
+static bool isRemoteDiskConfiguration(const Poco::Util::AbstractConfiguration & config)
+{
+    /// The same defaults as in `DiskFactory::create` and `ObjectStorageFactory::create`.
+    const auto type = config.getString("type", "local");
+    return isRemoteDiskType(type, config.getString("object_storage_type", type));
 }
 
 /// Checks the endpoints a custom disk and the custom disks it wraps were built with, in every location:
@@ -207,8 +227,14 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     if (!attach && (disk_name.empty() || disk_name == "." || disk_name == ".." || disk_name.contains('/')))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Disk name cannot be empty, `.`, `..` or contain `/` ({})", disk_name);
 
-    /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition.
+    /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition. The restriction of remote
+    /// sources is applied to a short `ATTACH` by the user in `InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery`.
     const bool check_remote_hosts = !attach && !stored_definition;
+
+    /// A disk that connects to an address given in the query is a remote source, like a table function is.
+    /// Checked before the disk is built, because building it already connects there.
+    if (check_remote_hosts && isRemoteDiskConfiguration(*config))
+        context->getAccess()->checkRemoteSourcesAllowed();
 
     /// The collection of this definition, checked before the disk is created. The collections of a disk that is reused
     /// or wrapped are checked below: their creator, which looks them up, does not run again.
@@ -660,6 +686,80 @@ bool DiskFromAST::usesCustomDisk(const ASTPtr & ast, const ContextPtr & context)
     }
 
     return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return usesCustomDisk(child, context); });
+}
+
+/// The same as `isRemoteDiskConfiguration`, for a disk function that is not resolved yet, and for the disk functions below it.
+/// A type that is known only when the disk is built (`include`, `from_env`, `from_zk`, an expression) counts as a remote one.
+/// As for the disk, the first occurrence of a key counts.
+static bool isRemoteDiskFunction(const ASTPtr & disk_function)
+{
+    checkStackSize();
+    std::optional<std::string> type;
+    std::optional<std::string> object_storage_type;
+    for (const auto & arg : getDiskFunctionArguments(disk_function))
+    {
+        const auto * equals = arg->as<ASTFunction>();
+        if (!equals || equals->name != "equals" || !equals->arguments || equals->arguments->children.size() != 2)
+            return true;
+        const auto * key = equals->arguments->children[0]->as<ASTIdentifier>();
+        if (!key)
+            return true;
+
+        const auto & value = equals->arguments->children[1];
+        if (isDiskFunction(value))
+        {
+            if (isRemoteDiskFunction(value))
+                return true;
+            continue;
+        }
+
+        const auto & name = key->name();
+        if (name == "include")
+            return true;
+        if (name != "type" && name != "object_storage_type")
+            continue;
+
+        std::string value_str;
+        if (const auto * literal = value->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+            value_str = literal->value.safeGet<String>();
+        else if (const auto * identifier = value->as<ASTIdentifier>())
+            value_str = identifier->name();
+        else
+            return true;
+        if (value_str.starts_with("from_env") || value_str.starts_with("from_zk"))
+            return true;
+
+        auto & destination = name == "type" ? type : object_storage_type;
+        if (!destination)
+            destination = std::move(value_str);
+    }
+
+    const auto resolved_type = type.value_or("local");
+    return isRemoteDiskType(resolved_type, object_storage_type.value_or(resolved_type));
+}
+
+bool DiskFromAST::definesRemoteDisk(const ASTPtr & ast)
+{
+    checkStackSize();
+    if (!ast)
+        return false;
+
+    if (const auto * set_query = ast->as<ASTSetQuery>())
+    {
+        for (const auto & change : set_query->changes)
+        {
+            if (change.name != "disk")
+                continue;
+            CustomType custom;
+            if (!change.value.tryGet<CustomType>(custom) || 0 != strcmp(custom.getTypeName(), "AST"))
+                continue;
+            const auto & disk_ast = dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast;
+            if (isDiskFunction(disk_ast) && isRemoteDiskFunction(disk_ast))
+                return true;
+        }
+    }
+
+    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return definesRemoteDisk(child); });
 }
 
 }

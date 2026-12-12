@@ -101,12 +101,14 @@
 #include <Interpreters/DNSCacheUpdater.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
+#include <Interpreters/InterserverCredentials.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/loadMetadata.h>
 #include <Interpreters/registerInterpreters.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 #include <Access/AccessControl.h>
+#include <Access/Authentication.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Storages/MaterializedView/RefreshSet.h>
@@ -795,6 +797,81 @@ std::vector<UsersWithoutPasswordWarning::Listener> getUserListeners(
         }
     }
     return listeners;
+}
+
+#if USE_NURAFT
+/// Whether the HTTP control interface of Keeper was started. It is set once, when the listeners are created,
+/// and stays: these listeners do not support runtime reconfiguration and keep running until the server stops,
+/// even if `SYSTEM RELOAD CONFIG` removes their ports from the configuration.
+std::atomic_bool keeper_http_control_was_started = false;
+#endif
+
+/// Whether a composable endpoint of the `protocols` section speaks the interserver protocol. Its type is found by walking
+/// the `impl` chain, as in `buildProtocolStackFromConfig`. A module without a `port`, or with an empty one, is not listened on
+/// (see `createServers` and `createServer`): it is only a part of the stack of another one, which is checked by itself.
+bool hasInterserverProtocol(const Poco::Util::AbstractConfiguration & config)
+{
+    if (!config.has("protocols"))
+        return false;
+
+    Poco::Util::AbstractConfiguration::Keys protocols;
+    config.keys("protocols", protocols);
+
+    for (const auto & protocol : protocols)
+    {
+        if (config.getString("protocols." + protocol + ".port", "").empty())
+            continue;
+
+        std::string conf_name = "protocols." + protocol;
+        std::string prefix = conf_name + ".";
+        std::unordered_set<std::string> pset {conf_name};
+        while (true)
+        {
+            if (config.getString(prefix + "type", "") == "interserver")
+                return true;
+
+            if (!config.has(prefix + "impl"))
+                break;
+
+            conf_name = "protocols." + config.getString(prefix + "impl");
+            prefix = conf_name + ".";
+
+            /// A malformed loop is rejected when the stack is built; here we just stop to avoid spinning.
+            if (!pset.insert(conf_name).second)
+                break;
+        }
+    }
+
+    return false;
+}
+
+/// Tells the access control whether the interserver interface and the Keeper interface of this server accept connections
+/// without credentials. While they do, remote sources are restricted, see `ContextAccess::checkRemoteSourcesAllowed`.
+void updateInterfacesWithoutCredentials(const Poco::Util::AbstractConfiguration & config, const ContextMutablePtr & global_context)
+{
+    auto & access_control = global_context->getAccessControl();
+
+    const bool has_interserver_interface
+        = !config.getString("interserver_http_port", "").empty() || !config.getString("interserver_https_port", "").empty()
+        || hasInterserverProtocol(config);
+    const auto interserver_credentials = global_context->getInterserverCredentials();
+    access_control.setInterserverInterfaceAcceptsNoCredentials(
+        has_interserver_interface && (!interserver_credentials || interserver_credentials->isValidUser("", "").second));
+
+    bool keeper_interface_accepts_no_credentials = false;
+#if USE_NURAFT
+    if (auto dispatcher = global_context->tryGetKeeperDispatcher())
+    {
+        /// The HTTP control interface of Keeper gives access to its storage and has no authentication.
+        /// It is taken from the running listeners rather than from the configuration, see `keeper_http_control_was_started`.
+        /// A configured `client_password` that is empty (or a hash of an empty password) is accepted from a client
+        /// that sends no password, see `KeeperTCPHandler`, so it counts as no password.
+        const auto keeper_authentication = dispatcher->getAuthenticationData();
+        keeper_interface_accepts_no_credentials = keeper_http_control_was_started || !keeper_authentication
+            || Authentication::acceptsEmptyPassword(*keeper_authentication);
+    }
+#endif
+    access_control.setKeeperInterfaceAcceptsNoCredentials(keeper_interface_accepts_no_credentials);
 }
 
 bool isIntrospectionProtocol(const Poco::Util::AbstractConfiguration & config, const std::string & protocol)
@@ -2326,6 +2403,7 @@ try
 
     LOG_DEBUG(log, "Initializing interserver credentials.");
     global_context->updateInterserverCredentials(config());
+    updateInterfacesWithoutCredentials(config(), global_context);
 
     std::shared_ptr<StatelessWorkerEndpoint> stateless_worker_endpoint_ptr{nullptr};
     String stateless_worker_endpoint_name;
@@ -3257,6 +3335,7 @@ try
             /// The object storage for the temporary files of distributed queries is created again from the new config.
             global_context->resetDistributedQueryTemporaryFilesStorage();
             global_context->updateInterserverCredentials(config());
+            updateInterfacesWithoutCredentials(config(), global_context);
 
             {
                 const size_t max_cache_size_in_bytes = static_cast<size_t>(
@@ -3488,6 +3567,8 @@ try
             port_name = "keeper_server.http_control.port";
             if (!config().getString(port_name, "").empty())
             {
+                /// Before the listener is created, so that remote sources are restricted even if creating it fails half-way.
+                keeper_http_control_was_started = true;
                 auto handler_factory = createKeeperHTTPHandlerFactory(
                     *this, config_getter(), global_context->getKeeperDispatcher(), "KeeperHTTPHandler-factory");
                 createServer(config(), listen_host, port_name, listen_try, /* start_server: */ false,
@@ -3524,6 +3605,8 @@ try
             port_name = "keeper_server.http_control.secure_port";
             if (!config().getString(port_name, "").empty())
             {
+                /// Before the listener is created, so that remote sources are restricted even if creating it fails half-way.
+                keeper_http_control_was_started = true;
 #if USE_SSL
                 auto handler_factory = createKeeperHTTPHandlerFactory(
                     *this, config_getter(), global_context->getKeeperDispatcher(), "KeeperHTTPSHandler-factory");
@@ -3568,6 +3651,9 @@ try
 #endif
 
     }
+
+    /// Once more, now that Keeper is initialized.
+    updateInterfacesWithoutCredentials(config(), global_context);
 
     {
         std::lock_guard lock(servers_lock);

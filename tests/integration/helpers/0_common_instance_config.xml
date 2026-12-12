@@ -32,6 +32,8 @@
         <settings_constraints_replace_previous>true</settings_constraints_replace_previous>
         <allow_impersonate_user>true</allow_impersonate_user>
         <role_cache_expiration_time_seconds>2</role_cache_expiration_time_seconds>
+        <!-- The servers of the tests have a user without a password, and the tests use remote sources as other users. -->
+        <remote_sources_require_authenticated_local_access>false</remote_sources_require_authenticated_local_access>
     </access_control_improvements>
 
     <custom_cached_disks_base_directory replace="replace">/</custom_cached_disks_base_directory>

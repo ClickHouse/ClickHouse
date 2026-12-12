@@ -235,6 +235,11 @@ namespace
             }
             case AuthenticationType::BCRYPT_PASSWORD:
             {
+                /// Rejected without computing the hash: `bcrypt` is slow on purpose, so `acceptsEmptyPassword` could not
+                /// afford to check every user, and an undetected login without credentials would defeat the restriction
+                /// of remote sources (see `UsersWithoutPassword`).
+                if (password.empty())
+                    return false;
                 const auto & password_bcrypt = authentication_method.getPasswordHashBinary();
                 return Util::checkPasswordBcrypt(password, password_bcrypt);
             }

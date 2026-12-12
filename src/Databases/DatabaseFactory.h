@@ -80,6 +80,10 @@ public:
         /// `READ`/`WRITE ON <SOURCE>` grants to implicit `TABLE_ENGINE` grants.
         /// Defaults to `std::nullopt` for non-source engines.
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
+        /// Whether the engine connects to a network address given in its definition.
+        /// It is for an engine without `source_access_type`, which tells the same otherwise:
+        /// remote sources can be restricted, see `ContextAccess::checkRemoteSourcesAllowed`.
+        bool connects_to_network = false;
         /// The first argument of the engine, if it is an identifier, names a named collection.
         /// The hosts of a replay may use it, see `getNamedCollectionsOfQuery`.
         bool named_collection_argument = false;
@@ -108,6 +112,7 @@ public:
         .supports_table_overrides = false,
         .is_external = false,
         .source_access_type = std::nullopt,
+        .connects_to_network = false,
         .named_collection_argument = false,
         .has_builtin_setting_fn = nullptr,
     }, Documentation documentation = {});

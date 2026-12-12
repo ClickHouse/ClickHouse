@@ -171,6 +171,18 @@ public:
     /// at all, without disclosing through the error message what it would have seen).
     bool isGrantedWithFilter(const ContextPtr & context, const AccessFlags & flags, std::string_view parameter, std::string_view filter) const;
 
+    /// Throws if the current user may not use remote sources: the features which make the server connect to a network address.
+    /// That is the case for every user except `default` while a connection to this server can be made without credentials,
+    /// see `AccessControl::setRemoteSourcesRequireAuthenticatedLocalAccess`.
+    /// The checks of the access to a remote source (`READ` and `WRITE` on it, `TABLE ENGINE` on its engines) already include this.
+    /// It is for the features that are not controlled by a source grant, such as the source of a dictionary.
+    void checkRemoteSourcesAllowed() const;
+
+    /// Whether the source makes the server connect to a network address taken from the query or from the configuration of a cluster.
+    /// The other sources are local: files, SQLite databases, and the disks from the server configuration.
+    /// A new source counts as a remote one unless it is listed here.
+    static bool isRemoteSource(AccessTypeObjects::Source source);
+
     static AccessRights addImplicitAccessRights(
         const AccessRights & access, const AccessControl & access_control, bool limited_by_authentication_grants = false);
 
@@ -226,6 +238,13 @@ private:
 
     template <bool throw_if_denied, typename Container, typename GetNameFunction>
     bool checkAdminOptionImplHelper(const ContextPtr & context, const Container & role_ids, const GetNameFunction & get_name_function) const;
+
+    /// Why the current user may not use remote sources at the moment, as a text for an exception message.
+    /// Empty if the user may. See `checkRemoteSourcesAllowed`.
+    String getReasonsRemoteSourcesAreRestricted() const;
+
+    /// Whether `to_check_by_filter` matches a filter of a grant of `flags` on `parameter`, e.g. of `READ ON S3('s3://foo/.*')`.
+    bool isGrantedByFilter(const AccessFlags & flags, std::string_view parameter, std::string_view to_check_by_filter) const;
 
     const AccessControl * access_control = nullptr;
     const Params params;
@@ -379,6 +398,9 @@ public:
 
     /// Checks access of grants with parameter where a filter can be applied, without throwing.
     ALWAYS_INLINE bool isGrantedWithFilter(const AccessFlags & flags, std::string_view parameter, std::string_view filter) const { return access->isGrantedWithFilter(context, flags, parameter, filter); }
+
+    /// Throws if the current user may not use remote sources.
+    ALWAYS_INLINE void checkRemoteSourcesAllowed() const { access->checkRemoteSourcesAllowed(); }
 
 private:
     ContextAccessPtr access;

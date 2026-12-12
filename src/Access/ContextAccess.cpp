@@ -89,6 +89,64 @@ namespace
 
     template <typename... OtherArgs>
     std::string_view getDatabase(std::string_view arg1, const OtherArgs &...) { return arg1; }
+
+    /// The user who may use remote sources whatever the state of the server, see `ContextAccess::checkRemoteSourcesAllowed`.
+    /// It is the user of a new installation, usually the administrator, and the one who usually has no password.
+    constexpr std::string_view user_always_allowed_to_use_remote_sources = "default";
+
+    constexpr auto remote_sources_are_restricted_message
+        = "{}: Not enough privileges. Remote sources (table functions, table engines, dictionary sources and other features "
+          "that connect to a network address) are available only to the user `default`, "
+          "because a connection to this server can be made without credentials: {}. "
+          "A remote source could connect back to this server through the loopback interface and bypass the access control. "
+          "To allow remote sources for other users, set passwords for all users (or forbid them to connect with `HOST NONE`), "
+          "configure `interserver_http_credentials`, and set `keeper_server.client_password` if this server runs ClickHouse Keeper. "
+          "The check can be disabled with `access_control_improvements.remote_sources_require_authenticated_local_access` "
+          "in the server configuration";
+
+    /// Whether the access with a parameter is the access to a remote source: `READ` or `WRITE` on such a source,
+    /// or `TABLE ENGINE` on a table engine or a database engine that reads or writes such a source.
+    /// An empty `parameter` is the access to all sources or to all engines.
+    bool isAccessToRemoteSource(AccessFlags::ParameterType parameter_type, std::string_view parameter)
+    {
+        if (parameter_type == AccessFlags::SOURCE)
+        {
+            /// `READ` or `WRITE` without a source does not use one: it is required as a whole set of grants, e.g. for a disk
+            /// defined in a query of `ON CLUSTER` or `RESTORE`, even if the disk is local. Every use of a source is checked
+            /// with its name, and the remote disks defined in queries are checked separately, see `DiskFromAST::definesRemoteDisk`.
+            if (parameter.empty())
+                return false;
+            const auto & sources = AccessTypeObjects::getAliasesMapSource();
+            const auto it = sources.find(String(parameter));
+            /// A name that is not known as a source cannot be known as a local one.
+            return it == sources.end() || ContextAccess::isRemoteSource(it->second);
+        }
+
+        if (parameter_type == AccessFlags::TABLE_ENGINE)
+        {
+            if (parameter.empty())
+                return true;
+            const String engine_name(parameter);
+
+            const auto & storages = StorageFactory::instance().getAllStorages();
+            if (const auto it = storages.find(engine_name); it != storages.end())
+            {
+                const auto & source = it->second.features.source_access_type;
+                if (source && ContextAccess::isRemoteSource(*source))
+                    return true;
+            }
+
+            const auto & database_engines = DatabaseFactory::instance().getDatabaseEngines();
+            if (const auto it = database_engines.find(engine_name); it != database_engines.end())
+            {
+                const auto & features = it->second.features;
+                if (features.connects_to_network || (features.source_access_type && ContextAccess::isRemoteSource(*features.source_access_type)))
+                    return true;
+            }
+        }
+
+        return false;
+    }
 }
 
 
@@ -1014,6 +1072,14 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
                                  "because setting 'allow_introspection_functions' is set to 0");
     }
 
+    /// Using a remote source is refused, while granting the access to it to someone else is not:
+    /// the grantee is subject to the same check.
+    if (!grant_option && isAccessToRemoteSource(parameter_type, getDatabase(args...)))
+    {
+        if (const String reasons = getReasonsRemoteSourcesAreRestricted(); !reasons.empty())
+            return access_denied(ErrorCodes::ACCESS_DENIED, remote_sources_are_restricted_message, reasons);
+    }
+
     return access_granted();
 }
 
@@ -1302,29 +1368,64 @@ void ContextAccess::checkCanChangeGrants() const
         throw Exception(ErrorCodes::READONLY, "{}: Cannot change grants in readonly mode.", getUserName());
 }
 
+bool ContextAccess::isRemoteSource(AccessTypeObjects::Source source)
+{
+    using Source = AccessTypeObjects::Source;
+    return source != Source::FILE && source != Source::SQLITE && source != Source::DISK;
+}
+
+String ContextAccess::getReasonsRemoteSourcesAreRestricted() const
+{
+    if (params.full_access || !access_control->doRemoteSourcesRequireAuthenticatedLocalAccess())
+        return {};
+    if (getUserName() == user_always_allowed_to_use_remote_sources)
+        return {};
+    return access_control->getReasonsRemoteSourcesAreRestricted();
+}
+
+void ContextAccess::checkRemoteSourcesAllowed() const
+{
+    if (const String reasons = getReasonsRemoteSourcesAreRestricted(); !reasons.empty())
+        throw Exception(ErrorCodes::ACCESS_DENIED, remote_sources_are_restricted_message, getUserName(), reasons);
+}
+
+bool ContextAccess::isGrantedByFilter(const AccessFlags & flags, std::string_view parameter, std::string_view to_check_by_filter) const
+{
+    if (to_check_by_filter.empty())
+        return false;
+
+    auto access_rights = getAccessRights();
+    auto filters = access_rights->getFilters(parameter);
+    for (const auto & filter : filters)
+    {
+        if (re2::RE2::FullMatch(to_check_by_filter, filter.path) && filter.access_flags.contains(flags))
+            return true;
+    }
+    return false;
+}
+
 bool ContextAccess::isGrantedWithFilter(const ContextPtr & context, const AccessFlags & flags, std::string_view parameter, std::string_view to_check_by_filter) const
 {
     if (isGranted(context, flags, parameter))
         return true;
 
-    if (!to_check_by_filter.empty())
-    {
-        auto access_rights = getAccessRights();
-        auto filters = access_rights->getFilters(parameter);
-        for (const auto & filter : filters)
-        {
-            if (re2::RE2::FullMatch(to_check_by_filter, filter.path) && filter.access_flags.contains(flags))
-                return true;
-        }
-    }
-
-    return false;
+    /// A grant with a filter is not seen by `isGranted`, so the restriction of remote sources is applied here.
+    return isGrantedByFilter(flags, parameter, to_check_by_filter)
+        && !(isAccessToRemoteSource(flags.getParameterType(), parameter) && !getReasonsRemoteSourcesAreRestricted().empty());
 }
 
 void ContextAccess::checkAccessWithFilter(const ContextPtr & context, const AccessFlags & flags, std::string_view parameter, std::string_view to_check_by_filter) const
 {
-    if (isGrantedWithFilter(context, flags, parameter, to_check_by_filter))
+    if (isGranted(context, flags, parameter))
         return;
+
+    if (isGrantedByFilter(flags, parameter, to_check_by_filter))
+    {
+        /// The same as in `isGrantedWithFilter`.
+        if (isAccessToRemoteSource(flags.getParameterType(), parameter))
+            checkRemoteSourcesAllowed();
+        return;
+    }
 
     /// Not granted: let the regular check produce the exception with a proper message.
     checkAccess(context, flags, parameter);

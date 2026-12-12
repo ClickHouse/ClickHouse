@@ -114,6 +114,10 @@ public:
     /// The constant expressions of the source must be already evaluated.
     static std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery & create);
 
+    /// Whether the source of a dictionary makes the server connect to a network address, or log in to this server as another user
+    /// (the `clickhouse` source does that even without a connection). The other sources read local files or run local programs.
+    static bool isRemoteDictionarySource(const String & source_name);
+
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
         const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
 

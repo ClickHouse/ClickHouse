@@ -398,6 +398,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 {
     AccessRightsElements required_access;
     AccessRights required_access_rights;
+    /// Remote sources that are not controlled by a grant: the sources of dictionaries and the disks defined in tables.
+    /// See `ContextAccess::checkRemoteSourcesAllowed`.
+    bool uses_remote_sources_without_grant = false;
     std::optional<String> sql_defined_handlers_data_path;
 
     /// The hosts of `RESTORE ... ON CLUSTER` create the objects without the user, with only the rights on named collections
@@ -544,6 +547,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 /// The hosts of `RESTORE ... ON CLUSTER` build the disks without the user, as for `CREATE ... ON CLUSTER`.
                 if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::usesCustomDisk(database_info.create_database_query, context))
                     required_access.emplace_back(AccessType::READ | AccessType::WRITE);
+                /// The restored `CREATE` builds the disk without the check of a remote source, so it is done here.
+                if (DiskFromAST::definesRemoteDisk(database_info.create_database_query))
+                    uses_remote_sources_without_grant = true;
             }
 
             if (!flags)
@@ -683,7 +689,18 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
                 if (create.is_dictionary)
+                {
                     flags |= AccessType::CREATE_DICTIONARY;
+                    /// The restored `CREATE` is internal and skips the check of a remote source, so it is done here. A source
+                    /// that `setEngine` replaces by `NULL` is not remote; a `clickhouse` one is kept if it is local.
+                    const bool source_replaced_to_null
+                        = replaced_to_null(Setting::restore_replace_external_dictionary_source_to_null, REPLACE_EXTERNAL_DICTIONARY_SOURCE_TO_NULL_SETTING)
+                        && create.dictionary && create.dictionary->source
+                        && Poco::toLower(create.dictionary->source->name) != "clickhouse";
+                    if (!source_replaced_to_null && create.dictionary && create.dictionary->source
+                        && InterpreterCreateQuery::isRemoteDictionarySource(create.dictionary->source->name))
+                        uses_remote_sources_without_grant = true;
+                }
                 else if (create.is_ordinary_view || create.is_materialized_view)
                     flags |= AccessType::CREATE_VIEW;
                 else
@@ -729,6 +746,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
                     if (DiskFromAST::usesCustomDisk(table_info.create_table_query, context))
                         required_access.emplace_back(AccessType::READ | AccessType::WRITE);
+                    /// The restored `CREATE` builds the disk without the check of a remote source, so it is done here.
+                    if (DiskFromAST::definesRemoteDisk(table_info.create_table_query))
+                        uses_remote_sources_without_grant = true;
                 }
             }
 
@@ -754,6 +774,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             required_access_rights.makeUnion(access_restorer->getRequiredAccess());
     }
 
+    if (uses_remote_sources_without_grant)
+        context->getAccess()->checkRemoteSourcesAllowed();
+
     /// The hosts of `RESTORE ... ON CLUSTER` may run the query with full access, and they cannot check the queries of the
     /// restored handlers against the initiating user as `restoreSQLDefinedHandlers` does without `ON CLUSTER`. So the
     /// handlers this host would restore are checked here, on the initiator.
@@ -762,7 +785,24 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
     const auto & current_user_access_rights = context->getAccess()->getAccessRightsWithImplicit();
     if (current_user_access_rights->contains(required_access_rights))
+    {
+        /// The grants are enough, but a table engine or a source can be refused for another reason:
+        /// see `ContextAccess::checkRemoteSourcesAllowed`. A source is required e.g. by `QueryRunner`
+        /// with a cluster (`READ` and `WRITE` on `REMOTE`), a table engine by most external engines.
+        /// The flags of an element are split, because the check is done only for the flags of one parameter type.
+        for (const auto & element : required_access_rights.getElements())
+        {
+            for (const auto & [parameter_type, flags] : element.access_flags.splitIntoParameterTypes())
+            {
+                if (parameter_type != AccessFlags::TABLE_ENGINE && parameter_type != AccessFlags::SOURCE)
+                    continue;
+                AccessRightsElement element_of_type = element;
+                element_of_type.access_flags = flags;
+                context->checkAccess(element_of_type);
+            }
+        }
         return;
+    }
 
     context->checkAccess(required_access_rights.getElements());
 }
