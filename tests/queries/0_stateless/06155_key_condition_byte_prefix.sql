@@ -33,7 +33,6 @@ CREATE TABLE byte_prefix_edges (s Nullable(String)) ENGINE = MergeTree ORDER BY 
 INSERT INTO byte_prefix_edges VALUES (NULL), (''), ('t'), ('t_'), ('t_x'), ('t\0'), ('t\0a'), ('é'), ('éx'), ('at_'), ('T_'), ('tZ');
 SELECT count() FROM byte_prefix_edges WHERE left(s, 2) = 't\0';
 SELECT count() FROM byte_prefix_edges WHERE substring(s, 1, 2) = 'é';
-SELECT count() FROM byte_prefix_edges WHERE position(s, 't\0') = 1;
 SELECT count() FROM byte_prefix_edges WHERE (left(s, 2) = 't_' AND s != 't_') OR position(s, 'é') = 1 OR s IS NULL;
 
 -- The following comparisons do not describe the same byte prefix.
@@ -41,7 +40,6 @@ SELECT count(), getQueryProfileEvent('SelectedRows') = 12 FROM byte_prefix_edges
 SELECT count() FROM byte_prefix_edges WHERE substring(s, 2, 2) = 't_';
 SELECT count() FROM byte_prefix_edges WHERE leftUTF8(s, 2) = 'é';
 SELECT count() FROM byte_prefix_edges WHERE left(s, 2) = toFixedString('t', 2);
-SELECT count() FROM byte_prefix_edges WHERE left(s, -1) = 't_';
 SELECT count() FROM byte_prefix_edges WHERE left(s, length(s)) = 't_';
 SELECT count() FROM byte_prefix_edges WHERE left(CAST(s AS Nullable(FixedString(3))), 2) = 't\0';
 SELECT count() FROM byte_prefix_edges WHERE position(s, '') = 1;

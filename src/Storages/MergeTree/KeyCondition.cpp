@@ -5994,45 +5994,39 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
-/// `left(s, n) = p` and `substring(s, 1, n) = p` are equivalent to `startsWith(s, p)` only
-/// when `n` is the byte length of `p`. For example, `left(s, 2) = 'a'` rejects `'ab'`.
-/// `position(s, p) = 1` tests the same prefix without a length argument.
+/// Match exact byte-prefix equalities on an input string.
 static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
     const RPNBuilderFunctionTreeNode & func, const RPNBuilderTreeNode & rhs)
 {
     const auto name = func.getFunctionName();
-    const auto num_args = func.getArgumentsSize();
-    const bool is_left = name == "left" && num_args == 2;
-    const bool is_substring = name == "substring" && num_args == 3;
-    const bool is_position = name == "position" && num_args == 2;
-    if (!is_left && !is_substring && !is_position)
+    const bool substring = name == "substring";
+    const bool position = name == "position";
+    if ((!substring && !position && name != "left") || func.getArgumentsSize() != (substring ? 3 : 2))
         return {};
 
     const auto * input = func.getArgumentAt(0).getDAGNode()->getWithoutAlias();
     if (input->type != ActionsDAG::ActionType::INPUT || !isString(removeLowCardinalityAndNullable(input->result_type)))
         return {};
 
-    /// A `FixedString` constant compares with zero padding, so a shorter string can match it.
-    const auto prefix = is_position ? func.getArgumentAt(1) : rhs;
+    const auto matches_integer = [](const RPNBuilderTreeNode & arg, UInt64 expected)
+    {
+        Field value;
+        DataTypePtr type;
+        return arg.tryGetConstant(value, type) && isNativeInteger(type) && accurateEquals(value, expected);
+    };
+
+    const auto prefix = position ? func.getArgumentAt(1) : rhs;
     Field value;
     DataTypePtr type;
+    /// `FixedString` equality can match a shorter string through zero padding.
     if (!prefix.tryGetConstant(value, type) || !isString(type) || value.safeGet<String>().empty())
         return {};
 
-    auto is_integer_constant = [](const RPNBuilderTreeNode & arg, UInt64 expected)
-    {
-        Field number;
-        DataTypePtr number_type;
-        return arg.tryGetConstant(number, number_type) && isNativeInteger(number_type) && accurateEquals(number, expected);
-    };
-
-    if (is_substring && !is_integer_constant(func.getArgumentAt(1), 1))
+    if (substring && !matches_integer(func.getArgumentAt(1), 1))
         return {};
-
-    const auto number = is_position ? rhs : func.getArgumentAt(num_args - 1);
-    if (!is_integer_constant(number, is_position ? 1 : value.safeGet<String>().size()))
+    const auto number = position ? rhs : func.getArgumentAt(func.getArgumentsSize() - 1);
+    if (!matches_integer(number, position ? 1 : value.safeGet<String>().size()))
         return {};
-
     return prefix.getConstantColumn();
 }
 
