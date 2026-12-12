@@ -30,7 +30,6 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
-#include <Common/findExtreme.h>
 #include <Common/iota.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/castColumnToRequestedType.h>
@@ -997,25 +996,6 @@ std::optional<Chunk> Reader::readMinMaxFromStatistics(const std::optional<Unorde
     return Chunk(std::move(columns), 2);
 }
 
-/// The first row that sorts first, for the column types `findExtreme*Index` supports; nullopt for others.
-template <typename... ColumnTypes>
-static std::optional<size_t> findTopKBestRowOfNumbers(const IColumn & column, int direction)
-{
-    std::optional<size_t> best_row;
-    auto try_column = [&]<typename ColumnType>(std::type_identity<ColumnType>)
-    {
-        const auto * typed_column = typeid_cast<const ColumnType *>(&column);
-        if (!typed_column)
-            return false;
-        const auto * data = typed_column->getData().data();
-        best_row = direction > 0 ? findExtremeMinIndex(data, 0, typed_column->size())
-                                 : findExtremeMaxIndex(data, 0, typed_column->size());
-        return true;
-    };
-    (try_column(std::type_identity<ColumnTypes>{}) || ...);
-    return best_row;
-}
-
 void Reader::updateTopKBestValue(RowGroup & row_group, const IColumn & column) const
 {
     if (column.empty() || row_group.top_k_best_value_is_final)
@@ -1023,39 +1003,17 @@ void Reader::updateTopKBestValue(RowGroup & row_group, const IColumn & column) c
 
     /// The same comparison the sorting transforms use, so "best" means "sorts first".
     const auto & tracker = *format_filter_info->top_k_filter->threshold_tracker;
-    const int direction = tracker.getDirection();
-    const int nulls_direction = tracker.getNullsDirection();
-    const Collator * collator = tracker.getCollator().get();
-    auto compare = [&](const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row)
-    {
-        int res = collator ? lhs.compareAtWithCollation(lhs_row, rhs_row, rhs, nulls_direction, *collator)
-                           : lhs.compareAt(lhs_row, rhs_row, rhs, nulls_direction);
-        return direction * res;
-    };
-
-    std::optional<size_t> best_row;
-    if (!collator)
-        best_row = findTopKBestRowOfNumbers<
-            ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64, ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64,
-            ColumnDecimal<Decimal32>, ColumnDecimal<Decimal64>, ColumnDecimal<DateTime64>>(column, direction);
-    if (!best_row)
-    {
-        best_row = 0;
-        for (size_t row = 1; row < column.size(); ++row)
-            if (compare(column, row, column, *best_row) < 0)
-                best_row = row;
-    }
-
-    if (row_group.top_k_best_value && compare(column, *best_row, *row_group.top_k_best_value, 0) >= 0)
+    const size_t best_row = tracker.findBestRow(column);
+    if (row_group.top_k_best_value && tracker.compareRows(column, best_row, *row_group.top_k_best_value, 0) >= 0)
         return;
-    row_group.top_k_best_value = column.cut(*best_row, 1);
+    row_group.top_k_best_value = column.cut(best_row, 1);
 
     /// The statistics bound every row of the row group, so a best value equal to the bound cannot be improved.
     if (row_group.top_k_sort_column_range)
     {
         const Range & range = *row_group.top_k_sort_column_range;
         row_group.top_k_best_value_is_final
-            = (*row_group.top_k_best_value)[0] == (direction == 1 ? range.left : range.right);
+            = (*row_group.top_k_best_value)[0] == (tracker.getDirection() == 1 ? range.left : range.right);
     }
 }
 
@@ -5584,15 +5542,38 @@ static std::vector<ColumnsCache::MappedPtr> getCachedColumnChunkEntries( // STYL
 {
     const size_t num_rows = size_t(row_group.meta->num_rows);
     const size_t num_chunks = (num_rows + Reader::COLUMNS_CACHE_CHUNK_ROWS - 1) / Reader::COLUMNS_CACHE_CHUNK_ROWS;
-    if (num_chunks > Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP)
+    if (num_chunks == 0 || num_chunks > Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP)
         return {};
     const size_t first_stripe = row_group.row_group_idx * Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP;
-    auto entries = without_access
-        ? cache.getManyWithoutAccess(identity, first_stripe, first_stripe + num_chunks)
-        : cache.getMany(identity, first_stripe, first_stripe + num_chunks);
-    for (size_t chunk = 0; chunk < entries.size(); ++chunk)
-        if (!entries[chunk] || entries[chunk]->rows != std::min(Reader::COLUMNS_CACHE_CHUNK_ROWS, num_rows - chunk * Reader::COLUMNS_CACHE_CHUNK_ROWS))
+    const auto get_entries = [&](size_t first_chunk, size_t end_chunk)
+    {
+        return without_access
+            ? cache.getManyWithoutAccess(identity, first_stripe + first_chunk, first_stripe + end_chunk)
+            : cache.getMany(identity, first_stripe + first_chunk, first_stripe + end_chunk);
+    };
+    const auto is_whole_chunk = [&](const ColumnsCache::MappedPtr & entry, size_t chunk)
+    {
+        return entry && entry->rows == std::min(Reader::COLUMNS_CACHE_CHUNK_ROWS, num_rows - chunk * Reader::COLUMNS_CACHE_CHUNK_ROWS);
+    };
+
+    /// The first chunk is looked up alone, and the other ones only if it is there: a column that is not in the cache
+    /// costs one lookup per row group instead of a batch of one lookup per chunk. The reader looks up the columns of
+    /// all the row groups of the file before it reads any of them, including the row groups that the dictionary or
+    /// the bloom filter then skip, and these are never in the cache.
+    auto entries = get_entries(0, 1);
+    if (!is_whole_chunk(entries[0], 0))
+        return {};
+    if (num_chunks == 1)
+        return entries;
+
+    auto next_entries = get_entries(1, num_chunks);
+    entries.reserve(num_chunks);
+    for (size_t i = 0; i < next_entries.size(); ++i)
+    {
+        if (!is_whole_chunk(next_entries[i], i + 1))
             return {};
+        entries.push_back(std::move(next_entries[i]));
+    }
     return entries;
 }
 
@@ -5608,12 +5589,15 @@ static VectorWithMemoryTracking<ColumnPtr> getCachedColumnChunks(ColumnsCache & 
 }
 
 /// The number of values in the largest of the dictionaries that the chunks of the column of the row group in the
-/// cache are encoded with in the file, see `ColumnsCacheEntry::dictionary_size`. It is 0 if the chunks are not all
-/// in the cache, or if one of them is encoded without a dictionary. The entries are not touched.
-static size_t getCachedColumnDictionarySize(ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group)
+/// cache are encoded with in the file, see `ColumnsCacheEntry::dictionary_size`. It is 0 if one of the chunks is
+/// encoded without a dictionary, and nothing if the chunks are not all in the cache. The entries are not touched.
+static std::optional<size_t> getCachedColumnDictionarySize(ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group)
 {
+    const auto entries = getCachedColumnChunkEntries(cache, identity, row_group, /*without_access=*/ true);
+    if (entries.empty())
+        return std::nullopt;
     size_t max_dictionary_size = 0;
-    for (const auto & entry : getCachedColumnChunkEntries(cache, identity, row_group, /*without_access=*/ true))
+    for (const auto & entry : entries)
     {
         if (entry->dictionary_size == 0)
             return 0;
@@ -5749,23 +5733,29 @@ void Reader::initColumnsCache()
                 /// The step is not run in a row group that its condition passes as a whole.
                 /// The entries are looked at without an access: a query that leaves them in the cache unread must
                 /// neither keep them from eviction nor make them look used.
+                bool is_in_cache = true;
                 if (idx == dictionary_step_column_idx
                     && !(row_group.filter_passes_all_rows && steps.back().is_query_filter)
                     && !row_group.columns[info.primitive_start].need_null_map)
                 {
-                    const size_t dictionary_size = getCachedColumnDictionarySize(cache, identity, row_group);
-                    if (dictionary_size != 0
-                        && dictionary_size * COLUMNS_CACHE_MIN_ROWS_PER_DICTIONARY_VALUE
+                    const std::optional<size_t> dictionary_size = getCachedColumnDictionarySize(cache, identity, row_group);
+                    if (dictionary_size && *dictionary_size != 0
+                        && *dictionary_size * COLUMNS_CACHE_MIN_ROWS_PER_DICTIONARY_VALUE
                             <= std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(row_group.meta->num_rows)))
                         continue;
+                    /// Not looked up again if it is not there.
+                    is_in_cache = dictionary_size.has_value();
                 }
 
-                auto chunks = getCachedColumnChunks(cache, identity, row_group);
-                if (!chunks.empty())
+                if (is_in_cache)
                 {
-                    serveFromColumnsCache(row_group, idx, std::move(chunks));
-                    ++hits;
-                    continue;
+                    auto chunks = getCachedColumnChunks(cache, identity, row_group);
+                    if (!chunks.empty())
+                    {
+                        serveFromColumnsCache(row_group, idx, std::move(chunks));
+                        ++hits;
+                        continue;
+                    }
                 }
                 ++misses;
             }
