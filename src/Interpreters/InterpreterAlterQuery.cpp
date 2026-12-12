@@ -492,7 +492,6 @@ std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments,
     LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
 
     /// Here instead of in `runCommandSegments`, which this path skips; the caller holds the share lock.
-    const auto metadata_snapshot = table->getInMemoryMetadataPtr(context, true);
     rewriteDateTimeLiteralsInMutations(mutation_commands, table, metadata_snapshot, context);
 
     BlockIO res;
