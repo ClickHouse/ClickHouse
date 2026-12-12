@@ -86,6 +86,7 @@
 #endif
 
 #include <fmt/ranges.h>
+#include <base/scope_guard.h>
 #include <base/sleep.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
@@ -833,7 +834,8 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     bool count_in_one_chunk_,
     LazyObjectStorageFileRegistryPtr lazy_row_index_registry_,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
-    std::shared_ptr<ThreadPool> shared_create_reader_pool_)
+    std::shared_ptr<ThreadPool> shared_create_reader_pool_,
+    ReadersAheadPtr readers_ahead_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , storage_id(storage_id_)
     , name(std::move(name_))
@@ -861,6 +863,7 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     , file_iterator(file_iterator_)
     , schema_cache(StorageObjectStorage::getSchemaCache(context_, configuration->getTypeName()))
     , create_reader_scheduler(threadPoolCallbackRunnerUnsafe<ReaderHolder>(*create_reader_pool, ThreadName::READER_POOL))
+    , readers_ahead(readers_ahead_ ? std::move(readers_ahead_) : std::make_shared<ReadersAhead>())
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
 {
     if (format_filter_info && format_filter_info->condition_hash)
@@ -877,11 +880,12 @@ StorageObjectStorageSource::~StorageObjectStorageSource()
 {
     LOG_DEBUG(log, "Source finished: files_read={}", total_files_read);
     /// An in-flight reader task captures `this`, so it must not outlive the source. A shared pool
-    /// also serves other sources, so wait on this source's own task instead.
+    /// also serves other sources, so wait on this source's own tasks instead: the ones whose readers
+    /// nobody took. A source that took a reader has waited for it.
     if (owns_create_reader_pool)
         create_reader_pool->wait();
-    else if (reader_future.valid())
-        reader_future.wait();
+    removeReadersCreatedAhead();
+    stopReading();
 
     try
     {
@@ -1484,14 +1488,131 @@ void StorageObjectStorageSource::lazyInitialize()
     if (initialized)
         return;
 
-    reader = createReader();
+    reader = takeNextReader(/*created_ahead_first=*/ false);
     if (reader)
     {
+        startReading();
         ++total_files_read;
         addTotalRowsApproxFromMetadata(*reader.getObjectInfo());
-        reader_future = createReaderAsync();
+        createReaderAhead();
     }
     initialized = true;
+}
+
+void StorageObjectStorageSource::startReading()
+{
+    if (is_counted_as_reading)
+        return;
+
+    std::lock_guard lock(readers_ahead->mutex);
+    readers_ahead->sources_reading.fetch_add(1, std::memory_order_relaxed);
+    is_counted_as_reading = true;
+}
+
+void StorageObjectStorageSource::stopReading()
+{
+    if (!is_counted_as_reading)
+        return;
+
+    std::lock_guard lock(readers_ahead->mutex);
+    readers_ahead->sources_reading.fetch_sub(1, std::memory_order_relaxed);
+    is_counted_as_reading = false;
+}
+
+void StorageObjectStorageSource::createReaderAhead()
+{
+    /// Called for every chunk, so it is checked without the mutex first.
+    if (readers_ahead->no_more_files.load(std::memory_order_relaxed)
+        || is_creating_reader_ahead.load(std::memory_order_relaxed)
+        || readers_ahead->num_readers.load(std::memory_order_relaxed) >= readers_ahead->sources_reading.load(std::memory_order_relaxed))
+        return;
+
+    /// Even if task is finished the thread may be not freed in pool.
+    /// So wait until it will be freed before scheduling a new task.
+    /// Skipped for a shared pool: that would serialize the other sources using it.
+    if (owns_create_reader_pool)
+        create_reader_pool->wait();
+
+    std::lock_guard lock(readers_ahead->mutex);
+    if (readers_ahead->readers.size() >= readers_ahead->sources_reading.load(std::memory_order_relaxed))
+        return;
+
+    /// Under the mutex: a source that finds no file in the iterator after the task has taken the last one
+    /// finds the reader here. The place for the reader is made before the task is scheduled: a task
+    /// whose reader is not there would not be waited for, see the destructor.
+    auto & entry = readers_ahead->readers.emplace_back();
+    entry.creator = this;
+    is_creating_reader_ahead.store(true, std::memory_order_relaxed);
+    try
+    {
+        entry.reader = createReaderAsync();
+    }
+    catch (...)
+    {
+        is_creating_reader_ahead.store(false, std::memory_order_relaxed);
+        readers_ahead->readers.pop_back();
+        throw;
+    }
+    readers_ahead->num_readers.store(readers_ahead->readers.size(), std::memory_order_relaxed);
+}
+
+StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::takeNextReader(bool created_ahead_first)
+{
+    ReaderHolder result;
+    if (created_ahead_first)
+        result = takeReaderCreatedAhead();
+    if (!result && !readers_ahead->no_more_files.load(std::memory_order_relaxed))
+        result = createReader();
+    /// The readers created ahead, also the ones created in the meantime, may have taken the last files
+    /// of the iterator.
+    if (!result)
+        result = takeReaderCreatedAhead();
+    return result;
+}
+
+StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::takeReaderCreatedAhead()
+{
+    /// A cancelled source does not wait for the readers one after another.
+    while (!isCancelled())
+    {
+        std::future<ReaderHolder> future;
+        {
+            std::lock_guard lock(readers_ahead->mutex);
+            if (readers_ahead->readers.empty())
+                return {};
+
+            future = std::move(readers_ahead->readers.front().reader);
+            readers_ahead->readers.pop_front();
+            readers_ahead->num_readers.store(readers_ahead->readers.size(), std::memory_order_relaxed);
+        }
+
+        if (auto result = future.get())
+            return result;
+        /// The iterator had no file for this one, but may have had one for a reader that was created after it.
+    }
+    return {};
+}
+
+void StorageObjectStorageSource::removeReadersCreatedAhead()
+{
+    while (true)
+    {
+        std::future<ReaderHolder> future;
+        {
+            std::lock_guard lock(readers_ahead->mutex);
+            auto it = std::find_if(
+                readers_ahead->readers.begin(), readers_ahead->readers.end(),
+                [this](const ReadersAhead::Entry & entry) { return entry.creator == this; });
+            if (it == readers_ahead->readers.end())
+                return;
+
+            future = std::move(it->reader);
+            readers_ahead->readers.erase(it);
+            readers_ahead->num_readers.store(readers_ahead->readers.size(), std::memory_order_relaxed);
+        }
+        if (future.valid())
+            future.wait();
+    }
 }
 
 void StorageObjectStorageSource::onFinish()
@@ -1511,6 +1632,8 @@ Chunk StorageObjectStorageSource::generate()
                 reader.cancel();
             break;
         }
+
+        createReaderAhead();
 
         Chunk chunk;
         if (reader.pull(chunk))
@@ -1799,10 +1922,9 @@ Chunk StorageObjectStorageSource::generate()
 
         total_rows_in_file = 0;
 
-        chassert(reader_future.valid());
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ObjectStorageReaderWaitMicroseconds);
-            reader = reader_future.get();
+            reader = takeNextReader(/*created_ahead_first=*/ true);
         }
         current_file_index.reset();
 
@@ -1811,15 +1933,10 @@ Chunk StorageObjectStorageSource::generate()
 
         ++total_files_read;
         addTotalRowsApproxFromMetadata(*reader.getObjectInfo());
-
-        /// Even if task is finished the thread may be not freed in pool.
-        /// So wait until it will be freed before scheduling a new task.
-        /// Skipped for a shared pool: that would serialize the other sources using it.
-        if (owns_create_reader_pool)
-            create_reader_pool->wait();
-        reader_future = createReaderAsync();
+        createReaderAhead();
     }
 
+    stopReading();
     return {};
 }
 
@@ -1859,7 +1976,9 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
 
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format)
 {
-    return createReader(
+    /// One at a time: a task of the source may be creating a reader ahead, with the same members.
+    std::lock_guard lock(create_reader_mutex);
+    auto result = createReader(
         0,
         storage_id,
         query_condition_cache_table_id,
@@ -1878,6 +1997,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         count_in_one_chunk,
         top_k_query_condition_cache_key,
         prefetch_input_format);
+
+    if (!result)
+        readers_ahead->no_more_files.store(true, std::memory_order_relaxed);
+    return result;
 }
 
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(
@@ -2993,7 +3116,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
 std::future<StorageObjectStorageSource::ReaderHolder> StorageObjectStorageSource::createReaderAsync()
 {
-    return create_reader_scheduler([=, this] { return createReader(/* prefetch_input_format */ true); }, Priority{});
+    return create_reader_scheduler([=, this]
+    {
+        SCOPE_EXIT({ is_creating_reader_ahead.store(false, std::memory_order_relaxed); });
+        return createReader(/* prefetch_input_format */ true);
+    }, Priority{});
 }
 
 ObjectMetadata getObjectMetadataForRead(const IObjectStorage & object_storage, const RelativePathWithMetadata & object, bool with_tags)
