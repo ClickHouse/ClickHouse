@@ -17,31 +17,29 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+bool ASTShowTablesQuery::hasSecretParts() const
+{
+    return (where_expression && where_expression->hasSecretParts())
+        || (limit_length && limit_length->hasSecretParts())
+        || childrenHaveSecretParts();
+}
+
 ASTPtr ASTShowTablesQuery::clone() const
 {
     auto res = make_intrusive<ASTShowTablesQuery>(*this);
     res->children.clear();
-    res->from = nullptr;
-    res->where_expression.reset();
-    res->limit_length.reset();
-
-    /// In the order of `ParserShowTablesQuery`, so that the clone has the same tree hash.
     if (from)
         res->set(res->from, from->clone());
+
+    /// `where_expression` and `limit_length` are not children: the parser puts them into the
+    /// members only. Do not leave them shared with the source.
     if (where_expression)
-        res->set(res->where_expression, where_expression->clone());
+        res->where_expression = where_expression->clone();
     if (limit_length)
-        res->set(res->limit_length, limit_length->clone());
+        res->limit_length = limit_length->clone();
 
     cloneOutputOptions(*res);
     return res;
-}
-
-void ASTShowTablesQuery::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
-{
-    f(&from, nullptr);
-    f(nullptr, &where_expression);
-    f(nullptr, &limit_length);
 }
 
 void ASTShowTablesQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
@@ -69,9 +67,12 @@ void ASTShowTablesQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_al
     update_string(cluster_str);
     update_string(like);
 
-    /// The expressions are children and are hashed as such; their presence tells which child is which.
     hash_state.update(where_expression != nullptr);
+    if (where_expression)
+        where_expression->updateTreeHash(hash_state, ignore_aliases);
     hash_state.update(limit_length != nullptr);
+    if (limit_length)
+        limit_length->updateTreeHash(hash_state, ignore_aliases);
 
     ASTQueryWithOutput::updateTreeHashImpl(hash_state, ignore_aliases);
 }
@@ -241,9 +242,9 @@ void ASTShowTablesQuery::readJSON(const Poco::JSON::Object & json)
     auto from_child = r.readChildOfType<ASTIdentifier>("from");
     if (from_child)
         set(from, from_child);
-    /// As `ParserShowTablesQuery` does, they are added to `children` after the database.
-    set(where_expression, r.readChild("where_expression"));
-    set(limit_length, r.readChild("limit_length"));
+    /// These are member-only in parser-produced ASTs and are hashed explicitly in updateTreeHashImpl.
+    where_expression = r.readChild("where_expression");
+    limit_length = r.readChild("limit_length");
 
     /// Restore output options inherited from `ASTQueryWithOutput` through the shared helper so
     /// the validation of their interdependencies stays in one place instead of diverging from

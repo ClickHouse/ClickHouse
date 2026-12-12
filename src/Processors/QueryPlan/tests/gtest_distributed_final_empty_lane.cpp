@@ -1,5 +1,4 @@
 #include <gtest/gtest.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
@@ -30,7 +29,7 @@ StorageMetadataPtr makeMetadata(ContextPtr context)
     StorageInMemoryMetadata metadata;
 
     ColumnsDescription columns;
-    columns.add(ColumnDescription("k", DB::make_intrusive<DataTypeUInt64>()));
+    columns.add(ColumnDescription("k", std::make_shared<DataTypeUInt64>()));
     metadata.setColumns(columns);
 
     ASTPtr order_by_ast = make_intrusive<ASTIdentifier>("k");
@@ -56,7 +55,7 @@ TEST(BuildDistributedFinalPipe, SkipsEmptyMergeLanes)
     auto metadata = makeMetadata(context);
 
     auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "k")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "k")});
 
     auto read_lane = [&](const RangesInDataPartsDescription & marks) -> Pipe
     {
@@ -67,7 +66,7 @@ TEST(BuildDistributedFinalPipe, SkipsEmptyMergeLanes)
 
     /// A single empty merge lane: the whole task produces nothing.
     {
-        VectorWithMemoryTracking<DistributedReadBucket> lanes;
+        std::vector<DistributedReadBucket> lanes;
         lanes.push_back({/*marks=*/ {}, /*needs_merge=*/ true, /*borders=*/ {}, /*index=*/ 0});
 
         std::optional<ActionsDAG> out_projection;
@@ -88,7 +87,7 @@ TEST(BuildDistributedFinalPipe, SkipsEmptyMergeLanes)
         RangesInDataPartsDescription non_empty_marks;
         non_empty_marks.push_back(std::move(part_marks));
 
-        VectorWithMemoryTracking<DistributedReadBucket> lanes;
+        std::vector<DistributedReadBucket> lanes;
         lanes.push_back({/*marks=*/ {}, /*needs_merge=*/ true, /*borders=*/ {}, /*index=*/ 0});
         lanes.push_back({std::move(non_empty_marks), /*needs_merge=*/ true, /*borders=*/ {}, /*index=*/ 0});
 

@@ -1,3 +1,4 @@
+SET enable_analyzer = 1;
 
 --These tests just need to run, dont care about output
 SELECT 'Test repeated alias for literal as 2nd arg to IN operator:';
@@ -57,8 +58,3 @@ ALTER ROW POLICY p0 ON t0 USING (1 AS a); -- { clientError SYNTAX_ERROR }
 
 CREATE ROW POLICY p0 ON t0 WITH CHECK (1 AS a); -- { clientError SYNTAX_ERROR }
 ALTER ROW POLICY p0 ON t0 WITH CHECK (1 AS a); -- { clientError SYNTAX_ERROR }
-
-SELECT 'Test that the formatted query can be longer than max_query_size:';
-SET max_query_size = 1000;
-SELECT (((('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' BETWEEN 'a' AND 'b') BETWEEN 0 AND 1) BETWEEN 0 AND 1) BETWEEN 0 AND 1);
-SELECT (((('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' NOT BETWEEN 'b' AND 'c') NOT BETWEEN 2 AND 3) NOT BETWEEN 2 AND 3) NOT BETWEEN 2 AND 3);

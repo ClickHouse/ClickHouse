@@ -20,7 +20,7 @@ constexpr size_t NUM_GRANULES = 3;
 
 DataTypePtr vectorType()
 {
-    return DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeFloat32>());
+    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
 }
 
 SerializationPtr quantizedSerialization()

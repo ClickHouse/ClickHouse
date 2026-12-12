@@ -57,39 +57,17 @@ public:
         return std::make_shared<FunctionArrayIntersect>(name, mode, std::move(context));
     }
 
-    [[nodiscard]] String getName() const override { return function_name; }
+    String getName() const override { return function_name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    /// `arrayIntersect` uses `mostSubtype` to narrow the element types so that
-    /// the same value can fit in every input array. `arrayUnion` and
-    /// `arraySymmetricDifference` widen instead via `leastSupertype`.
-    /// The signature is documentation-only: `arrayUnion` additionally rejects mixing
-    /// `Decimal` with non-`Decimal` elements, which `leastSupertype` accepts, so both
-    /// entry points resolve through the handwritten `getReturnTypeImpl` below.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        if (mode == ArraySetMode::Intersect)
-            return "(Array(T), ...) -> Array(mostSubtype(T, ...))";
-        return "(Array(T), ...) -> Array(leastSupertype(T, ...))";
-    }
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override;
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override;
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        DataTypes types;
-        types.reserve(arguments.size());
-        for (const auto & argument : arguments)
-            types.push_back(argument.type);
-        return getReturnTypeImpl(types);
-    }
-
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
-
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
 private:
     const char * function_name;
@@ -111,9 +89,9 @@ private:
         struct UnpackedArray
         {
             bool is_const = false;
-            std::optional<NullMapView> null_map;
-            std::optional<NullMapView> overflow_mask;
-            std::optional<ColumnArray::ColumnOffsets::ContainerView> offsets;
+            const NullMap * null_map = nullptr;
+            const NullMap * overflow_mask = nullptr;
+            const ColumnArray::ColumnOffsets::Container * offsets = nullptr;
             const IColumn * nested_column = nullptr;
 
         };
@@ -126,7 +104,7 @@ private:
 
     /// Cast column to data_type removing nullable if data_type hasn't.
     /// It's expected that column can represent data_type after removing some NullMap's.
-    [[nodiscard]] ColumnPtr castRemoveNullable(const ColumnPtr & column, const DataTypePtr & data_type) const;
+    ColumnPtr castRemoveNullable(const ColumnPtr & column, const DataTypePtr & data_type) const;
 
     struct CastArgumentsResult
     {
@@ -179,7 +157,6 @@ DataTypePtr FunctionArrayIntersect::getReturnTypeImpl(const DataTypes & argument
     nested_types.reserve(arguments.size());
 
     bool has_nothing = false;
-    bool has_only_null = false;
     DataTypePtr has_decimal_type = nullptr;
     DataTypePtr has_non_decimal_type = nullptr;
 
@@ -204,11 +181,6 @@ DataTypePtr FunctionArrayIntersect::getReturnTypeImpl(const DataTypes & argument
                 break;
             }
         }
-        else if (mode == ArraySetMode::Intersect && nested_type->onlyNull())
-        {
-            /// An array of `NULL`s, such as the literal `[NULL]`, holds no value to narrow the common type with.
-            has_only_null = true;
-        }
         else
         {
             nested_types.push_back(nested_type);
@@ -232,24 +204,15 @@ DataTypePtr FunctionArrayIntersect::getReturnTypeImpl(const DataTypes & argument
 
     DataTypePtr result_type;
 
-    // If any DataTypeNothing in ArrayModeIntersect or all arrays are DataTypeNothing
-    if (has_nothing || (nested_types.empty() && !has_only_null))
-        result_type = make_intrusive<DataTypeNothing>();
+    // If any DataTypeNothing in ArrayModeIntersect or all arrays in ArrayModeUnion are DataTypeNothing
+    if (has_nothing || nested_types.empty())
+        result_type = std::make_shared<DataTypeNothing>();
     else if (mode == ArraySetMode::Intersect)
-    {
-        if (nested_types.empty())
-            result_type = makeNullable(make_intrusive<DataTypeNothing>());
-        else
-            result_type = getMostSubtype(nested_types, true);
-
-        /// Only `NULL` can be common with an array of `NULL`s, and the other arguments' common type may not hold it.
-        if (has_only_null && !canContainNull(*result_type))
-            result_type = make_intrusive<DataTypeNothing>();
-    }
+        result_type = getMostSubtype(nested_types, true);
     else
         result_type = getLeastSupertype(nested_types);
 
-    return make_intrusive<DataTypeArray>(result_type);
+    return std::make_shared<DataTypeArray>(result_type);
 }
 
 ColumnPtr FunctionArrayIntersect::castRemoveNullable(const ColumnPtr & column, const DataTypePtr & data_type) const
@@ -329,7 +292,7 @@ FunctionArrayIntersect::CastArgumentsResult FunctionArrayIntersect::castColumns(
     if (is_numeric_or_string)
     {
         auto type_nullable_nested = makeNullable(type_nested);
-        nullable_return_type = make_intrusive<DataTypeArray>(type_nullable_nested);
+        nullable_return_type = std::make_shared<DataTypeArray>(type_nullable_nested);
     }
 
     const bool nested_is_nullable = type_nested->isNullable();
@@ -420,14 +383,14 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
             if (!arg.is_const)
                 all_const = false;
 
-            arg.offsets = argument_column_array->getOffsets();
+            arg.offsets = &argument_column_array->getOffsets();
             arg.nested_column = &argument_column_array->getData();
 
             initial_column = &typeid_cast<const ColumnArray &>(*initial_column).getData();
 
             if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(arg.nested_column))
             {
-                arg.null_map = column_nullable->getNullMapData();
+                arg.null_map = &column_nullable->getNullMapData();
                 arg.nested_column = &column_nullable->getNestedColumn();
             }
 
@@ -457,7 +420,7 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
                             {initial_column->getPtr(), nested_init_type, ""},
                             not_equals_func);
 
-                    arg.overflow_mask = typeid_cast<const ColumnUInt8 &>(*removeNullable(overflow_mask)).getData();
+                    arg.overflow_mask = &typeid_cast<const ColumnUInt8 &>(*removeNullable(overflow_mask)).getData();
                     arrays.column_holders.emplace_back(std::move(overflow_mask));
                 }
             }
@@ -504,13 +467,7 @@ ColumnPtr FunctionArrayIntersect::executeImpl(const ColumnsWithTypeAndName & arg
     DataTypes data_types;
     data_types.reserve(num_args);
     for (size_t i = 0; i < num_args; ++i)
-    {
-        /// Skip arrays of `NULL`s as `getReturnTypeImpl` does, unless the result is one.
-        if (mode == ArraySetMode::Intersect && !nested_return_type->onlyNull()
-            && typeid_cast<const DataTypeArray &>(*arguments[i].type).getNestedType()->onlyNull())
-            continue;
         data_types.push_back(arguments[i].type);
-    }
 
     DataTypePtr return_type_with_nulls;
     if (mode == ArraySetMode::Intersect)
@@ -742,8 +699,8 @@ ColumnPtr FunctionArrayIntersect::execute(const UnpackedArrays & arrays, Mutable
             auto process_elements = [&]<bool fill_map>()
             {
                 const ColumnType * column = columns[arg_num];
-                std::optional<NullMapView> arg_null_map = arg.null_map;
-                std::optional<NullMapView> arg_overflow_mask = arg.overflow_mask;
+                const NullMap * arg_null_map = arg.null_map;
+                const NullMap * arg_overflow_mask = arg.overflow_mask;
                 const size_t counter = arg_index;
                 const size_t begin = prev_off[arg_num];
                 const size_t end = off;

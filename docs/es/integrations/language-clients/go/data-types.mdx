@@ -4,7 +4,7 @@ keywords: ['clickhouse', 'go', 'golang', 'tipos', 'tipos de datos', 'tipos compl
 description: 'Correspondencias de tipos en Go y compatibilidad con tipos complejos en clickhouse-go.'
 slug: /integrations/language-clients/go/data-types
 title: 'Tipos de datos'
-doc_type: 'reference'
+doc_type: 'referencia'
 ---
 
 ## Conversiones de tipos {#type-conversions}
@@ -26,10 +26,10 @@ El cliente de Go para ClickHouse admite los tipos de fecha y fecha-hora `Date`, 
 El tratamiento de la información de zona horaria depende del tipo de ClickHouse y de si el valor se inserta o se lee:
 
 * **DateTime/DateTime64**
-  * En el momento de **inserción**, el valor se envía a ClickHouse en formato de marca temporal Unix. Si no se proporciona ninguna zona horaria, el cliente asumirá la zona horaria local del cliente. `time.Time{}` o `sql.NullTime` se convertirán a epoch en consecuencia.
+  * En el momento de **insert**, el valor se envía a ClickHouse en formato de marca temporal Unix. Si no se proporciona ninguna zona horaria, el cliente asumirá la zona horaria local del cliente. `time.Time{}` o `sql.NullTime` se convertirán a epoch en consecuencia.
   * En el momento de **select**, se usará la zona horaria de la columna, si está configurada, al devolver un valor `time.Time`. En caso contrario, se usará la zona horaria del servidor.
 * **Date/Date32**
-  * En el momento de **inserción**, la zona horaria de cualquier fecha se tiene en cuenta al convertir la fecha en una marca temporal Unix; es decir, se aplicará el desplazamiento de la zona horaria antes de almacenarla como fecha, ya que los tipos `Date` no tienen configuración regional en ClickHouse. Si esto no se especifica en un valor de cadena, se usará la zona horaria local.
+  * En el momento de **insert**, la zona horaria de cualquier fecha se tiene en cuenta al convertir la fecha en una marca temporal Unix; es decir, se aplicará el desplazamiento de la zona horaria antes de almacenarla como fecha, ya que los tipos `Date` no tienen configuración regional en ClickHouse. Si esto no se especifica en un valor de cadena, se usará la zona horaria local.
   * En el momento de **select**, las fechas que se lean en instancias `time.Time{}` o `sql.NullTime{}` se devolverán sin información de zona horaria.
 
 ### Tipos Time/Time64 {#timetime64-types}
@@ -631,9 +631,9 @@ fmt.Printf("col1=%v, col2=%v, col3=%v, col4=%v, col5=%v\n", col1, col2, col3, co
 
 ### Nullable {#nullable}
 
-El valor Nil de Go representa un NULL de ClickHouse. Puede usarse si un campo está declarado como Nullable. En el momento de inserción, se puede pasar Nil tanto para la versión normal como para la Nullable de una columna. En el primer caso, se conservará el valor predeterminado del tipo; por ejemplo, una cadena vacía para cadena. En la versión Nullable, se almacenará un valor NULL en ClickHouse.
+El valor Nil de Go representa un NULL de ClickHouse. Puede usarse si un campo está declarado como Nullable. En el momento de insert, se puede pasar Nil tanto para la versión normal como para la Nullable de una columna. En el primer caso, se conservará el valor predeterminado del tipo; por ejemplo, una cadena vacía para string. En la versión Nullable, se almacenará un valor NULL en ClickHouse.
 
-Al escanear, el usuario debe pasar un puntero a un tipo que admita nil, por ejemplo, *string, para poder representar el valor nil de un campo Nullable. En el ejemplo siguiente, col1, que es un Nullable(String), recibe por tanto un **string. Esto permite representar nil. Al escanear un NULL en un destino que no puede representar nil, como *int64, se devuelve el error &quot;converting NULL to *int64 is unsupported&quot;. Los tipos que implementan `sql.Scanner` gestionan NULL mediante su propio `Scan(nil)`.
+Al escanear, el usuario debe pasar un puntero a un tipo que admita nil, por ejemplo, *string, para poder representar el valor nil de un campo Nullable. En el ejemplo siguiente, col1, que es un Nullable(String), recibe por tanto un **string. Esto permite representar nil.
 
 ```go
 if err = conn.Exec(ctx, `
@@ -785,12 +785,6 @@ fmt.Printf("Col1: %v, Col2: %v\n", col1, col2)
 ```
 
 [Ejemplo completo](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/bfloat16.go)
-
-### JSON y Dynamic {#json-dynamic}
-
-Con el formato Native V1 heredado, el controlador devuelve un error de decodificación si las rutas de `JSON` superan `max_dynamic_paths` y usan almacenamiento compartido, o si un valor `Dynamic` usa almacenamiento `SharedVariant`. Esto incluye los valores `Dynamic` dentro de columnas `JSON`. El error puede producirse tanto con el transporte Native como con el HTTP.
-
-En ClickHouse 25.6 y versiones posteriores, para leer estos valores, establezca `output_format_native_use_flattened_dynamic_and_json_serialization=1` en `Options.Settings` o en la propia consulta. En el caso de un usuario con `readonly=1`, un administrador puede activar este parámetro de configuración en el perfil de configuración del usuario. En servidores con versiones anteriores, use `CAST(json_column AS String)` para leer `JSON` como un `string` de Go, o convierta los valores `Dynamic` a un tipo concreto en la consulta. ClickHouse 24.10 y versiones posteriores también admiten `output_format_native_write_json_as_string=1` para columnas `JSON`.
 
 ### QBit {#qbit}
 

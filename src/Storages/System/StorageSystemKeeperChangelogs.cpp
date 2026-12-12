@@ -23,19 +23,19 @@ ColumnsDescription StorageSystemKeeperChangelogs::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"from_log_index", make_intrusive<DataTypeUInt64>(), "First Raft log index in the file (inclusive)."},
-        {"to_log_index", make_intrusive<DataTypeUInt64>(), "Last Raft log index covered by the filename (inclusive). For the active file this is the rotation target and may be ahead of last_entry_index."},
-        {"last_entry_index", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "Highest log index actually appended to this file. NULL if the active file has not received any entries yet or the file is broken."},
-        {"path", make_intrusive<DataTypeString>(), "File path on the disk."},
-        {"disk_name", make_intrusive<DataTypeString>(), "Name of the disk holding the file."},
-        {"size_bytes", make_intrusive<DataTypeUInt64>(), "Size of the file on disk."},
-        {"modification_time", make_intrusive<DataTypeDateTime>(), "Last modification time of the file."},
+        {"from_log_index", std::make_shared<DataTypeUInt64>(), "First Raft log index in the file (inclusive)."},
+        {"to_log_index", std::make_shared<DataTypeUInt64>(), "Last Raft log index covered by the filename (inclusive). For the active file this is the rotation target and may be ahead of last_entry_index."},
+        {"last_entry_index", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Highest log index actually appended to this file. NULL if the active file has not received any entries yet or the file is broken."},
+        {"path", std::make_shared<DataTypeString>(), "File path on the disk."},
+        {"disk_name", std::make_shared<DataTypeString>(), "Name of the disk holding the file."},
+        {"size_bytes", std::make_shared<DataTypeUInt64>(), "Size of the file on disk."},
+        {"modification_time", std::make_shared<DataTypeDateTime>(), "Last modification time of the file."},
         {"is_compressed", DataTypeFactory::instance().get("Bool"), "File payload is zstd-compressed."},
         {"active", DataTypeFactory::instance().get("Bool"), "This file is currently being appended to."},
         {"is_broken", DataTypeFactory::instance().get("Bool"), "Trailing record was found corrupted at startup."},
     };
 
-    ColumnDescription entries_alias("entries", make_intrusive<DataTypeUInt64>());
+    ColumnDescription entries_alias("entries", std::make_shared<DataTypeUInt64>());
     entries_alias.default_desc.kind = ColumnDefaultKind::Alias;
     const String alias_expression = "ifNull(last_entry_index - from_log_index + 1, 0)";
     ParserExpression expression_parser;

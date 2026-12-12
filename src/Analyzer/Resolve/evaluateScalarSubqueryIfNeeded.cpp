@@ -23,10 +23,9 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
-#include <Access/EnabledQuota.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/ProcessList.h>
+#include <Interpreters/ProcessorsProfileLog.h>
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
@@ -98,9 +97,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                                 || (union_node != nullptr && union_node->isCorrelated());
     if (is_correlated_subquery)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot evaluate correlated scalar subquery");
-
-    /// The subquery is executed now, so decide here whether its replaced tables read with parallel replicas.
-    restoreReplacedTableStoragesIfNeeded(node);
 
     auto & context = scope.context;
 
@@ -251,7 +247,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 makeUniqueColumnNamesInBlock(block);
                 block = Block({{
                         ColumnTuple::create(block.getColumns()),
-                        make_intrusive<DataTypeTuple>(block.getDataTypes(), block.getNames()),
+                        std::make_shared<DataTypeTuple>(block.getDataTypes(), block.getNames()),
                         "tuple"
                     }});
             }
@@ -284,19 +280,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             BlockIO io;
             auto & query_plan = interpreter->getQueryPlan();
             bool skip_execution_for_exists = false;
-
-            /// A scalar subquery is executed during the analysis of the query, before the quotas of the query are checked,
-            /// so an exhausted quota over profile events is checked here, before the subquery consumes any resources.
-            /// The query plan has been built above, so `ignoreQuota` is known (e.g. for exempt tables in `system`).
-            /// The query is then charged with what the subquery consumes even if it is exempt itself (see
-            /// `QueryStatus::executed_non_exempt_scalar_subquery`).
-            if (!interpreter->ignoreQuota())
-            {
-                if (auto quota = subquery_context->getQuota())
-                    quota->checkExceededProfileEvents(subquery_context->getNormalizedQueryHash());
-                if (auto process_list_elem = subquery_context->getProcessListElement())
-                    process_list_elem->markNonExemptScalarSubqueryExecuted();
-            }
 
             if (execute_for_exists)
             {
@@ -344,13 +327,13 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             {
                 DataTypePtr type;
                 if (execute_for_exists)
-                    type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
+                    type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
                 else
                 {
                     const auto & sample_block = interpreter->getSampleBlock();
                     auto types = sample_block->getDataTypes();
                     if (types.size() != 1)
-                        types = {make_intrusive<DataTypeTuple>(types)};
+                        types = {std::make_shared<DataTypeTuple>(types)};
 
                     type = types[0];
                     if (!type->isNullable())
@@ -386,24 +369,20 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
 
                 if (execute_for_exists)
                 {
-                    auto type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
+                    auto type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
                     auto scalar_column = type->createColumn();
                     scalar_column->insert(1);
                     scalar_block.insert({std::move(scalar_column), type, "exists"});
                 }
                 else
                 {
-                    /// Detach columns from the chunk so that the resulting block holds
-                    /// uniquely-owned columns. `wrap_with_nullable_or_tuple` calls
-                    /// `materializeBlock` (which goes through `IColumn::mutate` for
-                    /// `Const` / `LowCardinality` columns) and may construct a
-                    /// `ColumnTuple`, both of which require `use_count() == 1` for
-                    /// the inputs in debug/sanitizer builds.
-                    auto block = executor->getHeader().cloneWithColumns(chunk.detachColumns());
+                    auto block = executor->getHeader().cloneWithColumns(chunk.getColumns());
                     wrap_with_nullable_or_tuple(block);
                     scalar_block = std::move(block);
                 }
             }
+
+            logProcessorProfile(context, io.pipeline.getProcessors());
         }
 
         scalars_cache.emplace(node_with_hash, scalar_block);
@@ -465,7 +444,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
 
     std::string get_scalar_function_name = "__getScalar";
 
-    auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), make_intrusive<DataTypeString>());
+    auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), std::make_shared<DataTypeString>());
 
     auto get_scalar_function_node = std::make_shared<FunctionNode>(get_scalar_function_name);
     get_scalar_function_node->getArguments().getNodes().push_back(std::move(scalar_query_hash_constant_node));

@@ -195,8 +195,8 @@ StorageSystemJemallocSampledAllocations::StorageSystemJemallocSampledAllocations
 VirtualColumnsDescription StorageSystemJemallocSampledAllocations::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -204,30 +204,30 @@ ColumnsDescription StorageSystemJemallocSampledAllocations::getColumnsDescriptio
 {
     auto description = ColumnsDescription
     {
-        {"trace", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()),
+        {"trace", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()),
             "Addresses of the allocating backtrace, leaf frame first. Addresses inside the main ClickHouse binary are stored as "
             "offsets in it (same convention as `system.trace_log.trace`), and frames outside it are stored as 0. "
             "Empty if jemalloc could not unwind the stack. "
             "Symbolize with `addressToSymbol` and `demangle` (requires `allow_introspection_functions`)."},
-        {"age_ns", make_intrusive<DataTypeUInt64>(),
+        {"age_ns", std::make_shared<DataTypeUInt64>(),
             "Time in nanoseconds the allocation has been alive, relative to the moment the profile was flushed."},
-        {"size", make_intrusive<DataTypeUInt64>(),
+        {"size", std::make_shared<DataTypeUInt64>(),
             "Requested allocation size in bytes."},
-        {"usize", make_intrusive<DataTypeUInt64>(),
+        {"usize", std::make_shared<DataTypeUInt64>(),
             "Usable size in bytes, i.e. the size class the request was rounded up to."},
-        {"size_class", make_intrusive<DataTypeUInt16>(),
+        {"size_class", std::make_shared<DataTypeUInt16>(),
             "Index of the size class. Joins to `system.jemalloc_bins.index` for small size classes."},
-        {"arena", make_intrusive<DataTypeUInt32>(),
+        {"arena", std::make_shared<DataTypeUInt32>(),
             "Index of the arena the allocation was served from."},
-        {"thr_uid", make_intrusive<DataTypeUInt64>(),
+        {"thr_uid", std::make_shared<DataTypeUInt64>(),
             "jemalloc-internal unique id of the allocating thread."},
-        {"sample_interval", make_intrusive<DataTypeUInt64>(),
+        {"sample_interval", std::make_shared<DataTypeUInt64>(),
             "Average number of allocated bytes between samples, taken from the profile header. The same for all rows."},
     };
 
     description.setAliases({
-        {"alloc_time", make_intrusive<DataTypeDateTime>(), "now() - intDiv(age_ns, 1000000000)"},
-        {"weight", make_intrusive<DataTypeFloat64>(), "1 / (1 - exp(-usize / sample_interval))"},
+        {"alloc_time", std::make_shared<DataTypeDateTime>(), "now() - intDiv(age_ns, 1000000000)"},
+        {"weight", std::make_shared<DataTypeFloat64>(), "1 / (1 - exp(-usize / sample_interval))"},
     });
 
     return description;

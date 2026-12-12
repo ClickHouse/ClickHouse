@@ -24,7 +24,7 @@ workflow = Workflow.Config(
     secrets=SECRETS,
     enable_report=True,
     enable_cidb=False,
-    cron_schedules=["0 14 * * *"],
+    cron_schedules=["13 7 * * *"],
 )
 
 WORKFLOWS = [

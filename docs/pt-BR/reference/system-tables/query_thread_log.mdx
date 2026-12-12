@@ -69,7 +69,6 @@ Você pode usar a configuração [log&#95;queries&#95;probability](/pt-BR/refere
 * `authenticated_user` ([LowCardinality(String)](/pt-BR/reference/data-types/lowcardinality)) — Nome do usuário autenticado na sessão.
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/pt-BR/reference/data-types/enum)) — Interface pela qual a consulta foi iniciada, conforme informado pelo cliente. `Unknown` se a interface informada não for reconhecida por este servidor.
 * `is_secure` ([UInt8](/pt-BR/reference/data-types/int-uint)) — O sinalizador que indica se a conexão era segura.
-* `tls_sni` ([LowCardinality(String)](/pt-BR/reference/data-types/lowcardinality)) — O nome do servidor solicitado pelo cliente na extensão Server Name Indication (SNI) do handshake TLS. Indica qual nome do host o cliente usou para se dirigir ao servidor. Para uma consulta distribuída, é o valor da consulta inicial. Fica vazio se a conexão não for segura ou se o cliente não tiver enviado SNI.
 * `os_user` ([LowCardinality(String)](/pt-BR/reference/data-types/lowcardinality)) — nome de usuário do sistema operacional que está executando o clickhouse-client.
 * `client_hostname` ([LowCardinality(String)](/pt-BR/reference/data-types/lowcardinality)) — Hostname da máquina cliente na qual o `clickhouse-client` ou outro cliente TCP é executado.
 * `client_name` ([LowCardinality(String)](/pt-BR/reference/data-types/lowcardinality)) — O nome do clickhouse-client ou de outro cliente TCP.
@@ -81,14 +80,13 @@ Você pode usar a configuração [log&#95;queries&#95;probability](/pt-BR/refere
 * `script_query_number` ([UInt32](/pt-BR/reference/data-types/int-uint)) — Um número sequencial da consulta em um script com várias consultas.
 * `script_line_number` ([UInt32](/pt-BR/reference/data-types/int-uint)) — O número da linha em um script com várias consultas em que a consulta atual começa.
 * `http_method` ([Enum8(&#39;UNKNOWN&#39; = 0, &#39;GET&#39; = 1, &#39;POST&#39; = 2, &#39;OPTIONS&#39; = 3, &#39;PUT&#39; = 4, &#39;DELETE&#39; = 5, &#39;HEAD&#39; = 6)](/pt-BR/reference/data-types/enum)) — Método HTTP que iniciou a consulta. `UNKNOWN` se a consulta não chegou por HTTP ou se o método informado não é reconhecido por este servidor.
-* `http_host` ([LowCardinality(String)](/pt-BR/reference/data-types/lowcardinality)) — Cabeçalho HTTP `Host` enviado na consulta HTTP. Indica qual nome do host (e, possivelmente, qual porta) o cliente usou para acessar o servidor. Vazio se a consulta não chegou por HTTP.
 * `http_user_agent` ([LowCardinality(String)](/pt-BR/reference/data-types/lowcardinality)) — O cabeçalho UserAgent enviado na requisição HTTP.
-* `http_referer` ([String](/pt-BR/reference/data-types/string)) — Cabeçalho HTTP `Referer` enviado na consulta HTTP (contém o endereço absoluto ou parcial da página que fez a consulta).
-* `forwarded_for` ([String](/pt-BR/reference/data-types/string)) — Cabeçalho HTTP `X-Forwarded-For` enviado na consulta HTTP.
-* `quota_key` ([String](/pt-BR/reference/data-types/string)) — A &#39;chave de cota&#39; especificada na configuração de cotas.
-* `distributed_depth` ([UInt64](/pt-BR/reference/data-types/int-uint)) — Quantas vezes uma consulta foi encaminhada entre servidores.
-* `revision` ([UInt32](/pt-BR/reference/data-types/int-uint)) — Revisão do ClickHouse.
-* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/pt-BR/reference/data-types/map)) — ProfileEvents que medem diferentes métricas para esta thread. A descrição delas está disponível na tabela system.events.
+* `http_referer` ([String](/pt-BR/reference/data-types/string)) — cabeçalho HTTP `Referer` enviado na consulta HTTP (contém um endereço absoluto ou parcial da página que faz a consulta).
+* `forwarded_for` ([String](/pt-BR/reference/data-types/string)) — cabeçalho HTTP `X-Forwarded-For` enviado na consulta HTTP.
+* `quota_key` ([String](/pt-BR/reference/data-types/string)) — A &#39;chave de quota&#39; especificada na configuração de quotas.
+* `distributed_depth` ([UInt64](/pt-BR/reference/data-types/int-uint)) — Quantas vezes uma consulta foi encaminhada entre os servidores.
+* `revision` ([UInt32](/pt-BR/reference/data-types/int-uint)) — número de revisão do ClickHouse.
+* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/pt-BR/reference/data-types/map)) — `ProfileEvents` que medem diferentes métricas para esta thread. A descrição deles pode ser encontrada na tabela system.events.
 
 **Aliases:**
 

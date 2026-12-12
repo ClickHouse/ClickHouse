@@ -19,9 +19,9 @@ ColumnsDescription StorageSystemTableFunctions::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "Name of a table function."},
-        {"description", make_intrusive<DataTypeString>(), "Brief description of a table function."},
-        {"allow_readonly", make_intrusive<DataTypeUInt8>(), "Flag that indicated whether a readonly user may use this function."}
+        {"name", std::make_shared<DataTypeString>(), "Name of a table function."},
+        {"description", std::make_shared<DataTypeString>(), "Brief description of a table function."},
+        {"allow_readonly", std::make_shared<DataTypeUInt8>(), "Flag that indicated whether a readonly user may use this function."}
     };
 }
 

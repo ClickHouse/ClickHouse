@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -15,9 +14,9 @@ class ParserExecuteAsQuery : public IParserBase
 {
 public:
     explicit ParserExecuteAsQuery(IParser & subquery_parser_);
-    [[nodiscard]] const char * getName() const override { return "EXECUTE AS query"; }
+    const char * getName() const override { return "EXECUTE AS query"; }
 
-    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
+    std::map<String, Documentation> getDocumentation() const override;
 
 protected:
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;

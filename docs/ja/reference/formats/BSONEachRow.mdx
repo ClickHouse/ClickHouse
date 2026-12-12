@@ -15,12 +15,16 @@ doc_type: 'reference'
 | -- | -- | ----- |
 | ✔  | ✔  |       |
 
-## 説明 {#description}
+<div id="description">
+  ## 説明
+</div>
 
 `BSONEachRow`フォーマットは、区切りを挟まずに連続する Binary JSON (BSON) ドキュメントの並びとしてデータを解析します。
 各行は単一のドキュメントとしてフォーマットされ、各カラムはカラム名をキーとする単一の BSON ドキュメントフィールドとしてフォーマットされます。
 
-## データ型の対応 {#data-types-matching}
+<div id="data-types-matching">
+  ## データ型の対応
+</div>
 
 出力では、ClickHouse 型と BSON 型の間で次の対応が使用されます。
 
@@ -40,10 +44,8 @@ doc_type: 'reference'
 | [Decimal64](/ja/reference/data-types/decimal)                                              | `\x12` int64                                                                                                                   |
 | [Decimal128](/ja/reference/data-types/decimal)                                             | `\x05` binary, `\x00` binary subtype, size = 16                                                                                |
 | [Decimal256](/ja/reference/data-types/decimal)                                             | `\x05` binary, `\x00` binary subtype, size = 32                                                                                |
-| [Decimal512](/ja/reference/data-types/decimal)                                             | `\x05` binary, `\x00` binary subtype, size = 64                                                                                |
 | [Int128/UInt128](/ja/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` binary subtype, size = 16                                                                                |
 | [Int256/UInt256](/ja/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` binary subtype, size = 32                                                                                |
-| [Int512/UInt512](/ja/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` binary subtype, size = 64                                                                                |
 | [String](/ja/reference/data-types/string)/[FixedString](/ja/reference/data-types/fixedstring) | `\x05` binary, `\x00` binary subtype、または setting output&#95;format&#95;bson&#95;string&#95;as&#95;string が有効な場合は `\x02` string |
 | [UUID](/ja/reference/data-types/uuid)                                                      | `\x05` binary, `\x04` uuid subtype, size = 16                                                                                  |
 | [Array](/ja/reference/data-types/array)                                                    | `\x04` array                                                                                                                   |
@@ -77,16 +79,20 @@ doc_type: 'reference'
 そのほかの BSON 型はサポートされていません。加えて、異なる整数型間の変換も行われます。
 たとえば、BSON の `int32` 値を ClickHouse に [`UInt8`](/ja/reference/data-types/int-uint) として挿入できます。
 
-`Int128`/`UInt128`/`Int256`/`UInt256`/`Int512`/`UInt512`/`Decimal128`/`Decimal256`/`Decimal512` のような大きな整数や Decimal は、`\x00` binary subtype を持つ BSON Binary 値から解析できます。
+`Int128`/`UInt128`/`Int256`/`UInt256`/`Decimal128`/`Decimal256` のような大きな整数や Decimal は、`\x00` binary subtype を持つ BSON Binary 値から解析できます。
 この場合、このフォーマットはバイナリデータのサイズが想定される値のサイズと一致することを検証します。
 
 <Note>
   このフォーマットは Big-Endian プラットフォームでは正しく動作しません。
 </Note>
 
-## 使用例 {#example-usage}
+<div id="example-usage">
+  ## 使用例
+</div>
 
-### データの挿入 {#inserting-data}
+<div id="inserting-data">
+  ### データの挿入
+</div>
 
 次のデータを含む、`football.bson` という名前の BSON ファイルを使用します。
 
@@ -118,7 +124,9 @@ doc_type: 'reference'
 INSERT INTO football FROM INFILE 'football.bson' FORMAT BSONEachRow;
 ```
 
-### データの読み込み {#reading-data}
+<div id="reading-data">
+  ### データの読み込み
+</div>
 
 `BSONEachRow`フォーマットを使用してデータを読み込みます。
 
@@ -132,7 +140,9 @@ FORMAT BSONEachRow
   BSON はバイナリ形式のため、ターミナル上では人間が読める形では表示されません。BSON ファイルを出力するには、`INTO OUTFILE` を使用します。
 </Tip>
 
-## フォーマット設定 {#format-settings}
+<div id="format-settings">
+  ## フォーマット設定
+</div>
 
 | 設定                                                                                                                                                                                              | 説明                                                     | デフォルト   |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------- |

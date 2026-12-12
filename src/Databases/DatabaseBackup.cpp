@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Databases/DatabaseBackup.h>
 
 #include <filesystem>
@@ -15,7 +14,6 @@
 #include <Common/setThreadName.h>
 
 #include <IO/ReadBufferFromFileBase.h>
-#include <IO/ReadHelpers.h>
 
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -39,13 +37,10 @@
 #include <Interpreters/SecretArgumentsRegistry.h>
 
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
-#include <Common/maskURIPassword.h>
 
 #include <Access/ContextAccess.h>
 
 #include <Backups/BackupFactory.h>
-#include <Backups/BackupUtils.h>
-#include <Backups/BackupInfo.h>
 
 #include <Disks/DiskBackup.h>
 #include <Disks/SingleDiskVolume.h>
@@ -104,7 +99,7 @@ public:
 /// identical on every open of the same database.
 String buildStoragePolicyName(const String & local_database_name, const DatabaseBackup::Configuration & config)
 {
-    const std::string_view backup_info_string = config.backup_info;
+    const auto backup_info_string = config.backup_info.toString();
 
     SipHash hash;
     hash.update(local_database_name.size());
@@ -189,7 +184,7 @@ DatabaseBackup::DatabaseBackup(const String & name_, const String & metadata_pat
     : DatabaseOrdinary(
         name_,
         metadata_path_,
-        pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""),
+        DatabaseCatalog::getDataDirPath(name_) / "",
         "DatabaseBackup(" + name_ + ")",
         context_)
     , config(config_)
@@ -246,8 +241,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     BackupFactory::CreateParams backup_open_params;
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = getContext();
-    backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
-    backup_open_params.download_packs = false;
+    backup_open_params.backup_info = config.backup_info;
 
     try
     {
@@ -255,7 +249,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     }
     catch (...)
     {
-        if (!isLoadingFromExistingMetadata(mode))
+        if (mode < LoadingStrictnessLevel::FORCE_ATTACH)
             throw;
 
         /// It's server startup: do not prevent the server from starting if the backup is
@@ -275,7 +269,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     {
         DiskBackup::PathPrefixReplacement path_prefix_replacement;
         path_prefix_replacement.from = data_path;
-        path_prefix_replacement.to = pathToGenericString(DatabaseCatalog::getDataDirPath(config.database_name) / "");
+        path_prefix_replacement.to = DatabaseCatalog::getDataDirPath(config.database_name) / "";
 
         DiskBackupConfiguration disk_backup_config;
 
@@ -350,20 +344,19 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
     auto process_metadata_file = [&metadata, &current_database_name, local_context, this](const String & file_name)
     {
-        /// A name inside the backup, which is `/`-separated on every platform, so it is assembled as a string:
-        /// `std::filesystem::path` would join it with `\` on Windows.
-        const String metadata_file_path = "/metadata/" + config.database_name + "/" + file_name;
+        std::filesystem::path metadata_path("/metadata/" + config.database_name);
+        std::filesystem::path metadata_file_path = metadata_path / file_name;
 
         try
         {
-            auto buffer = backup->readFile(metadata_file_path);
+            auto buffer = backup->readFile(metadata_file_path.string());
 
             String query;
             readStringUntilEOF(query, *buffer);
 
             /// We do not pass logger here, because we do not want to log warnings about backup metadata files
             /// containing both UUID and table name, this is expected
-            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path, query);
+            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path.string(), query);
             if (!ast)
                 return;
 
@@ -403,7 +396,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
             {
                 std::lock_guard lock{metadata.mutex};
-                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path, ast};
+                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path.string(), ast};
                 metadata.total_dictionaries += create_query->is_dictionary;
             }
 
@@ -414,7 +407,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
         }
         catch (Exception & e)
         {
-            e.addMessage("Cannot parse definition from metadata file " + metadata_file_path);
+            e.addMessage("Cannot parse definition from metadata file " + metadata_file_path.string());
             throw;
         }
     };
@@ -483,7 +476,7 @@ ASTPtr DatabaseBackup::getCreateDatabaseQueryImpl() const
     /// definition is what `ALTER DATABASE ... MODIFY COMMENT` writes back into the metadata file, and
     /// the load path parses the second argument with `BackupInfo::fromAST`, which takes a function.
     const String query = fmt::format("CREATE DATABASE {} ENGINE = Backup({}, {})",
-        backQuoteIfNeed(database_name), quoteString(config.database_name), config.backup_info);
+        backQuoteIfNeed(database_name), quoteString(config.database_name), config.backup_info.toString());
 
     ParserCreateQuery parser;
     ASTPtr ast = parseQuery(parser,
@@ -542,7 +535,7 @@ DatabaseBackup::Configuration parseArguments(ASTs engine_args, ContextPtr, bool 
     {
         if (const auto * locator = engine_args[1]->as<ASTLiteral>(); locator && locator->value.getType() == Field::Types::String)
         {
-            result.backup_info = locator->value.safeGet<String>();
+            result.backup_info = BackupInfo::fromString(locator->value.safeGet<String>());
             return result;
         }
     }
@@ -556,7 +549,7 @@ DatabaseBackup::Configuration parseArguments(ASTs engine_args, ContextPtr, bool 
             "function it is, such as `File('backup')` or `S3(...)`. The text given is not shown, because a "
             "destination held in a string literal cannot be redacted and may carry credentials");
 
-    result.backup_info = BackupInfo::fromAST(*engine_args[1]).toString();
+    result.backup_info = BackupInfo::fromAST(*engine_args[1]);
 
     return result;
 }
@@ -579,17 +572,7 @@ void DatabaseBackup::parseAndAuthorizeLocator(const ASTs & engine_args, ContextP
       * not be echoed.
       */
     auto config = parseArguments(engine_args, query_context, /*allow_locator_in_string_literal=*/ false);
-    authorizeBackup(config.backup_info, query_context);
-}
-
-void DatabaseBackup::authorizeBackup(const SecretString & backup_info, ContextPtr query_context)
-{
-    /// The database opens the backup and its base backups later with its own context, which checks nothing.
-    BackupFactory::CreateParams backup_open_params;
-    backup_open_params.open_mode = IBackup::OpenMode::READ;
-    backup_open_params.context = query_context;
-    backup_open_params.backup_info = BackupInfo::fromString(backup_info);
-    BackupUtils::openBaseBackups(*BackupFactory::instance().createBackup(backup_open_params));
+    BackupFactory::instance().checkSourceAccess(config.backup_info, query_context, IBackup::OpenMode::READ);
 }
 
 namespace
@@ -663,12 +646,9 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
     /// the visibility rule below depends on the total, mirroring `BackupInfo::fromAST`, which collects
     /// positionals independently of named overrides.
     size_t total_positionals = 0;
-    bool has_headers = false;
     for (size_t i = 0; i < nested_args.size(); ++i)
     {
         const auto f = nested_args.at(i)->getFunction();
-        if (f && boost::iequals(f->name(), "headers"))
-            has_headers = true;
         if (f && (f->name() == "extra_credentials"
                   || (f->name() == "equals" && f->hasArguments() && f->arguments->size() == 2)))
             continue;
@@ -679,8 +659,7 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
     /// Explicit-url locator: valid signatures have one positional (the url) or three (url,
     /// access_key_id, secret_access_key) with the secret at slot 2; any other count is invalid and
     /// the intended slots are unknowable, so everything after the url is hidden (fail closed).
-    /// A `headers(...)` map makes it invalid as well: the engine accepts only `extra_credentials(...)`.
-    const size_t first_hidden_slot = (is_named_collection || (total_positionals == 3 && !has_headers)) ? 2 : 1;
+    const size_t first_hidden_slot = (is_named_collection || total_positionals == 3) ? 2 : 1;
 
     std::string replacement = "S3(";
     bool has_secret = false;
@@ -711,7 +690,7 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
                 else if (key_value->arguments->at(1)->tryGetString(&value, /* allow_identifier= */ true))
                 {
                     /// A `url` override can itself carry credentials (userinfo, presign parameters).
-                    has_secret |= maskURICredentials(value);
+                    has_secret |= maskS3URICredentials(value);
                     replacement += quoteString(value);
                 }
                 else if (String literal_text; key_value->arguments->at(1)->tryGetLiteralText(&literal_text))
@@ -798,7 +777,7 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
         else if (arg->tryGetString(&arg_value, /* allow_identifier= */ true))
         {
             /// The url positional can itself carry credentials (userinfo, presign parameters).
-            has_secret |= maskURICredentials(arg_value);
+            has_secret |= maskS3URICredentials(arg_value);
             replacement += quoteString(arg_value);
         }
         else
@@ -846,13 +825,13 @@ void registerDatabaseBackup(DatabaseFactory & factory)
         /// statements as internal ones, and a user's `ATTACH DATABASE ... ENGINE = Backup(...)` must neither
         /// skip the source authorization nor get its locator accepted in the form the secret masker cannot redact.
         const bool has_real_user = args.context->getAccess()->getUserID().has_value();
-        const bool is_internal_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
+        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
         const bool from_existing_metadata
             = isLoadingFromExistingMetadata(args.mode) || args.create_query.attach_short_syntax || is_internal_metadata_replay;
 
         auto config = parseArguments(engine_args, args.context, /*allow_locator_in_string_literal=*/ from_existing_metadata);
         if (has_real_user && !from_existing_metadata)
-            DatabaseBackup::authorizeBackup(config.backup_info, args.context);
+            BackupFactory::instance().checkSourceAccess(config.backup_info, args.context, IBackup::OpenMode::READ);
 
         return std::make_shared<DatabaseBackup>(args.database_name, args.metadata_path, config, args.context);
     };
