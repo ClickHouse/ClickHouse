@@ -1092,6 +1092,16 @@ def test_system_roles_dependents():
         f"{restore} SETTINGS skip_unresolved_access_dependencies = 1", user="u2"
     )
 
+    # With both rights the update is applied.
+    node1.query("CREATE USER u1")
+    assert_eq_with_retry(
+        node2, "SELECT count() FROM system.users WHERE name = 'u1'", "1\n"
+    )
+    node1.query("ALTER USER u2 GRANTEES ANY")
+    node1.query(restore, user="u2")
+    for node in [node1, node2]:
+        assert_eq_with_retry(node, "SHOW GRANTS FOR u1", "GRANT r1 TO u1\n")
+
 
 def test_system_functions():
     node1.query("CREATE FUNCTION linear_equation AS (x, k, b) -> k*x + b;")

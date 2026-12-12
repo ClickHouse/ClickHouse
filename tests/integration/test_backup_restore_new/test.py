@@ -2063,6 +2063,31 @@ def test_restore_access_dependents_require_grant_access():
     assert instance.query("SELECT * FROM test.table", user="u1") == "1\n"
 
 
+def test_restore_access_existing_role_requires_allowed_grantee():
+    instance.query("CREATE ROLE r1")
+    instance.query("CREATE ROLE r2")
+    instance.query("GRANT r1 TO r2")
+    backup_name = new_backup_name()
+    instance.query(f"BACKUP TABLE system.roles TO {backup_name}")
+    instance.query("DROP ROLE r1")
+    assert instance.query("SHOW GRANTS FOR r2") == ""
+
+    # `r2` exists, so the restore updates it instead of creating it.
+    instance.query("CREATE USER u2 GRANTEES NONE")
+    instance.query("GRANT READ ON DISK TO u2")
+    instance.query("GRANT CREATE ROLE ON *.* TO u2")
+    instance.query("GRANT ROLE ADMIN ON *.* TO u2")
+    restore = f"RESTORE TABLE system.roles FROM {backup_name}"
+    error = instance.query_and_get_error(restore, user="u2")
+    assert "ACCESS_DENIED" in error and "is not allowed as grantee" in error
+    assert instance.query("SELECT count() FROM system.roles WHERE name = 'r1'") == "0\n"
+    assert instance.query("SHOW GRANTS FOR r2") == ""
+
+    instance.query("ALTER USER u2 GRANTEES ANY")
+    instance.query(restore, user="u2")
+    assert instance.query("SHOW GRANTS FOR r2") == "GRANT r1 TO r2\n"
+
+
 @pytest.mark.parametrize(
     "setup,system_table,dropped,actor_grant,required,show,reference",
     [
