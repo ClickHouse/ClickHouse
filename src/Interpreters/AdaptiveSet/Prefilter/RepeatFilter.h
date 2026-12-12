@@ -113,7 +113,7 @@ private:
     void moveLocalKeys(Buffered & buffered)
     {
         typename Buffered::Sink sink(buffered);
-        local_keys.takeKeys([&](Key key) { sink.add(Hashes::regionHash(key), key); });
+        local_keys.takeKeys([&](Key key) { sink.add(Hashes::hash(key), key); });
         sink.finish();
     }
 
@@ -143,7 +143,7 @@ private:
 
                 /// The top bits of the hash give the lane and the bucket, and the low ones the bit of a
                 /// sampled key.
-                const UInt64 hash = Hashes::regionHash(key);
+                const UInt64 hash = Hashes::hash(key);
                 const size_t lane = RecentKeys::laneOf(hash);
                 if (lane % LocalKeys::sample_rate == 0) [[unlikely]]
                 {

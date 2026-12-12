@@ -72,17 +72,17 @@ public:
     {
         if (!set)
             return;
-        for (const auto & cell : *set)
-            consume(cell.getKey());
+        set->forEachValue(consume);
         set.reset();
     }
 
-    /// Takes a sampled key, whose `Hashes::regionHash` is `hash`, while the set is inactive. Returns true
+    /// Takes a sampled key, whose `Hashes::hash` is `hash`, while the set is inactive. Returns true
     /// when the sample brings the set back: it is active again, empty, with the bound of `modeled_set_bytes`.
     ALWAYS_INLINE bool sampleKey(UInt64 hash)
     {
         const size_t bit = hash % sample_bitmap_bits;
         const UInt64 mask = 1ULL << (bit % 64);
+
         /// Through a pointer, so that the hardened `operator[]` adds no bounds check to the routing loop.
         UInt64 * const words = sample_bitmap.data();
         UInt64 & word = words[bit / 64];

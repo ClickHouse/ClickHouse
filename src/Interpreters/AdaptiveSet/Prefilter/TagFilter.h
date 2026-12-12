@@ -53,6 +53,11 @@ public:
         return std::clamp<size_t>(bytes, std::bit_ceil<size_t>(getPageSize()), max_bytes);
     }
 
+    /// Returns the bytes that the build of the filter of a table of `num_cells` cells takes for `num_keys` keys
+    /// with tags: the filter, and the notes of their tags between the fill of the buckets and the fill of the
+    /// filter (see `note`).
+    static size_t estimateBuildBytes(size_t num_cells, size_t num_keys) { return bytesFor(num_cells) + num_keys * sizeof(UInt32); }
+
     /// A segment is a quarter of the second-level cache, so that the thread that fills it keeps it in its
     /// cache next to the tags that it reads.
     explicit TagFilter(size_t num_cells)
@@ -167,7 +172,7 @@ private:
     /// Neighbouring segments are filled close in time, so the blocks of their notes are freed together.
     static constexpr size_t segments_per_group = 16;
 
-    /// How far ahead `test` prefetches, as far as the lookups of `RegionHashSet` do.
+    /// How far ahead `test` prefetches, as far as the lookups of `PartitionedHashSet` do.
     static constexpr size_t prefetch_distance = 16;
 
     const size_t filter_bytes;

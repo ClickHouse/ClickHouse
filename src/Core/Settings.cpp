@@ -4327,9 +4327,9 @@ See [IN in external memory](/reference/statements/in#in-in-external-memory).
     DECLARE(Bool, enable_adaptive_set, true, R"(
 Builds the set of `IN` with a subquery on all the threads that read the subquery, instead of on one thread. Once all
 threads have finished reading, they build the set together and choose its form for fast probing: a bitmap when the
-keys are dense numbers, and otherwise a hash table split into cache-sized partitions. When a set does not fit within
-`max_bytes_before_external_set`, it is written to disk, and the threads share that work too: each thread sorts its
-own keys before they are written. If the setting is turned off, every set is built on one thread.
+keys are dense numbers, and otherwise a hash table, which a large set splits into cache-sized partitions. When a set
+does not fit within `max_bytes_before_external_set`, it is written to disk, and the threads share that work too: each
+thread sorts its own keys before they are written. If the setting is turned off, every set is built on one thread.
 )", 0, \
         {"26.12", false, true, "New setting to build the set of `IN` with a subquery on all the threads that read the subquery."}) \
     \

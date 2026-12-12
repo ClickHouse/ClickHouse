@@ -7,7 +7,7 @@
 #include <Interpreters/AdaptiveSet/Prefilter/FilteredKeys.h>
 #include <Interpreters/AdaptiveSet/Prefilter/HashFilter.h>
 #include <Interpreters/AdaptiveSet/Prefilter/TagFilter.h>
-#include <Common/HashTable/RegionHashSet.h>
+#include <Common/HashTable/PartitionedHashSet.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
 
@@ -24,21 +24,21 @@ namespace ProfileEvents
 namespace DB
 {
 
-/// Builds a `RegionHashSet` of stored fingerprints (see `FingerprintEncoding`) in stages:
-/// - Stage 0: a thread takes a claim of route buckets at a time (see `RouteBucketClaims`) and fills their
-///   regions. It also notes the tags of the new keys that have one, and adds the others to the filter of
-///   hashes, when the plan gave one.
+/// Builds a `PartitionedHashSet` of fingerprints (see `FingerprintEncoding`) in stages:
+/// - Stage 0: a thread takes a claim of route buckets at a time (see `RouteBucketClaims`) and fills the
+///   buckets of the table with their keys (see `PartitionedHashSet::fillBucket`). It also notes the tags of
+///   the new keys that have one, and adds the others to the filter of hashes, when the plan gave one.
 /// - Stage 1, only for keys with tags: a thread takes a segment of the tag filter at a time and fills it from
 ///   the notes (see `TagFilter`).
 template <typename Key, typename Cell, typename Hashes>
-class RegionHashSetBuild final : public IFormBuild
+class PartitionedHashSetBuild final : public IFormBuild
 {
 public:
-    using Table = RegionHashSet<Key, Cell, Hashes>;
+    using Table = PartitionedHashSet<Key, Cell, Hashes>;
 
-    RegionHashSetBuild(
+    PartitionedHashSetBuild(
         VectorWithMemoryTracking<BufferedKeys<Key, Hashes> *> streams_,
-        RegionHashLayout layout,
+        PartitionedHashSetLayout layout,
         HashFilter::Plan hash_filter_plan,
         Key min_fingerprint,
         Key max_fingerprint,
@@ -80,25 +80,26 @@ public:
 
     std::optional<AdaptiveSetKeys> finish() override
     {
-        if (streams.size() > 1) /// The streams that buffered keys routed them at the same time
+        if (streams.size() > 1) /// The streams that buffered keys routed them at the same time.
             ProfileEvents::increment(ProfileEvents::SetsBuiltInParallel);
         table->finishFill();
         if constexpr (Hashes::has_tags)
             tag_filter->finishFill();
-        return KeysInMemory(std::make_unique<RegionSetKeys<Key, Cell, Hashes>>(std::move(table), std::move(hash_filter), std::move(tag_filter)));
+        return KeysInMemory(
+            std::make_unique<PartitionedSetKeys<Key, Cell, Hashes>>(std::move(table), std::move(hash_filter), std::move(tag_filter)));
     }
 
     [[nodiscard]] std::string_view name() const override
     {
-        return Table::narrow ? "a hash table of fingerprints in cells of 4 bytes" : "a hash table of fingerprints";
+        return Table::narrow ? "a partitioned set in cells of 4 bytes" : "a partitioned set";
     }
 
 private:
     static constexpr size_t tag_filter_stage = 1;
 
-    /// Fills the regions of `bucket` with its fingerprints in every stream, and frees them. Each new key of
-    /// the bucket goes to one filter: a key with a tag notes its tag for the filter of tags, another key goes
-    /// to the filter of hashes.
+    /// Fills bucket `bucket` of the table with its fingerprints in every stream, and frees them. Each new key
+    /// of the bucket goes to one filter: a key with a tag notes its tag for the filter of tags, another key
+    /// goes to the filter of hashes.
     void buildBucket(size_t bucket)
     {
         size_t num_fingerprints = 0;
@@ -114,7 +115,7 @@ private:
             [&] { releaseBucket(streams, bucket); },
             [&](Key fingerprint) ALWAYS_INLINE
             {
-                using Keys = RegionSetKeys<Key, Cell, Hashes>;
+                using Keys = PartitionedSetKeys<Key, Cell, Hashes>;
                 if constexpr (Hashes::has_tags)
                 {
                     if (Keys::hasTag(fingerprint))
@@ -137,6 +138,7 @@ private:
 
     /// Only for keys with tags: the filter of their tags.
     std::unique_ptr<TagFilter> tag_filter;
+
     /// The filter of the hashes of the keys without tags in front of the table, when the plan gave one.
     std::unique_ptr<HashFilter> hash_filter;
     RouteBucketClaims bucket_claims;

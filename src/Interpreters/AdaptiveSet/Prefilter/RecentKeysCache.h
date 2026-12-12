@@ -14,7 +14,7 @@ namespace DB
 
 /// The keys that a stream of an `AdaptiveSetBuilder` routed last, so that the stream skips a key that it
 /// routed a moment ago (see `RepeatFilter`). The keys fall into `num_lanes` lanes by the top bits of
-/// `Hashes::regionHash`, and each lane holds the last two keys that entered it. A key equal to one of them is
+/// `Hashes::hash`, and each lane holds the last two keys that entered it. A key equal to one of them is
 /// a repeat. Otherwise the key enters its lane and pushes the older key out. For example, keys of one lane
 /// that alternate as `a b a b` are repeats from the third key on.
 ///
@@ -31,7 +31,7 @@ public:
 
     RecentKeysCache() { fillWithKeysOfOtherLanes(); }
 
-    /// The lane of a key whose `Hashes::regionHash` is `hash`.
+    /// The lane of a key whose `Hashes::hash` is `hash`.
     static size_t laneOf(UInt64 hash) { return topHashBits(hash, lane_bits); }
 
     /// Whether `key`, whose lane is `lane`, is one of the two keys of its lane. Otherwise `key` enters the
@@ -54,7 +54,7 @@ private:
 
     /// Gives every lane two keys of another lane, which no key of its own can match. The second key is found
     /// in steps of an odd constant with high bits set in every word. So a step changes the lane of a
-    /// prehashed key too, whose region hash is one of its words, whatever the order of the words.
+    /// prehashed key too, whose hash is one of its words, whatever the order of the words.
     void fillWithKeysOfOtherLanes()
     {
         constexpr UInt64 step_word = 0x9E3779B97F4A7C15ULL;
@@ -63,11 +63,11 @@ private:
             std::ranges::fill(step.items, step_word);
 
         const Key first{};
-        const size_t first_lane = laneOf(Hashes::regionHash(first));
+        const size_t first_lane = laneOf(Hashes::hash(first));
         Key second = first;
         do
             second += step;
-        while (laneOf(Hashes::regionHash(second)) == first_lane);
+        while (laneOf(Hashes::hash(second)) == first_lane);
         for (size_t lane = 0; lane < num_lanes; ++lane)
             for (size_t way = 0; way < ways; ++way)
                 lanes[lane * ways + way] = lane == first_lane ? second : first;

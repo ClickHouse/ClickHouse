@@ -55,11 +55,11 @@ public:
     }
 
     /// Adds `key`, a key without a tag, to `filter` through `batch`, the batch of the calling thread. The
-    /// filter takes the region hash of the key, whose top bits name its route bucket, so the threads that
+    /// filter takes the hash of the key, whose top bits name its route bucket, so the threads that
     /// fill different buckets add keys at the same time (see `HashFilter`).
     static void addToHashFilter(HashFilter & filter, HashFilter::Batch & batch, key_type key)
     {
-        filter.add(batch, Hashes::regionHash(key));
+        filter.add(batch, Hashes::hash(key));
     }
 
     void containsBatch(std::span<const key_type> keys, std::span<UInt8> found) const
@@ -110,7 +110,7 @@ private:
     {
         return hash_filter->listPassed(
             count,
-            [&](size_t i) ALWAYS_INLINE { return Hashes::regionHash(key_at(i)); },
+            [&](size_t i) ALWAYS_INLINE { return Hashes::hash(key_at(i)); },
             [&](size_t i) ALWAYS_INLINE { return hasTag(key_at(i)); },
             rows);
     }

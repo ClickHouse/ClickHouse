@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/AdaptiveSet/Utils/DistinctKeyEstimator.h>
+#include <Interpreters/AdaptiveSet/Utils/RouteBuckets.h>
 #include <base/defines.h>
 #include <base/unaligned.h>
 #include <Common/HashTable/Hash.h>
@@ -28,9 +29,9 @@ inline constexpr bool tracks_bounds = !Hashes::prehashed && sizeof(Key) <= sizeo
 
 /// The keys of one stream of an `AdaptiveSetBuilder`, buffered by bucket, with what the build needs to know
 /// about them: their number, their bytes, an estimate of the distinct ones, and with `tracks_bounds` the
-/// smallest and the largest. A key goes to the bucket that the top `bucket_bits` bits of `Hashes::regionHash`
-/// name, so a bucket is a whole number of regions of a `RegionHashSet` with the same `Hashes` (see
-/// `RegionHashSet::regionOf`).
+/// smallest and the largest. A key goes to the route bucket that the top `route_bucket_bits` bits of
+/// `Hashes::hash` name, which is the bucket in which a `PartitionedHashSet` with the same `Hashes` and
+/// as many buckets takes it (see `PartitionedHashSet::fillBucket`).
 ///
 /// The stream's `RepeatFilter` appends the keys that it does not drop through a `Sink`. One thread appends.
 /// After `finishAppending`, different threads may read and release different buckets.
@@ -38,9 +39,8 @@ template <typename Key, typename Hashes>
 class BufferedKeys
 {
 public:
-    explicit BufferedKeys(size_t bucket_bits_)
-        : bucket_bits(bucket_bits_)
-        , buffers(1ULL << bucket_bits, partitions_per_group, first_chunk_bytes)
+    BufferedKeys()
+        : buffers(num_route_buckets, partitions_per_group, first_chunk_bytes)
     {
     }
 
@@ -61,10 +61,10 @@ public:
             keys.num_keys += count;
         }
 
-        /// Appends `key`, whose `Hashes::regionHash` is `hash`.
+        /// Appends `key`, whose `Hashes::hash` is `hash`.
         ALWAYS_INLINE void add(UInt64 hash, Key key)
         {
-            unalignedStore<Key>(keys.buffers.append(topHashBits(hash, keys.bucket_bits), sizeof(Key)), key);
+            unalignedStore<Key>(keys.buffers.append(topHashBits(hash, route_bucket_bits), sizeof(Key)), key);
             keys.estimator.add(hash);
             ++count;
             if constexpr (tracks_bounds<Key, Hashes>)
@@ -126,7 +126,7 @@ public:
         };
 
         buffers.finishAppending();
-        for (size_t bucket = 0; bucket < numBuckets(); ++bucket)
+        for (size_t bucket = 0; bucket < num_route_buckets; ++bucket)
         {
             forEachChunk(bucket, [&](const char * keys, size_t count)
             {
@@ -153,14 +153,12 @@ private:
     /// Neighbouring buckets are built close in time, so their blocks are freed together.
     static constexpr size_t partitions_per_group = 16;
 
-    /// The first chunks of 256 buckets then take 64 KiB.
+    /// The first chunk of a bucket takes this many bytes, so the first chunks of the route buckets of a stream
+    /// take 64 KiB.
     static constexpr size_t first_chunk_bytes = 256;
-
-    [[nodiscard]] size_t numBuckets() const { return 1ULL << bucket_bits; }
 
     DistinctKeyEstimator estimator;
 
-    const size_t bucket_bits;
     PartitionedRecordBuffer buffers;
 
     /// The smallest and the largest key, with `tracks_bounds`.

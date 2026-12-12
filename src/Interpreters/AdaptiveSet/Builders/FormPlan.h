@@ -5,12 +5,22 @@
 #include <Interpreters/AdaptiveSet/Prefilter/HashFilter.h>
 #include <Interpreters/AdaptiveSet/Prefilter/TagFilter.h>
 #include <Common/HashTable/BitmapSet.h>
-#include <Common/HashTable/RegionHashSet.h>
+#include <Common/HashTable/PartitionedHashSet.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
 {
+
+/// What the streams know about the fingerprints that they buffered, before a form holds them: every
+/// fingerprint lies between `min` and `max`, and about `estimated_distinct` are distinct.
+template <typename Key>
+struct FingerprintStats
+{
+    Key min{};
+    Key max{};
+    size_t estimated_distinct = 0;
+};
 
 /// The fingerprints that the streams buffered, and their statistics for the choice of the form.
 template <typename Key, typename Hashes>
@@ -25,12 +35,8 @@ struct BufferedFingerprintsWithStats
     /// buffered.
     size_t input_count = 0;
 
-    /// The estimate of the distinct fingerprints, at most `count`.
-    size_t estimated_distinct = 0;
-
-    /// Every fingerprint lies between them.
-    Key min{};
-    Key max{};
+    /// Their bounds and the estimate of the distinct ones, which is at most `count`.
+    FingerprintStats<Key> stats;
 };
 
 /// The form of the keys that the streams buffered, as `planForm` chooses it.
@@ -40,7 +46,7 @@ struct FormPlan
     /// and the estimate of the distinct ones.
     enum class Kind
     {
-        /// A hash table in regions (`RegionHashSet`), which `narrow` and `layout` describe. It holds any
+        /// A partitioned hash table (`PartitionedHashSet`), which `narrow` and `layout` describe. It holds any
         /// fingerprints, so it takes every key that the bitmap does not:
         /// - one `String`, or keys with a `String` or of more than 32 bytes, whose fingerprints are hashes
         ///   that span all values;
@@ -65,7 +71,7 @@ struct FormPlan
     bool narrow = false;
 
     /// The layout of the hash table.
-    RegionHashLayout layout;
+    PartitionedHashSetLayout layout;
 
     /// The filter of hashes in front of the hash table, if any (see `HashFilter::choose`).
     HashFilter::Plan hash_filter;
@@ -98,38 +104,40 @@ bool bitmapPaysFor(Key min_key, Key max_key, size_t distinct_keys)
     return distinct_keys > 0 && UInt64(max_key - min_key) / 64 < distinct_keys;
 }
 
-/// Chooses the form of the keys that the streams buffered. The caller guarantees that they buffer some.
+/// Chooses the form of the keys that the streams buffered, from their statistics `stats`. The caller
+/// guarantees that they buffer some.
 template <typename Key, typename Hashes>
-FormPlan planForm(const BufferedFingerprintsWithStats<Key, Hashes> & buffered)
+FormPlan planForm(const FingerprintStats<Key> & stats)
 {
     FormPlan plan;
     if constexpr (tracks_bounds<Key, Hashes>)
     {
         /// Dense fingerprints take a bitmap, which wins over the hash table: a lookup tests one bit, and
         /// probes in key order read the bitmap in order.
-        if (bitmapPaysFor(buffered.min, buffered.max, buffered.estimated_distinct))
+        if (bitmapPaysFor(stats.min, stats.max, stats.estimated_distinct))
         {
             plan.kind = FormPlan::Kind::Bitmap;
-            plan.build_bytes = BitmapSet<Key>::bytesFor(buffered.min, buffered.max);
+            plan.build_bytes = BitmapSet<Key>::bytesFor(stats.min, stats.max);
             return plan;
         }
-        plan.narrow = sizeof(Key) > sizeof(UInt32) && RegionHashSet<Key, UInt32, Hashes>::cellsHold(buffered.min, buffered.max);
+        plan.narrow = sizeof(Key) > sizeof(UInt32)
+            && PartitionedHashSet<Key, UInt32, Hashes>::cellsHold(stats.min, stats.max);
     }
     withCell<Key, Hashes>(plan.narrow, [&]<typename Cell>()
     {
-        using Table = RegionHashSet<Key, Cell, Hashes>;
-        plan.layout = Table::chooseLayout(buffered.estimated_distinct, route_bucket_bits);
+        using Table = PartitionedHashSet<Key, Cell, Hashes>;
+        plan.layout = Table::chooseLayout(stats.estimated_distinct, route_bucket_bits);
         plan.build_bytes = Table::estimateBuildBytes(plan.layout);
 
-        /// Keys with tags also take the filter of their tags and, between the fill of the buckets and the
-        /// fill of the filter, the notes of the tags. When some keys have no tag, the table takes a filter of
-        /// their hashes, which the threads fill with the buckets. Strings take both filters, because the
-        /// short ones have no tag.
+        /// Keys with tags also take the filter of their tags and the notes of its fill (see
+        /// `TagFilter::estimateBuildBytes`). When some keys have no tag, the table takes a filter of their
+        /// hashes, which the threads fill with the buckets. Strings take both filters, because the short ones
+        /// have no tag.
         if constexpr (Hashes::has_tags)
-            plan.build_bytes += TagFilter::bytesFor(plan.layout.numCells()) + buffered.estimated_distinct * sizeof(UInt32);
+            plan.build_bytes += TagFilter::estimateBuildBytes(plan.layout.numCells(), stats.estimated_distinct);
         if constexpr (Hashes::has_untagged_keys)
         {
-            plan.hash_filter = HashFilter::choose(buffered.estimated_distinct, plan.layout.numCells(), plan.layout.bucket_bits);
+            plan.hash_filter = HashFilter::choose(stats.estimated_distinct, plan.layout.numCells(), plan.layout.bucket_bits);
             plan.build_bytes += plan.hash_filter.bytes();
         }
     });

@@ -12,7 +12,7 @@
 #include <Interpreters/AdaptiveSet/Encoding/FingerprintEncoding.h>
 #include <Interpreters/AdaptiveSet/Encoding/FingerprintHashes.h>
 #include <Interpreters/AdaptiveSet/Builders/FormPlan.h>
-#include <Interpreters/AdaptiveSet/Builders/Builds/RegionHashSetBuild.h>
+#include <Interpreters/AdaptiveSet/Builders/Builds/PartitionedHashSetBuild.h>
 #include <Interpreters/AdaptiveSet/Utils/RouteBuckets.h>
 #include <Interpreters/AdaptiveSet/Builders/Builds/SmallSetBuild.h>
 #include <Interpreters/AdaptiveSet/Builders/ShortKeySetBuilder.h>

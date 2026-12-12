@@ -364,11 +364,10 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     static_assert(robin_hood_max_load_factor_percent > 50 && robin_hood_max_load_factor_percent < 100);
 
     UInt8 size_degree = initial_size_degree;
-    /// A grower starts in the mode that `setBufSize` gives for its initial size.
-    bool robin_hood = initial_size_degree > robin_hood_size_degree;
+    bool robin_hood = false;
     RobinHoodMode robin_hood_mode = RobinHoodMode::Always;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
-    size_t precalculated_max_fill = maxFill(initial_size_degree, robin_hood);
+    size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     HashTableGrowthBudget * budget = nullptr;
 
     /// An insert takes a cell before `resize`, and undoing it when `resize` throws needs an empty cell. So in the Robin Hood mode
@@ -614,9 +613,6 @@ protected:
 
     template <typename SubMaps>
     friend class StringHashTable;
-
-    template <typename, typename, size_t, typename>
-    friend class PartitionedHashSet;
 
     using HashValue = size_t;
     using Self = HashTable;
@@ -1593,8 +1589,8 @@ public:
     }
 
     /// Grows the buffer to `num_cells` cells, rounded up to a power of two, whatever the load factor of the
-    /// mode of the grower, and allocates it in the thread that calls it. A larger buffer stays as it is. The
-    /// caller passes at least two cells: `setBufSize` takes the logarithm of `num_cells - 1`.
+    /// grower. A larger buffer stays as it is. The caller passes at least two cells: `setBufSize` takes the
+    /// logarithm of `num_cells - 1`.
     void reserveCells(size_t num_cells)
     {
         chassert(num_cells >= 2);

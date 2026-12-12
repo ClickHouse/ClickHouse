@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/PackedStringKey.h>
+#include <base/sanitizer_defs.h>
 #include <base/types.h>
 #include <Common/HashTable/Hash.h>
 
@@ -11,77 +12,65 @@
 namespace DB
 {
 
-/// The hash that the cells of fingerprints of a width use: the hashes of the tables of `SetVariants` for the
-/// same widths.
-template <typename T>
-using FingerprintCellHash = std::conditional_t<
-    sizeof(T) <= sizeof(UInt64),
-    HashCRC32<T>,
-    std::conditional_t<sizeof(T) == sizeof(UInt128), UInt128HashCRC32, UInt256HashCRC32>>;
-
 /// The hashes of the fingerprints of fixed-size keys (see `FingerprintEncoding::Kind::FixedSize`). Such a
-/// fingerprint is its key packed into an integer, not a hash, so both hashes mix it:
-/// - `regionHash`: its top bits give the route bucket and the lane of a stream (see `topHashBits`) and the
-///   region of a `RegionHashSet` (see `regionOf`), so a route bucket holds whole regions;
-/// - `cellHash`, a second hash of what a cell holds: it spreads the fingerprints of a region over its cells;
-/// - `KeyHash`, the same hash of a whole fingerprint for a `HashSet`: the local sets of the streams and the
-///   table of a small set.
+/// fingerprint is its key packed into an integer, not a hash, so the hashes mix it:
+/// - `hash`, one 64-bit hash. Its top bits give the route bucket (see `topHashBits`), the lane in the cache of
+///   recent keys of a stream (see `RecentKeysCache::laneOf`) and the home cell in a `PartitionedHashSet` (see
+///   `PartitionedHashSet::homeOf`), so a route bucket owns one range of the cells. The filters in front of the
+///   tables take all its bits.
+/// - `KeyHash`, the CRC that `hash` multiplies, for a `HashSet`: the local sets of the streams and the table of
+///   a small set. A `HashSet` takes only the low bits of a hash, so it needs no multiplication.
 template <typename Key>
 struct FixedSizeFingerprintHashes
 {
     static constexpr bool prehashed = false;
     static constexpr bool has_tags = false;
+
     /// Whether some fingerprints have no tag, so that only a filter of hashes settles their probes before the
     /// table (see `FilteredKeys`).
     static constexpr bool has_untagged_keys = true;
 
-    using KeyHash = FingerprintCellHash<Key>;
+    /// The CRC32-C of the fingerprint, as the tables of `SetVariants` hash keys of the same width.
+    using KeyHash = std::conditional_t<
+        sizeof(Key) <= sizeof(UInt64),
+        HashCRC32<Key>,
+        std::conditional_t<sizeof(Key) == sizeof(UInt128), UInt128HashCRC32, UInt256HashCRC32>>;
 
-    /// Every bit of the fingerprint reaches the top bits, so sequential fingerprints spread evenly over the
-    /// regions.
-    static UInt64 regionHash(Key fingerprint) { return DefaultHash<Key>()(fingerprint); }
-
-    template <typename Cell>
-    static UInt64 cellHash(Cell cell) { return FingerprintCellHash<Cell>()(cell); }
-
-    /// The stored fingerprint of `fingerprint` (see `FingerprintEncoding`): the fingerprint itself.
-    static Key storedKey(Key fingerprint) { return fingerprint; }
+    /// `KeyHash` times an odd constant.
+    /// - Every bit of the fingerprint reaches every bit of the CRC, so fingerprints with a pattern, such as
+    ///   sequential ones or multiples of 65,536, spread over the cells as random ones do. A multiplication
+    ///   alone leaves such fingerprints in a few long chains.
+    /// - The multiplication spreads the 32 bits of the CRC over the 64 bits of the hash, so its top bits and
+    ///   its low bits both differ from key to key.
+    static UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW hash(Key fingerprint) { return KeyHash()(fingerprint) * 0x9E3779B97F4A7C15ULL; }
 };
 
 /// The hashes of prehashed fingerprints: 128-bit fingerprints whose first word is a hash of the key already,
-/// as the row hashes of the `hashed` method are. The top bits of that word name the region of the fingerprint
-/// and its low bits name the cell, so a fingerprint is placed without hashing it.
+/// as the row hashes of the `hashed` method are. That word is the `hash`, so a fingerprint is placed without
+/// hashing it.
 struct PrehashedFingerprintHashes
 {
     static constexpr bool prehashed = true;
     static constexpr bool has_tags = false;
     static constexpr bool has_untagged_keys = true;
 
-    /// The hash of a whole fingerprint for a `HashSet`, as `cellHash`.
+    static UInt64 hash(UInt128 fingerprint) { return fingerprint.items[0]; }
+
+    /// `hash` as the functor of a `HashSet`.
     struct KeyHash
     {
-        size_t operator()(UInt128 fingerprint) const { return fingerprint.items[0]; }
+        size_t operator()(UInt128 fingerprint) const { return hash(fingerprint); }
     };
-
-    static UInt64 regionHash(UInt128 fingerprint) { return fingerprint.items[0]; }
-    static UInt64 cellHash(UInt128 cell) { return cell.items[0]; }
-
-    /// The stored fingerprint of `fingerprint` (see `FingerprintEncoding`): the fingerprint itself.
-    static UInt128 storedKey(UInt128 fingerprint) { return fingerprint; }
 };
 
 /// The hashes of prehashed fingerprints that may carry a tag: a cheap 32-bit hash of the key in 32 bits of
 /// the second word, in place of 32 bits of its hash (see `withTag`). A probe computes the tag first, and
 /// computes the rest of the fingerprint only when the filter of the tags of the keys passes it (see
-/// `TagFilter`). A stored fingerprint has no tag (see `storedKey`), which only the filter holds, so a probe
-/// that does not test the filter computes no tag. The tag lies in the second word, so a stored fingerprint
-/// keeps the first word, which every hash reads.
+/// `TagFilter`). The tables hold the tag with the rest of the fingerprint and compare it too. The tag lies in
+/// the second word, so the first word, which `hash` reads, stays a hash of the key.
 struct PrehashedTaggedFingerprintHashes : PrehashedFingerprintHashes
 {
     static constexpr bool has_tags = true;
-
-    /// Each policy with tags defines its own, because only it knows which fingerprints have a tag.
-    static UInt128 storedKey(UInt128 /*fingerprint*/) = delete;
 
     /// The tag is the half of the second word away from its last byte, which holds the length of a short
     /// string and the flag of a hashed one in the fingerprints of strings.
