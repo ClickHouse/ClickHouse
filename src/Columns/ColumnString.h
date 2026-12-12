@@ -27,6 +27,7 @@ class ColumnString final : public COWHelper<IColumnHelper<ColumnString>, ColumnS
 public:
     using Char = UInt8;
     using Chars = PaddedPODArray<UInt8>;
+    using CharsView = PaddedSpan<const UInt8>;
 
     static constexpr size_t min_size_to_compress = 4096;
 
@@ -124,7 +125,7 @@ public:
 
     bool hasOnlyTypeDefaults() const override;
 
-    ColumnPtr createWithOffsets(const Offsets & positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;
+    ColumnPtr createWithOffsets(OffsetsView positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;
 
     void insert(const Field & x) override
     {
@@ -240,20 +241,20 @@ public:
         bool src_true_is_const,
         const IColumn & src_false,
         bool src_false_is_const,
-        const IColumn::Filter & condition) override;
+        IColumn::FilterView condition) override;
 
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
 
-    void filter(const Filter & filt) override;
+    void filter(FilterView filt) override;
 
-    void expand(const Filter & mask, bool inverted) override;
+    void expand(FilterView mask, bool inverted) override;
 
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
 
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
     template <typename Type>
-    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
+    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
 
     void insertDefault() override
     {
@@ -301,9 +302,9 @@ public:
     void updatePermutationWithCollation(const Collator & collator, IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                     size_t limit, int, Permutation & res, EqualRanges & equal_ranges) const override;
 
-    size_t estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const override;
+    size_t estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const override;
 
-    ColumnPtr replicate(const Offsets & replicate_offsets) const override;
+    ColumnPtr replicate(OffsetsView replicate_offsets) const override;
 
     ColumnPtr compress(bool force_compression) const override;
 
@@ -322,10 +323,10 @@ public:
     }
 
     Chars & getChars() { return chars; }
-    const Chars & getChars() const { return chars; }
+    CharsView getChars() const { return chars; }
 
     Offsets & getOffsets() { return offsets; }
-    const Offsets & getOffsets() const { return offsets; }
+    OffsetsView getOffsets() const { return offsets; }
 
     // Throws an exception if offsets/chars are messed up
     void validate() const;

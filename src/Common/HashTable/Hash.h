@@ -246,6 +246,23 @@ inline size_t DefaultHash64(T key)
 }
 
 
+/// Mixes the eight limbs of a 512-bit integer into 64 bits.
+/// The limbs are not folded with XOR, as the limbs of the narrower integers are: the number of limbs is even,
+/// so a number and its bitwise complement (`x` and `-x - 1`) fold to the same value, and then `uniq` and
+/// the other functions that count the hashes undercount a column that has both.
+/// The limbs are taken from the least significant one, whatever their order in memory is, so that the hash
+/// is the same on little-endian and big-endian machines: it goes into the states of aggregate functions
+/// and into the index files, which are read on another machine.
+template <typename T>
+requires (is_big_int_v<T> && sizeof(T) == 64)
+inline UInt64 hashLimbsOf512BitInteger(const T & key)
+{
+    UInt64 res = 0;
+    for (unsigned i = 0; i < T::_impl::item_count; ++i)
+        res = CityHash_v1_0_2::Hash128to64({res, key.items[T::_impl::little(i)]});
+    return res;
+}
+
 template <typename T>
 requires (sizeof(T) > sizeof(UInt64))
 inline size_t DefaultHash64(T key)
@@ -270,6 +287,10 @@ inline size_t DefaultHash64(T key)
             static_cast<UInt64>(key >> 64) ^
             static_cast<UInt64>(key >> 128) ^
             static_cast<UInt64>(key >> 256));
+    }
+    else if constexpr (is_big_int_v<T> && sizeof(T) == 64)
+    {
+        return hashLimbsOf512BitInteger(key);
     }
     UNREACHABLE();
 }
@@ -328,12 +349,14 @@ DEFINE_HASH(UInt32)
 DEFINE_HASH(UInt64)
 DEFINE_HASH(UInt128)
 DEFINE_HASH(UInt256)
+DEFINE_HASH(UInt512)
 DEFINE_HASH(Int8)
 DEFINE_HASH(Int16)
 DEFINE_HASH(Int32)
 DEFINE_HASH(Int64)
 DEFINE_HASH(Int128)
 DEFINE_HASH(Int256)
+DEFINE_HASH(Int512)
 DEFINE_HASH(BFloat16)
 DEFINE_HASH(Float32)
 DEFINE_HASH(Float64)
@@ -426,6 +449,14 @@ struct UInt256Hash
     }
 };
 
+struct UInt512Hash
+{
+    size_t operator()(UInt512 x) const
+    {
+        return hashLimbsOf512BitInteger(x);
+    }
+};
+
 #ifdef __SSE4_2__
 
 struct UInt256HashCRC32
@@ -481,6 +512,9 @@ struct DefaultHash<UInt128> : public UInt128Hash {};
 
 template <>
 struct DefaultHash<UInt256> : public UInt256Hash {};
+
+template <>
+struct DefaultHash<UInt512> : public UInt512Hash {};
 
 template <>
 struct DefaultHash<DB::UUID> : public UUIDHash {};
@@ -543,6 +577,10 @@ struct IntHash32
         else if constexpr (is_big_int_v<T> && sizeof(T) == 32)
         {
             return intHash32<salt>(key.items[0] ^ key.items[1] ^ key.items[2] ^ key.items[3]);
+        }
+        else if constexpr (is_big_int_v<T> && sizeof(T) == 64)
+        {
+            return intHash32<salt>(hashLimbsOf512BitInteger(key));
         }
         else if constexpr (sizeof(T) <= sizeof(UInt64))
         {

@@ -1,0 +1,103 @@
+---
+title: '¿Por qué un INSERT ... SELECT de ejecución prolongada a través de HTTP agota el tiempo de espera sin devolver respuesta?'
+sidebarTitle: 'Un INSERT ... SELECT largo por HTTP agota el tiempo de espera'
+slug: /resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response
+description: 'Un INSERT ... SELECT largo a través de la interfaz HTTP no envía nada hasta que termina, por lo que los clientes y los balanceadores de carga cierran la conexión inactiva. Ejecútelo en segundo plano o envíe encabezados de progreso.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Native Clients and Interfaces', 'Settings']
+keywords: ['HTTP interface', 'INSERT SELECT', 'timeout', 'run_query_in_background', 'send_progress_in_http_headers', 'wait_end_of_query', 'idle connection', 'load balancer']
+---
+
+A través de la [interfaz HTTP](/es/concepts/features/connect-to-clickhouse/protocols/http), una consulta que no devuelve filas, como `INSERT ... SELECT`, no envía nada hasta que termina: ni línea de estado, ni encabezados, ni cuerpo. Mientras la consulta se ejecuta, la conexión permanece inactiva. Si la consulta tarda más que el tiempo de espera de lectura de su cliente, o más que el tiempo de espera por inactividad de algún balanceador de carga, proxy o cortafuegos intermedio, la conexión se cierra y la respuesta nunca llega, aunque normalmente la consulta termina de ejecutarse en el servidor. Hay dos opciones: no esperar a la respuesta en la conexión ([`run_query_in_background`](#run-the-query-in-the-background)) o mantener la conexión ocupada ([encabezados de progreso](#keep-the-connection-busy-with-progress-headers)).
+
+## Qué ocurre {#what-happens}
+
+1. El cliente envía `INSERT INTO target_table SELECT ... FROM source_table`.
+2. El servidor ejecuta la consulta. Solo escribe la respuesta (`200 OK`, el encabezado `X-ClickHouse-Summary` y un cuerpo vacío) cuando la consulta termina.
+3. Antes de eso, ocurre una de estas dos cosas:
+   * El cliente deja de esperar cuando vence su propio tiempo de espera.
+   * Un dispositivo de red situado entre el cliente y el servidor cierra la conexión porque no ha circulado ningún dato por él durante demasiado tiempo. El cliente recibe entonces un error de conexión o sigue esperando hasta que vence su propio tiempo de espera, aunque este sea más largo que la consulta.
+4. El servidor no detecta que el cliente se ha desconectado hasta que intenta escribir la respuesta, por lo que la consulta se ejecuta hasta el final.
+
+Aumentar el tiempo de espera del cliente solo sirve en el primer caso. En el segundo, la respuesta se pierde haga lo que haga el cliente, y parece que el servidor nunca confirmó una consulta que en realidad se completó correctamente.
+
+## Comprobar qué ha ocurrido con la consulta {#check-what-happened-to-the-query}
+
+No repita la solicitud a ciegas: es posible que el primer `INSERT ... SELECT` siga en ejecución o que ya se haya completado, y un segundo podría volver a insertar las mismas filas. Envíe su propio `query_id` con cada solicitud para poder localizar la consulta:
+
+```bash
+curl -sS 'http://localhost:8123/?query_id=load-2026-12-01' \
+    --data-binary 'INSERT INTO target_table SELECT * FROM source_table'
+```
+
+Mientras la consulta está en ejecución, aparece en `system.processes`:
+
+```sql
+SELECT query_id, elapsed, read_rows, written_rows
+FROM system.processes
+WHERE query_id = 'load-2026-12-01';
+```
+
+Una vez finalizada, `system.query_log` contiene el resultado:
+
+```sql
+SELECT type, written_rows, exception
+FROM system.query_log
+WHERE query_id = 'load-2026-12-01'
+    AND type != 'QueryStart'
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+```
+
+```text
+   ┌─type────────┬─written_rows─┬─exception─┐
+1. │ QueryFinish │      1000000 │           │
+   └─────────────┴──────────────┴───────────┘
+```
+
+Ambas tablas son locales de cada servidor. En un cluster o detrás de un balanceador de carga, consulte todos los servidores como se indica en [Monitorizar la ejecución](/es/concepts/features/operations/background-queries#monitor-execution).
+
+## Ejecutar la consulta en segundo plano {#run-the-query-in-the-background}
+
+A partir de ClickHouse 26.8, el parámetro de configuración [`run_query_in_background`](/es/reference/settings/session-settings/other#run_query_in_background) desvincula una consulta de la conexión. El servidor valida la consulta, la inicia, devuelve de inmediato una respuesta vacía de éxito y la ejecuta hasta el final, ocurra lo que ocurra con la conexión. Con HTTP, pase el parámetro de configuración como parámetro de URL:
+
+```bash
+curl -sS 'http://localhost:8123/?run_query_in_background=1&query_id=load-2026-12-01' \
+    --data-binary 'INSERT INTO target_table SELECT * FROM source_table'
+```
+
+Después, consulte periódicamente `system.query_log` con la consulta de la sección anterior. Los errores que se producen una vez iniciada la consulta solo quedan registrados allí. Para conocer los detalles y las limitaciones, vea [Consultas en segundo plano](/es/concepts/features/operations/background-queries).
+
+## Mantener la conexión ocupada con encabezados de progreso {#keep-the-connection-busy-with-progress-headers}
+
+Si el cliente tiene que esperar el resultado en la misma conexión, haga que el servidor envíe datos mientras se ejecuta la consulta. Con [`send_progress_in_http_headers`](/es/reference/settings/session-settings/send#send_progress_in_http_headers), el servidor envía la línea de estado junto con el primer encabezado `X-ClickHouse-Progress` y repite este encabezado mientras la consulta lee y escribe filas, como máximo una vez cada [`http_headers_progress_interval_ms`](/es/reference/settings/session-settings/http-headers#http_headers_progress_interval_ms):
+
+```bash
+curl -sS 'http://localhost:8123/?query_id=load-2026-12-01&send_progress_in_http_headers=1&http_headers_progress_interval_ms=60000' \
+    --data-binary 'INSERT INTO target_table SELECT * FROM source_table'
+```
+
+Aspectos a tener en cuenta:
+
+* Establezca el intervalo por debajo del tiempo de espera por inactividad más corto de la ruta, pero no mucho menor. El valor predeterminado es de 100 milisegundos, lo que genera miles de encabezados en una consulta larga, y los clientes HTTP limitan el número o el tamaño total de las cabeceras de respuesta. Por ejemplo, `http.client` de Python acepta como máximo 100 encabezados y Node.js limita su tamaño total (consulte las [notas de resolución de problemas del cliente JavaScript](/es/integrations/language-clients/js#troubleshooting)).
+* La respuesta comienza con `200 OK` antes de que termine la consulta. Si la consulta falla después, el estado sigue siendo `200`: el código de error aparece en la cabecera de respuesta `X-ClickHouse-Exception-Code` y el mensaje, en el cuerpo. Compruebe ambos.
+* El tiempo de espera del cliente para toda la solicitud debe seguir siendo superior a la duración de la consulta.
+
+## Qué hace y qué no hace `wait_end_of_query` {#what-wait-end-of-query-does-and-does-not-do}
+
+El parámetro de URL `wait_end_of_query=1` (el parámetro de configuración [`http_wait_end_of_query`](/es/reference/settings/session-settings/http#http_wait_end_of_query)) hace que el servidor [almacene la respuesta en búfer](/es/concepts/features/connect-to-clickhouse/protocols/http#response-buffering). Cuando los encabezados de progreso están deshabilitados, también retrasa el envío del código de estado y de los encabezados hasta que la consulta haya terminado. Esto es importante para las consultas que devuelven filas: así, un error producido a mitad de la consulta se notifica con un estado HTTP adecuado, en lugar de dentro de una respuesta `200`.
+
+Los encabezados de progreso tienen precedencia sobre este retraso. Con `send_progress_in_http_headers=1`, el primer encabezado de progreso inicia la respuesta `200` antes de que finalice la consulta, incluso con `wait_end_of_query=1`. Si la consulta falla a partir de ese momento, compruebe la cabecera de respuesta `X-ClickHouse-Exception-Code` y el cuerpo de la respuesta en lugar de fiarse del código de estado.
+
+Con los encabezados de progreso deshabilitados, `wait_end_of_query` no evita que la conexión quede inactiva. No se envía nada mientras se ejecuta la consulta, y un `INSERT ... SELECT` no tiene ningún resultado que almacenar en búfer, por lo que su respuesta se escribe al finalizar la consulta, con o sin este parámetro. Con los encabezados de progreso habilitados, estos mantienen la conexión activa, pero fijan el código de estado de forma anticipada.
+
+## Acerca de los tiempos de espera del lado del servidor {#about-server-side-timeouts}
+
+No es necesario modificar `http_receive_timeout` ni `http_send_timeout` para una consulta de larga duración. Estos parámetros limitan cada operación individual de lectura o escritura en el socket, no la duración de la consulta.
+
+## Páginas relacionadas {#related-pages}
+
+* [Interfaz HTTP: búfer de respuesta](/es/concepts/features/connect-to-clickhouse/protocols/http#response-buffering)
+* [Advertencias sobre los códigos de respuesta HTTP](/es/concepts/features/connect-to-clickhouse/protocols/http#http_response_codes_caveats)
+* [Consultas en segundo plano](/es/concepts/features/operations/background-queries)

@@ -1,0 +1,113 @@
+---
+title: 'Comment dépanner les insertions asynchrones en échec'
+sidebarTitle: 'Dépannage des insertions asynchrones'
+slug: /resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts
+description: "Utilisez system.asynchronous_insert_log pour repérer les insertions asynchrones dont l'analyse ou le vidage a échoué, lire l'exception et identifier les autres insertions du batch qui ont été perdues."
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Data Ingestion', 'System Tables']
+keywords: ['async_insert', 'asynchronous_insert_log', 'wait_for_async_insert', 'FlushError', 'ParsingError', 'missing data']
+---
+
+Chaque `INSERT` qui passe par la file d’attente des insertions asynchrones est consigné dans [`system.asynchronous_insert_log`](/fr/reference/system-tables/asynchronous_insert_log) avec un statut et, en cas d&#39;échec, l&#39;exception correspondante. C&#39;est surtout important avec `wait_for_async_insert = 0` : le client reçoit une réponse de succès dès que les données sont mises en mémoire tampon, avant même qu&#39;elles ne soient analysées et écrites. Cette table et le journal du serveur sont donc les seuls endroits où l&#39;échec est signalé.
+
+## Vérifier si les insertions asynchrones échouent {#check-whether-asynchronous-inserts-fail}
+
+Deux compteurs de [`system.events`](/fr/reference/system-tables/events) indiquent le nombre de requêtes `INSERT` asynchrones et le nombre de celles qui ont échoué depuis le démarrage du serveur. Un compteur encore à zéro n&#39;apparaît pas dans la liste.
+
+```sql
+SELECT event, value
+FROM system.events
+WHERE event IN ('AsyncInsertQuery', 'FailedAsyncInsertQuery');
+```
+
+Pour obtenir le détail, regroupez le journal par table et par statut :
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    toStartOfHour(event_time) AS hour,
+    database,
+    table,
+    status,
+    count() AS inserts,
+    sum(rows) AS rows,
+    formatReadableSize(sum(bytes)) AS size,
+    any(exception) AS example_exception
+FROM system.asynchronous_insert_log
+WHERE event_date >= today() - 1
+GROUP BY ALL
+ORDER BY hour DESC, database, table, status;
+```
+
+Chaque ligne du journal correspond à une requête `INSERT` envoyée par un client. La colonne `status` peut prendre trois valeurs :
+
+| Statut         | Signification                                                                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Ok`           | Les données de la requête ont été écrites dans la table.                                                                                                                                   |
+| `ParsingError` | Les données de cette requête n&#39;ont pas pu être analysées. Aucune donnée de cette requête n&#39;a été insérée. Les autres requêtes regroupées dans le même batch ne sont pas affectées. |
+| `FlushError`   | Les données ont été analysées, mais l&#39;écriture du batch dans la table a échoué.                                                                                                        |
+
+Les entrées de log sont écrites avec quelques secondes de retard. `SYSTEM FLUSH LOGS` force leur écriture immédiate.
+
+## Lire l&#39;erreur d&#39;une insertion ayant échoué {#read-the-error-of-a-failed-insert}
+
+```sql
+SELECT
+    event_time,
+    database,
+    table,
+    format,
+    status,
+    rows,
+    bytes,
+    query_id,
+    flush_query_id,
+    exception
+FROM system.asynchronous_insert_log
+WHERE event_date >= today() - 1
+    AND status != 'Ok'
+ORDER BY event_time DESC
+LIMIT 20
+FORMAT Vertical;
+```
+
+* `exception` contient le message d&#39;erreur complet.
+* `query_id` est l&#39;ID de la requête `INSERT` envoyée par le client, que vous pouvez rapprocher des logs du client.
+* `flush_query_id` est l&#39;ID de la requête d&#39;arrière-plan qui a écrit le batch. Utilisez-le pour retrouver le vidage dans [`system.query_log`](/fr/reference/system-tables/query_log) (`WHERE query_id = '...'`), qui indique la durée, le nombre de lignes écrites et les événements de profilage du vidage.
+
+ClickHouse regroupe dans un même batch les insertions qui partagent le même texte de requête, les mêmes paramètres et le même utilisateur, puis écrit ce batch d&#39;un seul tenant. Si l&#39;écriture échoue, toutes les insertions du batch reçoivent le statut `FlushError` avec la même exception. Avant de renvoyer les données, vérifiez la table cible : lorsqu&#39;une écriture échoue dans une vue matérialisée, ses lignes ont déjà été stockées dans la table elle-même. La requête suivante indique combien d&#39;insertions ont échoué avec chaque vidage en échec :
+
+```sql
+SELECT
+    flush_query_id,
+    count() AS inserts_in_batch,
+    sum(rows) AS rows,
+    any(exception) AS exception
+FROM system.asynchronous_insert_log
+WHERE event_date >= today() - 1
+    AND status = 'FlushError'
+GROUP BY flush_query_id
+ORDER BY max(event_time) DESC
+LIMIT 20;
+```
+
+## Causes typiques {#typical-causes}
+
+**`ParsingError`** : les données ne correspondent pas au format indiqué dans la requête ou aux types des colonnes, par exemple une string dans un champ numérique ou un JSON invalide. Corrigez le producteur ; les données rejetées ne sont conservées nulle part sur le serveur.
+
+**`FlushError`** : toute erreur levée pendant l&#39;écriture du batch. Les plus courantes :
+
+* `TOO_MANY_PARTS` : la table contient trop de parties actives et rejette les nouvelles insertions. Consultez [Résoudre l&#39;exception « Trop de parties »](/fr/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts).
+* `ACCESS_DENIED`, avec le message `Not enough privileges. To execute this query, it's necessary to have the grant ...`. Le grant `INSERT` sur la table cible est vérifié dès la réception de l&#39;insertion ; un client qui ne le possède pas reçoit donc l&#39;erreur immédiatement. L&#39;accès est de nouveau vérifié lors de l&#39;écriture du batch, et cette vérification porte également sur les vues matérialisées attachées à la table : si le definer d&#39;une vue matérialisée ne dispose pas d&#39;un grant sur la table que la vue lit ou dans laquelle elle écrit, l&#39;insertion dans la table source échoue au moment du vidage. Le message précise l&#39;utilisateur concerné et le grant manquant. Comparez-le à la sortie de [`SHOW GRANTS`](/fr/reference/statements/show#show-grants) pour cet utilisateur, puis ajoutez le grant avec [`GRANT`](/fr/reference/statements/grant). Le même problème se produit si un grant est révoqué entre la réception de l&#39;insertion et le vidage.
+
+## Faire remonter l&#39;erreur au client {#make-the-client-see-the-error}
+
+Avec `wait_for_async_insert = 1`, la valeur par défaut, la requête `INSERT` ne se termine qu&#39;une fois son batch écrit, et toute erreur d&#39;analyse ou de vidage est renvoyée au client, qui peut alors effectuer une nouvelle tentative ou la signaler. Si vos clients utilisent [`wait_for_async_insert = 0`](/fr/reference/settings/session-settings/wait-for#wait_for_async_insert), ils ne peuvent pas détecter ces échecs : vous devez alors surveiller `system.asynchronous_insert_log`. Les compromis entre ces deux modes sont décrits dans la section « Gestion des erreurs » de la page [Insertions asynchrones](/fr/concepts/features/operations/insert/asyncinserts).
+
+## Où le journal est-il disponible ? {#where-the-log-is-available}
+
+* Sur un serveur autogéré, la table existe si la configuration du serveur contient la section [`asynchronous_insert_log`](/fr/reference/settings/server-settings/settings/asynchronous#asynchronous_insert_log). Le fichier `config.xml` par défaut l’inclut.
+* Le journal est propre à chaque serveur. Sur un cluster, lisez-le sur l’ensemble des répliques à l’aide de la fonction de table [`clusterAllReplicas`](/fr/reference/functions/table-functions/cluster). Dans ClickHouse Cloud, le cluster s’appelle `default` : `FROM clusterAllReplicas(default, system.asynchronous_insert_log)`. Consultez [Tables système dans ClickHouse Cloud](/fr/reference/system-tables/overview#system-tables-in-clickhouse-cloud).
+* Les insertions encore en attente dans la file d’attente ne figurent pas encore dans le journal. Elles sont répertoriées dans [`system.asynchronous_inserts`](/fr/reference/system-tables/asynchronous_inserts).

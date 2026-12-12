@@ -25,6 +25,7 @@
 #include <Common/Scheduler/CPULeaseAllocation.h>
 #include <Common/Scheduler/ISpaceSharedNode.h>
 #include <Common/Scheduler/MemoryReservation.h>
+#include <Common/Scheduler/Nodes/SpaceShared/AllocationLimit.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationQueue.h>
 #include <Common/Scheduler/ResourceAllocation.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
@@ -69,6 +70,7 @@
 
 namespace DB::ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int SERVER_OVERLOADED;
     extern const int RESOURCE_LIMIT_EXCEEDED;
@@ -1259,10 +1261,7 @@ struct TestQuery {
         }
 
         // preemption and downscaling
-        if (cpu_lease)
-            return cpu_lease->renew();
-        else
-            return true;
+        return cpu_lease->renew();
     }
 
     void finish()
@@ -1335,7 +1334,7 @@ struct TestQuery {
     // park is released, then unpark. Master thread (0) is noncompeting and never parks here.
     void maybePark(ISlotLease * cpu_lease, size_t thread_num)
     {
-        if (!cpu_lease || thread_num == 0)
+        if (thread_num == 0)
             return;
         {
             std::unique_lock lock{mutex};
@@ -1356,7 +1355,7 @@ struct TestQuery {
     }
 
     // Returns unique thread number
-    size_t onThreadStart(ISlotLease * cpu_lease)
+    size_t onThreadStart()
     {
         std::unique_lock lock{mutex};
 
@@ -1367,39 +1366,24 @@ struct TestQuery {
         started_threads++;
         cv.notify_all();
 
-        // Thread numbers are reused after downscaling
-        if (cpu_lease)
-        {
-            // Iterate through all thread and find the first free thread number
-            size_t thread_num = 0;
-            while (thread_num < max_threads && threads[thread_num].is_active)
-                thread_num++;
-            chassert(thread_num < max_threads);
-            threads[thread_num].is_active = true;
-            return thread_num;
-        }
-        else
-        {
-            return started_threads - 1;
-        }
+        // Thread numbers are reused after downscaling: take the first free one
+        size_t thread_num = 0;
+        while (thread_num < max_threads && threads[thread_num].is_active)
+            thread_num++;
+        chassert(thread_num < max_threads);
+        threads[thread_num].is_active = true;
+        return thread_num;
     }
 
-    void onThreadStop(ISlotLease * cpu_lease, size_t thread_num)
+    void onThreadStop(size_t thread_num)
     {
         std::scoped_lock lock{mutex};
         active_threads--;
         cv.notify_all();
-        if (cpu_lease)
-        {
-            chassert(thread_num < max_threads);
-            chassert(threads[thread_num].is_active);
-            threads[thread_num].is_active = false;
-            DBG_PRINT("Thread {} finished", thread_num);
-        }
-        else
-        {
-            DBG_PRINT("Thread {} finished (no preemption)", thread_num);
-        }
+        chassert(thread_num < max_threads);
+        chassert(threads[thread_num].is_active);
+        threads[thread_num].is_active = false;
+        DBG_PRINT("Thread {} finished", thread_num);
     }
 
     // Returns true iff query should continue execution
@@ -1439,12 +1423,12 @@ struct TestQuery {
         chassert(self_slot);
 
         ISlotLease * cpu_lease = dynamic_cast<ISlotLease *>(self_slot.get());
-        const size_t thread_num = onThreadStart(cpu_lease);
-        SCOPE_EXIT({ onThreadStop(cpu_lease, thread_num); });
+        chassert(cpu_lease);
+        const size_t thread_num = onThreadStart();
+        SCOPE_EXIT({ onThreadStop(thread_num); });
 
         // Start consumption and metrics for this thread
-        if (cpu_lease)
-            cpu_lease->startConsumption();
+        cpu_lease->startConsumption();
         metrics.start(thread_num);
 
         DB::setThreadName(DB::ThreadName::TEST_SCHEDULER);
@@ -3068,6 +3052,100 @@ TEST(SchedulerWorkloadResourceManager, ServerMemoryLimitAggregateCap)
     // Freeing most of A lets B's reservation fit under the aggregate budget.
     a.setSize(10);
     b.waitSync();
+}
+
+/// Soft limit of the `allocation_limit` node at `path`, as shown in `system.scheduler`
+static std::optional<ResourceCost> getSoftLimit(ResourceTest & t, const String & resource, const String & path)
+{
+    std::optional<ResourceCost> result;
+    t.manager->forEachNode([&](const String & r, const String & p, ISchedulerNode * node)
+    {
+        if (r == resource && p == path)
+            if (auto * limit = dynamic_cast<AllocationLimit *>(node))
+                result = limit->getSoftLimit();
+    });
+    return result;
+}
+
+// The spill ratio puts a soft limit on the root workload only together with a finite server memory limit,
+// and a change of the ratio applies at runtime.
+TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatio)
+{
+    ResourceTest t;
+    const String memory(IMPLICIT_MEMORY_RESOURCE_NAME);
+
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(),
+        "CREATE WORKLOAD `` SETTINGS max_memory = 1000, max_memory_to_spill_ratio = 0.8");
+    EXPECT_EQ(getSoftLimit(t, memory, "/limit"), 800);
+
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.5});
+    EXPECT_EQ(getSoftLimit(t, memory, "/limit"), 500);
+
+    // Ratio 0: no soft limit
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0});
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD `` SETTINGS max_memory = 1000");
+    auto disabled = getSoftLimit(t, memory, "/limit");
+    ASSERT_TRUE(disabled.has_value());
+    EXPECT_GE(*disabled, 1000);
+
+    // Unlimited server memory: no hard limit to scale
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_to_spill_ratio = 0.8});
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD ``");
+    EXPECT_FALSE(hasSchedulerNode(t, memory, "/limit"));
+
+    // Without `workloads_respect_server_memory_limit` the ratio changes nothing
+    t.setImplicitEntities({.memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+    EXPECT_FALSE(t.manager->hasResource(memory));
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD ``");
+}
+
+// A ratio outside [0, 1] is rejected and the implicit entities and their configuration stay as they were.
+TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatioOutOfRange)
+{
+    ResourceTest t;
+
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+    for (Float64 ratio : {1.5, -0.1, std::numeric_limits<Float64>::quiet_NaN()})
+    {
+        try
+        {
+            t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = ratio});
+            FAIL() << "ratio " << ratio << " was accepted";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::BAD_ARGUMENTS);
+        }
+    }
+    EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(),
+        "CREATE WORKLOAD `` SETTINGS max_memory = 1000, max_memory_to_spill_ratio = 0.8");
+    EXPECT_EQ(getSoftLimit(t, String(IMPLICIT_MEMORY_RESOURCE_NAME), "/limit"), 800);
+    EXPECT_EQ(t.storage.getImplicitEntitiesConfig().memory_to_spill_ratio, 0.8);
+}
+
+// The root soft limit asks queries of any workload to spill once their aggregate reservation exceeds it.
+TEST(SchedulerWorkloadResourceManager, ServerMemorySpillRatioSpills)
+{
+    ResourceTest t;
+
+    t.query("CREATE WORKLOAD A");
+    t.query("CREATE WORKLOAD B");
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+
+    ClassifierPtr c_a = t.manager->acquire("A");
+    ClassifierPtr c_b = t.manager->acquire("B");
+
+    TestAllocation a(c_a->get(String(IMPLICIT_MEMORY_RESOURCE_NAME)), "A", 500);
+    a.waitSync();
+    a.reportReclaimable(400);
+
+    // 500 + 400 > 800: the soft limit is crossed, below the hard limit 1000
+    TestAllocation b(c_b->get(String(IMPLICIT_MEMORY_RESOURCE_NAME)), "B", 400);
+    b.waitSync();
+    a.waitSpilled();
+    EXPECT_EQ(a.spillCount(), 1);
+    EXPECT_EQ(a.lastSpillAtLeast(), 100); // need = allocated(900) - soft(800)
 }
 
 // The root limit caps the aggregate number of concurrent threads of all workloads.

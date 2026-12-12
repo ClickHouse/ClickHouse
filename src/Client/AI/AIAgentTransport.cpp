@@ -76,6 +76,15 @@ bool AIClientTransport::isAuthenticationError(std::string_view error)
     return std::ranges::any_of(markers, [&](std::string_view marker) { return lowercase_error.contains(marker); });
 }
 
+String AIClientTransport::withoutStackTrace(String error)
+{
+    /// What `getExceptionMessage` puts between the message and the stack trace.
+    static constexpr std::string_view stack_trace_marker = ", Stack trace";
+    if (const auto pos = error.find(stack_trace_marker); pos != String::npos)
+        error.resize(pos);
+    return error;
+}
+
 bool AIClientTransport::isModelUnavailableError(std::string_view error)
 {
     /// OpenAI answers `{"error":{"message":"The model `x` does not exist or you do not have access
@@ -83,9 +92,12 @@ bool AIClientTransport::isModelUnavailableError(std::string_view error)
     /// with the same code. Anthropic answers `{"type":"error","error":{"type":"not_found_error",
     /// "message":"model: x"}}`. A local model server says `model "x" not found`. The Gemini API
     /// answers `models/x is not found for API version v1beta, or is not supported for
-    /// generateContent`.
+    /// generateContent`. Amazon Bedrock answers a model ID or an inference profile that it does
+    /// not have with `ResourceNotFoundException`, and the SDK puts the name of the exception
+    /// before its message.
     static constexpr std::string_view markers[]
-        = {"model_not_found", "not_found_error", "does not have access to model", "no such model", "unknown model"};
+        = {"model_not_found", "not_found_error", "does not have access to model", "no such model", "unknown model",
+           "resourcenotfoundexception"};
 
     const String lowercase_error = toLowerASCII(error);
     if (std::ranges::any_of(markers, [&](std::string_view marker) { return lowercase_error.contains(marker); }))
@@ -121,7 +133,7 @@ AIModelList AIClientTransport::listModels()
     }
 
     if (!listed.is_success())
-        throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER, "{}", listed.error_message());
+        throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER, "{}", withoutStackTrace(listed.error_message()));
 
     AIModelList models;
     models.reserve(listed.models.size());
@@ -201,7 +213,7 @@ AIAgentStep AIClientTransport::generate(const String & system_prompt, const ai::
     AIAgentStep step;
     if (!result.is_success())
     {
-        step.error = result.error_message();
+        step.error = withoutStackTrace(result.error_message());
         if (step.error.empty())
             step.error = "AI generation failed";
         return step;
@@ -222,11 +234,19 @@ AIAgentStep AIClientTransport::generate(const String & system_prompt, const ai::
     return step;
 }
 
+bool AIClientTransport::bindsReasoningToConversation() const
+{
+    return AIClientFactory::bindsReasoningToConversation(client.provider_name());
+}
+
 String AIClientTransport::description() const
 {
     /// With a custom endpoint the name of the provider says only which API is spoken, so the
     /// endpoint is named too: a local model server, a gateway.
     String result = client.provider_name() + " (" + model + ")";
+    /// Amazon Bedrock is another set of models, and another place, in every Region.
+    if (!config.aws_region.empty())
+        result += " in " + config.aws_region;
     if (!base_url.empty())
         result += " at " + base_url;
     return result;

@@ -311,15 +311,15 @@ with clickhouse_connect.get_client(
 
 ClickHouse Connect クライアントの `query*` メソッドと `command` メソッドでは、Python の式を ClickHouse の値式にバインドするための、省略可能な `parameters` キーワード引数を指定できます。バインドには 2 種類あります。
 
-#### サーバー側バインド {#server-side-binding}
+#### サーバーサイドバインディング {#server-side-binding}
 
-ClickHouse は、クエリの値に対する[サーバー側バインド](/ja/concepts/features/interfaces/client#cli-queries-with-parameters)をサポートしています。バインドする値は、クエリとは別に HTTP パラメータとして送信されます。ClickHouse Connect は、文字列、引用符で囲まれた識別子、コメント、ヒアドキュメントの外側で `{<name>:<datatype>}` 形式の式を検出すると、このモードを使用します。値は Python の辞書として渡します。
+ClickHouse は、クエリの値に対する[サーバーサイドバインディング](/ja/concepts/features/interfaces/client#cli-queries-with-parameters)をサポートしています。バインドする値は、クエリとは別に HTTP パラメータとして送信されます。ClickHouse Connect は、文字列、引用符で囲まれた識別子、コメント、ヒアドキュメントの外側で `{<name>:<datatype>}` 形式の式を検出すると、このモードを使用します。値は Python の辞書として渡します。
 
-パラメータ名は ClickHouse の ASCII BareWord 名である必要があります。ドライバーは、`{$tenant_id:String}` のようにサーバーが受け入れる場合、名前の先頭、途中、末尾にある `$` を受け入れます。`$` で始まり `$` で終わる辞書キーで、`bytes`、`bytearray`、`memoryview` などのバッファ値を持つものは、ClickHouse Connect&#39;s raw binary パラメータ規約用に予約されています。このようなキーを非バイナリのサーバー側パラメータに使用する場合は、`{name:Type}` プレースホルダーを 1 つだけ使用してください。繰り返される `$tag$` 名は、ClickHouse によってヒアドキュメントマーカーとして解析される可能性があります。
+パラメータ名は ClickHouse の ASCII BareWord 名である必要があります。ドライバーは、`{$tenant_id:String}` のようにサーバーが受け入れる場合、名前の先頭、途中、末尾にある `$` を受け入れます。`$` で始まり `$` で終わる辞書キーで、`bytes`、`bytearray`、`memoryview` などのバッファ値を持つものは、ClickHouse Connect&#39;s 生のバイナリ パラメータ規約用に予約されています。このようなキーを非バイナリのサーバー側パラメータに使用する場合は、`{name:Type}` プレースホルダーを 1 つだけ使用してください。繰り返される `$tag$` 名は、ClickHouse によってヒアドキュメントマーカーとして解析される可能性があります。ドライバーは生のバイナリ値を 2 つの `$name$` タグで囲んだヒアドキュメント文字列として送信するため、`$` 記号の間には ASCII 英字、数字、アンダースコアのみを使用してください。値に自身のタグが含まれる場合、または `$name` のようにタグから最後の `$` を除いた文字列で値が終わる場合は、`ProgrammingError` が送出されます。値の中に出現しない名前を使用してください。コメント、引用符で囲まれた文字列や識別子、ヒアドキュメント、または `a$name$` のような bareword の中にあるマーカーは、記述どおりにそのまま扱われます。ドライバーはクライアント側の `%(name)s` フォーマットを適用した後のクエリを読み取るため、`NULL` のようなフォーマット済みの値の直後にあるマーカーは、その bareword の一部とみなされます。マーカーの前にはスペースまたは演算子を置いてください。`SELECT 13 AS $tag$` の後の `$tag$` のように、閉じタグのない先行するヒアドキュメントのタグを値に含む場合も、`ProgrammingError` が送出されます。
 
 null 許容値には Python の `None` を使用します。ネストされた `None` 値は、`Array` および `Tuple` パラメータ内、ならびに `dict_parameter_format` が `"map"` に設定されている場合は `Map` リテラル内でサポートされます。
 
-* Python の辞書、DateTime 値、文字列値を使用したサーバー側バインド
+* Python の辞書、DateTime 値、文字列値を使用したサーバーサイドバインディング
 
 ```python
 import datetime
@@ -347,7 +347,7 @@ WHERE date >= '2022-10-01 15:20:05'
   AND string ILIKE 'a string with a single quote\''
 ```
 
-サーバー側バインドは、`SELECT` クエリおよび `INSERT ... VALUES` ステートメントで使用できます。単純な挿入を大量のバッチで行う場合は、`Client.insert` を使用することを推奨します。
+サーバーサイドバインディングは、`SELECT` クエリおよび `INSERT ... VALUES` ステートメントで使用できます。単純な挿入を大量のバッチで行う場合は、`Client.insert` を使用することを推奨します。
 
 名前付き `Tuple` パラメータには、宣言されたフィールドと完全に一致するキーを持つ辞書を渡せます。クライアントは型宣言の順序に従って値を並べるため、辞書内のキーの順序は問いません:
 
@@ -364,7 +364,9 @@ client.query(
 
 ClickHouse Connect はクライアント側のパラメータバインドにも対応しており、テンプレート化された SQL クエリをより柔軟に生成できます。クライアント側バインドでは、`parameters` 引数には辞書またはシーケンスを指定する必要があります。クライアント側バインドでは、パラメータの置換に Python の [&quot;printf&quot; スタイル](https://docs.python.org/3/library/stdtypes.html#old-string-formatting) の文字列フォーマットを使用します。
 
-サーバーサイドバインドとは異なり、クライアント側バインドは、データベース、テーブル、カラム名などのデータベース識別子には使用できない点に注意してください。Python スタイルのフォーマットでは文字列の種類の違いを区別できず、それぞれ異なる形式でフォーマットする必要があるためです (データベース識別子にはバッククォートまたは二重引用符、データ値には単一引用符を使用します) 。
+サーバーサイドバインディングとは異なり、クライアント側バインドは、データベース、テーブル、カラム名などのデータベース識別子には使用できない点に注意してください。Python スタイルのフォーマットでは文字列の種類の違いを区別できず、それぞれ異なる形式でフォーマットする必要があるためです (データベース識別子にはバッククォートまたは二重引用符、データ値には単一引用符を使用します) 。
+
+未知の Python の型については、クライアント側バインドは `str()` の出力を、引用符で囲むこともエスケープ処理することもなくそのまま使用します。信頼できない値は `str`、`int`、`float`、`date`、`datetime` のいずれかに変換するか、値を個別に送信するサーバーサイドバインディングを使用してください。
 
 置換は printf スタイルで行われるため、`parameters` を渡す場合は、クエリ内のリテラルの `%` を `%%` と記述する必要があります。`{name:Type}` 形式のテキストが文字列、引用符で囲まれた識別子、コメント、ヒアドキュメントの内部にしか存在しないクエリは、このクライアント側の経路で処理されます。そのため、このようなクエリにエスケープされていない `%` が含まれていると、`ValueError` が送出されます。
 
@@ -729,18 +731,18 @@ ClickHouse Connect には、NumPy、Pandas、Arrow のデータフォーマッ�
 
 ClickHouse に複数のレコードを挿入する一般的なユースケースでは、`Client.insert` メソッドを使用します。このメソッドは次のパラメータを受け取ります。
 
-| パラメータ                | 型                          | デフォルト         | 説明                                                                                                                    |
-| -------------------- | -------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `table`              | str                        | 必須            | ターゲットテーブルです。データベース修飾名も指定できます。`context` で指定する場合は省略できます。                                                                |
-| `data`               | Sequence of Sequences      | 必須            | 行指向またはカラム指向のデータ行列です。`InsertContext` を通じてあとから指定することもできます。                                                              |
-| `column_names`       | str or Sequence[str]       | `"*"`         | 順序付きのカラムです。`"*"` を指定すると、挿入可能なすべてのカラムを検出するためのメタデータクエリが実行されます。                                                          |
-| `database`           | str or None                | クライアントのデータベース | `table` が修飾されていない場合のターゲットデータベースです。                                                                                    |
-| `column_types`       | Sequence[`ClickHouseType`] | `None`        | 明示的なカラム型です。指定するとメタデータクエリを回避できます。                                                                                      |
-| `column_type_names`  | Sequence[str]              | `None`        | 明示的な ClickHouse 型名です。`column_types` の代替です。                                                                            |
-| `column_oriented`    | bool                       | `False`       | `data` を行ではなくカラムとして解釈します。                                                                                             |
-| `settings`           | dict                       | `None`        | [Settings argument](#settings-argument-1) を参照してください。                                                                  |
-| `context`            | `InsertContext`            | `None`        | 再利用可能な挿入コンテキストです。[InsertContexts](/ja/integrations/language-clients/python/advanced-inserting#insertcontexts) を参照してください。 |
-| `transport_settings` | dict                       | `None`        | このリクエストに追加される HTTP ヘッダーです。                                                                                            |
+| パラメータ                | 型                          | デフォルト         | 説明                                                                                                                                                                                                                                                                           |
+| -------------------- | -------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `table`              | str                        | 必須            | ターゲットテーブルです。`db.table` のようなデータベース修飾名も指定できます。名前の各部分は引用符で囲まれますが、すでにバッククォートまたはダブルクォートで囲まれている部分は記述どおりに保持されます。修飾名または引用符で囲まれたテーブル名の前に `TABLE` キーワードを付けることもできます。`FUNCTION` または `TABLE FUNCTION` で始まるテーブル関数のターゲットは SQL としてそのまま送信されるため、信頼できないテキストを含めないでください。`context` で指定する場合は省略できます。 |
+| `data`               | Sequence of Sequences      | 必須            | 行指向またはカラム指向のデータマトリックスです。`InsertContext` を通じてあとから指定することもできます。                                                                                                                                                                                                                     |
+| `column_names`       | str or Sequence[str]       | `"*"`         | 順序付きのカラムです。`"*"` を指定すると、挿入可能なすべてのカラムを検出するためのメタデータクエリが実行されます。                                                                                                                                                                                                                 |
+| `database`           | str or None                | クライアントのデータベース | `table` が修飾されていない場合のターゲットデータベースです。                                                                                                                                                                                                                                           |
+| `column_types`       | Sequence[`ClickHouseType`] | `None`        | 明示的なカラム型です。指定するとメタデータクエリを回避できます。                                                                                                                                                                                                                                             |
+| `column_type_names`  | Sequence[str]              | `None`        | 明示的な ClickHouse 型名です。`column_types` の代替です。                                                                                                                                                                                                                                   |
+| `column_oriented`    | bool                       | `False`       | `data` を行ではなくカラムとして解釈します。                                                                                                                                                                                                                                                    |
+| `settings`           | dict                       | `None`        | [Settings argument](#settings-argument-1) を参照してください。                                                                                                                                                                                                                         |
+| `context`            | `InsertContext`            | `None`        | 再利用可能な挿入コンテキストです。[InsertContexts](/ja/integrations/language-clients/python/advanced-inserting#insertcontexts) を参照してください。                                                                                                                                                        |
+| `transport_settings` | dict                       | `None`        | このリクエストに追加される HTTP ヘッダーです。                                                                                                                                                                                                                                                   |
 
 このメソッドは `QuerySummary` を返します。その `summary` 辞書にはサーバーから報告された値が含まれます。`written_rows` は簡便なプロパティで、`written_bytes()` と `query_id()` はそれぞれ対応する値を返します。挿入に失敗した場合は例外が発生します。
 

@@ -10,11 +10,6 @@
 #include <Interpreters/StorageID.h>
 #include <base/types.h>
 #include <boost/circular_buffer.hpp>
-#include <cppkafka/configuration.h>
-#include <cppkafka/cppkafka.h>
-#include <cppkafka/topic_partition.h>
-#include <fmt/ostream.h>
-#include <librdkafka/rdkafka.h>
 #include <Common/SettingsChanges.h>
 
 namespace Poco
@@ -73,33 +68,10 @@ Names parseTopics(String topic_list);
 String getDefaultClientId(const StorageID & table_id);
 
 /// Parses a broker list value, checks every broker against the remote host filter, and returns the list
-/// rebuilt from the parsed entries - the string to hand to librdkafka in place of the original value.
+/// rebuilt from the parsed entries - the string to hand to the Kafka client in place of the original value.
 /// Throws `UNACCEPTABLE_URL` for a broker the filter does not allow and `BAD_ARGUMENTS` for an entry
-/// whose parse could disagree with librdkafka's.
+/// that is not an unambiguous `[scheme://]host[:port]`.
 String validateBrokerList(const String & broker_list, const ContextPtr & context);
-
-using ErrorHandler = std::function<void(const cppkafka::Error &)>;
-
-void consumerGracefulStop(
-    cppkafka::Consumer & consumer,
-    std::chrono::milliseconds drain_timeout,
-    const LoggerPtr & log,
-    ErrorHandler error_handler = [](const cppkafka::Error & /*err*/) {});
-
-void consumerStopWithoutRebalance(
-    cppkafka::Consumer & consumer,
-    std::chrono::milliseconds drain_timeout,
-    const LoggerPtr & log,
-    ErrorHandler error_handler = [](const cppkafka::Error & /*err*/) {});
-
-void drainConsumer(
-    cppkafka::Consumer & consumer,
-    std::chrono::milliseconds drain_timeout,
-    const LoggerPtr & log,
-    ErrorHandler error_handler = [](const cppkafka::Error & /*err*/) {});
-
-using Messages = std::vector<cppkafka::Message>;
-size_t eraseMessageErrors(Messages & messages, const LoggerPtr & log, ErrorHandler error_handler = [](const cppkafka::Error & /*err*/) {});
 
 SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const String & schema_name);
 
@@ -131,19 +103,10 @@ void updateDefinerDependency(const StorageInMemoryMetadata & metadata, const Sto
 std::optional<FormatSettings> getBackgroundConsumerFormatSettings(
     const StorageInMemoryMetadata & metadata, const ContextPtr & consumer_context, bool schema_from_named_collection);
 
-/// Deadline for every offset commit, passed to `cppkafka::Consumer::commit`. Far above
+/// Deadline for every offset commit of both engines. Far above
 /// `offsets.commit.timeout.ms` (5000ms default), which bounds a broker's response to an OffsetCommit
 /// rather than the case where no broker is reachable to send one to, so only an undeliverable commit
 /// reaches this one.
 inline constexpr auto COMMIT_TIMEOUT_MS = std::chrono::milliseconds{30000};
 }
 }
-
-template <>
-struct fmt::formatter<cppkafka::TopicPartition> : fmt::ostream_formatter
-{
-};
-template <>
-struct fmt::formatter<cppkafka::Error> : fmt::ostream_formatter
-{
-};

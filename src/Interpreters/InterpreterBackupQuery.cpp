@@ -30,8 +30,8 @@ namespace
         column_status->insert(static_cast<Int8>(status));
 
         Block res_columns;
-        res_columns.insert(0, {std::move(column_id), std::make_shared<DataTypeString>(), "id"});
-        res_columns.insert(1, {std::move(column_status), std::make_shared<DataTypeEnum8>(getBackupStatusEnumValues()), "status"});
+        res_columns.insert(0, {std::move(column_id), make_intrusive<DataTypeString>(), "id"});
+        res_columns.insert(1, {std::move(column_status), make_intrusive<DataTypeEnum8>(getBackupStatusEnumValues()), "status"});
 
         return res_columns;
     }

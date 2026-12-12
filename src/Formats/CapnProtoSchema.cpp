@@ -322,7 +322,7 @@ namespace
         typename EnumValues<ValueType>::Values values;
         for (auto enumerant : enumerants)
             values.emplace_back(enumerant.getProto().getName(), ValueType(enumerant.getOrdinal()));
-        return std::make_shared<DataTypeEnum<ValueType>>(std::move(values));
+        return make_intrusive<DataTypeEnum<ValueType>>(std::move(values));
     }
 
     DataTypePtr getEnumDataTypeFromEnumSchema(const capnp::EnumSchema & enum_schema)
@@ -343,29 +343,29 @@ namespace
         switch (capnp_type.which())
         {
             case capnp::schema::Type::INT8:
-                return std::make_shared<DataTypeInt8>();
+                return make_intrusive<DataTypeInt8>();
             case capnp::schema::Type::INT16:
-                return std::make_shared<DataTypeInt16>();
+                return make_intrusive<DataTypeInt16>();
             case capnp::schema::Type::INT32:
-                return std::make_shared<DataTypeInt32>();
+                return make_intrusive<DataTypeInt32>();
             case capnp::schema::Type::INT64:
-                return std::make_shared<DataTypeInt64>();
+                return make_intrusive<DataTypeInt64>();
             case capnp::schema::Type::BOOL: [[fallthrough]];
             case capnp::schema::Type::UINT8:
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
             case capnp::schema::Type::UINT16:
-                return std::make_shared<DataTypeUInt16>();
+                return make_intrusive<DataTypeUInt16>();
             case capnp::schema::Type::UINT32:
-                return std::make_shared<DataTypeUInt32>();
+                return make_intrusive<DataTypeUInt32>();
             case capnp::schema::Type::UINT64:
-                return std::make_shared<DataTypeUInt64>();
+                return make_intrusive<DataTypeUInt64>();
             case capnp::schema::Type::FLOAT32:
-                return std::make_shared<DataTypeFloat32>();
+                return make_intrusive<DataTypeFloat32>();
             case capnp::schema::Type::FLOAT64:
-                return std::make_shared<DataTypeFloat64>();
+                return make_intrusive<DataTypeFloat64>();
             case capnp::schema::Type::DATA: [[fallthrough]];
             case capnp::schema::Type::TEXT:
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
             case capnp::schema::Type::ENUM:
                 return getEnumDataTypeFromEnumSchema(capnp_type.asEnum());
             case capnp::schema::Type::LIST:
@@ -374,7 +374,7 @@ namespace
                 auto nested_type = getDataTypeFromCapnProtoType(list_schema.getElementType(), skip_unsupported_fields);
                 if (!nested_type)
                     return nullptr;
-                return std::make_shared<DataTypeArray>(nested_type);
+                return make_intrusive<DataTypeArray>(nested_type);
             }
             case capnp::schema::Type::STRUCT:
             {
@@ -409,7 +409,7 @@ namespace
                     auto nested_type = getDataTypeFromCapnProtoType(value_type, skip_unsupported_fields);
                     if (!nested_type)
                         return nullptr;
-                    return std::make_shared<DataTypeNullable>(nested_type);
+                    return make_intrusive<DataTypeNullable>(nested_type);
                 }
 
                 if (checkIfStructContainsUnnamedUnion(struct_schema))
@@ -428,7 +428,7 @@ namespace
                 }
                 if (nested_types.empty())
                     return nullptr;
-                return std::make_shared<DataTypeTuple>(std::move(nested_types), std::move(nested_names));
+                return make_intrusive<DataTypeTuple>(std::move(nested_types), std::move(nested_names));
             }
             default:
             {

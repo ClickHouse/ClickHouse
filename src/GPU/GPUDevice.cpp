@@ -87,22 +87,12 @@ size_t numDeviceQueues()
 }
 
 GPUDevice::GPUDevice(const GPUDeviceSettings & settings)
-    : gpu_resources{
-          .compute = cuda::stream_ref{cudaStreamLegacy},
-          .upload = {},
-          .decompression = {},
-          .memory_pool = defaultMemoryPool(),
-      }
-    , upload_stream(createStream())
-    , decompression_stream(createStream())
+    : gpu_resources{.memory_pool = defaultMemoryPool()}
     , kernel_cache(std::make_unique<GPUKernelCache>(settings.kernel_cache_max_size_in_bytes, settings.kernel_cache_max_count))
 {
     const size_t num_queues = numDeviceQueues();
     for (size_t i = 0; i < num_queues; ++i)
         pooled_streams.push_back(std::make_shared<StreamPtr>(createStream()));
-
-    gpu_resources.upload = cuda::stream_ref{upload_stream.get()};
-    gpu_resources.decompression = cuda::stream_ref{decompression_stream.get()};
 
     uint64_t release_threshold = settings.memory_pool_release_threshold;
     checkCuda(
@@ -151,6 +141,20 @@ const GPUResources & GPUResources::get()
 void synchronizeStream(cuda::stream_ref stream)
 {
     checkCuda(cudaStreamSynchronize(stream.get()), "Cannot wait for a CUDA stream");
+}
+
+void waitForInDestructor(cuda::stream_ref waiter, cuda::stream_ref producer) noexcept
+{
+    try
+    {
+        waitFor(waiter, producer);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+        cudaStreamSynchronize(producer.get());
+        clearDeviceError();
+    }
 }
 
 }

@@ -68,9 +68,9 @@ public:
 
     /// A join executed by shards spills by shards: each shard has its own join, which collects the right
     /// side of the shard in memory and switches to the external join on its own. The joins of the shards
-    /// run at the same time, so `max_bytes_before_external_join` is divided equally between them: together
-    /// they keep in memory no more than this join would. A shard with more data than the others can
-    /// therefore spill while the join as a whole is under the threshold.
+    /// run at the same time, so `max_bytes_before_external_join` is divided between them in proportion to
+    /// their streams: together they keep in memory no more than this join would. A shard with more data
+    /// for a stream than the others can therefore spill while the join as a whole is under the threshold.
     /// A share has a lower bound, so that a small threshold is not divided into shares which a hash
     /// table with a few rows is already above (see `min_shard_threshold_for_stream`).
     ///
@@ -81,7 +81,8 @@ public:
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader left_sample_block_,
         SharedHeader right_sample_block_,
-        size_t num_shards) const override;
+        size_t num_streams,
+        size_t total_streams) const override;
 
     bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
     void checkTypesOfKeys(const Block & block) const override;
@@ -106,7 +107,7 @@ public:
 
     bool supportParallelJoin() const override;
     size_t getMaxBuildThreads() const override;
-    bool resizeProbeSideToMaxStreams() const override;
+    size_t getProbeStreamsCutoff() const override;
     bool supportParallelNonJoinedBlocksProcessing() const override;
     bool isParallelNonJoinedProcessingEnabled() const override;
 

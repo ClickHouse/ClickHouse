@@ -11,6 +11,8 @@
 #include <Common/HashTable/ClearableHashSet.h>
 #include <Common/assert_cast.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -50,7 +52,7 @@ private:
     template <typename T>
     static bool executeNumber(
         const IColumn & src_data,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
@@ -60,20 +62,20 @@ private:
     NO_INLINE static void executeNumberImpl(
         const T * values,
         const UInt8 * null_map,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         PaddedPODArray<T> & res_data,
         ColumnArray::Offsets & res_offsets);
 
     static bool executeString(
         const IColumn & src_data,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
 
     static void executeHashed(
         const IColumn & src_data,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
@@ -91,7 +93,7 @@ ColumnPtr FunctionArrayDistinct::executeImpl(const ColumnsWithTypeAndName & argu
     ColumnArray & res = assert_cast<ColumnArray &>(*res_ptr);
 
     const IColumn & src_data = array.getData();
-    const ColumnArray::Offsets & offsets = array.getOffsets();
+    ColumnArray::OffsetsView offsets = array.getOffsets();
 
     IColumn & res_data = res.getData();
     ColumnArray::Offsets & res_offsets = res.getOffsets();
@@ -132,7 +134,7 @@ ColumnPtr FunctionArrayDistinct::executeImpl(const ColumnsWithTypeAndName & argu
 template <typename T>
 bool FunctionArrayDistinct::executeNumber(
     const IColumn & src_data,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -160,7 +162,7 @@ template <typename T, bool has_null_map>
 void FunctionArrayDistinct::executeNumberImpl(
     const T * values,
     const UInt8 * null_map,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     PaddedPODArray<T> & res_data,
     ColumnArray::Offsets & res_offsets)
 {
@@ -195,7 +197,7 @@ void FunctionArrayDistinct::executeNumberImpl(
 
 bool FunctionArrayDistinct::executeString(
     const IColumn & src_data,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -210,10 +212,10 @@ bool FunctionArrayDistinct::executeString(
     using Set = ClearableHashSetWithStackMemory<std::string_view, StringViewHash,
         INITIAL_SIZE_DEGREE>;
 
-    const PaddedPODArray<UInt8> * src_null_map = nullptr;
+    std::optional<PaddedSpan<const UInt8>> src_null_map;
 
     if (nullable_col)
-        src_null_map = &nullable_col->getNullMapData();
+        src_null_map = nullable_col->getNullMapData();
 
     Set set;
 
@@ -245,7 +247,7 @@ bool FunctionArrayDistinct::executeString(
 
 void FunctionArrayDistinct::executeHashed(
     const IColumn & src_data,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -253,10 +255,10 @@ void FunctionArrayDistinct::executeHashed(
     using Set = ClearableHashSetWithStackMemory<UInt128, UInt128TrivialHash,
         INITIAL_SIZE_DEGREE>;
 
-    const PaddedPODArray<UInt8> * src_null_map = nullptr;
+    std::optional<PaddedSpan<const UInt8>> src_null_map;
 
     if (nullable_col)
-        src_null_map = &nullable_col->getNullMapData();
+        src_null_map = nullable_col->getNullMapData();
 
     Set set;
     ColumnsHashing::Hash128InOrder hashes({&src_data}, src_data.size(), src_null_map ? src_null_map->data() : nullptr);

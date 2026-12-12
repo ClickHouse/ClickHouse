@@ -105,6 +105,8 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
     /// Comparing strings cannot throw, while the `Array` form converts both arguments to a common type, which can.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
     {
@@ -138,7 +140,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

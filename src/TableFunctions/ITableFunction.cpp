@@ -126,7 +126,7 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     {
         storage = executeImpl(ast_function, context, table_name, std::move(cached_columns), is_insert_query);
     }
-    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context, is_insert_query))
+    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context_to_use, is_insert_query))
     {
         storage = executeImpl(ast_function, context_to_use, table_name, std::move(cached_columns), is_insert_query);
     }

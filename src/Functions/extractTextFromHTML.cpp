@@ -318,8 +318,8 @@ public:
         if (!src)
              throw Exception(ErrorCodes::ILLEGAL_COLUMN, "First argument for function {} must be string.", getName());
 
-        const ColumnString::Chars & src_chars = src->getChars();
-        const ColumnString::Offsets & src_offsets = src->getOffsets();
+        ColumnString::CharsView src_chars = src->getChars();
+        ColumnString::OffsetsView src_offsets = src->getOffsets();
 
         auto res = ColumnString::create();
 

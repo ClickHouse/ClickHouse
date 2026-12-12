@@ -1,6 +1,7 @@
 #include <Client/AI/AIProviderSetup.h>
 
 #include <Client/AI/AIAgentDisplay.h>
+#include <Client/AI/AIAgentTransport.h>
 #include <Client/AI/AIClientFactory.h>
 #include <Client/TerminalPrompts.h>
 #include <Common/ErrnoException.h>
@@ -353,6 +354,7 @@ void writeSavedProvider(const fs::path & path, const AIConfiguration & provider)
         writeXMLElement(file, "api_key_command", provider.api_key_command);
         writeXMLElement(file, "auth_token_command", provider.auth_token_command);
         writeXMLElement(file, "base_url", provider.base_url);
+        writeXMLElement(file, "aws_region", provider.aws_region);
         writeXMLElement(file, "model", provider.model);
         writeString(
             "    </ai>\n"
@@ -446,7 +448,8 @@ bool AISavedProvider::saveModel(const AIConfiguration & provider, const String &
          &AIConfiguration::auth_token,
          &AIConfiguration::api_key_command,
          &AIConfiguration::auth_token_command,
-         &AIConfiguration::base_url})
+         &AIConfiguration::base_url,
+         &AIConfiguration::aws_region})
     {
         if ((*saved).*setting != provider.*setting)
             return false;
@@ -662,6 +665,14 @@ VectorWithMemoryTracking<AIProviderSetup::Option> AIProviderSetup::findOptions()
         .path = {},
         .server = {}});
 
+    if (AIClientFactory::hasBedrock())
+        options.push_back(Option{
+            .kind = Option::Kind::Bedrock,
+            .label = "Amazon Bedrock: the credentials of AWS",
+            .description = "The credentials that the AWS tools use on this machine, or an API key of Amazon Bedrock in AWS_BEARER_TOKEN_BEDROCK",
+            .path = {},
+            .server = {}});
+
     return options;
 }
 
@@ -724,6 +735,8 @@ std::optional<AIConfiguration> AIProviderSetup::setUp(const Option & option)
             return setUpAPIKey("openai", "OpenAI", OPENAI_KEYS_URL);
         case Option::Kind::GoogleKey:
             return setUpAPIKey("google", "Gemini", GOOGLE_KEYS_URL);
+        case Option::Kind::Bedrock:
+            return setUpBedrock();
     }
 }
 
@@ -806,16 +819,22 @@ std::optional<AIConfiguration> AIProviderSetup::setUpModelServer(const ModelServ
     return provider;
 }
 
-std::optional<size_t> AIProviderSetup::chooseAmongModels(const ModelList & models, const String & current)
+std::optional<size_t> AIProviderSetup::chooseAmongModels(const ModelList & models, const String & current, const String & suggested)
 {
     TerminalMenu menu;
     menu.search = true;
     menu.items.reserve(models.size());
+    bool has_model_in_use = false;
     for (size_t i = 0; i < models.size(); ++i)
     {
         const bool in_use = models[i] == current;
         menu.items.push_back({.text = toLineOfMenu(models[i]) + (in_use ? " (in use)" : ""), .description = {}});
         if (in_use)
+        {
+            menu.selected = i;
+            has_model_in_use = true;
+        }
+        else if (!has_model_in_use && models[i] == suggested)
             menu.selected = i;
     }
     return chooseInTerminal(terminal_fd, out, menu);
@@ -888,6 +907,110 @@ std::optional<AIConfiguration> AIProviderSetup::setUpAPIKey(const String & provi
     return provider;
 }
 
+std::optional<String> AIProviderSetup::readLine(const String & prompt)
+{
+    /// A failed read cancels `in`, and nothing can be read from it after that.
+    if (in.isCanceled())
+        return {};
+
+    writeString(prompt, out);
+    out.next();
+
+    String line;
+    readStringUntilNewlineInto(line, in);
+    /// Checked before the newline is consumed: an empty line that was completed with Enter is an
+    /// answer, and the end of the input (Ctrl+D) is not.
+    const bool input_ended = in.eof();
+    skipToNextLineOrEOF(in);
+
+    if (line.empty() && input_ended)
+        return {};
+
+    return String(trimWhitespace(line));
+}
+
+std::optional<AIConfiguration> AIProviderSetup::setUpBedrock()
+{
+    /// The menu, where this was said in a line, is not on the screen anymore.
+    writeString(
+        "\n"
+        "Amazon Bedrock is asked with the credentials of AWS that are found on this machine: in the environment,\n"
+        "in the shared configuration files of AWS, or as the role of the machine. An API key of Amazon Bedrock\n"
+        "is taken from the `AWS_BEARER_TOKEN_BEDROCK` environment variable. The client keeps none of them.\n"
+        "\n",
+        out);
+
+    const String default_region = AIClientFactory::getDefaultAWSRegion();
+    const auto typed_region = readLine(
+        default_region.empty()
+            ? String("AWS Region, such as us-east-1: ")
+            : fmt::format("AWS Region [{}]: ", toLineOfMenu(default_region)));
+    if (!typed_region)
+        return {};
+
+    const String region = typed_region->empty() ? default_region : *typed_region;
+    if (region.empty())
+    {
+        writeString("No Region was entered.\n", out);
+        return {};
+    }
+
+    AIConfiguration provider;
+    provider.provider = "bedrock";
+    provider.aws_region = region;
+
+    /// Throws if the Region cannot be one.
+    auto client = AIClientFactory::createClient(provider).client.value();
+
+    /// Which models there are depends on the account and on the Region, and a current model is
+    /// asked through an inference profile, by the ID of the profile: the user chooses among what
+    /// Bedrock lists, instead of the first question failing with a model that is not there.
+    const auto listed = client.list_models();
+
+    ModelList models;
+    if (listed.is_success())
+    {
+        for (const auto & name : listed.models)
+        {
+            if (AIClientTransport::isPresentableModelName(name) && std::ranges::find(models, name) == models.end())
+                models.push_back(name);
+        }
+    }
+
+    if (!models.empty())
+    {
+        writeString(fmt::format("\nThe models of Amazon Bedrock in {} (the agent needs one that can call tools):\n\n", region), out);
+
+        const auto chosen = chooseAmongModels(models, /*current=*/ {}, /*suggested=*/ client.default_model());
+        if (!chosen)
+            return {};
+        provider.model = models[*chosen];
+        return provider;
+    }
+
+    /// The credentials may be allowed to ask a model and not to list the models, so the list is
+    /// not required: its absence is explained, and the model is asked for by its ID.
+    writeString(
+        fmt::format(
+            "\nAmazon Bedrock did not list its models in {}: {}\n",
+            region,
+            listed.is_success()
+                ? String("the list is empty")
+                : AIAgentDisplay::sanitizeForTerminal(AIClientTransport::withoutStackTrace(listed.error_message()))),
+        out);
+
+    const auto typed_model = readLine(
+        fmt::format("The ID of a model or of an inference profile, such as {} (nothing to go back): ", client.default_model()));
+    if (!typed_model || typed_model->empty())
+        return {};
+
+    if (!AIClientTransport::isPresentableModelName(*typed_model))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "This cannot be the ID of a model");
+
+    provider.model = *typed_model;
+    return provider;
+}
+
 bool AIProviderSetup::askToSave(const Option & option)
 {
     const auto path = AISavedProvider::getPath();
@@ -908,6 +1031,10 @@ bool AIProviderSetup::askToSave(const Option & option)
         case Option::Kind::OpenAIKey:
         case Option::Kind::GoogleKey:
             question = fmt::format("Save the key for future sessions in {}? Only you can read the file. [Y/n] ", path.string());
+            break;
+        case Option::Kind::Bedrock:
+            question = fmt::format(
+                "Remember this for future sessions in {}? The Region and the model are saved, never a credential. [Y/n] ", path.string());
             break;
     }
 

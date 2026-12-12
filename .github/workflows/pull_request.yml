@@ -208,7 +208,6 @@ jobs:
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'Q29kZSBSZXZpZXc=') }}
     name: "Code Review"
@@ -332,6 +331,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -544,6 +544,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -588,6 +589,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -632,6 +634,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -676,6 +679,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -720,6 +724,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -764,6 +769,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -808,6 +814,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -852,6 +859,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -896,6 +904,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -940,6 +949,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -991,6 +1001,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1058,6 +1069,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1125,6 +1137,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1185,6 +1198,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1222,6 +1236,51 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (wasm_parser)' --workflow "PR" --ci --timestamp
 
+  build_amd_windows:
+    runs-on: [self-hosted, pr-amd-large]
+    needs:
+    - build_arm_tidy_1_4
+    - build_arm_tidy_2_4
+    - build_arm_tidy_3_4
+    - build_arm_tidy_4_4
+    - code_review
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    - fast_test
+    - style_check
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF93aW5kb3dzKQ==') }}
+    name: "Build (amd_windows)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_windows)' --workflow "PR" --ci --timestamp
+
   build_llvm_coverage_build:
     runs-on: [self-hosted, pr-amd-large]
     needs:
@@ -1229,6 +1288,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1274,6 +1334,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1319,6 +1380,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1370,6 +1432,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1438,6 +1501,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1505,6 +1569,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1573,6 +1638,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1641,6 +1707,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1709,6 +1776,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1777,6 +1845,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1845,6 +1914,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1913,6 +1983,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1981,6 +2052,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2049,6 +2121,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2110,6 +2183,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2155,6 +2229,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2200,6 +2275,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2245,6 +2321,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2290,6 +2367,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2335,6 +2413,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2380,6 +2459,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2425,6 +2505,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2476,6 +2557,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2543,6 +2625,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2610,6 +2693,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2677,6 +2761,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2744,6 +2829,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2812,6 +2898,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2880,6 +2967,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2948,6 +3036,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3016,6 +3105,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3084,6 +3174,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3152,6 +3243,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3220,6 +3312,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3288,6 +3381,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3356,6 +3450,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3424,6 +3519,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3492,6 +3588,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3553,6 +3650,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3604,6 +3702,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3671,6 +3770,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3738,6 +3838,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3799,6 +3900,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3844,6 +3946,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3889,6 +3992,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3934,6 +4038,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3986,6 +4091,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4053,6 +4159,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4120,6 +4227,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4187,6 +4295,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4254,6 +4363,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4321,6 +4431,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4388,6 +4499,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4455,6 +4567,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4522,6 +4635,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4589,6 +4703,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4656,6 +4771,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4723,6 +4839,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4790,6 +4907,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4857,6 +4975,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4924,6 +5043,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4991,6 +5111,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5044,6 +5165,142 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, ParallelReplicas, plan-based, s3 storage, sequential)' --workflow "PR" --ci --timestamp
 
+  stateless_tests_arm_release_clock_offset_parallel:
+    runs-on: [self-hosted, pr-arm-medium]
+    needs:
+    - build_amd_asan_ubsan
+    - build_amd_debug
+    - build_amd_msan
+    - build_arm_asan_ubsan
+    - build_arm_debug
+    - build_arm_release
+    - build_arm_tidy_1_4
+    - build_arm_tidy_2_4
+    - build_arm_tidy_3_4
+    - build_arm_tidy_4_4
+    - build_arm_tsan
+    - code_review
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    - fast_test
+    - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
+    - stateless_tests_amd_debug_parallel
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
+    - style_check
+    - unit_tests_amd_msan
+    - unit_tests_amd_msan_function_prop_fuzzer
+    - unit_tests_amd_msan_wyrd
+    - unit_tests_arm_asan_ubsan
+    - unit_tests_arm_asan_ubsan_function_prop_fuzzer
+    - unit_tests_arm_asan_ubsan_wyrd
+    - unit_tests_arm_debug
+    - unit_tests_arm_debug_wyrd
+    - unit_tests_arm_tsan
+    - unit_tests_arm_tsan_function_prop_fuzzer
+    - unit_tests_arm_tsan_wyrd
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgY2xvY2sgb2Zmc2V0LCBwYXJhbGxlbCk=') }}
+    name: "Stateless tests (arm_release, clock offset, parallel)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, clock offset, parallel)' --workflow "PR" --ci --timestamp
+
+  stateless_tests_arm_release_clock_offset_sequential:
+    runs-on: [self-hosted, pr-arm-small]
+    needs:
+    - build_amd_asan_ubsan
+    - build_amd_debug
+    - build_amd_msan
+    - build_arm_asan_ubsan
+    - build_arm_debug
+    - build_arm_release
+    - build_arm_tidy_1_4
+    - build_arm_tidy_2_4
+    - build_arm_tidy_3_4
+    - build_arm_tidy_4_4
+    - build_arm_tsan
+    - code_review
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    - fast_test
+    - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
+    - stateless_tests_amd_debug_parallel
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
+    - style_check
+    - unit_tests_amd_msan
+    - unit_tests_amd_msan_function_prop_fuzzer
+    - unit_tests_amd_msan_wyrd
+    - unit_tests_arm_asan_ubsan
+    - unit_tests_arm_asan_ubsan_function_prop_fuzzer
+    - unit_tests_arm_asan_ubsan_wyrd
+    - unit_tests_arm_debug
+    - unit_tests_arm_debug_wyrd
+    - unit_tests_arm_tsan
+    - unit_tests_arm_tsan_function_prop_fuzzer
+    - unit_tests_arm_tsan_wyrd
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgY2xvY2sgb2Zmc2V0LCBzZXF1ZW50aWFsKQ==') }}
+    name: "Stateless tests (arm_release, clock offset, sequential)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, clock offset, sequential)' --workflow "PR" --ci --timestamp
+
   stateless_tests_amd_llvm_coverage_1_3:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
@@ -5059,6 +5316,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5127,6 +5385,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5195,6 +5454,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5263,6 +5523,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5331,6 +5592,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5399,6 +5661,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5467,6 +5730,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5535,6 +5799,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5603,6 +5868,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5671,6 +5937,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5739,6 +6006,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5807,6 +6075,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5875,6 +6144,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5936,6 +6206,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5981,6 +6252,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6026,6 +6298,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6071,6 +6344,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6116,6 +6390,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6161,6 +6436,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6206,6 +6482,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6251,6 +6528,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6296,6 +6574,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6341,6 +6620,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6386,6 +6666,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6438,6 +6719,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6506,6 +6788,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6574,6 +6857,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6642,6 +6926,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6710,6 +6995,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6778,6 +7064,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6845,6 +7132,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6912,6 +7200,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6979,6 +7268,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7047,6 +7337,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7114,6 +7405,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7181,6 +7473,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7248,6 +7541,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7316,6 +7610,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7383,6 +7678,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7450,6 +7746,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7517,6 +7814,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7584,6 +7882,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7651,6 +7950,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7718,6 +8018,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7786,6 +8087,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7854,6 +8156,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7921,6 +8224,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7988,6 +8292,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8056,6 +8361,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8123,6 +8429,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8191,6 +8498,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8258,6 +8566,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8325,6 +8634,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8393,6 +8703,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8460,6 +8771,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8528,6 +8840,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8596,6 +8909,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8664,6 +8978,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8732,6 +9047,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8800,6 +9116,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8868,6 +9185,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8936,6 +9254,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9004,6 +9323,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9072,6 +9392,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9140,6 +9461,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9208,6 +9530,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9276,6 +9599,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9344,6 +9668,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9412,6 +9737,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9479,6 +9805,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9546,6 +9873,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9613,6 +9941,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9680,6 +10009,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9747,6 +10077,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9814,6 +10145,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9881,6 +10213,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9948,6 +10281,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10015,6 +10349,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10082,6 +10417,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10149,6 +10485,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10216,6 +10553,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10283,6 +10621,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10350,6 +10689,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10417,6 +10757,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10484,6 +10825,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10551,6 +10893,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10618,6 +10961,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10685,6 +11029,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10752,6 +11097,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10813,6 +11159,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10858,6 +11205,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10910,6 +11258,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10977,6 +11326,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11045,6 +11395,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11138,6 +11489,7 @@ jobs:
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11217,6 +11569,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11268,6 +11621,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11329,6 +11683,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11369,10 +11724,12 @@ jobs:
   build_toolchain_pgo_bolt_amd64:
     runs-on: [self-hosted, pr-amd-medium-cpu]
     needs:
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
+    - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgVG9vbGNoYWluIChQR08sIEJPTFQpIChhbWQ2NCk=') }}
     name: "Build Toolchain (PGO, BOLT) (amd64)"
     timeout-minutes: 485
@@ -11408,10 +11765,12 @@ jobs:
   build_toolchain_pgo_bolt_aarch64:
     runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
+    - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgVG9vbGNoYWluIChQR08sIEJPTFQpIChhYXJjaDY0KQ==') }}
     name: "Build Toolchain (PGO, BOLT) (aarch64)"
     timeout-minutes: 485
@@ -11464,6 +11823,7 @@ jobs:
     - build_amd_msan
     - build_amd_release
     - build_amd_tsan
+    - build_amd_windows
     - build_arm_asan_ubsan
     - build_arm_darwin
     - build_arm_debug
@@ -11603,6 +11963,8 @@ jobs:
     - stateless_tests_arm_asan_ubsan_targeted
     - stateless_tests_arm_release_asyncinsert_s3_storage_parallel
     - stateless_tests_arm_release_asyncinsert_s3_storage_sequential
+    - stateless_tests_arm_release_clock_offset_parallel
+    - stateless_tests_arm_release_clock_offset_sequential
     - stateless_tests_arm_release_parallel
     - stateless_tests_arm_release_parallelreplicas_plan_based_s3_storage_parallel
     - stateless_tests_arm_release_parallelreplicas_plan_based_s3_storage_sequential

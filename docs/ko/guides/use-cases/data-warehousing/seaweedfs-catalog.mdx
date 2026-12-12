@@ -8,10 +8,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 <Note>
   SeaweedFS 카탈로그 통합은 Iceberg 테이블에서만 지원됩니다.
 </Note>
@@ -25,7 +21,7 @@ SeaweedFS는 S3 호환 게이트웨이를 제공하는 오픈 소스 분산 파�
 * **서버 측 유지 관리** - 외부 유지 관리 서비스 없이 Parquet 압축 및 스냅샷 만료를 자동으로 수행합니다.
 
 <Note>
-  이 기능은 베타 단계입니다. 다음 명령으로 활성화하십시오.
+  이 카탈로그는 26.12 버전부터 기본적으로 활성화되어 있습니다. 이전 버전을 사용하거나 `compatibility` 설정이 26.12보다 이전 버전으로 지정된 경우 다음 명령으로 활성화하십시오.
   `SET allow_database_iceberg = 1;`
 
   이 기능이 실험적 기능으로 제공되는 25.8 이전 버전에서는 대신 `SET allow_experimental_database_iceberg = 1;`을 사용하십시오.
@@ -149,8 +145,6 @@ docker exec -it seaweedfs-clickhouse clickhouse-client
 그런 다음 SeaweedFS 카탈로그에 연결할 데이터베이스 연결을 생성합니다:
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE lake
 ENGINE = DataLakeCatalog('http://seaweedfs:8181/v1', 'tutorialkey', 'tutorialsecret')
 SETTINGS catalog_type = 'rest',
@@ -206,7 +200,6 @@ ORDER BY total DESC;
 SeaweedFS 카탈로그에서 테이블을 생성하고 ClickHouse에서 직접 데이터를 쓸 수도 있습니다:
 
 ```sql
-SET allow_database_iceberg = 1;
 SET allow_insert_into_iceberg = 1;
 SET write_full_path_in_iceberg_metadata = 1;
 

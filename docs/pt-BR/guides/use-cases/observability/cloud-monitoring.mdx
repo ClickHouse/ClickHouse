@@ -59,15 +59,17 @@ Consulte a documentação de [Query Insights](/pt-BR/products/cloud/features/sql
   ## Endpoint de métricas compatível com Prometheus {#prometheus}
 </div>
 
-O ClickHouse Cloud oferece um endpoint Prometheus. Isso permite manter os fluxos de trabalho atuais, aproveitar a experiência já existente da equipe e integrar métricas do ClickHouse a plataformas corporativas de monitoramento, incluindo Grafana, Datadog e outras ferramentas compatíveis com Prometheus.
+O ClickHouse Cloud oferece um Endpoint do Prometheus. Isso permite manter os fluxos de trabalho atuais, aproveitar a experiência já existente da equipe e integrar métricas do ClickHouse a plataformas corporativas de monitoramento, incluindo Grafana, Datadog e outras ferramentas compatíveis com Prometheus.
 
 O endpoint em nível de organização federa métricas de todos os serviços, enquanto os endpoints por serviço oferecem monitoramento granular. Os principais recursos incluem:
 
 * Opção de métricas filtradas: o parâmetro opcional filtered&#95;metrics=true reduz o payload de mais de 1000 métricas disponíveis para 125 métricas &quot;essenciais&quot;, otimizando custos e facilitando o foco no monitoramento
 * Entrega de métricas em cache: usa visões materializadas atualizadas a cada minuto para minimizar a carga de consultas nos sistemas de produção
 
+O endpoint em nível de organização está obsoleto e deve ser substituído pela [descoberta automática de serviços](/pt-BR/products/cloud/features/monitoring/prometheus#automatic-service-discovery). Ele já está desabilitado para novas organizações e será desabilitado para as existentes em 2027-01-01. Consulte a [documentação do Prometheus](/pt-BR/products/cloud/features/monitoring/prometheus) do ClickHouse Cloud para ver os detalhes da migração.
+
 <Note>
-  Essa abordagem respeita o comportamento de inatividade do serviço, permitindo otimizar custos quando os serviços não estão processando consultas ativamente. Esse endpoint de API usa credenciais da ClickHouse Cloud API. Para ver os detalhes completos de configuração do endpoint, consulte a [documentação do Prometheus](/pt-BR/products/cloud/features/monitoring/prometheus) do ClickHouse Cloud.
+  Essa abordagem respeita o comportamento de entrada em estado ocioso do serviço, permitindo otimizar custos quando os serviços não estão processando consultas ativamente. Esse endpoint de API usa credenciais da ClickHouse Cloud API. Para ver os detalhes completos de configuração do endpoint, consulte a [documentação do Prometheus](/pt-BR/products/cloud/features/monitoring/prometheus) do ClickHouse Cloud.
 </Note>
 
 <ObservabilityIntegrations />

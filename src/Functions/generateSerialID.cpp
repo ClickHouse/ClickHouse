@@ -15,6 +15,7 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <base/StringViewHash.h>
+#include <base/arithmeticOverflow.h>
 
 #include <filesystem>
 
@@ -91,7 +92,7 @@ public:
         if (series_name.size() > 100) /// Arbitrary safety threshold
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Series name '{}' is too long", series_name);
 
-        String serial_path = std::filesystem::path(keeper_path) / series_name;
+        String serial_path = zkutil::joinZooKeeperPath(keeper_path, series_name);
 
         if (current_series < max_series)
         {
@@ -116,7 +117,12 @@ public:
         {
             String old_value = keeper->get(serial_path, &stat);
             counter = parse<UInt64>(old_value);
-            String new_value = toString(counter + increment);
+            UInt64 new_counter = 0;
+            if (common::addOverflow(counter, increment, new_counter))
+                throw Exception(ErrorCodes::LIMIT_EXCEEDED,
+                    "Cannot generate {} values for the series '{}': its counter {} would exceed the maximum value of UInt64",
+                    increment, series_name, counter);
+            String new_value = toString(new_counter);
             auto code = keeper->trySet(serial_path, new_value, stat.version);
 
             if (code == Coordination::Error::ZOK)

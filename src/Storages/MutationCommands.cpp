@@ -11,6 +11,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTPartition.h>
+#include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
@@ -448,6 +449,28 @@ NameSet MutationCommands::getAllUpdatedColumns() const
             res.insert(child->as<ASTAssignment &>().column_name);
     }
     return res;
+}
+
+void addAffectedRows(AffectedRowsByMutationCommandsMap & affected_rows, const MutationCommandIdentifier & command_identifier, UInt64 rows)
+{
+    affected_rows[command_identifier] += rows;
+}
+
+void addAffectedRowsToMutation(
+    VectorWithMemoryTracking<UInt64> & total_rows_by_command,
+    size_t command_index,
+    UInt64 rows,
+    const String & mutation_name,
+    const LoggerPtr & log)
+{
+    if (command_index >= total_rows_by_command.size())
+    {
+        LOG_WARNING(log, "The affected rows of mutation {} are not counted: it has {} commands, but a part has rows affected by the command {}",
+            mutation_name, total_rows_by_command.size(), command_index);
+        return;
+    }
+
+    total_rows_by_command[command_index] += rows;
 }
 
 }

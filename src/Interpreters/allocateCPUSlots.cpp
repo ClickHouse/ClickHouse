@@ -65,6 +65,7 @@ SlotAllocationPtr allocateCPUSlots(size_t num_threads, bool lazy_allocation, boo
     if (!cpu_link) // Only use resource scheduler if the resource link is specified, otherwise unlimited
         return std::make_shared<GrantedAllocation>(num_threads);
 
+    /// Allocate CPU slots through resource scheduler
     const auto & settings = query_context->getSettingsRef();
     auto quantum_ns = std::max<UInt64>(10, query_context->getCPUSlotQuantum());
     return std::make_shared<CPULeaseAllocation>(num_threads, cpu_link,

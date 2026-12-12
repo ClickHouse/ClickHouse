@@ -40,7 +40,6 @@ function make_bin_file()
 file_name="${CLICKHOUSE_DATABASE}_05871.bin"
 make_bin_file "id UInt32, s String" "(1, 'a'), (2, 'bb'), (3, 'ccc')" "${CLICKHOUSE_USER_FILES}/${file_name}"
 file_size=$(wc -c < "${CLICKHOUSE_USER_FILES}/${file_name}" | tr -d ' ')
-file_mtime=$(date -r "${CLICKHOUSE_USER_FILES}/${file_name}" +%s)
 
 # The table is temporary: a `File` table in the `Distributed` format reads its file when it is attached, so a table
 # left by the stress test (a stopped test, an ignored DROP, a fuzzer copy) would keep the server from starting.
@@ -52,7 +51,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT s.size, _file = '${file_name}' FROM file('${file_name}', 'Distributed');
     SELECT count() FROM file('${file_name}', 'Distributed');
     SELECT count() FROM file('${file_name}', 'Distributed') WHERE s = 'bb';
-    SELECT id, _row_number, _size = ${file_size}, _time = toDateTime(${file_mtime}) FROM file('${file_name}', 'Distributed');
+    SELECT id, _row_number, _size = ${file_size}, _time = (SELECT _time FROM file('${file_name}', 'RawBLOB')) FROM file('${file_name}', 'Distributed');
     CREATE TEMPORARY TABLE file_table (id UInt32, s String) ENGINE = File('Distributed', '${file_name}');
     SELECT s FROM file_table;
 "

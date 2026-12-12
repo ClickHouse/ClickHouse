@@ -354,7 +354,7 @@ private:
     ///  - from 0 up to `max_threads` requests in "consuming" state (i.e. allocated by the scheduler);
     ///  - 0 or 1 request in "enqueued" state (i.e. sent to the scheduler, but not yet granted);
     /// RATIONALE:
-    /// The scheduler works with is a ResourceRequest. `CPULeaseAllocation` interacts with the scheduler intensively:
+    /// The scheduler works with ResourceRequest objects. `CPULeaseAllocation` interacts with the scheduler intensively:
     /// every consumed quantum (10ms) is reported to the scheduler.
     /// We want interaction to be as reactive as possible to minimize scheduling latencies.
     /// So instead of having one request for every thread, we have a chain (cyclic buffer) of requests.
