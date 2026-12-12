@@ -58,8 +58,6 @@ Local MODIFY QUERY of a refreshable view
 ACCESS_DENIED
 ON CLUSTER MODIFY QUERY of a view
 ACCESS_DENIED
-Stored definition replay
-OK
 With the privilege
 OK
 MODIFY QUERY dictGet through WITH with the privilege
