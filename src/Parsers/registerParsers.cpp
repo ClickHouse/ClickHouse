@@ -16,17 +16,20 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserAlterNamedCollectionQuery.h>
 #include <Parsers/ParserAlterQuery.h>
+#include <Parsers/ParserAlterRewriteRuleQuery.h>
 #include <Parsers/ParserCheckQuery.h>
 #include <Parsers/ParserCreateFunctionQuery.h>
 #include <Parsers/ParserCreateHandlerQuery.h>
 #include <Parsers/ParserCreateIndexQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserCreateResourceQuery.h>
+#include <Parsers/ParserCreateRewriteRuleQuery.h>
 #include <Parsers/ParserCreateWorkloadQuery.h>
 #include <Parsers/ParserDeleteQuery.h>
 #include <Parsers/ParserDescribeCacheQuery.h>
 #include <Parsers/ParserDescribeTableQuery.h>
 #include <Parsers/ParserDropQuery.h>
+#include <Parsers/ParserDropRewriteRuleQuery.h>
 #include <Parsers/ParserExplainQuery.h>
 #include <Parsers/WhatIf/ParserHypotheticalObjectQuery.h>
 #include <Parsers/ParserInsertQuery.h>
@@ -64,6 +67,7 @@ void registerParsers()
 
     registry.registerParser<ParserAlterNamedCollectionQuery>();
     registry.registerParser<ParserAlterQuery>();
+    registry.registerParser([]() -> std::unique_ptr<IParserBase> { return std::make_unique<ParserAlterRewriteRuleQuery>(/*end_*/ nullptr); });
     registry.registerParser<ParserCheckGrantQuery>();
     registry.registerParser<ParserCheckQuery>();
     registry.registerParser<ParserColumnsTransformers>();
@@ -74,6 +78,7 @@ void registerParsers()
     registry.registerParser<ParserCreateQuery>();
     registry.registerParser<ParserCreateQuotaQuery>();
     registry.registerParser<ParserCreateResourceQuery>();
+    registry.registerParser([]() -> std::unique_ptr<IParserBase> { return std::make_unique<ParserCreateRewriteRuleQuery>(/*end_*/ nullptr); });
     registry.registerParser<ParserCreateRoleQuery>();
     registry.registerParser<ParserCreateRowPolicyQuery>();
     registry.registerParser<ParserCreateSettingsProfileQuery>();
@@ -84,6 +89,7 @@ void registerParsers()
     registry.registerParser<ParserDescribeCacheQuery>();
     registry.registerParser<ParserDescribeTableQuery>();
     registry.registerParser<ParserDropQuery>();
+    registry.registerParser<ParserDropRewriteRuleQuery>();
     registry.registerParser([]() -> std::unique_ptr<IParserBase> { return std::make_unique<ParserExecuteAsQuery>(dummy_subquery_parser); });
     registry.registerParser<ParserExplainQuery>();
     registry.registerParser<ParserExpression>();
