@@ -1,10 +1,12 @@
 #include <Interpreters/DiskSet/Keys.h>
 
+#include <Columns/ColumnFixedSizeHelper.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/RadixSort.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -137,7 +139,8 @@ void callWithOrderedBits(const IColumn & column, size_t size, F && f)
 /// whole bytes: the key holds the bits of a part from the bit `shift` on (see `addBits`) in its bytes from
 /// `shift / 8` on. So each column takes one pass that stores its values there in their own width.
 template <typename Key>
-ColumnPtr encodeFixedSizeKeysByBytes(const ColumnRawPtrs & columns, const Sizes & key_sizes, size_t rows, size_t key_bits)
+typename ColumnVector<Key>::MutablePtr
+encodeFixedSizeKeysByBytes(const ColumnRawPtrs & columns, const Sizes & key_sizes, size_t rows, size_t key_bits)
 {
     static_assert(std::endian::native == std::endian::little);
 
@@ -174,6 +177,111 @@ ColumnPtr encodeFixedSizeKeysByBytes(const ColumnRawPtrs & columns, const Sizes 
     return keys;
 }
 
+/// ORs `part(row)`, a part of `bits` bits, at most 64, into `keys[row]` from the bit `shift` on, for every row,
+/// on a little-endian machine. The word and the offset that the part takes are the same for every row, so a
+/// row takes one or two word stores instead of a shift of a wide integer (see `addBits`). The caller
+/// guarantees that these bits of every key are zero.
+template <typename Key, typename Part>
+void orPart(Key * __restrict keys, size_t rows, size_t bits, size_t shift, Part && part)
+{
+    static_assert(std::endian::native == std::endian::little);
+    if constexpr (sizeof(Key) <= sizeof(UInt64))
+    {
+        for (size_t row = 0; row < rows; ++row)
+            keys[row] |= static_cast<Key>(static_cast<Key>(part(row)) << shift);
+    }
+    else
+    {
+        /// The words of a wide integer, the least significant first.
+        constexpr size_t key_words = sizeof(Key) / sizeof(UInt64);
+        UInt64 * __restrict words = reinterpret_cast<UInt64 *>(keys);
+        const size_t word = shift / 64;
+        const size_t offset = shift % 64;
+        if (offset + bits <= 64)
+        {
+            for (size_t row = 0; row < rows; ++row)
+                words[row * key_words + word] |= static_cast<UInt64>(part(row)) << offset;
+        }
+        else
+        {
+            for (size_t row = 0; row < rows; ++row)
+            {
+                const UInt64 value = part(row);
+                words[row * key_words + word] |= value << offset;
+                words[row * key_words + word + 1] |= value >> (64 - offset);
+            }
+        }
+    }
+}
+
+/// Builds the keys of `columns`, some of them the nested columns of `Nullable` ones with the null maps
+/// `null_maps`, on a little-endian machine. The caller guarantees that every value fits a 64-bit word. The
+/// flag bit of a nullable column above its value moves the parts below it off whole bytes, so each part takes
+/// a typed pass that ORs it in at its offset (see `orPart`). The value bits of a `NULL` stay zero, as
+/// `encodeFixedSizeKeys` describes.
+template <typename Key>
+typename ColumnVector<Key>::MutablePtr encodeFixedSizeKeysByParts(
+    const ColumnRawPtrs & columns, const std::vector<const NullMap *> & null_maps, const Sizes & key_sizes, size_t rows, size_t key_bits)
+{
+    auto keys = ColumnVector<Key>::create(rows, Key(0));
+    Key * data = keys->getData().data();
+    size_t shift = key_bits;
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        const char * column_data = columns[i]->getRawData().data();
+        const size_t size = key_sizes[i];
+        const UInt8 * nulls = null_maps[i] ? null_maps[i]->data() : nullptr;
+        if (nulls)
+        {
+            shift -= 1;
+
+            /// Any nonzero flag of the null map means `NULL`.
+            orPart(data, rows, 1, shift, [&](size_t row) { return UInt64(nulls[row] != 0); });
+        }
+        shift -= 8 * size;
+
+        /// Adds the values that `value_of(row)` gives, with the value bits of a `NULL` zero.
+        auto add_values = [&](auto && value_of)
+        {
+            if (nulls)
+                orPart(data, rows, 8 * size, shift, [&](size_t row) { return value_of(row) & common::negateIgnoreOverflow(UInt64(nulls[row] == 0)); });
+            else
+                orPart(data, rows, 8 * size, shift, value_of);
+        };
+        callWithOrderedBits<Key>(*columns[i], size, [&](const auto & bits)
+        {
+            using Bits = std::decay_t<decltype(bits)>;
+            if constexpr (requires { typename Bits::Value; })
+            {
+                using Value = typename Bits::Value;
+
+                /// Wider numbers do not come here (see above).
+                if constexpr (sizeof(Value) <= sizeof(UInt64))
+                    add_values([&](size_t row) { return static_cast<UInt64>(Bits::encodeValue(column_data + row * sizeof(Value))); });
+            }
+            else
+                add_values([&](size_t row) { return static_cast<UInt64>(bits.encode(column_data + row * size)); });
+        });
+    }
+    return keys;
+}
+
+/// Keeps the keys of the rows that `skip` does not mark, in row order. `keys` has a key for every row.
+template <typename Key>
+void removeKeysOfSkippedRows(PaddedPODArray<Key> & keys, const NullMap & skip)
+{
+    const UInt8 * __restrict skipped = skip.data();
+    Key * __restrict data = keys.data();
+    const size_t rows = keys.size();
+    size_t kept = 0;
+    for (size_t row = 0; row < rows; ++row)
+    {
+        data[kept] = data[row];
+        kept += !skipped[row];
+    }
+    keys.resize(kept);
+}
+
 }
 
 template <typename Key>
@@ -197,7 +305,11 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
     /// method also a bitmap with a bit for each column.
     chassert(key_bits <= 8 * sizeof(Key));
 
-    if (key_columns.size() == 1 && !null_map)
+    /// A set built with `transform_null_in = 0` gives a null map with every chunk of a `Nullable` key, most
+    /// often without a `NULL` in it.
+    const bool skips_rows = null_map && !memoryIsZero(null_map->data(), 0, rows);
+
+    if (key_columns.size() == 1 && !skips_rows)
     {
         /// The disk key of an unsigned integer as wide as `Key` is the integer itself, so such a column is
         /// its own keys.
@@ -220,12 +332,27 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
         }
     }
 
-    /// Without `NULL`, a typed pass per column stores the values, where the loop below adds each part to a
-    /// zeroed key at a shift known only at run time.
+    /// On a little-endian machine, typed passes replace the loop below, which adds each part to a zeroed key
+    /// at a shift known only at run time:
+    /// - When no column holds `NULL` as a value, every part takes whole bytes, so a pass per column stores
+    ///   its values there (see `encodeFixedSizeKeysByBytes`).
+    /// - Otherwise the flag of a nullable column moves the parts below it off whole bytes, so a pass per part
+    ///   ORs it in at its offset, when every value fits 8 bytes (see `encodeFixedSizeKeysByParts`).
+    /// The rows that `null_map` marks get keys of whatever their columns hold, which are removed after the
+    /// passes, so that the passes have no branch per row.
     if constexpr (std::endian::native == std::endian::little)
     {
-        if (!null_map && std::ranges::none_of(null_maps, [](const NullMap * map) { return map != nullptr; }))
-            return encodeFixedSizeKeysByBytes<Key>(value_columns, key_sizes, rows, key_bits);
+        typename ColumnVector<Key>::MutablePtr keys;
+        if (std::ranges::none_of(null_maps, [](const NullMap * map) { return map != nullptr; }))
+            keys = encodeFixedSizeKeysByBytes<Key>(value_columns, key_sizes, rows, key_bits);
+        else if (std::ranges::all_of(key_sizes, [](size_t size) { return size <= sizeof(UInt64); }))
+            keys = encodeFixedSizeKeysByParts<Key>(value_columns, null_maps, key_sizes, rows, key_bits);
+        if (keys)
+        {
+            if (skips_rows)
+                removeKeysOfSkippedRows(keys->getData(), *null_map);
+            return keys;
+        }
     }
 
     const size_t num_keys = null_map ? rows - countBytesInFilter(*null_map) : rows;
@@ -309,12 +436,33 @@ void decodeFixedSizeKeys(const IColumn & disk_keys, const Sizes & key_sizes, Mut
 
         callWithOrderedBits<Key>(*value_column, size, [&](const auto & bits)
         {
+            using Bits = std::decay_t<decltype(bits)>;
+            if constexpr (requires { typename Bits::Value; })
+            {
+                /// A column of numbers without `NULL` takes its values in one pass that stores them in their
+                /// own width, as `encodeFixedSizeKeysByBytes` reads them, without a virtual call per value.
+                if (!null_map)
+                {
+                    using Value = typename Bits::Value;
+                    const size_t old_rows = value_column->size();
+
+                    /// A column of numbers is a `ColumnVector` or a `ColumnDecimal`, so its fixed-size values
+                    /// are a `ColumnFixedSizeHelper` (see `callWithOrderedBits`).
+                    auto * fixed_size_column = static_cast<ColumnFixedSizeHelper *>(value_column);
+                    char * values
+                        = fixed_size_column->template resizeRawData<sizeof(Value)>(old_rows + data.size()) + old_rows * sizeof(Value);
+                    for (size_t row = 0; row < data.size(); ++row)
+                        Bits::decode(static_cast<Key>((data[row] >> shift) & value_mask), values + row * sizeof(Value));
+                    return;
+                }
+            }
+
             /// The widest value: the transforms of every width are instantiated, whatever the width of `Key`.
             char value[sizeof(UInt256)];
-            for (const Key code : data)
+            for (const Key disk_key : data)
             {
                 /// A `NULL` has zero value bits, and its nested value is the default, as everywhere else.
-                if (null_map && ((code >> (shift + 8 * size)) & Key(1)))
+                if (null_map && ((disk_key >> (shift + 8 * size)) & Key(1)))
                 {
                     null_map->push_back(UInt8(1));
                     value_column->insertDefault();
@@ -322,7 +470,7 @@ void decodeFixedSizeKeys(const IColumn & disk_keys, const Sizes & key_sizes, Mut
                 }
                 if (null_map)
                     null_map->push_back(UInt8(0));
-                bits.decode(static_cast<Key>((code >> shift) & value_mask), value);
+                bits.decode(static_cast<Key>((disk_key >> shift) & value_mask), value);
                 value_column->insertData(value, size);
             }
         });
@@ -358,13 +506,7 @@ ColumnPtr computeHashedKeys(const ColumnRawPtrs & key_columns, const Sizes &, si
     auto & data = keys->getData();
     ColumnsHashing::Hash128ManyRows(key_columns).buildRange(0, rows, data.data(), skip);
     if (null_map)
-    {
-        size_t key = 0;
-        for (size_t row = 0; row < rows; ++row)
-            if (!skip[row])
-                data[key++] = data[row];
-        data.resize(key);
-    }
+        removeKeysOfSkippedRows(data, *null_map);
     return keys;
 }
 
