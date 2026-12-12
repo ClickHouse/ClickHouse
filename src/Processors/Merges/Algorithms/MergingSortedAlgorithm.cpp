@@ -173,6 +173,8 @@ void MergingSortedAlgorithm::initialize(Inputs inputs)
     /// are, the per-row wrapping check in `insertRow` / `insertRows` is pure overhead. This is
     /// only ever raised back to `true` in `consume` (before those rows can reach `insertRow`).
     merged_data.setMayHaveReplicatedColumns(anyInputColumnReplicated(inputs));
+    if (!merged_data.mayHaveReplicatedColumns())
+        merged_data.enableFixedSizeByteCount();
 
     current_inputs = std::move(inputs);
     virtual_row_boundary.assign(current_inputs.size(), {});
@@ -457,7 +459,7 @@ IMergingAlgorithm::Status MergingSortedAlgorithm::mergeImpl(TSortingHeap & queue
     /// Take rows in required order and put them into `merged_data`, while the rows are no more than `max_block_size`
     while (queue.isValid())
     {
-        if (merged_data.hasEnoughRows())
+        if (merged_data.hasEnoughRowsWithFixedSizeByteCount())
             return Status(merged_data.pull());
 
         auto current = queue.current();
@@ -537,7 +539,7 @@ IMergingAlgorithm::Status MergingSortedAlgorithm::mergeBatchImpl(TSortingQueue &
     /// Take rows in required order and put them into `merged_data`, while the rows are no more than `max_block_size`
     while (queue.isValid())
     {
-        if (merged_data.hasEnoughRows())
+        if (merged_data.hasEnoughRowsWithFixedSizeByteCount())
             return Status(merged_data.pull());
 
         auto [current_ptr, initial_batch_size] = queue.current();
