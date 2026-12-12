@@ -1,4 +1,5 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
+#include <base/clickhouseGetEnv.h>
 
 #if USE_GOOGLE_CLOUD
 
@@ -271,7 +272,7 @@ static String resolveGCSEndpoint(const String & endpoint_override)
 {
     for (const char * name : {"CLOUD_STORAGE_EMULATOR_ENDPOINT", "CLOUD_STORAGE_TESTBENCH_ENDPOINT"})
     {
-        if (const char * value = std::getenv(name)) // NOLINT(concurrency-mt-unsafe)
+        if (const char * value = clickhouseGetEnv(name))
             return value;
     }
     if (!endpoint_override.empty())
