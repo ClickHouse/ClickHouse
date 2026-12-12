@@ -60,6 +60,10 @@ public:
     /// Not allowed to allocate memory (see PageCache::contains).
     [[nodiscard]] virtual bool contains(const Key & key) const = 0;
 
+    /// Like `get`, but doesn't consider it an "access", like `contains`: for a caller that looks at the
+    /// entry to decide whether to use it.
+    [[nodiscard]] virtual MappedPtr getWithoutAccess(const Key & key) const = 0;
+
     virtual void set(const Key & key, const MappedPtr & mapped) = 0;
 
     virtual void remove(const Key & key) = 0;

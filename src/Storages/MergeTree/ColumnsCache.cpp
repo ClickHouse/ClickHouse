@@ -349,6 +349,38 @@ std::vector<ColumnsCache::MappedPtr> ColumnsCache::getMany(const UInt128 & colum
     return result;
 }
 
+std::vector<ColumnsCache::MappedPtr> ColumnsCache::getManyWithoutAccess(
+    const UInt128 & column_identity, size_t first_stripe, size_t end_stripe) const
+{
+    OperationInThread operation;
+
+    const size_t num_keys = end_stripe - first_stripe;
+    std::vector<MappedPtr> result(num_keys);
+
+    /// The keys of a column spread over the shards; each shard is locked once for its keys.
+    std::vector<std::vector<size_t>> positions_by_shard(shards.size());
+    for (size_t i = 0; i < num_keys; ++i)
+        positions_by_shard[shardIndex(Key{column_identity, first_stripe + i})].push_back(i);
+
+    std::vector<Key> keys;
+    for (size_t shard = 0; shard < shards.size(); ++shard)
+    {
+        const auto & positions = positions_by_shard[shard];
+        if (positions.empty())
+            continue;
+
+        keys.clear();
+        for (size_t i : positions)
+            keys.push_back(Key{column_identity, first_stripe + i});
+
+        auto entries = shards[shard]->getManyWithoutAccess(keys);
+        for (size_t j = 0; j < positions.size(); ++j)
+            result[positions[j]] = std::move(entries[j]);
+    }
+
+    return result;
+}
+
 bool ColumnsCache::shouldAdmit()
 {
     if (effective_max_size_in_bytes.load(std::memory_order_relaxed) == 0)

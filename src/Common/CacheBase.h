@@ -159,6 +159,17 @@ public:
             cache_policy->set(keys[i], mapped[i]);
     }
 
+    /// `getMany` that does not touch the priorities of the entries and does not count hits and misses: for a
+    /// caller that looks at the entries to decide whether to use them, and calls `getMany` if it does.
+    std::vector<MappedPtr> getManyWithoutAccess(const std::vector<Key> & keys) const
+    {
+        std::vector<MappedPtr> values(keys.size());
+        std::lock_guard lock(mutex);
+        for (size_t i = 0; i < keys.size(); ++i)
+            values[i] = cache_policy->getWithoutAccess(keys[i]);
+        return values;
+    }
+
     /// Which of the keys are in the cache, under one lock. Does not touch the priorities.
     std::vector<bool> containsMany(const std::vector<Key> & keys) const
     {

@@ -1,0 +1,13 @@
+--- both columns are written to the cache
+200000	1475000	1475000
+left_alone	4	200000
+read	4	200000
+--- PREWHERE leaves one of them alone, twice; the other one is read from the cache
+25000
+25000
+200000	1475000
+left_alone	4	200000
+read	4	200000
+--- a write of more than the cache holds evicts the column that was left alone
+2097152	134217728
+read	4	200000
