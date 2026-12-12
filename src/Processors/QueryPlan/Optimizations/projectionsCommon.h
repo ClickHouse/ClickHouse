@@ -52,7 +52,7 @@ struct QueryDAG
     /// The descriptions of the collected steps, combined as merging the steps combines them, for a step that replaces them.
     String description;
 
-    bool build(QueryPlan::Node & node);
+    bool build(QueryPlan::Node & node, size_t max_expanded_ast_elements);
 
 private:
     bool buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & filter_nodes);
