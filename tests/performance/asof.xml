@@ -78,4 +78,32 @@
         ) AS visitors
         ON visitors.visitor_id = sessions.visitor_id AND visitors.starting_session_id &lt; sessions.id
     </query>
+
+    <create_query>CREATE TABLE asof_fact (sym LowCardinality(String), ts DateTime64(3), val Float64) ENGINE = MergeTree ORDER BY (sym, ts)</create_query>
+    <create_query>CREATE TABLE asof_fact_rnd (sym LowCardinality(String), ts DateTime64(3), val Float64) ENGINE = MergeTree ORDER BY (sym, val)</create_query>
+    <create_query>CREATE TABLE asof_dim (sym LowCardinality(String), ts DateTime64(3), price Float64) ENGINE = MergeTree ORDER BY (sym, ts)</create_query>
+    <create_query>CREATE TABLE asof_fact_b20 (uid UInt64, ts DateTime64(3), val Float64) ENGINE = MergeTree ORDER BY (uid, ts)</create_query>
+    <create_query>CREATE TABLE asof_dim_b20 (uid UInt64, ts DateTime64(3), price Float64) ENGINE = MergeTree ORDER BY (uid, ts)</create_query>
+
+    <fill_query>INSERT INTO asof_fact SELECT concat('SYM', toString(number % 100)), toDateTime64('2026-01-01 00:00:00', 3) + toIntervalMillisecond(intDiv(number, 100) * 1000 + cityHash64(number) % 1000), (cityHash64(number, 1) % 100000) / 100. FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO asof_fact_rnd SELECT * FROM asof_fact</fill_query>
+    <fill_query>INSERT INTO asof_dim SELECT concat('SYM', toString(number % 100)), toDateTime64('2026-01-01 00:00:00', 3) + toIntervalMillisecond(intDiv(number, 100) * 10000 + cityHash64(number) % 10000), (cityHash64(number, 2) % 100000) / 100. FROM numbers(1000000)</fill_query>
+    <fill_query>INSERT INTO asof_fact_b20 SELECT number % 500000, toDateTime64('2026-01-01 00:00:00', 3) + toIntervalMillisecond(intDiv(number, 500000) * 1000 + cityHash64(number, 3) % 1000), (cityHash64(number, 1) % 100000) / 100. FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO asof_dim_b20 SELECT number % 500000, toDateTime64('2026-01-01 00:00:00', 3) + toIntervalMillisecond(intDiv(number, 500000) * 1000 + cityHash64(number) % 1000), (cityHash64(number, 2) % 100000) / 100. FROM numbers(10000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE asof_fact FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE asof_fact_rnd FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE asof_dim FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE asof_fact_b20 FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE asof_dim_b20 FINAL</fill_query>
+
+    <!-- 10,000 right rows per key and 10 left rows per right row, the left rows sorted and in random time order; 500,000 keys with 20 right rows each. -->
+    <query>SELECT f.sym, f.ts, f.val, d.price FROM asof_fact f ASOF JOIN asof_dim d ON f.sym = d.sym AND f.ts &gt;= d.ts FORMAT Null</query>
+    <query>SELECT f.sym, f.ts, f.val, d.price FROM asof_fact_rnd f ASOF JOIN asof_dim d ON f.sym = d.sym AND f.ts &gt;= d.ts FORMAT Null</query>
+    <query>SELECT f.uid, f.ts, f.val, d.price FROM asof_fact_b20 f ASOF JOIN asof_dim_b20 d ON f.uid = d.uid AND f.ts &gt;= d.ts FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS asof_fact</drop_query>
+    <drop_query>DROP TABLE IF EXISTS asof_fact_rnd</drop_query>
+    <drop_query>DROP TABLE IF EXISTS asof_dim</drop_query>
+    <drop_query>DROP TABLE IF EXISTS asof_fact_b20</drop_query>
+    <drop_query>DROP TABLE IF EXISTS asof_dim_b20</drop_query>
 </test>
