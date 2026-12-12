@@ -812,7 +812,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             /// `Saturate` clamps the day number first, as `ToDateTimeImpl` does.
             if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
             {
-                const Int64 day_num = std::clamp<Int64>(day_number, 0, MAX_DATETIME_DAY_NUM);
+                if (day_number < 0)
+                    return static_cast<UInt64>(0);
+                const Int64 day_num = std::min<Int64>(day_number, MAX_DATETIME_DAY_NUM);
                 const auto & time_zone = static_cast<const DataTypeDateTime &>(type).getTimeZone();
                 return static_cast<UInt64>(std::max<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))), 0));
             }

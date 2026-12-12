@@ -78,3 +78,17 @@ INSERT INTO t_null_default SETTINGS input_format_values_deduce_templates_of_expr
 VALUES ([CAST(NULL AS Nullable(Date))]);
 SELECT toUInt32(a[1]) FROM t_null_default;
 DROP TABLE t_null_default;
+
+-- Non-null values keep their type hint under `input_format_null_as_default`.
+CREATE TABLE t_hint_kept (d DateTime('UTC'), s String) ENGINE = Memory;
+INSERT INTO t_hint_kept SETTINGS input_format_values_deduce_templates_of_expressions = 0, input_format_null_as_default = 1
+VALUES (toDate('2020-01-02'), CAST('z' AS Enum8('z' = 1)));
+SELECT toUInt32(d), s FROM t_hint_kept;
+DROP TABLE t_hint_kept;
+
+-- A negative Date32 day number saturates to zero in any time zone.
+CREATE TABLE t_saturated_west (a Array(DateTime('America/New_York'))) ENGINE = Memory;
+INSERT INTO t_saturated_west SETTINGS input_format_values_deduce_templates_of_expressions = 0, date_time_overflow_behavior = 'saturate'
+VALUES ([toDate32('1969-12-31')]);
+SELECT toUInt32(a[1]) FROM t_saturated_west;
+DROP TABLE t_saturated_west;

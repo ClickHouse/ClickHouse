@@ -391,9 +391,10 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
 
 namespace
 {
-    void tryToReplaceNullFieldsInComplexTypesWithDefaultValues(Field & value, const IDataType & data_type)
+    bool tryToReplaceNullFieldsInComplexTypesWithDefaultValues(Field & value, const IDataType & data_type)
     {
         checkStackSize();
+        bool replaced = false;
 
         WhichDataType type(data_type);
 
@@ -415,9 +416,12 @@ namespace
                 const auto & element_type = *(type_tuple.getElements()[i]);
 
                 if (tuple_value[i].isNull() && !element_type.isNullable())
+                {
                     tuple_value[i] = element_type.getDefault();
+                    replaced = true;
+                }
 
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(tuple_value[i], element_type);
+                replaced |= tryToReplaceNullFieldsInComplexTypesWithDefaultValues(tuple_value[i], element_type);
             }
         }
         else if (type.isArray() && value.getType() == Field::Types::Array)
@@ -426,7 +430,7 @@ namespace
             const auto & element_type = *(type_aray.getNestedType());
 
             if (element_type.isNullable())
-                return;
+                return false;
 
             Array & array_value = value.safeGet<Array>();
             size_t array_value_size = array_value.size();
@@ -434,9 +438,12 @@ namespace
             for (size_t i = 0; i < array_value_size; ++i)
             {
                 if (array_value[i].isNull())
+                {
                     array_value[i] = element_type.getDefault();
+                    replaced = true;
+                }
 
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(array_value[i], element_type);
+                replaced |= tryToReplaceNullFieldsInComplexTypesWithDefaultValues(array_value[i], element_type);
             }
         }
         else if (type.isMap() && value.getType() == Field::Types::Map)
@@ -457,16 +464,23 @@ namespace
                 auto & entry_value = map_entry[1];
 
                 if (entry_key.isNull() && !key_type.isNullable())
+                {
                     entry_key = key_type.getDefault();
+                    replaced = true;
+                }
 
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(entry_key, key_type);
+                replaced |= tryToReplaceNullFieldsInComplexTypesWithDefaultValues(entry_key, key_type);
 
                 if (entry_value.isNull() && !value_type.isNullable())
+                {
                     entry_value = value_type.getDefault();
+                    replaced = true;
+                }
 
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(entry_value, value_type);
+                replaced |= tryToReplaceNullFieldsInComplexTypesWithDefaultValues(entry_value, value_type);
             }
         }
+        return replaced;
     }
 }
 
@@ -697,15 +711,16 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     Field & expression_value = value_raw.first;
 
+    bool null_replaced = false;
     if (format_settings.null_as_default)
-        tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
+        null_replaced = tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
 
     /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
     /// to the nearest representable floating-point value like CAST, consistent with the streaming
     /// literal path and the `values` table function (issue #43144). This is not a pruning/comparison
     /// path, so the lossy float conversion is safe here. See `convert_inexact_floats` in the header.
     /// Replaced nulls already hold the destination type's default, so the source type no longer describes them.
-    const IDataType * source_type_hint = format_settings.null_as_default ? nullptr : value_raw.second.get();
+    const IDataType * source_type_hint = null_replaced ? nullptr : value_raw.second.get();
     Field value = convertFieldToType(expression_value, type, source_type_hint, format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
 
     /// Check that we are indeed allowed to insert a NULL.
