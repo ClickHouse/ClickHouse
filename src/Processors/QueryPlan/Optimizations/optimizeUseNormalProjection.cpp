@@ -32,6 +32,7 @@
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 
 #include <unordered_map>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -1067,7 +1068,7 @@ UseProjectionsResult optimizeUseNormalProjections(
         const auto & replaced_header = *iter->node->children[iter->next_child - 1]->step->getOutputHeader();
         const auto & read_header = *projection_reading_node.step->getOutputHeader();
         const auto read_by = mapHeaderColumnsToInputs(query.dag->getInputs(), read_header);
-        std::unordered_map<std::string_view, Int64> to_consume;
+        UnorderedMapWithMemoryTracking<std::string_view, Int64> to_consume;
         for (size_t i = 0; i < read_header.columns(); ++i)
             if (read_by.passesThrough(i))
                 ++to_consume[read_header.getByPosition(i).name];
