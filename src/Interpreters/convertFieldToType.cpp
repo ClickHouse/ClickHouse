@@ -805,15 +805,19 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         const Int64 timestamp = static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
         /// A non-strict caller stores the value, so apply `date_time_overflow_behavior` as `CAST` does
         /// instead of letting the `UInt32` storage wrap the timestamp silently.
-        if (!strict && !seconds_representable_as_datetime(timestamp))
+        const Int64 day_number = src.safeGet<Int32>();
+        const bool day_out_of_range = day_number < 0 || day_number > MAX_DATETIME_DAY_NUM;
+        if (!strict && (day_out_of_range || !seconds_representable_as_datetime(timestamp)))
         {
             /// `Saturate` clamps the day number first, as `ToDateTimeImpl` does.
             if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
             {
-                const Int32 day_num = std::clamp<Int32>(src.safeGet<Int32>(), 0, MAX_DATETIME_DAY_NUM);
+                const Int64 day_num = std::clamp<Int64>(day_number, 0, MAX_DATETIME_DAY_NUM);
                 const auto & time_zone = static_cast<const DataTypeDateTime &>(type).getTimeZone();
-                return static_cast<UInt64>(std::max<Int64>(time_zone.fromDayNum(ExtendedDayNum(day_num)), 0));
+                return static_cast<UInt64>(std::max<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))), 0));
             }
+            if (day_out_of_range && format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
+                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type DateTime", timestamp);
             return seconds_to_datetime(timestamp);
         }
         return timestamp;

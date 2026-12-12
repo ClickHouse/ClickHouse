@@ -64,3 +64,17 @@ INSERT INTO t_raw_bool SETTINGS input_format_values_deduce_templates_of_expressi
 VALUES ((reinterpret(toUInt8(2), 'Bool'), toUInt8(1)), ([reinterpret(toUInt8(2), 'Bool')], toUInt8(1)));
 SELECT toUInt8(a.1), a.1 = true, toUInt8(b.1[1]), b.1[1] = true FROM t_raw_bool;
 DROP TABLE t_raw_bool;
+
+-- A Date32 whose midnight fits `DateTime` but whose day number does not is saturated as by `CAST`.
+CREATE TABLE t_saturated_edge (a Array(DateTime('UTC'))) ENGINE = Memory;
+INSERT INTO t_saturated_edge SETTINGS input_format_values_deduce_templates_of_expressions = 0, date_time_overflow_behavior = 'saturate'
+VALUES ([toDate32('2106-02-07')]);
+SELECT a FROM t_saturated_edge;
+DROP TABLE t_saturated_edge;
+
+-- A NULL replaced by the default under `input_format_null_as_default` stays the default.
+CREATE TABLE t_null_default (a Array(DateTime('Asia/Tokyo'))) ENGINE = Memory;
+INSERT INTO t_null_default SETTINGS input_format_values_deduce_templates_of_expressions = 0, input_format_null_as_default = 1
+VALUES ([CAST(NULL AS Nullable(Date))]);
+SELECT toUInt32(a[1]) FROM t_null_default;
+DROP TABLE t_null_default;
