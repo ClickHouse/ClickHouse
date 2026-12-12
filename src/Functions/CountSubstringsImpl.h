@@ -34,8 +34,8 @@ struct CountSubstringsImpl
 
     /// Count occurrences of one substring in many strings.
     static void vectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const std::string & needle,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
@@ -134,10 +134,10 @@ struct CountSubstringsImpl
 
     /// Count number of occurrences of substring each time for a different inside each time different string.
     static void vectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
@@ -215,8 +215,8 @@ struct CountSubstringsImpl
     /// Count number of substrings occurrences in the single string.
     static void constantVector(
         const String & haystack,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,

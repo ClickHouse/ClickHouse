@@ -137,8 +137,8 @@ private:
     /// and the size is set at the end (no per-row reallocation).
     template <bool do_trim_left, bool do_trim_right>
     void vectorSpace(
-        const ColumnString::Chars & input_data,
-        const ColumnString::Offsets & input_offsets,
+        ColumnString::CharsView input_data,
+        ColumnString::OffsetsView input_offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count) const
@@ -208,8 +208,8 @@ private:
     /// capacity is reserved once and the size is set at the end.
     template <bool do_trim_left, bool do_trim_right>
     void vectorCustom(
-        const ColumnString::Chars & input_data,
-        const ColumnString::Offsets & input_offsets,
+        ColumnString::CharsView input_data,
+        ColumnString::OffsetsView input_offsets,
         const TrimCharsTable & table,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
@@ -251,7 +251,7 @@ private:
 
     template <bool do_trim_left, bool do_trim_right>
     void vectorFixed(
-        const ColumnString::Chars & input_data,
+        ColumnString::CharsView input_data,
         size_t n,
         const std::optional<TrimCharsTable> & custom_trim_characters,
         ColumnString::Chars & res_data,

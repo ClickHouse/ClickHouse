@@ -60,6 +60,7 @@ public:
 
     void onStart() override;
     void onFinish() override;
+    void onCancel() noexcept override;
     void onException(std::exception_ptr /* exception */) override;
 
 protected:

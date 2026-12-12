@@ -2,6 +2,7 @@
 
 
 #include <Formats/ColumnNameMaps.h>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -16,9 +17,15 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Common/SharedMutex.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <unordered_map>
 #include <unordered_set>
+namespace DB
+{
+struct IcebergMetadataFilesCacheCell;
+}
+
 namespace DB::Iceberg
 {
 
@@ -34,6 +41,10 @@ std::optional<Int32> tryGetInt32Value(const Poco::JSON::Object::Ptr & object, co
 
 /// The `field-id` of each field of a partition spec. A spec without any gets 1000, 1001, ..., the ids Iceberg assigns to it.
 std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Array::Ptr & spec_fields);
+
+/// Partition specs of the table metadata, or nullptr if there are none. Format version 1 metadata written before
+/// `partition-specs` existed has only `partition-spec`: the fields of the only spec, whose id is 0.
+Poco::JSON::Array::Ptr tryGetPartitionSpecs(const Poco::JSON::Object::Ptr & metadata);
 
 /// The `initial-default` of the schema field `field` as a value of its ClickHouse type `type`, or nullopt if the field
 /// has none. Throws ICEBERG_SPECIFICATION_VIOLATION if the default is malformed.
@@ -173,6 +184,9 @@ public:
     static ColumnMapper::IcebergInitialDefaults collectIcebergInitialDefaults(Poco::JSON::Array::Ptr schema);
 
     void registerSnapshotWithSchemaId(Int64 snapshot_id, Int32 schema_id);
+
+    /// Calls `process` once per metadata.json cell; a concurrent call for the same cell waits and then skips it.
+    void processMetadataJSONOnce(const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell, const std::function<void()> & process);
     Int32 getSchemaIdForSnapshot(Int64 snapshot_id) const;
     std::optional<Int32> tryGetSchemaIdForSnapshot(Int64 snapshot_id) const;
     /// The data files of which snapshots were written with the legacy `schema` of a table without `schemas`.
@@ -244,6 +258,10 @@ private:
     /// schema-id to a different schema, and two manifest headers disagreeing on such a schema-id is
     /// an error, because no authoritative copy is left to decide between them.
     std::unordered_set<Int32> manifest_sourced_schema_ids TSA_GUARDED_BY(mutex);
+    VectorWithMemoryTracking<std::weak_ptr<IcebergMetadataFilesCacheCell>> processed_metadata_json_cells TSA_GUARDED_BY(mutex);
+    std::mutex metadata_json_processing_mutex;
+
+    [[nodiscard]] bool isMetadataJSONProcessed(const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell) const;
 
     /// Forget the schema registered for `schema_id` together with everything derived from it: the
     /// per-field lookups and the cached schema transformation DAGs in either direction. They are

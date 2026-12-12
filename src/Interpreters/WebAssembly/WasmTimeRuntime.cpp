@@ -184,6 +184,11 @@ struct WasmTimeRuntime::Impl
         config.epoch_interruption(true);
         config.signals_based_traps(false);
         config.wasm_exceptions(true);
+#if defined(__aarch64__) && defined(__ARM_FEATURE_BTI_DEFAULT)
+        /// Like the rest of the binary and the LLVM JIT: landing pads in the generated code, which Wasmtime then
+        /// maps with `PROT_BTI`.
+        config.cranelift_flag_enable("use_bti");
+#endif
 #if !defined(NDEBUG)
         /// The Cranelift optimizer is prohibitively slow in debug builds and can
         /// hit debug-only traps while simplifying even small modules.

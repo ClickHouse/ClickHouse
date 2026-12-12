@@ -559,7 +559,7 @@ In debug build we are using custom allocator that does ASLR of user-level alloca
 
 We also manually protect memory regions that are expected to be readonly after allocation.
 
-In debug build we also involve a customization of libc that ensures that no "harmful" (obsolete, insecure, not thread-safe) functions are called.
+In every build we also involve a customization of libc that ensures that no "harmful" (obsolete, insecure, not thread-safe) functions are called: a call of such a function terminates the program. The libc that we link statically on Linux (musl) does not have these functions at all.
 
 Debug assertions are used extensively.
 

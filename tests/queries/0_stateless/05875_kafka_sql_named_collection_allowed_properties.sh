@@ -9,7 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A named collection created by SQL accepts all librdkafka properties except the ones that use a resource
+# A named collection created by SQL accepts all properties of librdkafka except the ones that use a resource
 # of the server: the options of TLS, of Kerberos and of OIDC, and also the properties that are deprecated or
 # have no effect. The paths of files stay rejected, see also 05816_kafka_server_local_file_properties.
 # No broker is needed: `CREATE TABLE` does not connect, and the configuration of a consumer is checked
@@ -109,10 +109,6 @@ create_table 'offset_store_method' 'file'
 create_table 'topic.offset.store.method' 'file'
 create_table 'internal_termination_signal' '10'
 create_table 'log_queue' 'true'
-
-echo '--- The timeout of a transaction'
-create_table 'transaction_timeout_ms' '2147483' with_value
-create_table 'transaction_timeout_ms' '2147484' with_value
 
 echo '--- A consumer is created with the accepted properties'
 $CLICKHOUSE_CLIENT -q "

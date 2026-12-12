@@ -1,0 +1,163 @@
+---
+title: 'Cómo resolver "Previous mutation queries are not finished yet" en ALTER'
+sidebarTitle: 'ALTER bloqueado por mutaciones sin finalizar'
+slug: /resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished
+description: 'Un ALTER se rechaza o falla porque las mutaciones anteriores de la table aún no han finalizado. Localice la mutación atascada en system.mutations y elimínela con KILL MUTATION.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Managing Data', 'Troubleshooting']
+keywords: ['mutación', 'ALTER', 'KILL MUTATION', 'system.mutations', 'latest_fail_reason', 'DROP PROJECTION', 'UNFINISHED', 'mutación atascada']
+---
+
+El `ALTER` no se ejecuta porque las mutaciones anteriores de la misma table aún no han finalizado. Una causa habitual es una mutación que falla en cada intento, de modo que todo lo que se envía después queda en cola detrás de ella. Localice esa mutación en [`system.mutations`](/es/reference/system-tables/mutations), revise su `latest_fail_reason` y espere a que termine o elimínela con [`KILL MUTATION`](/es/reference/statements/kill#kill-mutation).
+
+## El error {#the-error}
+
+En ClickHouse Cloud, una operación `ALTER` como `DROP PROJECTION` puede rechazarse con un mensaje como el siguiente:
+
+```text
+Previous <N> mutation queries are not finished yet. First not done mutation ID: <mutation_id>, first not done mutation query '<command>'. Last not done mutation ID: <mutation_id>, last not done mutation query: '<command>' Probably too many alters executing concurrently (highly not recommended). You can retry this error.
+```
+
+El mensaje indica la mutación sin finalizar más antigua y la más reciente de la table, y sugiere un reintento. Un reintento solo sirve si estas mutaciones avanzan. Si una de las mutaciones sin finalizar falla en todos los intentos, resuélvala primero.
+
+Una table `MergeTree` autogestionada en la misma situación lo notifica de otra forma, como se muestra en el ejemplo siguiente. El diagnóstico y la solución son los mismos.
+
+## Ejemplo {#example}
+
+Cree una table y una mutación que no pueda completarse con éxito:
+
+```sql
+CREATE TABLE page_views
+(
+    view_date Date,
+    user_id UInt64,
+    duration_text String,
+    duration UInt32 DEFAULT 0,
+    PROJECTION by_user (SELECT user_id, count() GROUP BY user_id)
+)
+ENGINE = MergeTree
+ORDER BY (view_date, user_id);
+
+INSERT INTO page_views (view_date, user_id, duration_text) VALUES
+    ('2026-11-01', 1, '12'),
+    ('2026-11-01', 2, '48'),
+    ('2026-11-02', 1, 'n/a');
+
+-- 'n/a' is not a number, so this mutation fails on every attempt.
+ALTER TABLE page_views UPDATE duration = toUInt32(duration_text) WHERE 1;
+```
+
+El `UPDATE` finaliza sin ningún error, porque las mutaciones se ejecutan de forma asíncrona por defecto. Sin embargo, un `ALTER` posterior falla:
+
+```sql
+ALTER TABLE page_views DROP PROJECTION by_user;
+```
+
+```text
+Code: 341. DB::Exception: Exception happened during execution of mutations 'mutation_2.txt, mutation_3.txt' with part 'all_1_1_0' reason: 'Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)'. This error maybe retryable or not. In case of unretryable error, mutation can be killed with KILL MUTATION query. (UNFINISHED)
+```
+
+En esta table autogestionada, el `ALTER` no se revierte. `SHOW CREATE TABLE page_views` ya no muestra la proyección, y `DROP PROJECTION by_user` queda en cola como `mutation_3.txt` detrás de la mutación que está fallando. Las mutaciones fallidas se reintentan con intervalos de espera cada vez mayores, por lo que, según el momento, la sentencia también puede tardar mucho antes de devolver este error.
+
+## Encontrar la mutación que bloquea la cola {#find-the-mutation-that-blocks-the-queue}
+
+```sql
+SELECT mutation_id, command, is_done, parts_to_do, latest_fail_reason
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'page_views' AND NOT is_done
+ORDER BY create_time
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+mutation_id:        mutation_2.txt
+command:            (UPDATE duration = toUInt32(duration_text) WHERE 1)
+is_done:            0
+parts_to_do:        1
+latest_fail_reason: Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)
+
+Row 2:
+──────
+mutation_id:        mutation_3.txt
+command:            (DROP PROJECTION by_user)
+is_done:            0
+parts_to_do:        1
+latest_fail_reason: Code: 6. DB::Exception: Cannot parse string 'n/a' as UInt32: syntax error at begin of string. ... (CANNOT_PARSE_TEXT)
+```
+
+Los valores largos de `latest_fail_reason` aparecen abreviados aquí. Interprete el resultado de la siguiente manera:
+
+* Se registra un fallo para cada mutación que se aplicó a la parte en el mismo intento, por lo que todas las filas pueden mostrar el mismo `latest_fail_reason`. La posición de una fila no indica qué mutación falla: una mutación válida que se envió antes de la que falla, pero que aún no se ha aplicado, notifica el mismo motivo.
+* Identifique la mutación que falla por su `command`. El texto completo del motivo indica, después de `while executing`, la expresión que falló (en este caso, `toUInt32(duration_text)`), y solo `mutation_2.txt` la contiene. Si el motivo no lo deja claro, pruebe la expresión de cada comando pendiente con un `SELECT`.
+* Un `latest_fail_reason` vacío y un valor de `parts_to_do` que disminuye entre dos ejecuciones de la consulta indican que la mutación está en curso. Espere a que termine y, a continuación, vuelva a ejecutar el `ALTER`.
+* Si aparece el mismo `latest_fail_reason` en todas las ejecuciones, la mutación no finalizará por sí sola.
+
+En ClickHouse Cloud, `system.mutations` muestra todas las mutaciones en cualquier nodo. En un cluster autogestionado, consulte todas las réplicas con `clusterAllReplicas`.
+
+## Eliminar la mutación atascada {#remove-the-stuck-mutation}
+
+```sql
+KILL MUTATION
+WHERE database = currentDatabase() AND table = 'page_views' AND mutation_id = 'mutation_2.txt';
+```
+
+```text
+   ┌─kill_status─┬─database─┬─table──────┬─mutation_id────┬─command─────────────────────────────────────────────┐
+1. │ waiting     │ default  │ page_views │ mutation_2.txt │ (UPDATE duration = toUInt32(duration_text) WHERE 1) │
+   └─────────────┴──────────┴────────────┴────────────────┴─────────────────────────────────────────────────────┘
+```
+
+La mutación que estaba en cola detrás de ella ahora se completa:
+
+```sql
+SELECT mutation_id, command, is_done, parts_to_do
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'page_views'
+ORDER BY create_time;
+```
+
+```text
+   ┌─mutation_id────┬─command───────────────────┬─is_done─┬─parts_to_do─┐
+1. │ mutation_3.txt │ (DROP PROJECTION by_user) │       1 │           0 │
+   └────────────────┴───────────────────────────┴─────────┴─────────────┘
+```
+
+Tenga en cuenta lo siguiente:
+
+* `KILL MUTATION` no revierte las partes que la mutación ya ha reescrito.
+* En ClickHouse Cloud, una mutación terminada puede permanecer con `is_killed = 1` e `is_done = 0` durante un tiempo si tiene por delante otra mutación de ejecución prolongada.
+* Antes de repetir el `ALTER` que falló, consulte `SHOW CREATE TABLE` y `system.mutations`. Es posible que ya se haya aplicado o que ya esté en cola, como en este ejemplo.
+
+A continuación, corrija la causa y vuelva a enviar la mutación. En este caso, la causa es una función que lanza una excepción para una fila:
+
+```sql
+ALTER TABLE page_views UPDATE duration = toUInt32OrZero(duration_text) WHERE 1
+SETTINGS mutations_sync = 1;
+
+SELECT * FROM page_views ORDER BY view_date, user_id;
+```
+
+```text
+   ┌──view_date─┬─user_id─┬─duration_text─┬─duration─┐
+1. │ 2026-11-01 │       1 │ 12            │       12 │
+2. │ 2026-11-01 │       2 │ 48            │       48 │
+3. │ 2026-11-02 │       1 │ n/a           │        0 │
+   └────────────┴─────────┴───────────────┴──────────┘
+```
+
+## Un error relacionado {#a-related-error}
+
+Una sentencia `ALTER` que elimina o cambia el nombre de una columna utilizada por una mutación sin finalizar se rechaza de inmediato, y la solución es la misma:
+
+```text
+Code: 36. DB::Exception: Cannot drop column duration_text because it's affected by mutation with ID 'mutation_2.txt' which is not finished yet. Wait this mutation, or KILL it with command "KILL MUTATION WHERE mutation_id = 'mutation_2.txt'". (BAD_ARGUMENTS)
+```
+
+## Cómo evitarlo {#how-to-avoid-it}
+
+* Pruebe la expresión de un `UPDATE` o `DELETE` con un `SELECT` antes de enviar la mutación. En el ejemplo, `SELECT count() FROM page_views WHERE toUInt32OrNull(duration_text) IS NULL` devuelve `1`, que corresponde a la fila que hace fallar `toUInt32`.
+* No envíe muchas sentencias `ALTER` a una misma table a la vez. Combínelas en una sola sentencia o ejecútelas de forma secuencial, esperando a que finalice cada una, tal como se describe en [Asignación concurrente de `ALTER` en una misma table](/es/reference/statements/alter/index#concurrent-alter-assignment-on-one-table).
+* Supervise el número de mutaciones sin finalizar; consulte [¿Cómo puedo ver el número de mutaciones activas o en cola?](/es/resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations).

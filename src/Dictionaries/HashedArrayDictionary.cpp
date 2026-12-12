@@ -62,10 +62,11 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getColumn(
     const DataTypes & key_types,
     DefaultOrFilter default_or_filter) const
 {
+    bool is_short_circuit = std::holds_alternative<RefFilter>(default_or_filter);
+    chassert(is_short_circuit || std::holds_alternative<RefDefault>(default_or_filter));
+
     if (dictionary_key_type == DictionaryKeyType::Complex)
         dict_struct.validateKeyTypes(key_types);
-
-    ColumnPtr result;
 
     DictionaryKeysArenaHolder<dictionary_key_type> arena_holder;
     DictionaryKeysExtractor<dictionary_key_type> extractor(key_columns, arena_holder.getComplexKeyArena());
@@ -74,9 +75,225 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getColumn(
 
     const auto & dictionary_attribute = dict_struct.getAttribute(attribute_name, attribute_type);
     const size_t attribute_index = dict_struct.attribute_name_to_index.find(attribute_name)->second;
-    auto & attribute = attributes[attribute_index];
+    const auto & attribute = attributes[attribute_index];
 
-    return getAttributeColumn(attribute, dictionary_attribute, keys_size, default_or_filter, extractor);
+    /// With the short circuit evaluation the states of the keys are the mask of the default values.
+    PaddedPODArray<UInt8> states_holder;
+    PaddedPODArray<UInt8> & states = is_short_circuit ? std::get<RefFilter>(default_or_filter).get() : states_holder;
+
+    AttributeValues attribute_values;
+    getAttributeValues(attribute, attribute_values);
+
+    if (attribute_values.inColumns())
+    {
+        states.resize(keys_size);
+
+        KeyIndexToElementIndex key_index_to_element_index;
+        const size_t keys_found = findElementIndexes(extractor, key_index_to_element_index, states.data());
+
+        return getAttributeColumn(
+            attribute, dictionary_attribute, keys_size, keys_found, default_or_filter, key_index_to_element_index, states.data());
+    }
+
+    /// The values are in arrays: one loop over the keys finds the keys and reads the values, see `findValues`.
+    states.assign(keys_size, DictionaryLookupState::found);
+
+    DictionaryAttributeResultColumn result(attribute.type, dictionary_attribute, keys_size);
+
+    std::optional<DictionaryDefaultValues> default_values_holder;
+    if (!is_short_circuit)
+        default_values_holder.emplace(*result.column, dictionary_attribute.null_value, std::get<RefDefault>(default_or_filter).get());
+    const DictionaryDefaultValues * default_values = default_values_holder ? &*default_values_holder : nullptr;
+
+    const auto * is_null_of_shards = attribute.is_index_null ? attribute.is_index_null->data() : nullptr;
+    size_t values_found = 0;
+    size_t null_keys = 0;
+
+    if (attribute_values.is_string)
+    {
+        /// The elements refer to the strings in the arena of the dictionary.
+        PODArray<std::string_view> values(keys_size);
+        values_found = findValues(
+            extractor, attribute_values, is_null_of_shards, reinterpret_cast<char *>(values.data()), states.data(), null_keys);
+        insertDictionaryStringValues(assert_cast<ColumnString &>(*result.column), values.data(), states.data(), keys_size, default_values);
+    }
+    else
+    {
+        /// The values go to the column of the result as the arrays keep them: they are the same bytes.
+        chassert(result.value_size == attribute_values.value_size);
+        values_found = findValues(extractor, attribute_values, is_null_of_shards, result.data, states.data(), null_keys);
+
+        /// A key with NULL has a zero value, and it does not need a default one.
+        if (default_values && values_found + null_keys != keys_size)
+            default_values->fillValues(result.data, attribute_values.value_size, states.data(), keys_size);
+    }
+
+    ColumnPtr result_column = std::move(result.column);
+
+    if (attribute.is_index_null)
+    {
+        auto col_null_map_to = ColumnUInt8::create(keys_size, false);
+        UInt8 * null_map = col_null_map_to->getData().data();
+
+        if (is_short_circuit)
+            convertDictionaryLookupStatesToDefaultMask(states.data(), null_map, keys_size);
+        else if (values_found != keys_size)
+            default_values->fillNullMap(null_map, states.data(), keys_size);
+
+        result_column = ColumnNullable::create(result_column, std::move(col_null_map_to));
+    }
+
+    return result_column;
+}
+
+template <DictionaryKeyType dictionary_key_type, bool sharded>
+void HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeValues(const Attribute & attribute, AttributeValues & res)
+{
+    std::visit([&](const auto & containers)
+    {
+        using Container = typename std::decay_t<decltype(containers)>::value_type;
+
+        if constexpr (requires (const Container & container) { container.getColumn(); })
+        {
+            for (const auto & container : containers)
+                res.columns_of_shards.push_back(&container.getColumn());
+        }
+        else
+        {
+            using Value = typename Container::value_type;
+
+            res.value_size = sizeof(Value);
+            res.is_string = std::is_same_v<Value, std::string_view>;
+
+            for (const auto & container : containers)
+                res.data_of_shards.push_back(reinterpret_cast<const char *>(container.data()));
+        }
+    }, attribute.containers);
+}
+
+template <DictionaryKeyType dictionary_key_type, bool sharded>
+size_t HashedArrayDictionary<dictionary_key_type, sharded>::findValues(
+    DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
+    const AttributeValues & attribute_values,
+    const typename Attribute::RowsMask * is_null_of_shards,
+    char * values,
+    UInt8 * states,
+    size_t & null_keys) const
+{
+    const char * const * data_of_shards = attribute_values.data_of_shards.data();
+
+    switch (attribute_values.value_size)
+    {
+        case 1: return findValuesImpl<1>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
+        case 2: return findValuesImpl<2>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
+        case 4: return findValuesImpl<4>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
+        case 8: return findValuesImpl<8>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
+        case 16: return findValuesImpl<16>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
+        case 32: return findValuesImpl<32>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
+        case 64: return findValuesImpl<64>(keys_extractor, data_of_shards, is_null_of_shards, values, states, null_keys);
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Unexpected size of a value of a dictionary attribute: {}", attribute_values.value_size);
+    }
+}
+
+/// The outputs do not overlap with each other and with the data of the dictionary, which `__restrict` tells to
+/// the compiler: otherwise it has to read everything again after every store through a pointer to `char`.
+/// `value_size` is a template argument, so that a value is copied by a couple of instructions.
+template <DictionaryKeyType dictionary_key_type, bool sharded>
+template <size_t value_size>
+size_t HashedArrayDictionary<dictionary_key_type, sharded>::findValuesImpl(
+    DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
+    const char * const * __restrict data_of_shards,
+    const typename Attribute::RowsMask * is_null_of_shards,
+    char * __restrict values,
+    UInt8 * __restrict states,
+    size_t & null_keys) const
+{
+    /// `getShard` returns an index below the number of shards, which is the size of the vectors.
+    const auto * __restrict key_attribute_containers = key_attribute.containers.data();
+    const size_t keys_size = keys_extractor.getKeysSize();
+
+    size_t keys_found = 0;
+    size_t keys_with_null = 0;
+
+    /// The loop is memory-bound: the fewer instructions per key, the better.
+    keys_extractor.forEachKey([&](size_t key_index, auto key) ALWAYS_INLINE
+    {
+        auto shard = getShard(key);
+        const auto & key_attribute_container = key_attribute_containers[shard];
+        const auto it = key_attribute_container.find(key);
+
+        if (it == key_attribute_container.end())
+        {
+            memset(values + key_index * value_size, 0, value_size);
+            states[key_index] = DictionaryLookupState::not_found;
+            return;
+        }
+
+        const size_t element_index = it->getMapped();
+        ++keys_found;
+
+        if (is_null_of_shards && is_null_of_shards[shard][element_index])
+        {
+            memset(values + key_index * value_size, 0, value_size);
+            states[key_index] = DictionaryLookupState::null;
+            ++keys_with_null;
+            return;
+        }
+
+        memcpy(values + key_index * value_size, data_of_shards[shard] + element_index * value_size, value_size);
+    });
+
+    /// A key with NULL is in the dictionary.
+    query_count.fetch_add(keys_size, std::memory_order_relaxed);
+    found_count.fetch_add(keys_found, std::memory_order_relaxed);
+
+    null_keys += keys_with_null;
+    return keys_found - keys_with_null;
+}
+
+template <DictionaryKeyType dictionary_key_type, bool sharded>
+size_t HashedArrayDictionary<dictionary_key_type, sharded>::findElementIndexes(
+    DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
+    KeyIndexToElementIndex & key_index_to_element_index,
+    UInt8 * states) const
+{
+    const size_t keys_size = keys_extractor.getKeysSize();
+
+    key_index_to_element_index.element_indexes.resize(keys_size);
+    if constexpr (sharded)
+        key_index_to_element_index.shards.resize(keys_size);
+
+    /// `getShard` returns an index below the number of shards, which is the size of the vector.
+    /// The outputs do not overlap with each other and with the data of the dictionary.
+    const auto * __restrict key_attribute_containers = key_attribute.containers.data();
+    ssize_t * __restrict element_indexes = key_index_to_element_index.element_indexes.data();
+    [[maybe_unused]] UInt32 * __restrict shards = key_index_to_element_index.shards.data();
+    UInt8 * __restrict states_data = states;
+
+    size_t keys_found = 0;
+
+    keys_extractor.forEachKey([&](size_t key_index, auto key) ALWAYS_INLINE
+    {
+        auto shard = getShard(key);
+        const auto & key_attribute_container = key_attribute_containers[shard];
+
+        const auto it = key_attribute_container.find(key);
+        const bool found = it != key_attribute_container.end();
+
+        element_indexes[key_index] = found ? static_cast<ssize_t>(it->getMapped()) : -1;
+        if constexpr (sharded)
+            shards[key_index] = static_cast<UInt32>(shard);
+        states_data[key_index] = found ? DictionaryLookupState::found : DictionaryLookupState::not_found;
+
+        keys_found += found;
+    });
+
+    query_count.fetch_add(keys_size, std::memory_order_relaxed);
+    found_count.fetch_add(keys_found, std::memory_order_relaxed);
+
+    return keys_found;
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>
@@ -98,62 +315,23 @@ Columns HashedArrayDictionary<dictionary_key_type, sharded>::getColumns(
 
     const size_t keys_size = extractor.getKeysSize();
 
-    IColumn::Filter * default_mask = nullptr;
-    if (is_short_circuit)
+    /// A read of the keys alone asks for no attributes (see `DictionarySource`): no key is looked up then,
+    /// and only the mask of the default values gets its size.
+    if (attribute_names.empty())
     {
-        default_mask = &std::get<RefFilter>(defaults_or_filter).get();
-        default_mask->resize(keys_size);
+        if (is_short_circuit)
+            std::get<RefFilter>(defaults_or_filter).get().resize(keys_size);
+        return {};
     }
 
+    /// With the short circuit evaluation the states of the keys are the mask of the default values.
+    PaddedPODArray<UInt8> states_holder;
+    PaddedPODArray<UInt8> & states = is_short_circuit ? std::get<RefFilter>(defaults_or_filter).get() : states_holder;
+    states.resize(keys_size);
+
+    /// The elements of the keys are found once for all attributes.
     KeyIndexToElementIndex key_index_to_element_index;
-
-    /** Optimization for multiple attributes.
-      * For each key save element index in key_index_to_element_index array.
-      * Later in type_call for attribute use getItemsImpl specialization with key_index_to_element_index array
-      * instead of DictionaryKeyExtractor.
-      */
-    if (attribute_names.size() > 1)
-    {
-        size_t keys_found = 0;
-
-        key_index_to_element_index.resize(keys_size);
-
-        for (size_t key_index = 0; key_index < keys_size; ++key_index)
-        {
-            auto key = extractor.extractCurrentKey();
-            auto shard = getShard(key);
-            const auto & key_attribute_container = key_attribute.containers[shard];
-
-            auto it = key_attribute_container.find(key);
-            if (it == key_attribute_container.end())
-            {
-                if constexpr (sharded)
-                    key_index_to_element_index[key_index] = std::make_pair(-1, shard);
-                else
-                    key_index_to_element_index[key_index] = -1;
-
-                if (default_mask)
-                    (*default_mask)[key_index] = 1;
-            }
-            else
-            {
-                if constexpr (sharded)
-                    key_index_to_element_index[key_index] = std::make_pair(it->getMapped(), shard);
-                else
-                    key_index_to_element_index[key_index] = it->getMapped();
-
-                if (default_mask)
-                    (*default_mask)[key_index] = 0;
-
-                ++keys_found;
-            }
-
-            extractor.rollbackCurrentKey();
-        }
-
-        query_count.fetch_add(keys_size, std::memory_order_relaxed);
-        found_count.fetch_add(keys_found, std::memory_order_relaxed);
-    }
+    const size_t keys_found = findElementIndexes(extractor, key_index_to_element_index, states.data());
 
     size_t attribute_names_size = attribute_names.size();
 
@@ -169,27 +347,19 @@ Columns HashedArrayDictionary<dictionary_key_type, sharded>::getColumns(
 
         const auto & dictionary_attribute = dict_struct.getAttribute(attribute_name, attribute_type);
         const size_t attribute_index = dict_struct.attribute_name_to_index.find(attribute_name)->second;
-        auto & attribute = attributes[attribute_index];
+        const auto & attribute = attributes[attribute_index];
 
         if (is_short_circuit)
         {
-            if (attribute_names_size > 1)
-                result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size,
-                    *default_mask, key_index_to_element_index);
-            else
-                result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size,
-                    *default_mask, extractor);
+            result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size, keys_found,
+                std::get<RefFilter>(defaults_or_filter).get(), key_index_to_element_index, states.data());
         }
         else
         {
             const Columns & default_values_columns = std::get<RefDefaults>(defaults_or_filter).get();
             const auto & default_values_column = default_values_columns[i];
-            if (attribute_names_size > 1)
-                result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size,
-                    default_values_column, key_index_to_element_index);
-            else
-                result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size,
-                    default_values_column, extractor);
+            result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size, keys_found,
+                default_values_column, key_index_to_element_index, states.data());
         }
 
         result_columns.emplace_back(std::move(result_column));
@@ -639,377 +809,94 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::resize(size_t total_ro
         container.reserve(total_rows);
 }
 
+namespace
+{
+
+/// The null map of a `Nullable` attribute by the indexes of the elements. A key that is not found gets NULL.
+void gatherNullMap(
+    UInt8 * null_map,
+    const VectorWithMemoryTracking<VectorWithMemoryTracking<bool>> & is_index_null,
+    const UInt32 * shards,
+    const ssize_t * element_indexes,
+    size_t size)
+{
+    for (size_t i = 0; i < size; ++i)
+    {
+        const ssize_t element_index = element_indexes[i];
+        null_map[i] = element_index == -1 || is_index_null[shards ? shards[i] : 0][element_index];
+    }
+}
+
+}
+
 template <DictionaryKeyType dictionary_key_type, bool sharded>
-template <typename KeysProvider>
 ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColumn(
     const Attribute & attribute,
     const DictionaryAttribute & dictionary_attribute,
     size_t keys_size,
+    size_t keys_found,
     DefaultOrFilter default_or_filter,
-    KeysProvider && keys_object) const
+    const KeyIndexToElementIndex & key_index_to_element_index,
+    const UInt8 * states) const
 {
     bool is_short_circuit = std::holds_alternative<RefFilter>(default_or_filter);
     chassert(is_short_circuit || std::holds_alternative<RefDefault>(default_or_filter));
 
-    ColumnPtr result;
+    DictionaryAttributeResultColumn result(attribute.type, dictionary_attribute, keys_size);
 
-    bool is_attribute_nullable = attribute.is_index_null.has_value();
+    /// With the short circuit evaluation a key that is not found gets a default value of the type: the caller
+    /// replaces it by the mask.
+    std::optional<DictionaryDefaultValues> default_values_holder;
+    if (!is_short_circuit)
+        default_values_holder.emplace(*result.column, dictionary_attribute.null_value, std::get<RefDefault>(default_or_filter).get());
+    const DictionaryDefaultValues * default_values = default_values_holder ? &*default_values_holder : nullptr;
 
-    ColumnUInt8::MutablePtr col_null_map_to;
-    ColumnUInt8::Container * vec_null_map_to = nullptr;
+    const ssize_t * element_indexes = key_index_to_element_index.element_indexes.data();
+    const UInt32 * shards = sharded ? key_index_to_element_index.shards.data() : nullptr;
+
+    AttributeValues attribute_values;
+    getAttributeValues(attribute, attribute_values);
+
+    if (attribute_values.inColumns())
+    {
+        insertDictionaryColumnValues(
+            *result.column, attribute_values.columns_of_shards.data(), shards, reinterpret_cast<const UInt64 *>(element_indexes),
+            states, keys_size, default_values);
+    }
+    else if (attribute_values.is_string)
+    {
+        /// The elements refer to the strings in the arena of the dictionary.
+        PODArray<std::string_view> values(keys_size);
+        gatherDictionaryValues(
+            reinterpret_cast<char *>(values.data()), attribute_values.value_size, attribute_values.data_of_shards.data(),
+            shards, element_indexes, keys_size);
+        insertDictionaryStringValues(assert_cast<ColumnString &>(*result.column), values.data(), states, keys_size, default_values);
+    }
+    else
+    {
+        chassert(result.value_size == attribute_values.value_size);
+        gatherDictionaryValues(
+            result.data, attribute_values.value_size, attribute_values.data_of_shards.data(), shards, element_indexes, keys_size);
+
+        if (default_values && keys_found != keys_size)
+            default_values->fillValues(result.data, attribute_values.value_size, states, keys_size);
+    }
+
+    ColumnPtr result_column = std::move(result.column);
+
     if (attribute.is_index_null)
     {
-        col_null_map_to = ColumnUInt8::create(keys_size, false);
-        vec_null_map_to = &col_null_map_to->getData();
+        auto col_null_map_to = ColumnUInt8::create(keys_size);
+        UInt8 * null_map = col_null_map_to->getData().data();
+
+        gatherNullMap(null_map, *attribute.is_index_null, shards, element_indexes, keys_size);
+        if (default_values && keys_found != keys_size)
+            default_values->fillNullMap(null_map, states, keys_size);
+
+        result_column = ColumnNullable::create(result_column, std::move(col_null_map_to));
     }
 
-    auto type_call = [&](const auto & dictionary_attribute_type)
-    {
-        using Type = std::decay_t<decltype(dictionary_attribute_type)>;
-        using AttributeType = typename Type::AttributeType;
-        using ValueType = DictionaryValueType<AttributeType>;
-        using ColumnProvider = DictionaryAttributeColumnProvider<AttributeType>;
-
-        auto column = ColumnProvider::getColumn(dictionary_attribute, keys_size);
-
-        if (is_short_circuit)
-        {
-            IColumn::Filter & default_mask = std::get<RefFilter>(default_or_filter).get();
-
-            if constexpr (is_column_attribute_value<ValueType>)
-            {
-                auto * out = column.get();
-
-                if (is_attribute_nullable)
-                    getItemsShortCircuitImpl<ValueType, true>(
-                        attribute,
-                        keys_object,
-                        [&](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
-                        {
-                            (*vec_null_map_to)[row] = is_null;
-                            value.insertInto(*out);
-                        },
-                        default_mask);
-                else
-                    getItemsShortCircuitImpl<ValueType, false>(
-                        attribute, keys_object, [&](const size_t, const ColumnAttributeValue<ValueType> & value, bool) { value.insertInto(*out); }, default_mask);
-            }
-            else if constexpr (std::is_same_v<ValueType, std::string_view>)
-            {
-                auto * out = column.get();
-
-                if (is_attribute_nullable)
-                    getItemsShortCircuitImpl<ValueType, true>(
-                        attribute,
-                        keys_object,
-                        [&](size_t row, std::string_view value, bool is_null)
-                        {
-                            (*vec_null_map_to)[row] = is_null;
-                            out->insertData(value.data(), value.size());
-                        },
-                        default_mask);
-                else
-                    getItemsShortCircuitImpl<ValueType, false>(
-                        attribute,
-                        keys_object,
-                        [&](size_t, std::string_view value, bool) { out->insertData(value.data(), value.size()); },
-                        default_mask);
-            }
-            else
-            {
-                auto & out = column->getData();
-
-                if (is_attribute_nullable)
-                    getItemsShortCircuitImpl<ValueType, true>(
-                        attribute,
-                        keys_object,
-                        [&](size_t row, const auto value, bool is_null)
-                        {
-                            (*vec_null_map_to)[row] = is_null;
-                            out[row] = value;
-                        },
-                        default_mask);
-                else
-                    getItemsShortCircuitImpl<ValueType, false>(
-                        attribute, keys_object, [&](size_t row, const auto value, bool) { out[row] = value; }, default_mask);
-            }
-        }
-        else
-        {
-            const ColumnPtr & default_values_column = std::get<RefDefault>(default_or_filter).get();
-
-            DictionaryDefaultValueExtractor<AttributeType> default_value_extractor(
-                dictionary_attribute.null_value, default_values_column);
-
-            if constexpr (is_column_attribute_value<ValueType>)
-            {
-                auto * out = column.get();
-
-                if (is_attribute_nullable)
-                    getItemsImpl<ValueType, true>(
-                        attribute,
-                        keys_object,
-                        [&](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
-                        {
-                            (*vec_null_map_to)[row] = is_null;
-                            value.insertInto(*out);
-                        },
-                        default_value_extractor);
-                else
-                    getItemsImpl<ValueType, false>(
-                        attribute,
-                        keys_object,
-                        [&](const size_t, const ColumnAttributeValue<ValueType> & value, bool) { value.insertInto(*out); },
-                        default_value_extractor);
-            }
-            else if constexpr (std::is_same_v<ValueType, std::string_view>)
-            {
-                auto * out = column.get();
-
-                if (is_attribute_nullable)
-                    getItemsImpl<ValueType, true>(
-                        attribute,
-                        keys_object,
-                        [&](size_t row, std::string_view value, bool is_null)
-                        {
-                            (*vec_null_map_to)[row] = is_null;
-                            out->insertData(value.data(), value.size());
-                        },
-                        default_value_extractor);
-                else
-                    getItemsImpl<ValueType, false>(
-                        attribute,
-                        keys_object,
-                        [&](size_t, std::string_view value, bool) { out->insertData(value.data(), value.size()); },
-                        default_value_extractor);
-            }
-            else
-            {
-                auto & out = column->getData();
-
-                if (is_attribute_nullable)
-                    getItemsImpl<ValueType, true>(
-                        attribute,
-                        keys_object,
-                        [&](size_t row, const auto value, bool is_null)
-                        {
-                            (*vec_null_map_to)[row] = is_null;
-                            out[row] = value;
-                        },
-                        default_value_extractor);
-                else
-                    getItemsImpl<ValueType, false>(
-                        attribute,
-                        keys_object,
-                        [&](size_t row, const auto value, bool) { out[row] = value; },
-                        default_value_extractor);
-            }
-        }
-
-        result = std::move(column);
-    };
-
-    callOnDictionaryAttributeType(attribute.type, type_call);
-
-    if (is_attribute_nullable)
-        result = ColumnNullable::create(result, std::move(col_null_map_to));
-
-    return result;
-}
-
-template <DictionaryKeyType dictionary_key_type, bool sharded>
-template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
-void HashedArrayDictionary<dictionary_key_type, sharded>::getItemsImpl(
-    const Attribute & attribute,
-    DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter && set_value,
-    DefaultValueExtractor & default_value_extractor) const
-{
-    /// `getShard` returns an index below the number of shards, which is the size of both vectors.
-    const auto * attribute_containers = std::get<AttributeContainerShardsType<AttributeType>>(attribute.containers).data();
-    const auto * key_attribute_containers = key_attribute.containers.data();
-    const size_t keys_size = keys_extractor.getKeysSize();
-
-    size_t keys_found = 0;
-
-    for (size_t key_index = 0; key_index < keys_size; ++key_index)
-    {
-        auto key = keys_extractor.extractCurrentKey();
-        auto shard = getShard(key);
-        const auto & key_attribute_container = key_attribute_containers[shard];
-        const auto & attribute_container = attribute_containers[shard];
-
-        const auto it = key_attribute_container.find(key);
-
-        if (it != key_attribute_container.end())
-        {
-            size_t element_index = it->getMapped();
-
-            const auto & element = attribute_container[element_index];
-
-            if constexpr (is_nullable)
-                set_value(key_index, element, (*attribute.is_index_null)[shard][element_index]);
-            else
-                set_value(key_index, element, false);
-
-            ++keys_found;
-        }
-        else
-        {
-            if constexpr (is_nullable)
-                set_value(key_index, default_value_extractor[key_index], default_value_extractor.isNullAt(key_index));
-            else
-                set_value(key_index, default_value_extractor[key_index], false);
-        }
-
-        keys_extractor.rollbackCurrentKey();
-    }
-
-    query_count.fetch_add(keys_size, std::memory_order_relaxed);
-    found_count.fetch_add(keys_found, std::memory_order_relaxed);
-}
-
-template <DictionaryKeyType dictionary_key_type, bool sharded>
-template <typename AttributeType, bool is_nullable, typename ValueSetter>
-void HashedArrayDictionary<dictionary_key_type, sharded>::getItemsShortCircuitImpl(
-    const Attribute & attribute,
-    DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter && set_value,
-    IColumn::Filter & default_mask) const
-{
-    /// `getShard` returns an index below the number of shards, which is the size of both vectors.
-    const auto * attribute_containers = std::get<AttributeContainerShardsType<AttributeType>>(attribute.containers).data();
-    const auto * key_attribute_containers = key_attribute.containers.data();
-    const size_t keys_size = keys_extractor.getKeysSize();
-    default_mask.resize(keys_size);
-    size_t keys_found = 0;
-
-    for (size_t key_index = 0; key_index < keys_size; ++key_index)
-    {
-        auto key = keys_extractor.extractCurrentKey();
-        auto shard = getShard(key);
-        const auto & key_attribute_container = key_attribute_containers[shard];
-        const auto & attribute_container = attribute_containers[shard];
-
-        const auto it = key_attribute_container.find(key);
-
-        if (it != key_attribute_container.end())
-        {
-            size_t element_index = it->getMapped();
-
-            const auto & element = attribute_container[element_index];
-
-            if constexpr (is_nullable)
-                set_value(key_index, element, (*attribute.is_index_null)[shard][element_index]);
-            else
-                set_value(key_index, element, false);
-
-            default_mask[key_index] = 0;
-
-            ++keys_found;
-        }
-        else
-        {
-            default_mask[key_index] = 1;
-            set_value(key_index, AttributeType{}, true);
-        }
-
-        keys_extractor.rollbackCurrentKey();
-    }
-
-    query_count.fetch_add(keys_size, std::memory_order_relaxed);
-    found_count.fetch_add(keys_found, std::memory_order_relaxed);
-}
-
-template <DictionaryKeyType dictionary_key_type, bool sharded>
-template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
-void HashedArrayDictionary<dictionary_key_type, sharded>::getItemsImpl(
-    const Attribute & attribute,
-    const KeyIndexToElementIndex & key_index_to_element_index,
-    ValueSetter && set_value,
-    DefaultValueExtractor & default_value_extractor) const
-{
-    const auto & attribute_containers = std::get<AttributeContainerShardsType<AttributeType>>(attribute.containers);
-    const size_t keys_size = key_index_to_element_index.size();
-    size_t shard = 0;
-
-    for (size_t key_index = 0; key_index < keys_size; ++key_index)
-    {
-        ssize_t element_index = 0;
-        if constexpr (sharded)
-        {
-            element_index = key_index_to_element_index[key_index].first;
-            shard = key_index_to_element_index[key_index].second;
-        }
-        else
-        {
-            element_index = key_index_to_element_index[key_index];
-        }
-
-        if (element_index != -1)
-        {
-            const auto & attribute_container = attribute_containers[shard];
-
-            size_t found_element_index = static_cast<size_t>(element_index);
-            const auto & element = attribute_container[found_element_index];
-
-            if constexpr (is_nullable)
-                set_value(key_index, element, (*attribute.is_index_null)[shard][found_element_index]);
-            else
-                set_value(key_index, element, false);
-        }
-        else
-        {
-            if constexpr (is_nullable)
-                set_value(key_index, default_value_extractor[key_index], default_value_extractor.isNullAt(key_index));
-            else
-                set_value(key_index, default_value_extractor[key_index], false);
-        }
-    }
-}
-
-template <DictionaryKeyType dictionary_key_type, bool sharded>
-template <typename AttributeType, bool is_nullable, typename ValueSetter>
-void HashedArrayDictionary<dictionary_key_type, sharded>::getItemsShortCircuitImpl(
-    const Attribute & attribute,
-    const KeyIndexToElementIndex & key_index_to_element_index,
-    ValueSetter && set_value,
-    IColumn::Filter & default_mask [[maybe_unused]]) const
-{
-    const auto & attribute_containers = std::get<AttributeContainerShardsType<AttributeType>>(attribute.containers);
-    const size_t keys_size = key_index_to_element_index.size();
-    size_t shard = 0;
-
-    for (size_t key_index = 0; key_index < keys_size; ++key_index)
-    {
-        ssize_t element_index = 0;
-        if constexpr (sharded)
-        {
-            element_index = key_index_to_element_index[key_index].first;
-            shard = key_index_to_element_index[key_index].second;
-        }
-        else
-        {
-            element_index = key_index_to_element_index[key_index];
-        }
-
-        if (element_index != -1)
-        {
-            const auto & attribute_container = attribute_containers[shard];
-
-            size_t found_element_index = static_cast<size_t>(element_index);
-            const auto & element = attribute_container[found_element_index];
-
-            if constexpr (is_nullable)
-                set_value(key_index, element, (*attribute.is_index_null)[shard][found_element_index]);
-            else
-                set_value(key_index, element, false);
-        }
-        else
-        {
-            set_value(key_index, AttributeType{}, true);
-        }
-    }
+    return result_column;
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>
@@ -1177,7 +1064,7 @@ Pipe HashedArrayDictionary<dictionary_key_type, sharded>::read(const Names & col
 
         coordinator->setKeysPerBlock(
             num_blocks,
-            [this, container_blocks, key_type = std::make_shared<DataTypeUInt64>()](size_t block)
+            [this, container_blocks, key_type = make_intrusive<DataTypeUInt64>()](size_t block)
             {
                 size_t container_index = 0;
                 while (block >= container_blocks[container_index])

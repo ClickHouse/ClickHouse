@@ -18,9 +18,9 @@ ClickHouse의 비동기 삽입은 클라이언트 측 배칭이 어렵거나 적
 
 비동기 삽입은 HTTP와 네이티브 TCP 인터페이스 모두에서 지원됩니다.
 
-활성화되면 (`async_insert = 1`) 삽입은 버퍼링되며, 다음 플러시 조건 중 하나를 충족할 때만 디스크에 기록됩니다:
+활성화되면 (`async_insert = 1`) 삽입은 버퍼에 저장되며, 다음 플러시 조건 중 하나를 충족할 때만 디스크에 기록됩니다:
 
-* 버퍼가 지정된 데이터 크기에 도달하는 경우([`async_insert_max_data_size`](/ko/reference/settings/session-settings/async-insert#async_insert_max_data_size), 기본값 100 MiB)
+* 버퍼가 지정된 데이터 크기에 도달하는 경우([`async_insert_max_data_size`](/ko/reference/settings/session-settings/async-insert#async_insert_max_data_size), 기본값 10 MiB 또는 Cloud에서는 100 MiB)
 * 시간 임계값이 경과하는 경우([`async_insert_busy_timeout_ms`](/ko/reference/settings/session-settings/async-insert#async_insert_busy_timeout_max_ms), 기본값 200 ms 또는 Cloud에서는 1000 ms)
 * 삽입 쿼리 수가 최대치까지 누적되는 경우([`async_insert_max_query_number`](/ko/reference/settings/session-settings/async-insert#async_insert_max_query_number), 기본값 450)
 

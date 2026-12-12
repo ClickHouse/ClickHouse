@@ -234,8 +234,12 @@ SET send_logs_level = 'trace';
 -- Ignore an index by name
 SELECT * FROM logs
 WHERE hasToken(lower(msg), 'exception')
-SETTINGS ignore_data_skipping_indices = 'msg_token';
+SETTINGS ignore_data_skipping_indexes = 'msg_token';
 ```
+
+<Note>
+  23.5부터 26.9까지의 버전에서는 이 설정의 이름이 `ignore_data_skipping_indices`입니다.
+</Note>
 
 ## 참고 사항 및 주의점 {#notes-and-caveats}
 

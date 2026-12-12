@@ -175,7 +175,8 @@ CREATE TABLE tab_partial
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0,
+    add_minmax_index_for_numeric_columns = 0; -- The implicit index of `id` would be materialized in the first part, and the test needs a part without skip indices.
 
 SYSTEM STOP MERGES tab_partial;
 

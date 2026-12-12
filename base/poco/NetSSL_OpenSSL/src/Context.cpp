@@ -19,6 +19,7 @@
 #include "Poco/Net/Utility.h"
 #include "Poco/File.h"
 #include "Poco/Path.h"
+#include "Poco/Environment.h"
 #include "Poco/String.h"
 #include "Poco/DirectoryIterator.h"
 #include "Poco/RegularExpression.h"
@@ -39,6 +40,21 @@
 
 namespace Poco {
 namespace Net {
+
+
+namespace
+{
+	/// Accepts the host name of the Server Name Indication (SNI) extension of a ClientHello.
+	///
+	/// OpenSSL keeps the requested name in the session only if a callback accepts it. A connection
+	/// that resumes a session of TLS 1.2 or older takes the name from that session, so without this
+	/// callback `SSL_get_servername` would return nothing for it, see
+	/// `SecureSocketImpl::getServerNameIndication`.
+	int acceptServerName(SSL * pSSL, int * /*alert*/, void * /*arg*/)
+	{
+		return SSL_get_servername(pSSL, TLSEXT_NAMETYPE_host_name) != nullptr ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
+	}
+}
 
 
 Context::Params::Params():
@@ -174,14 +190,16 @@ static bool poco_dir_contains_certs(const std::string & dir)
 	return false;
 }
 
-/// Splits a `:`-separated directory list, as accepted by OpenSSL for `SSL_CERT_DIR`, skipping empty entries.
+/// Splits a directory list, as accepted by OpenSSL for `SSL_CERT_DIR`, skipping empty entries. The
+/// separator is the platform's (`Path::pathSeparator`), which is OpenSSL's too: `:`, but `;` on
+/// Windows, where `:` follows the drive letter of every absolute path.
 static std::vector<std::string> poco_split_dir_list(const std::string & dirs)
 {
 	std::vector<std::string> result;
 	std::string::size_type begin = 0;
 	while (begin <= dirs.size())
 	{
-		std::string::size_type end = dirs.find(':', begin);
+		std::string::size_type end = dirs.find(Path::pathSeparator(), begin);
 		if (end == std::string::npos)
 			end = dirs.size();
 		if (end > begin)
@@ -374,17 +392,18 @@ void Context::init(const Params& params)
 
 		if (params.loadDefaultCAs)
 		{
-			const char * dir = getenv(X509_get_default_cert_dir_env());
-			if (!dir)
-				dir = X509_get_default_cert_dir();
-
-			const char * file = getenv(X509_get_default_cert_file_env());
-			if (!file)
-				file = X509_get_default_cert_file();
+			/// Through `Environment` rather than `getenv`: on Windows the CRT's `getenv` returns the value in
+			/// the active code page, while the checks below take UTF-8, and a directory named outside the
+			/// code page would not be found. `Environment::get` reads the wide environment there.
+			/// OpenSSL gets each path through `Path::transcode`, the same as `caLocation` above.
+			const std::string dir = Environment::has(X509_get_default_cert_dir_env())
+				? Environment::get(X509_get_default_cert_dir_env()) : std::string(X509_get_default_cert_dir());
+			const std::string file = Environment::has(X509_get_default_cert_file_env())
+				? Environment::get(X509_get_default_cert_file_env()) : std::string(X509_get_default_cert_file());
 
 			errCode = 0;
 
-			if (poco_file_cert(file) && SSL_CTX_load_verify_locations(_pSSLContext, file, 0))
+			if (poco_file_cert(file) && SSL_CTX_load_verify_locations(_pSSLContext, Poco::Path::transcode(file).c_str(), 0))
 			{
 				/// `SSL_CTX_load_verify_locations` (unlike `SSL_CTX_set_default_verify_paths`) fails when
 				/// the file exists but yields no certificates, so an empty or malformed default CA file
@@ -398,17 +417,18 @@ void Context::init(const Params& params)
 			/// `SSL_CTX_set_default_verify_paths` loads both, and a split trust store may keep some
 			/// roots only in the directory, so the directory is loaded even when the file succeeded.
 			///
-			/// `SSL_CERT_DIR` may name several directories separated by `:` (OpenSSL's `X509_LOOKUP_hash_dir`
+			/// `SSL_CERT_DIR` may name several directories separated by `:` (`;` on Windows; OpenSSL's `X509_LOOKUP_hash_dir`
 			/// accepts such a list), so every entry is checked and loaded on its own: a missing or empty entry
 			/// must not hide the roots kept in the others. Only the entries that were actually loaded are
 			/// recorded, so that `system.certificates` enumerates exactly the trust store in use.
 			std::string loadedDirs;
 			for (const std::string & entry : poco_split_dir_list(dir))
 			{
-				if (poco_dir_cert(entry) && poco_dir_contains_certs(entry) && SSL_CTX_load_verify_locations(_pSSLContext, 0, entry.c_str()))
+				if (poco_dir_cert(entry) && poco_dir_contains_certs(entry)
+					&& SSL_CTX_load_verify_locations(_pSSLContext, 0, Poco::Path::transcode(entry).c_str()))
 				{
 					if (!loadedDirs.empty())
-						loadedDirs += ':';
+						loadedDirs += Path::pathSeparator();
 					loadedDirs += entry;
 				}
 			}
@@ -736,6 +756,15 @@ void Context::createSSLContext()
 	Utility::clearErrorStack();
 	SSL_CTX_set_options(_pSSLContext, SSL_OP_ALL);
 	SSL_CTX_set_options(_pSSLContext, SSL_OP_IGNORE_UNEXPECTED_EOF);
+
+	if (isForServerUse())
+	{
+		/// The macro of OpenSSL passes the callback through a pointer to a function of another type.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-function-type-strict"
+		SSL_CTX_set_tlsext_servername_callback(_pSSLContext, &acceptServerName);
+#pragma clang diagnostic pop
+	}
 }
 
 

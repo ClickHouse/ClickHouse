@@ -8,10 +8,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 <Note>
   SeaweedFS 目录集成仅适用于 Iceberg 表。
 </Note>
@@ -25,7 +21,7 @@ SeaweedFS 是开源的分布式文件和对象存储，提供兼容 S3 的网关
 * **服务端维护** - 自动执行 Parquet 合并整理和快照过期处理，无需外部维护服务
 
 <Note>
-  此功能目前处于 Beta 阶段，可使用以下命令启用：
+  从 26.12 版本起，此目录默认已启用。在更早的版本中，或当 `compatibility` 设置指定的版本早于 26.12 时，请使用以下命令启用：
   `SET allow_database_iceberg = 1;`
 
   在 25.8 之前的版本中，该功能仍处于实验阶段，请改用 `SET allow_experimental_database_iceberg = 1;`。
@@ -149,8 +145,6 @@ docker exec -it seaweedfs-clickhouse clickhouse-client
 然后创建与 SeaweedFS 目录的数据库连接：
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE lake
 ENGINE = DataLakeCatalog('http://seaweedfs:8181/v1', 'tutorialkey', 'tutorialsecret')
 SETTINGS catalog_type = 'rest',
@@ -206,7 +200,6 @@ ORDER BY total DESC;
 您还可以在 SeaweedFS 目录中创建表，并直接通过 ClickHouse 向其中写入数据：
 
 ```sql
-SET allow_database_iceberg = 1;
 SET allow_insert_into_iceberg = 1;
 SET write_full_path_in_iceberg_metadata = 1;
 

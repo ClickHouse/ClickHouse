@@ -12,8 +12,8 @@ namespace Setting
     extern const SettingsMilliseconds connection_pool_max_wait_ms;
 }
 
-IConnectionPool::IConnectionPool(String host_, UInt16 port_, Priority config_priority_)
-    : host(host_), port(port_), address(host + ":" + toString(port_)), config_priority(config_priority_)
+IConnectionPool::IConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_)
+    : host(host_), port(port_), address(host + ":" + toString(port_)), default_database(std::move(default_database_)), config_priority(config_priority_)
 {
 }
 

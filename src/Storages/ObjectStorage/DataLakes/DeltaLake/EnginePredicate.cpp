@@ -4,6 +4,7 @@
 #include <Analyzer/Utils.h>
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/IColumn.h>
@@ -175,6 +176,26 @@ namespace
             static_cast<Int32>(value.safeGet<Int32>()),
             result_type->getTypeId() == DB::TypeIndex::Date,
             visitors.forOperands(swapped)};
+    }
+
+    /// Registers the column `name` in the kernel expression. The name is split at dots into the parts of a nested
+    /// column, as the kernel did itself when it took the name as one string.
+    uintptr_t visitColumn(::KernelExpressionVisitorState * state, const std::string & name)
+    {
+        DB::VectorWithMemoryTracking<::KernelStringSlice> parts;
+        size_t begin = 0;
+        while (true)
+        {
+            const size_t end = name.find('.', begin);
+            parts.push_back(KernelUtils::toDeltaString(
+                std::string_view(name).substr(begin, end == std::string::npos ? std::string::npos : end - begin)));
+            if (end == std::string::npos)
+                break;
+            begin = end + 1;
+        }
+        return KernelUtils::unwrapResult(
+            ::visit_expression_column(state, parts.data(), parts.size(), &KernelUtils::allocateError),
+            "visit_expression_column");
     }
 }
 
@@ -511,12 +532,7 @@ struct ColumnPredicateBuilder
     {
         /// Comparisons consume expression IDs, so register a fresh column and literal each time.
         auto column_id = assertValid(
-            KernelUtils::unwrapResult(
-                ::visit_expression_column(
-                    visitor_state,
-                    KernelUtils::toDeltaString(column_node->result_name),
-                    &KernelUtils::allocateError),
-                "visit_expression_column"),
+            visitColumn(visitor_state, column_node->result_name),
             "column");
         auto literal_id = assertValid(
             visitLiteralValue(
@@ -623,11 +639,7 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                     if (!iterator_data.predicate.canReferenceColumn(node->children[0]->result_name))
                         return VISITOR_FAILED_OR_UNSUPPORTED;
 
-                    const auto column_name = KernelUtils::toDeltaString(node->children[0]->result_name);
-                    uintptr_t column = KernelUtils::unwrapResult(
-                        ::visit_expression_column(iterator_data.state,
-                                                     column_name,
-                                                     &KernelUtils::allocateError), "visit_expression_column");
+                    uintptr_t column = visitColumn(iterator_data.state, node->children[0]->result_name);
                     return ::visit_predicate_not(iterator_data.state, column);
                 }
 
@@ -691,7 +703,7 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                     if (!column_node->result_type->equals(*literal_node->result_type))
                     {
                         auto column_name = column_node->result_type->getName();
-                        auto column_type = std::make_shared<DB::DataTypeString>();
+                        auto column_type = DB::make_intrusive<DB::DataTypeString>();
                         auto column = assert_cast<const DB::ColumnConst &>(*column_type->createColumnConst(0, column_name)).getPtr();
 
                         /// TODO: get rid of const_cast.
@@ -715,11 +727,7 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                         print_node_info(literal_node);
                     }
 
-                    const auto column_name = KernelUtils::toDeltaString(column_node->result_name);
-                    uintptr_t column = KernelUtils::unwrapResult(
-                        ::visit_expression_column(iterator_data.state,
-                                                    column_name,
-                                                    &KernelUtils::allocateError), "visit_expression_column");
+                    uintptr_t column = visitColumn(iterator_data.state, column_node->result_name);
 
                     const auto comparison_type_index = getTypeIndex(column_node);
 

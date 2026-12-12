@@ -995,7 +995,7 @@ static JoinClausesAndActions buildJoinClausesAndActions(
         WhichDataType which_type(output_type);
         if (!which_type.isUInt8())
         {
-            DataTypePtr uint8_ty = std::make_shared<DataTypeUInt8>();
+            DataTypePtr uint8_ty = make_intrusive<DataTypeUInt8>();
             auto true_col = uint8_ty->createColumnConst(0, 1);
             const auto * true_node = &result.residual_join_expressions_actions->addColumn(std::move(true_col), uint8_ty, "true");
             result.residual_join_expressions_actions = ActionsDAG::buildFilterActionsDAG({outputs[0], true_node});
@@ -1208,9 +1208,9 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     /// Only enable hash table payload row-major transformation if the join produces more rows than row_store_ratio * build_size.
     /// Prefer the number of hash table matches observed on a previous run over the optimizer's output estimate.
     const double row_store_ratio = params.min_rows_ratio_for_hash_join_row_store;
-    const auto hash_join_match_hint = getHashJoinMatchHint(stats_collecting_params.match);
-    const std::optional<UInt64> row_store_output
-        = hash_join_match_hint ? std::optional<UInt64>(hash_join_match_hint->matches) : params.result_rows_estimation;
+    const std::optional<UInt64> row_store_output = params.previous_run && params.previous_run->matches
+        ? std::optional<UInt64>(*params.previous_run->matches)
+        : params.result_rows_estimation;
     /// With both inputs sorted by a join key, the probe reads the build side in order, where columns are as cache friendly as
     /// rows: the row store would only add the cost of building it.
     const bool enable_row_store = params.enable_hash_join_row_store && !params.inputs_sorted_by_join_key
@@ -1231,9 +1231,9 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     auto build_layout = parallel_layout ? HashJoinBuildLayout::twoLevel(params.max_threads) : HashJoinBuildLayout::oneBucket(1);
 
     /// `PARALLEL` tells the kinds that can have a parallel layout from the ones that always build one part.
-    if (!parallel_layout && params.hash_join_layout == HashJoinLayout::AUTO && !params.keep_probe_width
+    if (!parallel_layout && params.hash_join_layout == HashJoinLayout::AUTO
         && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, params.rhs_size_estimation, params.parallel_hash_join_threshold))
-        build_layout = build_layout.withWideProbe();
+        build_layout = build_layout.withProbeStreamsCutoff(params.probe_streams_cutoff);
 
     if (table_join->kind() == JoinKind::Paste)
         return std::make_shared<PasteJoin>(table_join, right_table_expression_header);

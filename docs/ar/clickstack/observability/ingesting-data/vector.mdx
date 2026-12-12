@@ -106,13 +106,7 @@ import VectorSampleData from '/snippets/ar/_vector_sample_data.mdx';
       </Step>
 
       <Step title="انتقل إلى UI الخاصة بإمكانية المراقبة" id="navigate-to-clickstack-ui-self-configured">
-        انتقل إلى خدمة Self-managed ClickHouse Observability الخاصة بك، واختر &quot;ClickStack&quot; من القائمة الجانبية اليسرى. إذا كنت قد أكملت الإعداد الأولي مسبقًا، فستُفتح UI إمكانية المراقبة في علامة تبويب جديدة، وسيتم التحقق من هويتك تلقائيًا. وإن لم تكن قد أكملته، فيمكنك متابعة خطوات الإعداد الأولي، ثم اختيار «Launch ClickStack» بعد تحديد Vector مصدرًا للإدخال.
-
-        <div className="ch-image-lg">
-          <Frame>
-            ![تشغيل ClickStack لـ Vector](/images/clickstack/launch-clickstack-vector.webp)
-          </Frame>
-        </div>
+        انتقل إلى خدمة Self-managed ClickHouse Observability الخاصة بك، وانقر على أيقونة الشبكة المربعة بجوار شعار ClickHouse، ثم اختر &quot;Observability&quot;. أما إذا كانت وحدة التحكم لديك تعرض &quot;ClickStack&quot; في القائمة الجانبية اليسرى، فاختره بدلاً من ذلك. سيفتح ذلك واجهة UI الخاصة بإمكانية المراقبة لتلك الخدمة، وستكون مُصادَقًا عليك تلقائيًا.
       </Step>
 
       <Step title="إنشاء مصدر بيانات" id="create-a-datasource-managed-self-configured">
@@ -148,7 +142,7 @@ import VectorSampleData from '/snippets/ar/_vector_sample_data.mdx';
 
     وللاطلاع على مثال أكثر اكتمالًا، نستخدم فيما يلي **ملف سجل Nginx**.
 
-    يفترض هذا الدليل أنك أنشأت مسبقًا خدمة Self-managed ClickHouse Observability وسجّلت بيانات اعتماد الخدمة. إن لم تفعل ذلك بعد، فاتبع دليل [البدء](/ar/clickstack/self-configured/getting-started/managed) الخاص بـ Self-managed ClickHouse Observability إلى أن يُطلب منك تهيئة Vector.
+    يفترض هذا الدليل أنك أنشأت مسبقًا خدمة Self-managed ClickHouse Observability وسجّلت بيانات اعتماد الخدمة. إن لم تكن قد فعلت ذلك، فاتبع دليل [البدء](/ar/clickstack/self-configured/getting-started/managed) الخاص بـ Self-managed ClickHouse Observability حتى يُطلب منك تهيئة Vector.
 
     <Steps>
       <Step title="تثبيت Vector" id="installing-vector-self-configured">
@@ -159,7 +153,7 @@ import VectorSampleData from '/snippets/ar/_vector_sample_data.mdx';
         <VectorSampleData />
       </Step>
 
-      <Step title="أنشئ قاعدة بيانات وجدولًا" id="create-database-table-nginx-managed-self-configured">
+      <Step title="إنشاء قاعدة بيانات وجدول" id="create-database-table-nginx-managed-self-configured">
         يتطلب Vector تعريف جدول ومخطط قبل استيعاب البيانات.
 
         أنشئ قاعدة بيانات أولاً، ويمكنك ذلك عبر [وحدة تحكم ClickHouse Cloud](/ar/products/cloud/features/sql-console-features/sql-console).
@@ -253,13 +247,7 @@ import VectorSampleData from '/snippets/ar/_vector_sample_data.mdx';
       </Step>
 
       <Step title="انتقل إلى UI الخاصة بإمكانية المراقبة" id="navigate-to-clickstack-ui-nginx-managed-self-configured">
-        انتقل إلى خدمة Self-managed ClickHouse Observability الخاصة بك، ثم اختر &quot;ClickStack&quot; من القائمة الجانبية اليسرى. إذا كنت قد أكملت الإعداد الأولي مسبقًا، فستُفتح واجهة UI الخاصة بإمكانية المراقبة في علامة تبويب جديدة، وسيجري التحقق من هويتك تلقائيًا. أما إذا لم تكمله بعد، فيمكنك متابعة خطوات الإعداد الأولي، ثم اختيار “Launch ClickStack” بعد تحديد Vector مصدرًا للإدخال.
-
-        <div className="ch-image-lg">
-          <Frame>
-            ![تشغيل ClickStack مع Vector](/images/clickstack/launch-clickstack-vector.webp)
-          </Frame>
-        </div>
+        انتقل إلى خدمة Self-managed ClickHouse Observability الخاصة بك، وانقر على أيقونة الشبكة بجوار شعار ClickHouse، ثم اختر &quot;Observability&quot;. وإذا كانت وحدة التحكم لديك تعرض &quot;ClickStack&quot; في القائمة الجانبية اليسرى بدلًا من ذلك، فاختره. سيفتح ذلك UI إمكانية المراقبة الخاصة بهذه الخدمة، وسيتم التحقق من هويتك تلقائيًا.
       </Step>
 
       <Step title="إنشاء مصدر بيانات" id="create-a-datasource-nginx-managed-self-configured">

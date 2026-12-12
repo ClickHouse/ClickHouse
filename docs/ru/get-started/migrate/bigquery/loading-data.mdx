@@ -13,9 +13,7 @@ doc_type: 'guide'
 
 Сначала мы экспортируем таблицу в [объектное хранилище Google (GCS)](https://cloud.google.com/storage), а затем импортируем эти данные в [ClickHouse Cloud](https://clickhouse.com/cloud). Эти шаги нужно повторить для каждой таблицы, которую вы хотите перенести из BigQuery в ClickHouse.
 
-<div id="how-long-will-exporting-data-to-clickhouse-take">
-  ## Сколько времени занимает экспорт данных в ClickHouse?
-</div>
+## Сколько времени занимает экспорт данных в ClickHouse? {#how-long-will-exporting-data-to-clickhouse-take}
 
 Время экспорта данных из BigQuery в ClickHouse зависит от размера вашего набора данных. Для сравнения: экспорт [общедоступного набора данных Ethereum объёмом 4 ТБ](https://cloud.google.com/blog/products/data-analytics/ethereum-bigquery-public-dataset-smart-contract-analytics) из BigQuery в ClickHouse по этому руководству занимает около часа.
 
@@ -70,10 +68,6 @@ doc_type: 'guide'
     Сначала необходимо [создать таблицу](/ru/reference/statements/create/table) в ClickHouse:
 
     ```sql
-    -- If your BigQuery table contains a column of type STRUCT, you must enable this setting
-    -- to map that column to a ClickHouse column of type Nested
-    SET input_format_parquet_import_nested = 1;
-
     CREATE TABLE default.mytable
     (
             `timestamp` DateTime64(6),
@@ -82,6 +76,10 @@ doc_type: 'guide'
     ENGINE = MergeTree
     ORDER BY (timestamp);
     ```
+
+    <Note>
+      В версиях с 21.9 по 23.7 перед вставкой включите загрузку массивов структур (например, столбца BigQuery типа `ARRAY<STRUCT>`) в столбец `Nested` с помощью `SET input_format_parquet_import_nested = 1;`.
+    </Note>
 
     После создания таблицы включите настройку `parallel_distributed_insert_select`, если в вашем кластере несколько реплик ClickHouse, чтобы ускорить экспорт. Если у вас только один узел ClickHouse, этот шаг можно пропустить:
 
@@ -128,9 +126,7 @@ doc_type: 'guide'
   </Step>
 </Steps>
 
-<div id="further-reading-and-support">
-  ## Дополнительные материалы и поддержка
-</div>
+## Дополнительные материалы и поддержка {#further-reading-and-support}
 
 В дополнение к этому руководству рекомендуем также прочитать нашу статью в блоге, где показано, [как использовать ClickHouse для ускорения BigQuery и как выполнять инкрементальный импорт](https://clickhouse.com/blog/clickhouse-bigquery-migrating-data-for-realtime-queries).
 

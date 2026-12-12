@@ -22,8 +22,8 @@ TITLE = "Regenerate the startup symbol order"
 BODY = """\
 This pull request is opened automatically by the nightly `NightlyStartupSymbolOrder` workflow. It
 regenerates `programs/startup_symbol_order.txt`, the functions that ClickHouse executes at startup
-in the order of their first execution, by tracing the release build (ARM, ThinLTO) of the current
-master. See `utils/startup-symbol-order/README.md`.
+and in a few common queries, in the order of their first execution, by tracing the release build
+(ARM, ThinLTO) of the current master. See `utils/startup-symbol-order/README.md`.
 
 The `clickhouse` binary is linked with this list as `--symbol-ordering-file`, so that a start with
 a cold page cache reads less of the executable. Do not edit the list by hand; the next nightly run

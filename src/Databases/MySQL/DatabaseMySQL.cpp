@@ -437,8 +437,8 @@ std::map<String, UInt64> DatabaseMySQL::fetchTablesWithModificationTime(ContextP
 {
     Block tables_status_sample_block
     {
-        { std::make_shared<DataTypeString>(),   "table_name" },
-        { std::make_shared<DataTypeDateTime>(), "modification_time" },
+        { make_intrusive<DataTypeString>(),   "table_name" },
+        { make_intrusive<DataTypeDateTime>(), "modification_time" },
     };
 
     WriteBufferFromOwnString query;
@@ -899,6 +899,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         .supports_settings = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::MYSQL,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = MySQLSettings::hasBuiltin,
     }, Documentation{
         .description = R"DOCS_MD(
@@ -926,7 +927,7 @@ ENGINE = MySQL('host:port', ['database' | database], 'user', 'password')
 
 **Engine Parameters**
 
-- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported. Other host syntax of the MySQL client library, such as connection strings or comma-separated host lists, is rejected.
+- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported.
 - `database` — Remote database name.
 - `user` — MySQL user.
 - `password` — User password.

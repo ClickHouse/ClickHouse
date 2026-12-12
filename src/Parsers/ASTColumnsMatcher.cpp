@@ -1,4 +1,5 @@
 #include <Parsers/ASTColumnsMatcher.h>
+#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
@@ -52,10 +53,7 @@ void ASTColumnsRegexpMatcher::updateTreeHashImpl(SipHash & hash_state, bool igno
 void ASTColumnsRegexpMatcher::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
     if (expression)
-    {
-        expression->format(ostr, settings, state, frame);
-        ostr << ".";
-    }
+        formatMatcherExpression(*expression, ostr, settings, state, frame);
 
     if (format_as_asterisk_like)
     {
@@ -119,10 +117,7 @@ void ASTColumnsListMatcher::appendColumnName(WriteBuffer & ostr) const
 void ASTColumnsListMatcher::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
     if (expression)
-    {
-        expression->format(ostr, settings, state, frame);
-        ostr << ".";
-    }
+        formatMatcherExpression(*expression, ostr, settings, state, frame);
 
     ostr << "COLUMNS" << "(";
 

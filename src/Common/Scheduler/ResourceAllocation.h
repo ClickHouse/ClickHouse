@@ -1,6 +1,7 @@
 #pragma once
 
 #include <exception>
+#include <utility>
 #include <Common/Scheduler/IncreaseRequest.h>
 #include <Common/Scheduler/DecreaseRequest.h>
 
@@ -48,12 +49,17 @@ public:
     /// IMPORTANT: it is called from the scheduler thread and must be fast - just record the request
     virtual void spillAllocation(ResourceCost additional_bytes) = 0;
 
+    /// Marks that the scheduler has asked this allocation to be killed. Returns false if it already has, so
+    /// `killAllocation` is signalled at most once. Scheduler thread only.
+    bool requestKill() noexcept { return !std::exchange(kill_requested, true); }
+
     IAllocationQueue & queue; /// Queue that manages this allocation.
     String const id; /// ID of this allocation for introspection purposes.
 
 private:
     friend class AllocationQueue;
 
+    bool kill_requested = false; /// See `requestKill`.
     ResourceCost allocated = 0; /// Currently allocated.
     bool admitted = false; /// True once `apply(IncreaseRequest)` has incremented `allocations` in the hierarchy for this allocation.
     ResourceCost reclaiming = 0; /// Bytes requested for spilling but not yet settled, including requests not yet executing.

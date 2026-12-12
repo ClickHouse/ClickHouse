@@ -9,41 +9,32 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse は、複数のカタログ (Unity、Glue、Polaris など) とのインテグレーションをサポートしています。このガイドでは、ClickHouse と Glue データカタログ を使用して、S3 バケット内のデータをクエリする手順を説明します。
 
 <Note>
   Glue はさまざまなテーブルフォーマットをサポートしていますが、このインテグレーションでサポートされるのは Iceberg テーブルのみです。
 </Note>
 
-<div id="configuring">
-  ## AWS で Glue を設定する
-</div>
+## AWS で Glue を設定する {#configuring}
 
 Glue カタログに接続するには、以下が必要です。
 
 * カタログの AWS リージョン
-* Access Key ID / Access Secret Key (v25.12+) または AWS ロール ARN (v26.2+) 
+* Access Key ID / Access Secret Key (v25.12+) または AWS ロール ARN (v26.2+)
 
 AWS ロール 認証を使用する場合、AWS ロール Session Name は追加の任意項目です。
 
 <Note>
-  使用するには、`SET allow_database_glue_catalog = 1;` で有効にする必要があります。
+  このカタログは、バージョン 26.12 以降ではデフォルトで有効になっています。それより前のバージョンを使用している場合、または `compatibility` 設定に 26.12 より前のバージョンを指定している場合は、次のコマンドで有効にしてください。
+  `SET allow_database_glue_catalog = 1;`
 </Note>
 
-<div id="connecting">
-  ## Glue データカタログと ClickHouse を接続する
-</div>
+## Glue データカタログと ClickHouse を接続する {#connecting}
 
 AWS Glue カタログ の設定が完了したら、認証を行い、ClickHouse と AWS Glue カタログ の間の
 接続を確立できます。
 
-<div id="aws-access-key-secret">
-  ### AWS アクセスキー/シークレットキー
-</div>
+### AWS アクセスキー/シークレットキー {#aws-access-key-secret}
 
 ```sql title="Query"
 CREATE DATABASE glue
@@ -55,9 +46,7 @@ SETTINGS
     aws_secret_access_key = '<secret-key>'
 ```
 
-<div id="aws-role">
-  ### AWS ロール
-</div>
+### AWS ロール {#aws-role}
 
 ```sql title="Query"
 CREATE DATABASE glue
@@ -69,9 +58,7 @@ SETTINGS
     aws_role_session_name = 'clickhouse-glue-session' 
 ```
 
-<div id="query-glue-catalog">
-  ## ClickHouse を使用して Glue データカタログにクエリを実行する
-</div>
+## ClickHouse を使用して Glue データカタログにクエリを実行する {#query-glue-catalog}
 
 接続が確立されたので、Glue データカタログへのクエリを開始できます:
 
@@ -223,9 +210,7 @@ SHOW CREATE TABLE `iceberg-benchmark.hitsiceberg`;
   └─────────────────────────────────────────────────────────┘
 ```
 
-<div id="loading-data-into-clickhouse">
-  ## データレイクから ClickHouse にデータを読み込む
-</div>
+## データレイクから ClickHouse にデータを読み込む {#loading-data-into-clickhouse}
 
 Glue から ClickHouse にデータを読み込む必要がある場合は、まずローカルの ClickHouse テーブルを作成します。
 

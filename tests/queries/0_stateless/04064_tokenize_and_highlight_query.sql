@@ -17,3 +17,4 @@ SELECT query, highlightQuery(query) FROM VALUES('query String', ('SELECT 1'), ('
 -- Multiple rows via subquery with numbers
 SELECT q, tokenizeQuery(q) FROM (SELECT concat('SELECT ', toString(number)) AS q FROM numbers(5));
 SELECT q, highlightQuery(q) FROM (SELECT concat('SELECT ', toString(number)) AS q FROM numbers(5));
+SELECT highlightQuery('SELECT ARRAY[1, 2], ARRAY[], ARRAY[1], array(1, 2)');

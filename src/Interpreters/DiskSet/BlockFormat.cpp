@@ -4,12 +4,18 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
+#include <Common/Exception.h>
 
 #include <algorithm>
 #include <limits>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+extern const int CORRUPTED_DATA;
+}
 
 template <typename Key>
 void DiskSetBlockFormat<Key>::Encoder::add(std::span<const Key> keys, BlockSink & sink)
@@ -138,16 +144,20 @@ DiskSetBlockHeader DiskSetBlockFormat<Key>::Decoder::readHeader(ReadBuffer & in)
     readBinaryLittleEndian(header.key_count, in);
     header.packed = static_cast<Layout>(layout) == Layout::PackedGaps;
     if (header.packed)
-    {
-        chassert(header.key_count <= max_keys_per_packed_block);
         readBinaryLittleEndian(header.body_bytes, in); /// The size of the packed payload
-        chassert(header.body_bytes <= block_bytes);
-    }
-    else
-    {
-        chassert(static_cast<Layout>(layout) == Layout::Unpacked && header.key_count <= keys_per_unpacked_block);
+
+    const size_t max_key_count = header.packed ? max_keys_per_packed_block : keys_per_unpacked_block;
+    if ((!header.packed && static_cast<Layout>(layout) != Layout::Unpacked) || header.key_count == 0
+        || header.key_count > max_key_count || header.body_bytes > block_bytes)
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Corrupted block of a set on disk: layout {}, {} keys, {} bytes of payload",
+            static_cast<UInt32>(layout),
+            header.key_count,
+            header.body_bytes);
+
+    if (!header.packed)
         header.body_bytes = static_cast<UInt32>(header.key_count * sizeof(Key)); /// The keys as they are
-    }
     return header;
 }
 
@@ -168,9 +178,15 @@ void DiskSetBlockFormat<Key>::Decoder::decodePackedGaps(size_t payload_bytes, Re
     in.readStrict(reinterpret_cast<char *>(payload.data()), payload_bytes);
 
     offsets.resize(keys.size() - 1); /// One offset per key but the first, which comes from the directory
-    [[maybe_unused]] const size_t decoded_bytes
-        = PFor::decodeBlocks<Offset>(payload.data(), offsets.size(), offsets_delta, offsets.data());
-    chassert(decoded_bytes == payload_bytes);
+    /// `decodeBlocks` returns 0 for malformed offsets, and for the block of one key, which has none.
+    const size_t decoded_bytes
+        = PFor::decodeBlocks<Offset>(payload.data(), offsets.size(), offsets_delta, offsets.data(), payload.data() + payload_bytes);
+    if (decoded_bytes != payload_bytes || (decoded_bytes == 0 && !offsets.empty()))
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Corrupted block of a set on disk: {} bytes of payload do not hold the offsets of {} keys",
+            payload_bytes,
+            keys.size());
 
     keys[0] = first_key;
     for (size_t i = 0; i < offsets.size(); ++i)
