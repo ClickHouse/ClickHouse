@@ -832,6 +832,7 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     bool need_only_count_,
     bool count_in_one_chunk_,
     LazyObjectStorageFileRegistryPtr lazy_row_index_registry_,
+    std::optional<size_t> limit_,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
     std::shared_ptr<ThreadPool> shared_create_reader_pool_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
@@ -845,6 +846,7 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     , max_block_size(max_block_size_)
     , need_only_count(need_only_count_)
     , count_in_one_chunk(count_in_one_chunk_)
+    , limit(limit_)
     , parser_shared_resources(std::move(parser_shared_resources_))
     , format_filter_info(std::move(format_filter_info_))
     , top_k_query_condition_cache_key(std::move(top_k_query_condition_cache_key_))
@@ -1029,6 +1031,12 @@ void ObjectIteratorListingAllForTopKQueryConditionCache::listObjects(size_t proc
 std::string StorageObjectStorageSource::getUniqueStoragePathIdentifier(
     const StorageObjectStorageConfiguration & configuration, const ObjectInfo & object_info, bool include_connection_info)
 {
+    if (!include_connection_info)
+    {
+        if (auto virtual_path = object_info.getPathForVirtualColumns())
+            return *virtual_path;
+    }
+
     std::string result = formatObjectPath(configuration, object_info.getPath(), include_connection_info);
 
     /// For web URL shards the same relative path can be produced by different expanded URL options
@@ -1525,7 +1533,7 @@ Chunk StorageObjectStorageSource::generate()
             progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             const auto & object_info = reader.getObjectInfo();
-            const auto & filename = object_info->getFileName();
+            const auto filename = object_info->getFileNameForVirtualColumns().value_or(object_info->getFileName());
 
             auto object_metadata = object_info->getObjectMetadata();
 
@@ -1592,6 +1600,11 @@ Chunk StorageObjectStorageSource::generate()
 
             FailPointInjection::pauseFailPoint(FailPoints::object_storage_source_pause_before_virtual_columns);
 
+            /// A task of a cluster read carries its snapshot, while the worker's `ReadTaskIterator` does not know it.
+            auto data_lake_snapshot_version = object_info->getSnapshotVersionForVirtualColumns();
+            if (!data_lake_snapshot_version)
+                data_lake_snapshot_version = file_iterator->getSnapshotVersion();
+
             /// `_headers` is added along with the other virtual columns, in the order they are requested in,
             /// which is the order of the columns in the header of the source.
             std::optional<Map> http_response_headers;
@@ -1613,7 +1626,7 @@ Chunk StorageObjectStorageSource::generate()
                         : std::nullopt,
                     .etag = &(object_metadata->etag),
                     .tags = &(object_metadata->tags),
-                    .data_lake_snapshot_version = file_iterator->getSnapshotVersion(),
+                    .data_lake_snapshot_version = data_lake_snapshot_version,
                     .iceberg_metadata_file_path = iceberg_metadata_file_path,
                     .last_updated_sequence_number = last_updated_sequence_number,
                     .first_row_id = first_row_id,
@@ -1876,6 +1889,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         format_filter_info,
         need_only_count,
         count_in_one_chunk,
+        limit,
         top_k_query_condition_cache_key,
         prefetch_input_format);
 }
@@ -1897,6 +1911,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     FormatFilterInfoPtr format_filter_info,
     bool need_only_count,
     bool count_in_one_chunk,
+    std::optional<size_t> limit,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key,
     bool prefetch_input_format)
 {
@@ -2180,7 +2195,20 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             && context_->getSettingsRef()[Setting::use_cache_for_count_from_files]
         ? try_get_num_rows_from_cache() : std::nullopt;
 
-    if (num_rows_from_cache)
+    if (auto custom_pipe = configuration->read(
+            object_info,
+            read_from_format_info,
+            format_settings,
+            context_,
+            max_block_size,
+            parser_shared_resources,
+            format_filter_info,
+            need_only_count,
+            limit))
+    {
+        builder.init(std::move(*custom_pipe));
+    }
+    else if (num_rows_from_cache)
     {
         /// We should not return single chunk with all number of rows,
         /// because there is a chance that this chunk will be materialized later

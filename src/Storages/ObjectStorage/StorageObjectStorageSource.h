@@ -116,6 +116,7 @@ public:
         bool need_only_count_,
         bool count_in_one_chunk_ = false,
         LazyObjectStorageFileRegistryPtr lazy_row_index_registry_ = nullptr,
+        std::optional<size_t> limit_ = {},
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_ = nullptr,
         /// When set, the reader pool is shared with the other sources of this read instead of
         /// private to this one. A shared pool must outlive every source using it.
@@ -178,6 +179,8 @@ protected:
     const UInt64 max_block_size;
     const bool need_only_count;
     const bool count_in_one_chunk;
+    /// Optional row upper bound from SourceStepWithFilter (limit+offset). Consumed by custom readers.
+    const std::optional<size_t> limit;
     FormatParserSharedResourcesPtr parser_shared_resources;
     FormatFilterInfoPtr format_filter_info;
     /// The `table_id` of the query condition cache entries (see `QueryConditionCache::getTableIdForFileEntries`).
@@ -278,6 +281,7 @@ protected:
         FormatFilterInfoPtr format_filter_info,
         bool need_only_count,
         bool count_in_one_chunk = false,
+        std::optional<size_t> limit = {},
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
         bool prefetch_input_format = false);
 
