@@ -1,6 +1,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Access/DefinerDependencies.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Common/CurrentThread.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Storages/StorageDictionary.h>
@@ -47,6 +48,7 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int THERE_IS_NO_COLUMN;
     extern const int CANNOT_DETACH_DICTIONARY_AS_TABLE;
@@ -289,6 +291,19 @@ std::shared_ptr<const IDictionary> StorageDictionary::getDictionary(const Contex
     /// and load the dictionary that passed the check.
     auto dictionary = external_loader.resolveDictionary(registered_dictionary_name, query_context);
     checkDictionaryAccess(dictionary.id, query_context);
+
+    /// The planner applies the row policies of the dictionary only to its own table, so other reads cannot apply them.
+    if (location != Location::SameDatabaseAndNameAsDictionary)
+    {
+        auto row_policy_filter = query_context->getRowPolicyFilter(
+            IDictionary::getDatabaseOrNoDatabaseTag(dictionary.id), dictionary.id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "Cannot read dictionary {} through the `dictionary` table function or a `Dictionary` table "
+                "because a row policy is applied on it",
+                dictionary.id.getNameForLogs());
+    }
+
     return external_loader.getDictionary(dictionary, query_context);
 }
 
