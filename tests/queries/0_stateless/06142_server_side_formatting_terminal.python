@@ -48,6 +48,9 @@ QUERIES = {
     # The automatic value set in the query itself means the terminal of the client too.
     "Chart with explicit auto": "SELECT number, number * number FROM numbers(5) FORMAT Chart SETTINGS chart_output = 'auto', chart_text_width = 0",
     "PrettyCompact with explicit auto": "SELECT number, toString(number) AS s FROM numbers(3) FORMAT PrettyCompact SETTINGS output_format_pretty_color = 'auto'",
+    # The values for the terminal of the client are not settings changes that the `readonly` mode refuses.
+    "Default format in readonly": "SET readonly = 1; SELECT 42",
+    "Chart in readonly": "SET readonly = 1; SELECT number, number * number FROM numbers(5) FORMAT Chart",
 }
 
 for name, query in QUERIES.items():

@@ -43,6 +43,7 @@
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Server/TCPServer.h>
 #include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
 #include <Storages/StorageReplicatedMergeTree.h>
@@ -141,6 +142,7 @@ namespace Setting
     extern const SettingsString output_format_image_terminal_mode;
     extern const SettingsUInt64Auto output_format_pretty_color;
     extern const SettingsUInt64Auto output_format_pretty_glue_chunks;
+    extern const SettingsString output_format_pretty_grid_charset;
 }
 
 namespace ServerSetting
@@ -237,10 +239,14 @@ namespace
 /// The settings whose automatic value depends on whether the output is a terminal (`FormatSettings::is_writing_to_terminal`),
 /// and whether `settings` hold that automatic value. With `Protocol::DataEncoding::Formatted` the server does not see where
 /// the client writes the result, so the client resolves these settings and sends the values in the `Query` packet.
+/// They describe the display of the client, which formats the result itself without `Formatted`, so they are not checked
+/// against the settings constraints (e.g. `readonly`) and only replace a value that is still automatic.
+/// `output_format_pretty_grid_charset` has no automatic value: the client sets it for a terminal without UTF-8 unless it is changed.
 using IsAutoSettingValue = bool (*)(const Settings &);
 
-constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 5> terminal_dependent_output_setting_checks
+constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 6> terminal_dependent_output_setting_checks
 {{
+    {"output_format_pretty_grid_charset", [](const Settings & s) { return !s[Setting::output_format_pretty_grid_charset].changed; }},
     {"output_format_pretty_color", [](const Settings & s) { return s[Setting::output_format_pretty_color].is_auto; }},
     {"output_format_pretty_glue_chunks", [](const Settings & s) { return s[Setting::output_format_pretty_glue_chunks].is_auto; }},
     {"chart_output", [](const Settings & s) { return s[Setting::chart_output].value == FormatSettings::ChartOutput::Auto; }},
@@ -248,6 +254,20 @@ constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 5> termina
     {"output_format_image_terminal_mode",
         [](const Settings & s) { return equalsCaseInsensitive(s[Setting::output_format_image_terminal_mode].value, "auto"); }},
 }};
+
+/// Returns true if any `ASTTableExpression` in the query tree carries a `STREAM` modifier.
+bool hasStreamingTableExpression(const IAST & ast)
+{
+    if (const auto * table_expression = ast.as<ASTTableExpression>())
+        if (table_expression->stream_settings)
+            return true;
+
+    for (const auto & child : ast.children)
+        if (hasStreamingTableExpression(*child))
+            return true;
+
+    return false;
+}
 
 /// Hands the bytes written into it to a callback, in parts of at most `DBMS_DEFAULT_BUFFER_SIZE` bytes.
 class WriteBufferToCallback final : public BufferWithOwnMemory<WriteBuffer>
@@ -1929,7 +1949,14 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
         {
             if (const auto * value = state.terminal_dependent_output_settings.tryGet(name);
                 value && is_auto(state.query_context->getSettingsRef()))
-                state.query_context->setSetting(String(name), *value);
+                state.query_context->setSetting(name, *value);
+        }
+
+        /// The result of a streaming query is shown as soon as it arrives, as the client does in `initOutputFormat`.
+        if (state.parsed_query && hasStreamingTableExpression(*state.parsed_query))
+        {
+            state.query_context->setSetting("output_format_pretty_squash_consecutive_ms", Field(0));
+            state.query_context->setSetting("output_format_pretty_squash_max_wait_ms", Field(0));
         }
 
         /// The result is encoded in the same format as with the HTTP interface. Nothing is written with `discard_query_data`.
@@ -3288,6 +3315,24 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         passed_settings.set("optimize_const_name_size", -1);
 
     auto settings_changes = passed_settings.changes();
+
+    /// The values of the client for the settings that depend on its terminal. They are applied when the result is
+    /// formatted, only in place of an automatic value, see `processOrdinaryQuery`. They are not settings of the query
+    /// that the constraints restrict: the client formats the result itself with the `Native` encoding.
+    if (state->data_encoding == Protocol::DataEncoding::Formatted)
+    {
+        for (const auto & [name, is_auto] : terminal_dependent_output_setting_checks)
+        {
+            if (passed_settings.isChanged(name) && !is_auto(passed_settings))
+                state->terminal_dependent_output_settings.emplace_back(String(name), passed_settings.get(name));
+        }
+
+        std::erase_if(settings_changes, [](const SettingChange & change)
+        {
+            return std::ranges::any_of(terminal_dependent_output_setting_checks, [&](const auto & check) { return check.first == change.name; });
+        });
+    }
+
     if (query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
     {
         /// Throw an exception if the passed settings violate the constraints.
@@ -3353,15 +3398,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             ErrorCodes::BAD_ARGUMENTS,
             "The formatted data encoding is supported only for an initial query executed up to the {} stage",
             QueryProcessingStage::toString(QueryProcessingStage::Complete));
-
-    /// The values of the client for the settings that depend on its terminal. They take precedence over the automatic
-    /// value set in the query itself, e.g. `SETTINGS chart_output = 'auto'`, see `processOrdinaryQuery`.
-    if (state->data_encoding == Protocol::DataEncoding::Formatted)
-    {
-        for (const auto & [name, is_auto] : terminal_dependent_output_setting_checks)
-            if (passed_settings.isChanged(name) && !is_auto(passed_settings))
-                state->terminal_dependent_output_settings.emplace_back(String(name), passed_settings.get(name));
-    }
 
     /// For testing hedged requests
     if (unlikely(sleep_after_receiving_query.totalMilliseconds()))

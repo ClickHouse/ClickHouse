@@ -1493,11 +1493,7 @@ void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, con
         && !terminalSupportsUTF8())
         settings.set("output_format_pretty_grid_charset", "ASCII");
 
-    if (parsed_query && hasStreamingTableExpression(*parsed_query))
-    {
-        settings.set("output_format_pretty_squash_consecutive_ms", 0);
-        settings.set("output_format_pretty_squash_max_wait_ms", 0);
-    }
+    /// The server disables squashing for a streaming query by itself.
 }
 
 
