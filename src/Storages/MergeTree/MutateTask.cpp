@@ -3047,7 +3047,7 @@ static void finalizeMutatedPart(
     /// All information about sizes is stored in checksums.
     /// It doesn't make sense to touch filesystem for sizes.
     new_data_part->setBytesOnDisk(new_data_part->checksums.getTotalSizeOnDisk());
-    new_data_part->setBytesUncompressedOnDisk(new_data_part->checksums.getTotalSizeUncompressedOnDisk());
+    new_data_part->setBytesUncompressedOnDisk(new_data_part->calculateBytesUncompressedOnDisk());
     /// Also use information from checksums
     if (!(*new_data_part->storage.getSettings())[MergeTreeSetting::columns_and_secondary_indices_sizes_lazy_calculation])
         new_data_part->calculateColumnsAndSecondaryIndicesSizesOnDisk();
@@ -4153,8 +4153,13 @@ private:
         }
 
         MergeTreeIndexGranularityPtr index_granularity_ptr;
-        /// Reuse source part granularity if mutation does not change number of rows
-        if (!affects_all_columns && ctx->execute_ttl_type == ExecuteTTLType::NONE)
+        /// Reuse source part granularity if mutation does not change number of rows.
+        /// The granules of a parquet part are its row groups, which are sized by the rows and the bytes of the data
+        /// that is written. A mutation can change the size of the values, and all the data of such a part is rewritten
+        /// anyway, so the granularity is not reused if the source part or the new part is in parquet format.
+        bool has_row_groups = ctx->source_part->getType() == MergeTreeDataPartType::Parquet
+            || ctx->new_data_part->getType() == MergeTreeDataPartType::Parquet;
+        if (!affects_all_columns && ctx->execute_ttl_type == ExecuteTTLType::NONE && !has_row_groups)
         {
             index_granularity_ptr = ctx->source_part->index_granularity;
         }
@@ -5759,6 +5764,16 @@ bool MutateTask::prepare()
     /// The name is deterministic, so claim it and reclaim a leftover of an interrupted mutation.
     ctx->temporary_directory_lock = ctx->data->claimTemporaryPartDirectory(ctx->disk, tmp_part_dir_name);
 
+    /// The mutated part keeps the format of the source part, but a `Parquet` part can be written only while the codecs
+    /// allow it: they could have changed since the source part was written, e.g. by `default_compression_codec` with
+    /// encryption, or by a new encrypted column. Then the format is chosen again, and the whole part is rewritten.
+    if (ctx->future_part->part_format.part_type == MergeTreeDataPartType::Parquet
+        && !ctx->data->canUseParquetPartFormat(*ctx->metadata_snapshot, /*projection=*/ nullptr))
+    {
+        ctx->future_part->part_format = ctx->data->choosePartFormat(
+            ctx->source_part->getBytesUncompressedOnDisk(), ctx->source_part->rows_count, ctx->source_part->info.level, /*projection=*/ nullptr);
+    }
+
     auto builder = ctx->data->getDataPartBuilder(ctx->future_part->name, single_disk_volume, tmp_part_dir_name, getReadSettings(), PartDirIntent::CreateFresh);
     builder.withPartFormat(ctx->future_part->part_format);
     builder.withPartInfo(ctx->future_part->part_info);
@@ -5782,7 +5797,9 @@ bool MutateTask::prepare()
     /// the part constructor: the mark type encodes the part type in the marks file extension, and
     /// a `Wide` part written with the source's `Compact` extension (e.g. per-column `.cmrk4`
     /// files) is detected as `Compact` on the next load from disk and breaks.
-    if (ctx->new_data_part->getType() == ctx->source_part->getType())
+    /// The row groups of a part in `Parquet` format are sized anew by the mutation (see `MutateAllPartColumnsTask`),
+    /// so it takes the limits for them from the current settings as well, and not from the source part.
+    if (ctx->new_data_part->getType() == ctx->source_part->getType() && ctx->new_data_part->getType() != MergeTreeDataPartType::Parquet)
         ctx->new_data_part->index_granularity_info = ctx->source_part->index_granularity_info;
 
     /// Decided once here and reused for the task selection below, so that the column list of the new

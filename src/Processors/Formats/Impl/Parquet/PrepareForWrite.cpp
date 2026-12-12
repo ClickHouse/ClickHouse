@@ -1158,6 +1158,13 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
     return true;
 }
 
+void setColumnChunkCompression(ColumnChunkWriteState & state, CompressionMethod compression, int compression_level)
+{
+    state.compression = compression;
+    state.compression_level = compression_level;
+    state.column_chunk.meta_data.__set_codec(compressionMethodToParquet(compression));
+}
+
 void prepareColumnForWrite(
     ColumnPtr column, DataTypePtr type, const std::string & name, const WriteOptions & options,
     ColumnChunkWriteStates * out_columns_to_write, SchemaElements * out_schema, const std::optional<ColumnNameToFieldId> & column_field_ids,

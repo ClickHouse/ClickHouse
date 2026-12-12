@@ -441,6 +441,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
         footer->metadata, footer->serialized.data(), footer->serialized.size(), footer->column_chunk_offsets);
     checkSchemaElementEnums(footer->metadata);
     checkSchemaTree(footer->metadata);
+    footer->calculateRowGroupStartRows();
     return footer;
 }
 
@@ -1456,7 +1457,6 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     };
     VectorWithMemoryTracking<RowGroupCandidate> candidates;
     bool some_top_k_range_to_read = false;
-    size_t total_rows = 0;
     key_condition_column_ranges.clear();
     key_condition_column_ranges_complete = false;
     const bool record_key_condition_ranges = !collect_key_condition_column_ranges.empty()
@@ -1467,8 +1467,33 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             if (idx < extended_sample_block.columns())
                 key_condition_column_ranges.push_back({.idx = idx, .ranges = {}, .bytes = 0});
     size_t key_condition_column_ranges_bytes = 0;
-    for (size_t row_group_idx = 0; row_group_idx < file_metadata().row_groups.size(); ++row_group_idx)
+
+    const size_t num_row_groups = file_metadata().row_groups.size();
+    const auto & row_group_start_rows = file_footer->row_group_start_rows;
+    if (row_group_start_rows.size() != num_row_groups + 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The footer of a Parquet file with {} row groups has {} start rows of row groups", num_row_groups, row_group_start_rows.size());
+
+    /// A row group of another bucket is read by another reader. Don't look at it at all, and don't make it go
+    /// through the stages of reading (e.g. reading the dictionary page for filtering), only to skip it at the end:
+    /// when a file is split between many readers (e.g. a reader of a data part of `MergeTree` in the `Parquet`
+    /// format is created for every task), a pass over all the row groups of the file in every reader would cost
+    /// more than the reading itself. When the ranges are recorded, it is skipped after recording them (see below).
+    const bool only_row_groups_to_read = row_groups_to_read.has_value() && !record_key_condition_ranges;
+    VectorWithMemoryTracking<size_t> sorted_row_groups_to_read;
+    if (only_row_groups_to_read)
     {
+        sorted_row_groups_to_read.reserve(row_groups_to_read->size());
+        for (UInt64 row_group_idx : *row_groups_to_read)
+            if (row_group_idx < num_row_groups)
+                sorted_row_groups_to_read.push_back(row_group_idx);
+        std::sort(sorted_row_groups_to_read.begin(), sorted_row_groups_to_read.end());
+    }
+
+    const size_t num_row_groups_to_consider = only_row_groups_to_read ? sorted_row_groups_to_read.size() : num_row_groups;
+    for (size_t i = 0; i < num_row_groups_to_consider; ++i)
+    {
+        const size_t row_group_idx = only_row_groups_to_read ? sorted_row_groups_to_read[i] : i;
         const auto * meta = &file_metadata().row_groups[row_group_idx];
         if (meta->num_rows < 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Row group {} has negative row count: {}", row_group_idx, meta->num_rows);
@@ -1477,23 +1502,18 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         if (numColumnChunks(row_group_idx) != total_primitive_columns_in_file)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Row group {} has unexpected number of columns: {} != {}", row_group_idx, numColumnChunks(row_group_idx), total_primitive_columns_in_file);
 
-        total_rows += size_t(meta->num_rows); // before potentially skipping the row group
+        /// The rows of the row group in the file.
+        const size_t group_start_row = row_group_start_rows[row_group_idx];
+        const size_t group_end_row = row_group_start_rows[row_group_idx + 1];
 
-        /// A row group of another bucket is read by another reader. Don't make it go through the stages
-        /// of reading (e.g. reading the dictionary page for filtering), only to skip it at the end:
-        /// when a file is split between many readers, that would cost more than the reading itself.
-        /// When the ranges are recorded, it is skipped after recording them (see below).
         const bool is_read_by_other_reader = row_groups_to_read.has_value() && !row_groups_to_read->contains(row_group_idx);
-        if (is_read_by_other_reader && !record_key_condition_ranges)
-            continue;
 
         /// Lazy materialization: skip row groups that contain none of the requested rows.
         std::pair<size_t, size_t> requested_rows_slice {0, 0};
         if (rows_to_read)
         {
-            size_t group_start_row = total_rows - size_t(meta->num_rows);
             const auto * begin_it = std::lower_bound(rows_to_read->begin(), rows_to_read->end(), group_start_row);
-            const auto * end_it = std::lower_bound(begin_it, rows_to_read->end(), total_rows);
+            const auto * end_it = std::lower_bound(begin_it, rows_to_read->end(), group_end_row);
             if (begin_it == end_it)
                 continue;
             requested_rows_slice = {size_t(begin_it - rows_to_read->begin()), size_t(end_it - rows_to_read->begin())};
@@ -1577,7 +1597,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         candidates.push_back(RowGroupCandidate{
             .meta = meta,
             .row_group_idx = row_group_idx,
-            .start_global_row_idx = total_rows - size_t(meta->num_rows),
+            .start_global_row_idx = group_start_row,
             .requested_rows_slice = requested_rows_slice,
             .hyperrectangle = std::move(hyperrectangle),
             .top_k_sort_column_range = getTopKSortColumnRange(row_group_idx)});
@@ -1667,6 +1687,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         }
     }
 
+    const size_t total_rows = row_group_start_rows.back();
     if (rows_to_read && !rows_to_read->empty() && rows_to_read->back() >= total_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Requested to read row {} of a parquet file that has only {} rows", rows_to_read->back(), total_rows);
@@ -3480,34 +3501,7 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
         /// When the size of the decoded strings of a column is not known, a whole chunk is not risked: the dictionary
         /// of such a column is decoded in advance (see `ColumnChunk::decode_dictionary_early`), unless it does not
         /// fit the memory budget of the reader either.
-        /// The columns that the caller adds to every chunk after the reader (e.g. the `initial-default` of a field
-        /// that the file does not have, materialized by the schema transform of the source) are counted too.
-        double bytes_per_row = static_cast<double>(options.bytes_per_row_added_after_reading);
-        bool size_unknown = false;
-        for (size_t i = 0; i < primitive_columns.size(); ++i)
-        {
-            const ColumnChunk & column = row_group.columns.at(i);
-            /// The columns served from the cache are counted below, by the size of the cached chunks.
-            if (column.served_from_cache)
-                continue;
-            bytes_per_row += estimateColumnMemoryBytesPerRow(column, row_group, primitive_columns.at(i));
-            size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
-        }
-        for (const auto & chunks : row_group.cached_columns)
-        {
-            size_t bytes = 0;
-            size_t rows = 0;
-            for (const auto & chunk : chunks)
-            {
-                bytes += chunk->byteSize();
-                rows += chunk->size();
-            }
-            if (rows)
-                bytes_per_row += static_cast<double>(bytes) / static_cast<double>(rows);
-        }
-        const size_t memory_limit = memoryLimitOfCurrentThread();
-        const bool chunk_too_large = memory_limit != 0 && rows_per_subgroup < COLUMNS_CACHE_CHUNK_ROWS
-            && (size_unknown || bytes_per_row * static_cast<double>(COLUMNS_CACHE_CHUNK_ROWS) > static_cast<double>(memory_limit) / 4);
+        const bool chunk_too_large = columnsCacheChunkTooLarge(row_group, rows_per_subgroup);
         /// A row group that is only served from the cache, and not written to it, is also read in the blocks the settings
         /// ask for, when a whole chunk is more than twice as many rows: the rows are cut out of the cached chunk, which
         /// costs a copy, but a chunk served whole is a single block, processed by a single thread. E.g. a file of wide
@@ -3898,6 +3892,42 @@ bool Reader::decodedSizeIsUnknown(const ColumnChunk & column, const PrimitiveCol
         && !(meta.__isset.size_statistics && meta.size_statistics.__isset.unencoded_byte_array_data_bytes)
         && meta.__isset.dictionary_page_offset
         && !column.dictionary.isInitialized();
+}
+
+bool Reader::columnsCacheChunkTooLarge(const RowGroup & row_group, size_t rows_requested) const
+{
+    if (rows_requested >= COLUMNS_CACHE_CHUNK_ROWS)
+        return false;
+    const size_t memory_limit = memoryLimitOfCurrentThread();
+    if (memory_limit == 0)
+        return false;
+
+    /// The columns that the caller adds to every chunk after the reader (e.g. the `initial-default` of a field
+    /// that the file does not have, materialized by the schema transform of the source) are counted too.
+    double bytes_per_row = static_cast<double>(options.bytes_per_row_added_after_reading);
+    bool size_unknown = false;
+    for (size_t i = 0; i < primitive_columns.size(); ++i)
+    {
+        const ColumnChunk & column = row_group.columns.at(i);
+        /// The columns served from the cache are counted below, by the size of the cached chunks.
+        if (column.served_from_cache)
+            continue;
+        bytes_per_row += estimateColumnMemoryBytesPerRow(column, row_group, primitive_columns.at(i));
+        size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
+    }
+    for (const auto & chunks : row_group.cached_columns)
+    {
+        size_t bytes = 0;
+        size_t rows = 0;
+        for (const auto & chunk : chunks)
+        {
+            bytes += chunk->byteSize();
+            rows += chunk->size();
+        }
+        if (rows)
+            bytes_per_row += static_cast<double>(bytes) / static_cast<double>(rows);
+    }
+    return size_unknown || bytes_per_row * static_cast<double>(COLUMNS_CACHE_CHUNK_ROWS) > static_cast<double>(memory_limit) / 4;
 }
 
 size_t Reader::memoryEstimateLimit() const
@@ -5502,7 +5532,9 @@ void Reader::initColumnsCache()
 
     columns_cache_writes_possible = cache_options.enable_writes && canWriteToColumnsCache();
     if (columns_cache_writes_possible)
-        columns_cache_generation = cache.getInvalidationGeneration(cache_options.table_uuid);
+        columns_cache_generation = cache_options.invalidation_generation
+            ? *cache_options.invalidation_generation
+            : cache.getInvalidationGeneration(cache_options.table_uuid);
 
     size_t hits = 0;
     size_t misses = 0;
@@ -5558,7 +5590,7 @@ void Reader::initColumnsCache()
     /// The estimate budget of the query, charged with the uncompressed size of the column chunks
     /// that are to be written, before anything is read. Once the query exceeds it, the writes are
     /// disabled for the rest of the query, here and in all other readers.
-    if (estimated_bytes_to_write)
+    if (estimated_bytes_to_write && cache_options.charge_estimated_bytes)
     {
         ColumnsCacheWriteBudget & budget = *cache_options.write_budget;
         const size_t max_estimated_bytes = cache_options.max_estimated_bytes_to_write != 0
@@ -5768,12 +5800,15 @@ void Reader::flushColumnsCacheWrites(RowGroup & row_group)
 void Reader::withdrawColumnsCacheWrites()
 {
     for (RowGroup & row_group : row_groups)
-    {
-        for (auto & write : row_group.columns_cache_writes)
-            if (write.active)
-                withdrawColumnsCacheWrite(write);
-        row_group.columns_cache_writes.clear();
-    }
+        withdrawColumnsCacheWrites(row_group);
+}
+
+void Reader::withdrawColumnsCacheWrites(RowGroup & row_group)
+{
+    for (auto & write : row_group.columns_cache_writes)
+        if (write.active)
+            withdrawColumnsCacheWrite(write);
+    row_group.columns_cache_writes.clear();
 }
 
 Reader::PrimitiveColumnInfo::~PrimitiveColumnInfo() = default;

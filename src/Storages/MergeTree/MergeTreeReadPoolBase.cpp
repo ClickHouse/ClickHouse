@@ -10,6 +10,7 @@
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
+#include <Storages/MergeTree/MergeTreeReaderParquet.h>
 #include <Access/ContextAccess.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
@@ -145,6 +146,7 @@ static MergeTreeReaderSettings adjustReaderSettingsForColumnsCacheWrites(
             = std::shared_ptr<std::atomic<size_t>>(budget, &budget->bytes_written);
         settings.columns_cache_writes_disabled
             = std::shared_ptr<std::atomic<bool>>(budget, &budget->writes_disabled);
+        settings.columns_cache_write_budget = budget;
     }
     else
     {
@@ -260,6 +262,25 @@ MergeTreeReadPoolBase::MergeTreeReadPoolBase(
 {
 }
 
+/// The size of the data that is read from a part, by the compressed size of the columns that are read. If it is
+/// not known (zero), e.g. none of the columns is in the part, it is the size of the smallest column of the part,
+/// or of the whole part.
+static size_t getSizeOfColumnsOrOfSmallestColumn(const IMergeTreeDataPart & part, size_t data_compressed_size)
+{
+    if (!data_compressed_size)
+    {
+        auto all_columns_sizes = part.getColumnSizes();
+
+        for (const auto & [_, size] : *all_columns_sizes)
+        {
+            if (size.data_compressed && (!data_compressed_size || size.data_compressed < data_compressed_size))
+                data_compressed_size = size.data_compressed;
+        }
+    }
+
+    return data_compressed_size ? data_compressed_size : part.getBytesOnDisk();
+}
+
 static size_t getSizeOfColumns(const IMergeTreeDataPart & part, const Names & columns_to_read, const Settings & settings)
 {
     /// For compact parts we don't know individual column sizes, let's use whole part size as approximation
@@ -279,18 +300,7 @@ static size_t getSizeOfColumns(const IMergeTreeDataPart & part, const Names & co
         }
     }
 
-    if (!data_compressed_size)
-    {
-        auto all_columns_sizes = part.getColumnSizes();
-
-        for (const auto & [_, size] : *all_columns_sizes)
-        {
-            if (size.data_compressed && (!data_compressed_size || size.data_compressed < data_compressed_size))
-                data_compressed_size = size.data_compressed;
-        }
-    }
-
-    return data_compressed_size ? data_compressed_size : part.getBytesOnDisk();
+    return getSizeOfColumnsOrOfSmallestColumn(part, data_compressed_size);
 }
 
 /// Uncompressed size of `columns_to_read` in a part: the memory their deserialized data takes,
@@ -322,18 +332,94 @@ static size_t getUncompressedSizeOfColumns(const IMergeTreeDataPart & part, cons
     return data_uncompressed_size;
 }
 
-/// Estimate the uncompressed bytes a read pool will produce for `columns` from one part, per mark
-/// of that part. `getUncompressedSizeOfColumns` returns the size of the whole column in the part,
+/// The lists of columns of the readers of a part: of the main reader and of the readers of the steps of PREWHERE,
+/// or of the reader of a patch part.
+using ColumnsOfReaders = std::vector<const NamesAndTypesList *>;
+
+#if USE_PARQUET
+/// The columns of the data file of a part in `Parquet` format that the readers of the part read for `columns_of_readers`.
+///
+/// A reader of such a part reads (and writes to the columns cache) whole columns of the file, whichever subcolumns
+/// are requested, and it tells which ones itself, see `MergeTreeReaderParquet::getColumnsReadFromFile`: the names
+/// of the requested columns do not tell it, e.g. if a column has a pending rename, is a path of `JSON`, or is
+/// an element of `Nested` that is missing in the part and takes the offsets of another element.
+/// A column that several readers of the part read is returned once.
+static MergeTreeReaderParquet::ColumnsReadFromFile getColumnsReadFromParquetFile(
+    const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const ColumnsOfReaders & columns_of_readers,
+    const StorageSnapshotPtr & storage_snapshot,
+    const MergeTreeReaderSettings & reader_settings)
+{
+    MergeTreeReaderParquet::ColumnsReadFromFile columns_read_from_file;
+    NameSet names;
+    for (const auto * columns : columns_of_readers)
+    {
+        auto columns_of_reader = MergeTreeReaderParquet::getColumnsReadFromFile(
+            part_info, *columns, storage_snapshot, part_info->getStorageSettings(), reader_settings);
+        for (auto & column : columns_of_reader)
+            if (names.insert(column.name).second)
+                columns_read_from_file.push_back(std::move(column));
+    }
+    return columns_read_from_file;
+}
+#endif
+
+/// Uncompressed size of the columns that the readers of `part` read for `columns_of_readers`, see `getUncompressedSizeOfColumns`.
+static size_t getUncompressedSizeOfColumnsOfReaders(
+    const IMergeTreeDataPart & part,
+    [[maybe_unused]] const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const ColumnsOfReaders & columns_of_readers,
+    [[maybe_unused]] const StorageSnapshotPtr & storage_snapshot,
+    [[maybe_unused]] const MergeTreeReaderSettings & reader_settings,
+    const Settings & settings)
+{
+#if USE_PARQUET
+    /// A column that several readers of the part read is charged once: they write the same entries.
+    if (part.getType() == MergeTreeDataPartType::Parquet)
+    {
+        size_t data_uncompressed_size = 0;
+        for (const auto & column : getColumnsReadFromParquetFile(part_info, columns_of_readers, storage_snapshot, reader_settings))
+        {
+            data_uncompressed_size += part.getColumnSize(column.name).data_uncompressed;
+            /// The size of a column in the binary format is the size of its serialized values, while such a column
+            /// is read, and written to the cache, as a column of strings, which has an offset for every row as well.
+            if (column.binary)
+                data_uncompressed_size += part.rows_count * sizeof(IColumn::Offset);
+        }
+        return data_uncompressed_size;
+    }
+#endif
+
+    Names columns_to_read;
+    for (const auto * columns : columns_of_readers)
+        for (const auto & column : *columns)
+            columns_to_read.push_back(column.name);
+
+    return getUncompressedSizeOfColumns(part, columns_to_read, settings);
+}
+
+/// Estimate the uncompressed bytes a read pool will produce for the columns of the readers of one part,
+/// per mark of that part. `getUncompressedSizeOfColumns` returns the size of the whole column in the part,
 /// but a query that reads a few marks of a large part should not be charged for the entire part:
 /// that would trip the estimate budget on a tiny read and defeat the cache exactly where it
 /// helps. The caller multiplies this rate by the marks the query selected in the part.
-static double estimateUncompressedColumnsSizePerMark(const IMergeTreeDataPart & part, const Names & columns, const Settings & settings)
+static double estimateUncompressedColumnsSizePerMark(
+    const IMergeTreeDataPart & part,
+    const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const ColumnsOfReaders & columns_of_readers,
+    const StorageSnapshotPtr & storage_snapshot,
+    const MergeTreeReaderSettings & reader_settings,
+    const Settings & settings)
 {
-    const size_t total_marks = part.getMarksCount();
+    /// Without the final mark: it has no rows, and it is not among the marks that a query selects, so a read
+    /// of the whole part would be charged for less than the whole column, half of it for a part of one granule.
+    const size_t total_marks = part.index_granularity->getMarksCountWithoutFinal();
     if (total_marks == 0)
         return 0;
 
-    return static_cast<double>(getUncompressedSizeOfColumns(part, columns, settings)) / static_cast<double>(total_marks);
+    const size_t uncompressed_size
+        = getUncompressedSizeOfColumnsOfReaders(part, part_info, columns_of_readers, storage_snapshot, reader_settings, settings);
+    return static_cast<double>(uncompressed_size) / static_cast<double>(total_marks);
 }
 
 /// Mirror the cache-write eligibility predicate in `IMergeTreeReader::initColumnsCache`: only parts
@@ -341,7 +427,9 @@ static double estimateUncompressedColumnsSizePerMark(const IMergeTreeDataPart & 
 /// part - the base part and every patch part - so this has to be evaluated for each of them separately.
 static bool partCanWriteToColumnsCache(const IMergeTreeDataPart & part)
 {
-    return canUseColumnsCacheForPart(part.storage.getStorageID().uuid);
+    /// The reader of `Parquet` parts does not use the cache for projection parts.
+    return !(part.getType() == MergeTreeDataPartType::Parquet && part.isProjectionPart())
+        && canUseColumnsCacheForPart(part.storage.getStorageID().uuid);
 }
 
 /// Columns from different prewhere steps are read independently, so it makes sense to use the heaviest set of columns among them as an estimation.
@@ -355,11 +443,63 @@ getHeaviestSetOfColumnsAmongPrewhereSteps(const IMergeTreeDataPart & part, const
     return it->getNames();
 }
 
+/// The compressed size of the data of a part that its tasks read: of the columns of the heaviest step of PREWHERE
+/// if `by_prewhere_columns` (see `calculateMinMarksPerTask`), and of all the columns of the query otherwise.
+static size_t getSizeOfColumnsOfTasks(
+    const IMergeTreeDataPart & part,
+    const Names & columns_to_read,
+    const MergeTreeReadTaskInfo & read_task_info,
+    [[maybe_unused]] const StorageSnapshotPtr & storage_snapshot,
+    [[maybe_unused]] const MergeTreeReaderSettings & reader_settings,
+    bool by_prewhere_columns,
+    const Settings & settings)
+{
+    const auto & prewhere_steps_columns = read_task_info.task_columns.pre_columns;
+
+#if USE_PARQUET
+    /// The names of the requested columns do not tell which columns a reader of a part in `Parquet` format reads,
+    /// and the sizes of the subcolumns of such a part are not known, see `getColumnsReadFromParquetFile`.
+    if (part.getType() == MergeTreeDataPartType::Parquet)
+    {
+        auto get_size_of_columns_of_readers = [&](const ColumnsOfReaders & columns_of_readers)
+        {
+            size_t size = 0;
+            for (const auto & column : getColumnsReadFromParquetFile(
+                     read_task_info.data_part_info, columns_of_readers, storage_snapshot, reader_settings))
+                size += part.getColumnSize(column.name).data_compressed;
+            return size;
+        };
+
+        size_t data_compressed_size = 0;
+        if (by_prewhere_columns)
+        {
+            for (const auto & step_columns : prewhere_steps_columns)
+                data_compressed_size = std::max(data_compressed_size, get_size_of_columns_of_readers({&step_columns}));
+        }
+        else
+        {
+            ColumnsOfReaders columns_of_readers;
+            for (const auto & step_columns : prewhere_steps_columns)
+                columns_of_readers.push_back(&step_columns);
+            columns_of_readers.push_back(&read_task_info.task_columns.columns);
+            data_compressed_size = get_size_of_columns_of_readers(columns_of_readers);
+        }
+        return getSizeOfColumnsOrOfSmallestColumn(part, data_compressed_size);
+    }
+#endif
+
+    if (by_prewhere_columns)
+        return getSizeOfColumns(part, getHeaviestSetOfColumnsAmongPrewhereSteps(part, prewhere_steps_columns, settings), settings);
+    return getSizeOfColumns(part, columns_to_read, settings);
+}
+
 static std::pair<size_t, size_t> // (min_marks_per_task, avg_mark_bytes)
 calculateMinMarksPerTask(
     const RangesInDataPart & part,
     const Names & columns_to_read,
-    const NamesAndTypesLists & prewhere_steps_columns,
+    const MergeTreeReadTaskInfo & read_task_info,
+    const StorageSnapshotPtr & storage_snapshot,
+    const MergeTreeReaderSettings & reader_settings,
     const MergeTreeReadPoolBase::PoolSettings & pool_settings,
     const Settings & settings)
 {
@@ -376,10 +516,10 @@ calculateMinMarksPerTask(
             /// We assume that most of the time prewhere does it's job good meaning that lion's share of the rows is filtered out.
             /// Which means in turn that for most of the rows we will read only the columns from prewhere clause.
             /// So it makes sense to use only them for the estimation.
-            const auto & columns = settings[Setting::merge_tree_determine_task_size_by_prewhere_columns] && !prewhere_steps_columns.empty()
-                ? getHeaviestSetOfColumnsAmongPrewhereSteps(*part.data_part, prewhere_steps_columns, settings)
-                : columns_to_read;
-            const size_t part_compressed_bytes = getSizeOfColumns(*part.data_part, columns, settings);
+            const bool by_prewhere_columns = settings[Setting::merge_tree_determine_task_size_by_prewhere_columns]
+                && !read_task_info.task_columns.pre_columns.empty();
+            const size_t part_compressed_bytes = getSizeOfColumnsOfTasks(
+                *part.data_part, columns_to_read, read_task_info, storage_snapshot, reader_settings, by_prewhere_columns, settings);
 
             avg_mark_bytes = std::max<size_t>(part_compressed_bytes / part_marks_count, 1);
             const auto & min_bytes_per_task = settings[Setting::merge_tree_min_bytes_per_task_for_remote_reading];
@@ -401,7 +541,9 @@ calculateMinMarksPerTask(
         }
         else
         {
-            avg_mark_bytes = std::max<size_t>(getSizeOfColumns(*part.data_part, columns_to_read, settings) / part_marks_count, 1);
+            const size_t part_compressed_bytes = getSizeOfColumnsOfTasks(
+                *part.data_part, columns_to_read, read_task_info, storage_snapshot, reader_settings, /*by_prewhere_columns=*/ false, settings);
+            avg_mark_bytes = std::max<size_t>(part_compressed_bytes / part_marks_count, 1);
         }
     }
 
@@ -555,7 +697,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
     read_task_info.deserialization_prefixes_cache = std::make_shared<DeserializationPrefixesCache>();
 
     std::tie(read_task_info.min_marks_per_task, read_task_info.approx_size_of_mark)
-        = calculateMinMarksPerTask(part_with_ranges, column_names, read_task_info.task_columns.pre_columns, pool_settings, settings);
+        = calculateMinMarksPerTask(part_with_ranges, column_names, read_task_info, storage_snapshot, reader_settings, pool_settings, settings);
     return read_task_info;
 }
 
@@ -569,7 +711,10 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
     if (!budget || budget->writes_disabled.load(std::memory_order_relaxed))
         return;
 
-    const size_t selected_marks = part_with_ranges.ranges.getNumberOfMarks();
+    /// The rate per mark is calculated without the final mark, which has no rows (see `estimateUncompressedColumnsSizePerMark`),
+    /// while the ranges of a read of the whole part may end with it.
+    const size_t selected_marks = std::min(
+        part_with_ranges.ranges.getNumberOfMarks(), part_with_ranges.data_part->index_granularity->getMarksCountWithoutFinal());
     if (selected_marks == 0)
         return;
 
@@ -596,7 +741,13 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
         if (all_read_columns.empty())
             return;
 
-        bytes_per_mark += estimateUncompressedColumnsSizePerMark(*part_with_ranges.data_part, all_read_columns, settings);
+        ColumnsOfReaders columns_of_readers;
+        for (const auto & step_columns : read_task_info.task_columns.pre_columns)
+            columns_of_readers.push_back(&step_columns);
+        columns_of_readers.push_back(&read_task_info.task_columns.columns);
+
+        bytes_per_mark += estimateUncompressedColumnsSizePerMark(
+            *part_with_ranges.data_part, read_task_info.data_part_info, columns_of_readers, storage_snapshot, reader_settings, settings);
     }
 
     /// `getAllColumnNames` covers only the main and prewhere columns, which are read
@@ -610,13 +761,10 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
     /// them to the estimate. The patch ranges a task will select are not known here, so
     /// the whole patch column is spread over the marks of the base part: a query reading
     /// the whole base part is charged for the whole patch column.
-    const size_t base_part_marks = part_with_ranges.data_part->getMarksCount();
+    const size_t base_part_marks = part_with_ranges.data_part->index_granularity->getMarksCountWithoutFinal();
     for (size_t i = 0; i < read_task_info.patch_parts.size(); ++i)
     {
-        Names patch_column_names;
-        if (i < read_task_info.task_columns.patch_columns.size())
-            patch_column_names = read_task_info.task_columns.patch_columns[i].getNames();
-        if (patch_column_names.empty())
+        if (i >= read_task_info.task_columns.patch_columns.size() || read_task_info.task_columns.patch_columns[i].empty())
             continue;
 
         const auto * patch_part_info
@@ -636,7 +784,9 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
 
         if (base_part_marks != 0)
             bytes_per_mark
-                += static_cast<double>(getUncompressedSizeOfColumns(patch_part, patch_column_names, settings))
+                += static_cast<double>(getUncompressedSizeOfColumnsOfReaders(
+                    patch_part, read_task_info.patch_parts[i].part, {&read_task_info.task_columns.patch_columns[i]},
+                    storage_snapshot, reader_settings, settings))
                 / static_cast<double>(base_part_marks);
     }
 

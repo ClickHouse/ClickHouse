@@ -115,6 +115,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTFunction.h>
@@ -253,8 +254,10 @@ namespace ProfileEvents
     extern const Event DelayedInsertsMilliseconds;
     extern const Event InsertedWideParts;
     extern const Event InsertedCompactParts;
+    extern const Event InsertedParquetParts;
     extern const Event MergedIntoWideParts;
     extern const Event MergedIntoCompactParts;
+    extern const Event MergedIntoParquetParts;
     extern const Event RejectedMutations;
     extern const Event DelayedMutations;
     extern const Event DelayedMutationsMilliseconds;
@@ -296,6 +299,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_parquet_parts;
     extern const SettingsBool allow_drop_detached;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
@@ -439,11 +443,22 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool use_object_shared_data_serialization_version_for_small_parts_on_insert;
     extern const MergeTreeSettingsUInt32 min_level_for_wide_part;
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
+    extern const MergeTreeSettingsUInt64 min_bytes_for_parquet_part;
+    extern const MergeTreeSettingsUInt32 min_level_for_parquet_part;
+    extern const MergeTreeSettingsUInt64 min_rows_for_parquet_part;
 
      /// Cloud only
      extern const MergeTreeSettingsBool cache_populated_by_fetch;
      extern const MergeTreeSettingsString cache_populated_by_fetch_filename_regexp;
      extern const MergeTreeSettingsBool shared_merge_tree_use_blobs_list_for_parts;
+}
+
+/// The `Parquet` part format is used only when at least one of its thresholds is set.
+static bool isParquetPartFormatEnabled(const MergeTreeSettings & settings)
+{
+    return settings[MergeTreeSetting::min_bytes_for_parquet_part] != 0
+        || settings[MergeTreeSetting::min_rows_for_parquet_part] != 0
+        || settings[MergeTreeSetting::min_level_for_parquet_part] != 0;
 }
 
 namespace ServerSetting
@@ -631,6 +646,41 @@ static bool isLossyStream(const ISerialization::SubstreamPath & substream_path, 
         return false;
     auto codec = getSubstreamCodecDescription(substream_path, column);
     return codec && CompressionCodecFactory::instance().get(codec, substream_path.back().data.type.get())->isLossyCompression();
+}
+
+void MergeTreeData::checkParquetPartsAllowed(const SettingsChanges & changes, const ContextPtr & query_context)
+{
+    if (query_context->getSettingsRef()[Setting::allow_experimental_parquet_parts])
+        return;
+
+    for (const auto & change : changes)
+    {
+        if (change.name != "min_bytes_for_parquet_part" && change.name != "min_rows_for_parquet_part"
+            && change.name != "min_level_for_parquet_part")
+            continue;
+
+        /// Zero does not enable the format: it can be set (or reset) without the setting.
+        if (change.value.getType() == Field::Types::UInt64 && change.value.safeGet<UInt64>() == 0)
+            continue;
+
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Data parts in `Parquet` format are experimental (setting `{}`). Set `allow_experimental_parquet_parts = 1` to enable them",
+            change.name);
+    }
+}
+
+void MergeTreeData::checkParquetPartsAllowedInProjections(const IAST * projections, const ContextPtr & query_context)
+{
+    if (!projections)
+        return;
+
+    for (const auto & child : projections->children)
+    {
+        const auto * projection = child->as<ASTProjectionDeclaration>();
+        if (projection && projection->with_settings)
+            checkParquetPartsAllowed(projection->with_settings->changes, query_context);
+    }
 }
 
 /// The dictionary stream of `LowCardinality` also stores its version and sizes, which a lossy codec would corrupt.
@@ -7776,8 +7826,42 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// an override simply gone from the new list.
     if (!is_replay_on_another_replica)
     {
-        local_context->checkMergeTreeSettingsConstraints(
-            *settings_from_storage, alter_effective_settings->changesFrom(*settings_from_storage));
+        const auto settings_changes = alter_effective_settings->changesFrom(*settings_from_storage);
+        local_context->checkMergeTreeSettingsConstraints(*settings_from_storage, settings_changes);
+        checkParquetPartsAllowed(settings_changes, local_context);
+
+        /// The same for the settings of the projections that this ALTER adds or modifies.
+        for (const auto & command : commands)
+        {
+            if (command.type == AlterCommand::ADD_PROJECTION && command.projection_decl)
+            {
+                const auto * projection = command.projection_decl->as<ASTProjectionDeclaration>();
+                if (projection && projection->with_settings)
+                    checkParquetPartsAllowed(projection->with_settings->changes, local_context);
+            }
+            else if (command.type == AlterCommand::MODIFY_PROJECTION
+                && old_metadata.projections.has(command.projection_name)
+                && new_metadata.projections.has(command.projection_name))
+            {
+                /// `MODIFY PROJECTION` replaces the whole `WITH SETTINGS` list, so an override that is gone makes
+                /// the projection inherit the value of the table. Compare the effective values of the thresholds
+                /// before and after the ALTER: the settings that a modified projection already has are not a change.
+                const auto & old_projection_changes = old_metadata.projections.get(command.projection_name).settings_changes;
+                const auto & new_projection_changes = new_metadata.projections.get(command.projection_name).settings_changes;
+
+                SettingsChanges projection_settings_changes;
+                for (const char * name : {"min_bytes_for_parquet_part", "min_rows_for_parquet_part", "min_level_for_parquet_part"})
+                {
+                    const Field * old_override = old_projection_changes.tryGet(name);
+                    const Field * new_override = new_projection_changes.tryGet(name);
+                    const Field old_value = old_override ? *old_override : settings_from_storage->get(name);
+                    const Field new_value = new_override ? *new_override : alter_effective_settings->get(name);
+                    if (old_value != new_value)
+                        projection_settings_changes.emplace_back(name, new_value);
+                }
+                checkParquetPartsAllowed(projection_settings_changes, local_context);
+            }
+        }
 
         /// A runtime override hides a definition change of its setting above, but the replicas without it get the change.
         if (auto runtime_overrides = getRuntimeSettingsOverrides(); runtime_overrides && !runtime_overrides->empty())
@@ -7797,6 +7881,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 if (auto value = new_definition->get(change.name); value != old_definition->get(change.name))
                     hidden_changes.emplace_back(change.name, std::move(value));
             local_context->checkMergeTreeSettingsConstraints(*old_definition, hidden_changes);
+            checkParquetPartsAllowed(hidden_changes, local_context);
         }
     }
 
@@ -8135,6 +8220,72 @@ void MergeTreeData::checkMutationIsPossible(const MutationCommands & commands, c
     }
 }
 
+bool MergeTreeData::canUseParquetPartFormat(
+    const StorageInMemoryMetadata & table_metadata, ProjectionDescriptionRawPtr projection, const CompressionCodecPtr & inherited_codec) const
+{
+    /// The Parquet file stores the data without the codecs of the columns. An encryption codec must not be
+    /// dropped silently, so the parts of a table with encrypted columns are never created in Parquet format.
+    /// The same for the `Quantized` codec, which provides subcolumns with the quantized values.
+    /// The codecs of the columns without explicit codecs are resolved against all default codecs that
+    /// may apply to the part: the `default_compression_codec` setting or any codec of the `<compression>`
+    /// section of the server config (whichever size of the part and its share in the table it is chosen for),
+    /// the codecs of `RECOMPRESS` TTL rules, and `inherited_codec`. The latter is the codec of the parent part
+    /// that a projection part inherits: it may come from the settings the parent part was written with, which
+    /// are not necessarily the current ones (e.g. after `ALTER TABLE ... MODIFY SETTING default_compression_codec`).
+    const auto settings = getSettings(projection ? &projection->settings_changes : nullptr);
+    const auto & columns = projection ? projection->metadata->getColumns() : table_metadata.getColumns();
+    auto & codec_factory = CompressionCodecFactory::instance();
+
+    std::vector<CompressionCodecPtr> default_codecs;
+    if (const auto & codec_setting = (*settings)[MergeTreeSetting::default_compression_codec].value; !codec_setting.empty())
+        default_codecs.push_back(codec_factory.get(codec_setting));
+    else
+        default_codecs = getContext()->getAllCompressionCodecsFromConfig();
+    for (const auto & ttl : table_metadata.getRecompressionTTLs())
+        default_codecs.push_back(codec_factory.get(ttl.recompression_codec, {}));
+    if (inherited_codec)
+        default_codecs.push_back(inherited_codec);
+
+    /// `FirstApplicable` selects a codec for the data type of every substream, and an alternative with an encryption
+    /// codec may be selected only for some of the types (e.g. `FirstApplicable(Multiple(Delta, AES_128_GCM_SIV), LZ4)`
+    /// encrypts the integers, but not the strings). A codec resolved without a data type tells only about the
+    /// alternative that applies to any type, so all the alternatives are inspected: the format is not used
+    /// if any of them encrypts.
+    for (const auto & default_codec : default_codecs)
+        if (default_codec->isEncryption() || codec_factory.hasEncryptionCodecInAnyAlternative(default_codec->getFullCodecDescription()))
+            return false;
+
+    auto is_allowed_codec = [&](const ASTPtr & codec)
+    {
+        if (tryExtractQuantizedCodecParams(codec))
+            return false;
+
+        if (codec_factory.hasEncryptionCodecInAnyAlternative(codec))
+            return false;
+
+        /// Only the generic and encryption codecs matter here, and the type-specific codecs apply to the values
+        /// of the column (not e.g. to the whole `Nullable` or `Tuple`), so they are not validated against the type.
+        for (const auto & default_codec : default_codecs)
+            if (codec_factory.get(codec, nullptr, default_codec, /*only_generic=*/ true)->isEncryption())
+                return false;
+
+        return true;
+    };
+
+    for (const auto & column : columns)
+    {
+        if (column.codec && !is_allowed_codec(column.codec))
+            return false;
+
+        /// The codecs of subcolumns are not applied in a Parquet file, but they must not hide an encryption codec either.
+        for (const auto & [_, subcolumn_codec] : column.subcolumn_codecs)
+            if (subcolumn_codec && !is_allowed_codec(subcolumn_codec))
+                return false;
+    }
+
+    return true;
+}
+
 /// Whether the table writes new data parts to object storage: the first volume of its storage policy,
 /// where inserts go, has a remote disk.
 static bool writesNewPartsToObjectStorage(const MergeTreeData & data)
@@ -8160,7 +8311,11 @@ static UInt64 getMinBytesForFullPartStorage(const MergeTreeData & data, const Me
 }
 
 MergeTreeDataPartFormat MergeTreeData::choosePartFormat(
-    size_t bytes_uncompressed, size_t rows_count, UInt32 part_level, ProjectionDescriptionRawPtr projection) const
+    size_t bytes_uncompressed,
+    size_t rows_count,
+    UInt32 part_level,
+    ProjectionDescriptionRawPtr projection,
+    const CompressionCodecPtr & inherited_codec) const
 {
     using PartType = MergeTreeDataPartType;
     using PartStorageType = MergeTreeDataPartStorageType;
@@ -8178,6 +8333,14 @@ MergeTreeDataPartFormat MergeTreeData::choosePartFormat(
     auto part_type = PartType::Wide;
     if (satisfies((*settings)[MergeTreeSetting::min_bytes_for_wide_part], (*settings)[MergeTreeSetting::min_rows_for_wide_part], (*settings)[MergeTreeSetting::min_level_for_wide_part]))
         part_type = PartType::Compact;
+
+    if (isParquetPartFormatEnabled(*settings)
+        && !satisfies((*settings)[MergeTreeSetting::min_bytes_for_parquet_part], (*settings)[MergeTreeSetting::min_rows_for_parquet_part], (*settings)[MergeTreeSetting::min_level_for_parquet_part]))
+    {
+        auto table_metadata = getInMemoryMetadataPtr(getContext(), false);
+        if (canUseParquetPartFormat(*table_metadata, projection, inherited_codec))
+            part_type = PartType::Parquet;
+    }
 
     /// TODO(unique-key): support Packed storage; SSTIndexWriter needs Full parts.
     auto storage_type = PartStorageType::Full;
@@ -15938,6 +16101,18 @@ bool MergeTreeData::canUsePolymorphicParts(const MergeTreeSettings & settings, S
                 ". Parts with non-adaptive granularity can be stored only in Wide (default) format.",
                 settings[MergeTreeSetting::min_rows_for_wide_part].value, settings[MergeTreeSetting::min_bytes_for_wide_part].value);
         }
+        else if (isParquetPartFormatEnabled(settings))
+        {
+            out_reason = fmt::format(
+                "Table can't create parts with adaptive granularity, but settings"
+                " min_rows_for_parquet_part = {}"
+                ", min_bytes_for_parquet_part = {}"
+                ", min_level_for_parquet_part = {}"
+                ". Parts with non-adaptive granularity can be stored only in Wide (default) format.",
+                settings[MergeTreeSetting::min_rows_for_parquet_part].value,
+                settings[MergeTreeSetting::min_bytes_for_parquet_part].value,
+                settings[MergeTreeSetting::min_level_for_parquet_part].value);
+        }
 
         return false;
     }
@@ -16908,6 +17083,9 @@ void MergeTreeData::incrementInsertedPartsProfileEvent(MergeTreeDataPartType typ
         case MergeTreeDataPartType::Compact:
             ProfileEvents::increment(ProfileEvents::InsertedCompactParts);
             break;
+        case MergeTreeDataPartType::Parquet:
+            ProfileEvents::increment(ProfileEvents::InsertedParquetParts);
+            break;
         default:
             break;
     }
@@ -16922,6 +17100,9 @@ void MergeTreeData::incrementMergedPartsProfileEvent(MergeTreeDataPartType type)
             break;
         case MergeTreeDataPartType::Compact:
             ProfileEvents::increment(ProfileEvents::MergedIntoCompactParts);
+            break;
+        case MergeTreeDataPartType::Parquet:
+            ProfileEvents::increment(ProfileEvents::MergedIntoParquetParts);
             break;
         default:
             break;

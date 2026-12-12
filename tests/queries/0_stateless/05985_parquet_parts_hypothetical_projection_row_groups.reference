@@ -1,0 +1,17 @@
+materialized
+Parquet	7	4
+ReadFromMergeTree (p)
+Parts: 1 | Granules: 2
+hypothetical
+marks:       7
+status:       applicable
+marks:        2
+verdict:      chosen
+materialized
+ReadFromMergeTree (p)
+Parts: 1 | Granules: 1
+hypothetical
+marks:       7
+status:       applicable
+marks:        1
+verdict:      chosen

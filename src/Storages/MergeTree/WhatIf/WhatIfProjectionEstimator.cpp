@@ -1,5 +1,7 @@
 #include <Storages/MergeTree/WhatIf/WhatIfProjectionEstimator.h>
 
+#include "config.h"
+
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -11,6 +13,7 @@
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <Formats/FormatSettings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <IO/NullWriteBuffer.h>
@@ -24,6 +27,7 @@
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
+#include <Storages/MergeTree/MergeTreeDataPartWriterParquet.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
@@ -52,6 +56,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace FailPoints
@@ -79,6 +84,11 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 index_granularity;
     extern const MergeTreeSettingsUInt64 index_granularity_bytes;
     extern const MergeTreeSettingsBool use_const_adaptive_granularity;
+    extern const MergeTreeSettingsUInt64 parquet_row_group_granularity_rows;
+    extern const MergeTreeSettingsUInt64 parquet_row_group_granularity_bytes;
+    extern const MergeTreeSettingsUInt64 min_bytes_for_parquet_part;
+    extern const MergeTreeSettingsUInt64 min_rows_for_parquet_part;
+    extern const MergeTreeSettingsUInt32 min_level_for_parquet_part;
     extern const MergeTreeSettingsNonZeroUInt64 merge_max_block_size;
     extern const MergeTreeSettingsUInt64 merge_max_block_size_bytes;
 }
@@ -101,6 +111,9 @@ struct ProjectionPartData
     size_t format_bytes = 0;
     /// per-row bytes, only filled for adaptive granularity
     PaddedPODArray<UInt32> row_bytes;
+    /// the same without the key columns, the parquet writer sizes the row groups by the stored columns only
+    size_t stored_bytes = 0;
+    PaddedPODArray<UInt32> stored_row_bytes;
     /// for a level-zero aggregate part: the part that `MATERIALIZE PROJECTION` writes, if it can differ from the part of an insert
     /// its `format_bytes` are those of the block before the merge, the mutation chooses the format from them
     std::unique_ptr<ProjectionPartData> materialized;
@@ -124,9 +137,8 @@ struct ProjectionPartData
 
 /// per-row version of `getBlockSizeForGranularity`
 /// a merge builds the states in the memory of its column, and the writer counts that memory if it is more than the serialized states
-void appendRowSizes(ProjectionPartData & out, const Block & block, bool merged)
+void appendRowSizes(ProjectionPartData & out, PaddedPODArray<UInt32> & row_bytes, const Block & block, bool merged)
 {
-    auto & row_bytes = out.row_bytes;
     const size_t rows = block.rows();
     const size_t offset = row_bytes.size();
     row_bytes.resize_fill(offset + rows, 0);
@@ -177,6 +189,65 @@ void appendRowSizes(ProjectionPartData & out, const Block & block, bool merged)
     }
     for (size_t i = 0; i < rows; ++i)
         row_bytes[offset + i] += fixed;
+}
+
+/// per-row version of `MergeTreeDataPartWriterParquet::getBlockSizeForRowGroups`
+/// a column without a lossless parquet type, as the states of aggregate functions, is stored in the binary format, and the writer
+/// counts its serialized values, not the memory of the column
+void appendParquetRowSizes(ProjectionPartData & out, PaddedPODArray<UInt32> & row_bytes, const Block & block)
+{
+#if USE_PARQUET
+    const size_t rows = block.rows();
+    const size_t offset = row_bytes.size();
+    row_bytes.resize_fill(offset + rows, 0);
+
+    UInt32 fixed = 0;
+    for (const auto & elem : block)
+    {
+        if (!elem.column)
+            continue;
+        if (!MergeTreeDataPartWriterParquet::canStoreTypeInParquet(elem.type))
+        {
+            if (const auto * states = typeid_cast<const ColumnAggregateFunction *>(elem.column.get()))
+            {
+                const auto properties
+                    = AggregateFunctionFactory::instance().tryGetProperties(states->getAggregateFunction()->getName(), NullsAction::EMPTY);
+                /// the size of a serialized state can depend on the order of the rows it was built from
+                out.order_dependent_states |= !properties || properties->is_order_dependent;
+            }
+            /// a row is serialized as in `binaryColumnBytesForRowGroups`: without the special representations of columns
+            const auto column = removeSpecialRepresentations(elem.column->convertToFullColumnIfConst());
+            const auto serialization = elem.type->getDefaultSerialization();
+            const FormatSettings format_settings;
+            UInt32 first_row_bytes = 0;
+            for (size_t i = 0; i < rows; ++i)
+            {
+                NullWriteBuffer serialized;
+                serialization->serializeBinary(*column, i, serialized, format_settings);
+                serialized.finalize();
+                const auto bytes = static_cast<UInt32>(serialized.count());
+                if (i == 0)
+                    first_row_bytes = bytes;
+                out.variable_width |= bytes != first_row_bytes;
+                row_bytes[offset + i] += bytes;
+            }
+            continue;
+        }
+        if (elem.column->valuesHaveFixedSize())
+            fixed += static_cast<UInt32>(elem.column->sizeOfValueIfFixed());
+        else
+        {
+            out.variable_width = true;
+            for (size_t i = 0; i < rows; ++i)
+                row_bytes[offset + i] += static_cast<UInt32>(elem.column->byteSizeAt(i));
+        }
+    }
+    for (size_t i = 0; i < rows; ++i)
+        row_bytes[offset + i] += fixed;
+#else
+    UNUSED(out, row_bytes, block);
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Data parts in Parquet format are not supported: ClickHouse was built without Parquet");
+#endif
 }
 
 /// the bytes that a part stores for a column
@@ -247,6 +318,14 @@ void setStoredBytes(ProjectionPartData & out, const Block & block)
             least = 0;
         out.stored_row_bytes_least += least;
     }
+}
+
+/// the codec that a projection part inherits from its parent part, the format depends on it: e.g. a `Parquet` part cannot be encrypted
+/// the writer chooses the codec anew when the codec of the parent part is approximate, as the current settings do here,
+/// see `MergeTreeDataWriter::writeProjectionPartImpl`
+CompressionCodecPtr inheritedProjectionCodec(const IMergeTreeDataPart & parent_part)
+{
+    return parent_part.default_codec_is_approximate ? nullptr : parent_part.default_codec;
 }
 
 /// the whole part, or a sample of its granules
@@ -395,6 +474,7 @@ String buildProjectionPart(
     ReadFromMergeTree * read_step,
     const SizeLimits & read_limits,
     bool need_row_bytes,
+    bool need_stored_row_bytes,
     bool merged_part,
     bool constant_granularity,
     UInt64 & total_rows_read,
@@ -436,6 +516,14 @@ String buildProjectionPart(
     {
         /// the writer chooses the part format before the key expression and sizes the granules after it
         target.format_bytes += projected.bytes();
+        /// a parquet part sizes its row groups by the stored columns only, see `MergeTreeDataPartWriterParquet::getBlockSizeForRowGroups`
+#if USE_PARQUET
+        for (const auto & elem : projected)
+            if (elem.column)
+                target.stored_bytes += MergeTreeDataPartWriterParquet::getColumnSizeForRowGroups(elem.column, elem.type);
+#endif
+        if (need_stored_row_bytes)
+            appendParquetRowSizes(target, target.stored_row_bytes, projected);
         /// `required_columns` can skip a subcolumn the key needs, add it back like the writer does
         for (const auto & required : proj_key.expression->getRequiredColumns())
             if (!projected.has(required))
@@ -443,7 +531,7 @@ String buildProjectionPart(
         proj_key.expression->execute(projected);
         target.bytes += getBlockSizeForGranularity(projected);
         if (need_row_bytes)
-            appendRowSizes(target, projected, merged_states);
+            appendRowSizes(target, target.row_bytes, projected, merged_states);
 
         if (keys.empty())
             for (const auto & name : proj_key.column_names)
@@ -574,14 +662,14 @@ String buildProjectionPart(
             /// the part does not record the settings of its insert, so the format of each block of the insert is possible
             const auto & merge_tree = read_step->getMergeTreeData();
             const auto [shared_bytes, owned_bytes] = calculatedBlockBytes(merged);
-            out.both_formats = merge_tree.choosePartFormat(shared_bytes, merged.rows(), part->info.level, &projection).part_type
-                != merge_tree.choosePartFormat(owned_bytes, merged.rows(), part->info.level, &projection).part_type;
+            out.both_formats = merge_tree.choosePartFormat(shared_bytes, merged.rows(), part->info.level, &projection, inheritedProjectionCodec(*part)).part_type
+                != merge_tree.choosePartFormat(owned_bytes, merged.rows(), part->info.level, &projection, inheritedProjectionCodec(*part)).part_type;
         }
         add(out, key_columns, std::move(merged), merged_part);
     }
     finish(out, key_columns);
     if (out.materialized && out.materialized->rows == out.rows && out.materialized->row_bytes == out.row_bytes
-        && out.materialized->format_bytes == out.format_bytes)
+        && out.materialized->stored_row_bytes == out.stored_row_bytes && out.materialized->format_bytes == out.format_bytes)
         out.materialized.reset();
 
     return {};
@@ -592,11 +680,13 @@ struct PartFromSample
 {
     const ProjectionPartData & sample;
     size_t rows;
+    /// count the bytes of the stored columns only, as the parquet writer does
+    bool stored_columns_only;
     /// bytes of the part rows before the first one each sample row stands for
     std::vector<UInt64> bytes_before_sample_row;
 
-    PartFromSample(const ProjectionPartData & sample_, size_t rows_)
-        : sample(sample_), rows(rows_), bytes_before_sample_row(sample.rows + 1)
+    PartFromSample(const ProjectionPartData & sample_, size_t rows_, bool stored_columns_only_ = false)
+        : sample(sample_), rows(rows_), stored_columns_only(stored_columns_only_), bytes_before_sample_row(sample.rows + 1)
     {
         for (size_t sample_row = 0; sample_row < sample.rows; ++sample_row)
         {
@@ -615,8 +705,10 @@ struct PartFromSample
 
     [[nodiscard]] size_t sampleRowBytes(size_t sample_row) const
     {
-        const bool per_row = sample.row_bytes.size() == sample.rows;
-        return per_row ? sample.row_bytes[sample.order[sample_row]] : std::max<size_t>(sample.bytes / sample.rows, 1);
+        const auto & row_bytes = stored_columns_only ? sample.stored_row_bytes : sample.row_bytes;
+        const size_t bytes = stored_columns_only ? sample.stored_bytes : sample.bytes;
+        const bool per_row = row_bytes.size() == sample.rows;
+        return per_row ? row_bytes[sample.order[sample_row]] : std::max<size_t>(bytes / sample.rows, 1);
     }
 
     [[nodiscard]] UInt64 bytesBefore(size_t part_row) const
@@ -652,10 +744,18 @@ std::vector<size_t> simulateWriterMarks(
     size_t block_rows_limit,
     size_t block_bytes_limit)
 {
-    const size_t granularity_bytes = mt_settings[MergeTreeSetting::index_granularity_bytes];
-    const size_t fixed_granularity_rows = mt_settings[MergeTreeSetting::index_granularity];
+    /// the granules of a parquet part are its row groups
+    const bool is_parquet = part_type == MergeTreeDataPartType::Parquet;
+    const size_t granularity_bytes = is_parquet
+        ? mt_settings[MergeTreeSetting::parquet_row_group_granularity_bytes] : mt_settings[MergeTreeSetting::index_granularity_bytes];
+    const size_t fixed_granularity_rows = is_parquet
+        ? mt_settings[MergeTreeSetting::parquet_row_group_granularity_rows] : mt_settings[MergeTreeSetting::index_granularity];
+    /// for a parquet part zero bytes means that only the rows limit the row groups
+    if (is_parquet && granularity_bytes == 0)
+        adaptive_marks = false;
 
     MergeTreeIndexGranularityAdaptive granularity;
+    ParquetRowGroupsFilling row_groups_filling;
     size_t written = 0;
     for (size_t row = 0; row < part.rows;)
     {
@@ -663,6 +763,17 @@ std::vector<size_t> simulateWriterMarks(
         const size_t block_rows = end - row;
         const size_t block_bytes = part.bytesBefore(end) - part.bytesBefore(row);
         row = end;
+
+        /// the parquet writer fills the row groups by the average size of the rows of the block
+        if (is_parquet)
+        {
+            fillIndexGranularityForParquetPart(
+                granularity, row_groups_filling, block_rows,
+                adaptive_marks ? static_cast<double>(block_bytes) / static_cast<double>(block_rows) : 0,
+                fixed_granularity_rows, adaptive_marks ? granularity_bytes : 0);
+            written += block_rows;
+            continue;
+        }
 
         const size_t granule_rows = computeIndexGranularity(
             block_rows, block_bytes, granularity_bytes, fixed_granularity_rows, /* blocks_are_granules */ false, adaptive_marks);
@@ -747,11 +858,14 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
     /// sorted order via one permutation
     stableGetPermutation(data.key_block, sort_description, data.order);
     const PartFromSample whole_part(data, part_rows);
+    const PartFromSample whole_part_stored(data, part_rows, /* stored_columns_only */ true);
     std::optional<PartFromSample> materialized_part;
+    std::optional<PartFromSample> materialized_part_stored;
     if (data.materialized)
     {
         stableGetPermutation(data.materialized->key_block, sort_description, data.materialized->order);
         materialized_part.emplace(*data.materialized, data.materialized->rows);
+        materialized_part_stored.emplace(*data.materialized, data.materialized->rows, /* stored_columns_only */ true);
     }
     /// the layouts the writer can leave for a part format, and the index of the likeliest one
     auto layouts_of = [&](MergeTreeDataPartType part_type)
@@ -760,6 +874,7 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
         const bool adaptive_marks = MergeTreeIndexGranularityInfo(merge_tree, mt_settings, part_type).mark_type.adaptive;
         /// only adaptive granularity lets block sizes change the layout
         const bool granularity_per_block = part_type == MergeTreeDataPartType::Compact
+            || part_type == MergeTreeDataPartType::Parquet
             || (adaptive_marks && !mt_settings[MergeTreeSetting::use_const_adaptive_granularity]);
 
         /// an insert writes one block, a merge writes blocks of `merge_max_block_size` cut at each source
@@ -786,8 +901,9 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
         }
 
         std::vector<std::vector<size_t>> layouts;
+        const PartFromSample & source = part_type == MergeTreeDataPartType::Parquet ? whole_part_stored : whole_part;
         for (const auto & [rows_limit, bytes_limit] : chunkings)
-            layouts.push_back(simulateWriterMarks(whole_part, part_type, mt_settings, adaptive_marks, rows_limit, bytes_limit));
+            layouts.push_back(simulateWriterMarks(source, part_type, mt_settings, adaptive_marks, rows_limit, bytes_limit));
         /// a merge under a constant granularity: n rows of width w in the merged parts give granules of n / floor(n * w / granule_bytes)
         /// rows, at least granule_bytes / w, and less than granule_bytes / w * (k + 1) / k for k >= 1 granules of bytes, or twice that
         /// for fewer
@@ -816,8 +932,11 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
         return std::pair{std::move(layouts), primary};
     };
 
-    const auto part_type
-        = merge_tree.choosePartFormat(whole_part.formatBytes(), whole_part.rows, parent_part->info.level, &projection).part_type;
+    const auto inherited_codec = inheritedProjectionCodec(*parent_part);
+    const auto part_type = merge_tree
+                               .choosePartFormat(
+                                   whole_part.formatBytes(), whole_part.rows, parent_part->info.level, &projection, inherited_codec)
+                               .part_type;
     auto [layouts, primary] = layouts_of(part_type);
     if (data.both_formats)
         std::ranges::move(
@@ -829,9 +948,12 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
     if (materialized_part)
     {
         const auto materialized_type
-            = merge_tree.choosePartFormat(data.materialized->format_bytes, whole_part.rows, parent_part->info.level, &projection).part_type;
+            = merge_tree
+                  .choosePartFormat(
+                      data.materialized->format_bytes, whole_part.rows, parent_part->info.level, &projection, inherited_codec)
+                  .part_type;
         layouts.push_back(simulateWriterMarks(
-            *materialized_part,
+            materialized_type == MergeTreeDataPartType::Parquet ? *materialized_part_stored : *materialized_part,
             materialized_type,
             mt_settings,
             MergeTreeIndexGranularityInfo(merge_tree, mt_settings, materialized_type).mark_type.adaptive,
@@ -995,6 +1117,13 @@ bool buildScenarios(
 
         /// row bytes only matter when granules are sized by bytes
         const bool adaptive = data.canUseAdaptiveGranularity() && mt_settings[MergeTreeSetting::index_granularity_bytes] != 0;
+        /// the row groups of a parquet part are sized by the bytes of the stored columns, and that format is used only when
+        /// at least one of its thresholds is set
+        const bool parquet_part_possible = mt_settings[MergeTreeSetting::min_bytes_for_parquet_part] != 0
+            || mt_settings[MergeTreeSetting::min_rows_for_parquet_part] != 0
+            || mt_settings[MergeTreeSetting::min_level_for_parquet_part] != 0;
+        const bool need_stored_row_bytes = parquet_part_possible && data.canUseAdaptiveGranularity()
+            && mt_settings[MergeTreeSetting::parquet_row_group_granularity_bytes] != 0;
         /// a merge sizes an aggregate projection part from its states, a level-zero part comes from an insert
         const bool merged_part = projection.type == ProjectionDescription::Type::Aggregate && part->info.level > 0;
         const bool constant_granularity = adaptive && mt_settings[MergeTreeSetting::use_const_adaptive_granularity];
@@ -1002,7 +1131,7 @@ bool buildScenarios(
         const MarkRanges & ranges = plan.ranges[part_idx];
         ProjectionPartData part_data;
         if (auto reason = buildProjectionPart(
-                part_data, projection, part, ranges, plan.sample_step > 1, read_step, read_limits, adaptive, merged_part,
+                part_data, projection, part, ranges, plan.sample_step > 1, read_step, read_limits, adaptive, need_stored_row_bytes, merged_part,
                 constant_granularity, total_rows_read, total_bytes_read, context);
             !reason.empty())
         {
@@ -1024,10 +1153,13 @@ bool buildScenarios(
         /// with uneven row widths the layout depends on block boundaries we can't know
         /// a sample can't show that rows it didn't read have the same width
         bool uneven_rows = plan.sample_step > 1 && part_data.variable_width;
-        if (!uneven_rows && part_data.row_bytes.size() == part_data.rows && !part_data.row_bytes.empty())
+        for (const auto * row_bytes : {&part_data.row_bytes, &part_data.stored_row_bytes})
         {
-            const auto [narrowest, widest] = std::minmax_element(part_data.row_bytes.begin(), part_data.row_bytes.end());
-            uneven_rows = *narrowest != *widest;
+            if (!uneven_rows && row_bytes->size() == part_data.rows && !row_bytes->empty())
+            {
+                const auto [narrowest, widest] = std::minmax_element(row_bytes->begin(), row_bytes->end());
+                uneven_rows = *narrowest != *widest;
+            }
         }
         if (uneven_rows)
             ++out.uneven_width_parts;

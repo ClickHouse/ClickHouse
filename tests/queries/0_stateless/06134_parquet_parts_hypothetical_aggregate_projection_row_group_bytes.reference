@@ -1,0 +1,13 @@
+materialized
+Parquet	7	4
+Parts: 1 | Granules: 1
+Parts: 1 | Granules: 2
+hypothetical
+marks:       7
+status:       applicable
+marks:        1
+verdict:      chosen
+marks:       7
+status:       applicable
+marks:        2
+verdict:      chosen

@@ -31,8 +31,20 @@ struct FutureMergedMutatedPart
     [[nodiscard]] const MergeTreePartition & getPartition() const { return parts.front()->partition; }
     [[nodiscard]] bool isResultPatch() const { return !parts.empty() && parts.front()->info.isPatch();}
 
-    void assign(MergeTreeData::DataPartsVector parts_, MergeTreeData::DataPartsVector patch_parts_, ProjectionDescriptionRawPtr projection);
+    /// `inherited_codec` is the codec that the result is written with if it does not come from the current settings
+    /// of the table, see `MergeTreeData::choosePartFormat`.
+    void assign(
+        MergeTreeData::DataPartsVector parts_,
+        MergeTreeData::DataPartsVector patch_parts_,
+        ProjectionDescriptionRawPtr projection,
+        const CompressionCodecPtr & inherited_codec = nullptr);
     void assign(MergeTreeData::DataPartsVector parts_, MergeTreeData::DataPartsVector patch_parts_, MergeTreeDataPartFormat future_part_format);
+
+    /// The format of the result of a merge of `parts_`, which must not be empty. `projection` and `inherited_codec` are as in `assign`.
+    [[nodiscard]] static MergeTreeDataPartFormat chooseFormatOfMergedPart(
+        const MergeTreeData::DataPartsVector & parts_,
+        ProjectionDescriptionRawPtr projection,
+        const CompressionCodecPtr & inherited_codec = nullptr);
 
     /// Raise the mutation version of the result part above what `assign` derived from the sources.
     /// Used to record mutations that the operation materializes by itself, so that they are not

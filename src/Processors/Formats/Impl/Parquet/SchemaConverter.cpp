@@ -395,7 +395,8 @@ void SchemaConverter::processSubtree(TraversalNode & node)
         /// may coincide with an unrelated column of the current schema (e.g. a dropped `x` and a
         /// later re-added `x` have different field ids), so it must not be matched by name.
         /// Neither is a field in the place of an absent map key, map value or list element, even if its field id is of the table.
-        if (sample_block && !not_in_schema && !node.inside_absent_field)
+        if (sample_block && !not_in_schema && !node.inside_absent_field
+            && (!options.match_only_top_level_columns || recursion_depth == 1))
         {
             /// Doing this lookup on each schema element to support reading individual tuple elements.
             /// E.g.:
