@@ -159,6 +159,33 @@ def test_renewal_keeps_cluster():
         assert connected_host() in CLUSTER_A
 
 
+def test_renewal_after_connect_to_all_nodes_off():
+    with PartitionManager() as pm:
+        pm.partition_instances(node, node_b)
+        set_zookeeper_config(CLUSTER_A + ["node_b"])
+        assert connected_host() in CLUSTER_A
+
+        last_zxid_seen = int(
+            node.query(
+                "SELECT last_zxid_seen FROM system.zookeeper_connection WHERE name = 'default'"
+            )
+        )
+        create_znodes("node_b", last_zxid_seen + 1000)
+
+        pm.heal_all()
+        for keeper in [keeper1, keeper2, keeper3]:
+            pm.partition_instances(node, keeper)
+        set_zookeeper_config(CLUSTER_A + ["node_b"], connect_to_all_nodes=0)
+        assert connected_host() == "node_b"
+
+        # The previous session checked no cluster, so cluster B is accepted as after a restart.
+        set_zookeeper_config(CLUSTER_A + ["node_b"])
+        assert connected_host() == "node_b"
+
+    set_zookeeper_config(CLUSTER_A)
+    assert connected_host() == "keeper1"
+
+
 def test_move_to_optimal_node_checks_all_nodes():
     with PartitionManager() as pm:
         # heal_all() heals in this order, so node_b is reachable again before keeper1, the target of the move.
@@ -190,7 +217,8 @@ def test_move_to_optimal_node_checks_all_nodes():
         assert "report different cluster configurations" in error
 
 
-def test_move_to_any_node_of_the_local_zone():
+@pytest.mark.parametrize("policy", ["fewest_connections", "load_balancing"])
+def test_move_to_any_node_of_the_local_zone(policy):
     with PartitionManager() as pm_keeper1, PartitionManager() as pm_keeper2:
         pm_keeper1.partition_instances(node, keeper1)
         pm_keeper2.partition_instances(node, keeper2)
@@ -198,7 +226,7 @@ def test_move_to_any_node_of_the_local_zone():
         set_zookeeper_config(
             CLUSTER_A,
             zones={"keeper1": "az-keeper2", "keeper2": "az-keeper2"},
-            connect_to_all_nodes_policy="fewest_connections",
+            connect_to_all_nodes_policy=policy,
             prefer_local_availability_zone=1,
             fallback_session_lifetime="<min>1</min><max>2</max>",
         )

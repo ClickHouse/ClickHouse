@@ -587,7 +587,12 @@ void ZooKeeper::init(ZooKeeperArgs args_, std::unique_ptr<Coordination::IKeeper>
         if (connect_to_all_nodes)
             impl = connectToAllNodes(shuffled_hosts);
         else
+        {
             impl = std::make_unique<Coordination::ZooKeeper>(shuffled_hosts, args, zk_log, aggregated_zookeeper_log);
+            /// This session checked no cluster, so the next one has no cluster to share a server with.
+            std::lock_guard lock(accepted_clusters_mutex);
+            accepted_clusters.erase(args.zookeeper_name);
+        }
         auto node_idx = impl->getConnectedNodeIdx();
 
         if (args.chroot.empty())
@@ -599,15 +604,22 @@ void ZooKeeper::init(ZooKeeperArgs args_, std::unique_ptr<Coordination::IKeeper>
         bool connected_to_suboptimal_node = false;
         bool may_benefit_from_reconnecting = false;
         ShuffleHosts optimal_hosts{shuffled_hosts[0]};
-        if (connect_to_all_nodes && args.connect_to_all_nodes_policy != NodeSelectionPolicy::LOAD_BALANCING)
+        if (connect_to_all_nodes)
         {
-            /// The policy has no fixed optimal node, only a node in a better availability zone is better.
-            connected_to_suboptimal_node
-                = node_idx && getAvailabilityZoneInfo(args, availability_zones, static_cast<UInt8>(*node_idx)) != shuffled_hosts[0].az_info;
-            may_benefit_from_reconnecting = respect_az;
-            for (const auto & host : shuffled_hosts | std::views::drop(1))
-                if (host.az_info == shuffled_hosts[0].az_info)
-                    optimal_hosts.push_back(host);
+            /// A better node ranks before the connected one by the availability zone, then (`load_balancing` only) by the priority.
+            const bool by_priority = args.connect_to_all_nodes_policy == NodeSelectionPolicy::LOAD_BALANCING;
+            auto rank = [&](const ShuffleHost & host) { return std::pair(host.az_info, by_priority ? host.priority.value : 0); };
+            optimal_hosts.clear();
+            if (node_idx)
+            {
+                const ShuffleHost & connected
+                    = *std::ranges::find(shuffled_hosts, static_cast<UInt8>(*node_idx), &ShuffleHost::original_index);
+                for (const auto & host : shuffled_hosts)
+                    if (rank(host) < rank(connected))
+                        optimal_hosts.push_back(host);
+            }
+            connected_to_suboptimal_node = !optimal_hosts.empty();
+            may_benefit_from_reconnecting = respect_az || (by_priority && args.get_priority_load_balancing.hasOptimalNode());
         }
         else
         {
