@@ -110,6 +110,16 @@ void ColumnNullable::updateHashFast(SipHash & hash) const
     nested_column->updateHashFast(hash);
 }
 
+ColumnPtr ColumnNullable::sliceImpl(size_t start, size_t length, const IColumn & owner) const
+{
+    if (start == 0 && length == size() && &owner == this)
+        return getPtr();
+
+    /// The null map goes first: it is a plain array of numbers, so it checks the range.
+    ColumnPtr res_null_map = null_map->sliceImpl(start, length, owner);
+    return ColumnNullable::create(nested_column->sliceImpl(start, length, owner), res_null_map);
+}
+
 MutableColumnPtr ColumnNullable::cloneResized(size_t new_size) const
 {
     MutableColumnPtr new_nested_col = getNestedColumn().cloneResized(new_size);
@@ -398,6 +408,8 @@ void ColumnNullable::filter(FilterView filt)
 void ColumnNullable::expand(IColumn::FilterView mask, bool inverted)
 {
     nested_column->expand(mask, inverted);
+    /// The null map is expanded in place, so it must not be in the memory of another column (see `slice`).
+    getNullMapColumn().copyBorrowedMemory();
     /// Use 1 as default value so column will contain NULLs on rows where filter has 0.
     expandDataByMask<UInt8>(getNullMapData(), mask, inverted, 1);
 }
@@ -932,6 +944,7 @@ void ColumnNullable::shrinkToFit()
 void ColumnNullable::ensureOwnership()
 {
     getNestedColumn().ensureOwnership();
+    getNullMapColumn().ensureOwnership();
 }
 
 size_t ColumnNullable::byteSize() const
@@ -1039,6 +1052,8 @@ ColumnPtr ColumnNullable::replicate(OffsetsView offsets) const
 template <bool negative>
 void ColumnNullable::applyNullMapImpl(NullMapView map, size_t offset)
 {
+    /// The null map is modified in place, so it must not be in the memory of another column (see `slice`).
+    getNullMapColumn().copyBorrowedMemory();
     NullMap & arr = getNullMapData();
 
     if (offset + map.size() != arr.size())

@@ -369,6 +369,44 @@ MutableColumnPtr ColumnArray::cloneResized(size_t to_size) const
 }
 
 
+ColumnPtr ColumnArray::sliceImpl(size_t start, size_t length, const IColumn & owner) const
+{
+    OffsetsView src_offsets = getOffsets();
+    size_t rows = src_offsets.size();
+
+    if (start > rows || length > rows - start)
+        throwSliceOutOfBound("ColumnArray", start, length, rows);
+
+    if (start == 0 && length == rows && &owner == this)
+        return getPtr();
+
+    size_t nested_offset = offsetAt(start);
+    size_t nested_end = offsetAt(start + length);
+    if (nested_end < nested_offset)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Offsets of ColumnArray are not monotonic: {} at row {}, {} at row {}", nested_offset, start, nested_end, start + length);
+
+    ColumnPtr res_data = data->sliceImpl(nested_offset, nested_end - nested_offset, owner);
+
+    /// The offsets are counted from the start of the nested column, so only a range from the first row can share them.
+    ColumnPtr res_offsets;
+    if (start == 0)
+    {
+        res_offsets = offsets->sliceImpl(0, length, owner);
+    }
+    else
+    {
+        auto rebased_offsets = ColumnOffsets::create(length);
+        Offsets & res_offsets_data = rebased_offsets->getData();
+        for (size_t i = 0; i < length; ++i)
+            res_offsets_data[i] = src_offsets[start + i] - nested_offset;
+        res_offsets = std::move(rebased_offsets);
+    }
+
+    return ColumnArray::create(res_data, res_offsets);
+}
+
+
 size_t ColumnArray::size() const
 {
     return getOffsets().size();
@@ -895,6 +933,7 @@ void ColumnArray::shrinkToFit()
 void ColumnArray::ensureOwnership()
 {
     getData().ensureOwnership();
+    getOffsetsColumn().ensureOwnership();
 }
 
 size_t ColumnArray::byteSize() const
@@ -1180,6 +1219,11 @@ ColumnPtr ColumnArray::filter(FilterView filt, ssize_t result_size_hint) const
 
 void ColumnArray::filter(FilterView filt)
 {
+    /// The offsets are moved in place, so they must not be in the memory of another column (see `slice`).
+    /// The same holds for the nested values that are moved here, see `filterNumber`, `filterString` and `filterNullable`.
+    /// The other nested columns are filtered by their own methods.
+    getOffsetsColumn().copyBorrowedMemory();
+
     /// `data.get()` from a non-const method goes through `WrappedPtr::operator->` ->
     /// `assumeMutableRef`, which `chassert(use_count() == 1)`. The typeid checks below
     /// are read-only — use the const overload via `std::as_const` so callers passing
@@ -1301,6 +1345,8 @@ void ColumnArray::filter(FilterView filt)
 
 void ColumnArray::expand(IColumn::FilterView mask, bool inverted)
 {
+    /// The offsets are moved in place, so they must not be in the memory of another column (see `slice`).
+    getOffsetsColumn().copyBorrowedMemory();
     auto & offsets_data = getOffsets();
     if (mask.size() < offsets_data.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
@@ -1524,6 +1570,7 @@ void ColumnArray::filterNumber(FilterView filt)
     if (getOffsets().empty())
         return;
 
+    getData().copyBorrowedMemory();
     auto & res_elems = assert_cast<ColVecType &>(getData()).getData();
     Offsets & res_offsets = getOffsets();
 
@@ -1540,6 +1587,7 @@ void ColumnArray::filterString(FilterView filt)
         return;
 
     ColumnString & src_string = assert_cast<ColumnString &>(*data);
+    src_string.copyBorrowedMemory();
     ColumnString::Char * src_chars = src_string.getChars().data();
     Offset * src_string_offsets = src_string.getOffsets().data();
     Offset * src_offsets = getOffsets().data();
@@ -1718,6 +1766,7 @@ void ColumnArray::filterNullable(FilterView filt)
     }
     else
     {
+        mutable_nullable.getNullMapColumn().copyBorrowedMemory();
         filterArraysImplInPlace<UInt8>(mutable_nullable.getNullMapData(), res_offsets, filt);
     }
 }

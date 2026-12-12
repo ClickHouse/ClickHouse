@@ -8,6 +8,7 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnMemoryHolder.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/StringHashSet.h>
@@ -364,9 +365,53 @@ void ColumnString::filter(FilterView filt)
     filterArraysImplInPlace<UInt8>(chars, offsets, filt);
 }
 
+ColumnPtr ColumnString::sliceImpl(size_t start, size_t length, const IColumn & owner) const
+{
+    size_t rows = offsets.size();
+    if (start > rows || length > rows - start)
+        throwSliceOutOfBound("ColumnString", start, length, rows);
+
+    if (start == 0 && length == rows && &owner == this)
+        return getPtr();
+
+    auto res = ColumnString::create();
+    if (length == 0)
+        return res;
+
+    size_t chars_begin = offsetAt(start);
+    size_t chars_end = offsetAt(start + length);
+
+    /// The same check as in `insertRangeFrom`: the offsets must not decrease and must stay within the bytes.
+    if (chars_end < chars_begin || chars_end > chars.size())
+        throwInconsistentOffsets(chars_begin, chars_end, chars.size());
+
+    borrowRangeOfColumnArray(res->chars, chars, chars_begin, chars_end - chars_begin, owner);
+
+    if (start == 0)
+    {
+        /// The element before the first offset is the zero that precedes the offsets of this column.
+        borrowRangeOfColumnArray(res->offsets, offsets, 0, length, owner);
+    }
+    else
+    {
+        res->offsets.resize_exact(length);
+        for (size_t i = 0; i < length; ++i)
+        {
+            const size_t offset = offsets[start + i];
+            if (offset < chars_begin || offset > chars_end)
+                throwInconsistentOffsets(chars_begin, offset, chars.size());
+            res->offsets[i] = offset - chars_begin;
+        }
+    }
+
+    return res;
+}
+
 void ColumnString::expand(IColumn::FilterView mask, bool inverted)
 {
-    auto & offsets_data = getOffsets();
+    /// The offsets are moved in place, so they must not be in the memory of another column (see `slice`).
+    offsets.makeOwned();
+    auto & offsets_data = offsets;
     if (mask.size() < offsets_data.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
 
@@ -1047,8 +1092,9 @@ size_t ColumnString::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int 
 
 void ColumnString::protect()
 {
-    getChars().protect();
-    getOffsets().protect();
+    /// The arrays themselves, not the non-constant accessors, which are for a column that owns its memory.
+    chars.protect();
+    offsets.protect();
 }
 
 void ColumnString::validate() const

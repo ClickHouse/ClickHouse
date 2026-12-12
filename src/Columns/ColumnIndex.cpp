@@ -96,6 +96,8 @@ typename ColumnVector<IndexType>::Container & ColumnIndex::getIndexesData()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid indexes type for ColumnLowCardinality. Expected UInt{}, got {}",
                         8 * sizeof(IndexType), indexes->getName());
 
+    /// The callers modify the indexes in place, so they must not be in the memory of another column (see `IColumn::slice`).
+    positions_ptr->copyBorrowedMemory();
     return positions_ptr->getData();
 }
 

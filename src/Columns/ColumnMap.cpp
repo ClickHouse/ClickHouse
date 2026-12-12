@@ -69,6 +69,13 @@ MutableColumnPtr ColumnMap::cloneResized(size_t new_size) const
     return ColumnMap::create(nested->cloneResized(new_size), statistics);
 }
 
+ColumnPtr ColumnMap::sliceImpl(size_t start, size_t length, const IColumn & owner) const
+{
+    if (start == 0 && length == size() && &owner == this)
+        return getPtr();
+    return ColumnMap::create(nested->sliceImpl(start, length, owner), statistics);
+}
+
 Field ColumnMap::operator[](size_t n) const
 {
     Field res;
