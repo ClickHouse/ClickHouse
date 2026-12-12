@@ -23,17 +23,7 @@ public:
         LoggerPtr log_,
         StorageReplicatedMergeTree & storage_,
         ReplicatedMergeTreeQueue::SelectedEntryPtr & selected_entry_,
-        IExecutableTask::TaskResultCallback & task_result_callback_)
-        : storage(storage_)
-        , selected_entry(selected_entry_)
-        , entry(*selected_entry->log_entry)
-        , log(log_)
-        /// This is needed to ask an asssignee to assign a new merge/mutate operation
-        /// It takes bool argument and true means that current task is successfully executed.
-        , task_result_callback(task_result_callback_)
-        , rng(randomSeed())
-    {
-    }
+        IExecutableTask::TaskResultCallback & task_result_callback_);
 
     ~ReplicatedMergeMutateTaskBase() override = default;
     void onCompleted() override;
@@ -41,12 +31,14 @@ public:
     String getQueryId() const override { return getStorageID().getShortName() + "::" + selected_entry->log_entry->new_part_name; }
     bool executeStep() override;
 
-    /// The element of `system.merges` is created by `prepare`, when the replica has decided to execute the entry
-    /// itself instead of fetching the result, so the wait for a free thread is shown there only after the first step.
+    /// Before the first step the entry is listed in `system.merges` by `waiting_merge_list_entry`,
+    /// and after it by the element that `prepare` has created.
     void setWaitingForPoolSlot(bool waiting) noexcept override
     {
         if (merge_mutate_entry)
             (*merge_mutate_entry)->setWaitingForPoolSlot(waiting);
+        else if (waiting_merge_list_entry)
+            (*waiting_merge_list_entry)->setWaitingForPoolSlot(waiting);
     }
 
     bool printExecutionException() const override { return print_exception; }
@@ -86,6 +78,13 @@ protected:
     ReplicatedMergeTreeQueue::SelectedEntryPtr selected_entry;
     ReplicatedMergeTreeLogEntry & entry;
     MergeList::EntryPtr merge_mutate_entry{nullptr};
+    /// Lists the entry in `system.merges` from the moment the task is created until `prepare` has decided what to do
+    /// with it, so that a merge or mutation is seen there also while it waits in the queue of the background pool
+    /// for its first step. `prepare` creates `merge_mutate_entry` only if the replica executes the entry itself
+    /// instead of fetching the result from another replica, which it knows after requests to ZooKeeper.
+    /// Null if the replica is going to fetch the result anyway: it does not have all the source parts,
+    /// or it is set to always fetch (`always_fetch_merged_part`, `always_fetch_mutated_part`).
+    MergeList::EntryPtr waiting_merge_list_entry{nullptr};
     LoggerPtr log;
     /// Collects the counters and the memory of all threads of the task, from its first step.
     ThreadGroupPtr thread_group;
@@ -103,6 +102,9 @@ private:
 
     CheckExistingPartResult checkExistingPart();
     bool executeImpl();
+
+    /// Creates `waiting_merge_list_entry`.
+    void listAsWaitingForPoolSlot();
 
     enum class State : uint8_t
     {

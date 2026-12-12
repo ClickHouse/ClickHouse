@@ -71,7 +71,8 @@ ColumnsDescription StorageSystemMerges::getColumnsDescription()
             "The pool accepts more merges and mutations than it has threads (see the server settings `background_pool_size` and `background_merges_mutations_concurrency_ratio`) "
             "and executes them in steps, so a merge or mutation waits in the queue of the pool for a free thread after it is assigned and between its steps. "
             "A merge of an `OPTIMIZE` query, which is executed by the query itself, is in this state while the query waits until the pool is able to accept one more merge. "
-            "A merge or mutation of a replicated table is listed once the replica has started to execute its entry of the replication queue."},
+            "A merge or mutation of a replicated table is listed from the moment the replica has taken its entry of the replication queue for execution, if the replica has all the source parts. "
+            "When the replica starts to execute the entry, it may still decide to fetch the result from another replica instead, and the merge is not listed any more then."},
     };
 }
 

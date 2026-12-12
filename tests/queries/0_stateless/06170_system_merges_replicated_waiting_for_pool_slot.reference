@@ -1,0 +1,15 @@
+every thread of the pool is taken: yes
+states of the merges that hold the threads	['Running']	1
+system.merges
+t_rmt_waiting	['all_0_0_0','all_1_1_0']	all_0_1_1	0	WaitingForPoolSlot	0	0	0
+t_rmt_waiting_mutation	['all_0_0_0']	all_0_0_0_1	1	WaitingForPoolSlot	0	0	0
+SHOW MERGES
+t_rmt_waiting	0	WaitingForPoolSlot
+t_rmt_waiting_mutation	1	WaitingForPoolSlot
+entries of the replication queue
+t_rmt_waiting	MERGE_PARTS	1
+t_rmt_waiting_mutation	MUTATE_PART	1
+merges after the queue is processed: 0
+t_rmt_waiting	['all_0_1_1']	20
+t_rmt_waiting_mutation	['all_0_0_0_1']	10
+sums	190	55

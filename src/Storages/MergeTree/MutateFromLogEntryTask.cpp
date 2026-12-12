@@ -268,6 +268,9 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
         }
     }
 
+    /// The mutation has been listed in `system.merges` since the task was created; from now on the new element lists it.
+    waiting_merge_list_entry.reset();
+
     merge_mutate_entry = storage.getContext()->getMergeList().insert(
         storage.getStorageID(),
         future_mutated_part,
