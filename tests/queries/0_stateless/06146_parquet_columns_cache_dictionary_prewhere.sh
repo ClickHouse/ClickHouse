@@ -8,6 +8,8 @@
 # into it, and runs once per distinct value. The columns cache does not change that: a chunk decoded this way is not
 # written to the cache, where it would hold the value of every row, and the next run of the query decodes it the same
 # way. A chunk whose dictionary does not pay (here, of distinct values) is decoded in full and written.
+# A column that another query has written to the cache is left there by such a step if its dictionary is small: the step
+# over the value of every row costs more than decoding the chunks as dictionary indexes again.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -15,7 +17,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
 FILE_PATH="${USER_FILES_PATH}/${FILE}"
-SOURCE="file('${FILE}', Parquet, 'id UInt64, s String, u String')"
+SOURCE="file('${FILE}', Parquet, 'id UInt64, s String, m String, u String')"
 SETTINGS="max_threads = 1, use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1,
     input_format_parquet_filter_push_down = 1, input_format_parquet_dictionary_filter_push_down = 1, use_query_condition_cache = 0"
 
@@ -37,10 +39,10 @@ function entries()
         WHERE database = '' AND endsWith(part, '/${FILE}') GROUP BY column ORDER BY column"
 }
 
-# Two row groups of 100000 rows. `s` has 16 distinct values, and every value of `u` is distinct.
+# Two row groups of 100000 rows. `s` has 16 distinct values, `m` has 20000, and every value of `u` is distinct.
 $CLICKHOUSE_CLIENT -q "
-    INSERT INTO FUNCTION file('${FILE}', Parquet, 'id UInt64, s String, u String')
-    SELECT number, 'value ' || toString(number % 16), 'unique ' || toString(number) FROM numbers(200000)
+    INSERT INTO FUNCTION file('${FILE}', Parquet, 'id UInt64, s String, m String, u String')
+    SELECT number, 'value ' || toString(number % 16), 'medium ' || toString(number % 20000), 'unique ' || toString(number) FROM numbers(200000)
     SETTINGS output_format_parquet_row_group_size = 100000, output_format_parquet_row_group_size_bytes = 536870912,
         output_format_parquet_max_dictionary_size = 1048576, max_block_size = 100000, max_threads = 1, engine_file_truncate_on_insert = 1"
 # Only a file that has not been modified for a few seconds is cached.
@@ -66,17 +68,28 @@ for RUN in unique_first unique_second; do
 done
 entries
 
-echo "--- without PREWHERE the column of a few values is written to the cache and served from it"
+echo "--- without PREWHERE the columns with a dictionary are written to the cache and served from it"
 for RUN in full_first full_second; do
     $CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_${RUN}" -q "
-        SELECT count(), sum(length(s)) FROM ${SOURCE} SETTINGS ${SETTINGS}"
+        SELECT count(), sum(length(s)), sum(length(m)) FROM ${SOURCE} SETTINGS ${SETTINGS}"
     events "${RUN}"
 done
 entries
 
-echo "--- the same result from the cached column"
-$CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_cached" -q "
+echo "--- PREWHERE over the dictionary of a few values leaves the cached column and decodes dictionary indexes"
+$CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_small" -q "
     SELECT count(), min(s), max(s) FROM ${SOURCE} PREWHERE s IN ('value 3', 'value 5') SETTINGS ${SETTINGS}"
-events cached
+events small
+
+echo "--- the other columns of the query are still served from the cache"
+$CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_mixed" -q "
+    SELECT count(), min(s), max(s), sum(length(u)) FROM ${SOURCE} PREWHERE s IN ('value 3', 'value 5') SETTINGS ${SETTINGS}"
+events mixed
+
+echo "--- PREWHERE over a dictionary of many values takes the cached column"
+$CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_large" -q "
+    SELECT count(), min(m), max(m) FROM ${SOURCE} PREWHERE m IN ('medium 3', 'medium 5') SETTINGS ${SETTINGS}"
+events large
+entries
 
 rm -f "${FILE_PATH}"

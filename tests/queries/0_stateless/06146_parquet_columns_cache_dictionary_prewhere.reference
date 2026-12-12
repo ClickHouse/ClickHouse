@@ -9,13 +9,23 @@ unique_first	0	0
 11
 unique_second	1	0
 u	1
---- without PREWHERE the column of a few values is written to the cache and served from it
-200000	1475000
+--- without PREWHERE the columns with a dictionary are written to the cache and served from it
+200000	1475000	2288900
 full_first	0	0
-200000	1475000
+200000	1475000	2288900
 full_second	1	0
+m	1
 s	1
 u	1
---- the same result from the cached column
+--- PREWHERE over the dictionary of a few values leaves the cached column and decodes dictionary indexes
 25000	value 3	value 5
-cached	1	0
+small	0	1
+--- the other columns of the query are still served from the cache
+25000	value 3	value 5	311109
+mixed	1	1
+--- PREWHERE over a dictionary of many values takes the cached column
+20	medium 3	medium 5
+large	1	0
+m	1
+s	1
+u	1
