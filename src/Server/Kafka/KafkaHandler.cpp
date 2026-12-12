@@ -886,8 +886,8 @@ void KafkaHandler::fetch(const RequestHeader & header, Reader & request, Writer 
                 total_bytes += result.records.size();
                 remaining_bytes -= std::min(remaining_bytes, result.records.size());
             }
-            /// At least one record is returned, even if it is larger than the limit.
-            remaining_bytes = std::max<size_t>(remaining_bytes, 1);
+            /// At least one record is returned for the whole request, even if it is larger than the limit: `remaining_bytes`
+            /// is not zero until some records are read, and the next topics read no records once it is zero.
         }
 
         if (!may_wait || total_bytes >= static_cast<size_t>(min_bytes))

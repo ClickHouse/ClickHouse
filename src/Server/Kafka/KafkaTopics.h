@@ -196,6 +196,7 @@ struct FetchPartitionResult
 };
 
 /// Reads the records of the partitions from the requested offsets, at most `max_bytes` in total (but at least one record).
+/// If `max_bytes` is zero, reads no records and returns only the watermarks of the partitions.
 std::vector<FetchPartitionResult> fetch(
     const Topic & topic,
     const std::vector<FetchPartitionRequest> & requests,

@@ -822,7 +822,8 @@ std::vector<FetchPartitionResult> fetch(
         read.bound = chooseBlockNumberBound(topic, partition_id, offsetBlockNumber(start_offset), state.safe_block_number, std::min(read.max_bytes, max_bytes));
     }
 
-    if (pending.empty())
+    /// The budget of the request is exhausted by the previous topics: only the watermarks of the partitions are returned.
+    if (pending.empty() || max_bytes == 0)
         return results;
 
     size_t total_bytes = 0;
