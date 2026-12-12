@@ -1,4 +1,5 @@
 #include <Server/GRPCServer.h>
+#include <condition_variable>
 #include <deque>
 #include <list>
 #include <limits>
@@ -2205,7 +2206,7 @@ public:
             tryLogCurrentException(log, "~Runner");
         }
 
-        /// If `stop` could not start the thread, shut down here: this is neither the completion-queue thread
+        /// If `start` did not create the shutdown thread, shut down here: this is neither the completion-queue thread
         /// nor a thread holding `mutex`, so the completion-queue thread keeps delivering the tags meanwhile.
         if (shutdown_thread.joinable())
             shutdown_thread.join();
@@ -2218,6 +2219,18 @@ public:
 
     void start()
     {
+        /// The thread for the blocking `grpc::Server::Shutdown` is created here rather than in `stop`, so that `stop`
+        /// cannot fail to schedule it: `stop` runs during the server shutdown, where an exception would skip
+        /// the cancellation of the queries and the shutdown deadline, and leave the server waiting forever.
+        shutdown_thread = ThreadFromGlobalPool{[this]
+        {
+            {
+                std::unique_lock lock{mutex};
+                stop_requested.wait(lock, [this] { return should_stop; });
+            }
+            shutdownServer();
+        }};
+
         startReceivingNewCalls();
 
         /// We run queue in a separate thread.
@@ -2238,7 +2251,7 @@ public:
     void stop()
     {
         std::lock_guard lock{mutex};
-        if (shutdown_thread.joinable())
+        if (should_stop)
             return;
 
         should_stop = true;
@@ -2249,8 +2262,9 @@ public:
         /// So `grpc::Server::Shutdown` must run neither under `mutex` nor on the completion-queue thread: it runs on
         /// its own thread, while the completion-queue thread keeps finishing the current calls and cancelling
         /// the calls accepted after this point. It also must not block `stop`, because the server kills
-        /// the unfinished queries only after `stop` returns.
-        shutdown_thread = ThreadFromGlobalPool{[this] { shutdownServer(); }};
+        /// the unfinished queries only after `stop` returns. The thread was created in `start`, so `stop` only wakes it up
+        /// and does not allocate anything.
+        stop_requested.notify_all();
     }
 
     size_t getNumCurrentCalls() const
@@ -2489,8 +2503,10 @@ private:
     GRPCServer & owner;
     LoggerRawPtr log;
     ThreadFromGlobalPool queue_thread;
-    /// Runs the blocking `grpc::Server::Shutdown`, see `stop`.
+    /// Runs the blocking `grpc::Server::Shutdown` once `should_stop` is set, see `start` and `stop`.
     ThreadFromGlobalPool shutdown_thread;
+    /// Notified when `should_stop` is set by `stop`, wakes up `shutdown_thread`.
+    std::condition_variable stop_requested;
     bool server_is_shut_down = false;
     bool queue_is_shut_down = false;
     static constexpr auto rearm_retry_interval = std::chrono::seconds(1);
