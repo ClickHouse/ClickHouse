@@ -158,9 +158,11 @@ namespace
 {
 
 /// Custom-key parallel replicas evaluate a user-supplied expression over the body's columns; turn them off there.
-void dropParallelReplicasCustomKey(Context & body_context)
+/// A body that reads the `sampling_key` slice of a `sampling_key` follower does not evaluate the key, so it keeps the slice.
+void dropParallelReplicasCustomKey(const Context & invoker_context, Context & body_context)
 {
-    body_context.setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
+    if (!invoker_context.isSamplingKeyParallelReplicasFollower() || !body_context.isSamplingKeyParallelReplicasFollower())
+        body_context.setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
     body_context.setSetting("parallel_replicas_custom_key", String{});
 }
 
@@ -242,7 +244,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     {
         new_context->applySettingsChanges(changed_settings);
         if (drop_custom_key)
-            dropParallelReplicasCustomKey(*new_context);
+            dropParallelReplicasCustomKey(*context, *new_context);
     }
     else
     {
@@ -290,7 +292,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         new_context->setSetting("allow_ddl", 1);
         /// After the constraints: the definer's profile must not be able to keep the invoker's key alive.
         if (drop_custom_key)
-            dropParallelReplicasCustomKey(*new_context);
+            dropParallelReplicasCustomKey(*context, *new_context);
     }
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.
