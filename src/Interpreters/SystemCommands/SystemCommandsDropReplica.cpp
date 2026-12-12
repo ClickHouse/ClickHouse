@@ -7,9 +7,9 @@
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabaseReplicated.h>
+#include <Databases/DatabasesCommon.h>
 #include <Databases/TablesDependencyGraph.h>
 #include <Databases/enableAllExperimentalSettings.h>
-#include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -449,16 +449,24 @@ std::optional<String> DropReplicaCommands::getDetachedDatabaseFromKeeperPath(con
     for (const auto it = default_db_disk->iterateDirectory(pathToGenericString(metadata_dir_path)); it->isValid(); it->next())
     {
         auto sub_path = fs::path(it->path());
-        if (!default_db_disk->existsFile(pathToGenericString(sub_path)))
+        const String metadata_file = pathToGenericString(sub_path);
+        if (sub_path.extension() != ".sql" || !default_db_disk->existsFile(metadata_file))
             continue;
 
-        String db_name = sub_path.filename().string();
-        if (sub_path.extension() == ".sql")
-            db_name = pathToGenericString(sub_path.stem());
-
-        auto buf = default_db_disk->readFile(pathToGenericString(sub_path), getContext()->getReadSettings());
-        std::string query;
-        readStringUntilEOF(query, *buf);
+        String db_name = pathToGenericString(sub_path.stem());
+        String query;
+        try
+        {
+            query = readMetadataFile(default_db_disk, metadata_file);
+        }
+        catch (...)
+        {
+            /// Ok: a DDL that changes the file of a database holds the database-level guard until the change is visible.
+            auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(unescapeForFileName(db_name), "", nullptr);
+            if (!default_db_disk->existsFile(metadata_file))
+                continue;
+            query = readMetadataFile(default_db_disk, metadata_file);
+        }
         ParserCreateQuery parser;
         auto ast = parseQuery(
             parser,
