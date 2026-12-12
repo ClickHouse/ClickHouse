@@ -175,9 +175,9 @@ public:
         PartialDisjunctionResult & partial_disjunction_result,
         const QueryStatusPtr & query_status,
         LoggerPtr log,
-        /// A reader of the index to read with instead of one over `ranges`, kept between calls; only for an index whose
-        /// file the part has.
-        MergeTreeIndexReader * reusable_reader = nullptr);
+        /// A reader of the index kept between calls over ranges of the same part: created over `ranges` when null and
+        /// left null when the part has no file of the index, extended to the end of `ranges` otherwise.
+        std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
         const MergeTreeDataPartInfoForReaderPtr & part_info,

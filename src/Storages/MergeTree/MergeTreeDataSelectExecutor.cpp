@@ -3573,10 +3573,10 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     PartialDisjunctionResult & partial_disjunction_result,
     const QueryStatusPtr & query_status,
     LoggerPtr log,
-    MergeTreeIndexReader * reusable_reader)
+    std::unique_ptr<MergeTreeIndexReader> * kept_reader)
 {
     /// A reader kept between calls is only created for an index whose file the part has.
-    if (!reusable_reader && !index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
+    if (!(kept_reader && *kept_reader) && !index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
     {
         LOG_DEBUG(log, "File for index {} does not exist ({}.*). Skipping it.", backQuote(index_helper->index.name),
             (fs::path(part_info->getDataPartStorage()->getFullPath()) / index_helper->getFileName()).string());
@@ -3615,9 +3615,12 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         index_ranges.push_back(index_range);
     }
 
-    std::optional<MergeTreeIndexReader> own_reader;
-    if (!reusable_reader)
-        own_reader.emplace(
+    /// A kept reader is created over the granules of the first call, as a reader of one call would be: the size of what it
+    /// reads chooses the buffers, e.g. direct I/O for a large read. Later calls extend how far it reads.
+    std::unique_ptr<MergeTreeIndexReader> own_reader;
+    auto & reader_ptr = kept_reader ? *kept_reader : own_reader;
+    if (!reader_ptr)
+        reader_ptr = std::make_unique<MergeTreeIndexReader>(
             index_helper, part_info,
             index_granularity.getMarksCountForSkipIndex(skip_index_granularity),
             index_ranges,
@@ -3626,7 +3629,9 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
             vector_similarity_index_cache,
             reader_settings,
             /*interruptible_marks_read=*/ true);
-    MergeTreeIndexReader & reader = reusable_reader ? *reusable_reader : *own_reader;
+    else
+        reader_ptr->adjustRightMark(getLastMark(index_ranges));
+    MergeTreeIndexReader & reader = *reader_ptr;
 
     MarkRanges res;
     size_t ranges_size = ranges.size();
@@ -3805,11 +3810,11 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     {
         /// Some granules can cover two or more ranges,
         /// this variable is stored to avoid reading the same granule twice.
-        /// A kept reader lends its granule object, so that each task does not create one. A vector similarity granule
+        /// A kept reader lends its granule object, so that each call does not create one. A vector similarity granule
         /// can be owned by its cache, so it is never reused.
         MergeTreeIndexGranulePtr own_granule;
-        MergeTreeIndexGranulePtr & granule = reusable_reader && !index_helper->isVectorSimilarityIndex()
-            ? reusable_reader->getReusableGranule() : own_granule;
+        MergeTreeIndexGranulePtr & granule = kept_reader && !index_helper->isVectorSimilarityIndex()
+            ? reader.getReusableGranule() : own_granule;
         bool granule_read = false;
         size_t last_index_mark = 0;
 

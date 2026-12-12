@@ -162,7 +162,6 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     const StorageMetadataPtr & metadata_snapshot,
     const NameSet & all_updated_columns,
     const NameSet & value_updated_columns,
-    bool for_task,
     SkipIndexReadersOfPart * readers_of_part)
 {
     CurrentMetrics::Increment metric(CurrentMetrics::FilteringMarksWithSecondaryKeys);
@@ -217,43 +216,14 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             continue;
         }
 
-        MergeTreeIndexReader * reusable_reader = nullptr;
+        std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr;
         if (readers_of_part)
         {
-            auto [index_it, first_task] = readers_of_part->indexes.try_emplace(index_and_condition.index->index.name);
-            auto & index = index_it->second;
-            if (first_task)
-                index.absent = !index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName());
-            /// The first task still goes through `filterMarksUsingIndex`, which logs that the file is missing.
-            if (index.absent && !first_task)
+            auto [reader_it, first_task] = readers_of_part->readers.try_emplace(index_and_condition.index->index.name);
+            /// The first task found no file of the index.
+            if (!first_task && !reader_it->second)
                 continue;
-
-            if (!index.absent)
-            {
-                /// The reader is created over the granules of the first task, as a reader of one task would be: the size
-                /// of what it reads chooses the buffers, e.g. direct I/O for a large read. Later tasks extend how far it reads.
-                const size_t skip_index_granularity = index_and_condition.index->index.granularity;
-                MarkRanges index_ranges;
-                for (const auto & range : ranges)
-                    index_ranges.emplace_back(
-                        range.begin / skip_index_granularity,
-                        range.end / skip_index_granularity + (range.end % skip_index_granularity != 0));
-
-                if (!index.reader)
-                    index.reader = std::make_unique<MergeTreeIndexReader>(
-                        index_and_condition.index,
-                        part_info,
-                        part_info->getIndexGranularity().getMarksCountForSkipIndex(skip_index_granularity),
-                        index_ranges,
-                        mark_cache.get(),
-                        uncompressed_cache.get(),
-                        vector_similarity_index_cache.get(),
-                        reader_settings,
-                        /*interruptible_marks_read=*/true);
-                else
-                    index.reader->adjustRightMark(getLastMark(index_ranges));
-                reusable_reader = index.reader.get();
-            }
+            kept_reader = &reader_it->second;
         }
 
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
@@ -272,7 +242,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             partial_eval_results,
             context->getProcessListElementSafe(),
             log,
-            reusable_reader);
+            kept_reader);
 
         ranges = intersectWithInput(filtered_ranges, ranges);
         if (ranges.getNumberOfMarks() < total_granules)
@@ -284,10 +254,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             index_granules[name] = std::move(granule);
 
         /// One line per task would flood the log.
-        if (for_task)
-            LOG_TEST(log, "Index {} has dropped {}/{} granules of a task in part {}", index_and_condition.index->index.name,
-                (total_granules - ranges.getNumberOfMarks()), total_granules, part_info->getPartName());
-        else
+        if (!readers_of_part)
             LOG_DEBUG(log, "Index {} has dropped {}/{} granules in part {}", index_and_condition.index->index.name,
                 (total_granules - ranges.getNumberOfMarks()), total_granules, part_info->getPartName());
         total_granules = ranges.getNumberOfMarks();
@@ -303,10 +270,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             for (const auto & index_name : indexes_without_own_drops)
                 add_used_index(index_name);
 
-        if (for_task)
-            LOG_TEST(log, "Final set of granules of a task after AND/OR processing : {} out of {} in part {}",
-                ranges.getNumberOfMarks(), total_granules, part_info->getPartName());
-        else
+        if (!readers_of_part)
             LOG_DEBUG(log, "Final set of granules after AND/OR processing : {} out of {} in part {}",
                 ranges.getNumberOfMarks(), total_granules, part_info->getPartName());
         total_granules = ranges.getNumberOfMarks();
@@ -431,7 +395,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
     auto res = std::make_shared<SkipIndexReadResult>();
     res->first_mark = first_mark;
-    res->for_task = for_task;
+    res->for_task = readers_of_part != nullptr;
     res->granules_selected.resize(end_mark - first_mark, false);
     for (const auto & range : ranges)
     {
@@ -1193,7 +1157,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexReadResultPool::buildSkipIndexReadResu
 {
     chassert(skip_index_reader && !projection_index_reader);
     auto skip_index_res = skip_index_reader->read(
-        part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns, /*for_task=*/true, readers_of_part);
+        part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns, readers_of_part);
     if (!skip_index_res)
         return nullptr;
     auto res = std::make_shared<MergeTreeIndexReadResult>();

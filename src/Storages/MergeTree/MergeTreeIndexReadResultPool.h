@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/SharedMutex.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
@@ -28,14 +29,9 @@ struct SkipIndexReadInput;
 /// of the part one after another and evaluates the indexes for each, so that a task does not open the index streams again.
 struct SkipIndexReadersOfPart
 {
-    struct Index
-    {
-        std::unique_ptr<MergeTreeIndexReader> reader;
-        /// The part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized): later
-        /// tasks skip it without looking for the file again.
-        bool absent = false;
-    };
-    std::unordered_map<String, Index> indexes;
+    /// A null reader: the part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized),
+    /// later tasks skip it without looking for the file again.
+    UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> readers;
 };
 
 struct SkipIndexReadResult
@@ -92,15 +88,14 @@ public:
         ContextPtr context_,
         LoggerPtr log_);
 
-    /// `for_task`: the input is the ranges of one read task, not those of the part. `readers_of_part`: the readers to
-    /// evaluate the indexes with, created over the whole part when missing.
+    /// `readers_of_part`: given when the input is the ranges of one read task, not those of the part, with the readers
+    /// kept by the previous tasks of the part.
     SkipIndexReadResultPtr read(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const SkipIndexReadInput & input,
         const StorageMetadataPtr & metadata_snapshot,
         const NameSet & all_updated_columns,
         const NameSet & value_updated_columns,
-        bool for_task = false,
         SkipIndexReadersOfPart * readers_of_part = nullptr);
 
     /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
