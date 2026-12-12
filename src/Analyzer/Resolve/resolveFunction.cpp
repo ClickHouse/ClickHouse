@@ -1805,7 +1805,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
     bool is_special_function_in = false;
     bool is_special_function_dict_get = false;
-    bool is_special_function_assign_centroid = false;
+    std::optional<size_t> dictionary_name_position;
     bool is_special_function_join_get = false;
     bool is_special_function_exists = false;
     bool is_special_function_if = false;
@@ -1815,7 +1815,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     {
         is_special_function_in = isNameOfInFunction(function_name);
         is_special_function_dict_get = functionIsDictGet(function_name);
-        is_special_function_assign_centroid = function_name == "assignCentroid";
+        dictionary_name_position = getDictionaryNameArgumentPosition(function_name);
         is_special_function_join_get = functionIsJoinGet(function_name);
         is_special_function_exists = function_name == "exists";
         is_special_function_if = function_name == "if";
@@ -2553,9 +2553,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     /// Not on a secondary query for `joinGet`: its column and set names must match the sender's, which can be an older server.
     const bool bind_join_get_name = is_special_function_join_get && (function_name == "joinGet" || function_name == "joinGetOrNull")
         && scope.context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY;
-    if (is_special_function_dict_get || is_special_function_assign_centroid || bind_join_get_name)
+    if (dictionary_name_position || bind_join_get_name)
     {
-        const size_t name_position = is_special_function_assign_centroid ? 1 : 0;
+        const size_t name_position = dictionary_name_position.value_or(0);
         auto & arguments = function_node_ptr->getArguments().getNodes();
         if (name_position < arguments.size())
         {

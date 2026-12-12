@@ -59,6 +59,13 @@ public:
         }
     }
 
+    /// Only a new definition, never replayed stored metadata, qualifies the dictionary name of `assignCentroid`,
+    /// and only when no lambda of the definition can have that name.
+    void setIsNewDefinition(bool value, const IAST & definition)
+    {
+        qualify_assign_centroid = value && !mayResolveToLambda(definition, "assignCentroid");
+    }
+
     void visitDDL(ASTPtr & ast) const
     {
         visitDDLWithParent(nullptr, ast);
@@ -156,6 +163,7 @@ private:
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
+    bool qualify_assign_centroid = false;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -458,6 +466,7 @@ private:
     {
         bool is_operator_in = functionIsInOrGlobalInOperator(function.name);
         bool is_dict_get = functionIsDictGet(function.name);
+        auto dictionary_name_position = getDictionaryNameArgumentPosition(function.name);
 
         for (auto & child : function.children)
         {
@@ -465,7 +474,9 @@ private:
             {
                 for (size_t i = 0; i < child->children.size(); ++i)
                 {
-                    if (is_dict_get && i == 0)
+                    /// An aliased literal may also be read through its alias as a plain string.
+                    bool is_assign_centroid_name = qualify_assign_centroid && child->children[i]->as<ASTLiteral>() && child->children[i]->tryGetAlias().empty();
+                    if (dictionary_name_position == i && (is_dict_get || is_assign_centroid_name))
                     {
                         if (auto * identifier = child->children[i]->as<ASTIdentifier>())
                         {
@@ -489,7 +500,11 @@ private:
                                 continue;
 
                             auto dictionary_name = literal_value.safeGet<String>();
-                            auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(dictionary_name, context);
+                            /// Unlike `dictGet`, `assignCentroid` is not validated against the current database, so it binds to `database_name`.
+                            const auto & loader = context->getExternalDictionariesLoader();
+                            auto qualified_dictionary_name = is_dict_get
+                                ? loader.qualifyDictionaryNameWithDatabase(dictionary_name, context)
+                                : loader.qualifyDictionaryNameWithDatabase(dictionary_name, database_name);
                             literal_value = qualified_dictionary_name.getFullName();
                         }
                     }
