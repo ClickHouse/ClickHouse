@@ -2,9 +2,7 @@
 
 #include <Common/CacheBase.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
-#include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/Stopwatch.h>
 
@@ -123,8 +121,6 @@ public:
         double size_ratio)
         : Base(cache_policy, size_in_bytes_metric, count_metric, max_size_in_bytes, /*max_count=*/0, size_ratio)
     {
-        /// Shared by all queries, see `CacheBase::markServerOwned`.
-        markServerOwned();
     }
 };
 
@@ -151,22 +147,20 @@ ROCKSDB_NAMESPACE::Status UniqueKeyIndexCache::Insert(
     const ROCKSDB_NAMESPACE::Slice & /*compressed*/,
     ROCKSDB_NAMESPACE::CompressionType /*type*/)
 {
-    LockMemoryExceptionInThread rocksdb_callbacks_must_not_throw(VariableContext::Global);
-    const UInt128 hashed_key = hashKey(key);
     auto entry = std::make_shared<UniqueKeyIndexCacheEntry>();
     entry->obj = obj;
     entry->helper = helper;
     entry->charge = charge;
 
     Stopwatch insert_watch;
-    backing->set(hashed_key, entry);
+    backing->set(hashKey(key), entry);
     ProfileEvents::increment(
         ProfileEvents::UniqueKeyIndexCacheLookupMicroseconds,
         insert_watch.elapsedMicroseconds());
 
     if (handle)
     {
-        auto * pin = new HandlePin{entry, hashed_key};
+        auto * pin = new HandlePin{entry, hashKey(key)};
         *handle = fromPin(pin);
     }
 
@@ -203,7 +197,6 @@ UniqueKeyIndexCache::Lookup(
     Priority /*priority*/,
     ROCKSDB_NAMESPACE::Statistics * /*stats*/)
 {
-    LockMemoryExceptionInThread rocksdb_callbacks_must_not_throw(VariableContext::Global);
     Stopwatch lookup_watch;
     auto entry = backing->get(hashKey(key));
     ProfileEvents::increment(
@@ -232,7 +225,6 @@ bool UniqueKeyIndexCache::Release(Handle * handle, bool erase_if_last_ref)
 {
     if (!handle)
         return false;
-    LockMemoryExceptionInThread rocksdb_callbacks_must_not_throw(VariableContext::Global);
     auto * pin = asPin(handle);
 
     /// Identity-aware "last reference" erase per the rocksdb::Cache::Release
@@ -252,11 +244,7 @@ bool UniqueKeyIndexCache::Release(Handle * handle, bool erase_if_last_ref)
                 return v == pin->entry && pin->entry.use_count() == 3;
             });
     }
-    {
-        /// The last pin of an entry evicted while pinned frees its block, which is the server's.
-        ServerOwnedMemoryScope freed_as_the_servers;
-        delete pin;
-    }
+    delete pin;
     return erased;
 }
 
@@ -267,7 +255,6 @@ ROCKSDB_NAMESPACE::Cache::ObjectPtr UniqueKeyIndexCache::Value(Handle * handle)
 
 void UniqueKeyIndexCache::Erase(const ROCKSDB_NAMESPACE::Slice & key)
 {
-    LockMemoryExceptionInThread rocksdb_callbacks_must_not_throw(VariableContext::Global);
     backing->remove(hashKey(key));
 }
 
@@ -278,7 +265,6 @@ uint64_t UniqueKeyIndexCache::NewId()
 
 void UniqueKeyIndexCache::SetCapacity(size_t capacity)
 {
-    LockMemoryExceptionInThread rocksdb_callbacks_must_not_throw(VariableContext::Global);
     backing->setMaxSizeInBytes(capacity);
 }
 
@@ -356,7 +342,6 @@ void UniqueKeyIndexCache::ApplyToHandle(
 
 void UniqueKeyIndexCache::EraseUnRefEntries()
 {
-    LockMemoryExceptionInThread rocksdb_callbacks_must_not_throw(VariableContext::Global);
     backing->clear();
 }
 

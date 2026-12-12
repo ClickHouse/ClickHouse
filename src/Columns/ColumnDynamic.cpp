@@ -18,12 +18,8 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Processors/Transforms/ColumnGathererTransform.h>
 #include <Common/Arena.h>
-#include <Common/HashTable/Hash.h>
-#include <Common/PODArray.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -31,7 +27,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
-    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int PARAMETER_OUT_OF_BOUND;
 }
@@ -60,6 +55,13 @@ void sortAndKeepTop(Container & container, size_t limit, Compare compare)
     std::sort(container.begin(), container.end(), compare);
 }
 
+/// Static default format settings to avoid creating it every time.
+const FormatSettings & getFormatSettings()
+{
+    static const FormatSettings settings;
+    return settings;
+}
+
 }
 
 /// Shared variant will contain String values but we cannot use usual String type
@@ -80,12 +82,7 @@ ColumnDynamic::ColumnDynamic(size_t max_dynamic_types_) : max_dynamic_types(max_
 ColumnDynamic::ColumnDynamic(
     MutableColumnPtr variant_column_, const DataTypePtr & variant_type_, size_t max_dynamic_types_, size_t global_max_dynamic_types_, const StatisticsPtr & statistics_)
     : variant_column(std::move(variant_column_))
-    /// Use the const overload of `WrappedPtr::get` so this constructor can be reached from
-    /// `ColumnDynamic::create(const ColumnPtr &, ...)` with shared inputs (where the non-const
-    /// `WrappedPtr::get` would `chassert(use_count() == 1)` via `assumeMutableRef`). The cached
-    /// `variant_column_ptr` is used for read access in immutable mode; mutating operations
-    /// require going through `IColumn::mutate`, which deep-clones the variant column first.
-    , variant_column_ptr(assert_cast<ColumnVariant *>(const_cast<IColumn *>(std::as_const(variant_column).get())))
+    , variant_column_ptr(assert_cast<ColumnVariant *>(variant_column.get()))
     , max_dynamic_types(max_dynamic_types_)
     , global_max_dynamic_types(global_max_dynamic_types_)
     , statistics(statistics_)
@@ -96,12 +93,7 @@ ColumnDynamic::ColumnDynamic(
 ColumnDynamic::ColumnDynamic(
     MutableColumnPtr variant_column_, const VariantInfo & variant_info_, size_t max_dynamic_types_, size_t global_max_dynamic_types_, const StatisticsPtr & statistics_)
     : variant_column(std::move(variant_column_))
-    /// Use the const overload of `WrappedPtr::get` so this constructor can be reached from
-    /// `ColumnDynamic::create(const ColumnPtr &, ...)` with shared inputs (where the non-const
-    /// `WrappedPtr::get` would `chassert(use_count() == 1)` via `assumeMutableRef`). The cached
-    /// `variant_column_ptr` is used for read access in immutable mode; mutating operations
-    /// require going through `IColumn::mutate`, which deep-clones the variant column first.
-    , variant_column_ptr(assert_cast<ColumnVariant *>(const_cast<IColumn *>(std::as_const(variant_column).get())))
+    , variant_column_ptr(assert_cast<ColumnVariant *>(variant_column.get()))
     , variant_info(variant_info_)
     , max_dynamic_types(max_dynamic_types_)
     , global_max_dynamic_types(global_max_dynamic_types_)
@@ -296,9 +288,17 @@ void ColumnDynamic::insert(const Field & x)
     {
         /// We reached maximum number of variants and couldn't add new variant.
         /// In this case we add the value of this new variant into special shared variant.
-        auto tmp_column = field_data_type->createColumn();
-        tmp_column->insert(x);
-        insertValueIntoSharedVariant(*tmp_column, field_data_type, field_data_type_name, 0);
+        /// We store values in shared variant in binary form with binary encoded type.
+        auto & shared_variant = getSharedVariant();
+        auto & chars = shared_variant.getChars();
+        {
+            WriteBufferFromVector<ColumnString::Chars> value_buf(chars, AppendModeTag());
+            encodeDataType(field_data_type, value_buf);
+            getVariantSerialization(field_data_type, field_data_type_name)->serializeBinary(x, value_buf, getFormatSettings());
+        }
+        shared_variant.getOffsets().push_back(chars.size());
+        variant_col.getLocalDiscriminators().push_back(variant_col.localDiscriminatorByGlobal(shared_variant_discr));
+        variant_col.getOffsets().push_back(shared_variant.size() - 1);
     }
 }
 
@@ -318,9 +318,6 @@ Field ColumnDynamic::operator[](size_t n) const
 
 void ColumnDynamic::get(size_t n, Field & res) const
 {
-    /// Object, Dynamic and Variant values nest into each other to a depth that comes from the data, not from the declared type.
-    checkStackSize();
-
     const auto & variant_col = getVariantColumn();
     /// Check if value is not in shared variant.
     if (variant_col.globalDiscriminatorAt(n) != getSharedVariantDiscriminator())
@@ -336,11 +333,7 @@ void ColumnDynamic::get(size_t n, Field & res) const
     auto value_data = shared_variant.getDataAt(variant_col.offsetAt(n));
     ReadBufferFromMemory buf(value_data);
     auto type = decodeDataType(buf);
-    auto tmp_column = type->createColumn();
-    type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
-    tmp_column->get(0, res);
-    if (!res.isNull())
-        res = convertFieldToType(res, *type);
+    type->getDefaultSerialization()->deserializeBinary(res, buf, getFormatSettings());
 }
 
 void ColumnDynamic::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const
@@ -373,7 +366,7 @@ void ColumnDynamic::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t
     ReadBufferFromMemory buf(value_data);
     auto type = decodeDataType(buf);
     const auto col = type->createColumn();
-    type->getDefaultSerialization()->deserializeBinary(*col, buf, getDefaultFormatSettings());
+    type->getDefaultSerialization()->deserializeBinary(*col, buf, getFormatSettings());
     col->getValueNameImpl(name_buf, 0, options);
 }
 
@@ -413,10 +406,10 @@ void ColumnDynamic::doInsertFrom(const IColumn & src_, size_t n)
         auto type_name = type->getName();
         /// Check if we have this variant and deserialize value into variant from shared variant data.
         if (auto it = variant_info.variant_name_to_discriminator.find(type_name); it != variant_info.variant_name_to_discriminator.end())
-            variant_col.deserializeBinaryIntoVariant(it->second, getVariantSerialization(type, type_name), buf, getDefaultFormatSettings());
+            variant_col.deserializeBinaryIntoVariant(it->second, getVariantSerialization(type, type_name), buf, getFormatSettings());
         /// Try to add a new variant if there are available slots.
         else if (addNewVariant(type, type_name))
-            variant_col.deserializeBinaryIntoVariant(variant_info.variant_name_to_discriminator[type_name], getVariantSerialization(type, type_name), buf, getDefaultFormatSettings());
+            variant_col.deserializeBinaryIntoVariant(variant_info.variant_name_to_discriminator[type_name], getVariantSerialization(type, type_name), buf, getFormatSettings());
         /// Otherwise just insert it into our shared variant.
         else
             variant_col.insertIntoVariantFrom(getSharedVariantDiscriminator(), src_shared_variant, src_offset);
@@ -525,7 +518,7 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
                 {
                     auto local_discr = variant_col.localDiscriminatorByGlobal(it->second);
                     auto & variant = variant_col.getVariantByLocalDiscriminator(local_discr);
-                    getVariantSerialization(type, type_name)->deserializeBinary(variant, buf, getDefaultFormatSettings());
+                    getVariantSerialization(type, type_name)->deserializeBinary(variant, buf, getFormatSettings());
                     /// Local discriminators were already filled in ColumnVariant::insertRangeFrom and this row should contain
                     /// shared_variant_local_discr. Change it to local discriminator of the found variant and update offsets.
                     local_discriminators[prev_size + i] = local_discr;
@@ -537,7 +530,7 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
                 {
                     auto local_discr = variant_col.localDiscriminatorByGlobal(variant_info.variant_name_to_discriminator[type_name]);
                     auto & variant = variant_col.getVariantByLocalDiscriminator(local_discr);
-                    getVariantSerialization(type, type_name)->deserializeBinary(variant, buf, getDefaultFormatSettings());
+                    getVariantSerialization(type, type_name)->deserializeBinary(variant, buf, getFormatSettings());
                     local_discriminators[prev_size + i] = local_discr;
                     offsets[prev_size + i] = variant.size() - 1;
                 }
@@ -613,6 +606,8 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
 
     /// Iterate over the range and perform insertion.
     const auto & src_variant_column = dynamic_src.getVariantColumn();
+    const auto & src_local_discriminators = src_variant_column.getLocalDiscriminators();
+    const auto & src_offsets = src_variant_column.getOffsets();
     const auto & src_variant_columns = src_variant_column.getVariants();
     const auto src_shared_variant_discr = dynamic_src.getSharedVariantDiscriminator();
     const auto src_shared_variant_local_discr = src_variant_column.localDiscriminatorByGlobal(src_shared_variant_discr);
@@ -621,9 +616,6 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
     local_discriminators.reserve(local_discriminators.size() + length);
     auto & offsets = variant_col.getOffsets();
     offsets.reserve(offsets.size() + length);
-    /// The spans of the source are taken after the reservation, so they stay valid if the source is this column.
-    auto src_local_discriminators = src_variant_column.getLocalDiscriminators();
-    auto src_offsets = src_variant_column.getOffsets();
     auto & variant_columns = variant_col.getVariants();
     const auto shared_variant_discr = getSharedVariantDiscriminator();
     const auto shared_variant_local_discr = variant_col.localDiscriminatorByGlobal(shared_variant_discr);
@@ -652,7 +644,7 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
                 if (auto it = variant_info.variant_name_to_discriminator.find(type_name); it != variant_info.variant_name_to_discriminator.end())
                 {
                     auto local_discr = variant_col.localDiscriminatorByGlobal(it->second);
-                    getVariantSerialization(type, type_name)->deserializeBinary(*variant_columns[local_discr], buf, getDefaultFormatSettings());
+                    getVariantSerialization(type, type_name)->deserializeBinary(*variant_columns[local_discr], buf, getFormatSettings());
                     local_discriminators.push_back(local_discr);
                     offsets.push_back(variant_columns[local_discr]->size() - 1);
                 }
@@ -733,7 +725,7 @@ void ColumnDynamic::doInsertManyFrom(const IColumn & src_, size_t position, size
             /// Deserialize value into temporary column and use it in insertManyIntoVariantFrom.
             auto tmp_column = type->createColumn();
             tmp_column->reserve(1);
-            getVariantSerialization(type, type_name)->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
+            getVariantSerialization(type, type_name)->deserializeBinary(*tmp_column, buf, getFormatSettings());
             variant_col.insertManyIntoVariantFrom(it->second, *tmp_column, 0, length);
         }
         /// Try to add a new variant if there are available slots.
@@ -741,7 +733,7 @@ void ColumnDynamic::doInsertManyFrom(const IColumn & src_, size_t position, size
         {
             auto tmp_column = type->createColumn();
             tmp_column->reserve(1);
-            getVariantSerialization(type, type_name)->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
+            getVariantSerialization(type, type_name)->deserializeBinary(*tmp_column, buf, getFormatSettings());
             variant_col.insertManyIntoVariantFrom(variant_info.variant_name_to_discriminator[type_name], *tmp_column, 0, length);
         }
         /// Otherwise just insert it into our shared variant.
@@ -764,7 +756,7 @@ void ColumnDynamic::doInsertManyFrom(const IColumn & src_, size_t position, size
     /// We need to insert single value, try to add only corresponding variant.
     if (src_global_discr == ColumnVariant::NULL_DISCRIMINATOR)
     {
-        insertManyDefaults(length);
+        insertDefault();
         return;
     }
 
@@ -810,7 +802,7 @@ void ColumnDynamic::serializeValueIntoSharedVariant(
     {
         WriteBufferFromVector<ColumnString::Chars> value_buf(chars, AppendModeTag());
         encodeDataType(type, value_buf);
-        serialization->serializeBinary(src, n, value_buf, getDefaultFormatSettings());
+        serialization->serializeBinary(src, n, value_buf, getFormatSettings());
     }
     shared_variant.getOffsets().push_back(chars.size());
 }
@@ -843,7 +835,7 @@ std::string_view ColumnDynamic::serializeValueIntoArena(size_t n, Arena & arena,
     {
         const auto & variant_type = assert_cast<const DataTypeVariant &>(*variant_info.variant_type).getVariant(discr);
         encodeDataType(variant_type, buf);
-        variant_type->getDefaultSerialization()->serializeBinary(variant_col.getVariantByGlobalDiscriminator(discr), variant_col.offsetAt(n), buf, getDefaultFormatSettings());
+        variant_type->getDefaultSerialization()->serializeBinary(variant_col.getVariantByGlobalDiscriminator(discr), variant_col.offsetAt(n), buf, getFormatSettings());
         type_and_value = buf.str();
     }
 
@@ -884,32 +876,34 @@ void ColumnDynamic::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn
     auto it = variant_info.variant_name_to_discriminator.find(variant_name);
     if (it != variant_info.variant_name_to_discriminator.end())
     {
-        variant_col.deserializeBinaryIntoVariant(it->second, getVariantSerialization(variant_type, variant_name), buf, getDefaultFormatSettings());
+        variant_col.deserializeBinaryIntoVariant(it->second, getVariantSerialization(variant_type, variant_name), buf, getFormatSettings());
     }
     /// If we don't have such variant, try to add it.
     else if (likely(addNewVariant(variant_type)))
     {
         auto discr = variant_info.variant_name_to_discriminator[variant_name];
-        variant_col.deserializeBinaryIntoVariant(discr, getVariantSerialization(variant_type, variant_name), buf, getDefaultFormatSettings());
+        variant_col.deserializeBinaryIntoVariant(discr, getVariantSerialization(variant_type, variant_name), buf, getFormatSettings());
     }
     /// Otherwise insert this value into shared variant.
     else
     {
-        /// The payload is stored as is; the value is decoded only to check that it takes the whole declared size.
-        auto tmp_column = variant_type->createColumn();
-        getVariantSerialization(variant_type, variant_name)->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
         auto & shared_variant = getSharedVariant();
         shared_variant.insertData(type_and_value.data(), type_and_value.size());
         variant_col.getLocalDiscriminators().push_back(variant_col.localDiscriminatorByGlobal(getSharedVariantDiscriminator()));
         variant_col.getOffsets().push_back(shared_variant.size() - 1);
     }
+}
 
-    if (!buf.eof())
-        throw Exception(
-            ErrorCodes::INCORRECT_DATA,
-            "Extra bytes ({}) found after deserializing a value of type {} of Dynamic column",
-            buf.available(),
-            variant_name);
+void ColumnDynamic::skipSerializedInArena(ReadBuffer & in) const
+{
+    UInt8 null_bit = 0;
+    readBinaryLittleEndian<UInt8>(null_bit, in);
+    if (null_bit)
+        return;
+
+    size_t type_and_value_size = 0;
+    readBinaryLittleEndian<size_t>(type_and_value_size, in);
+    in.ignore(type_and_value_size);
 }
 
 void ColumnDynamic::updateHashWithValue(size_t n, SipHash & hash) const
@@ -933,271 +927,21 @@ void ColumnDynamic::updateHashWithValue(size_t n, SipHash & hash) const
         auto value = getSharedVariant().getDataAt(variant_col.offsetAt(n));
         ReadBufferFromMemory buf(value);
         auto type = decodeDataType(buf);
-        updateHashWithTypeName(hash, type->getName());
+        hash.update(type->getName());
         auto tmp_column = type->createColumn();
-        type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
+        type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getFormatSettings());
         tmp_column->updateHashWithValue(0, hash);
         return;
     }
 
-    updateHashWithTypeName(hash, variant_info.variant_names[discr]);
+    hash.update(variant_info.variant_names[discr]);
     variant_col.getVariantByGlobalDiscriminator(discr).updateHashWithValue(variant_col.offsetAt(n), hash);
-}
-
-void ColumnDynamic::updateHashWithTypeName(SipHash & hash, std::string_view type_name)
-{
-    hash.update(UInt8(0));
-    hash.update(type_name.size());
-    hash.update(type_name);
 }
 
 void ColumnDynamic::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const
 {
     checkStackSize();
-
-    /// A discriminator depends on which types the column holds, so the hash must identify a type by its name.
-    /// To hash each name once instead of once per row, a row hashes the index of its type in `types_in_range`
-    /// (types in order of first appearance in the range), and then each type hashes its name and its values.
-    const auto & variant_col = getVariantColumn();
-    const auto & local_discriminators = variant_col.getLocalDiscriminators();
-    const auto & offsets = variant_col.getOffsets();
-
-    struct TypeInRange
-    {
-        ColumnVariant::Discriminator local_discr;
-        /// The values of a type in a row range are contiguous in its variant column.
-        size_t first_offset;
-        size_t count = 0;
-    };
-    VectorWithMemoryTracking<TypeInRange> types_in_range;
-    VectorWithMemoryTracking<ColumnVariant::Discriminator> type_index_by_local_discr(
-        variant_col.getNumVariants(), ColumnVariant::NULL_DISCRIMINATOR);
-
-    for (size_t i = begin; i < end; ++i)
-    {
-        const auto local_discr = local_discriminators[i];
-        if (local_discr == ColumnVariant::NULL_DISCRIMINATOR)
-        {
-            hash.update(local_discr);
-            continue;
-        }
-
-        auto & type_index = type_index_by_local_discr[local_discr];
-        if (type_index == ColumnVariant::NULL_DISCRIMINATOR)
-        {
-            type_index = static_cast<ColumnVariant::Discriminator>(types_in_range.size());
-            types_in_range.push_back({.local_discr = local_discr, .first_offset = offsets[i]});
-        }
-
-        hash.update(type_index);
-        ++types_in_range[type_index].count;
-    }
-
-    for (const auto & type : types_in_range)
-    {
-        updateHashWithTypeName(hash, variant_info.variant_names[variant_col.globalDiscriminatorByLocal(type.local_discr)]);
-        variant_col.getVariantByLocalDiscriminator(type.local_discr).updateHashWithValueRange(
-            type.first_offset, type.first_offset + type.count, hash);
-    }
-}
-
-namespace
-{
-
-/// A `Dynamic` binary value starts with its binary encoded type, and one batch holds few distinct
-/// types, so values are grouped by that prefix. Decoding is deterministic in those bytes and the
-/// encoding is prefix-free, so an equal prefix means the same type and the same prefix length.
-struct SharedValueTypeGroup
-{
-    std::string_view prefix;
-    DataTypePtr type;
-    /// Null for `Nothing`, which is a serialized NULL and carries no value bytes.
-    SerializationPtr serialization;
-    size_t count = 0;
-    /// Start of this group's slice of the value order built when the batch is not single-typed.
-    size_t offset = 0;
-};
-
-/// Index of the group `value` belongs to, or `groups.size()` if it starts a new one. Runs of one
-/// type are the common case, so `hint` (the previous match) is tried before the scan.
-size_t findSharedValueTypeGroup(const VectorWithMemoryTracking<SharedValueTypeGroup> & groups, std::string_view value, size_t hint)
-{
-    if (hint < groups.size() && value.starts_with(groups[hint].prefix))
-        return hint;
-
-    for (size_t i = 0; i < groups.size(); ++i)
-    {
-        if (value.starts_with(groups[i].prefix))
-            return i;
-    }
-
-    return groups.size();
-}
-
-/// `buf` is hoisted out of the caller's loop and re-pointed at each value: constructing one read
-/// buffer per value is a measurable share of the cost once the temporary column is out of the way.
-void deserializeSharedValueBody(
-    IColumn & column, const ISerialization & serialization, ReadBufferFromMemory & buf, std::string_view value, size_t prefix_size)
-{
-    /// `ReadBuffer::set` is the external-buffer variant and leaves the working buffer empty; this needs
-    /// the plain re-point, so the base overload is named explicitly.
-    buf.BufferBase::set(const_cast<char *>(value.data()) + prefix_size, value.size() - prefix_size, 0);
-    serialization.deserializeBinary(column, buf, getDefaultFormatSettings());
-}
-
-template <typename GetValue>
-void hashSharedValuesImpl(GetValue && get_value, size_t count, UInt32 * hash_out)
-{
-    if (count == 0)
-        return;
-
-    VectorWithMemoryTracking<SharedValueTypeGroup> groups;
-    size_t hint = 0;
-    for (size_t i = 0; i < count; ++i)
-    {
-        const std::string_view value = get_value(i);
-        const size_t group_index = findSharedValueTypeGroup(groups, value, hint);
-        if (group_index == groups.size())
-        {
-            ReadBufferFromMemory buf(value);
-            auto type = decodeDataType(buf);
-            auto serialization = isNothing(type) ? nullptr : type->getDefaultSerialization();
-            groups.push_back(SharedValueTypeGroup{value.substr(0, buf.count()), std::move(type), std::move(serialization), 0, 0});
-        }
-
-        hint = group_index;
-        ++groups[group_index].count;
-    }
-
-    if (groups.size() == 1)
-    {
-        /// The whole batch is one type, so it deserializes in place and hashes straight into
-        /// `hash_out`: no per-value group index, no reordering, no scratch hash buffer.
-        const auto & group = groups.front();
-        if (!group.serialization)
-        {
-            /// A serialized NULL has no value bytes, so it hashes as the bare seed.
-            std::fill(hash_out, hash_out + count, WEAK_HASH32_INITIAL_VALUE);
-            return;
-        }
-
-        /// Hash the decoded values, not their serialized blobs, so they match the same values stored typed.
-        auto column = group.type->createColumn();
-        column->reserve(count);
-        ReadBufferFromMemory value_buf("", 0);
-        for (size_t i = 0; i < count; ++i)
-            deserializeSharedValueBody(*column, *group.serialization, value_buf, get_value(i), group.prefix.size());
-
-        column->computeHashInto(0, count, hash_out, /*initial=*/true);
-        return;
-    }
-
-    /// Counting sort of the value indices by group, so each group's values are visited contiguously.
-    size_t offset = 0;
-    for (auto & group : groups)
-    {
-        group.offset = offset;
-        offset += group.count;
-    }
-
-    PODArray<UInt64> cursor(groups.size());
-    for (size_t g = 0; g < groups.size(); ++g)
-        cursor[g] = groups[g].offset;
-
-    PODArray<UInt64> order(count);
-    hint = 0;
-    for (size_t i = 0; i < count; ++i)
-    {
-        hint = findSharedValueTypeGroup(groups, get_value(i), hint);
-        order[cursor[hint]++] = i;
-    }
-
-    PaddedPODArray<UInt32> group_hash;
-    for (const auto & group : groups)
-    {
-        const UInt64 * group_order = order.data() + group.offset;
-
-        if (!group.serialization)
-        {
-            for (size_t k = 0; k < group.count; ++k)
-                hash_out[group_order[k]] = WEAK_HASH32_INITIAL_VALUE;
-            continue;
-        }
-
-        auto column = group.type->createColumn();
-        column->reserve(group.count);
-        ReadBufferFromMemory value_buf("", 0);
-        for (size_t k = 0; k < group.count; ++k)
-            deserializeSharedValueBody(*column, *group.serialization, value_buf, get_value(group_order[k]), group.prefix.size());
-
-        group_hash.resize(group.count);
-        column->computeHashInto(0, group.count, group_hash.data(), /*initial=*/true);
-        for (size_t k = 0; k < group.count; ++k)
-            hash_out[group_order[k]] = group_hash[k];
-    }
-}
-
-}
-
-void ColumnDynamic::hashSharedValues(const ColumnString & values, size_t first, size_t count, UInt32 * hash_out)
-{
-    hashSharedValuesImpl([&](size_t i) { return values.getDataAt(first + i); }, count, hash_out);
-}
-
-void ColumnDynamic::hashSharedValues(const ColumnString & values, const UInt64 * value_indices, size_t count, UInt32 * hash_out)
-{
-    hashSharedValuesImpl([&](size_t i) { return values.getDataAt(value_indices[i]); }, count, hash_out);
-}
-
-void ColumnDynamic::computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const
-{
-    checkStackSize();
-
-    /// A value must hash the same whether it sits in a typed variant or the shared variant. Typed rows
-    /// are already correct via `ColumnVariant`; only shared rows need decoding to the typed leaf hash.
-    const auto & variant_col = getVariantColumn();
-    const auto & shared_variant = getSharedVariant();
-    if (shared_variant.empty())
-    {
-        variant_col.computeHashInto(row_begin, row_end, hash_out, initial);
-        return;
-    }
-
-    const size_t n = row_end - row_begin;
-    PaddedPODArray<UInt32> value_hash(n);
-    variant_col.computeHashInto(row_begin, row_end, value_hash.data(), /*initial=*/true);
-
-    /// Gather the rows served from the shared variant and rehash them from the typed leaf value.
-    const auto shared_discr = getSharedVariantDiscriminator();
-    PODArray<UInt64> shared_value_indices;
-    PODArray<UInt64> shared_rows;
-    for (size_t i = 0; i < n; ++i)
-    {
-        const size_t row = row_begin + i;
-        if (variant_col.globalDiscriminatorAt(row) == shared_discr)
-        {
-            shared_value_indices.push_back(variant_col.offsetAt(row));
-            shared_rows.push_back(i);
-        }
-    }
-
-    if (!shared_rows.empty())
-    {
-        PODArray<UInt32> shared_hash(shared_rows.size());
-        hashSharedValues(shared_variant, shared_value_indices.data(), shared_rows.size(), shared_hash.data());
-        for (size_t k = 0; k < shared_rows.size(); ++k)
-            value_hash[shared_rows[k]] = shared_hash[k];
-    }
-
-    if (initial)
-    {
-        memcpy(hash_out, value_hash.data(), n * sizeof(UInt32));
-    }
-    else
-    {
-        for (size_t i = 0; i < n; ++i)
-            hash_out[i] = combineWeakHash32(value_hash[i], hash_out[i]);
-    }
+    variant_column_ptr->updateHashWithValueRange(begin, end, hash);
 }
 
 int ColumnDynamic::compareSerializedValues(std::string_view lhs, std::string_view rhs, int nan_direction_hint)
@@ -1236,8 +980,8 @@ int ColumnDynamic::compareSerializedValues(std::string_view lhs, std::string_vie
     /// temporary column of the concrete type.
     auto tmp_column = left_data_type->createColumn();
     const auto & serialization = left_data_type->getDefaultSerialization();
-    serialization->deserializeBinary(*tmp_column, buf_left, getDefaultFormatSettings());
-    serialization->deserializeBinary(*tmp_column, buf_right, getDefaultFormatSettings());
+    serialization->deserializeBinary(*tmp_column, buf_left, getFormatSettings());
+    serialization->deserializeBinary(*tmp_column, buf_right, getFormatSettings());
     return tmp_column->compareAt(0, 1, *tmp_column, nan_direction_hint);
 }
 
@@ -1291,7 +1035,7 @@ int ColumnDynamic::doCompareAt(size_t n, size_t m, const IColumn & rhs, int nan_
         /// We have left value serialized in binary format, we need to
         /// create temporary column, insert the value into it and compare.
         auto tmp_column = left_data_type->createColumn();
-        left_data_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf_left, getDefaultFormatSettings());
+        left_data_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf_left, getFormatSettings());
         return tmp_column->compareAt(
             0, right_variant.offsetAt(m), right_variant.getVariantByGlobalDiscriminator(right_discr), nan_direction_hint);
     }
@@ -1312,7 +1056,7 @@ int ColumnDynamic::doCompareAt(size_t n, size_t m, const IColumn & rhs, int nan_
         /// We have right value serialized in binary format, we need to
         /// create temporary column, insert the value into it and compare.
         auto tmp_column = right_data_type->createColumn();
-        right_data_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf_right, getDefaultFormatSettings());
+        right_data_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf_right, getFormatSettings());
         return left_variant.getVariantByGlobalDiscriminator(left_discr)
             .compareAt(left_variant.offsetAt(n), 0, *tmp_column, nan_direction_hint);
     }
@@ -1341,7 +1085,7 @@ struct ColumnDynamic::ComparatorBase
     {
     }
 
-    [[nodiscard]] ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
+    ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
     {
         return parent.compareAt(lhs, rhs, parent, nan_direction_hint);
     }
@@ -1381,13 +1125,6 @@ ColumnPtr ColumnDynamic::compress(bool force_compression) const
     return ColumnCompressed::create(size(), byte_size,
         [my_variant_compressed = std::move(variant_compressed), my_variant_info = variant_info, my_max_dynamic_types = max_dynamic_types, my_global_max_dynamic_types = global_max_dynamic_types, my_statistics = statistics]() mutable
         {
-            /// `decompress` returns a fresh `ColumnVariant`, so the top level is reused without a copy.
-            /// A variant branch whose compression was a no-op is still shared with the owner captured
-            /// in the `ColumnVariant` decompression callback (it runs once per read, so it cannot give
-            /// it up), and `IColumn::mutate` in `create` deep copies that branch. This is accepted on
-            /// purpose, for the same reason as in `ColumnObject::compress`: `ColumnDynamic` keeps raw
-            /// mutable access to its variants, so it cannot borrow a shared child, and aliasing it via
-            /// `assumeMutable` is exactly what the ownership checks in `IColumn::mutate` exist to catch.
             return ColumnDynamic::create(my_variant_compressed->decompress(), my_variant_info, my_max_dynamic_types, my_global_max_dynamic_types, my_statistics);
         });
 }
@@ -1397,7 +1134,7 @@ ColumnCheckpointPtr ColumnDynamic::getCheckpoint() const
     checkStackSize();
     UnorderedMapWithMemoryTracking<String, ColumnCheckpointPtr> variants_checkpoints;
     for (const auto & [name, discr] : variant_info.variant_name_to_discriminator)
-        variants_checkpoints[name] = getVariantColumn().getVariantByGlobalDiscriminator(discr).getCheckpoint();
+        variants_checkpoints[name] = variant_column_ptr->getVariantByGlobalDiscriminator(discr).getCheckpoint();
     return std::make_shared<DynamicColumnCheckpoint>(size(), variants_checkpoints);
 }
 
@@ -1411,9 +1148,9 @@ void ColumnDynamic::updateCheckpoint(ColumnCheckpoint & checkpoint) const
         auto it = variants_checkpoints.find(name);
         /// If column has new variants since last checkpoint create checkpoints for them.
         if (it == variants_checkpoints.end())
-            variants_checkpoints.emplace(name, getVariantColumn().getVariantByGlobalDiscriminator(discr).getCheckpoint());
+            variants_checkpoints.emplace(name, variant_column_ptr->getVariantByGlobalDiscriminator(discr).getCheckpoint());
         else
-            getVariantColumn().getVariantByGlobalDiscriminator(discr).updateCheckpoint(*it->second);
+            variant_column_ptr->getVariantByGlobalDiscriminator(discr).updateCheckpoint(*it->second);
     }
 
     checkpoint.size = size();
@@ -1479,7 +1216,7 @@ void ColumnDynamic::getAllTypeNamesInto(UnorderedSetWithMemoryTracking<String> &
     auto shared_variant_discr = getSharedVariantDiscriminator();
     for (size_t i = 0; i != variant_info.variant_names.size(); ++i)
     {
-        if (i != shared_variant_discr && !getVariantColumn().getVariantByGlobalDiscriminator(i).empty())
+        if (i != shared_variant_discr && !variant_column_ptr->getVariantByGlobalDiscriminator(i).empty())
             names.insert(variant_info.variant_names[i]);
     }
 
@@ -1490,19 +1227,6 @@ void ColumnDynamic::getAllTypeNamesInto(UnorderedSetWithMemoryTracking<String> &
         ReadBufferFromMemory buf(value);
         names.insert(decodeDataType(buf)->getName());
     }
-}
-
-namespace
-{
-
-const ColumnDynamic & getSourceDynamicColumn(const IColumn & source, const ColumnDynamic & column, std::string_view operation)
-{
-    const auto * source_dynamic = typeid_cast<const ColumnDynamic *>(&source);
-    if (!source_dynamic)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for {} of {} is not Dynamic, but {}", operation, column.getName(), source.getName());
-    return *source_dynamic;
-}
-
 }
 
 void ColumnDynamic::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor)
@@ -1563,7 +1287,7 @@ void ColumnDynamic::prepareVariantsForSquashing(const VectorWithMemoryTracking<C
     };
 
     for (const auto & source_column : source_columns)
-        add_variants(getSourceDynamicColumn(*source_column, *this, "squashing"));
+        add_variants(assert_cast<const ColumnDynamic &>(*source_column));
 
     /// Add variants from this dynamic column.
     add_variants(*this);
@@ -1674,8 +1398,7 @@ void ColumnDynamic::chooseDynamicStructureForMerge(const VectorWithMemoryTrackin
 
     for (const auto & source_column : source_columns)
     {
-        /// The remaining loops over `source_columns` rely on this check.
-        const auto & source_dynamic = getSourceDynamicColumn(*source_column, *this, "merge");
+        const auto & source_dynamic = assert_cast<const ColumnDynamic &>(*source_column);
         const auto & source_variant_column = source_dynamic.getVariantColumn();
         const auto & source_variant_info = source_dynamic.getVariantInfo();
         const auto & source_variants = assert_cast<const DataTypeVariant &>(*source_variant_info.variant_type).getVariants();
@@ -1785,7 +1508,7 @@ void ColumnDynamic::takeExactDynamicStructureFrom(const IColumn & source)
     if (!empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "takeExactDynamicStructureFrom should be called only on empty Dynamic column");
 
-    const auto & source_dynamic = getSourceDynamicColumn(source, *this, "dynamic structure");
+    const auto & source_dynamic = assert_cast<const ColumnDynamic &>(source);
     variant_column = source_dynamic.getVariantColumn().cloneEmpty();
     variant_column_ptr = assert_cast<ColumnVariant *>(variant_column.get());
     variant_info = source_dynamic.getVariantInfo();
@@ -1820,7 +1543,7 @@ ColumnDynamic::StatisticsPtr ColumnDynamic::getOrCalculateStatistics() const
 
     auto calculated_statistics = std::make_shared<Statistics>();
     for (const auto & [variant_name, discr] : variant_info.variant_name_to_discriminator)
-        calculated_statistics->variants_statistics[variant_name] = getVariantColumn().getVariantByGlobalDiscriminator(discr).size();
+        calculated_statistics->variants_statistics[variant_name] = variant_column_ptr->getVariantByGlobalDiscriminator(discr).size();
 
     const auto & shared_variant = getSharedVariant();
     for (size_t i = 0; i != shared_variant.size(); ++i)
@@ -1848,8 +1571,7 @@ void ColumnDynamic::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking
     UnorderedMapWithMemoryTracking<String, size_t> shared_variant_candidates;
     for (const auto & source_column : source_columns)
     {
-        /// The later loop over `source_columns` relies on this check.
-        const auto & source_dynamic = getSourceDynamicColumn(*source_column, *this, "statistics");
+        const auto & source_dynamic = assert_cast<const ColumnDynamic &>(*source_column);
         const auto & source_statistics = source_dynamic.getOrCalculateStatistics();
 
         /// For variant statistics: if the variant is in our dynamic structure, add directly;
@@ -1914,12 +1636,12 @@ void ColumnDynamic::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking
     }
 }
 
-void ColumnDynamic::applyNullMap(ColumnVector<UInt8>::ContainerView null_map)
+void ColumnDynamic::applyNullMap(const ColumnVector<UInt8>::Container & null_map)
 {
     variant_column_ptr->applyNullMap(null_map);
 }
 
-void ColumnDynamic::applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset)
+void ColumnDynamic::applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset)
 {
     if (offset + null_map.size() != size())
         throw Exception(

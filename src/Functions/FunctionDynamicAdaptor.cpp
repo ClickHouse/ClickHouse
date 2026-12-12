@@ -1,5 +1,4 @@
 #include <Functions/FunctionDynamicAdaptor.h>
-#include <Formats/FormatSettings.h>
 #include <Functions/TypeMismatchStrictness.h>
 #include <Functions/castNestedResult.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -15,8 +14,6 @@
 #include <Interpreters/Context.h>
 #include <IO/ReadBufferFromMemory.h>
 
-#include <optional>
-
 namespace DB
 {
 
@@ -31,7 +28,7 @@ namespace ErrorCodes
 /// unchanged (e.g. concat of one String arg), so `column` can alias a subcolumn of the source
 /// Dynamic's backing ColumnVariant; mutate() clones it when shared, unlike assumeMutable() which
 /// would expand the shared subcolumn in place and leave the source ColumnVariant malformed.
-static ColumnPtr expandColumnByFilter(ColumnPtr column, PaddedSpan<const UInt8> filter)
+static ColumnPtr expandColumnByFilter(ColumnPtr column, const PaddedPODArray<UInt8> & filter)
 {
     auto mutable_column = IColumn::mutate(std::move(column));
     mutable_column->expand(filter, false);
@@ -161,9 +158,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             return res;
         }
 
-        /// If result is Nullable(Nothing) or Nothing, just return column filled with NULLs/defaults.
-        /// Nothing can appear when the function is executed on an empty type (e.g. arrayElement on Array(Nothing)).
-        if (isNothingOrNullableNothing(nested_result_type))
+        /// If result is Nullable(Nothing), just return column filled with NULLs.
+        if (nested_result_type->onlyNull())
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(dynamic_column.size());
@@ -252,8 +248,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         }
         nested_result = nested_result->convertToFullColumnIfConst();
 
-        /// If result is Nullable(Nothing) or Nothing, just return column filled with NULLs/defaults.
-        if (isNothingOrNullableNothing(nested_result_type))
+        /// If result is Nullable(Nothing), just return column filled with NULLs.
+        if (nested_result_type->onlyNull())
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(dynamic_column.size());
@@ -304,7 +300,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         /// If the result of nested function is not Dynamic, we create Dynamic column with variant of this type.
         auto variant = nested_result;
         auto variant_type = nested_result_type;
-        std::optional<NullMapView> null_map_ptr;
+        const NullMap * null_map_ptr = nullptr;
         /// If the result of nested function is Nullable, we create a null-mask and use it during Dynamic column creation,
         /// also the nested column inside Nullable will be filtered by this mask (inside Dynamic we don't store default values in rows with NULLs).
         if (const auto & column_nullable = typeid_cast<const ColumnNullable *>(variant.get()))
@@ -330,7 +326,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
 
             variant = column_nullable->getNestedColumnPtr()->filter(nested_filter, size_hint);
             variant_type = removeNullable(nested_result_type);
-            null_map_ptr = null_map;
+            null_map_ptr = &null_map;
         }
 
         auto result = result_type->createColumn();
@@ -496,8 +492,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         }
         nested_result = nested_result->convertToFullColumnIfConst();
 
-        /// Append nullptr in case of only NULL or Nothing values, we will insert NULL for rows of this selector.
-        if (isNothingOrNullableNothing(nested_result_type))
+        /// Append nullptr in case of only NULL values, we will insert NULL for rows of this selector.
+        if (nested_result_type->onlyNull())
         {
             variants_results.emplace_back();
         }
@@ -543,16 +539,26 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeDryRunImpl(const ColumnsWithT
     return executeImpl(arguments, result_type, input_rows_count, true);
 }
 
-FunctionBaseDynamicAdaptor::FunctionBaseDynamicAdaptor(
-    std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver_, DataTypes arguments_, size_t dynamic_argument_index_)
-    : function_overload_resolver(function_overload_resolver_), arguments(arguments_), dynamic_argument_index(dynamic_argument_index_)
+FunctionBaseDynamicAdaptor::FunctionBaseDynamicAdaptor(std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver_, DataTypes arguments_) : function_overload_resolver(function_overload_resolver_), arguments(arguments_)
 {
     /// For resulting Dynamic type use the maximum max_dynamic_types from all Dynamic arguments.
     size_t result_max_dynamic_type = 0;
-    for (const auto & argument : arguments)
+    bool first = true;
+    for (size_t i = 0; i != arguments.size(); ++i)
     {
-        if (const auto * dynamic_type = typeid_cast<const DataTypeDynamic *>(argument.get()))
-            result_max_dynamic_type = std::max(result_max_dynamic_type, dynamic_type->getMaxDynamicTypes());
+        if (const auto * dynamic_type = typeid_cast<const DataTypeDynamic *>(arguments[i].get()))
+        {
+            if (first)
+            {
+                result_max_dynamic_type = dynamic_type->getMaxDynamicTypes();
+                dynamic_argument_index = i;
+                first = false;
+            }
+            else
+            {
+                result_max_dynamic_type = std::max(result_max_dynamic_type, dynamic_type->getMaxDynamicTypes());
+            }
+        }
     }
 
     if (auto type = function_overload_resolver->getReturnTypeForDefaultImplementationForDynamic(arguments))

@@ -152,15 +152,15 @@ def existing_kafka_topic(admin_client, topic_name, max_retries=50):
 
 
 def get_admin_client(kafka_cluster, retries=15):
-    # A broker that is not up yet surfaces as `NoBrokersAvailable` when the readiness
-    # probe is cluster-wide, and as `NodeNotReadyError` when it targets a specific node.
+    # Broker may not be reachable yet; retry like get_kafka_producer() instead of
+    # raising NoBrokersAvailable on the first attempt.
     errors = []
     for _ in range(retries):
         try:
             return KafkaAdminClient(
                 bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
             )
-        except (kafka.errors.NoBrokersAvailable, kafka.errors.NodeNotReadyError) as e:
+        except kafka.errors.NoBrokersAvailable as e:
             errors += [str(e)]
             time.sleep(1)
 
@@ -339,6 +339,10 @@ def avro_message(value):
         }
     )
     bytes_writer = io.BytesIO()
+    # writer = avro.io.DatumWriter(schema)
+    # encoder = avro.io.BinaryEncoder(bytes_writer)
+    # writer.write(value, encoder)
+
     # DataFileWrite seems to be mandatory to get schema encoded
     writer = avro.datafile.DataFileWriter(bytes_writer, avro.io.DatumWriter(), schema)
     if isinstance(value, list):
@@ -372,19 +376,6 @@ def avro_confluent_message(schema_registry_client, value):
         }
     )
     return serializer.encode_record_with_schema("test_subject", schema, value)
-
-
-def row_binary_message(key, value, declared_size=None):
-    """One `(key UInt64, value String)` row in `RowBinary`. `declared_size` replaces the length
-    prefix of `value`; the reader allocates that much before it reads the string."""
-    size = len(value) if declared_size is None else declared_size
-    prefix = bytearray()
-    while True:
-        byte, size = size & 0x7F, size >> 7
-        prefix.append(byte | (0x80 if size else 0))
-        if not size:
-            break
-    return key.to_bytes(8, "little") + bytes(prefix) + value
 
 
 def create_settings_string(settings):
@@ -453,7 +444,7 @@ def generate_new_create_table_query(
     settings_string = create_settings_string(settings)
     query = f"""CREATE TABLE {database}.{table_name} ({columns_def}) ENGINE = Kafka('{brokers}', '{topic_list}', '{consumer_group}', '{format}', '{row_delimiter}')
 {settings_string}
-SETTINGS allow_kafka_offsets_storage_in_keeper=1"""
+SETTINGS allow_experimental_kafka_offsets_storage_in_keeper=1"""
     logging.debug(f"Generated new create query: {query}")
     return query
 

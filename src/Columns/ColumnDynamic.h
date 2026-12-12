@@ -82,15 +82,9 @@ public:
       * Use IColumn::mutate in order to make mutable column and mutate shared nested columns.
       */
     using Base = COWHelper<IColumnHelper<ColumnDynamic>, ColumnDynamic>;
-    static Ptr create(ColumnPtr variant_column_, const VariantInfo & variant_info_, size_t max_dynamic_types_, size_t global_max_dynamic_types_, const StatisticsPtr & statistics_ = {})
+    static Ptr create(const ColumnPtr & variant_column_, const VariantInfo & variant_info_, size_t max_dynamic_types_, size_t global_max_dynamic_types_, const StatisticsPtr & statistics_ = {})
     {
-        /// `ColumnDynamic` keeps raw mutable access to its variant column, so immutable input
-        /// must be deep-unshared here rather than borrowed. Taking the pointer by value and
-        /// moving it lets a uniquely owned temporary (e.g. the result of `decompress`) be reused
-        /// without a copy.
-        return ColumnDynamic::create(
-            IColumn::mutate(std::move(variant_column_)),
-            variant_info_, max_dynamic_types_, global_max_dynamic_types_, statistics_);
+        return ColumnDynamic::create(variant_column_->assumeMutable(), variant_info_, max_dynamic_types_, global_max_dynamic_types_, statistics_);
     }
 
     static MutablePtr create(MutableColumnPtr variant_column_, const VariantInfo & variant_info_, size_t max_dynamic_types_, size_t global_max_dynamic_types_, const StatisticsPtr & statistics_ = {})
@@ -105,11 +99,7 @@ public:
 
     static ColumnPtr create(ColumnPtr variant_column_, const DataTypePtr & variant_type, size_t max_dynamic_types_, size_t global_max_dynamic_types_, const StatisticsPtr & statistics_ = {})
     {
-        /// `ColumnDynamic` keeps raw mutable access to its variant column, so immutable input
-        /// must be deep-unshared here rather than borrowed.
-        return create(
-            IColumn::mutate(std::move(variant_column_)),
-            variant_type, max_dynamic_types_, global_max_dynamic_types_, statistics_);
+        return create(variant_column_->assumeMutable(), variant_type, max_dynamic_types_, global_max_dynamic_types_, statistics_);
     }
 
     static MutablePtr create(size_t max_dynamic_types_ = MAX_DYNAMIC_TYPES_LIMIT)
@@ -168,11 +158,6 @@ public:
         return variant_column_ptr->getDataAt(n);
     }
 
-    bool supportsGetDataAt() const override
-    {
-        return variant_column_ptr->supportsGetDataAt();
-    }
-
     void insertData(const char * pos, size_t length) override
     {
         variant_column_ptr->insertData(pos, length);
@@ -209,32 +194,24 @@ public:
 
     std::string_view serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const override;
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
+    void skipSerializedInArena(ReadBuffer & in) const override;
     std::optional<size_t> getSerializedValueSize(size_t, const IColumn::SerializationSettings *) const override { return std::nullopt; }
 
     void updateHashWithValue(size_t n, SipHash & hash) const override;
 
-    /// Hashes the type name of a non-NULL value prefix-free and distinct from the `NULL_DISCRIMINATOR` hashed for NULL.
-    static void updateHashWithTypeName(SipHash & hash, std::string_view type_name);
-
-    /// Used for deduplication. Does not depend on which other types the column holds, but a value in the
-    /// shared variant hashes differently than the same value in a typed variant.
+    /// Used for deduplication: hashes the raw in-memory representation of the variant column.
+    /// The hash is the same for the same INSERT data, but NOT necessarily the same for
+    /// logically equivalent data with different variant layouts (e.g. value stored in a typed
+    /// variant vs the shared variant).
     void updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const override;
 
-    /// Unlike `updateHashWithValueRange`, this is split-invariant (a value hashes the same in a typed
-    /// or the shared variant), so it is safe to scatter join/aggregation keys by.
-    void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
-
-    /// Leaf hashes of `count` values of `values`, a column of values in the Dynamic binary form
-    /// (`[binary encoded type][value]`), written to `hash_out[0 .. count)`. Value `i` of the batch is
-    /// `values[first + i]`, or `values[value_indices[i]]` for the scattered overload. Each hash is the
-    /// one the value would have when stored in a typed variant, which is what makes the shared variant
-    /// invisible to the scatter hash. Reused by `ColumnObject` for `shared_data`.
-    ///
-    /// The batch is grouped by type and deserialized one column per type rather than one per value:
-    /// this runs over whole blocks on the scatter path, so a per-value temporary column would put an
-    /// allocation on every row.
-    static void hashSharedValues(const ColumnString & values, size_t first, size_t count, UInt32 * hash_out);
-    static void hashSharedValues(const ColumnString & values, const UInt64 * value_indices, size_t count, UInt32 * hash_out);
+    /// Weak hash of the raw variant storage. Like `updateHashWithValueRange`, this is NOT guaranteed
+    /// to be equal for logically equal values stored with different variant layouts (typed variant
+    /// vs the shared variant); the in-memory scatter consumers only need fast per-query partitioning.
+    void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override
+    {
+        variant_column_ptr->computeHashInto(row_begin, row_end, hash_out, initial);
+    }
 
     void updateHashFast(SipHash & hash) const override
     {
@@ -242,26 +219,26 @@ public:
         variant_column_ptr->updateHashFast(hash);
     }
 
-    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override
+    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override
     {
         checkStackSize();
         return create(variant_column_ptr->filter(filt, result_size_hint), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
-    void filter(FilterView filt) override
+    void filter(const Filter & filt) override
     {
         checkStackSize();
         variant_column_ptr->filter(filt);
         statistics.reset();
     }
 
-    void expand(FilterView mask, bool inverted) override
+    void expand(const Filter & mask, bool inverted) override
     {
         checkStackSize();
         variant_column_ptr->expand(mask, inverted);
     }
 
-    ColumnPtr permute(PermutationView perm, size_t limit) const override
+    ColumnPtr permute(const Permutation & perm, size_t limit) const override
     {
         checkStackSize();
         return create(variant_column_ptr->permute(perm, limit), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
@@ -273,13 +250,13 @@ public:
         return create(variant_column_ptr->index(indexes, limit), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
-    ColumnPtr replicate(OffsetsView replicate_offsets) const override
+    ColumnPtr replicate(const Offsets & replicate_offsets) const override
     {
         checkStackSize();
         return create(variant_column_ptr->replicate(replicate_offsets), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override
     {
         checkStackSize();
         VectorWithMemoryTracking<MutableColumnPtr> scattered_variant_columns = variant_column_ptr->scatter(num_columns, selector);
@@ -424,11 +401,6 @@ public:
         return variant_column_ptr->getNumberOfDefaultRows();
     }
 
-    bool hasOnlyTypeDefaults() const override
-    {
-        return variant_column_ptr->hasOnlyTypeDefaults();
-    }
-
     void getIndicesOfNonDefaultRows(Offsets & indices, size_t from, size_t limit) const override
     {
         variant_column_ptr->getIndicesOfNonDefaultRows(indices, from, limit);
@@ -447,10 +419,10 @@ public:
     }
 
     /// Apply null map to a nested Variant column.
-    void applyNullMap(ColumnVector<UInt8>::ContainerView null_map);
+    void applyNullMap(const ColumnVector<UInt8>::Container & null_map);
     /// When `offset` is given, `null_map` covers the suffix `[offset, size())`: the affected range must end
     /// at the last row. Otherwise `null_map` must cover the whole column.
-    void applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset = 0);
+    void applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset = 0);
 
     const VariantInfo & getVariantInfo() const { return variant_info; }
 

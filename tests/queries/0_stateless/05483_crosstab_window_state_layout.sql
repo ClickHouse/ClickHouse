@@ -1,5 +1,6 @@
--- A state that a window function of `contingency` and its relatives returns with `-State` has the same
--- type as an ordinary state. It must pass through a spill, a `CAST` and a distributed plan and give the same values.
+-- `contingency` and its relatives keep a window function's state in a separate memory layout. A state
+-- that a window function returns with `-State` has the same type name as an ordinary state, so it must
+-- use the ordinary layout: otherwise a spill, a `CAST` or a distributed plan reads one layout as the other.
 
 DROP TABLE IF EXISTS t_crosstab_window_state;
 CREATE TABLE t_crosstab_window_state (p UInt32, b UInt32, c UInt32, v UInt32) ENGINE = MergeTree ORDER BY (p, v)
@@ -56,7 +57,7 @@ FROM
     SELECT contingencyState(b, c) OVER () AS s, cramersVState(b, c) OVER () AS s2, theilsUState(b, c) OVER () AS s3
     FROM t_crosstab_window_state LIMIT 1
 )
-SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_fallback_to_local_execution = 0;
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1;
 SELECT round(contingency(b, c), 6), round(cramersV(b, c), 6), round(theilsU(b, c), 6) FROM t_crosstab_window_state;
 
 DROP TABLE t_crosstab_window_state;

@@ -1,215 +1,192 @@
 #include <Storages/NATS/NATSConnection.h>
 
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadHelpers.h>
-#include <Common/Exception.h>
+#include <IO/WriteHelpers.h>
 #include <Common/logger_useful.h>
-
-#include <cstdlib>
 
 namespace DB
 {
 
-namespace ErrorCodes
+/// disconnectedCallback may be called after connection destroy
+LoggerPtr NATSConnection::callback_logger = getLogger("NATSConnection callback");
+
+NATSConnection::NATSConnection(const NATSConfiguration & configuration_, LoggerPtr log_, NATSOptionsPtr options_)
+    : configuration(configuration_)
+    , log(std::move(log_))
+    , options(std::move(options_))
+    , connection(nullptr, &natsConnection_Destroy)
 {
-    extern const int BAD_ARGUMENTS;
-    extern const int LOGICAL_ERROR;
-}
+    if (!configuration.username.empty() && !configuration.password.empty())
+        natsOptions_SetUserInfo(options.get(), configuration.username.c_str(), configuration.password.c_str());
+    if (!configuration.token.empty())
+        natsOptions_SetToken(options.get(), configuration.token.c_str());
+    if (!configuration.credentials.empty())
+        natsOptions_SetUserCredentialsFromMemory(options.get(), configuration.credentials.c_str());
+    else if (!configuration.credential_file.empty())
+        natsOptions_SetUserCredentialsFromFiles(options.get(), configuration.credential_file.c_str(), nullptr);
 
-namespace
-{
-
-NATSClient::TLSSettings getTLSSettings(const NATSConfiguration & configuration)
-{
-    NATSClient::TLSSettings tls;
-    tls.secure = configuration.secure;
-    tls.ca_file = configuration.ca_file;
-    tls.client_cert_file = configuration.client_cert_file;
-    tls.client_key_file = configuration.client_key_file;
-
-    /// Use `CLICKHOUSE_NATS_TLS_SECURE=0` to skip the verification of the server certificate.
-    const char * value = std::getenv("CLICKHOUSE_NATS_TLS_SECURE"); // NOLINT(concurrency-mt-unsafe) // this is safe on Linux glibc/Musl, but potentially not safe on other platforms
-    tls.verify_server = !(value && std::string_view(value) == "0");
-    return tls;
-}
-
-}
-
-NATSClient::ConnectionSettings NATSConfiguration::getConnectionSettings() const
-{
-    NATSClient::ConnectionSettings settings;
-
-    /// `nats_url` is one address, validated and rebuilt by `StorageNATS`, so it is not split here: a password may contain a
-    /// comma. `nats_server_list` is a comma-separated list (split by `StorageNATS`, as before), so a comma in the
-    /// credentials of one of its addresses is written percent-encoded (`%2C`), which `ServerAddress::parse` decodes.
-    if (!url.empty())
+    if (configuration.secure)
     {
-        settings.servers.push_back(NATSClient::ServerAddress::parse(url));
+        natsOptions_SetSecure(options.get(), true);
+    }
+
+    // use CLICKHOUSE_NATS_TLS_SECURE=0 env var to skip TLS verification of server cert
+    const char * val = std::getenv("CLICKHOUSE_NATS_TLS_SECURE"); // NOLINT(concurrency-mt-unsafe) // this is safe on Linux glibc/Musl, but potentially not safe on other platforms
+    std::string tls_secure = val == nullptr ? std::string("1") : std::string(val);
+    if (tls_secure == "0")
+    {
+        natsOptions_SkipServerVerification(options.get(), true);
+    }
+
+    if (!configuration.url.empty())
+    {
+        natsOptions_SetURL(options.get(), configuration.url.c_str());
     }
     else
     {
-        for (const auto & server : servers)
-            if (!server.empty())
-                settings.servers.push_back(NATSClient::ServerAddress::parse(server));
-    }
-    if (settings.servers.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "No NATS server is specified: set `nats_url` or `nats_server_list`");
-
-    if (!username.empty() && !password.empty())
-    {
-        settings.authentication.user = username;
-        settings.authentication.password = password;
-    }
-    settings.authentication.token = token;
-    if (!credentials.empty())
-    {
-        settings.authentication.credentials = credentials;
-    }
-    else if (!credential_file.empty())
-    {
-        ReadBufferFromFile file(credential_file);
-        String content;
-        readStringUntilEOF(content, file);
-        settings.authentication.credentials = SecretString(content);
+        std::vector<const char *> servers(configuration.servers.size());
+        for (size_t i = 0; i < configuration.servers.size(); ++i)
+        {
+            servers[i] = configuration.servers[i].c_str();
+        }
+        natsOptions_SetServers(options.get(), servers.data(), static_cast<int>(configuration.servers.size()));
     }
 
-    settings.tls = getTLSSettings(*this);
-    return settings;
+    static constexpr int infinite_reconnect_count = -1;
+    natsOptions_SetMaxReconnect(options.get(), infinite_reconnect_count);
+
+    // On connections with significant traffic, the client will often figure out there is a problem between PINGS,
+    // and as a result the default ping interval is typically on the order of minutes.
+    // To close an unresponsive connection after 3m, set the ping interval to 60'000 milliseconds and the maximum pings outstanding to 3
+    natsOptions_SetPingInterval(options.get(), 60'000);
+    natsOptions_SetMaxPingsOut(options.get(), 3);
+
+    natsOptions_SetReconnectWait(options.get(), configuration.reconnect_wait);
+    natsOptions_SetDisconnectedCB(options.get(), disconnectedCallback, this);
+    natsOptions_SetReconnectedCB(options.get(), reconnectedCallback, this);
+    /// Without this the library reports asynchronous errors - a rejected authentication, most
+    /// notably - by printing them to `stderr`, which leaves a table that has stopped consuming
+    /// without an explanation in the server log. The handler knows only the connection, not the
+    /// table: `StorageNATS` names the table when it replaces the connection the library closed,
+    /// and reports the error recorded on it, see `lastErrorForLog`.
+    natsOptions_SetErrorHandler(options.get(), errorCallback, this);
 }
-
-void validateNATSCertificates(const NATSConfiguration & configuration)
-{
-    NATSClient::validateTLSSettings(getTLSSettings(configuration));
-}
-
-NATSConnection::NATSConnection(const NATSConfiguration & configuration_, LoggerPtr log_)
-    : configuration(configuration_)
-    , log(std::move(log_))
-{
-}
-
 NATSConnection::~NATSConnection()
 {
     disconnect();
 }
 
+
 String NATSConnection::connectionInfoForLog() const
 {
     if (!configuration.url.empty())
+    {
         return "url: [hidden]";
+    }
     return "cluster: [hidden]";
 }
 
-String NATSConnection::lastErrorForLog() const
+String NATSConnection::lastErrorForLog()
 {
-    if (connection && !connection->getError().empty())
-        return connection->getError();
-    return last_error.empty() ? "none" : last_error;
+    std::lock_guard lock(mutex);
+    if (!connection)
+        return "none";
+
+    const char * last_error = nullptr;
+    natsConnection_GetLastError(connection.get(), &last_error);
+    return last_error && *last_error ? last_error : "none";
 }
 
 bool NATSConnection::isConnected()
 {
-    if (!connection)
-        return false;
-    if (connection->isUsable())
-        return true;
-    last_error = connection->getError();
-    return false;
+    std::lock_guard lock(mutex);
+    return isConnectedImpl(lock);
 }
 
-void NATSConnection::connect()
+bool NATSConnection::isDisconnected()
 {
-    disconnect();
-    try
-    {
-        auto settings = configuration.getConnectionSettings();
-        for (const auto & server : discovered_servers)
-        {
-            auto configured = std::find_if(
-                settings.servers.begin(), settings.servers.end(),
-                [&](const auto & other) { return other.host == server.host && other.port == server.port; });
-            if (configured == settings.servers.end())
-            {
-                settings.servers.push_back(server);
-                continue;
-            }
-            /// A server discovered through a connection that uses TLS uses it too, also if it is configured without:
-            /// a failover must not downgrade the connection to plain text.
-            configured->tls = configured->tls || server.tls;
-            /// And the credentials it inherited, if the configured address has none of its own.
-            if (configured->user.empty() && configured->token.empty())
-            {
-                configured->user = server.user;
-                configured->password = server.password;
-                configured->token = server.token;
-            }
-        }
-        connection = std::make_unique<NATSClient::Connection>(settings, log);
-        last_error.clear();
-    }
-    catch (...)
-    {
-        last_error = getCurrentExceptionMessage(false);
-        throw;
-    }
+    std::lock_guard lock(mutex);
+    return isDisconnectedImpl(lock);
+}
+
+bool NATSConnection::isClosed()
+{
+    std::lock_guard lock(mutex);
+    return isClosedImpl(lock);
+}
+
+bool NATSConnection::connect()
+{
+    std::lock_guard lock(mutex);
+    connectImpl(lock);
+    return isConnectedImpl(lock);
 }
 
 void NATSConnection::disconnect()
 {
-    if (!connection)
-        return;
-    if (!connection->getError().empty())
-        last_error = connection->getError();
-    rememberDiscoveredServers();
-    connection->close();
-    connection.reset();
+    std::lock_guard lock(mutex);
+    disconnectImpl(lock);
 }
 
-void NATSConnection::rememberDiscoveredServers()
+bool NATSConnection::isConnectedImpl(const Lock &) const
 {
-    const auto & advertised = connection->getDiscoveredServers();
-    /// The servers that the last connection advertised replace the earlier ones: a server that left the cluster is not
-    /// tried anymore. Without the check, the advertised servers are not used at all.
-    if (advertised.empty() || !configuration.check_discovered_server)
+    return connection && (natsConnection_Status(connection.get()) == NATS_CONN_STATUS_CONNECTED || natsConnection_IsDraining(connection.get()));
+}
+
+bool NATSConnection::isDisconnectedImpl(const Lock &) const
+{
+    return !connection || (natsConnection_Status(connection.get()) == NATS_CONN_STATUS_DISCONNECTED || natsConnection_IsClosed(connection.get()));
+}
+
+bool NATSConnection::isClosedImpl(const Lock &) const
+{
+    return !connection || natsConnection_IsClosed(connection.get());
+}
+
+
+void NATSConnection::connectImpl(const Lock &)
+{
+    natsConnection * new_conection = nullptr;
+    natsStatus status = natsConnection_Connect(&new_conection, options.get());
+    if (status != NATS_OK)
     {
-        discovered_servers.clear();
+        LOG_DEBUG(log, "New connection to {} failed. Nats status text: {}. Last error message: {}",
+                  connectionInfoForLog(), natsStatus_GetText(status), getNATSLastError());
         return;
     }
+    connection.reset(new_conection);
 
-    std::vector<NATSClient::ServerAddress> allowed;
-    for (auto server : advertised)
-    {
-        const String host_and_port = server.host.contains(':')
-            ? fmt::format("[{}]:{}", server.host, server.port)
-            : fmt::format("{}:{}", server.host, server.port);
-        try
-        {
-            const auto canonical = NATSClient::ServerAddress::parse(configuration.check_discovered_server(host_and_port));
-            server.host = canonical.host;
-            server.port = canonical.port;
-        }
-        catch (...) /// Ok: a server that is not allowed is not used, which is logged.
-        {
-            LOG_WARNING(log, "Not using NATS server {} advertised by the cluster: {}", host_and_port, getCurrentExceptionMessage(false));
-            continue;
-        }
-        allowed.push_back(std::move(server));
-    }
-    discovered_servers = std::move(allowed);
+    LOG_DEBUG(log, "New connection {} is connected to {}", static_cast<void*>(this), connectionInfoForLog());
 }
 
-DequeWithMemoryTracking<NATSClient::Message> NATSConnection::takeReceived()
+void NATSConnection::disconnectImpl(const Lock & connection_lock)
 {
-    if (!connection)
-        return {};
-    return connection->takeReceived();
+    if (isDisconnectedImpl(connection_lock))
+        return;
+
+    natsConnection_Close(connection.get());
 }
 
-NATSClient::Connection & NATSConnection::get()
+void NATSConnection::reconnectedCallback(natsConnection *, void * connection)
 {
-    if (!connection)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no connection to NATS");
-    return *connection;
+    LOG_DEBUG(callback_logger, "Connection {} got reconnected to NATS server", static_cast<void*>(connection));
+}
+
+void NATSConnection::disconnectedCallback(natsConnection *, void * connection)
+{
+    LOG_DEBUG(callback_logger, "Connection {} got disconnected from NATS server", connection);
+}
+
+void NATSConnection::errorCallback(natsConnection * nats_connection, natsSubscription *, natsStatus status, void * connection)
+{
+    const char * last_error = nullptr;
+    natsConnection_GetLastError(nats_connection, &last_error);
+
+    LOG_ERROR(
+        callback_logger,
+        "Connection {} got an asynchronous error from the NATS client. Nats status text: {}. Last error message: {}",
+        connection,
+        natsStatus_GetText(status),
+        last_error && *last_error ? last_error : "none");
 }
 
 }

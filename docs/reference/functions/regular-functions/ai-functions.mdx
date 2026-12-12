@@ -29,8 +29,6 @@ All functions are sharing a common infrastructure that provides:
 - **Quota enforcement**: Per-query limits on tokens ([`ai_function_max_input_tokens_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) and API calls ([`ai_function_max_api_calls_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 - **Retry with backoff**: Transient failures are retried ([`ai_function_max_retries`](/reference/settings/session-settings/ai-function#ai_function_max_retries)) with exponential backoff ([`ai_function_retry_initial_delay_ms`](/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 - **Concurrent requests**: Requests are issued from a server-wide thread pool, several at a time (controlled by [`ai_function_max_concurrent_requests_per_thread`](/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
-- **Whitespace trimming**: `aiClassify`, `aiExtract` and `aiFilter` request structured output and strip leading and trailing whitespace from the model reply, so a reply like `\n\nbug` becomes `bug`.
-- **Result cache**: A request that the server already sent reuses the response received for it instead of being sent again (see [AI call result cache](#ai-call-result-cache)).
 
 ## Configuration {#configuration}
 
@@ -64,12 +62,6 @@ Calling an AI function requires two privileges:
 GRANT AI FUNCTIONS ON *.* TO ai_user_role;
 GRANT aiGenerate, aiClassify ON *.* TO ai_analyst_role;
 GRANT NAMED COLLECTION ON ai_text_credentials TO ai_user_role, ai_analyst_role;
-```
-
-The setting [`allow_ai_functions`](/reference/settings/session-settings/allow#allow_ai_functions) (enabled by default) disables AI functions when set to `0`, for example in a settings profile or with a constraint. With `CONST`, users of the profile cannot enable them:
-
-```sql
-CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
 ```
 
 AI functions are executed only in queries run by a user. They are rejected in mutations (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`) and in the keys, TTL, skip indexes and projections of a table, which are executed in the background, and `Buffer` flushes throw an exception when they evaluate an AI function. `DEFAULT` and `MATERIALIZED` columns are evaluated by the insert; when such a column is added with `ALTER TABLE`, the existing parts compute it in the background, where AI functions are not executed.
@@ -150,7 +142,7 @@ SELECT aiGenerate(body, map('temperature', '0.2', 'system_prompt', 'You are ters
 
 ### Query-level settings {#query-level-settings}
 
-All AI-related settings are listed in [Settings](/reference/settings/session-settings) under the `ai_function_` prefix, except the settings of the [AI call result cache](#ai-call-result-cache).
+All AI-related settings are listed in [Settings](/reference/settings/session-settings) under the `ai_function_` prefix.
 
 ### Server configuration {#server-configuration}
 
@@ -194,37 +186,6 @@ By default, AI functions reject an `endpoint` that would send data in cleartext 
 
 Note that in either case the provider receives the input data in cleartext after TLS termination; TLS protects the data only on the network path between the server and the provider.
 
-### AI call result cache {#ai-call-result-cache}
-
-The server keeps the responses it receives from AI providers in a cache shared by all queries. When an AI function makes a request that the server already sent, for example for a repeated value in a low-cardinality column, for rows repeated by a join, or for the same data in a later query, it reuses the cached response instead of sending the request again. A reused response costs no tokens, does not count against the per-query quotas, and does not wait for the provider.
-
-A request is identified by the user, the function, the provider, endpoint, API version and API key of the named collection, the model, the other parameters (for example `max_tokens` or `dimensions`), the instructions derived from the constant arguments (for example the categories of `aiClassify`), and the input. A request that differs in any of them is sent to the provider. Each user has their own cached responses: a user never receives a response cached for another user's request. `aiEmbed` and `aiSimilarity` send the same request for a text, so they share its cached embedding.
-
-Requests with a non-zero `temperature` are never answered from the cache or stored in it, because a non-zero `temperature` asks the model for a new sample every time. `aiGenerate` (`0.7`) and `aiTranslate` (`0.3`) use a non-zero `temperature` by default. To let them use the cache, set `temperature` to `0` in the parameter map.
-
-The cache does not help when:
-
-- All inputs are distinct.
-- A request fails, or a row is skipped because a quota is exhausted. Failures are not cached: rows with the same input that share the failed request get the default value too, and later requests send the input again.
-- Several threads make the same request at the same time. A thread does not wait for another one's response, so each of them may send its own request.
-
-The cache is configured with three settings:
-
-- [`use_ai_call_result_cache`](/reference/settings/session-settings) turns the use of the cache on or off for a query. It is enabled by default.
-- [`ai_call_result_cache_size`](/reference/settings/server-settings/settings) is a server setting with the maximum size of the cache in bytes, 64 MiB by default. When the cache is full, some responses are dropped to make room. `0` disables the cache and drops all of its responses. The setting can be changed at runtime.
-- [`ai_call_result_cache_ttl`](/reference/settings/server-settings/settings) is a server setting with the time in seconds a cached response is used. A request whose cached response is older is sent to the provider again, which is useful when the provider may update the model behind the same name. `0`, the default, means that responses never expire. The setting can be changed at runtime and applies to the responses already in the cache.
-
-[`SYSTEM CLEAR AI CALL RESULT CACHE`](/reference/statements/system) drops all cached responses.
-
-For example, this query translates each distinct review once, and a later query that translates the same reviews sends no requests:
-
-```sql
-SELECT aiTranslate(review, 'French', map('credentials', 'ai_credentials', 'temperature', '0'))
-FROM reviews;
-```
-
-`AICallResultCacheHits` and `AICallResultCacheMisses` (see [Observability](#observability)) show how many requests reused a cached response and how many did not. `AICallResultCacheEvictions` shows how many responses were dropped because the cache was full or because they were older than the TTL. The current metrics `AICallResultCacheBytes` and `AICallResultCacheCells` in [`system.metrics`](/reference/system-tables/metrics) show the size of the cache.
-
 ### Throughput {#throughput}
 
 The AI functions differ from most traditional ClickHouse functions in that their throughput is almost entirely bound by the remote endpoint they send requests to rather than local CPU or I/O. Because of this they benefit significantly from increased concurrency above the standard `max_threads` used throughout ClickHouse. For this reason the requests are issued from a dedicated server-wide thread pool. Its size (`ai_function_max_thread_pool_size`, a server setting) caps how many AI provider requests the whole server has in flight at once, across every query.
@@ -260,9 +221,6 @@ For a materialized view, the settings must go on the `INSERT` that feeds the vie
 |----------|-----------------|----------------|-------|
 | OpenAI | `'openai'` | Yes | Default provider. |
 | Anthropic | `'anthropic'` | Yes | Uses `/v1/messages` endpoint. |
-| HuggingFace TEI | `'openai'` | No | OpenAI-compatible embeddings server for `aiEmbed` and `aiSimilarity`. Does not report token usage. |
-| OpenRouter | `'openai'` | Yes | OpenAI-compatible. Use `https://openrouter.ai/api/v1/chat/completions` for the text functions and `https://openrouter.ai/api/v1/embeddings` for embedding functions. Model names have the form `<vendor>/<model>`. |
-| vLLM, Ollama, LiteLLM | `'openai'` | Yes | OpenAI-compatible servers. |
 
 ## Observability {#observability}
 
@@ -279,16 +237,13 @@ AI function activity is tracked through ClickHouse [ProfileEvents](/reference/sy
 | `AIRetryBackoffMicroseconds` | Total time spent waiting before retries of failed AI provider calls. |
 | `AIRowsProcessed` | Number of rows that received a result. |
 | `AIRowsSkipped` | Number of rows skipped (quota exceeded, or error with `ai_function_throw_on_error = 0`). |
-| `AICallResultCacheHits` | Number of requests answered from the [AI call result cache](#ai-call-result-cache). |
-| `AICallResultCacheMisses` | Number of requests not found in the [AI call result cache](#ai-call-result-cache). |
-| `AICallResultCacheEvictions` | Number of responses dropped from the [AI call result cache](#ai-call-result-cache) because it was full or because they were older than `ai_call_result_cache_ttl`. |
 
 Times are summed across executions and threads, so they can exceed query wall-clock time.
 Divide `AIRequestMicroseconds` by `AIAPICalls` to get mean request latency, including failed attempts.
 These counters are per-query, they do not provide per-request latency information.
 If a query calls multiple AI functions, their counts are added together.
 
-`AICacheReadTokens` and `AICacheWriteTokens` are subsets of `AIInputTokens`, not additional tokens. They report provider-emitted cache reads/writes, not the [AI call result cache](#ai-call-result-cache) of ClickHouse. A provider that omits cache usage contributes
+Cache counters are subsets of `AIInputTokens`, not additional tokens. They report provider-emitted cache reads/writes, not any internal ClickHouse caching. A provider that omits cache usage contributes
 zero cache tokens.
 
 Query these events:
@@ -307,8 +262,7 @@ SELECT
     ProfileEvents['AIInputTokens'] AS input_tokens,
     ProfileEvents['AIOutputTokens'] AS output_tokens,
     ProfileEvents['AICacheReadTokens'] AS cache_read_tokens,
-    ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens,
-    ProfileEvents['AICallResultCacheHits'] AS result_cache_hits
+    ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens
 FROM system.query_log
 WHERE query_id = 'query_id'
 AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
@@ -334,10 +288,6 @@ Classifies the given text into one of the provided categories using an LLM provi
 Credentials (a named collection specifying the provider, model, endpoint, and optionally an API key)
 are taken from the `credentials` key of the optional parameter map, or from the
 `ai_function_text_default_credentials` setting when the map omits it.
-
-<Note>
-This function is non-deterministic: it can return different results for the same arguments.
-</Note>
 
 **Syntax**
 
@@ -372,8 +322,6 @@ positive
 **Classify a column with explicit credentials**
 
 ```sql title=Query
-CREATE TABLE issues (body String) ENGINE = Memory;
-INSERT INTO issues VALUES ('The application exits unexpectedly after login.');
 SELECT body, aiClassify(body, ['bug', 'question', 'feature'], map('credentials', 'ai_text_credentials')) AS kind FROM issues LIMIT 5
 ```
 
@@ -436,8 +384,6 @@ SELECT aiEmbed('Hello world', 'text-embedding-3-small', map('credentials', 'ai_e
 **Embed a column of texts**
 
 ```sql title=Query
-CREATE TABLE articles (title String) ENGINE = Memory;
-INSERT INTO articles VALUES ('ClickHouse is a fast analytical database.');
 SELECT aiEmbed(title, 'text-embedding-3-small', map('credentials', 'ai_embedding_credentials', 'dimensions', '256')) FROM articles LIMIT 10
 ```
 
@@ -456,10 +402,6 @@ In schema mode, the function returns a JSON object string whose keys match the r
 Credentials (a named collection specifying the provider, model, endpoint, and optionally an API key)
 are taken from the `credentials` key of the optional parameter map, or from the
 `ai_function_text_default_credentials` setting when the map omits it.
-
-<Note>
-This function is non-deterministic: it can return different results for the same arguments.
-</Note>
 
 **Syntax**
 
@@ -494,8 +436,6 @@ late and damaged package
 **Schema extraction**
 
 ```sql title=Query
-CREATE TABLE reviews (review String) ENGINE = Memory;
-INSERT INTO reviews VALUES ('The screen is bright, but the battery lasts only two hours.');
 SELECT aiExtract(review, '{"sentiment": "positive, negative or neutral", "topic": "main topic of the review"}') FROM reviews LIMIT 5
 ```
 
@@ -505,11 +445,8 @@ Introduced in: v26.8.0
 
 Evaluates a natural-language condition against the given text using an LLM provider and returns a boolean (`UInt8`) suitable for `WHERE`, `PREWHERE`, and `JOIN ... ON`.
 
-The function asks the model to respond with only lowercase `true` or `false`. Any complete response other
-than `true` (including `false` and unrecognised text) maps to `0`, so the row is filtered out. A
-provider-signalled incomplete reply — truncated, content-filtered, or requiring further action — is instead
-treated as an error: with `ai_function_throw_on_error` enabled (the default) the query is aborted; with it
-disabled the row maps to `0` and is filtered out.
+The function asks the model to respond with only lowercase `true` or `false`. Failed requests (when
+`ai_function_throw_on_error` is disabled) and unrecognised responses map to `0`, so the row is filtered out.
 
 **Warning:** Do not trust `aiFilter` results without scrutiny. LLM-based predicates can be incorrect
 or inconsistent; use them only where false positives and false negatives are acceptable.
@@ -519,10 +456,6 @@ are taken from the `credentials` key of the optional parameter map, or from the
 `ai_function_text_default_credentials` setting when the map omits it.
 
 Note: using `aiFilter` in `JOIN ... ON` evaluates the LLM once per candidate pair and can be expensive.
-
-<Note>
-This function is non-deterministic: it can return different results for the same arguments.
-</Note>
 
 **Syntax**
 
@@ -547,16 +480,12 @@ aiFilter(text, condition[, params])
 **Filter angry reviews**
 
 ```sql title=Query
-CREATE TABLE reviews (body String) ENGINE = Memory;
-INSERT INTO reviews VALUES ('The package arrived three days late.');
 SELECT * FROM reviews WHERE aiFilter(body, 'the customer is angry about shipping')
 ```
 
 **Filter a column with explicit credentials**
 
 ```sql title=Query
-CREATE TABLE issues (body String) ENGINE = Memory;
-INSERT INTO issues VALUES ('The application exits unexpectedly after login.');
 SELECT body, aiFilter(body, 'describes a bug', map('credentials', 'ai_text_credentials')) AS is_bug FROM issues LIMIT 5
 ```
 
@@ -575,10 +504,6 @@ are taken from the `credentials` key of the optional parameter map, or from the
 The optional parameter map may also set `system_prompt` (an instruction that guides the model's
 behavior, e.g. tone, format, role), `temperature`, `max_tokens`, and `model`. If `system_prompt` is
 not set, the default is: `You are a helpful assistant. Provide a clear and concise response.`
-
-<Note>
-This function is non-deterministic: it can return different results for the same arguments.
-</Note>
 
 **Syntax**
 
@@ -618,8 +543,6 @@ SELECT aiGenerate('Explain ClickHouse', map('credentials', 'ai_text_credentials'
 **Summarize column values**
 
 ```sql title=Query
-CREATE TABLE articles (article_title String, article_body String) ENGINE = Memory;
-INSERT INTO articles VALUES ('ClickHouse', 'ClickHouse is an open-source column-oriented database for online analytical processing.');
 SELECT article_title, aiGenerate(concat('Summarize in one sentence: ', article_body)) AS summary FROM articles LIMIT 5
 ```
 
@@ -649,13 +572,8 @@ newline, and carriage return are also normalized to spaces before the request, s
 byte-identical to inputs that contain them.
 
 Because `aiRedact` returns the whole input text with PII replaced, the output is about as long as the input.
-Set `max_tokens` (default `1024`) above the input length in tokens; a reply truncated by a too-low limit is
-rejected with `AI_PROVIDER_RESPONSE_TRUNCATED` (or yields the column default when `ai_function_throw_on_error`
-is disabled) rather than returning partially redacted text.
-
-<Note>
-This function is non-deterministic: it can return different results for the same arguments.
-</Note>
+Set `max_tokens` (default `1024`) above the input length in tokens; a reply truncated by a too-low limit
+will be incomplete.
 
 **Syntax**
 
@@ -669,7 +587,7 @@ aiRedact(text, categories[, params])
 
 - `text` — Text to redact. [`String`](/reference/data-types/string)
 - `categories` — Constant list of PII categories to redact (e.g. `['name', 'ssn', 'credit_card']`). An empty array falls back to a default set of common categories (name, email, phone number, address, credit card, IP address). [`Array(String)`](/reference/data-types/array)
-- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024` — because `aiRedact` returns the full text, set it above the input length in tokens; a reply truncated by a too-low limit is rejected rather than returning partially redacted text), `replacement` (token that replaces each detected PII span; default `[REDACTED]`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
+- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024` — because `aiRedact` returns the full text, set it above the input length in tokens or the reply may be truncated and incomplete), `replacement` (token that replaces each detected PII span; default `[REDACTED]`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
 
 **Returned value**
 
@@ -690,8 +608,6 @@ Purchase was done by customer [REDACTED] with email [REDACTED]
 **Redact the default PII categories with a custom token**
 
 ```sql title=Query
-CREATE TABLE tickets (body String) ENGINE = Memory;
-INSERT INTO tickets VALUES ('Contact Jane Doe at jane@example.com.');
 SELECT aiRedact(body, [], map('replacement', '***')) FROM tickets LIMIT 5
 ```
 
@@ -745,16 +661,12 @@ SELECT aiSimilarity('cat', 'kitten', 'text-embedding-3-small', map('credentials'
 **Rank reviews by similarity to a query**
 
 ```sql title=Query
-CREATE TABLE product_reviews (review String) ENGINE = Memory;
-INSERT INTO product_reviews VALUES ('It works well under rain.');
 SELECT review FROM product_reviews ORDER BY aiSimilarity(review, 'It works well under rain', 'text-embedding-3-small') DESC LIMIT 100
 ```
 
 **Semantic dedup over a self-join**
 
 ```sql title=Query
-CREATE TABLE docs (id UInt64, title String) ENGINE = Memory;
-INSERT INTO docs VALUES (1, 'ClickHouse documentation'), (2, 'ClickHouse database guide');
 SELECT a.id, b.id FROM docs a, docs b WHERE a.id < b.id AND aiSimilarity(a.title, b.title, 'text-embedding-3-small') > 0.9
 ```
 
@@ -769,10 +681,6 @@ Additional style or dialect instructions may be passed via the `instructions` ke
 Credentials (a named collection specifying the provider, model, endpoint, and optionally an API key)
 are taken from the `credentials` key of the optional parameter map, or from the
 `ai_function_text_default_credentials` setting when the map omits it.
-
-<Note>
-This function is non-deterministic: it can return different results for the same arguments.
-</Note>
 
 **Syntax**
 
@@ -807,8 +715,6 @@ Bonjour le monde!
 **Translate to Japanese with style instructions**
 
 ```sql title=Query
-CREATE TABLE articles (body String) ENGINE = Memory;
-INSERT INTO articles VALUES ('ClickHouse processes analytical queries quickly.');
 SELECT aiTranslate(body, 'Japanese', map('instructions', 'Use polite form (desu/masu)')) FROM articles LIMIT 5
 ```
 {/*AUTOGENERATED_END*/}
