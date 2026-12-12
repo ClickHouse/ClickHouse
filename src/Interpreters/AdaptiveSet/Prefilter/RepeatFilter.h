@@ -34,7 +34,7 @@ public:
     using Buffered = BufferedKeys<Key, Hashes>;
 
     /// Appends the keys that are not repeats to `buffered`, or keeps them in the set.
-    void append(const PaddedPODArray<Key> & keys, Buffered & buffered)
+    void append(std::span<const Key> keys, Buffered & buffered)
     {
         const Key * pos = keys.data();
         const Key * const end = pos + keys.size();

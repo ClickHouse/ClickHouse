@@ -101,11 +101,11 @@ private:
 
     /// Sets `found[probe.row]` for the probes of `keys`, which the caller sorted by key: steps 3 and 4 of
     /// `containsBatch`.
-    void lookUpProbes(std::span<const Probe> probes, const PaddedPODArray<Key> & keys, std::span<UInt8> found) const;
+    void lookUpProbes(std::span<const Probe> probes, std::span<const Key> keys, std::span<UInt8> found) const;
 
     /// Returns the number of rows that the answer of row `row` of `keys` serves: the row and the rows after
     /// it that repeat its key, which take its answer in step 6 of `containsBatch`.
-    static size_t countRowsOfKey(const PaddedPODArray<Key> & keys, size_t row);
+    static size_t countRowsOfKey(std::span<const Key> keys, size_t row);
 
     /// The encoder calls this before it writes each block, and writes the block into the returned buffer. It
     /// ends the frame of the previous block, so that a lookup can read each block alone. It also records the

@@ -247,7 +247,7 @@ private:
         std::unique_ptr<RepeatFilter<Key, Hashes>> filter;
         std::unique_ptr<BufferedKeys<Key, Hashes>> keys;
 
-        void append(const PaddedPODArray<Key> & fingerprints)
+        void append(std::span<const Key> fingerprints)
         {
             if (!keys)
             {

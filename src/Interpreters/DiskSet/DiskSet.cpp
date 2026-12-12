@@ -182,7 +182,7 @@ void DiskSetImpl<Key>::containsBatch(const IColumn & keys_column, std::span<UInt
 }
 
 template <typename Key>
-size_t DiskSetImpl<Key>::countRowsOfKey(const PaddedPODArray<Key> & keys, size_t row)
+size_t DiskSetImpl<Key>::countRowsOfKey(std::span<const Key> keys, size_t row)
 {
     size_t end = row + 1;
     while (end < keys.size() && keys[end] == keys[row])
@@ -191,7 +191,7 @@ size_t DiskSetImpl<Key>::countRowsOfKey(const PaddedPODArray<Key> & keys, size_t
 }
 
 template <typename Key>
-void DiskSetImpl<Key>::lookUpProbes(std::span<const Probe> probes, const PaddedPODArray<Key> & keys, std::span<UInt8> found) const
+void DiskSetImpl<Key>::lookUpProbes(std::span<const Probe> probes, std::span<const Key> keys, std::span<UInt8> found) const
 {
     if (probes.empty()) /// No key needs a lookup
         return;
