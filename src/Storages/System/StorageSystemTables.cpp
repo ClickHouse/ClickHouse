@@ -310,6 +310,10 @@ StorageSystemTables::StorageSystemTables(const StorageID & table_id_)
             "(always in the same database). Empty for other tables."
         },
         {"definer", make_intrusive<DataTypeString>(), "SQL security definer's name used for the table."},
+        {"loading_error_message", make_intrusive<DataTypeString>(),
+            "The error that made the loading or the startup of the table fail; such a table is listed without an engine and "
+            "with `NULL` sizes. Empty otherwise. Since version 26.12."
+        },
 #if CLICKHOUSE_CLOUD
         {"local_group_settings", make_intrusive<DataTypeString>(), "Table settings changed for the replica group of this server with `MODIFY SETTING ... ON LOCAL GROUP`, for example `parts_to_throw_insert = 1000`."},
 #endif
@@ -474,6 +478,8 @@ protected:
         const auto access = context->getAccess();
         const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_TABLES);
         const bool need_to_check_access_for_columns = !access->isGranted(AccessType::SHOW_COLUMNS);
+        /// The error can contain the CREATE query of this table or, for a canceled startup, of another table.
+        const bool can_show_loading_errors = !need_to_check_access_for_databases && !need_to_check_access_for_columns;
 
         /// The name of another table is `SHOW TABLES`-grade information about that table, so it is
         /// checked against that table, not against the row being emitted.
@@ -1116,7 +1122,7 @@ protected:
 
                 if (columns_mask[src_index++])
                 {
-                    const String owner_table = tryGetOwnerTable(database, table_name, context);
+                    const String owner_table = table ? tryGetOwnerTable(database, table_name, context) : String{};
                     if (!owner_table.empty() && is_dependency_visible(StorageID{database_name, owner_table}))
                         res_columns[res_index++]->insert(owner_table);
                     else
@@ -1127,6 +1133,14 @@ protected:
                 {
                     if (metadata_snapshot && metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
                         res_columns[res_index++]->insert(*metadata_snapshot->definer);
+                    else
+                        res_columns[res_index++]->insertDefault();
+                }
+
+                if (columns_mask[src_index++])
+                {
+                    if (can_show_loading_errors)
+                        res_columns[res_index++]->insert(tables_it.loadingError());
                     else
                         res_columns[res_index++]->insertDefault();
                 }

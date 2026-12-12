@@ -989,13 +989,8 @@ DatabaseTablesIteratorPtr DatabaseOrdinary::getTablesIterator(ContextPtr local_c
 
     /// A table whose startup failed or was canceled stays attached, but every access to it rethrows that error.
     std::unordered_set<String> not_started;
-    {
-        std::lock_guard lock(mutex);
-        for (const auto & [table_name, task] : startup_table)
-            for (const auto & job : task->goals())
-                if (auto status = job->status(); status == LoadStatus::FAILED || status == LoadStatus::CANCELED)
-                    not_started.insert(table_name);
-    }
+    for (auto & [table_name, _] : getTablesFailedToStart(filter_by_table_name))
+        not_started.insert(std::move(table_name));
     if (not_started.empty())
         return DatabaseWithOwnTablesBase::getTablesIterator(local_context, filter_by_table_name, skip_not_loaded);
 
@@ -1004,6 +999,66 @@ DatabaseTablesIteratorPtr DatabaseOrdinary::getTablesIterator(ContextPtr local_c
         return !not_started.contains(table_name) && (!filter_by_table_name || filter_by_table_name(table_name));
     };
     return DatabaseWithOwnTablesBase::getTablesIterator(local_context, filter, skip_not_loaded);
+}
+
+std::vector<std::pair<String, String>> DatabaseOrdinary::getTablesFailedToStart(const FilterByNameFunction & filter_by_table_name) const
+{
+    std::vector<std::pair<String, String>> failed;
+    std::lock_guard lock(mutex);
+    for (const auto & [table_name, task] : startup_table)
+    {
+        if (filter_by_table_name && !filter_by_table_name(table_name))
+            continue;
+        for (const auto & job : task->goals())
+        {
+            if (auto status = job->status(); status == LoadStatus::FAILED || status == LoadStatus::CANCELED)
+            {
+                auto exception = job->exception();
+                failed.emplace_back(table_name, exception ? getExceptionMessage(exception, /* with_stacktrace */ false) : String{});
+                break;
+            }
+        }
+    }
+    return failed;
+}
+
+DatabaseTablesIteratorPtr DatabaseOrdinary::getTablesIteratorWithHint(
+    ContextPtr local_context,
+    const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name,
+    bool skip_not_loaded,
+    const TablesFilter & tables_filter) const
+{
+    auto filter = combineFilters(filter_by_table_name, tables_filter);
+    auto it = getTablesIterator(local_context, filter, skip_not_loaded);
+    if (!skip_not_loaded)
+        return it;
+
+    auto failed = getTablesFailedToStart(filter);
+    if (failed.empty())
+        return it;
+    return std::make_unique<DatabaseTablesIteratorWithFailedTables>(std::move(it), std::move(failed), getDatabaseName());
+}
+
+std::vector<LightWeightTableDetails> DatabaseOrdinary::getLightweightTablesIteratorWithHint(
+    ContextPtr local_context,
+    const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name,
+    bool skip_not_loaded,
+    const TablesFilter & tables_filter) const
+{
+    auto result = IDatabase::getLightweightTablesIteratorWithHint(local_context, filter_by_table_name, skip_not_loaded, tables_filter);
+    if (!skip_not_loaded)
+        return result;
+
+    auto failed = getTablesFailedToStart(combineFilters(filter_by_table_name, tables_filter));
+    if (failed.empty())
+        return result;
+    NameSet listed;
+    for (const auto & table : result)
+        listed.insert(table.name);
+    for (auto & [table_name, _] : failed)
+        if (!listed.contains(table_name))
+            result.push_back({std::move(table_name)});
+    return result;
 }
 
 DatabaseDetachedTablesSnapshotIteratorPtr DatabaseOrdinary::getDetachedTablesIterator(

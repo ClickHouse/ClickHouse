@@ -659,6 +659,59 @@ StoragePtr DatabaseWithOwnTablesBase::tryGetTable(const String & table_name, Con
     return tryGetTableNoWait(table_name);
 }
 
+DatabaseTablesIteratorWithFailedTables::DatabaseTablesIteratorWithFailedTables(
+    DatabaseTablesIteratorPtr listed_, std::vector<std::pair<String, String>> failed_, const String & database_name_)
+    : IDatabaseTablesIterator(database_name_), listed(std::move(listed_)), failed(std::move(failed_))
+{
+    skipListedFailedTables();
+}
+
+void DatabaseTablesIteratorWithFailedTables::next()
+{
+    if (listed->isValid())
+    {
+        if (!failed.empty())
+            listed_names.insert(listed->name());
+        listed->next();
+    }
+    else
+        ++failed_pos;
+    skipListedFailedTables();
+}
+
+void DatabaseTablesIteratorWithFailedTables::skipListedFailedTables()
+{
+    if (listed->isValid())
+        return;
+    while (failed_pos < failed.size() && listed_names.contains(failed[failed_pos].first))
+        ++failed_pos;
+}
+
+bool DatabaseTablesIteratorWithFailedTables::isValid() const
+{
+    return listed->isValid() || failed_pos < failed.size();
+}
+
+const String & DatabaseTablesIteratorWithFailedTables::name() const
+{
+    return listed->isValid() ? listed->name() : failed[failed_pos].first;
+}
+
+const StoragePtr & DatabaseTablesIteratorWithFailedTables::table() const
+{
+    return listed->isValid() ? listed->table() : no_table;
+}
+
+UUID DatabaseTablesIteratorWithFailedTables::uuid() const
+{
+    return listed->isValid() ? listed->uuid() : UUIDHelpers::Nil;
+}
+
+String DatabaseTablesIteratorWithFailedTables::loadingError() const
+{
+    return listed->isValid() ? listed->loadingError() : failed[failed_pos].second;
+}
+
 DatabaseTablesIteratorPtr DatabaseWithOwnTablesBase::getTablesIterator(ContextPtr, const FilterByNameFunction & filter_by_table_name, bool /* skip_not_loaded */) const
 {
     ensurePopulated();

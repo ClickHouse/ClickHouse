@@ -7,6 +7,7 @@
 #include <Access/ContextAccess.h>
 #include <Core/Settings.h>
 #include <Databases/DatabaseFactory.h>
+#include <Databases/DatabasesCommon.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -382,6 +383,44 @@ DatabaseTablesIteratorPtr DatabaseOverlay::getTablesIterator(ContextPtr context_
     return std::make_unique<DatabaseTablesSnapshotIterator>(std::move(tables), getDatabaseName());
 }
 
+DatabaseTablesIteratorPtr DatabaseOverlay::getTablesIteratorWithHint(
+    ContextPtr context_, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded, const TablesFilter & tables_filter) const
+{
+    /// A name belongs to the first member that lists it, whether its table failed to load or not, as in `tryGetTable`.
+    Tables tables;
+    std::vector<std::pair<String, String>> failed;
+    NameSet seen;
+    for (const auto & db : databases)
+    {
+        for (auto table_it = db->getTablesIteratorWithHint(context_, filter_by_table_name, skip_not_loaded, tables_filter); table_it->isValid(); table_it->next())
+        {
+            if (!seen.insert(table_it->name()).second)
+                continue;
+            if (auto error = table_it->loadingError(); !table_it->table() && !error.empty())
+                failed.emplace_back(table_it->name(), std::move(error));
+            else
+                tables.emplace(table_it->name(), table_it->table());
+        }
+    }
+    auto it = std::make_unique<DatabaseTablesSnapshotIterator>(std::move(tables), getDatabaseName());
+    if (failed.empty())
+        return it;
+    return std::make_unique<DatabaseTablesIteratorWithFailedTables>(std::move(it), std::move(failed), getDatabaseName());
+}
+
+std::vector<LightWeightTableDetails> DatabaseOverlay::getLightweightTablesIteratorWithHint(
+    ContextPtr context_, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded, const TablesFilter & tables_filter) const
+{
+    std::vector<LightWeightTableDetails> result;
+    NameSet seen;
+    for (const auto & db : databases)
+        for (auto & table : db->getLightweightTablesIteratorWithHint(context_, filter_by_table_name, skip_not_loaded, tables_filter))
+            if (seen.insert(table.name).second)
+                result.push_back(std::move(table));
+    std::sort(result.begin(), result.end(), [](const auto & lhs, const auto & rhs) { return lhs.name < rhs.name; });
+    return result;
+}
+
 void DatabaseOverlay::waitTablesStarted(const FilterByNameFunction & filter_by_table_name, bool no_throw) const
 {
     for (const auto & db : databases)
@@ -712,15 +751,6 @@ String DatabaseOverlayReadOnly::findSourceDatabase(const String & table_name, Co
     return {};
 }
 
-bool DatabaseOverlayReadOnly::hasTable(
-    const std::vector<std::pair<String, DatabasePtr>> & sources, const String & table_name, const ContextPtr & context_)
-{
-    for (const auto & [source, database] : sources)
-        if (database->isTableExist(table_name, context_) && isSourceTableVisible(source, table_name, context_))
-            return true;
-    return false;
-}
-
 bool DatabaseOverlayReadOnly::isTableExist(const String & table_name, ContextPtr context_) const
 {
     return !findSourceDatabase(table_name, context_).empty();
@@ -744,17 +774,29 @@ void DatabaseOverlayReadOnly::waitTablesStarted(const FilterByNameFunction & fil
 DatabaseTablesIteratorPtr DatabaseOverlayReadOnly::getTablesIterator(
     ContextPtr context_, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const
 {
-    return getTablesIteratorWithHint(context_, filter_by_table_name, skip_not_loaded, {});
+    return getTablesIteratorImpl(context_, filter_by_table_name, skip_not_loaded, {}, /* keep_failed */ false);
 }
 
 DatabaseTablesIteratorPtr DatabaseOverlayReadOnly::getTablesIteratorWithHint(
     ContextPtr context_, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded, const TablesFilter & tables_filter) const
 {
+    return getTablesIteratorImpl(context_, filter_by_table_name, skip_not_loaded, tables_filter, /* keep_failed */ true);
+}
+
+DatabaseTablesIteratorPtr DatabaseOverlayReadOnly::getTablesIteratorImpl(
+    ContextPtr context_,
+    const FilterByNameFunction & filter_by_table_name,
+    bool skip_not_loaded,
+    const TablesFilter & tables_filter,
+    bool keep_failed) const
+{
     /// A table is represented by a `StorageAlias`, which resolves the source table lazily, so a table that its source
     /// lists without a resolved storage object is kept, as the source's own hinted iterator does.
+    /// As in `findSourceDatabase`, a table that failed to start up takes its name, and one that failed to load does not.
     Tables tables;
     NameSet seen;
-    std::vector<std::pair<String, DatabasePtr>> earlier_local_sources;
+    std::vector<std::pair<String, String>> failed;
+    std::vector<std::pair<String, String>> failed_to_load;
     for (const auto & source : source_databases)
     {
         auto database = tryGetOverlaySource(source);
@@ -765,13 +807,32 @@ DatabaseTablesIteratorPtr DatabaseOverlayReadOnly::getTablesIteratorWithHint(
         {
             /// Re-checked in case the source ignored the filter.
             const String & name = it->name();
-            if (isSourceTableVisible(source, name, context_) && seen.insert(name).second && !hasTable(earlier_local_sources, name, context_))
-                tables.emplace(name, std::make_shared<StorageAlias>(StorageID(getDatabaseName(), name), getContext(), source, name));
+            if (!isSourceTableVisible(source, name, context_) || seen.contains(name))
+                continue;
+            if (auto error = it->loadingError(); !it->table() && !error.empty())
+            {
+                if (database->isTableExist(name, context_))
+                {
+                    seen.insert(name);
+                    if (keep_failed)
+                        failed.emplace_back(name, std::move(error));
+                }
+                else if (keep_failed)
+                    failed_to_load.emplace_back(name, std::move(error));
+                continue;
+            }
+            seen.insert(name);
+            tables.emplace(name, std::make_shared<StorageAlias>(StorageID(getDatabaseName(), name), getContext(), source, name));
         }
-        if (skip_not_loaded && !database->isExternal())
-            earlier_local_sources.emplace_back(source, database);
     }
-    return std::make_unique<DatabaseTablesSnapshotIterator>(std::move(tables), getDatabaseName());
+    for (auto & table : failed_to_load)
+        if (seen.insert(table.first).second)
+            failed.push_back(std::move(table));
+
+    auto it = std::make_unique<DatabaseTablesSnapshotIterator>(std::move(tables), getDatabaseName());
+    if (failed.empty())
+        return it;
+    return std::make_unique<DatabaseTablesIteratorWithFailedTables>(std::move(it), std::move(failed), getDatabaseName());
 }
 
 std::vector<LightWeightTableDetails> DatabaseOverlayReadOnly::getLightweightTablesIterator(
@@ -786,7 +847,6 @@ std::vector<LightWeightTableDetails> DatabaseOverlayReadOnly::getLightweightTabl
     /// Merge the names from the sources' own lightweight listings, which can contain tables that the full listing omits.
     std::vector<LightWeightTableDetails> result;
     NameSet seen;
-    std::vector<std::pair<String, DatabasePtr>> earlier_local_sources;
     for (const auto & source : source_databases)
     {
         auto database = tryGetOverlaySource(source);
@@ -796,12 +856,9 @@ std::vector<LightWeightTableDetails> DatabaseOverlayReadOnly::getLightweightTabl
         for (auto & table : database->getLightweightTablesIteratorWithHint(context_, source_filter, skip_not_loaded, tables_filter))
         {
             /// Re-checked in case the source ignored the filter.
-            if (isSourceTableVisible(source, table.name, context_) && seen.insert(table.name).second
-                && !hasTable(earlier_local_sources, table.name, context_))
+            if (isSourceTableVisible(source, table.name, context_) && seen.insert(table.name).second)
                 result.push_back(std::move(table));
         }
-        if (skip_not_loaded && !database->isExternal())
-            earlier_local_sources.emplace_back(source, database);
     }
     std::sort(result.begin(), result.end(), [](const auto & lhs, const auto & rhs) { return lhs.name < rhs.name; });
     return result;

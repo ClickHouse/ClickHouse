@@ -64,6 +64,10 @@ public:
     void createTableRestoredFromBackup(const ASTPtr & create_table_query, ContextMutablePtr local_context, std::shared_ptr<IRestoreCoordination> restore_coordination, UInt64 timeout_ms) override;
 
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
+    DatabaseTablesIteratorPtr getTablesIteratorWithHint(
+        ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded, const TablesFilter & tables_filter) const override;
+    std::vector<LightWeightTableDetails> getLightweightTablesIteratorWithHint(
+        ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded, const TablesFilter & tables_filter) const override;
 
     VectorWithMemoryTracking<String> getAllTableNames(ContextPtr context) const override;
 
@@ -155,9 +159,13 @@ private:
     /// The name of the first source database that has the table visible to the caller, or an empty string.
     String findSourceDatabase(const String & table_name, ContextPtr context) const;
 
-    /// Whether one of the sources has the table visible to the caller. A local source omits a table whose startup failed
-    /// from a listing with `skip_not_loaded`, but `findSourceDatabase` still resolves the name to it.
-    static bool hasTable(const std::vector<std::pair<String, DatabasePtr>> & sources, const String & table_name, const ContextPtr & context);
+    /// A table that failed to load or start up is listed only with `keep_failed`.
+    DatabaseTablesIteratorPtr getTablesIteratorImpl(
+        ContextPtr context,
+        const FilterByNameFunction & filter_by_table_name,
+        bool skip_not_loaded,
+        const TablesFilter & tables_filter,
+        bool keep_failed) const;
 
     const Strings source_databases;
 };

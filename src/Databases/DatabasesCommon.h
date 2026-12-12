@@ -39,6 +39,31 @@ void cleanupObjectDefinitionFromTemporaryFlags(ASTCreateQuery & query);
 String readMetadataFile(std::shared_ptr<IDisk> disk, const String & file_path);
 void writeMetadataFile(std::shared_ptr<IDisk> disk, const String & file_path, std::string_view content, bool fsync_metadata);
 
+/// Yields the entries of `listed`, then an entry without a storage object for each of `failed` (the name and the error of
+/// a table that failed to load or start up) that `listed` did not yield.
+class DatabaseTablesIteratorWithFailedTables final : public IDatabaseTablesIterator
+{
+public:
+    DatabaseTablesIteratorWithFailedTables(
+        DatabaseTablesIteratorPtr listed_, std::vector<std::pair<String, String>> failed_, const String & database_name_);
+
+    void next() override;
+    [[nodiscard]] bool isValid() const override;
+    [[nodiscard]] const String & name() const override;
+    [[nodiscard]] const StoragePtr & table() const override;
+    [[nodiscard]] UUID uuid() const override;
+    [[nodiscard]] String loadingError() const override;
+
+private:
+    void skipListedFailedTables();
+
+    DatabaseTablesIteratorPtr listed;
+    std::vector<std::pair<String, String>> failed;
+    size_t failed_pos = 0;
+    NameSet listed_names;
+    const StoragePtr no_table;
+};
+
 /// TODO: move more common code to here
 class DatabaseWithAltersOnDiskBase : public IDatabase
 {

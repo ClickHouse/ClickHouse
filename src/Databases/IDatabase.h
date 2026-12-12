@@ -117,6 +117,9 @@ public:
 
     [[nodiscard]] virtual UUID uuid() const { return UUIDHelpers::Nil; }
 
+    /// For an entry without a storage object: the error of a table that failed to load or start up.
+    [[nodiscard]] virtual String loadingError() const { return {}; }
+
     [[nodiscard]] const String & databaseName() const { chassert(!database_name.empty()); return database_name; }
 
 protected:
@@ -383,6 +386,8 @@ public:
     /// Implementations that can push it down to an external catalog (e.g. DataLake) or look a
     /// table up by name (e.g. DatabaseWithOwnTablesBase) override this; the default only
     /// narrows the enumeration to the names the query can ask for.
+    /// Unlike `getTablesIterator`, with `skip_not_loaded` it also lists a table that failed to load or start up,
+    /// as an entry without a storage object (see `IDatabaseTablesIterator::loadingError`).
     virtual DatabaseTablesIteratorPtr getTablesIteratorWithHint(
         ContextPtr context,
         const FilterByNameFunction & filter_by_table_name,
@@ -409,6 +414,7 @@ public:
 
     /// Lightweight tables iterator with a TablesFilter hint. Default only narrows the
     /// enumeration to the names the query can ask for.
+    /// Like `getTablesIteratorWithHint`, with `skip_not_loaded` it also lists a table that failed to load or start up.
     virtual std::vector<LightWeightTableDetails> getLightweightTablesIteratorWithHint(
         ContextPtr context,
         const FilterByNameFunction & filter_by_table_name,
