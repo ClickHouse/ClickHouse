@@ -95,6 +95,19 @@ namespace FailPoints
 namespace
 {
 
+/// Renames the identifiers of the columns in `current_names`.
+void renameIdentifiers(IAST & ast, const NameToNameMap & current_names)
+{
+    if (auto * identifier = ast.as<ASTIdentifier>())
+    {
+        if (auto it = current_names.find(identifier->name()); it != current_names.end())
+            identifier->setShortName(it->second);
+        return;
+    }
+    for (const auto & child : ast.children)
+        renameIdentifiers(*child, current_names);
+}
+
 /// Whether listing the path failed because the reader refuses the path itself - a malformed or an
 /// unbounded glob, or a glob whose regexp RE2 cannot compile - rather than because of the endpoint.
 /// Such a path fails the same way whenever the table is read.
@@ -548,9 +561,9 @@ bool StorageObjectStorage::supportsParallelInsert() const
 std::shared_ptr<IDataLakeMetadata> StorageObjectStorage::getExternalMetadata(ContextPtr query_context)
 {
     if (!configuration->isDataLakeConfiguration())
-    return nullptr;
+        return nullptr;
 
-configuration->update(object_storage, query_context);
+    configuration->update(object_storage, query_context);
 
     return configuration->getExternalMetadata();
 }
@@ -1494,6 +1507,18 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
 
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
     StorageInMemoryMetadata new_metadata = *metadata_snapshot;
+    /// A sorting key with `sort_order_id` is the sort order of the data lake table, put here by
+    /// `updateExternalDynamicMetadataIfExists`. When the table has no `ORDER BY` of its own, the key is not part of
+    /// its definition. Drop it, so that `AlterCommands::apply` does not rebuild it against the new columns: dropping a
+    /// source column of the sort order must be refused by the data lake with its own error, and the key must not be
+    /// stored as `ORDER BY` of the table. The next refresh puts the sort order of the altered table back.
+    /// When the table has its own `ORDER BY`, the refreshed key is kept: it follows the columns by their ids, so it has
+    /// the names that another writer may have given them since the table was created, unlike `data_lake_order_by`.
+    if (new_metadata.sorting_key.sort_order_id.has_value() && !data_lake_order_by)
+    {
+        new_metadata.sorting_key = {};
+        new_metadata.primary_key = {};
+    }
     params.apply(new_metadata, context);
 
     /// The stored definition of a data lake table gets its `PARTITION BY` and `ORDER BY` with the renamed columns.
@@ -1517,8 +1542,23 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
         }
         return renamed;
     };
-    ASTPtr new_data_lake_partition_by = rename_columns(data_lake_partition_by);
+    /// The stored `PARTITION BY` has the names of the columns when it was stored, and another writer may have renamed them
+    /// since. The columns are already refreshed, so give it the current names, which the data lake finds by column identity.
+    /// A settings-only `ALTER` is skipped: it does not refresh the metadata, and the lookup would read it with the old settings.
+    ASTPtr current_data_lake_partition_by = data_lake_partition_by;
+    if (current_data_lake_partition_by && !params.isSettingsAlter())
+    {
+        if (auto external_metadata = configuration->getExternalMetadata())
+        {
+            current_data_lake_partition_by = current_data_lake_partition_by->clone();
+            renameIdentifiers(*current_data_lake_partition_by, external_metadata->getCurrentNamesOfRenamedColumns(context));
+        }
+    }
+    ASTPtr new_data_lake_partition_by = rename_columns(current_data_lake_partition_by);
     ASTPtr new_data_lake_order_by = rename_columns(data_lake_order_by);
+    /// The kept sorting key already has the current names of the columns, and `AlterCommands::apply` renamed them in it.
+    if (new_data_lake_order_by && new_metadata.isSortingKeyDefined())
+        new_data_lake_order_by = new_metadata.sorting_key.definition_ast->clone();
     StorageInMemoryMetadata metadata_to_store = new_metadata;
     if (new_data_lake_partition_by && !metadata_to_store.isPartitionKeyDefined())
         metadata_to_store.partition_key = KeyDescription::getKeyFromAST(

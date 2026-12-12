@@ -91,6 +91,19 @@ BlockIO InterpreterOptimizeQuery::execute()
     /// structure rather than the columns-only one a lazily loaded table reports.
     StoragePtr table = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(table_id, getContext()));
     checkStorageSupportsTransactionsIfNeeded(table, getContext());
+    /// A data lake table refreshes its external metadata only when asked to. Do it before the snapshot
+    /// is captured, or the optimization would be planned from the state of the table this object last
+    /// saw rather than the one in storage now. The time travel settings are reset for the refresh: `OPTIMIZE` works
+    /// on the current state of the table, and the storage refuses these settings itself with its own error, while
+    /// a refresh to a snapshot that does not exist would fail before that check.
+    /// `OPTIMIZE TABLE ... MANIFEST` skips the refresh: `compactIcebergManifests` looks up the latest metadata
+    /// itself, ignoring the cached pointer, so a refresh here would only add a second listing of the metadata files.
+    if (!ast.manifest)
+    {
+        auto refresh_context = Context::createCopy(getContext());
+        refresh_context->resetSettingsToDefaultValue({"iceberg_snapshot_id", "iceberg_timestamp_ms"});
+        table->updateExternalDynamicMetadataIfExists(refresh_context);
+    }
     auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
     auto storage_snapshot = table->getStorageSnapshotWithoutData(metadata_snapshot, getContext());
 

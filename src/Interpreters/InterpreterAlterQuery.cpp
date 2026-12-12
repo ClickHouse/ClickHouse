@@ -880,6 +880,23 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     ASTPtr command_list_ptr = alter.command_list->ptr();
     visitor.visit(command_list_ptr);
 
+    /// A data lake table refreshes its external metadata only when asked to. Do it before the commands
+    /// are parsed: parsing already reads the columns (to skip `IF [NOT] EXISTS` commands and to rewrite
+    /// `DateTime` literals in mutation predicates), and every segment below must be validated and run
+    /// against the state of the table in storage now, not the one this object last saw. This also makes
+    /// `remove_orphan_files` and `expire_snapshots` compute reachability from the current snapshot.
+    /// `MODIFY SETTING` and `RESET SETTING` only change the definition of the table, and must work when the
+    /// current settings can not locate the metadata, e.g. to reset `iceberg_use_version_hint` without a version hint file.
+    const bool is_settings_only_alter = std::ranges::all_of(
+        alter.command_list->children,
+        [](const ASTPtr & child)
+        {
+            const auto * command = child->as<ASTAlterCommand>();
+            return command
+                && (command->type == ASTAlterCommand::MODIFY_SETTING || command->type == ASTAlterCommand::RESET_SETTING);
+        });
+    if (!is_settings_only_alter)
+        table->updateExternalDynamicMetadataIfExists(getContext());
     auto segments = parseAlterCommandSegments(alter, table, getContext());
     validateSegmentsCombination(segments);
     validateMutationsAllowed(segments, database, getContext());

@@ -2483,6 +2483,62 @@ NamesAndTypesList IcebergMetadata::getTableSchema(ContextPtr local_context) cons
     return *persistent_components.schema_processor->getClickHouseTableSchemaById(actual_table_state_snapshot.schema_id);
 }
 
+NameToNameMap IcebergMetadata::getCurrentNamesOfRenamedColumns(ContextPtr local_context) const
+{
+    auto [actual_data_snapshot, actual_table_state_snapshot] = getRelevantState(local_context);
+    auto metadata_object = getMetadataJSONObject(
+        actual_table_state_snapshot.metadata_file_path,
+        object_storage,
+        persistent_components.metadata_cache,
+        local_context,
+        log,
+        getCompressionMethodFromMetadataFile(actual_table_state_snapshot.metadata_file_path),
+        persistent_components.table_uuid);
+
+    /// A table of format version 1 may have only the current schema, then no column has a former name.
+    if (!metadata_object->has(f_schemas))
+        return {};
+
+    std::unordered_map<Int32, String> current_name_by_id;
+    std::vector<std::pair<String, Int32>> former_names;
+    auto schemas = metadata_object->getArray(f_schemas);
+    for (UInt32 i = 0; i < schemas->size(); ++i)
+    {
+        auto schema = schemas->getObject(i);
+        const bool is_current = schema->getValue<Int32>(f_schema_id) == actual_table_state_snapshot.schema_id;
+        auto fields = schema->getArray(f_fields);
+        for (UInt32 j = 0; j < fields->size(); ++j)
+        {
+            auto field = fields->getObject(j);
+            auto field_id = field->getValue<Int32>(f_id);
+            auto field_name = field->getValue<String>(f_name);
+            if (is_current)
+                current_name_by_id.emplace(field_id, std::move(field_name));
+            else
+                former_names.emplace_back(std::move(field_name), field_id);
+        }
+    }
+
+    NameSet current_names;
+    for (const auto & [field_id, field_name] : current_name_by_id)
+        current_names.insert(field_name);
+
+    NameToNameMap result;
+    NameSet ambiguous_names;
+    for (const auto & [former_name, field_id] : former_names)
+    {
+        auto current = current_name_by_id.find(field_id);
+        if (current == current_name_by_id.end() || current_names.contains(former_name))
+            continue;
+        auto [it, inserted] = result.emplace(former_name, current->second);
+        if (!inserted && it->second != current->second)
+            ambiguous_names.insert(former_name);
+    }
+    for (const auto & ambiguous_name : ambiguous_names)
+        result.erase(ambiguous_name);
+    return result;
+}
+
 std::optional<DataLakeTableStateSnapshot> IcebergMetadata::getTableStateSnapshot(ContextPtr local_context) const
 {
     auto [actual_data_snapshot, actual_table_state_snapshot] = getRelevantState(local_context);
