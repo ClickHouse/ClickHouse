@@ -1,0 +1,4 @@
+-- READ ON S3 filtered to the location of the disk
+1000	499500
+-- a location the grant does not cover
+ACCESS_DENIED
