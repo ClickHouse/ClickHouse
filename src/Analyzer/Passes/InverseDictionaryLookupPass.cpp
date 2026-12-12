@@ -959,8 +959,7 @@ private:
         if (!isCreateTemporaryTableGranted())
             return false;
 
-        /// `dictGet` applies no row policy, while the `dictionary()` read is refused for a user a row policy restricts, also for the
-        /// connection user of a remote server that runs the rewritten query, so a dictionary with a row policy keeps `dictGet`.
+        /// Unlike `dictGet`, the `dictionary()` read is refused if a row policy restricts the user, maybe a remote connection user.
         return !dictionaryHasRowPolicy(dict);
     }
 
