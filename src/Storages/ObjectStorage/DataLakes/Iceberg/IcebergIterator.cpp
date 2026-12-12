@@ -36,6 +36,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDeletionVectorReader.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
@@ -388,6 +389,9 @@ void IcebergIterator::ensureDeletesReady()
 Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
     const ManifestFileCacheKey & manifest_list_entry, const Iceberg::ManifestFileCacheableInfo & manifest_file) const
 {
+    /// The manifests are the entries of the manifest list of `data_snapshot`, so it is set whenever a manifest is opened.
+    if (!data_snapshot)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "An Iceberg manifest is opened without a data snapshot");
     return Iceberg::ManifestFileIterator::create(
         manifest_file.getDeserializer(),
         manifest_list_entry.manifest_file_path,
@@ -400,7 +404,45 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         local_context,
         manifest_filter_dag,
         table_state_snapshot->schema_id,
+        data_snapshot->format_version,
         data_snapshot ? data_snapshot->legacy_schema_scope : nullptr);
+}
+
+struct IcebergIterator::PuffinFooterOnce
+{
+    std::once_flag read;
+    std::shared_ptr<const Iceberg::PuffinBlobDescriptors> descriptors;
+};
+
+void IcebergIterator::checkDeletionVectorBlob(
+    const Iceberg::DeletionVectorObject & deletion_vector,
+    const Iceberg::IcebergPathFromMetadata & puffin_file,
+    const Iceberg::IcebergPathFromMetadata & data_file)
+{
+    /// A Puffin file starts with its magic, so a vector at offset 0 is a bare blob without a footer.
+    if (deletion_vector.content_offset == 0)
+        return;
+
+    std::shared_ptr<PuffinFooterOnce> footer;
+    {
+        std::lock_guard lock(puffin_footers_mutex);
+        auto & slot = puffin_footers[deletion_vector.file_path];
+        if (!slot)
+            slot = std::make_shared<PuffinFooterOnce>();
+        footer = slot;
+    }
+    std::call_once(
+        footer->read,
+        [&]
+        { footer->descriptors = Iceberg::readPuffinBlobDescriptors(deletion_vector.file_path, object_storage, local_context, logger); });
+
+    Iceberg::checkIcebergDeletionVectorBlob(
+        *footer->descriptors,
+        deletion_vector.content_offset,
+        deletion_vector.content_size_in_bytes,
+        data_file,
+        puffin_file,
+        persistent_components.path_resolver);
 }
 
 Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
@@ -521,7 +563,11 @@ ObjectInfoPtr IcebergIterator::next(size_t)
                 upper.has_value() ? upper->serialize() : "[no upper bound]");
             const auto resolved_delete_path = persistent_components.path_resolver.resolve(position_delete->parsed_entry->file_path_key);
             if (position_delete->parsed_entry->isDeletionVector())
+            {
                 object_info->addDeletionVector(position_delete, resolved_delete_path);
+                checkDeletionVectorBlob(
+                    *object_info->info.deletion_vector, position_delete->parsed_entry->file_path_key, data_file_path);
+            }
             else
                 object_info->addPositionDeleteFile(position_delete, resolved_delete_path, scope == Iceberg::PositionDeleteScope::ThisFile);
             ++applied_position_deletes;
