@@ -14,6 +14,7 @@
 #include <IO/WriteBuffer.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -328,6 +329,35 @@ NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 maxOfGroups(UInt64 lhs, UInt64 rhs, UInt64 
 
 
 /// Sets behavior of HyperLogLog class.
+namespace details
+{
+
+/// The last result of `HyperLogLogCounter::size`, so that a counter whose registers did not change since the last call (for
+/// example, an aggregate function that is finalized for every row of a running window) does not compute its estimate again.
+/// It is atomic, because const methods of one counter may be called from several threads. Copies take the cached value.
+class EstimateCache
+{
+public:
+    static constexpr UInt64 invalid = std::numeric_limits<UInt64>::max();
+
+    EstimateCache() = default;
+    EstimateCache(const EstimateCache & other) noexcept : value(other.value.load(std::memory_order_relaxed)) {}
+    EstimateCache & operator=(const EstimateCache & other) noexcept
+    {
+        value.store(other.value.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        return *this;
+    }
+
+    [[nodiscard]] UInt64 get() const noexcept { return value.load(std::memory_order_relaxed); }
+    void set(UInt64 new_value) const noexcept { value.store(new_value, std::memory_order_relaxed); }
+    void reset() const noexcept { value.store(invalid, std::memory_order_relaxed); }
+
+private:
+    mutable std::atomic<UInt64> value{invalid};
+};
+
+}
+
 enum class HyperLogLogMode : uint8_t
 {
     Raw,            /// No error correction.
@@ -393,6 +423,17 @@ public:
 
     [[nodiscard]] UInt64 size() const
     {
+        UInt64 estimate = estimate_cache.get();
+        if (estimate == details::EstimateCache::invalid)
+        {
+            estimate = computeSize();
+            estimate_cache.set(estimate);
+        }
+        return estimate;
+    }
+
+    [[nodiscard]] UInt64 computeSize() const
+    {
         /// Normalizing factor for harmonic mean.
         static constexpr double alpha_m =
             bucket_count == 2 ? 0.351 :
@@ -421,6 +462,7 @@ public:
 
     void merge(const HyperLogLogCounter & rhs)
     {
+        estimate_cache.reset();
         if constexpr (details::isBigRankStore(precision) && denominator_mode == DenominatorMode::StableIfBig)
             mergeGroups(rhs);
         else
@@ -433,6 +475,7 @@ public:
 
     void read(DB::ReadBuffer & in)
     {
+        estimate_cache.reset();
         auto rank_state = rank_store.getSerializableState();
         in.readStrict(reinterpret_cast<char *>(rank_state.data()), rank_state.size());
 
@@ -506,6 +549,7 @@ public:
     /// Read and write in text mode is suboptimal (but compatible with OLAPServer and Metrage).
     void readText(DB::ReadBuffer & in)
     {
+        estimate_cache.reset();
         rank_store.readText(in);
 
         zeros = 0;
@@ -580,6 +624,7 @@ private:
                     throwRankAboveMax(rank);
             }
 
+            estimate_cache.reset();
             if (cur_rank == 0)
                 --zeros;
             denominator.update(cur_rank, rank);
@@ -848,6 +893,9 @@ private:
     /// Number of zeros in rank storage.
     using ZerosCounterType = typename details::MinCounterType<bucket_count>::Type;
     ZerosCounterType zeros = bucket_count;
+
+    /// The result of the last `size`, valid until the registers change.
+    details::EstimateCache estimate_cache;
 
     /// Built on first use rather than by a static initializer per instantiation.
     static const details::LogLUT<precision> & getLogLUT()
