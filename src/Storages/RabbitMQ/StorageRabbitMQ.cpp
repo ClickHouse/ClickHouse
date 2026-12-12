@@ -759,11 +759,12 @@ void StorageRabbitMQ::read(
 
 SinkToStoragePtr StorageRabbitMQ::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    auto modified_context = addSettings(local_context);
     auto producer = std::make_unique<RabbitMQProducer>(publisher_pool, shutdown_called, log);
     size_t max_rows = max_rows_per_message;
     /// Need for backward compatibility.
-    if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
+    if (format_name == "Avro" && modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
+        max_rows = modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(metadata_snapshot->getSampleBlock()),
         std::make_shared<const Block>(metadata_snapshot->getSampleBlockNonMaterialized()),
@@ -771,7 +772,7 @@ SinkToStoragePtr StorageRabbitMQ::write(const ASTPtr &, const StorageMetadataPtr
         max_rows,
         std::move(producer),
         getName(),
-        local_context);
+        modified_context);
 }
 
 
