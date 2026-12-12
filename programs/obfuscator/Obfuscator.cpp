@@ -15,6 +15,7 @@
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Parsers/SecretArguments.h>
 #include <Common/TerminalSize.h>
 #include <Common/ErrnoException.h>
 #include <Processors/Chunk.h>
@@ -104,6 +105,8 @@ try
     });
 
     registerFormats();
+    /// No engine is registered, so the secrets of their arguments are shown.
+    setSecretArgumentsFinder(&NoSecretArgumentsFinder::instance());
 
     po::options_description description = createOptionsDescription("Options", getTerminalWidth());
     description.add_options()
