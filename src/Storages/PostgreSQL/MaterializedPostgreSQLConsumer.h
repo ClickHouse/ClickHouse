@@ -169,6 +169,10 @@ private:
     /// See `table_to_relation_id`.
     void setSourceRelation(const String & table_name, Int32 relation_id);
 
+    /// Whether the relation currently has the name of the table in PostgreSQL. A separate connection is used, because
+    /// `connection` streams the replication changes.
+    bool relationCurrentlyHasName(Int32 relation_id, const String & table_name) const;
+
     void markTableAsSkipped(
         Int32 relation_id,
         const String & relation_name,

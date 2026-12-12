@@ -5088,6 +5088,113 @@ def test_attach_table_keeps_transaction_committed_after_snapshot_position(starte
     pg_manager.drop_materialized_db(mat_db)
 
 
+def test_attach_table_applies_transaction_spanning_snapshot_under_historical_schema_name(started_cluster):
+    # A transaction writes to a table under a historical schema name: the schema is renamed, the transaction writes,
+    # and the schema is renamed back before the snapshot position of the attached table, while the transaction
+    # commits after it. `pgoutput` sends its `Relation` message with the historical name, and the later changes
+    # come without another one. The table is not renamed, so these changes must be applied, as in
+    # `test_attach_table_keeps_transaction_committed_after_snapshot_position`.
+    schema = "spanning_schema"
+    away = "spanning_schema_away"
+    good = "spanning_good"
+    later = "spanning_later"
+    hold = "spanning_hold"
+    mat_db = "spanning_database"
+    cursor = pg_manager.get_db_cursor()
+    cursor.execute(f"DROP SCHEMA IF EXISTS {away} CASCADE")
+    create_postgres_schema(cursor, schema)
+    for table in (good, later):
+        cursor.execute(f"CREATE TABLE {schema}.{table} (key integer PRIMARY KEY, value integer)")
+        cursor.execute(f"INSERT INTO {schema}.{table} SELECT i, i FROM generate_series(0, 9) AS i")
+    cursor.execute(f"CREATE TABLE {schema}.{hold} (key integer PRIMARY KEY)")
+
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        materialized_database=mat_db,
+        settings=[
+            f"materialized_postgresql_tables_list = '{schema}.{good}'",
+            "materialized_postgresql_tables_list_with_schema = 1",
+            "materialized_postgresql_backoff_min_ms = 100",
+            "materialized_postgresql_backoff_max_ms = 100",
+        ],
+    )
+    assert_eq_with_retry(
+        instance,
+        f"SELECT count(), sum(value) FROM {mat_db}.`{schema}.{good}`",
+        "10\t45\n",
+        retry_count=60,
+        sleep_time=1,
+    )
+
+    # The table is published before the transactions write, so that their changes are in the replication stream.
+    publication = get_single_publication(cursor)
+    cursor.execute(f'ALTER PUBLICATION "{publication}" ADD TABLE ONLY {schema}.{later}')
+
+    def begin_writing(query):
+        conn = get_postgres_conn(
+            ip=started_cluster.postgres_ip,
+            port=started_cluster.postgres_port,
+            database=True,
+            auto_commit=False,
+        )
+        conn_cursor = conn.cursor()
+        conn_cursor.execute(query)
+        conn_cursor.execute("SELECT txid_current()")
+        return conn, conn_cursor.fetchone()[0]
+
+    def wait_until_waited_for(xid):
+        for _ in range(60):
+            cursor.execute(
+                f"SELECT count(*) FROM pg_locks WHERE locktype = 'transactionid' "
+                f"AND transactionid::text = '{xid}' AND NOT granted"
+            )
+            if cursor.fetchone()[0] > 0:
+                return
+            time.sleep(1)
+        raise AssertionError(f"transaction {xid} is not waited for")
+
+    # The snapshot of the attached table is exported when `second` commits, see
+    # `test_attach_table_keeps_transaction_committed_after_snapshot_position`.
+    first, first_xid = begin_writing(f"INSERT INTO {schema}.{hold} VALUES (1)")
+    attach_thread = threading.Thread(
+        target=lambda: instance.query(f"ATTACH TABLE {mat_db}.`{schema}.{later}`")
+    )
+    attach_thread.start()
+    wait_until_waited_for(first_xid)
+    second, second_xid = begin_writing(f"INSERT INTO {schema}.{hold} VALUES (2)")
+    first.commit()
+    wait_until_waited_for(second_xid)
+    cursor.execute(f"ALTER SCHEMA {schema} RENAME TO {away}")
+    third, _ = begin_writing(f"INSERT INTO {away}.{later} VALUES (10, 10)")
+    cursor.execute(f"ALTER SCHEMA {away} RENAME TO {schema}")
+    second.commit()
+    attach_thread.join()
+    third.commit()
+    for conn in (first, second, third):
+        conn.close()
+
+    cursor.execute(f"INSERT INTO {schema}.{later} VALUES (11, 11)")
+    cursor.execute(f"INSERT INTO {schema}.{good} VALUES (10, 10)")
+    assert_eq_with_retry(
+        instance,
+        f"SELECT count(), sum(value) FROM {mat_db}.`{schema}.{later}`",
+        "12\t66\n",
+        retry_count=60,
+        sleep_time=1,
+    )
+    assert_eq_with_retry(
+        instance,
+        f"SELECT count(), sum(value) FROM {mat_db}.`{schema}.{good}`",
+        "11\t55\n",
+        retry_count=60,
+        sleep_time=1,
+    )
+
+    pg_manager.drop_materialized_db(mat_db)
+    cursor.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
 def test_detach_permanently_rejects_last_replicated_table(started_cluster):
     # A database without replicated tables could not start again, so detaching the last table is refused.
     # A listed table whose first snapshot failed (it has no primary key) has no nested table and does not count.
@@ -5295,6 +5402,64 @@ def test_explicit_tables_list_backup_with_shared_publication(started_cluster):
         pg_manager.drop_materialized_db(database)
     for table in (good, later, column_subset):
         pg_manager.execute(f"DROP TABLE {table}")
+
+
+def test_whole_schema_replica_ignores_column_list_of_unreplicated_table(started_cluster):
+    # A whole-schema database shares its publication with a database that has an explicit tables list (with unique
+    # replication consumer identifiers, they have separate replication slots). A table created after the whole-schema
+    # database is not replicated by it, so a column list that the other database requests for that table must not
+    # stop the whole-schema database after a restart.
+    schema = "whole_schema_shared"
+    first = "whole_schema_shared_a"
+    second = "whole_schema_shared_b"
+    databases = ("whole_schema_shared_db1", "whole_schema_shared_db2")
+    cursor = pg_manager.get_db_cursor()
+    create_postgres_schema(cursor, schema)
+    cursor.execute(f"CREATE TABLE {schema}.{first} (key integer PRIMARY KEY, value integer)")
+    cursor.execute(f"INSERT INTO {schema}.{first} VALUES (1, 10)")
+
+    def create_database(database, settings):
+        pg_manager.create_materialized_db(
+            ip=started_cluster.postgres_ip,
+            port=started_cluster.postgres_port,
+            materialized_database=database,
+            settings=[
+                f"materialized_postgresql_schema = '{schema}'",
+                "materialized_postgresql_use_unique_replication_consumer_identifier = 1",
+                "materialized_postgresql_backoff_min_ms = 100",
+                "materialized_postgresql_backoff_max_ms = 100",
+            ]
+            + settings,
+        )
+        assert_eq_with_retry(
+            instance,
+            f"SELECT count() FROM {database}.{first}",
+            "1\n",
+            retry_count=60,
+            sleep_time=1,
+        )
+
+    create_database(databases[0], [])
+    cursor.execute(f"CREATE TABLE {schema}.{second} (key integer PRIMARY KEY, value integer)")
+    cursor.execute(f"INSERT INTO {schema}.{second} VALUES (1, 100)")
+    create_database(
+        databases[1], [f"materialized_postgresql_tables_list = '{first},{second}(key)'"]
+    )
+
+    instance.restart_clickhouse()
+    cursor.execute(f"INSERT INTO {schema}.{first} VALUES (2, 20)")
+    for database in databases:
+        assert_eq_with_retry(
+            instance,
+            f"SELECT count() FROM {database}.{first}",
+            "2\n",
+            retry_count=60,
+            sleep_time=1,
+        )
+
+    for database in databases:
+        pg_manager.drop_materialized_db(database)
+    cursor.execute(f"DROP SCHEMA {schema} CASCADE")
 
 
 def test_user_managed_slot_with_unique_consumer_identifier_rejected(started_cluster):

@@ -2030,7 +2030,7 @@ void PostgreSQLReplicationHandler::dropPublication(pqxx::nontransaction & tx)
 
 bool PostgreSQLReplicationHandler::addTableToPublication(pqxx::nontransaction & ntx, const String & table_name)
 {
-    const String definition_conflict = publicationDefinitionConflict(ntx);
+    const String definition_conflict = publicationDefinitionConflict(ntx, table_name);
     if (!definition_conflict.empty())
         throw Exception(
             ErrorCodes::POSTGRESQL_REPLICATION_INTERNAL_ERROR,
@@ -2621,7 +2621,7 @@ std::set<std::pair<String, String>> PostgreSQLReplicationHandler::fetchExplicitP
 }
 
 
-String PostgreSQLReplicationHandler::publicationDefinitionConflict(pqxx::nontransaction & tx) const
+String PostgreSQLReplicationHandler::publicationDefinitionConflict(pqxx::nontransaction & tx, const String & table_being_added) const
 {
     const String name = doubleQuoteString(publication_name);
     const String quoted_name = quoteStringPostgreSQL(publication_name);
@@ -2677,24 +2677,23 @@ String PostgreSQLReplicationHandler::publicationDefinitionConflict(pqxx::nontran
     for (const auto & [table_name, columns] : configured_column_lists)
         resolved_column_lists.emplace(resolveSchemaAndTableName(tx, table_name), columns);
 
-    /// With `materialized_postgresql_tables_list`, the publication may be shared with other replicas of the same
-    /// PostgreSQL database (with `materialized_postgresql_use_unique_replication_consumer_identifier`, they have
-    /// separate replication slots but the same publication), which may request column lists for tables this replica
-    /// does not replicate. Changes of such tables are ignored by this replica, so only the column lists of the
-    /// replicated tables matter. Without a configured list, every published table is replicated.
-    std::optional<std::set<std::pair<String, String>>> replicated_tables;
-    if (has_configured_tables_list)
-    {
-        replicated_tables.emplace();
-        for (const auto & [table_name, storage] : materialized_storages)
-            replicated_tables->insert(resolveSchemaAndTableName(tx, table_name));
-        for (const auto & [table, columns] : resolved_column_lists)
-            replicated_tables->insert(table);
-    }
+    /// The publication may be shared with other replicas of the same PostgreSQL database (with
+    /// `materialized_postgresql_use_unique_replication_consumer_identifier`, they have separate replication slots but
+    /// the same publication), which may request column lists for tables this replica does not replicate. Changes of
+    /// such tables are ignored by this replica, so only the column lists of the replicated tables matter. This holds
+    /// without a configured tables list too: a published table without a nested table is not replicated, see
+    /// `published_but_not_materialized` in `fetchRequiredTables`.
+    std::set<std::pair<String, String>> replicated_tables;
+    for (const auto & [table_name, storage] : materialized_storages)
+        replicated_tables.insert(resolveSchemaAndTableName(tx, table_name));
+    for (const auto & [table, columns] : resolved_column_lists)
+        replicated_tables.insert(table);
+    if (!table_being_added.empty())
+        replicated_tables.insert(resolveSchemaAndTableName(tx, table_being_added));
 
     for (const auto & [table, columns] : published_column_lists)
     {
-        if (replicated_tables && !replicated_tables->contains(table))
+        if (!replicated_tables.contains(table))
             continue;
         auto it = resolved_column_lists.find(table);
         if (it == resolved_column_lists.end() || it->second != columns)

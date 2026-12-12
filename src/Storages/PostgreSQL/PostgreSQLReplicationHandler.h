@@ -134,8 +134,10 @@ private:
     /// membership, and no column list on a replicated table other than the ones `materialized_postgresql_tables_list`
     /// requests.
     /// Otherwise the replication stream is silently filtered, and the filtered-out changes cannot be recovered later.
+    /// Only the column lists of the replicated tables (the materialized tables, the tables with a requested column
+    /// list, and `table_being_added`, if not empty) are checked: the publication may be shared with other replicas.
     /// Returns a human-readable reason when the definition does not match, or an empty string when it does.
-    String publicationDefinitionConflict(pqxx::nontransaction & tx) const;
+    String publicationDefinitionConflict(pqxx::nontransaction & tx, const String & table_being_added = {}) const;
 
     void logPublishedButNotMaterialized(const std::set<String> & published_but_not_materialized) const;
 

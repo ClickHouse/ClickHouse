@@ -984,16 +984,28 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
                     return;
                 }
 
-                /// A layout stored under the name of the table is older than this message.
-                pending_relation_messages.erase(replicated_table_name);
-                waiting_list.erase(replicated_table_name);
-                /// Not for each `Relation` message of the renamed relation.
-                if (!skip_list.contains(relation_id))
-                    markTableAsSkipped(
-                        relation_id,
-                        replicated_table_name,
-                        fmt::format("because its source table was renamed to {} in PostgreSQL", table_name));
-                return;
+                /// At or after the start position, a historical name does not mean that the relation is still renamed:
+                /// `pgoutput` names the relation as it was when the change was made, so a transaction that wrote under
+                /// a name before it was renamed back, and committed after the start position, comes with the old name.
+                /// The changes are identified by the relation identifier, so they are applied when the relation has
+                /// the name of the table now. Otherwise the table is skipped, as its source table was renamed.
+                if (relationCurrentlyHasName(relation_id, replicated_table_name))
+                {
+                    table_name = replicated_table_name;
+                }
+                else
+                {
+                    /// A layout stored under the name of the table is older than this message.
+                    pending_relation_messages.erase(replicated_table_name);
+                    waiting_list.erase(replicated_table_name);
+                    /// Not for each `Relation` message of the renamed relation.
+                    if (!skip_list.contains(relation_id))
+                        markTableAsSkipped(
+                            relation_id,
+                            replicated_table_name,
+                            fmt::format("because its source table was renamed to {} in PostgreSQL", table_name));
+                    return;
+                }
             }
 
             relation_id_to_name[relation_id] = table_name;
@@ -1253,6 +1265,25 @@ void MaterializedPostgreSQLConsumer::syncTables()
               synced_tables, current_lsn, getLSNValue(current_lsn), getLSNValue(final_lsn));
 
     updateLsn();
+}
+
+bool MaterializedPostgreSQLConsumer::relationCurrentlyHasName(Int32 relation_id, const String & table_name) const
+{
+    postgres::Connection lookup_connection(connection->getConnectionInfo());
+    pqxx::nontransaction tx(lookup_connection.getRef());
+    pqxx::result result{tx.exec(fmt::format(
+        "SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = {}",
+        /// An `oid` is unsigned.
+        static_cast<UInt32>(relation_id)))};
+    if (result.empty())
+        return false;
+
+    const String relation_namespace = result[0][0].as<String>();
+    const String relation_name = result[0][1].as<String>();
+    /// The same naming as for `Relation` messages.
+    if (!relation_namespace.empty() && schema_as_a_part_of_table_name)
+        return relation_namespace + '.' + relation_name == table_name;
+    return relation_name == table_name;
 }
 
 void MaterializedPostgreSQLConsumer::updateLsn()
