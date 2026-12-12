@@ -23,6 +23,10 @@ public:
     /// The program is logged in this form when it cannot be compiled: see `parseQQuery`.
     String text_without_secrets;
 
+    /// The values that `text_without_secrets` hides, like the password of an embedded query, so that the messages of
+    /// the query hide them as well: an error of the compilation can quote one of them.
+    Strings secret_values;
+
     bool hasSecretParts() const override { return !text_without_secrets.empty(); }
 
     String getID(char /*delimiter*/) const override { return "QQuery"; }

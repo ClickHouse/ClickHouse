@@ -8,6 +8,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <base/arithmeticOverflow.h>
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <limits>
@@ -152,7 +153,12 @@ bool parseDate(std::string_view text, Int64 & days)
     Int64 day = 0;
     if (!parseUnsigned(text.substr(0, 4), year) || !parseUnsigned(text.substr(5, 2), month) || !parseUnsigned(text.substr(8, 2), day))
         return false;
-    if (month < 1 || month > 12 || day < 1 || day > 31)
+    if (month < 1 || month > 12 || day < 1)
+        return false;
+    /// `2023.02.29` does not exist, and it is not `2023.03.01`.
+    static constexpr Int64 days_in_month[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    if (day > days_in_month[month - 1] + (month == 2 && leap ? 1 : 0))
         return false;
     days = daysFromCivil(year, month, day) - days_1970_to_2000;
     return true;
@@ -288,13 +294,26 @@ Int64 clockToUnit(Int64 nanoseconds, QType type)
 
 DecodedNumber decodeNumberImpl(std::string_view text);
 
+/// Checks that the value of a boolean, a byte, a short, or an int fits into its type.
+void checkNarrowIntegerRange(QType type, Int64 value, std::string_view text)
+{
+    if (!isIntegral(type) || type == QType::Long)
+        return;
+    Int64 max = type == QType::Boolean ? 1 : (type == QType::Byte ? 255 : (type == QType::Short ? 32767 : 2147483647));
+    if (value > max || value < (type == QType::Boolean || type == QType::Byte ? 0 : -max))
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "The literal '{}' is out of range in the q program", text);
+}
+
 /// Decodes a single number token, like `42`, `-1.5e3`, `0Nd`, `2024.01.15D10:30`, `101b`.
 DecodedNumber decodeNumber(std::string_view text)
 {
     DecodedNumber result = decodeNumberImpl(text);
     for (const auto & atom : result.atoms)
         if (!atom.is_null && !atom.infinity && atom.value.getType() == Field::Types::Int64)
+        {
             checkTemporalRange(result.type, atom.value.safeGet<Int64>(), text);
+            checkNarrowIntegerRange(result.type, atom.value.safeGet<Int64>(), text);
+        }
     return result;
 }
 
@@ -370,7 +389,9 @@ DecodedNumber decodeNumberImpl(std::string_view text)
     }
 
     /// Temporal literals with a date part: 2024.01.15, 2024.01m, 2024.01.15D10:30:00, 2024.01.15T10:30:00.000.
-    if (body.size() >= 7 && body[4] == '.' && isNumericASCII(body[0]) && isNumericASCII(body[5]))
+    /// A date has a second point, and a month has the suffix `m`: `1234.56` is a float.
+    if (body.size() >= 8 && body[4] == '.' && isNumericASCII(body[0]) && isNumericASCII(body[5])
+        && ((body.size() >= 10 && body[7] == '.') || (body.size() == 8 && body[7] == 'm')))
     {
         if (negative)
             throwBadLiteral(text);
@@ -413,12 +434,14 @@ DecodedNumber decodeNumberImpl(std::string_view text)
                 }
                 else
                 {
-                    /// A timestamp is a count of nanoseconds, which covers the years 1707..2292.
-                    Int64 total = 0;
-                    if (common::mulOverflow(days, nanoseconds_in_day, total) || common::addOverflow(total, nanoseconds, total))
+                    /// A timestamp is a count of nanoseconds, which covers the years 1707..2292. The count of the midnight of
+                    /// `1707.09.22` does not fit into 64 bits, while the timestamps later on that day do, so the range is
+                    /// checked for the complete count. The extreme counts are the null and the infinities.
+                    Int128 total = static_cast<Int128>(days) * nanoseconds_in_day + nanoseconds;
+                    if (total <= std::numeric_limits<Int64>::min() + 1 || total >= std::numeric_limits<Int64>::max())
                         throwOutOfRange(text);
                     result.type = QType::Timestamp;
-                    atom.value = Field(total);
+                    atom.value = Field(static_cast<Int64>(total));
                 }
             }
             else
@@ -548,10 +571,24 @@ void convertAtom(QAtom & atom, QType from, QType to)
 /// Merges the numbers of a space-separated run like `1 2 3f` into one list.
 std::shared_ptr<QNode> makeNumberList(const VectorWithMemoryTracking<const QToken *> & run)
 {
+    /// The suffix `m` of the last item makes a month vector: `2018.05 2018.07 2019.01m`, where `2018.05` is a month, not a float.
+    auto is_month_without_suffix = [](std::string_view text)
+    {
+        return text.size() == 7 && text[4] == '.' && std::all_of(text.begin(), text.begin() + 4, [](char c) { return isNumericASCII(c); })
+            && isNumericASCII(text[5]) && isNumericASCII(text[6]);
+    };
+    std::string_view last = run.back()->text;
+    bool month_vector = run.size() > 1 && last.size() == 8 && last.back() == 'm' && is_month_without_suffix(last.substr(0, 7));
+
     VectorWithMemoryTracking<DecodedNumber> decoded;
     decoded.reserve(run.size());
     for (const auto * token : run)
-        decoded.push_back(decodeNumber(token->text));
+    {
+        if (month_vector && is_month_without_suffix(token->text))
+            decoded.push_back(decodeNumber(String(token->text) + "m"));
+        else
+            decoded.push_back(decodeNumber(token->text));
+    }
 
     auto node = std::make_shared<QNode>(QNodeKind::Literal, run.front()->offset);
     if (decoded.size() == 1)
@@ -586,13 +623,8 @@ std::shared_ptr<QNode> makeNumberList(const VectorWithMemoryTracking<const QToke
         for (auto & atom : item.atoms)
         {
             convertAtom(atom, item.type, type);
-            if (isIntegral(type) && type != QType::Long && !atom.is_null && !atom.infinity)
-            {
-                Int64 value = atom.value.safeGet<Int64>();
-                Int64 max = type == QType::Boolean ? 1 : (type == QType::Byte ? 255 : (type == QType::Short ? 32767 : 2147483647));
-                if (value > max || value < (type == QType::Boolean || type == QType::Byte ? 0 : -max))
-                    throw Exception(ErrorCodes::SYNTAX_ERROR, "The literal '{}' is out of range in the q program", run[i]->text);
-            }
+            if (isIntegral(type) && !atom.is_null && !atom.infinity)
+                checkNarrowIntegerRange(type, atom.value.safeGet<Int64>(), run[i]->text);
             node->atoms.push_back(std::move(atom));
         }
     }
@@ -804,6 +836,15 @@ private:
 
         size_t i = items.size() - 1;
         QNodePtr result = items[i].node;
+        if (items[i].is_verb && i > 0 && !items[i - 1].is_verb)
+        {
+            /// An operator without its right operand is a projection: `(3 +) 4` is `+[3;] 4`.
+            auto node = makeNode(QNodeKind::Apply, items[i].node->offset);
+            node->children = {items[i].node, items[i - 1].node, nullptr};
+            finish(*node);
+            result = node;
+            --i;
+        }
         while (i > 0)
         {
             --i;
@@ -1204,12 +1245,16 @@ private:
             {
                 if (peek().type == QTokenType::Verb && (peek().text == "<" || peek().text == ">") && peek(1).type == QTokenType::Name)
                 {
+                    if (!sql->order_column.empty())
+                        throw Exception(ErrorCodes::SYNTAX_ERROR, "Two orders in the brackets of `select` at position {} of the q program", peek().offset + 1);
                     sql->order_descending = peek().text == ">";
                     sql->order_column = String(peek(1).text);
                     pos += 2;
                 }
                 else
                 {
+                    if (sql->limit)
+                        throw Exception(ErrorCodes::SYNTAX_ERROR, "Two limits in the brackets of `select` at position {} of the q program", peek().offset + 1);
                     sql->limit = parseExpression(Stop{});
                     if (!sql->limit)
                         throwUnexpected(peek());

@@ -880,9 +880,19 @@ QValue QCompiler::toScalar(const QValue & value, size_t offset)
         if (value.table->columns.size() != 1)
             throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, "A table with more than one column cannot be used as a list");
         const auto & column = value.table->columns.front();
+        /// `groupArray` takes the rows in any order when the query runs in several threads, so the rows are numbered
+        /// and the list is sorted by their numbers. The pairs of a number and a value are never `NULL`, and the numbers
+        /// are distinct, so the values are not compared.
+        QSelectBuilder numbered;
+        numbered.from = value.table->table_expression;
+        numbered.select.push_back(makeIdentifier(column.name));
+        numbered.select.push_back(withAlias(makeASTFunction("rowNumberInAllBlocks"), "__qrow"));
+        String item = newLambdaParameter();
         QSelectBuilder builder;
-        builder.from = value.table->table_expression;
-        builder.select.push_back(collectColumn(makeIdentifier(column.name)));
+        builder.from = makeSubqueryTableExpression(numbered.build());
+        builder.select.push_back(makeASTFunction("arrayMap",
+            makeLambda({item}, makeASTFunction("tupleElement", makeIdentifier(item), makeLiteral(Field(static_cast<UInt64>(2))))),
+            makeASTFunction("arraySort", makeASTFunction("groupArray", makeASTFunction("tuple", makeIdentifier("__qrow"), makeIdentifier(column.name))))));
         bool is_string = false;
         size_t depth = arrayDepth(column.type, is_string);
         QValue result = scalar(make_intrusive<ASTSubquery>(builder.build()), depth + 1);
@@ -981,7 +991,13 @@ ASTPtr QCompiler::makeWindowFunction(const String & function, ASTs args, QScope 
 ASTPtr QCompiler::columnForAggregation(const QValue & column, QScope * scope)
 {
     if (!column.windowed)
+    {
+        /// A `NULL` for the other rows, which the aggregate skips; and the short-circuit evaluation of `if` does not
+        /// compute the argument for them.
+        if (scope && scope->row_filter)
+            return makeASTFunction("if", cloneForQuery(scope->row_filter), column.ast, makeLiteral(Field()));
         return column.ast;
+    }
     if (!scope || !scope->pre_aggregation)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Aggregating a uniform function is not supported here");
     String name = newName();
@@ -1448,6 +1464,11 @@ QValue QCompiler::compileLambdaCall(const QNode & lambda, QValues args, QEnviron
         if (!statement)
             continue;
         result = compile(statement, locals, body_scope ? &*body_scope : nullptr);
+        /// An explicit return, `:x`, ends the function: the statements after it are not evaluated.
+        bool explicit_return = statement->kind == QNodeKind::Apply && statement->children.size() == 2 && statement->children[0]
+            && statement->children[0]->kind == QNodeKind::Verb && statement->children[0]->name == ":";
+        if (explicit_return)
+            break;
     }
 
     if (scope)
@@ -2165,16 +2186,34 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             items = makeASTFunction("arrayPopFront", list.ast);
         }
 
-        /// The accumulator of `arrayFold` must keep its type, so numbers are accumulated as `Int64` or `Float64`.
-        std::optional<QType> numeric_type = seed_value.qtype ? seed_value.qtype : list.qtype;
+        /// The accumulator of `arrayFold` must keep its type, so numbers are accumulated as `Int64` or `Float64`: a float
+        /// when the seed, the items, or the result of a step is a float, so that `+/[0;1.5 2.5]` is 4, not 3.
+        /// An accumulator that is a simple list, like in `+/[1 2;(3 4;5 6)]`, is widened item by item.
         String widen;
-        if (numeric_type == QType::Boolean || numeric_type == QType::Byte || numeric_type == QType::Short || numeric_type == QType::Int
-            || numeric_type == QType::Long)
-            widen = "toInt64";
-        else if (numeric_type == QType::Real || numeric_type == QType::Float)
-            widen = "toFloat64";
-        auto widened = [&](ASTPtr ast) -> ASTPtr { return widen.empty() ? ast : ASTPtr(makeASTFunction(widen, std::move(ast))); };
-        initial = widened(initial);
+        auto choose_widening = [&](std::optional<QType> step_type)
+        {
+            if (seed_value.depth > 1 || seed_value.is_string)
+                return;
+            auto is_integer = [](std::optional<QType> type)
+            {
+                return type == QType::Boolean || type == QType::Byte || type == QType::Short || type == QType::Int || type == QType::Long;
+            };
+            auto is_floating = [](std::optional<QType> type) { return type == QType::Real || type == QType::Float; };
+            std::optional<QType> item_type = list.qtype;
+            if (is_floating(seed_value.qtype) || is_floating(item_type) || is_floating(step_type))
+                widen = "toFloat64";
+            else if (is_integer(seed_value.qtype ? seed_value.qtype : item_type))
+                widen = "toInt64";
+        };
+        auto widened = [&](ASTPtr ast) -> ASTPtr
+        {
+            if (widen.empty())
+                return ast;
+            if (seed_value.depth == 0)
+                return makeASTFunction(widen, std::move(ast));
+            String number = newLambdaParameter();
+            return makeASTFunction("arrayMap", makeLambda({number}, makeASTFunction(widen, makeIdentifier(number))), std::move(ast));
+        };
 
         /// The result of a step is a value of the generated expression. A function, a table, or a dictionary is not one.
         auto check_step = [&](const QValue & step)
@@ -2209,7 +2248,9 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             acc.ast = makeIdentifier(accumulator);
             QValue step = apply_operand_to_items({acc, element});
             check_step(step);
-            if (step.depth == 0)
+            choose_widening(step.qtype);
+            initial = widened(initial);
+            if (step.depth == seed_value.depth)
                 step.ast = widened(step.ast);
             QValue result = scalar(makeASTFunction("arrayFold", makeLambda({accumulator, item}, step.ast), items, initial), step.depth);
             result.qtype = step.qtype;
@@ -2222,6 +2263,8 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
         check_step(step);
         if (step.depth != seed_value.depth)
             throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, "A scan with a function that changes the shape of the items is not supported");
+        choose_widening(step.qtype);
+        initial = widened(initial);
         ASTPtr step_ast = makeASTFunction("arrayPushBack", makeIdentifier(accumulator), widened(step.ast));
         ASTPtr result_ast = makeASTFunction("arrayFold", makeLambda({accumulator, item}, step_ast), items, makeASTFunction("array", initial));
         if (args.size() == 2)
@@ -2453,6 +2496,42 @@ QValue QCompiler::compileExec(const QSQLTemplate & sql, const QTable & source, Q
         throwQError(ErrorCodes::NOT_IMPLEMENTED, offset,
             "'exec' is supported with one phrase without a name: with several phrases, with a named phrase, or without "
             "a phrase it returns a dictionary of the columns or a record (use 'select')");
+
+    /// `exec (a;b) from t` is the list of the values of the phrases `a` and `b`: for columns, a list of two lists,
+    /// not a list of the pairs of each row.
+    const QNodePtr & phrase = sql.columns.front().expression;
+    if (!sql.has_by && phrase && phrase->kind == QNodeKind::List && !phrase->children.empty())
+    {
+        ASTs items;
+        std::optional<QValue> first;
+        bool same_type = true;
+        for (const auto & child : phrase->children)
+        {
+            if (!child)
+                throwQError(ErrorCodes::SYNTAX_ERROR, offset, "An empty item of the list in 'exec'");
+            QSQLTemplate item_sql = sql;
+            item_sql.columns = {QColumn{"", child}};
+            QValue item = compileExec(item_sql, source, env, offset);
+            if (item.kind != QValueKind::Scalar)
+                throwQError(ErrorCodes::NOT_IMPLEMENTED, child->offset, "An item of the list in 'exec' must be a column or an atom");
+            if (!first)
+                first = item;
+            else if (item.depth != first->depth || item.is_string != first->is_string)
+                throwQError(ErrorCodes::NOT_IMPLEMENTED, child->offset,
+                    "The items of the list in 'exec' must be all columns or all atoms of one kind");
+            else
+                same_type &= item.qtype == first->qtype;
+            items.push_back(item.ast);
+        }
+        auto array = make_intrusive<ASTFunction>();
+        array->name = "array";
+        array->arguments = makeExpressionList(std::move(items));
+        array->children.push_back(array->arguments);
+        QValue result = scalar(array, first->depth + 1);
+        result.is_string = first->is_string;
+        result.qtype = same_type ? first->qtype : std::nullopt;
+        return result;
+    }
 
     bool single_atom = false;
     QValue table = compileSelect(sql, source, env, &single_atom);
@@ -2729,7 +2808,10 @@ ASTPtr QCompiler::compileConstraints(const VectorWithMemoryTracking<QNodePtr> & 
         scope.qtypes = table.qtypes;
         scope.pre_aggregation = &pre;
         if (condition)
+        {
             scope.partition = {condition};
+            scope.row_filter = condition;
+        }
 
         QValue value = toScalar(compile(constraint, env, &scope), constraint->offset);
         if (value.kind == QValueKind::Scalar && value.aggregated)
@@ -2787,7 +2869,10 @@ QValue QCompiler::compileUpdate(const QSQLTemplate & sql, const QTable & source,
         scope.partition.push_back(key.ast);
     }
     if (condition)
+    {
         scope.partition.push_back(condition);
+        scope.row_filter = condition;
+    }
 
     std::unordered_set<String> existing;
     for (const auto & column : source.columns)
@@ -2815,7 +2900,12 @@ QValue QCompiler::compileUpdate(const QSQLTemplate & sql, const QTable & source,
 
         ASTPtr ast = value.ast;
         if (condition)
-            ast = makeASTFunction("if", condition, ast, existing.contains(name) ? makeIdentifier(name) : makeLiteral(Field()));
+        {
+            /// The rows that are not updated get the null of the type of a new column: of a symbol, it is an empty string.
+            ASTPtr missing = existing.contains(name) ? ASTPtr(makeIdentifier(name))
+                : (value.qtype == QType::Symbol || value.is_string ? makeLiteral(Field(String())) : makeLiteral(Field()));
+            ast = makeASTFunction("if", condition, ast, std::move(missing));
+        }
 
         String inner = newName();
         main.select.push_back(withAlias(ast, inner));

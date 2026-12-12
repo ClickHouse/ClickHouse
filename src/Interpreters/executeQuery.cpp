@@ -2917,6 +2917,9 @@ static BlockIO executeQueryImpl(
                     {
                         q_text_without_secrets = q_ast->formatForLogging();
                         query = q_text_without_secrets;
+                        /// An error of the compilation can quote a secret, like a credential written as a name, which is
+                        /// unknown: the messages of the query hide the secrets of the program from the start.
+                        CurrentThread::attachQuerySecrets(q_query->secret_values);
                     }
 
                     /// The compilation analyzes the queries that it generates for their structure, and the analysis folds

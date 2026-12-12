@@ -90,7 +90,8 @@ The nulls are compared by the rules of q, not of SQL: a null is equal to a null 
 value, so `0N=0N` is true and `where x=0N` selects the rows with nulls. The same holds for `~`, `differ`,
 `in`, `within`, and the keys of the joins: `0N in 0N` is true, and so is `0N within (0N;1)`.
 
-A cast with `$` converts like q: a number is rounded when it becomes an integer (`` `int$3.7 `` is `4`), and
+A cast with `$` converts like q: a number is rounded when it becomes an integer (`` `int$3.7 `` is `4`, and an exact
+half goes away from zero: `` `long$2.5 -2.5 `` is `3 -3`), and
 a number that becomes a temporal value counts the units of the type since 2000.01.01: `"p"$42` is 42
 nanoseconds after 2000.01.01, `"d"$42` is 42 days, `"t"$42` is 42 milliseconds, `"u"$42` is 42 minutes.
 The cast of a temporal value to a number is the reverse, and the name of a type (`` `date$42 ``) casts a number like
@@ -128,7 +129,8 @@ Only the string columns of the tables that the program makes (`([] s:("abc";"de"
   system commands, IPC, files, and the modification of tables in place (`` `t insert ... ``) are not supported.
 - General lists must consist of items of the same shape; dictionaries are supported in simple forms.
   `exec` with several phrases, with a named phrase, or without a phrase returns a dictionary of the columns or
-  a record in q, and is not supported: use `select`.
+  a record in q, and is not supported: use `select`. `exec (x;y) from t` with a general list of phrases is the list of
+  their values, like `(exec x from t;exec y from t)`.
 - A temporal literal must be in the range of its type in q: the dates within the years 0001..9999, the minutes, seconds,
   and times within 32 bits, and the timestamps and timespans within 64 bits of nanoseconds (`106751D23:47:16.854775807`
   is the longest timespan). A literal out of range is a syntax error. The values that ClickHouse stores are limited by
@@ -204,3 +206,16 @@ Only the string columns of the tables that the program makes (`([] s:("abc";"de"
 - `#` of an empty list takes nulls: `3#0#1` is `0N 0N 0N`.
 - `prds` of a column collects the rows before every row, so its memory grows with the square of the number of the rows
   of a group: ClickHouse has no running product. `prds` of a list does not have this cost.
+- The products of integers (`prd`, `prds`) are integers, exact up to the limits of a long.
+- The arithmetic (`+`, `-`, `*`) and the sums (`sum`, `sums`) of booleans, bytes, and shorts are ints: `1b+1b` is `2i`.
+- `sum` of nothing but nulls is zero, as of an empty list: `sum 0N 0N` is `0`.
+- A float function out of its domain gives the float null: `sqrt -1`, `0%0`, and `avg` of an empty list are `0n`, so
+  `null` is true for them and the aggregates skip them.
+- The difference of two datetimes is a float number of days: `2000.01.02T00:00:00-2000.01.01T00:00:00` is `1f`.
+- The missing items of `prev`, `next`, and `xprev` of a list of lists are empty lists: `count each prev (1 2;3 4)` is `0 2`.
+- An explicit return (`:x`) as a statement of a function ends the function: `{:x;2*x}[5]` is `5`.
+- A column on the right of `in` is the list of all its values: `select from t where x in y` selects the rows whose `x`
+  is any value of the column `y` (of the group, with the `by` phrase).
+- The aggregates of `update ... where` and of a constraint of the `where` phrase after the first one see only the rows that
+  are selected, so they are not computed for the other rows: `update x:sum 1 div x from t where x>0` does not divide by zero.
+- The rows of `t1,t2` and `t1 uj t2` are those of `t1` and then those of `t2`, in their order.

@@ -137,9 +137,17 @@ ASTPtr ident(const String & name)
 /// With the setting `sql_compatible_division_for_integers`, `divide` of two integers in the compiled query becomes
 /// the integer division, as for a query in SQL. That is right for a query embedded with `.ch.sql`, but not for
 /// the divisions that the compiler makes itself, so the dividend is a `Float64` in them.
+/// The null of a float of q is a NaN, while the other functions of the dialect (`null`, the comparisons, the fills,
+/// and the aggregates) know the nulls as `NULL` of ClickHouse. So a float function that makes a NaN makes a `NULL`:
+/// `sqrt -1`, `0%0`, `avg 0#0.0`.
+ASTPtr nanAsNull(ASTPtr value)
+{
+    return fn("if", fn("isNaN", value->clone()), lit(Field()), std::move(value));
+}
+
 ASTPtr ratio(ASTPtr dividend, ASTPtr divisor)
 {
-    return fn("divide", fn("toFloat64", std::move(dividend)), std::move(divisor));
+    return nanAsNull(fn("divide", fn("toFloat64", std::move(dividend)), std::move(divisor)));
 }
 
 ASTPtr qualified(const String & table, const String & column)
@@ -238,6 +246,49 @@ QValue unary(Call & call, const String & function, std::optional<QType> qtype = 
 }
 
 bool isNumberType(QType type);
+bool isIntegerType(QType type);
+
+/// A list that a function takes whole, while it maps its other argument, like the list of `bin` or the range of `within`.
+/// An aggregate list, like `(sum x;2*sum x)`, is given to every row when the other argument is a column. Otherwise the
+/// result is an aggregate as the list is: the caller marks it with `keepCapturedList`.
+QValue captureList(Call & call, QValue list, const QValue & mapped)
+{
+    if (list.kind == QValueKind::Scalar && list.aggregated && mapped.kind == QValueKind::Column)
+        return call.compiler.broadcast(list, call.scope);
+    return list;
+}
+
+void keepCapturedList(QValue & result, const QValue & list)
+{
+    result.aggregated |= list.aggregated;
+    result.windowed |= list.windowed;
+}
+
+/// A float function of one argument, with a null in place of a NaN, which it makes for an argument out of its domain.
+QValue floatUnary(Call & call, const String & function)
+{
+    call.expectArgs(1);
+    QValue result = call.compiler.atomic(call.name, {call.scalarArg(0)},
+        [&](const ASTs & asts) { return nanAsNull(fn(function, asts[0])); }, call.scope);
+    result.qtype = QType::Float;
+    result.qtype_is_exact = true;
+    result.is_string = false;
+    return result;
+}
+
+/// The type of a sum of q: the booleans, the bytes, and the shorts add up to an int, `1b+1b` is `2i`.
+std::optional<QType> sumType(std::optional<QType> type)
+{
+    if (type == QType::Boolean || type == QType::Byte || type == QType::Short)
+        return QType::Int;
+    return type;
+}
+
+/// Whether the items of a value are integers of q, whose products are exact in `Int64`, while `arrayProduct` gives a float.
+bool hasIntegerItems(const QValue & value)
+{
+    return !value.is_string && value.qtype && (isIntegerType(*value.qtype) || value.qtype == QType::Boolean);
+}
 
 /// The type of the result of arithmetic on two numbers of different types, as q promotes them: a float, else a real,
 /// else a long, and the smaller integers make an int.
@@ -463,12 +514,14 @@ ASTPtr reduceInRanges(QCompiler & compiler, const String & function, const ASTPt
 /// all the prefixes at once: `n^2` items. So the list is cut into blocks. The products at the ends of the blocks are
 /// folded over the blocks, and the products inside of a block are folded from the product before the block. A fold
 /// holds an array of the size of a block or of the number of the blocks, so nothing of the size `n^2` is made.
-ASTPtr runningProducts(QCompiler & compiler, ASTPtr list)
+ASTPtr runningProducts(QCompiler & compiler, ASTPtr list, bool integer)
 {
     const UInt64 block_size = 256;
-    auto one_float = [] { return fn("toFloat64", one()); };
+    /// The products of integers are integers: a float loses the precision above 2^53.
+    const char * number_type = integer ? "toInt64" : "toFloat64";
+    auto one_float = [number_type] { return fn(number_type, one()); };
     auto last = [](const String & array) { return fn("arrayElement", ident(array), lit(Field(static_cast<Int64>(-1)))); };
-    auto no_products = [] { return fn("emptyArrayFloat64", ASTs{}); };
+    auto no_products = [integer] { return fn(integer ? "emptyArrayInt64" : "emptyArrayFloat64", ASTs{}); };
 
     /// The list with ones in place of the nulls, and its blocks.
     String items = compiler.newLambdaParameter();
@@ -512,7 +565,7 @@ ASTPtr runningProducts(QCompiler & compiler, ASTPtr list)
         ident(items), fn("arrayEnumerate", ident(items)));
 
     String nullable_item = compiler.newLambdaParameter();
-    ASTPtr without_nulls = fn("arrayMap", makeLambda({nullable_item}, fn("ifNull", ident(nullable_item), one())), std::move(list));
+    ASTPtr without_nulls = fn("arrayMap", makeLambda({nullable_item}, fn(number_type, fn("ifNull", ident(nullable_item), one()))), std::move(list));
     return bind(items, without_nulls, bind(blocks, split, all_products));
 }
 
@@ -719,10 +772,19 @@ ASTPtr epochDate()
     return fn("toDate32", lit(Field(String("2000-01-01"))));
 }
 
+/// Rounds a number to the nearest integer the way q does: an exact half goes away from zero, so `"i"$9.5` is 10 and
+/// `"i"$-2.5` is -3. The `round` of ClickHouse takes the even neighbor of an exact half of a float.
+ASTPtr qRound(ASTPtr number)
+{
+    ASTPtr truncated = fn("trunc", number->clone());
+    ASTPtr is_half = fn("equals", fn("abs", fn("minus", number->clone(), truncated->clone())), lit(Field(0.5)));
+    return fn("if", std::move(is_half), fn("plus", std::move(truncated), fn("sign", number->clone())), fn("round", std::move(number)));
+}
+
 /// q rounds a number when it converts it to an integer or to a count of units.
 ASTPtr roundedInteger(ASTPtr number)
 {
-    return fn("toInt64", fn("round", std::move(number)));
+    return fn("toInt64", qRound(std::move(number)));
 }
 
 /// A temporal value from a number: the number counts the units of the type in q, from its origin in q.
@@ -744,10 +806,10 @@ ASTPtr numberToTemporal(ASTPtr number, QType type, const Call & call)
         case QType::Month:
             return fn("addMonths", epochDate(), roundedInteger(std::move(number)));
         case QType::Timespan:
-            return fn("toTime64", fn("divide", fn("toDecimal128", fn("round", std::move(number)), scale()), lit(Field(static_cast<UInt64>(1'000'000'000)))),
+            return fn("toTime64", fn("divide", fn("toDecimal128", qRound(std::move(number)), scale()), lit(Field(static_cast<UInt64>(1'000'000'000)))),
                 scale());
         case QType::Time:
-            return fn("toTime64", fn("divide", fn("toDecimal128", fn("round", std::move(number)), scale()), lit(Field(static_cast<UInt64>(1000)))),
+            return fn("toTime64", fn("divide", fn("toDecimal128", qRound(std::move(number)), scale()), lit(Field(static_cast<UInt64>(1000)))),
                 lit(Field(static_cast<UInt64>(3))));
         case QType::Second:
             return fn("toTime", roundedInteger(std::move(number)));
@@ -892,7 +954,7 @@ QValue castValue(Call & call, const String & type_name, QValue value)
 
     std::function<ASTPtr(ASTPtr)> convert;
     if (from_number && to_integer)
-        convert = [&](ASTPtr x) { return castKeepingNulls(fn("round", std::move(x)), target); };
+        convert = [&](ASTPtr x) { return castKeepingNulls(qRound(std::move(x)), target); };
     else if (from_number && to_temporal)
         convert = [&](ASTPtr x) { return numberToTemporal(std::move(x), *target_type, call); };
     else if (from_temporal && to_number)
@@ -900,7 +962,7 @@ QValue castValue(Call & call, const String & type_name, QValue value)
         {
             ASTPtr count = temporalToNumber(std::move(x), *source_type, call);
             if (to_integer)
-                count = fn("round", std::move(count));
+                count = qRound(std::move(count));
             return castKeepingNulls(std::move(count), target);
         };
     else
@@ -1039,6 +1101,28 @@ ASTPtr unionAll(const ASTs & selects)
 
 QValue upsertKeyedTables(Call & call, const QTable & left, const QTable & right, bool fill);
 
+/// The rows of two selects of the columns `names`, those of the first one before those of the second one, each in its
+/// order. `UNION ALL` does not keep the order of its parts when the query runs in several threads, so the rows are
+/// numbered in each part and ordered by the part and the number.
+ASTPtr orderedUnion(QSelectBuilder first, QSelectBuilder second, const Names & names)
+{
+    ASTs selects;
+    UInt64 part = 0;
+    for (auto * builder : {&first, &second})
+    {
+        builder->select.push_back(withAlias(fn("rowNumberInAllBlocks", ASTs{}), "__qrow"));
+        builder->select.push_back(withAlias(lit(Field(part++)), "__qpart"));
+        selects.push_back(builder->build());
+    }
+    QSelectBuilder outer;
+    outer.from = makeSubqueryTableExpression(unionAll(selects));
+    for (const auto & name : names)
+        outer.select.push_back(ident(name));
+    outer.order_by.emplace_back(ident("__qpart"), false);
+    outer.order_by.emplace_back(ident("__qrow"), false);
+    return outer.build();
+}
+
 /// `t1,t2`: the rows of both tables. Of two keyed tables, the records of the right one update the ones of the left one
 /// with the same keys, and the others are added.
 QValue appendTables(Call & call, const QTable & left, const QTable & right)
@@ -1056,7 +1140,10 @@ QValue appendTables(Call & call, const QTable & left, const QTable & right)
         call.fail(ErrorCodes::TYPE_MISMATCH, "the tables have different columns");
     if (!left.keys.empty() && !right.keys.empty())
         return upsertKeyedTables(call, left, right, false);
-    return tableValue(call.compiler, unionAll({first.build(), second.build()}), left.keys);
+    Names names;
+    for (const auto & column : left.columns)
+        names.push_back(column.name);
+    return tableValue(call.compiler, orderedUnion(std::move(first), std::move(second), names), left.keys);
 }
 
 /// `t1 uj t2`: the rows of both tables, with the union of the columns. Of two keyed tables, the records of the right one
@@ -1084,11 +1171,7 @@ QValue unionJoin(Call & call, const QTable & left, const QTable & right, bool fi
         first.select.push_back(hasColumn(left, name) ? ident(name) : withAlias(nullOfColumn(right, name), name));
         second.select.push_back(hasColumn(right, name) ? ident(name) : withAlias(nullOfColumn(left, name), name));
     }
-    QSelectBuilder outer;
-    outer.from = makeSubqueryTableExpression(unionAll({first.build(), second.build()}));
-    for (const auto & name : names)
-        outer.select.push_back(ident(name));
-    return tableValue(call.compiler, outer.build(), left.keys);
+    return tableValue(call.compiler, orderedUnion(std::move(first), std::move(second), names), left.keys);
 }
 
 enum class QJoinKind : uint8_t
@@ -1599,6 +1682,7 @@ QValue dropValue(Call & call)
             drop_trailing(fn("plus", fn("toInt64", fn("length", value.ast)), count.ast)),
             drop_leading());
     }
+    result.aggregated |= count.aggregated;
     return result;
 }
 
@@ -1870,6 +1954,29 @@ QValue inValue(Call & call)
         return result;
     }
     QValue list = call.scalarArg(1);
+    if (list.kind == QValueKind::Column && list.depth == 0)
+    {
+        /// A column on the right is the whole list of its values, not the value of each row: `where x in y` selects
+        /// the rows whose `x` is any of the values of `y`. The column is collected and given to every row.
+        if (!call.scope)
+            call.unsupported("'in' with a column on the right outside a q-sql template");
+        QValue collected = QCompiler::scalar(call.compiler.collectColumn(call.compiler.columnForAggregation(list, call.scope)), 1);
+        collected.aggregated = true;
+        collected.qtype = list.qtype;
+        collected.is_string = list.is_string;
+        list = call.compiler.broadcast(collected, call.scope);
+        if (value.kind == QValueKind::Scalar && value.aggregated)
+            value = call.compiler.broadcast(value, call.scope);
+        QValue result = call.compiler.atomic(call.name, {value}, [&](const ASTs & asts) { return fn("has", list.ast, asts[0]); }, call.scope);
+        /// The result has a value for each row, also for an atom on the left: `1 in x`.
+        result.kind = QValueKind::Column;
+        result.aggregated = false;
+        result.windowed = true;
+        result.qtype = QType::Boolean;
+        result.qtype_is_exact = true;
+        result.is_string = false;
+        return result;
+    }
     if (list.depth == 0)
         /// A null is in a null, as it is in a list with a null.
         return comparison(call, "equals");
@@ -2003,6 +2110,18 @@ std::optional<QValue> clockArithmetic(Call & call, const String & function)
             QType::Int);
     }
 
+    /// The difference of two datetimes is a float: a datetime of q counts days, `z-z` is `f`.
+    if (function == "minus" && left == QType::Datetime && right == QType::Datetime)
+    {
+        return binary(call,
+            [&](ASTPtr a, ASTPtr b)
+            {
+                ASTPtr seconds = fn("minus", exactSeconds(std::move(a), left), exactSeconds(std::move(b), right));
+                return fn("divide", fn("toFloat64", std::move(seconds)), lit(Field(86400.0)));
+            },
+            QType::Float);
+    }
+
     std::optional<QType> result_type;
     if (isClockType(left) && isClockType(right))
     {
@@ -2062,7 +2181,10 @@ const std::unordered_map<String, Handler> & handlers()
                 c.unsupported("flip");
             if (auto result = clockArithmetic(c, "plus"))
                 return *result;
-            return binaryFunction(c, "plus");
+            /// The arithmetic of booleans, bytes, and shorts makes ints: `1b+1b` is `2i`.
+            QValue result = binaryFunction(c, "plus");
+            result.qtype = sumType(result.qtype);
+            return result;
         };
         h["-"] = [](Call & c)
         {
@@ -2070,13 +2192,19 @@ const std::unordered_map<String, Handler> & handlers()
                 return unary(c, "negate", std::nullopt, true);
             if (auto result = clockArithmetic(c, "minus"))
                 return *result;
-            return binaryFunction(c, "minus");
+            /// The arithmetic of booleans, bytes, and shorts makes ints: `1b+1b` is `2i`.
+            QValue result = binaryFunction(c, "minus");
+            result.qtype = sumType(result.qtype);
+            return result;
         };
         h["*"] = [](Call & c)
         {
             if (c.args.size() == 1)
                 return firstOrLast(c, true);
-            return binaryFunction(c, "multiply");
+            /// The arithmetic of booleans, bytes, and shorts makes ints: `1b+1b` is `2i`.
+            QValue result = binaryFunction(c, "multiply");
+            result.qtype = sumType(result.qtype);
+            return result;
         };
         h["%"] = [](Call & c)
         {
@@ -2280,14 +2408,14 @@ const std::unordered_map<String, Handler> & handlers()
         h["neg"] = [](Call & c) { return unary(c, "negate", std::nullopt, true); };
         h["not"] = [](Call & c) { return negation(c); };
         h["abs"] = [](Call & c) { return unary(c, "abs", std::nullopt, true); };
-        h["sqrt"] = [](Call & c) { return unary(c, "sqrt", QType::Float); };
+        h["sqrt"] = [](Call & c) { return floatUnary(c, "sqrt"); };
         h["exp"] = [](Call & c) { return unary(c, "exp", QType::Float); };
-        h["log"] = [](Call & c) { return unary(c, "log", QType::Float); };
+        h["log"] = [](Call & c) { return floatUnary(c, "log"); };
         h["sin"] = [](Call & c) { return unary(c, "sin", QType::Float); };
         h["cos"] = [](Call & c) { return unary(c, "cos", QType::Float); };
         h["tan"] = [](Call & c) { return unary(c, "tan", QType::Float); };
-        h["asin"] = [](Call & c) { return unary(c, "asin", QType::Float); };
-        h["acos"] = [](Call & c) { return unary(c, "acos", QType::Float); };
+        h["asin"] = [](Call & c) { return floatUnary(c, "asin"); };
+        h["acos"] = [](Call & c) { return floatUnary(c, "acos"); };
         h["atan"] = [](Call & c) { return unary(c, "atan", QType::Float); };
         h["floor"] = [](Call & c) { return unary(c, "floor", QType::Long); };
         h["ceiling"] = [](Call & c) { return unary(c, "ceil", QType::Long); };
@@ -2345,7 +2473,7 @@ const std::unordered_map<String, Handler> & handlers()
         h["xexp"] = [](Call & c) { return binaryFunction(c, "pow", QType::Float); };
         h["xlog"] = [](Call & c)
         {
-            return binary(c, [](ASTPtr base, ASTPtr x) { return fn("divide", fn("log", x), fn("log", base)); }, QType::Float);
+            return binary(c, [](ASTPtr base, ASTPtr x) { return nanAsNull(fn("divide", fn("log", x), fn("log", base))); }, QType::Float);
         };
         h["xbar"] = [](Call & c) { return xbar(c); };
         h["in"] = [](Call & c) { return inValue(c); };
@@ -2356,6 +2484,7 @@ const std::unordered_map<String, Handler> & handlers()
             QValue range = c.scalarArg(1);
             if (range.depth != 1 || range.kind != QValueKind::Scalar)
                 c.fail(ErrorCodes::TYPE_MISMATCH, "the right argument must be a pair (low; high)");
+            range = captureList(c, std::move(range), value);
             /// The bounds are compared by the rules of q: a null is in the range that starts with a null.
             bool plain = c.compiler.isNotNull(value.ast) && c.compiler.isNotNull(range.ast);
             QValue result = c.compiler.atomic(c.name, {value},
@@ -2365,6 +2494,7 @@ const std::unordered_map<String, Handler> & handlers()
                         compare("lessOrEquals", asts[0], fn("arrayElement", range.ast, lit(Field(static_cast<UInt64>(2)))), plain));
                 },
                 c.scope);
+            keepCapturedList(result, range);
             result.qtype = QType::Boolean;
             return result;
         };
@@ -2399,6 +2529,8 @@ const std::unordered_map<String, Handler> & handlers()
             QValue result = QCompiler::scalar(fn("arrayStringConcat", list.ast, separator.ast), list.depth - 1);
             result.is_string = true;
             result.kind = list.kind;
+            result.aggregated = list.aggregated || separator.aggregated;
+            result.windowed = list.windowed || separator.windowed;
             return result;
         };
         h["vs"] = [](Call & c)
@@ -2419,7 +2551,9 @@ const std::unordered_map<String, Handler> & handlers()
             QValue list = c.scalarArg(0);
             if (list.depth != 1 || list.kind != QValueKind::Scalar)
                 c.fail(ErrorCodes::TYPE_MISMATCH, "the left argument must be a sorted list");
-            QValue result = c.compiler.atomic(c.name, {c.scalarArg(1)},
+            QValue value = c.scalarArg(1);
+            list = captureList(c, std::move(list), value);
+            QValue result = c.compiler.atomic(c.name, {value},
                 [&](const ASTs & asts)
                 {
                     /// The items are compared by the rules of q: a null is less than every other value, so the nulls at the
@@ -2428,6 +2562,7 @@ const std::unordered_map<String, Handler> & handlers()
                     return fn("minus", fn("arrayCount", makeLambda({item}, compare("lessOrEquals", ident(item), asts[0], false)), list.ast), one());
                 },
                 c.scope);
+            keepCapturedList(result, list);
             result.qtype = QType::Long;
             return result;
         };
@@ -2479,8 +2614,30 @@ const std::unordered_map<String, Handler> & handlers()
         };
 
         /// Aggregates.
-        h["sum"] = [](Call & c) { return simpleAggregate(c, "sum"); };
-        h["avg"] = [](Call & c) { return simpleAggregate(c, "avg", QType::Float); };
+        /// The sum of nothing but nulls is zero, as of an empty list: `sum 0N 0N` is 0. The sum of an atom is the atom.
+        h["sum"] = [](Call & c)
+        {
+            c.expectArgs(1);
+            const QValue & arg = c.arg(0);
+            bool numeric = !arg.is_string && arg.depth <= 1 && (!arg.qtype || isNumberType(*arg.qtype));
+            auto zero_for_nulls = [numeric](ASTPtr sum)
+            {
+                return numeric ? fn("ifNull", std::move(sum), lit(Field(static_cast<UInt64>(0)))) : sum;
+            };
+            QValue result = aggregate(c,
+                [&](ASTPtr column) { return zero_for_nulls(fn("sum", std::move(column))); },
+                [&](ASTPtr list) { return zero_for_nulls(fn("arrayReduce", lit(Field(String("sum"))), std::move(list))); });
+            if (result.ast != arg.ast)
+                result.qtype = sumType(result.qtype);
+            return result;
+        };
+        h["avg"] = [](Call & c)
+        {
+            return aggregate(c,
+                [](ASTPtr column) { return nanAsNull(fn("avg", std::move(column))); },
+                [](ASTPtr list) { return nanAsNull(fn("arrayReduce", lit(Field(String("avg"))), std::move(list))); },
+                false, QType::Float);
+        };
         h["min"] = [](Call & c) { return extremum(c, true); };
         h["max"] = [](Call & c) { return extremum(c, false); };
         h["med"] = [](Call & c)
@@ -2507,8 +2664,23 @@ const std::unordered_map<String, Handler> & handlers()
         h["svar"] = [](Call & c) { return simpleAggregate(c, "varSamp", QType::Float, /* fold_atom = */ true); };
         h["prd"] = [](Call & c)
         {
-            return aggregate(c, [](ASTPtr column) { return fn("arrayProduct", fn("groupArray", column)); },
-                [&](ASTPtr list) { return fn("arrayProduct", withoutNulls(c.compiler, std::move(list))); });
+            c.expectArgs(1);
+            /// The product of integers is an integer: `arrayProduct` gives a float, which loses the precision above 2^53.
+            bool integer = hasIntegerItems(c.arg(0));
+            auto product = [&c, integer](ASTPtr list)
+            {
+                if (!integer)
+                    return fn("arrayProduct", std::move(list));
+                String accumulator = c.compiler.newLambdaParameter();
+                String item = c.compiler.newLambdaParameter();
+                return fn("arrayFold", makeLambda({accumulator, item}, fn("multiply", ident(accumulator), fn("toInt64", ident(item)))),
+                    std::move(list), fn("toInt64", one()));
+            };
+            QValue result = aggregate(c, [&](ASTPtr column) { return product(fn("groupArray", column)); },
+                [&](ASTPtr list) { return product(withoutNulls(c.compiler, std::move(list))); });
+            if (integer && result.ast != c.arg(0).ast)
+                result.qtype = sumType(result.qtype);
+            return result;
         };
         /// `all` and `any` test whether the values are not zero, whatever their type is: 256 and 0.5 are true.
         /// A null is not zero. They return a boolean for an atom as well.
@@ -2736,12 +2908,15 @@ const std::unordered_map<String, Handler> & handlers()
         h["sums"] = [](Call & c)
         {
             c.expectArgs(1);
-            return uniform(c,
+            QValue result = uniform(c,
                 [&](ASTPtr column)
                 {
                     return c.compiler.makeWindowFunction("sum", {fn("ifNull", std::move(column), lit(Field(static_cast<UInt64>(0))))}, c.scope, std::nullopt, 0);
                 },
                 [&](ASTPtr list) { return fn("arrayCumSum", nullsAsZeros(c.compiler, std::move(list))); });
+            if (result.ast != c.arg(0).ast)
+                result.qtype = sumType(result.qtype);
+            return result;
         };
         auto running = [](const String & function)
         {
@@ -2771,16 +2946,34 @@ const std::unordered_map<String, Handler> & handlers()
         h["prds"] = [](Call & c)
         {
             c.expectArgs(1);
-            return uniform(c,
+            bool integer = hasIntegerItems(c.arg(0));
+            QValue result = uniform(c,
                 [&](ASTPtr column)
                 {
-                    return fn("arrayProduct", c.compiler.makeWindowFunction("groupArray", {column}, c.scope, std::nullopt, 0));
+                    ASTPtr prefix = c.compiler.makeWindowFunction("groupArray", {column}, c.scope, std::nullopt, 0);
+                    if (!integer)
+                        return fn("arrayProduct", std::move(prefix));
+                    String accumulator = c.compiler.newLambdaParameter();
+                    String item = c.compiler.newLambdaParameter();
+                    return fn("arrayFold", makeLambda({accumulator, item}, fn("multiply", ident(accumulator), fn("toInt64", ident(item)))),
+                        std::move(prefix), fn("toInt64", one()));
                 },
-                [&](ASTPtr list) { return runningProducts(c.compiler, std::move(list)); });
+                [&](ASTPtr list) { return runningProducts(c.compiler, std::move(list), integer); });
+            if (integer && result.ast != c.arg(0).ast)
+                result.qtype = sumType(result.qtype);
+            return result;
         };
         /// A shift (`prev`, `next`, `xprev`) brings a null in place of an item that is missing. The null of a symbol
-        /// is an empty string, not a `NULL`, and so is the empty string of a list of strings.
-        auto shifted_null = [](const QValue & value) { return isSymbol(value) || value.is_string ? lit(Field(String())) : lit(Field()); };
+        /// is an empty string, not a `NULL`, and so is the empty string of a list of strings. The missing item of a list
+        /// of lists is an empty list: `count each prev (1 2;3 4)` is `0 2`.
+        auto shifted_null = [](const QValue & value)
+        {
+            if (isSymbol(value) || value.is_string)
+                return lit(Field(String()));
+            if (value.kind != QValueKind::Column && value.depth >= 2)
+                return lit(Field(Array()));
+            return lit(Field());
+        };
         auto shift_in_frame = [](Call & c, const String & function, ASTPtr column, UInt64 n, ASTPtr null, UInt64 preceding, UInt64 following)
         {
             const auto * literal = null->as<ASTLiteral>();
@@ -3189,6 +3382,7 @@ const std::unordered_map<String, Handler> & handlers()
                 ASTPtr pairs = fn("arrayReduce", lit(Field(String("groupArrayArray"))),
                     fn("arrayMap", makeLambda({a}, fn("arrayMap", makeLambda({b}, fn("array", ident(a), ident(b))), right.ast)), left.ast));
                 QValue result = QCompiler::scalar(pairs, left.depth + 1);
+                result.aggregated = left.aggregated || right.aggregated;
                 result.qtype = left.qtype;
                 /// The pairs are lists of strings when both lists are.
                 result.is_string = left.is_string && right.is_string;
@@ -3238,6 +3432,7 @@ const std::unordered_map<String, Handler> & handlers()
                 /// A count that is not a constant may be negative too: then it takes the items from the end.
                 result.ast = fn("if", fn("less", range.ast, lit(Field(static_cast<Int64>(0)))),
                     fn("arraySlice", list.ast, range.ast), fn("arraySlice", list.ast, one(), range.ast));
+            result.aggregated |= range.aggregated;
             return result;
         };
         h[".ch.sql"] = [](Call & c) { return sqlTable(c); };

@@ -53,9 +53,10 @@ q "s:\"SELECT * FROM s3(collection_05880_${CLICKHOUSE_DATABASE}, secret_access_k
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 
 # The programs above are the only queries of the kind `Select` of this test, apart from the query to the log itself.
-echo "--- the queries are in the log, and the password is not"
+echo "--- the queries are in the log, and the password is not, neither in the query nor in the exception"
 $CLICKHOUSE_CLIENT -q "
-    SELECT type, count() AS queries, countIf(position(query, '[HIDDEN]') > 0) AS hidden, countIf(position(query, '${password}') > 0) AS with_password
+    SELECT type, count() AS queries, countIf(position(query, '[HIDDEN]') > 0) AS hidden, countIf(position(query, '${password}') > 0) AS with_password,
+        countIf(position(exception, '${password}') > 0) AS exception_with_password
     FROM system.query_log
     WHERE current_database = currentDatabase() AND event_date >= yesterday()
         AND query_kind = 'Select' AND position(query, 'system.query_log') = 0

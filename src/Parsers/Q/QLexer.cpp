@@ -276,6 +276,26 @@ private:
         return false;
     }
 
+    /// Whether the text from `begin` to `end` is the mantissa of a float: digits with at most one point, after an optional `-`.
+    [[nodiscard]] bool isMantissa(size_t begin, size_t end) const
+    {
+        size_t at = begin;
+        if (at < end && text[at] == '-')
+            ++at;
+        bool has_digit = false;
+        bool has_point = false;
+        for (; at < end; ++at)
+        {
+            if (isNumericASCII(text[at]))
+                has_digit = true;
+            else if (text[at] == '.' && !has_point)
+                has_point = true;
+            else
+                return false;
+        }
+        return has_digit;
+    }
+
     void scanNumber(QToken & token)
     {
         token.type = QTokenType::Number;
@@ -294,9 +314,9 @@ private:
                 ++pos;
             }
             else if ((c == '-' || c == '+') && !hex && pos > begin && (text[pos - 1] == 'e' || text[pos - 1] == 'E')
-                && pos + 1 < text.size() && isNumericASCII(text[pos + 1]))
+                && pos + 1 < text.size() && isNumericASCII(text[pos + 1]) && isMantissa(begin, pos - 1))
             {
-                /// The exponent of a float: `1e-3`.
+                /// The exponent of a float: `1e-3`. But in `0Ne+1` the `e` is the type of a null, and `+` is an operator.
                 ++pos;
             }
             else

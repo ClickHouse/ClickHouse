@@ -10,6 +10,8 @@
 #include <Parsers/parseQuery.h>
 
 #include <Common/Exception.h>
+#include <Common/maskURIPassword.h>
+#include <IO/WriteBufferFromString.h>
 #include <base/find_symbols.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
@@ -97,13 +99,58 @@ QueryBounds findQueryEnd(const char * begin, const char * pos, const char * end)
     return {end, end};
 }
 
+bool startsWithSet(const char * pos, const char * end)
+{
+    return end - pos >= 4 && (pos[0] == 's' || pos[0] == 'S') && (pos[1] == 'e' || pos[1] == 'E') && (pos[2] == 't' || pos[2] == 'T')
+        && isWhitespaceASCII(pos[3]);
+}
+
+/// Finds the end of a SQL statement starting at `pos`: the first `;` outside of SQL quotes and comments.
+/// A `SET` query is SQL, so a `(` or a `;` in its string literal does not end it or extend it the way q text would.
+QueryBounds findSqlStatementEnd(const char * pos, const char * end)
+{
+    const char * at = pos;
+    while (at < end)
+    {
+        char c = *at;
+        if (c == '\'' || c == '"' || c == '`')
+        {
+            ++at;
+            while (at < end && *at != c)
+            {
+                if (*at == '\\' && at + 1 < end)
+                    ++at;
+                ++at;
+            }
+            if (at < end)
+                ++at;
+            continue;
+        }
+        if (c == '-' && at + 1 < end && at[1] == '-')
+        {
+            at = find_first_symbols<'\n'>(at, end);
+            continue;
+        }
+        if (c == '/' && at + 1 < end && at[1] == '*')
+        {
+            const char * close = at + 2;
+            while (close + 1 < end && !(close[0] == '*' && close[1] == '/'))
+                ++close;
+            at = close + 1 < end ? close + 2 : end;
+            continue;
+        }
+        if (c == ';')
+            return {at, at + 1};
+        ++at;
+    }
+    return {end, end};
+}
+
 /// Parses a plain `SET` query that spans the whole text from `pos` to `query_end`, or returns `nullptr`.
 ASTPtr tryParseSet(const char * pos, const char * query_end, size_t max_query_size, size_t max_parser_depth, size_t max_parser_backtracks)
 {
     /// Only the unambiguous `SET name =` shape is recognized: q has no `SET` statement, but `set` is a q keyword.
-    const char * at = pos;
-    if (query_end - at < 4 || !(at[0] == 's' || at[0] == 'S') || !(at[1] == 'e' || at[1] == 'E') || !(at[2] == 't' || at[2] == 'T')
-        || !isWhitespaceASCII(at[3]))
+    if (!startsWithSet(pos, query_end))
         return nullptr;
 
     Tokens tokens(pos, query_end, max_query_size, /*skip_insignificant=*/ true);
@@ -222,8 +269,46 @@ String quoteQString(std::string_view value)
 /// One that does not parse is hidden as a whole if it can be an embedded query, because it is not known what is
 /// secret in it. A string literal over the limits of the parser (the depth, the backtracks) is an exception for
 /// the whole program.
+/// The one-line format of a query with its secrets hidden, to compare with the format that shows them.
+String formatHidingSecrets(const IAST & ast)
+{
+    WriteBufferFromOwnString buf;
+    IAST::FormatSettings settings(/*one_line=*/ true);
+    settings.show_secrets = false;
+    ast.format(buf, settings);
+    return buf.str();
+}
+
+/// The values to hide in the messages of a query that is hidden whole, because it does not parse: the text itself,
+/// and its string literals, like the password in `remote('host', db.t, 'user', 'password')`.
+void addValuesOfUnparsedQuery(const String & embedded_text, Strings & secret_values)
+{
+    /// A shorter value is not hidden: it would hide the same characters in unrelated text (as in `collectHiddenValues`).
+    static constexpr size_t min_value_size = 8;
+    if (embedded_text.size() >= min_value_size)
+        secret_values.push_back(embedded_text);
+    size_t pos = 0;
+    while (pos < embedded_text.size())
+    {
+        char quote = embedded_text[pos];
+        if (quote != '\'' && quote != '"' && quote != '`')
+        {
+            ++pos;
+            continue;
+        }
+        size_t end = pos + 1;
+        while (end < embedded_text.size() && embedded_text[end] != quote)
+            end += embedded_text[end] == '\\' ? 2 : 1;
+        end = std::min(end, embedded_text.size());
+        if (end - pos - 1 >= min_value_size)
+            secret_values.push_back(embedded_text.substr(pos + 1, end - pos - 1));
+        pos = end + 1;
+    }
+}
+
 String hideSecretsOfEmbeddedQueries(
-    const String & text, const QProgram & program, size_t max_query_size, size_t max_parser_depth, size_t max_parser_backtracks)
+    const String & text, const QProgram & program, size_t max_query_size, size_t max_parser_depth, size_t max_parser_backtracks,
+    Strings & secret_values)
 {
     EmbeddedQueries queries;
     for (const auto & statement : program.statements)
@@ -258,6 +343,8 @@ String hideSecretsOfEmbeddedQueries(
             if (!embedded->hasSecretParts())
                 continue;
             shown = embedded->formatForLogging();
+            for (auto & value : collectHiddenValues(embedded->formatWithSecretsOneLine(), formatHidingSecrets(*embedded)))
+                secret_values.push_back(std::move(value));
         }
         else
         {
@@ -265,18 +352,25 @@ String hideSecretsOfEmbeddedQueries(
             if (!is_direct && !queries.indirect)
                 continue;
             shown = "[HIDDEN]";
+            addValuesOfUnparsedQuery(embedded_text, secret_values);
         }
 
         /// The literal in the text: from its opening quote to the closing one.
         /// If it is not where the parser said, nothing of the text is shown.
         size_t begin = literal->offset;
         if (begin >= result.size() || result[begin] != '"')
+        {
+            addValuesOfUnparsedQuery(text, secret_values);
             return "[HIDDEN]";
+        }
         size_t end = begin + 1;
         while (end < result.size() && result[end] != '"')
             end += result[end] == '\\' ? 2 : 1;
         if (end >= result.size())
+        {
+            addValuesOfUnparsedQuery(text, secret_values);
             return "[HIDDEN]";
+        }
         ++end;
 
         result.replace(begin, end - begin, quoteQString(shown));
@@ -300,6 +394,21 @@ ASTPtr parseQQuery(
     if (pos == end)
         throw Exception(ErrorCodes::SYNTAX_ERROR, "Empty query");
 
+    /// A SQL `SET` query ends by the rules of SQL. If the text is not one, it is q, and `set` is a q function.
+    if (startsWithSet(pos, end))
+    {
+        QueryBounds set_bounds = findSqlStatementEnd(pos, end);
+        if (max_query_size && static_cast<size_t>(set_bounds.query_end - pos) > max_query_size)
+            throw Exception(ErrorCodes::QUERY_IS_TOO_LARGE, "Query is too large ({} bytes), maximum is {} bytes", set_bounds.query_end - pos, max_query_size);
+        if (ASTPtr set_query = tryParseSet(pos, set_bounds.query_end, max_query_size, max_parser_depth, max_parser_backtracks))
+        {
+            if (!allow_multi_statements)
+                checkNoMoreStatements(begin, set_bounds.next, end);
+            pos = set_bounds.next;
+            return set_query;
+        }
+    }
+
     QueryBounds bounds = findQueryEnd(begin, pos, end);
     if (max_query_size && static_cast<size_t>(bounds.query_end - pos) > max_query_size)
         throw Exception(ErrorCodes::QUERY_IS_TOO_LARGE, "Query is too large ({} bytes), maximum is {} bytes", bounds.query_end - pos, max_query_size);
@@ -307,18 +416,13 @@ ASTPtr parseQQuery(
     if (!allow_multi_statements)
         checkNoMoreStatements(begin, bounds.next, end);
 
-    if (ASTPtr set_query = tryParseSet(pos, bounds.query_end, max_query_size, max_parser_depth, max_parser_backtracks))
-    {
-        pos = bounds.next;
-        return set_query;
-    }
-
     auto ast = make_intrusive<ASTQQuery>();
     ast->text = String(pos, bounds.query_end);
     while (!ast->text.empty() && isWhitespaceASCII(ast->text.back()))
         ast->text.pop_back();
     ast->program = std::make_shared<QProgram>(parseQProgram(ast->text, max_parser_depth));
-    ast->text_without_secrets = hideSecretsOfEmbeddedQueries(ast->text, *ast->program, max_query_size, max_parser_depth, max_parser_backtracks);
+    ast->text_without_secrets = hideSecretsOfEmbeddedQueries(
+        ast->text, *ast->program, max_query_size, max_parser_depth, max_parser_backtracks, ast->secret_values);
 
     bool has_statements = false;
     for (const auto & statement : ast->program->statements)
@@ -339,7 +443,9 @@ ASTPtr tryParseQSetQuery(
 {
     const char * begin = pos;
     const char * start = skipInsignificant(begin, pos, end);
-    QueryBounds bounds = findQueryEnd(begin, start, end);
+    if (!startsWithSet(start, end))
+        return nullptr;
+    QueryBounds bounds = findSqlStatementEnd(start, end);
     const char * rest = skipInsignificant(begin, bounds.next, end);
     if (rest != end)
         return nullptr;

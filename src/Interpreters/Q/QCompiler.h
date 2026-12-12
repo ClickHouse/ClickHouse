@@ -132,6 +132,11 @@ struct QScope
     /// the by phrase of `update ... by`, or empty for the whole table.
     ASTs partition;
 
+    /// The condition of the rows that the aggregates see, when the other rows are only in the partition of `partition`:
+    /// the rows of `update ... where`, or those that the previous constraints of a where phrase select. The argument
+    /// of an aggregate is computed only for these rows: `update x:sum 1 div x from t where x>0` does not divide by zero.
+    ASTPtr row_filter;
+
     /// The columns computed before the aggregation (window functions under an aggregate function),
     /// as pairs of the expression and its name.
     std::vector<std::pair<ASTPtr, String>> * pre_aggregation = nullptr;
