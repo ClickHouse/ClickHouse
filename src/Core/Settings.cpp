@@ -1564,6 +1564,8 @@ index serialization path cannot handle heterogeneous Field values that JSON colu
         {"26.7", true, false, "Forbid creating minmax skip index on JSON columns by default because the index serialization cannot handle heterogeneous Field values"}) \
     DECLARE(Bool, allow_suspicious_ttl_expressions, false, R"(
 Reject TTL expressions that don't depend on any of table's columns. It indicates a user error most of the time.
+
+Since version 26.12, also reject a TTL with a part that has the name of a stored column, for example `DELETE WHERE a = b` next to a column named `a = b`. Such a TTL uses the column in place of that part, or the other way around.
 )", 0, \
         {"23.12", true, false, "It is a new setting, and in previous versions the behavior was equivalent to allowing."}) \
     DECLARE(Bool, allow_suspicious_variant_types, false, R"(
@@ -10344,13 +10346,15 @@ Skip the Parquet row groups and pages of any read from object storage (`s3`, `az
 Requires [enable_join_runtime_filters_index_analysis](#enable_join_runtime_filters_index_analysis). Skipping Iceberg data files also requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning). Row groups also require [input_format_parquet_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_filter_push_down), and pages require it and [input_format_parquet_page_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down).
 )", 0, \
         {"26.11", false, true, "New setting to prune Iceberg data files, Parquet row groups and pages by JOIN runtime filters."}) \
-    DECLARE(Bool, use_datalake_metadata_statistics, false, R"(
+    DECLARE(Bool, use_datalake_metadata_statistics, true, R"(
 With [`use_statistics`](#use_statistics) enabled, estimate a data lake read for join reordering from the table metadata, without reading data. Only Iceberg is supported: the estimate comes from the manifest files of its data files left after partition and min-max pruning by the query filter, the rows from their `record_count`, and the number of distinct values, min/max and NULL fraction of the columns it returns from their identity partition values, value bounds and NULL counts. The filter, `PREWHERE` and row policy of the read are estimated on these statistics, as for MergeTree tables with column statistics; if no requested column has statistics, a filter that prunes no file gives no estimate, as for MergeTree tables without them. The row estimate is exact without a filter and without delete files. Pruning by the filter requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning) to be enabled.
 )", 0, \
+        {"26.12", false, true, "Enabled by default."}, \
         {"26.11", false, false, "New setting to estimate the rows and column statistics of data lake reads (Iceberg for now) for join reordering from the table metadata."}) \
-    DECLARE(Bool, use_iceberg_table_statistics_ndv, false, R"(
+    DECLARE(Bool, use_iceberg_table_statistics_ndv, true, R"(
 With [`use_datalake_metadata_statistics`](#use_datalake_metadata_statistics) enabled, take the number of distinct values of an Iceberg column for which the manifest files give none from the table statistics in `metadata.json`: the `ndv` property of an `apache-datasketches-theta-v1` blob over that one column, as written by Spark `compute_table_stats` or Trino `ANALYZE`. Only the blobs computed from the snapshot that is read are used. The numbers drive join reordering and condition estimates only and never change query results.
 )", 0, \
+        {"26.12", false, true, "Enabled by default."}, \
         {"26.11", false, false, "New setting to take the numbers of distinct values of Iceberg columns from the table statistics in `metadata.json` for join reordering."}) \
     DECLARE(Bool, iceberg_tolerate_conflicting_manifest_schemas, true, R"(
 If enabled and the schema-id of an Iceberg manifest file is already registered from metadata.json, the metadata.json schema is used and the copy in the `schema` key of the manifest file header is ignored without being compared. If disabled, the manifest header copy is compared with the metadata.json schema, and a conflict fails the query with an ICEBERG_SPECIFICATION_VIOLATION error.
@@ -10565,13 +10569,14 @@ The automatic decision on whether to use parallel replicas (see `automatic_paral
         {"24.11", false, true, "Use local plan for local replica in a query with parallel replicas"}, \
         {"24.10", false, true, "Use local plan for local replica in a query with parallel replicas"}, \
         {"24.9", false, false, "Use local plan for local replica in a query with parallel replicas"}) \
-    DECLARE(Bool, parallel_replicas_plan_based, false, R"(
-Decide whether and where to use parallel replicas by analyzing the query plan, as opposed to the query-tree-based analysis. As a result, a plan fragment is sent to the remote replicas instead of a SQL query. Experimental.
+    DECLARE(Bool, parallel_replicas_plan_based, true, R"(
+Decide whether and where to use parallel replicas by analyzing the query plan, as opposed to the query-tree-based analysis. As a result, a plan fragment is sent to the remote replicas instead of a SQL query.
 
 The replicas accept a plan fragment from another server only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if they enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails with `SUPPORT_IS_DISABLED`. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, it is that cluster that needs the `secret`.
 
 Has no effect on a distributed `INSERT SELECT` ([parallel_distributed_insert_select](#parallel_distributed_insert_select) = 2), which ships the whole `INSERT` as a query to every replica: a replica executing that query reads with the query-tree-based implementation, so the initiator, taking part as one more replica, uses it too.
-)", EXPERIMENTAL, \
+)", 0, \
+        {"26.12", false, true, "Enable plan-based parallel replicas by default."}, \
         {"26.7", false, false, "New setting"}) \
     DECLARE(Bool, parallel_replicas_allow_merge_tables, false, R"(
 Allow reading from a `Merge` table with parallel replicas. Effective only together with [parallel_replicas_plan_based](#parallel_replicas_plan_based): the read from the `Merge` table is expanded into a union of the reads from the underlying `MergeTree` tables, which is then distributed like any other union. A `Merge` table is left to a single replica when any of its underlying tables cannot be read that way (a non-`MergeTree` table, a `FINAL` read). Set it to `false` to read every `Merge` table on a single replica, as before the support was added. Experimental.
@@ -10632,15 +10637,36 @@ Allow parallel replicas to execute the outer query of a simple view over `MergeT
 )", BETA, \
         {"26.4", false, false, "New setting"}) \
     DECLARE(SQLSecurityViewIsolation, sql_security_view_isolation, SQLSecurityViewIsolation::OPAQUE, R"(
-What a `SQL SECURITY DEFINER` or `NONE` view that hides rows from the user who reads it takes from the query of that user.
+Controls how ClickHouse reads a `SQL SECURITY DEFINER` or `SQL SECURITY NONE` view that hides rows from the user who queries it.
+
+Available since 26.10.26, 26.11.14, and 26.12.
 
 Possible values:
-- `opaque` — Nothing. The view is read in full, and the conditions of the query are applied to its result.
-- `key_lookup` — The conditions of the form `column = constant` and `column IN (constants)`, if `column` is a column of the primary key or of the partition key of the `MergeTree` table the view reads. They are applied inside the view.
 
-`key_lookup` trades isolation for performance. From the amount of data a query reads, the user can learn if the rows that the view hides contain a given value of a key column. Do not use it if the values of the key columns are confidential.
+- `opaque`: ClickHouse reads the whole view, then applies your query's conditions to the result.
+- `key_lookup`: ClickHouse pushes conditions of the form `column = constant` or `column IN (constants)` into the view, if `column` is in the primary key or partition key of the underlying `MergeTree` table.
 
-The value that the user who reads the view sets is ignored. The setting works only in the settings of the definer of the view, or in the default profile for a `SQL SECURITY NONE` view.
+With `opaque`, `max_rows_to_read` and `max_bytes_to_read` count everything the view reads. Expressions in the view are also computed for rows your query would filter out, so a `CAST` of `NULL` to a non-`Nullable` type can fail.
+
+`key_lookup` only works for views that read one `MergeTree` table and only filter rows or compute columns, for example with `WHERE`, `FINAL`, or `CAST`. It doesn't work with `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, `LIMIT BY`, `ARRAY JOIN`, `JOIN`, `UNION`, or window functions. Only conditions joined with `AND` are pushed down. Use `k IN (1, 2)` instead of `k = 1 OR k = 2`. Range conditions like `key > constant` are not pushed down.
+
+<Warning>
+`key_lookup` trades isolation for performance. A user can compare how much data their queries read to learn whether hidden rows contain a given key value. Don't use it if your key values are confidential.
+</Warning>
+
+Set this in the definer's settings. For a `SQL SECURITY NONE` view, set it in the default profile, or in the profile named by the `system_profile` server setting if it is set. The reader's value is ignored.
+
+### Which views hide rows
+
+Since 26.10, ClickHouse treats every normal `DEFINER` or `NONE` view as hiding rows, unless it:
+
+- selects only stored columns of one `MergeTree` table by plain name (`k`, not `t.k`), or with a bare `*` or `t.*` if the table has no `ALIAS` columns,
+- has no other clause, such as `WHERE`, `FINAL`, `SAMPLE`, `GROUP BY`, or `LIMIT`, and no computed columns, and
+- has no row policy from the definer on the table or from the reader on the view.
+
+Since 26.10.5, a `DEFINER` view is also not treated as hiding rows when the definer queries it directly, with exactly their default roles, in an initial query (not one sent from another server), and with no row policy on the view and no authentication-method `GRANTS` limit.
+
+`SQL SECURITY INVOKER` views are never read this way, but the reader needs `SELECT` on the underlying tables.
 )", 0, \
         {"26.12", "opaque", "opaque", "New setting"}) \
     DECLARE(Bool, distributed_index_analysis, false, R"(
@@ -11642,10 +11668,6 @@ Name of the named collection used by the text AI functions (`aiGenerate`, `aiCla
 Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimilarity`) when the call does not pass `credentials` in its parameter map. Empty means no default: such calls must pass `credentials` explicitly. These functions take `model` as a required positional argument, not from the named collection. Kept separate from `ai_function_text_default_credentials` because an embeddings endpoint differs from a chat one.
 )", BETA, \
         {"26.8", "", "", "New setting"}) \
-    DECLARE(Bool, ai_function_allow_insecure_endpoint, false, R"(
-If false (default), AI functions refuse to use a named-collection `endpoint` that would send prompts and API keys over an unencrypted connection to a remote host: any non-HTTPS endpoint whose host is not loopback is rejected with an exception. Loopback endpoints (e.g. a local `http://localhost` model server) are always allowed. Set to true to permit plaintext `http://` endpoints on remote hosts.
-)", BETA, \
-        {"26.8", true, false, "AI functions now reject insecure (http) endpoints to remote hosts by default."}) \
     DECLARE(Bool, use_ai_call_result_cache, true, R"(
 When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature` are always sent. The size of the cache is set by the server setting [`ai_call_result_cache_size`](/reference/settings/server-settings/settings).
 )", BETA, \
@@ -12223,7 +12245,7 @@ Serialize the distributed query plan for execution at replicas.
 )", PRIVATE_PREVIEW, \
         {"26.4", false, false, "New setting to serialize distributed plan for replicas"}) \
     DECLARE(String, distributed_plan_worker_cluster, "", R"(
-Name of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
+Name (or configured alias) of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
 )", PRIVATE_PREVIEW, \
         {"26.11", "", "", "New setting to select the stateless worker cluster for distributed plan execution."}) \
     DECLARE(Bool, distributed_plan_join_runtime_filters, false, R"(
@@ -12494,6 +12516,42 @@ The log is then read with the `JSONEachRow` and `Parquet` input formats through 
 Writes (`INSERT`, `CREATE TABLE`) use `delta-kernel-rs` regardless of this setting.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to read the transaction log of Delta Lake tables without the `delta-kernel-rs` library."}) \
+    DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
+Compute a `GROUP BY` over a `MergeTree` table on a CUDA GPU: the compressed blocks of the columns are sent to the device,
+which decompresses them, evaluates the `PREWHERE`, computes the aggregated expressions and groups the rows, and only the
+groups are sent back. `EXPLAIN` shows `ReadFromGPUCompressedColumns` and `GPUAggregating` when the device is used.
+
+The device takes `sum`, `min`, `max`, `count` and `avg` (the last two only with `GROUP BY`) of numeric columns, or of
+expressions of them, grouped by integer or `String` columns, over wide parts. The rest - other aggregate functions,
+`Nullable`, `Decimal` and `LowCardinality` columns, sums of `Float32`, `min` and `max` of floats, `ROLLUP`, `CUBE`,
+`GROUPING SETS`, `FINAL`, sampling, mutations not yet materialized, distributed queries - is aggregated on the CPU, so the
+setting changes where a query is computed, not what it returns. A sum of floats adds the values in another order than
+the CPU, so its last bits can differ.
+
+Requires a build with `-DENABLE_GPU=1`. A query the device takes fails on a machine without a usable device.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting to compute supported aggregations on a GPU."}) \
+    DECLARE(UInt64, gpu_aggregation_batch_bytes, 256 * 1024 * 1024, R"(
+The most compressed bytes of the columns that a reader of `allow_experimental_gpu_aggregation` sends to the device at
+once, as one batch it decompresses and groups. Batches are smaller where those of all the readers would take more than
+an eighth of the memory of the device.
+)", EXPERIMENTAL, \
+        {"26.12", 268435456, 268435456, "New experimental setting, the batch size of the GPU aggregation."}) \
+    DECLARE(Bool, gpu_aggregation_hash_table, true, R"(
+Whether a `GROUP BY` that `allow_experimental_gpu_aggregation` runs over keys of integers, at most 8 bytes together, goes
+into one hash table on the device (`CucoGroupBy`), which the batches of every stream add to at once, rather than through
+cuDF, which groups each batch apart and merges them.
+)", EXPERIMENTAL, \
+        {"26.12", true, true, "New experimental setting, a `GROUP BY` on the GPU of integer keys in one hash table."}) \
+    DECLARE(UInt64, gpu_aggregation_readers, 0, R"(
+How many threads read the parts of a `GROUP BY` that `allow_experimental_gpu_aggregation` runs. 0 takes as many as the
+read of the parts on the CPU would have, see `max_threads`.
+
+The threads take the parts in tasks of a few batches, whichever is free first. A thread copies the compressed blocks of a
+task into pinned host memory, and its batches are decompressed and grouped on the device as it reads them, with as many
+grouping lanes on the device as there are readers, up to eight.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New experimental setting, the number of threads that read parts for a GPU aggregation; 0 takes as many as the read on the CPU would have."}) \
     \
     /* ####################################################### */ \
     /* ############ END OF EXPERIMENTAL FEATURES ############# */ \
@@ -12785,7 +12843,10 @@ Writes (`INSERT`, `CREATE TABLE`) use `delta-kernel-rs` regardless of this setti
         {"26.5", false, false, "New setting to allow `include` in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
     MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_zk, false, \
         {"26.12", false, false, "Obsolete setting: `from_zk` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
-        {"26.5", false, false, "New setting to allow `from_zk` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default."})
+        {"26.5", false, false, "New setting to allow `from_zk` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
+    MAKE_OBSOLETE(M, Bool, ai_function_allow_insecure_endpoint, false, \
+        {"26.12", false, false, "Obsolete setting: replaced by the named collection key `allow_insecure_endpoint`."}, \
+        {"26.8", true, false, "AI functions now reject insecure (http) endpoints to remote hosts by default."})
     /** The section above is for obsolete settings. Do not add anything there. */
 #endif /// __CLION_IDE__
 
