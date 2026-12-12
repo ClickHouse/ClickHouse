@@ -5,8 +5,6 @@
  * itself. But GNU ld writes them as offsets from the start of the output section that it puts the
  * index into, and `ape.lds` puts the index into the middle of `.rodata`, so every entry is off by the
  * same number. The libc does not notice it: its own compiler wrapper links without the index.
- * It is reported as https://github.com/jart/cosmopolitan/issues/1544: when it is fixed there, this
- * file and the two `--defsym` options next to it are not needed.
  *
  * Our libunwind does, and it has no other way to find the unwind info of a function, so with the
  * index as it is, the first exception thrown ends in `std::terminate`. Here the index is taken out
@@ -14,6 +12,9 @@
  *
  * `INSERT` puts the statements above it before `.rodata`, so the section ends up at the end of the
  * segment with the code, and `.rodata`, which no longer finds an index to take, starts right after it.
+ *
+ * The wrong offsets are reported as https://github.com/jart/cosmopolitan/issues/1544. When they are
+ * fixed there, this file and the two `--defsym` options that go with it are not needed.
  */
 SECTIONS
 {
