@@ -1876,4 +1876,288 @@ void normalizeSubqueryForExternalDatabase(ASTPtr & node, LiteralEscapingStyle li
     normalizeSubqueryForExternalDatabaseImpl(node, literal_escaping_style, RowValueContext::Disallowed);
 }
 
+String transformMutationPredicateForExternalDatabase(
+    const IAST & predicate,
+    const NamesAndTypesList & available_columns,
+    IdentifierQuotingStyle identifier_quoting_style,
+    LiteralEscapingStyle literal_escaping_style,
+    ContextPtr context,
+    const ExternalDatabaseMutationColumnChecker & column_checker)
+{
+    ASTPtr where = predicate.clone();
+
+    /// Every identifier must be a column of the external table. Unlike the `SELECT` path, no
+    /// subexpression may be removed from the predicate: removing one widens the filter, and a
+    /// widened filter mutates rows the query did not ask to mutate.
+    SourceColumnNames known_columns;
+    for (const auto & column : available_columns)
+        known_columns.emplace(column.name, column.name);
+
+    const auto removal_result = removeUnknownSubexpressionsFromWhere(where, known_columns);
+    if (!removal_result.keep || removal_result.modified)
+        throw Exception(ErrorCodes::INCORRECT_QUERY,
+            "The mutation predicate '{}' contains expressions that cannot be pushed down to the external database",
+            predicate.formatForErrorMessage());
+
+    /// Fold constant expressions (`now()` was already replaced with a literal by the interpreter,
+    /// but e.g. `toDate('2026-01-01')` was not) so that more predicates have an external SQL form.
+    /// The mutation path has no `ExternalDatabaseLiteralConverter`, so do not keep time-zone-carrying
+    /// constants unfolded: fold them as the predicate grammar here is already scalar-only and validated.
+    replaceConstantExpressions(where, context, available_columns, /*keep_constants_with_time_zone=*/ false);
+
+    /// Replace e.g. `x AND 1` with `x AND 1 = 1`: a bare integer is not a boolean for the external database.
+    ReplaceLiteralToExprVisitor::Data replace_literal_to_expr_data;
+    ReplaceLiteralToExprVisitor(replace_literal_to_expr_data).visit(where);
+
+    /// The same for the whole predicate being a bare `0` or `1` (`WHERE 1`).
+    if (const auto * literal = where->as<ASTLiteral>())
+    {
+        UInt64 value = 0;
+        if (literal->value.tryGet<UInt64>(value) && (value == 0 || value == 1))
+            where = makeASTOperator("equals", make_intrusive<ASTLiteral>(UInt64(1)), make_intrusive<ASTLiteral>(value));
+    }
+
+    if (!isCompatible(where, literal_escaping_style, available_columns, RowValueContext::BooleanPredicate,
+                      /*unsupported_functions=*/ {}, /*require_dialect_neutral_literals=*/ false,
+                      /*literal_converter=*/ {}))
+        throw Exception(ErrorCodes::INCORRECT_QUERY,
+            "The mutation predicate '{}' contains expressions that cannot be pushed down to the external database",
+            predicate.formatForErrorMessage());
+
+    /// Reject a predicate whose comparison cannot be proven to match the external database. A SELECT
+    /// pushdown re-evaluates the WHERE locally and discards any extra rows, but a mutation commits what
+    /// the external database matched, and the match can differ. Columns and literals are guarded
+    /// differently, but both fail-close:
+    ///   - Columns: a floating-point or decimal column is rejected here with a specific reason (below).
+    ///     Every other column is validated against its remote type by the equivalence check further down
+    ///     (`column_checker`), which *allowlists* the remote types it can prove equivalent (int2/int4/int8,
+    ///     text/varchar, uuid — and only when the ClickHouse type holds the remote one without narrowing
+    ///     or a sign change) and refuses the rest, so an un-vetted column type cannot slip through.
+    ///   - Literals: get no such downstream check (the checker ignores pure-literal operands), so they
+    ///     are *allowlisted* here directly. Only exact scalars that format and compare identically are
+    ///     allowed — integers, strings, UUIDs, booleans, NULL, and containers of those for an `IN` set;
+    ///     everything else, including a type added to ClickHouse later (a wider decimal, say), is refused
+    ///     by default rather than silently pushed down, so a new type cannot reopen a wrong-delete.
+    /// The two value kinds singled out, for columns and literals alike:
+    ///   - Floating point: PostgreSQL orders `NaN` above every other value, so a stored `NaN` satisfies
+    ///     `f > 0` there while ClickHouse's comparison rejects it; and a `Float64` literal is formatted as
+    ///     its shortest decimal, which PostgreSQL parses as `numeric` and may denote a different value
+    ///     (`1e17 + 128` prints as `...130`, matching a different integer).
+    ///   - Decimal: comparing against a decimal rescales the other operand by a power of ten in a
+    ///     fixed-width integer, which can overflow — silently wrapping to a wrong (even negative) value
+    ///     under `decimal_check_overflow = 0`, or throwing under `= 1` — whereas PostgreSQL compares
+    ///     exactly; and fixed- vs arbitrary-precision rounding can differ. So e.g. `id > toDecimal32(0, 9)`
+    ///     on an `Int32 id = 3` matches no row in ClickHouse (the rescale of `3` overflows to a negative)
+    ///     yet deletes the row in PostgreSQL (`3 > 0`).
+    /// (Decimal predicate support is a possible follow-up once the equivalence conditions are pinned down.)
+    {
+        std::unordered_map<String, DataTypePtr> column_type_by_name;
+        for (const auto & column : available_columns)
+            column_type_by_name.emplace(column.name, column.type);
+
+        /// Whether every (possibly nested) value in `field` is an allowed literal kind: an exact scalar
+        /// that formats and compares identically on the external database. A container is allowed only
+        /// when all its elements are. Float, every decimal, and any un-vetted type are not allowed.
+        std::function<bool(const Field &)> field_is_allowed = [&](const Field & field) -> bool
+        {
+            switch (field.getType())
+            {
+                case Field::Types::Null:
+                case Field::Types::UInt64:
+                case Field::Types::Int64:
+                case Field::Types::UInt128:
+                case Field::Types::Int128:
+                case Field::Types::UInt256:
+                case Field::Types::Int256:
+                case Field::Types::String:
+                case Field::Types::Bool:
+                case Field::Types::UUID:
+                    return true;
+                case Field::Types::Tuple:
+                    for (const auto & element : field.safeGet<Tuple>())
+                        if (!field_is_allowed(element))
+                            return false;
+                    return true;
+                case Field::Types::Array:
+                    for (const auto & element : field.safeGet<Array>())
+                        if (!field_is_allowed(element))
+                            return false;
+                    return true;
+                case Field::Types::Map:
+                    for (const auto & element : field.safeGet<Map>())
+                        if (!field_is_allowed(element))
+                            return false;
+                    return true;
+                default:
+                    return false;
+            }
+        };
+
+        std::vector<const IAST *> stack{where.get()};
+        while (!stack.empty())
+        {
+            const IAST * node = stack.back();
+            stack.pop_back();
+            if (const auto * identifier = node->as<ASTIdentifier>())
+            {
+                const auto it = column_type_by_name.find(identifier->name());
+                if (it != column_type_by_name.end())
+                {
+                    const WhichDataType which(removeLowCardinalityAndNullable(it->second));
+                    if (which.isFloat())
+                        throw Exception(ErrorCodes::INCORRECT_QUERY,
+                            "The mutation predicate '{}' references the floating-point column '{}', whose "
+                            "comparison semantics (notably the ordering of NaN) differ between ClickHouse and "
+                            "the external database, so it is not pushed down",
+                            predicate.formatForErrorMessage(), identifier->name());
+                    if (which.isDecimal())
+                        throw Exception(ErrorCodes::INCORRECT_QUERY,
+                            "The mutation predicate '{}' references the decimal column '{}', whose comparison "
+                            "can rescale an operand into a fixed-width integer and overflow (wrapping under "
+                            "decimal_check_overflow = 0, throwing under = 1) while the external database "
+                            "compares exactly, so it is not pushed down",
+                            predicate.formatForErrorMessage(), identifier->name());
+                }
+            }
+            else if (const auto * literal = node->as<ASTLiteral>())
+            {
+                if (!field_is_allowed(literal->value))
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "The mutation predicate '{}' contains a literal of type '{}', which is not among the types "
+                        "whose comparison is proven to match the external database (integer, string, UUID, boolean "
+                        "and NULL). Floating-point and decimal literals in particular can denote or match a "
+                        "different value there, so the predicate is not pushed down",
+                        predicate.formatForErrorMessage(), String(literal->value.getTypeName()));
+            }
+            for (const auto & child : node->children)
+                stack.push_back(child.get());
+        }
+    }
+
+    /// Let the engine prove each column's remote comparison semantics match ClickHouse's. The predicate
+    /// is already fully translatable and un-widened here, so the only remaining way a pushed-down delete
+    /// can diverge is a column whose remote type/collation evaluates a comparison differently (e.g. a
+    /// `String`-declared column that is really a remote `integer`, or a non-deterministic text collation).
+    /// Validate every column against the usage of the comparison that directly compares it. The
+    /// predicate is a tree of boolean combinators (`and`/`or`/`not`) and comparisons; `isCompatible`
+    /// also allows a comparison whose operand is itself a comparison (e.g. `(a < b) = (c = d)`), so the
+    /// walk must descend into every operator and classify each one on its own — reporting a column only
+    /// with the usage of its immediate comparison — rather than treat a comparison's operands as leaves.
+    if (column_checker)
+    {
+        const auto classify = [](const String & name) -> std::optional<ExternalDatabaseMutationColumnUsage>
+        {
+            if (name == "equals" || name == "notEquals" || name == "in" || name == "notIn")
+                return ExternalDatabaseMutationColumnUsage::Equality;
+            if (name == "less" || name == "greater" || name == "lessOrEquals" || name == "greaterOrEquals")
+                return ExternalDatabaseMutationColumnUsage::Ordering;
+            if (name == "like" || name == "notLike")
+                return ExternalDatabaseMutationColumnUsage::Pattern;
+            if (name == "isNull" || name == "isNotNull")
+                return ExternalDatabaseMutationColumnUsage::IsNull;
+            return {};
+        };
+
+        std::function<void(const IAST *)> visit = [&](const IAST * node)
+        {
+            /// Reached here (not as a comparison operand) a bare column is used as a truth value
+            /// (`WHERE flag`); its remote semantics are not validated by any comparison, so fail closed.
+            if (const auto * bare = node->as<ASTIdentifier>())
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "The mutation predicate '{}' uses column '{}' directly as a condition; only a "
+                    "comparison on a supported column can be pushed down to the external database",
+                    predicate.formatForErrorMessage(), bare->name());
+
+            const auto * function = node->as<ASTFunction>();
+            const auto usage = function ? classify(function->name) : std::nullopt;
+
+            if (!function || !usage || !function->arguments)
+            {
+                /// `and`/`or`/`not` and any other node: descend to the comparisons beneath it.
+                for (const auto & child : node->children)
+                    visit(child.get());
+                return;
+            }
+
+            const auto & args = function->arguments->children;
+
+            /// `isNull`/`isNotNull` renders as a SQL row-null test when its operand is a tuple
+            /// (`(a, b) IS NULL` tests the individual fields), while ClickHouse tests whether the tuple
+            /// value itself is null, so the two match different rows. Only a plain-column null test is
+            /// equivalent; reject anything else rather than push a divergent predicate.
+            if (*usage == ExternalDatabaseMutationColumnUsage::IsNull)
+            {
+                const auto * identifier = args.size() == 1 ? args[0]->as<ASTIdentifier>() : nullptr;
+                if (!identifier)
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "A NULL test (IS NULL / IS NOT NULL) in the mutation predicate '{}' can be pushed "
+                        "down to the external database only on a plain column, not on a tuple or "
+                        "expression, because the two engines evaluate it differently",
+                        predicate.formatForErrorMessage());
+                column_checker(identifier->name(), *usage);
+                return;
+            }
+
+            /// Whether a subtree references any table column (an identifier). Used to tell a row value
+            /// that carries columns (`(a, b)`) from a pure-literal operand (an `IN` set, a literal row).
+            std::function<bool(const IAST *)> references_column = [&](const IAST * subtree) -> bool
+            {
+                if (subtree->as<ASTIdentifier>())
+                    return true;
+                for (const auto & child : subtree->children)
+                    if (references_column(child.get()))
+                        return true;
+                return false;
+            };
+
+            /// A comparison. Each operand is a scalar column, a literal (possibly a literal set / row),
+            /// a row value of columns, or a nested comparison. Pushdown is restricted to scalar-column
+            /// comparisons: a column operand is checked with this comparison's usage; a nested
+            /// comparison/boolean is re-visited so it is validated on its own operator (so a nested null
+            /// test `isNull(tuple(a,b))=(id=1)` or ordering `(s<'Z')=(id=1)` cannot slip past the checks);
+            /// a pure-literal operand is ignored; and a row value that references a column is rejected.
+            std::function<void(const IAST *)> handle_operand = [&](const IAST * operand)
+            {
+                if (const auto * identifier = operand->as<ASTIdentifier>())
+                {
+                    column_checker(identifier->name(), *usage);
+                    return;
+                }
+                if (const auto * nested = operand->as<ASTFunction>();
+                    nested && (classify(nested->name) || nested->name == "and" || nested->name == "or" || nested->name == "not"))
+                {
+                    visit(operand);
+                    return;
+                }
+                /// A tuple/row value that references a column compares as a composite, whose NULL,
+                /// membership and ordering semantics differ between ClickHouse and PostgreSQL (aligned
+                /// NULLs compare equal, row `IN` yields UNKNOWN, ...) and cannot be made equivalent by
+                /// checking the scalar parts. Only scalar-column comparisons are pushed down. A
+                /// pure-literal operand (an `IN` set or a literal row) carries no column and is ignored.
+                if (references_column(operand))
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "The mutation predicate '{}' compares a tuple/row value that references a column; "
+                        "only scalar-column comparisons can be pushed down to the external database, "
+                        "because row comparison and membership evaluate NULLs differently in the two engines",
+                        predicate.formatForErrorMessage());
+            };
+            for (const auto & argument : args)
+                handle_operand(argument.get());
+        };
+        visit(where.get());
+    }
+
+    dropAliases(where);
+
+    WriteBufferFromOwnString out;
+    IAST::FormatSettings format_settings(
+        /*one_line=*/ true,
+        /*identifier_quoting_rule=*/ IdentifierQuotingRule::Always,
+        /*identifier_quoting_style=*/ identifier_quoting_style,
+        /*show_secrets_=*/ true,
+        /*literal_escaping_style=*/ literal_escaping_style);
+    where->format(out, format_settings);
+    return out.str();
+}
+
 }
