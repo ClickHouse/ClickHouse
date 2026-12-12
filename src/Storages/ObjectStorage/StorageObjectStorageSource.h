@@ -105,18 +105,24 @@ public:
     /// What the sources that take the files of one iterator share.
     struct FileClaims
     {
-        FileClaims(size_t num_sources_, size_t estimated_files_)
-            : num_sources(num_sources_), estimated_files(estimated_files_), sources_without_first_file(num_sources_)
+        FileClaims(size_t num_sources_, size_t estimated_files_, bool may_learn_files_count_)
+            : num_sources(num_sources_)
+            , estimated_files(estimated_files_)
+            , may_learn_files_count(may_learn_files_count_)
+            , sources_without_first_file(num_sources_)
         {
         }
 
         const size_t num_sources;
-        /// The number of files that the iterator is going to return, 0 if it is not known.
-        const size_t estimated_files;
         /// The number of files that the sources have taken from the iterator or are let to take ahead.
         std::atomic<size_t> files_taken{0};
 
         std::mutex mutex;
+        /// The number of files that the iterator is going to return, 0 if it is not known.
+        size_t estimated_files TSA_GUARDED_BY(mutex);
+        /// The number of files is not known yet, but the iterator may tell it later: a glob is listed while
+        /// it is read, and the count is known once the listing has ended, see `IObjectIterator::knownKeysCount`.
+        bool may_learn_files_count TSA_GUARDED_BY(mutex);
         /// The number of sources that have not got an answer to their request for the first file.
         size_t sources_without_first_file TSA_GUARDED_BY(mutex);
         /// The sources that read their first file and have not taken the next one, by the size of the first file.
@@ -408,6 +414,7 @@ public:
     ObjectInfoPtr next(size_t processor) override;
 
     size_t estimatedKeysCount() override;
+    std::optional<size_t> knownKeysCount() override;
 
 private:
     ObjectInfoPtr nextUnlocked(size_t processor);
@@ -432,6 +439,8 @@ private:
     size_t index = 0;
 
     ObjectInfos object_infos;
+    /// The number of objects in the batches before `object_infos`.
+    size_t keys_in_previous_batches = 0;
     ObjectInfos * read_keys;
     ExpressionActionsPtr filter_expr;
     ObjectStorageIteratorPtr object_storage_iterator;

@@ -1174,6 +1174,14 @@ void ObjectStorageParallelListingIterator::nextBatch()
     advanceLocked(lock);
 }
 
+bool ObjectStorageParallelListingIterator::isKnownToBeFinished()
+{
+    std::lock_guard lock(mutex);
+    if (consumer_finished)
+        return true;
+    return is_initialized && finished && !first_exception && ready_batches.empty() && current_batch_iterator == current_batch.end();
+}
+
 bool ObjectStorageParallelListingIterator::isValid()
 {
     std::unique_lock lock(mutex);

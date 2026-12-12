@@ -32,6 +32,7 @@ public:
 
     size_t getAccumulatedSize() const override;
     std::optional<RelativePathsWithMetadata> getCurrentBatchAndScheduleNext() override;
+    bool isKnownToBeFinished() override;
 
     void deactivate();
 

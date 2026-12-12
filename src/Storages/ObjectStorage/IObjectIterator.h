@@ -115,6 +115,8 @@ struct IObjectIterator
     virtual ~IObjectIterator() = default;
     virtual ObjectInfoPtr next(size_t) = 0;
     virtual size_t estimatedKeysCount() = 0;
+    /// The number of objects `next` returns in total, if it is known by now (for example, the listing has ended). Does not wait for a listing.
+    virtual std::optional<size_t> knownKeysCount() { return std::nullopt; }
     [[nodiscard]] virtual std::optional<UInt64> getSnapshotVersion() const { return std::nullopt; }
 
     /// When false, the iterator should not emit ProfileEvents.

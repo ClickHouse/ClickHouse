@@ -1547,6 +1547,15 @@ bool StorageObjectStorageSource::canCreateNextReaderAhead(bool & file_is_counted
         return true;
 
     std::lock_guard lock(file_claims->mutex);
+    if (file_claims->may_learn_files_count)
+    {
+        /// Asked again by the next source if the listing has not ended yet. Does not wait.
+        if (const auto files_count = file_iterator->knownKeysCount())
+        {
+            file_claims->estimated_files = *files_count;
+            file_claims->may_learn_files_count = false;
+        }
+    }
     auto it = file_claims->sources_on_first_file.find({*first_file_size, this});
     chassert(it != file_claims->sources_on_first_file.end());
     if (file_claims->estimated_files)
@@ -3722,6 +3731,17 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
     }
 }
 
+std::optional<size_t> StorageObjectStorageSource::GlobIterator::knownKeysCount()
+{
+    /// Does not wait for a source that takes the next key, which may be waiting for the listing.
+    std::unique_lock lock(next_mutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return std::nullopt;
+    if (!is_finished && (object_infos.empty() || !object_storage_iterator->isKnownToBeFinished()))
+        return std::nullopt;
+    return keys_in_previous_batches + object_infos.size();
+}
+
 size_t StorageObjectStorageSource::GlobIterator::estimatedKeysCount()
 {
     if (object_infos.empty() && !is_finished && object_storage_iterator->isValid())
@@ -3861,6 +3881,7 @@ ObjectInfoPtr StorageObjectStorageSource::GlobIterator::nextUnlocked(size_t /* p
         if (read_keys)
             read_keys->insert(read_keys->end(), new_batch.begin(), new_batch.end());
 
+        keys_in_previous_batches += object_infos.size();
         object_infos = std::move(new_batch);
 
         if (file_progress_callback)

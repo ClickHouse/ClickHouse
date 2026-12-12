@@ -394,7 +394,10 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
 
     /// The number of files of the tasks of a distributed read and of the members of archives is not known.
     const bool files_are_counted = estimated_keys_count != std::numeric_limits<size_t>::max() && !distributed_processing && !configuration->isArchive();
-    auto file_claims = std::make_shared<StorageObjectStorageSource::FileClaims>(num_streams, files_are_counted ? estimated_keys_count : 0);
+    /// A glob is listed while it is read, and tells the number of its files once the listing has ended.
+    const bool may_learn_files_count = !files_are_counted && !distributed_processing && !configuration->isArchive();
+    auto file_claims = std::make_shared<StorageObjectStorageSource::FileClaims>(
+        num_streams, files_are_counted ? estimated_keys_count : 0, may_learn_files_count);
 
     for (size_t i = 0; i < num_streams; ++i)
     {
