@@ -2443,6 +2443,12 @@ public:
         ASSERT_EQ(increase_enqueued, true);
     }
 
+    bool wasKilled()
+    {
+        std::unique_lock lock(mutex);
+        return kill_reason != nullptr;
+    }
+
     /// Reports the absolute reclaimable total to the scheduler (advisory). Called outside `mutex` to
     /// respect lock ordering with AllocationQueue::mutex.
     void reportReclaimable(ResourceCost total)
@@ -3683,6 +3689,46 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationSelfKilled)
     }
 }
 
+/// A request that exceeds the workload limit on its own must fail its own request rather than evict a
+/// lower-precedence workload. `vip` (higher precedence) asks for more than the 100-byte limit, so it
+/// self-kills at `AllocationLimit` instead of evicting the lower-precedence `prd`. Without the
+/// AllocationLimit self-kill the parent selector would evict `prd` first even though `vip` can never fit.
+TEST(SchedulerWorkloadResourceManager, MemoryReservationImpossibleGrowDoesNotKillLowerPrecedence)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 100");
+    t.query("CREATE WORKLOAD prd IN all");
+    t.query("CREATE WORKLOAD vip IN all SETTINGS precedence = -1");
+
+    for (int i = 0; i < 3; i++)
+    {
+        ClassifierPtr c_prd = t.manager->acquire("prd");
+        ClassifierPtr c_vip = t.manager->acquire("vip");
+
+        TestAllocation low(c_prd->get("memory"), "low", 10); // lower-precedence holder
+        low.waitSync();
+        TestAllocation vip(c_vip->get("memory"), "vip", 20); // higher precedence
+        vip.waitSync();
+
+        vip.setSize(150); // vip alone (150) exceeds the 100-byte limit: an impossible grow
+        vip.waitKilled();
+        try
+        {
+            vip.throwReason();
+            GTEST_FAIL() << "Expected RESOURCE_LIMIT_EXCEEDED exception";
+        }
+        catch (const DB::Exception & e)
+        {
+            ASSERT_EQ(e.code(), ErrorCodes::RESOURCE_LIMIT_EXCEEDED);
+            ASSERT_NE(e.displayText().find("to satisfy its own increase"), std::string::npos);
+        }
+        // The lower-precedence workload must not be evicted on the higher-precedence request's behalf.
+        EXPECT_FALSE(low.wasKilled());
+    }
+}
+
 TEST(SchedulerWorkloadResourceManager, MemoryReservationSpillOnSoftLimit)
 {
     ResourceTest t;
@@ -4142,7 +4188,7 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationKillsOther)
             ASSERT_EQ(e.code(), ErrorCodes::RESOURCE_LIMIT_EXCEEDED);
             ASSERT_NE(e.displayText().find("all"), std::string::npos);
             ASSERT_NE(e.displayText().find("memory"), std::string::npos);
-            ASSERT_NE(e.displayText().find("to satisfy increase of a smaller allocation"), std::string::npos);
+            ASSERT_NE(e.displayText().find("to satisfy increase of another allocation"), std::string::npos);
         }
         a1.reset(); // Destroy killed allocation to free resources
         a2.waitSync();
@@ -5202,6 +5248,41 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationZeroSizeNoCounterUnderfl
         TestAllocation a(link, "zero", 0);
         a.waitSync();
     }
+}
+
+// Removing a zero-size allocation that never grew (so it is not counted) must not drop its workload from the
+// precedence parent's running children while the workload still has a counted allocation: that one must stay
+// evictable.
+TEST(SchedulerWorkloadResourceManager, MemoryReservationZeroSizeRemovalKeepsSiblingEvictable)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 100");
+    t.query("CREATE WORKLOAD prd IN all");
+    t.query("CREATE WORKLOAD vip IN all SETTINGS precedence = -1");
+
+    ClassifierPtr c_prd = t.manager->acquire("prd");
+    ClassifierPtr c_vip = t.manager->acquire("vip");
+
+    auto low = std::make_unique<TestAllocation>(c_prd->get("memory"), "low", 60);
+    low->waitSync();
+    {
+        TestAllocation zero(c_prd->get("memory"), "zero", 0);
+        zero.waitSync();
+    }
+
+    TestAllocation vip(c_vip->get("memory"), "vip", 20);
+    vip.waitSync();
+    vip.setSize(50); // 60 + 50 > 100: the lower-precedence `low` must be evicted
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!low->wasKilled() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    ASSERT_TRUE(low->wasKilled()) << "`prd` must stay a running child after its zero-size allocation is removed";
+    low.reset();
+    vip.waitSync();
+    EXPECT_FALSE(vip.wasKilled());
 }
 
 // Regression: a zero-reserve allocation that grew, shrank back to 0, then grew again must not

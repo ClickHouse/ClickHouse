@@ -174,8 +174,8 @@ struct SpaceSharedResourceHolder
 /// Lock ordering: `AllocationQueue::mutex` -> `SpillableAllocation::mutex`.
 struct SpillableAllocation : public ResourceAllocation
 {
-    SpillableAllocation(AllocationQueue * queue_, const String & name_, ResourceCost initial_size)
-        : ResourceAllocation(*queue_, name_)
+    SpillableAllocation(AllocationQueue * queue_, const String & name_, ResourceCost initial_size, Int32 eviction_score_ = 0)
+        : ResourceAllocation(*queue_, name_, eviction_score_)
     {
         real_size = initial_size;
         if (initial_size > 0)
@@ -750,17 +750,17 @@ TEST(SchedulerSpaceShared, KillDuringPendingIncrease)
 }
 
 
-/// Regression test for a deadlock where a never-admitted allocation that self-kills leaves
-/// `AllocationLimit::allocation_to_kill` dangling, so the next over-limit allocation blocks forever
+/// Regression test for a deadlock where a self-killing allocation left
+/// `AllocationLimit::allocation_to_kill` dangling, so the next over-limit allocation blocked forever
 /// instead of being killed (observed as a 600s timeout in
 /// `test_scheduler_memory::test_max_memory_limit`).
 ///
-/// A reservation created with `reserved_size == 0` is never admitted: its first increase (driven by
-/// the memory tracker) is the one that hits the limit, so it selects itself as the victim. It is then
-/// removed via the local path in `AllocationQueue::processActivation`, which does NOT drive a
-/// `removing_allocation` decrease up to `AllocationLimit::approveDecrease` — the only place (besides
-/// subtree detach) that used to clear `allocation_to_kill`. The fix clears the pointer in
-/// `setIncrease` once there is no increase request left to satisfy.
+/// A reservation created with `reserved_size == 0` is not counted in the hierarchy until its first increase is
+/// approved. That increase (driven by the memory tracker) hits the limit, so `AllocationLimit` selects the
+/// reservation itself as the victim (an impossible grow: its own `fair_key` exceeds the limit). Its removal is an
+/// uncounted removing decrease that reaches `AllocationLimit::approveDecrease`, and `setIncrease` also clears
+/// `allocation_to_kill` once no increase request is left. Either path must leave the next over-limit allocation free
+/// to be killed.
 TEST(SchedulerSpaceShared, SelfKillDoesNotBlockNextAllocation)
 {
     SpaceSharedTest t;
@@ -773,12 +773,12 @@ TEST(SchedulerSpaceShared, SelfKillDoesNotBlockNextAllocation)
     ResourceLink link;
     link.allocation_queue = queue;
 
-    // Drives a never-admitted reservation over the limit; it must kill itself and throw.
+    // Drives a zero-size reservation over the limit; it self-kills on its first increase.
     auto run_over_limit = [&](const String & id)
     {
         MemoryTracker tracker;
         tracker.adjustWithUntrackedMemory(20000); // 20KB > 10KB limit
-        MemoryReservation res(link, id, 0, 1); // reserved_size == 0 -> never admitted
+        MemoryReservation res(link, id, 0, 1); // reserved_size == 0: grows on syncWithMemoryTracker
         res.syncWithMemoryTracker(&tracker);
         tracker.adjustWithUntrackedMemory(-20000);
     };
@@ -1870,8 +1870,8 @@ TEST(SchedulerSpaceShared, ReclaimablePerfChurnByDepth)
 /// ordering mirrors `MemoryReservation`: AllocationQueue::mutex -> ManualAllocation::mutex.
 struct ManualAllocation : public ResourceAllocation
 {
-    ManualAllocation(AllocationQueue * queue_, const String & name_, ResourceCost initial_size)
-        : ResourceAllocation(*queue_, name_)
+    ManualAllocation(AllocationQueue * queue_, const String & name_, ResourceCost initial_size, Int32 eviction_score_ = 0)
+        : ResourceAllocation(*queue_, name_, eviction_score_)
     {
         if (initial_size > 0)
             increase_enqueued = true;
@@ -1938,11 +1938,20 @@ struct ManualAllocation : public ResourceAllocation
         return allocated_size;
     }
 
+    /// Whether any increase was ever approved. An allocation that fails its own grow (self-kills) before it is
+    /// served never sees one, which distinguishes "served last" from "grew then evicted".
+    bool everIncreased()
+    {
+        std::unique_lock lock(mutex);
+        return increased_ever;
+    }
+
 private: // interaction with the scheduler thread
     void increaseApproved(const IncreaseRequest & increase) override
     {
         std::unique_lock lock(mutex);
         allocated_size += increase.size;
+        increased_ever = true;
         increase_enqueued = false;
         cv.notify_all();
     }
@@ -1981,6 +1990,7 @@ private: // interaction with the scheduler thread
     bool increase_enqueued = false;
     bool decrease_enqueued = false;
     bool removed = false;
+    bool increased_ever = false;
     size_t kills = 0;
     ResourceCost allocated_size = 0;
 };
@@ -2025,6 +2035,306 @@ TEST(SchedulerSpaceShared, NoKillWhileDecreaseIsPending)
     EXPECT_EQ(a.size(), 9000);
     EXPECT_EQ(b.size(), 0);
 }
+
+
+/// The reservation with the highest `eviction_score` is evicted first; among equal scores, the largest one.
+/// With equal scores `big` is the victim; with a higher score the smaller `small` is.
+TEST(SchedulerSpaceShared, MemoryEvictionScoreEvictsHighestThenLargest)
+{
+    for (Int32 small_score : {0, 100})
+    {
+        SpaceSharedTest t;
+        SpaceSharedResourceHolder r(t);
+        r.addLimit("/", 30000);
+        AllocationQueue * queue = r.addQueue("/queue");
+        r.registerResource();
+
+        auto big = std::make_unique<ManualAllocation>(queue, "big", 15000, /* eviction_score = */ 0);
+        auto small = std::make_unique<ManualAllocation>(queue, "small", 5000, small_score);
+        ManualAllocation killer(queue, "killer", 10000, /* eviction_score = */ 0);
+        auto & victim = small_score > 0 ? small : big;
+        auto & survivor = small_score > 0 ? big : small;
+
+        killer.increaseAsync(1000); // 30000 + 1000 > 30000
+
+        // Bounded wait for the eviction signal, so a regression fails cleanly instead of hanging.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (victim->killCount() == 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        ASSERT_EQ(victim->killCount(), 1u) << "small_score = " << small_score;
+        EXPECT_EQ(survivor->killCount(), 0u);
+        EXPECT_EQ(killer.killCount(), 0u);
+
+        // The victim releases its memory, as a killed query does, which makes room for the increase.
+        victim.reset();
+        killer.waitSynced();
+        EXPECT_EQ(killer.size(), 11000);
+    }
+}
+
+
+/// A zero-size allocation is not counted in the hierarchy until its first increase is approved, but it can still be
+/// selected as the victim of another request. Its removal must reach the limit, which then selects the next victim.
+/// Here `zero` has the highest score, so it is evicted for `requester`'s grow first and frees nothing; `holder` is next.
+TEST(SchedulerSpaceShared, ZeroSizeVictimRemovalClearsAllocationToKill)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 100);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    auto holder = std::make_unique<ManualAllocation>(queue, "holder", 60);
+    ManualAllocation requester(queue, "requester", 10);
+    auto zero = std::make_unique<ManualAllocation>(queue, "zero", 0, /* eviction_score = */ 100);
+
+    auto wait_until = [](auto condition)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!condition() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+    };
+
+    requester.increaseAsync(35); // 70 + 35 > 100
+    wait_until([&] { return zero->killCount() > 0; });
+    ASSERT_EQ(zero->killCount(), 1u);
+    zero.reset();
+
+    wait_until([&] { return holder->killCount() > 0; });
+    ASSERT_EQ(holder->killCount(), 1u) << "The limit must select the next victim after the zero-size victim is removed";
+    holder.reset();
+
+    requester.waitSynced();
+    EXPECT_EQ(requester.size(), 45);
+    EXPECT_EQ(requester.killCount(), 0u);
+}
+
+
+/// A running `reserve_memory = 0` requester with a high `eviction_score`, growing under the workload limit next
+/// to a lower-score memory holder, must fail its own grow rather than evict the holder. A zero-size allocation
+/// is in the queue's running set from the start, so the requester takes part in `ByKey` by score and, carrying the
+/// highest score, is selected as the victim of its own increase.
+TEST(SchedulerSpaceShared, MemoryEvictionScoreZeroReserveRequesterSelfKillsBeforeLowerScorePeer)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 100);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    // `peer` holds memory at the default (low) score.
+    ManualAllocation peer(queue, "peer", 50, /* eviction_score = */ 0);
+
+    // Park the scheduler so the insert of `requester` and its grow are processed in a single activation.
+    std::promise<void> entered;
+    std::promise<void> release;
+    t.scheduler.event_queue.enqueue([&] { entered.set_value(); release.get_future().get(); });
+    entered.get_future().get();
+
+    // `requester` reserves nothing but carries the highest score. Its grow of 60 takes the total (50 + 60)
+    // over the 100 limit without exceeding the limit on its own (60 <= 100), so it is a real eviction
+    // decision, not an impossible grow handled by `AllocationLimit`.
+    ManualAllocation requester(queue, "requester", 0, /* eviction_score = */ 100);
+    requester.increaseAsync(60);
+
+    release.set_value();
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (requester.killCount() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    ASSERT_EQ(requester.killCount(), 1u)
+        << "The high-score zero-reserve requester must self-kill instead of evicting a lower-score peer";
+    EXPECT_EQ(peer.killCount(), 0u) << "The lower-score memory holder must survive";
+}
+
+
+/// Grow order follows the same `ByKey` order as eviction: under contention the allocation with the lower
+/// `eviction_score` is served first, even when it has the larger `fair_key`. Here `lo` has the lower score but the
+/// larger grow and `hi` the higher score but the smaller grow. `lo` is served first; `hi`'s grow then cannot fit
+/// and, being last in the order, fails its own request without ever growing. Ordering grows by `fair_key` alone
+/// would serve `hi` first instead.
+TEST(SchedulerSpaceShared, MemoryEvictionScoreLowerScoreGrowsFirst)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 100);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    // Park the scheduler so both grows are processed in a single activation, letting the ordering — not the
+    // arrival timing — decide which grow is served first.
+    std::promise<void> entered;
+    std::promise<void> release;
+    t.scheduler.event_queue.enqueue([&] { entered.set_value(); release.get_future().get(); });
+    entered.get_future().get();
+
+    // Both start running at zero size, so their grows below are their first (`Initial`) increases.
+    ManualAllocation lo(queue, "lo", 0, /* eviction_score = */ 0);
+    ManualAllocation hi(queue, "hi", 0, /* eviction_score = */ 100);
+    lo.increaseAsync(70); // lower score, larger fair_key
+    hi.increaseAsync(60); // higher score, smaller fair_key; 70 + 60 > 100, so only one grow fits
+
+    release.set_value();
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (hi.killCount() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    lo.waitSynced();
+
+    EXPECT_EQ(lo.size(), 70) << "The lower-score allocation must be served first even with the larger fair_key";
+    EXPECT_EQ(hi.killCount(), 1u) << "The higher-score allocation must fail its own grow";
+    EXPECT_FALSE(hi.everIncreased()) << "The higher-score allocation must never grow — it is served last";
+}
+
+
+/// Spilling under the soft limit follows the same order as eviction: the reclaimable allocation with the
+/// highest `eviction_score` is asked to spill first, even when it is smaller. Ordering by size alone would
+/// pick `big`.
+TEST(SchedulerSpaceShared, MemoryEvictionScoreSpillsHighestFirst)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * limit = r.addLimit("/", 100000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+    r.setSoftLimit(limit, 10000);
+
+    SpillableAllocation big(queue, "big", 6000, /* eviction_score = */ 0);
+    SpillableAllocation small_hi(queue, "small_hi", 3000, /* eviction_score = */ 100);
+    big.reportReclaimable(6000);
+    small_hi.reportReclaimable(3000);
+    EXPECT_EQ(big.spillCount(), 0);
+    EXPECT_EQ(small_hi.spillCount(), 0);
+
+    big.setSize(8000); // 11000 > 10000
+    r.sync();
+    EXPECT_EQ(small_hi.spillCount(), 1);
+    EXPECT_EQ(small_hi.lastSpillAtLeast(), 1000);
+    EXPECT_EQ(big.spillCount(), 0);
+}
+
+
+/// An eviction selected for one request stays in flight when another request becomes current. The new request
+/// waits for that release, unless it cannot fit even then: here `b`'s grow alone exceeds the limit, so `b` must fail
+/// at once instead of waiting for `victim`, which was selected for `a` and has not released yet.
+TEST(SchedulerSpaceShared, ImpossibleGrowSelfKillsWhileEvictionForAnotherRequestIsInFlight)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 100);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    auto victim = std::make_unique<ManualAllocation>(queue, "victim", 40, /* eviction_score = */ 100);
+    ManualAllocation a(queue, "a", 50, /* eviction_score = */ 0);
+    auto b = std::make_unique<ManualAllocation>(queue, "b", 5, /* eviction_score = */ -10);
+
+    a.increaseAsync(20); // 95 + 20 > 100: `victim` (the highest score) is selected and keeps its memory for now
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (victim->killCount() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    ASSERT_EQ(victim->killCount(), 1u);
+
+    b->increaseAsync(200); // `b` has the lowest score, so its grow becomes the current one; 205 > 100 can never fit
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (b->killCount() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_EQ(b->killCount(), 1u) << "An impossible grow must not wait for an eviction selected for another request";
+    EXPECT_EQ(victim->killCount(), 1u);
+    EXPECT_EQ(a.killCount(), 0u);
+
+    // `victim` releases first; the limit then waits for `b`'s release instead of evicting anything else.
+    victim.reset();
+    r.sync();
+    EXPECT_EQ(b->killCount(), 1u);
+    EXPECT_EQ(a.killCount(), 0u);
+
+    b.reset();
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (a.size() != 70 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_EQ(a.size(), 70);
+    EXPECT_EQ(a.killCount(), 0u);
+}
+
+
+/// Two impossible grows while an eviction is in flight: each requester is killed exactly once. `c` waits for the
+/// release of `b` (the first self-kill) and is killed after it; when `victim` leaves, the limit waits for `c`.
+TEST(SchedulerSpaceShared, ImpossibleGrowsWhileEvictionIsInFlightAreKilledOnce)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 100);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    auto victim = std::make_unique<ManualAllocation>(queue, "victim", 40, /* eviction_score = */ 100);
+    ManualAllocation a(queue, "a", 45, /* eviction_score = */ 0);
+    auto b = std::make_unique<ManualAllocation>(queue, "b", 5, /* eviction_score = */ -10);
+    auto c = std::make_unique<ManualAllocation>(queue, "c", 5, /* eviction_score = */ -20);
+
+    auto wait_kill = [](ManualAllocation & allocation, std::chrono::seconds timeout)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (allocation.killCount() == 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+    };
+
+    a.increaseAsync(20); // 95 + 20 > 100: `victim` is selected and keeps its memory for now
+    wait_kill(*victim, std::chrono::seconds(60));
+    ASSERT_EQ(victim->killCount(), 1u);
+
+    b->increaseAsync(200);
+    wait_kill(*b, std::chrono::seconds(10));
+    ASSERT_EQ(b->killCount(), 1u);
+
+    c->increaseAsync(200); // `c` has the lowest score, so its impossible grow is now current
+    r.sync();
+    EXPECT_EQ(c->killCount(), 0u) << "Only one self-kill is in flight at a time";
+
+    b.reset();
+    wait_kill(*c, std::chrono::seconds(10));
+    EXPECT_EQ(c->killCount(), 1u);
+
+    victim.reset();
+    r.sync();
+    EXPECT_EQ(c->killCount(), 1u);
+    EXPECT_EQ(a.killCount(), 0u);
+
+    c.reset();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (a.size() != 65 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_EQ(a.size(), 65);
+    EXPECT_EQ(a.killCount(), 0u);
+}
+
+
+/// An impossible grow — the requester's own reservation exceeds the limit, so no eviction can make it fit —
+/// must fail the requester's own request rather than evict a peer. `AllocationLimit` (the limit-enforcing
+/// node) selects the requester before descending to a victim.
+TEST(SchedulerSpaceShared, MemoryEvictionScoreImpossibleGrowSelfKills)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 10000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    // `peer` holds a little memory and has the highest score; `killer` holds more and asks for a grow that
+    // alone exceeds the 10000 limit.
+    ManualAllocation peer(queue, "peer", 1000, /* eviction_score = */ 100);
+    ManualAllocation killer(queue, "killer", 8000, /* eviction_score = */ 0);
+
+    killer.increaseAsync(3000); // 8000 + 3000 = 11000 > 10000: the requester alone exceeds the limit
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (killer.killCount() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    ASSERT_EQ(killer.killCount(), 1u) << "A requester whose grow exceeds the limit must self-kill";
+    EXPECT_EQ(peer.killCount(), 0u) << "A peer must not be evicted for a grow that can never fit";
+}
+
 
 /// Approving a decrease can change which increase is processed next. The update that publishes the new
 /// increase must also carry the next queued decrease: while the approval descends, every ancestor has

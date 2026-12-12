@@ -25,8 +25,8 @@ class AllocationQueue;
 class ResourceAllocation : public boost::noncopyable
 {
 public:
-    explicit ResourceAllocation(IAllocationQueue & queue_, const String & id_ = {})
-        : queue(queue_), id(id_), increase(*this), decrease(*this)
+    explicit ResourceAllocation(IAllocationQueue & queue_, const String & id_ = {}, Int32 eviction_score_ = 0)
+        : queue(queue_), id(id_), eviction_score(eviction_score_), increase(*this), decrease(*this)
     {}
 
     virtual ~ResourceAllocation();
@@ -55,6 +55,7 @@ public:
 
     IAllocationQueue & queue; /// Queue that manages this allocation.
     String const id; /// ID of this allocation for introspection purposes.
+    Int32 const eviction_score; /// Eviction priority: higher values are evicted first when the resource is under pressure (0 by default). Immutable after construction, so the scheduler thread can read it safely.
 
 private:
     friend class AllocationQueue;
@@ -86,16 +87,17 @@ private:
     size_t unique_id = 0; /// Unique id for tie breaking in ordering.
     ResourceCost fair_key = 0; /// Currently allocated plus pending increase minus outstanding spill requests.
 
-    /// Ordering by size and unique id for tie breaking
-    /// Used for both running and increasing allocations for consistent ordering
+    /// One ordering by (`eviction_score`, `fair_key`, `unique_id`): the next increase is the first of
+    /// `increasing_allocations`, the eviction and spill victims are the last of `running_allocations`.
+    /// `fair_key` is mutable: erase the allocation before changing it and re-insert it afterwards.
     /// NOTE: called outside of the scheduler thread and thus requires queue.mutex
-    struct ByFairKey { bool operator()(const auto & lhs, const auto & rhs) const noexcept { return std::tie(lhs.fair_key, lhs.unique_id) < std::tie(rhs.fair_key, rhs.unique_id); } };
+    struct ByKey { bool operator()(const auto & lhs, const auto & rhs) const noexcept { return std::tie(lhs.eviction_score, lhs.fair_key, lhs.unique_id) < std::tie(rhs.eviction_score, rhs.fair_key, rhs.unique_id); } };
 
     /// Intrusive data structures for managing allocations
     /// We use intrusive structures to avoid allocations during scheduling (we might be under memory pressure)
     using PendingList    = boost::intrusive::list<ResourceAllocation, PendingHook>;
-    using RunningSet     = boost::intrusive::set<ResourceAllocation, RunningHook, boost::intrusive::compare<ByFairKey>>;
-    using IncreasingSet  = boost::intrusive::set<ResourceAllocation, IncreasingHook, boost::intrusive::compare<ByFairKey>>;
+    using RunningSet     = boost::intrusive::set<ResourceAllocation, RunningHook, boost::intrusive::compare<ByKey>>;
+    using IncreasingSet  = boost::intrusive::set<ResourceAllocation, IncreasingHook, boost::intrusive::compare<ByKey>>;
     using DecreasingList = boost::intrusive::list<ResourceAllocation, DecreasingHook>;
     using RemovingList   = boost::intrusive::list<ResourceAllocation, RemovingHook>;
 };

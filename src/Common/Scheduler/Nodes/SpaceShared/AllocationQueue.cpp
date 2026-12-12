@@ -208,6 +208,12 @@ void AllocationQueue::finishSpill(ResourceAllocation & allocation, ResourceCost 
     scheduleActivation();
 }
 
+ResourceCost AllocationQueue::getFairKey(const ResourceAllocation & allocation)
+{
+    std::lock_guard lock(mutex);
+    return allocation.fair_key;
+}
+
 void AllocationQueue::removeAllocation(ResourceAllocation & allocation)
 {
     std::lock_guard lock(mutex);
@@ -440,8 +446,6 @@ bool AllocationQueue::approveDecrease(DecreaseRequest & request) // TSA_REQUIRES
 
 ResourceAllocation * AllocationQueue::selectAllocationToKill(IncreaseRequest & killer, ResourceCost limit, String & details)
 {
-    UNUSED(limit);
-
     // It is important not to kill allocation due to pending allocation in the same queue
     if (killer.kind == IncreaseRequest::Kind::Pending && &killer.allocation.queue == this)
         return nullptr;
@@ -450,18 +454,21 @@ ResourceAllocation * AllocationQueue::selectAllocationToKill(IncreaseRequest & k
     if (running_allocations.empty())
         return nullptr;
 
-    // Kill the largest allocation. It is the last as the set is ordered by size.
+    // A requester that cannot fit even with everything freed is failed by `AllocationLimit` before descending.
+    UNUSED(limit);
+
+    // The last by `ByKey`: the highest `eviction_score`, then the largest `fair_key`.
     ResourceAllocation & victim = *running_allocations.rbegin();
 
     // If this is the least common ancestor of killer and victim - add details
     if (&killer.allocation.queue == this)
     {
         if (&killer.allocation == &victim)
-            details = fmt::format("Evicting the largest allocation of size {} in workload '{}' to satisfy its own increase for {}.",
-                formatReadableCost(victim.allocated), getWorkloadName(), formatReadableCost(killer.size));
+            details = fmt::format("Evicting reservation of size {} (eviction_score {}) in workload '{}' to satisfy its own increase for {}.",
+                formatReadableCost(victim.fair_key), victim.eviction_score, getWorkloadName(), formatReadableCost(killer.size));
         else
-            details = fmt::format("Evicting the largest allocation of size {} in workload '{}' to satisfy increase of a smaller allocation.",
-                formatReadableCost(victim.allocated), getWorkloadName());
+            details = fmt::format("Evicting reservation of size {} (eviction_score {}) in workload '{}' to satisfy increase of another allocation.",
+                formatReadableCost(victim.fair_key), victim.eviction_score, getWorkloadName());
     }
 
     return &victim;
@@ -470,6 +477,7 @@ ResourceAllocation * AllocationQueue::selectAllocationToKill(IncreaseRequest & k
 ResourceAllocation * AllocationQueue::selectAllocationToSpill(ResourceCost at_least, String & details)
 {
     std::lock_guard lock(mutex);
+    // The last reclaimable allocation, in the same `ByKey` order as the eviction victim.
     auto it = std::find_if(running_allocations.rbegin(), running_allocations.rend(), [](const auto & allocation)
     {
         return getAvailableReclaimable(allocation) > 0;
@@ -515,26 +523,15 @@ void AllocationQueue::processActivation()
                     increasing_allocations.erase(increasing_allocations.iterator_to(allocation));
                 updateFairKey(allocation, allocation.allocated);
 
-                // Never-admitted allocation (inserted with `initial_size == 0` and either never
-                // grew or had its first `Initial` increase cancelled above). The hierarchy's
-                // `allocations` counter was never incremented for it, so propagating a removing
-                // decrease would underflow `allocations` in this queue and every ancestor.
-                // Remove locally and notify the owner directly.
-                if (!allocation.admitted)
-                {
-                    chassert(allocation.allocated == 0);
-                    running_allocations.erase(running_allocations.iterator_to(allocation));
-                    allocation.decrease.prepare(0, /*removing_allocation=*/ true);
-                    allocation.decreaseApproved(allocation.decrease);
-                    continue;
-                }
-
                 // Prepare decrease for the full current amount (accurate because increase is cancelled above,
                 // or was already approved by the scheduler before this processActivation — either way
                 // allocation.allocated reflects the true state).
                 // If there is already a pending decrease, update it in-place: parent's pointer chain
                 // references the same allocation.decrease object and reads values at approveDecrease time.
-                allocation.decrease.prepare(allocation.allocated, /*removing_allocation=*/ true);
+                // A never-admitted allocation (zero size, its first `Initial` increase never approved) is not counted
+                // in `allocations`. Its removal still travels up, so a limit that selected it as a victim sees it go.
+                chassert(allocation.admitted || allocation.allocated == 0);
+                allocation.decrease.prepare(allocation.allocated, /*removing_allocation=*/ true, /*counted=*/ allocation.admitted);
                 if (!allocation.decreasing_hook.is_linked())
                     decreasing_allocations.push_back(allocation);
             }
