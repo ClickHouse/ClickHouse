@@ -752,6 +752,12 @@ int SecureSocketImpl::readNow(NonBlockingFilterBIO& filter, void* buffer, int le
 }
 
 
+Poco::UInt64 SecureSocketImpl::bytesSentNow() const
+{
+	return _pSocket->bytesSentNow();
+}
+
+
 void SecureSocketImpl::throwHeldSendError()
 {
 	ScopedLock lock(*_mutex);
