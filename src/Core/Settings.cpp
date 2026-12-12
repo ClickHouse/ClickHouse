@@ -5604,6 +5604,10 @@ With this setting, repeated staged keys do not thaw a table, and a remembered ve
 Lets the adaptive aggregator (see `enable_adaptive_aggregator`) combine rows of the same key that arrive close together into one, when every aggregate function is `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` or `min` by the same integer, `Decimal32`, `Decimal64`, date, time, `Enum` or `IPv4` column, optionally with `any` and `count`. Deduplication queries such as `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` then use less memory and often run faster, most when the table is sorted by the key or by time. The results are the same, except which of several rows with an equal ordering value `argMax` or `argMin` returns, and which row `any` takes its value from: it may be the row that `argMax` or `argMin` selects. Parallel aggregation does not define either anyway.
 )", 0, \
         {"26.12", false, true, "New setting to combine rows of the same key in the adaptive aggregator when every aggregate function is argMax, argMin, max or min by the same column."}) \
+    DECLARE(UInt64, aggregation_direct_index_max_cells, 65536, R"(
+For `GROUP BY` of two or more integer keys (including `Date`, `DateTime`, `Enum` and `Bool`) of 3 to 16 bytes together, with aggregate functions, a block whose keys span at most this many combinations (the product of the ranges of the key values within the block) and repeat often enough is aggregated through an array indexed by each row's combination, so that the hash table is looked up once per distinct key of the block instead of once per row. The results are the same. 0 disables it.
+)", 0, \
+        {"26.12", 0, 65536, "New setting to aggregate blocks of narrow-range integer `GROUP BY` keys through a directly indexed array. `compatibility` with versions before 26.12 disables it."}) \
     DECLARE(Bool, read_in_order_use_buffering, true, R"(
 Use buffering before merging while reading in order of primary key. It increases the parallelism of query execution
 )", 0, \
