@@ -236,6 +236,7 @@ public:
 
     NamesAndTypesList readSchema() override;
     std::optional<size_t> readNumberOrRows() override;
+    void setColumnMapper(const ColumnMapperPtr & column_mapper_) override { column_mapper = column_mapper_; }
     [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
 private:
@@ -243,6 +244,7 @@ private:
 
     Parquet::ReadOptions read_options;
     std::shared_ptr<const Parquet::FileFooter> file_footer;
+    ColumnMapperPtr column_mapper;
     bool initialized = false;
 };
 
