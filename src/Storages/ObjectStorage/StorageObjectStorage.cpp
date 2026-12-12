@@ -923,7 +923,8 @@ void StorageObjectStorage::read(
         }
     }
 
-    const bool read_tasks_from_initiator = distributed_processing || isReadOnReplicaForInitiator(local_context, query_info);
+    const bool read_tasks_of_cluster_function = distributed_processing && !query_info.is_subquery;
+    const bool read_tasks_from_initiator = read_tasks_of_cluster_function || isReadOnReplicaForInitiator(local_context, query_info);
 
     if (read_tasks_from_initiator && local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions])
         num_streams = clampClusterFunctionNumStreams(
@@ -1001,7 +1002,7 @@ void StorageObjectStorage::read(
 
     query_plan.addStep(std::move(read_step));
 
-    if (distributed_processing)
+    if (read_tasks_of_cluster_function)
         addFilterPushedDownByInitiator(query_plan, local_context);
 }
 

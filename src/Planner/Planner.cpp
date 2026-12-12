@@ -1704,6 +1704,7 @@ SelectQueryInfo Planner::buildSelectQueryInfo() const
 {
     auto select_query_info = ::DB::buildSelectQueryInfo(query_tree, planner_context);
     select_query_info.is_secondary_query_root = select_query_options.is_secondary_query_root;
+    select_query_info.is_subquery = select_query_options.is_subquery;
     return select_query_info;
 }
 
