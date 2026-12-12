@@ -4250,6 +4250,42 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     indexes.skip_indexes = std::move(skip_indexes);
 }
 
+namespace
+{
+
+/// A copy of `metadata` with the primary key cut to its first `prefix_size` columns.
+StorageMetadataPtr getMetadataWithPrimaryKeyPrefix(const StorageMetadataPtr & metadata, size_t prefix_size)
+{
+    auto res = std::make_shared<StorageInMemoryMetadata>(*metadata);
+    auto & primary_key = res->primary_key;
+    chassert(prefix_size > 0 && prefix_size < primary_key.column_names.size());
+
+    primary_key.column_names.resize(prefix_size);
+    primary_key.data_types.resize(prefix_size);
+    if (primary_key.reverse_flags.size() > prefix_size)
+        primary_key.reverse_flags.resize(prefix_size);
+
+    Block sample_block;
+    for (const auto & column_name : primary_key.column_names)
+        sample_block.insert(primary_key.sample_block.getByName(column_name));
+    primary_key.sample_block = std::move(sample_block);
+
+    auto dag = primary_key.expression->getActionsDAG().clone();
+    dag.removeUnusedActions(primary_key.column_names);
+    primary_key.expression = std::make_shared<ExpressionActions>(std::move(dag), primary_key.expression->getSettings());
+
+    if (primary_key.expression_list_ast && primary_key.expression_list_ast->children.size() > prefix_size)
+    {
+        auto expression_list = primary_key.expression_list_ast->clone();
+        expression_list->children.resize(prefix_size);
+        primary_key.expression_list_ast = std::move(expression_list);
+    }
+
+    return res;
+}
+
+}
+
 void ReadFromMergeTree::buildIndexes(
     std::optional<ReadFromMergeTree::Indexes> & indexes,
     const ActionsDAG * filter_actions_dag_,
@@ -4300,17 +4336,23 @@ void ReadFromMergeTree::buildIndexes(
         /// FINAL chooses a row among the rows with the same value of the sorting key of the table. A condition
         /// on a column outside of that key can hold for one of these rows and not for another one, so excluding
         /// the rows by it before FINAL could change which row is chosen. The primary key of the table is inside
-        /// its sorting key, which makes its condition safe; a previous primary key is safe only if it is inside as well.
+        /// its sorting key, which makes its condition safe. Of a previous primary key, only the longest prefix
+        /// that is inside the sorting key of the table is used: the condition is built for that prefix, and
+        /// the index analysis of a part uses only the columns of its index that the condition knows.
         if (query_info_.isFinal())
         {
             const auto & sorting_key_columns = metadata_snapshot->getSortingKey().column_names;
-            const bool is_inside_sorting_key = std::ranges::all_of(previous_primary_key.column_names, [&](const auto & column_name)
-            {
-                return std::ranges::find(sorting_key_columns, column_name) != sorting_key_columns.end();
-            });
+            const auto & previous_columns = previous_primary_key.column_names;
+            size_t safe_prefix_size = 0;
+            while (safe_prefix_size < previous_columns.size()
+                && std::ranges::find(sorting_key_columns, previous_columns[safe_prefix_size]) != sorting_key_columns.end())
+                ++safe_prefix_size;
 
-            if (!is_inside_sorting_key)
+            if (safe_prefix_size == 0)
                 continue;
+
+            if (safe_prefix_size < previous_columns.size())
+                metadata_of_version = getMetadataWithPrimaryKeyPrefix(metadata_of_version, safe_prefix_size);
         }
 
         indexes->key_conditions_for_previous_sorting_keys.emplace(version, Indexes::KeyConditionForSortingKeyVersion{
