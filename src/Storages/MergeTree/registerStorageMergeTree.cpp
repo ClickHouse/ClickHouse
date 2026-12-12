@@ -2266,10 +2266,11 @@ DEFINER = alice SQL SECURITY DEFINER;
 - Without the clause, or with `SQL SECURITY NONE`, they run with full access, as before.
 - If the definer lacks access, the merge or mutation fails with `ACCESS_DENIED`. `SYSTEM STOP TTL MERGES` lets the other merges proceed. A grant or `ALTER TABLE events MODIFY SQL SECURITY NONE` lets the TTL merges run again.
 - `SQL SECURITY NONE` requires the `ALLOW SQL SECURITY NONE` privilege. Naming another user requires the `SET DEFINER` privilege.
-- Changing the TTL with `MODIFY TTL` or a column TTL requires the same privileges as setting the clause: `SET DEFINER` on the definer, or `ALLOW SQL SECURITY NONE`.
+- Changing the TTL with `MODIFY TTL` or a column TTL requires the same privileges as setting the clause: `SET DEFINER` on the definer, or `ALLOW SQL SECURITY NONE`. They are checked against the clause on the server that runs the `ALTER`. With `ON CLUSTER`, this is the initiator, and they are not checked if it does not have the table. If the servers run `ON CLUSTER` queries as the initiator's user (`distributed_ddl_use_initial_user_and_roles` with `distributed_ddl_entry_format_version = 8`), each server also checks its own clause.
 - `SQL SECURITY INVOKER` is not supported: merges and mutations have no invoker.
 - The definer cannot be dropped while the table exists in a database whose tables have UUIDs (`Atomic`, `Replicated`). In other databases the definer is not tracked.
 - The clause is stored in the local metadata of each replica. For a `ReplicatedMergeTree` table, set it on every replica, for example with `ON CLUSTER`.
+- The TTL of a `ReplicatedMergeTree` table is shared by its replicas, but the clause is not. A TTL changed on one replica runs on every replica as the definer of that replica. So a user who can change the clause on one replica can change what the other replicas run as their definers. The tables that the new TTL reads are checked only against this user, on that replica.
 - To set the definer of an existing table, use `ALTER TABLE events MODIFY DEFINER = alice`. It cannot be combined with other commands.
 - A server older than 26.12 cannot load a table with the clause.
 - Nothing else runs as the definer.
