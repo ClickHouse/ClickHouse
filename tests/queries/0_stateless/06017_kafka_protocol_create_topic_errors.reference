@@ -1,0 +1,9 @@
+too long name: True
+empty name: True
+existing topic: True
+existing table that is not a topic: True
+new topic: 0
+new topic again: True
+new_topic
+not_a_topic
+topic

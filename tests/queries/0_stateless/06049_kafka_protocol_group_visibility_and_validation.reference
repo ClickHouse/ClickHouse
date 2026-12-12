@@ -1,0 +1,19 @@
+OffsetFetch without grants
+True
+The group is removed after the last member leaves
+join: 0
+leave: 0
+describe: (0, 'Dead', [])
+list: False
+CreateTopics with validate_only
+without grants: True
+with grants: 0
+A topic with a format that is not a row output format
+True
+Row policies on the table of committed offsets
+True join, sync, commit: 0 0 0
+False join, sync, commit: 0 0 0
+list: True False
+describe visible: True
+describe hidden: True
+list without a row policy: True True
