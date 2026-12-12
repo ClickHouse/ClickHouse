@@ -15313,7 +15313,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::cloneAn
         }
 
         checksums.files.erase("partition.dat");
-        if (auto out_partition = adopted_partition->store(metadata_snapshot, getContext(), *dst_part_storage, checksums))
+        if (auto out_partition = adopted_partition->store(metadata_snapshot, getContext(), *dst_part_storage, checksums, write_settings))
         {
             out_partition->finalize();
             if (sync)
