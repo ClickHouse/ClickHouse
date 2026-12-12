@@ -1,0 +1,4 @@
+(ACCESS_DENIED) mentions secret: 0
+(ACCESS_DENIED) mentions secret: 0
+--- with a column-level grant on the hop, its target is reported
+(ACCESS_DENIED) mentions secret: 1
