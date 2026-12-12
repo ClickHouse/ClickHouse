@@ -184,7 +184,6 @@ void SerializationFixedArray::enumerateStreams(
     settings.path.push_back(Substream::ArrayElements);
     settings.path.back().data = data;
     settings.path.back().creator = std::make_shared<SubcolumnCreator>(n);
-    ++settings.array_level;
 
     auto next_data = SubstreamData(nested)
         .withType(type_fixed_array ? type_fixed_array->getNestedType() : nullptr)
@@ -193,7 +192,6 @@ void SerializationFixedArray::enumerateStreams(
         .withDeserializeState(data.deserialize_state);
 
     nested->enumerateStreams(settings, callback, next_data);
-    --settings.array_level;
     settings.path.pop_back();
 }
 

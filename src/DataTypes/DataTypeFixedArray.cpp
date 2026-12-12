@@ -142,21 +142,26 @@ DataTypePtr DataTypeFixedArray::doCloneWithChildren(const DataTypes & new_childr
     return make_intrusive<DataTypeFixedArray>(n, new_children[0]);
 }
 
-std::unique_ptr<IDataType::SubcolumnInfo> DataTypeFixedArray::getDynamicSubcolumnInfo(
-    std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
+/// The data of the elements of a `FixedArray`, to resolve their dynamic subcolumns.
+static IDataType::SubstreamData getFixedArrayElementsData(const IDataType::SubstreamData & data)
 {
     const auto & fixed_array_type = assert_cast<const DataTypeFixedArray &>(*data.type);
     const auto & fixed_array_serialization = assert_cast<const SerializationFixedArray &>(*removeNamedSerialization(data.serialization));
-    auto nested_data = std::make_unique<ISerialization::SubstreamData>(fixed_array_serialization.getNestedSerialization());
-    nested_data->type = fixed_array_type.nested;
-    nested_data->column = data.column ? assert_cast<const ColumnFixedArray &>(*data.column).getDataPtr() : nullptr;
+    IDataType::SubstreamData nested_data(fixed_array_serialization.getNestedSerialization());
+    nested_data.type = fixed_array_type.getNestedType();
+    nested_data.column = data.column ? assert_cast<const ColumnFixedArray &>(*data.column).getDataPtr() : nullptr;
+    return nested_data;
+}
 
-    auto nested_subcolumn_info = getSubcolumnInfo(subcolumn_name, *nested_data, initial_array_level + 1, throw_if_null);
+/// Completes a subcolumn of the elements to a subcolumn of the `FixedArray`, like `wrapArrayElementsSubcolumn` for `Array`.
+static std::unique_ptr<IDataType::SubcolumnInfo> wrapFixedArrayElementsSubcolumn(
+    const IDataType::SubstreamData & data, std::unique_ptr<IDataType::SubcolumnInfo> nested_subcolumn_info)
+{
     if (!nested_subcolumn_info)
         return nullptr;
 
-    auto creator = SerializationFixedArray::SubcolumnCreator(fixed_array_type.n);
-    auto res = std::make_unique<SubcolumnInfo>();
+    auto creator = SerializationFixedArray::SubcolumnCreator(assert_cast<const DataTypeFixedArray &>(*data.type).getArraySize());
+    auto res = std::make_unique<IDataType::SubcolumnInfo>();
     res->data.serialization = creator.create(nested_subcolumn_info->data.serialization, nested_subcolumn_info->data.type);
     res->data.type = creator.create(nested_subcolumn_info->data.type);
     if (data.column)
@@ -167,6 +172,20 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeFixedArray::getDynamicSubcolum
     res->substreams_path.insert(res->substreams_path.end(), nested_subcolumn_info->substreams_path.begin(), nested_subcolumn_info->substreams_path.end());
 
     return res;
+}
+
+std::unique_ptr<IDataType::SubcolumnInfo> DataTypeFixedArray::getDynamicSubcolumnInfo(
+    std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
+{
+    auto nested_data = getFixedArrayElementsData(data);
+    return wrapFixedArrayElementsSubcolumn(data, getSubcolumnInfo(subcolumn_name, nested_data, initial_array_level + 1, throw_if_null));
+}
+
+std::unique_ptr<IDataType::SubcolumnInfo> DataTypeFixedArray::getKnownDynamicSubcolumnInfo(
+    std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level) const
+{
+    auto nested_data = getFixedArrayElementsData(data);
+    return wrapFixedArrayElementsSubcolumn(data, nested_data.type->getKnownDynamicSubcolumnInfo(subcolumn_name, nested_data, initial_array_level + 1));
 }
 
 DataTypePtr recursiveRemoveFixedArray(const DataTypePtr & type)
