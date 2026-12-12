@@ -1,6 +1,6 @@
--- A set whose key is one number of 1 or 2 bytes takes the adaptive build: each stream sets the bits of its keys in a
--- bitmap of its own, and the bitmaps of the streams combine into the keys of the set, a byte for each possible key of
--- 1 byte and a bit for each possible key of 2 bytes. Small blocks give several streams.
+-- A set whose key is one number of 1 or 2 bytes takes the adaptive build: each stream inserts its keys into a table of
+-- its own with a byte for each possible key, and the tables of the streams combine into the keys of the set. Small
+-- blocks give several streams.
 
 SET enable_adaptive_set = 1, max_threads = 4, max_block_size = 1000;
 
@@ -8,10 +8,10 @@ SET enable_adaptive_set = 1, max_threads = 4, max_block_size = 1000;
 SELECT count() FROM numbers(1000) WHERE toUInt8(number) IN (SELECT toUInt8(number * 4) FROM numbers_mt(20000))
 SETTINGS max_rows_in_set = 64, set_overflow_mode = 'throw';
 
--- Keys of 2 bytes, signed, so that negative keys take the high bits of the bitmap.
+-- Keys of 2 bytes, signed, so that negative keys take the upper half of the table of a stream.
 SELECT count() FROM numbers(70000) WHERE toInt16(number) IN (SELECT toInt16(number * 5 - 30000) FROM numbers_mt(20000));
 
--- The bitmap includes only the used, non-null dictionary values.
+-- The table includes only the used, non-null dictionary values.
 SELECT count() FROM numbers(10) WHERE toUInt8(number) IN
     (SELECT toLowCardinality(if(number % 2 = 0, NULL, toUInt8(number))) FROM numbers(8))
 SETTINGS transform_null_in = 0;

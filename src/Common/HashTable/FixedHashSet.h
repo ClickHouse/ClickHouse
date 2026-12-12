@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/HashTable/FixedHashTable.h>
+#include <Common/PODArray.h>
 
 #include <span>
 
@@ -16,11 +17,26 @@ public:
     using Base = FixedHashTable<Key, Cell, Size, Allocator, size_bits>;
     using Self = FixedHashSet;
 
-    void merge(const Self & rhs)
+    /// Adds the keys of the sets `others` by ORing their cells, one byte each, into the cells of this set,
+    /// and then counts the keys and derives their bounds once. A pass over the cells costs less than
+    /// inserting the keys one by one when the sets hold many of the values of the type. The caller
+    /// guarantees that no other thread uses the sets meanwhile.
+    void mergeCells(std::span<const Self * const> others)
     {
-        for (size_t i = 0; i < Base::BUFFER_SIZE; ++i)
-            if (Base::buf[i].isZero(*this) && !rhs.buf[i].isZero(*this))
-                new (&Base::buf[i]) Cell(rhs.buf[i]);
+        static_assert(sizeof(Cell) == 1);
+        const size_t num_cells = this->getBufferSizeInCells();
+        UInt8 * __restrict cells = reinterpret_cast<UInt8 *>(Base::buf);
+        for (const Self * other : others)
+        {
+            const UInt8 * __restrict other_cells = reinterpret_cast<const UInt8 *>(other->buf);
+            for (size_t i = 0; i < num_cells; ++i)
+                cells[i] |= other_cells[i];
+        }
+        size_t count = 0;
+        for (size_t i = 0; i < num_cells; ++i)
+            count += cells[i];
+        this->setSize(count);
+        this->restoreMinMaxOptimization();
     }
 
     /// Call func(const Key &) for each set element.

@@ -609,9 +609,8 @@ AdaptiveSetBuilderPtr createAdaptiveSetBuilder(SetPtr set, size_t num_streams, s
         case FingerprintEncoding::Kind::FixedSize:
             switch (encoding.getBytes())
             {
-                case sizeof(UInt8):
-                case sizeof(UInt16):
-                    return createShortKeySetBuilder(std::move(set), std::move(encoding), num_streams);
+                case sizeof(UInt8): return createShortKeySetBuilder<UInt8>(std::move(set), std::move(encoding), num_streams, max_build_workers);
+                case sizeof(UInt16): return createShortKeySetBuilder<UInt16>(std::move(set), std::move(encoding), num_streams, max_build_workers);
                 case sizeof(UInt32): return make.template operator()<UInt32, FixedSizeFingerprintHashes<UInt32>>();
                 case sizeof(UInt64): return make.template operator()<UInt64, FixedSizeFingerprintHashes<UInt64>>();
                 case sizeof(UInt128): return make.template operator()<UInt128, FixedSizeFingerprintHashes<UInt128>>();
