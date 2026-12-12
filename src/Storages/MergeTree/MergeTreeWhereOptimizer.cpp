@@ -644,6 +644,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
         bool has_invalid_column = false;
         bool may_use_primary_index = true;
         bool viable = false;
+        bool viable_once_its_columns_are_read = false;
         bool expensive = false;
         bool must_follow_preceding_conditions = false;
         bool must_be_first_in_prewhere = false;
@@ -667,7 +668,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
         }
 
         /// Is it possible to use primary index for this condition? For conditions like `lower(country) = 'xx'`, may_use_primary_index will be false.
-        info.viable =
+        const bool can_be_moved =
             !info.has_invalid_column
             /// Condition depends on some column. Constant expressions are not moved.
             && !info.columns.empty()
@@ -676,14 +677,10 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             /// need to use all sorting keys, it will cause correctness issues if we filter other columns before final merge.
             && (!where_optimizer_context.is_final || isDeterministicExpressionOverSortingKey(conjunct, where_optimizer_context.context))
             /// Some identifiers can unable to support PREWHERE (usually because of different types in Merge engine)
-            && columnsSupportPrewhere(info.columns)
-            /// Do not move conditions involving all queried columns,
-            /// unless the condition can be used as a string filter during the scan:
-            /// then it is beneficial on its own, because the reader skips copying the non-matching values,
-            /// or `__topKFilter` reads its only column in PREWHERE anyway, where the query condition cache records each emptied granule.
-            && (info.columns.size() < queried_columns.size()
-                || isReadByTopKFilterOnly(conjunct, info.columns, where_optimizer_context.top_k_filter_column)
-                || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
+            && columnsSupportPrewhere(info.columns);
+        const bool is_worth_moving = can_be_moved && isWorthMovingOnItsOwn(conjunct, info.columns, where_optimizer_context);
+        info.viable = is_worth_moving;
+        info.viable_once_its_columns_are_read = can_be_moved && !is_worth_moving && isJoinRuntimeFilter(conjunct);
 
         info.expensive = isExpensiveExpression(conjunct);
         info.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
@@ -808,6 +805,13 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             cond.table_columns = info.columns;
             cond.columns_size = getColumnsSize(info.columns);
             cond.viable = false;
+            if (info.viable_once_its_columns_are_read)
+            {
+                /// When it becomes viable, it goes after the other conditions: they leave it fewer rows to check.
+                cond.viable_once_its_columns_are_read = true;
+                cond.is_runtime_filter = true;
+                cond.bytes_per_rejected_row = std::numeric_limits<double>::infinity();
+            }
             cond.good = false;
             emitted[i] = true;
             res.emplace_back(std::move(cond));
@@ -919,15 +923,15 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
             cond.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
             cond.must_be_first_in_prewhere
                 = cond.must_follow_preceding_conditions && computesSharedNode(conjunct, where_optimizer_context.shared_nodes);
-            cond.viable =
+            const bool can_be_moved =
                 !has_invalid_column
                 && !columns.empty()
                 && !cannotBeMoved(conjunct, where_optimizer_context)
                 && (!where_optimizer_context.is_final || isDeterministicExpressionOverSortingKey(conjunct, where_optimizer_context.context))
-                && columnsSupportPrewhere(columns)
-                && (columns.size() < queried_columns.size()
-                    || isReadByTopKFilterOnly(conjunct, columns, where_optimizer_context.top_k_filter_column)
-                    || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
+                && columnsSupportPrewhere(columns);
+            const bool is_worth_moving = can_be_moved && isWorthMovingOnItsOwn(conjunct, columns, where_optimizer_context);
+            cond.viable = is_worth_moving;
+            cond.viable_once_its_columns_are_read = can_be_moved && !is_worth_moving && cond.is_runtime_filter;
             res.emplace_back(std::move(cond));
         }
         return res;
@@ -971,6 +975,7 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
 
     UInt64 total_size_of_moved_conditions = 0;
     UInt64 total_number_of_moved_columns = 0;
+    NameSet moved_columns;
 
     /// Remember positions of conditions in where_conditions list
     /// to keep original order of conditions in prewhere_conditions while moving.
@@ -1005,6 +1010,15 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
         /// Move the best condition to PREWHERE if it is viable. One that must follow the preceding ones is moved only
         /// after all of them, so while it is the best one, the best of them is moved instead.
         const bool prewhere_is_empty = prewhere_conditions.empty() && !where_optimizer_context.has_existing_prewhere;
+
+        /// A join runtime filter on all queried columns becomes viable when PREWHERE reads all of them anyway.
+        for (auto & condition : where_conditions)
+        {
+            if (!condition.viable && condition.viable_once_its_columns_are_read
+                && std::ranges::all_of(condition.table_columns, [&](const String & column) { return moved_columns.contains(column); }))
+                condition.viable = true;
+        }
+
         auto it = where_conditions.end();
         bool preceding_can_move = true;
         bool preceding_has_expensive = false;
@@ -1029,7 +1043,10 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
         if (it->expensive && std::ranges::any_of(where_conditions, [](const Condition & cond) { return !cond.expensive; }))
             break;
 
-        if (!where_optimizer_context.move_all_conditions_to_prewhere)
+        /// A condition that became viable because its columns are read reads nothing more: it neither counts nor is limited.
+        const bool reads_more_columns = !it->viable_once_its_columns_are_read;
+
+        if (reads_more_columns && !where_optimizer_context.move_all_conditions_to_prewhere)
         {
             bool moved_enough = false;
             if (total_size_of_queried_columns > 0)
@@ -1050,8 +1067,12 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
                 break;
         }
 
-        total_size_of_moved_conditions += it->columns_size;
-        total_number_of_moved_columns += it->table_columns.size();
+        if (reads_more_columns)
+        {
+            total_size_of_moved_conditions += it->columns_size;
+            total_number_of_moved_columns += it->table_columns.size();
+            moved_columns.insert(it->table_columns.begin(), it->table_columns.end());
+        }
         move_to_prewhere_conditions(it);
     }
 
@@ -1110,6 +1131,14 @@ double MergeTreeWhereOptimizer::approximateBytesPerRowAndColumn(const String & c
     /// Not resolvable through the metadata. Charge the widest estimate rather than 0, which would
     /// schedule it first.
     return default_bytes_per_complex_value;
+}
+
+bool MergeTreeWhereOptimizer::isWorthMovingOnItsOwn(
+    const RPNBuilderTreeNode & node, const NameSet & columns, const WhereOptimizerContext & where_optimizer_context) const
+{
+    return columns.size() < queried_columns.size()
+        || isReadByTopKFilterOnly(node, columns, where_optimizer_context.top_k_filter_column)
+        || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(node, where_optimizer_context));
 }
 
 bool MergeTreeWhereOptimizer::columnsSupportPrewhere(const NameSet & columns) const

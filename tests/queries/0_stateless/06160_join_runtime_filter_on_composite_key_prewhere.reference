@@ -1,0 +1,33 @@
+-- only the keys are read: the filter on the tuple follows the filters of the keys to PREWHERE
+Row 1:
+──────
+in_prewhere:    ['RF1(k1, k1 from build)','RF2(k2, k2 from build)','RF3(tuple(k1, k2), tuple(k1, k2) from build)']
+in_filter_step: []
+1000
+1000
+1000
+-- the same when the conditions keep their order in PREWHERE
+Row 1:
+──────
+in_prewhere:    ['RF1(k1, k1 from build)','RF2(k2, k2 from build)','RF3(tuple(k1, k2), tuple(k1, k2) from build)']
+in_filter_step: []
+1000
+-- one more column is read: the filter on the tuple is an ordinary condition for PREWHERE
+Row 1:
+──────
+in_prewhere:    ['RF1(k1, k1 from build)','RF2(k2, k2 from build)','RF3(tuple(k1, k2), tuple(k1, k2) from build)']
+in_filter_step: []
+1000	49009500
+1000	49009500
+-- one key, and only it is read: nothing else brings its column to PREWHERE, so its filter stays after the read
+Row 1:
+──────
+in_prewhere:    []
+in_filter_step: ['RF1(k1, k1 from build)']
+-- FINAL: a filter on a column outside the sorting key must see the rows after the merge, and so must the filter on the tuple
+Row 1:
+──────
+in_prewhere:    ['RF1(k1, k1 from build)']
+in_filter_step: ['RF2(k2, k2 from build)','RF3(tuple(k1, k2), tuple(k1, k2) from build)']
+0
+0
