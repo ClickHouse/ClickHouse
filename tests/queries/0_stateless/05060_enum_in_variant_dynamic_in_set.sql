@@ -99,9 +99,9 @@ SELECT 'var_in_uint8_stays_numeric', (SELECT arraySort(groupArray(v)) FROM carri
 -- A `Date` bound given as a `DateTime` wrapped in `Dynamic` used to match nothing at all, because the
 -- day-truncating conversion is also keyed on the source type.
 SELECT 'dyn_date_from_datetime', (SELECT arraySort(groupArray(d)) FROM carrier_date
-        WHERE d IN (CAST(CAST('2020-01-02 05:00:00', 'DateTime(\'UTC\')') AS Dynamic)))
+        WHERE d IN (CAST(CAST('2020-01-02 00:00:00', 'DateTime(\'UTC\')') AS Dynamic)))
     = (SELECT arraySort(groupArray(d)) FROM carrier_date
-        WHERE d IN (CAST('2020-01-02 05:00:00', 'DateTime(\'UTC\')')));
+        WHERE d IN (CAST('2020-01-02 00:00:00', 'DateTime(\'UTC\')')));
 
 -- Correctness could also be restored by declining the index, which would silently cost pruning, so the
 -- wrapped constant must prune exactly as much as the equivalent `String` literal.

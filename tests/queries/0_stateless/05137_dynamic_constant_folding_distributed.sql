@@ -48,7 +48,7 @@ SELECT dynamicType(c), toUnixTimestamp(c::DateTime('Europe/Berlin'))
 FROM (SELECT materialize(CAST(toDateTime(1698543000, 'Europe/Berlin') AS Dynamic(max_types = 0))) AS c FROM remote('127.0.0.1', system.one));
 
 SELECT arraySort(groupArray(d)) FROM remote('127.0.0.1', currentDatabase(), t_date)
-WHERE d IN (CAST(toDateTime('2020-01-02 05:00:00', 'UTC') AS Dynamic));
+WHERE d IN (CAST(toDateTime('2020-01-02 00:00:00', 'UTC') AS Dynamic));
 
 -- The same constant read through parallel replicas.
 SELECT arraySort(groupArray(v)) FROM t_str

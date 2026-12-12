@@ -802,7 +802,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// 1973. The exact timestamp is kept even when it falls outside the range of `DateTime` - it is then
         /// simply outside the range of every stored value, which is what the exact-bound users
         /// (`SetUtils`, `KeyCondition`) need. This mirrors the `Date` -> `DateTime` branch above.
-        const Int64 timestamp = static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
+        /// Strict: the comparison with the `Date32` happens in the session time zone, so the day is that midnight.
+        const auto & day_time_zone = strict ? DateLUT::instance() : static_cast<const DataTypeDateTime &>(type).getTimeZone();
+        const Int64 timestamp = day_time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
         /// A non-strict caller stores the value, so apply `date_time_overflow_behavior` as `CAST` does
         /// instead of letting the `UInt32` storage wrap the timestamp silently.
         const Int64 day_number = src.safeGet<Int32>();
@@ -818,6 +820,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 const auto & time_zone = static_cast<const DataTypeDateTime &>(type).getTimeZone();
                 return static_cast<UInt64>(std::max<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))), 0));
             }
+            /// Day zero east of UTC is a valid day whose midnight is negative: `CAST` clamps it to zero.
+            if (!day_out_of_range && timestamp < 0)
+                return static_cast<UInt64>(0);
             if (day_out_of_range && format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
                 throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type DateTime", timestamp);
             return seconds_to_datetime(timestamp);

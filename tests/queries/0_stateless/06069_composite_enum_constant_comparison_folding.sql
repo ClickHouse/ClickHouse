@@ -92,3 +92,16 @@ INSERT INTO t_saturated_west SETTINGS input_format_values_deduce_templates_of_ex
 VALUES ([toDate32('1969-12-31')]);
 SELECT toUInt32(a[1]) FROM t_saturated_west;
 DROP TABLE t_saturated_west;
+
+-- A composite `IN` compares a `Date32` day in the session time zone, not in the time zone of the `DateTime`.
+SET session_timezone = 'UTC';
+SELECT [toDateTime('2020-01-02 09:00:00', 'Asia/Tokyo')] = [toDate32('2020-01-02')], [toDateTime('2020-01-02 09:00:00', 'Asia/Tokyo')] IN [[toDate32('2020-01-02')]];
+SELECT [toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo')] = [toDate32('2020-01-02')], [toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo')] IN [[toDate32('2020-01-02')]];
+SET session_timezone = '';
+
+-- Day zero of a `Date32` is valid east of UTC under `throw`, as in `CAST`.
+CREATE TABLE t_day_zero_east (a Array(DateTime('Asia/Tokyo'))) ENGINE = Memory;
+INSERT INTO t_day_zero_east SETTINGS input_format_values_deduce_templates_of_expressions = 0, date_time_overflow_behavior = 'throw'
+VALUES ([toDate32('1970-01-01')]);
+SELECT toUInt32(a[1]) FROM t_day_zero_east;
+DROP TABLE t_day_zero_east;
