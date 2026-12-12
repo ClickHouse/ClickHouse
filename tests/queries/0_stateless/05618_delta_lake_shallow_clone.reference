@@ -36,3 +36,5 @@ value
 necessary to have the grant READ ON S3
 value
 necessary to have the grant READ ON AZURE
+-- a user granted the source table too, through a cluster whose nodes run as the cluster user
+36

@@ -171,7 +171,7 @@ public:
 
     [[nodiscard]] virtual bool supportsFullyQualifiedPaths() const { return false; }
 
-    /// Set by a data lake table function whose call only a grant with a filter, matched against its typed URI, allows.
+    /// Set by an Iceberg table function whose call only a grant with a filter, matched against its typed URI, allows.
     void setSourceAccessFiltered() { source_access_filtered = true; }
     [[nodiscard]] bool isSourceAccessFiltered() const { return source_access_filtered; }
 

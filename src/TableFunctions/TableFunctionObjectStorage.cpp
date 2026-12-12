@@ -182,7 +182,7 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::confin
     {
         /// An HDFS grant filters the authority only, which no path of the metadata can leave.
         const auto source = getSourceAccessObject();
-        if (source && *source != AccessTypeObjects::Source::HDFS
+        if (configuration->isIcebergConfiguration() && source && *source != AccessTypeObjects::Source::HDFS
             && !context->getAccess()->isGranted(is_insert_query ? AccessType::WRITE : AccessType::READ, toStringSource(*source)))
             configuration->setSourceAccessFiltered();
     }
