@@ -1944,6 +1944,8 @@ The following `file()` and `File` modes are not supported with `user_files_polic
 The `rename_files_after_processing` setting additionally requires the policy's disk to be a plain local disk.
 
 A plain object storage disk (such as `s3_plain`) used for user files must not set `object_metadata_cache_size`, and a disk with `plain_rewritable` metadata is not supported for user files: their in-memory metadata is not invalidated by changes made by other servers sharing the disk. This also applies when such a disk is wrapped by an `encrypted` disk.
+
+Concurrent writes to the same file (`INSERT` and `TRUNCATE`) through a disk that is not a plain local disk are serialized only within one server. If several servers share such a disk (for example, an `encrypted` disk over a shared directory, or an `s3_plain` disk), do not write to the same file from more than one server at a time: the result can be lost rows or, for an `encrypted` disk, an unreadable file. On a plain local disk, appends are atomic, as with the legacy `user_files_path`.
 </Note>
 
 **Example**
