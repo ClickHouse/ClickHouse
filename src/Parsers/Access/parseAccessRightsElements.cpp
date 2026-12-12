@@ -64,7 +64,6 @@ namespace
     {
         AccessFlags access_flags;
         Strings columns;
-        /// Not empty if the server does not know this access type (only when parsing a stored definition).
         String unknown_access_type;
     };
 }
@@ -149,7 +148,6 @@ bool parseAccessFlagsWithColumns(IParser::Pos & pos, Expected & expected,
 }
 
 
-/// `unknown_access_types == nullptr` means that every access type must be known.
 static bool parseAccessRightsElementsImpl(IParser::Pos & pos, Expected & expected, AccessRightsElements & elements, bool is_revoke, Strings * unknown_access_types)
 {
     return IParserBase::wrapParseImpl(pos, [&]
@@ -258,7 +256,6 @@ static bool parseAccessRightsElementsImpl(IParser::Pos & pos, Expected & expecte
                     continue;
                 }
 
-                /// Skipped in a GRANT. In a REVOKE, replaced by everything grantable on the target, like `REVOKE ALL ON <target>`.
                 unknown_names.emplace_back(std::move(unknown_access_type));
                 if (is_revoke)
                 {
