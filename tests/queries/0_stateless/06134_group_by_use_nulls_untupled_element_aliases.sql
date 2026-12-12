@@ -68,3 +68,39 @@ FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 WITH tuple(1000) AS a, ((x, y) -> sum(y)) AS f
 SELECT f(* APPLY (n -> untuple((tuple(n + 1) AS a, plus(a.*, 10))), 'p_')) AS r
 FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+
+SELECT 'a name of a function or a name hidden in a nested scope is not a reference to an alias of another element';
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((toUInt64(if(isNullable(n), '1', 'invalid')) AS plus, n + 1)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((toUInt64(if(isNullable(n), '1', 'invalid')) AS plus, n + 1)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((toUInt64(if(isNullable(n), '1', 'invalid')) AS a, arrayMap(a -> a + 1, [n])[1])), 'p_')) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((toUInt64(if(isNullable(n), '1', 'invalid')) AS a, n + (SELECT 1 AS a, a + 1).2)), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'an alias of a lambda in another element of a named APPLY lambda';
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((arrayMap((z -> z + n) AS g, [n]), g(10))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((arrayMap((z -> z + n) AS g, [n]), arrayMap(g, [10])[1])), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((arrayMap((z -> z + n) AS g, [toUInt64(if(isNullable(n), '1', 'invalid'))]), g(10))), 'p_')) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL;
+
+SELECT 'a call of a lambda as an element of untuple';
+WITH (x -> x) AS identity2, ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((identity2(number), toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH (x -> x) AS identity2, ((x, y) -> sum(x) + y) AS f
+SELECT f(untuple((identity2(number), toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH (x -> untuple((x, x))) AS twice, ((x, y, z) -> sum(x) + y) AS f
+SELECT f(untuple((twice(number), toUInt64(if(isNullable(number), '1', '2'))))) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;

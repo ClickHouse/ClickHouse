@@ -75,3 +75,46 @@ an alias of another element used in a nested scope or through a matcher in a nam
 12
 13
 36
+a name of a function or a name hidden in a nested scope is not a reference to an alias of another element
+1
+2
+3
+6
+1
+2
+3
+6
+1
+2
+3
+6
+2
+3
+4
+9
+an alias of a lambda in another element of a named APPLY lambda
+10
+11
+12
+33
+10
+11
+12
+33
+10
+11
+12
+33
+a call of a lambda as an element of untuple
+1
+2
+3
+4
+1
+2
+3
+4
+0
+2
+4
+\N

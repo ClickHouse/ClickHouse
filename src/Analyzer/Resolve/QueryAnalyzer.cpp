@@ -63,6 +63,7 @@
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TypeTree.h>
@@ -3420,37 +3421,77 @@ void collectAliasDefinitions(const QueryTreeNodePtr & expression, std::unordered
     }
 }
 
-/// Collects the names that the expression can refer to: the first parts of the identifiers (also of the qualified matchers
-/// and of the identifiers in `COLUMNS`) and the names of the functions, which can be aliases of lambdas. The names inside of
-/// the lambdas and the subqueries are collected too, even if they are hidden there by their own aliases or arguments.
-void collectReferencedNames(const IQueryTreeNode * expression, std::unordered_set<std::string> & names)
+/// The names that an expression can refer to.
+struct ReferencedNames
 {
-    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{expression};
+    /// The first parts of the identifiers (also of the qualified matchers and of the identifiers in `COLUMNS`).
+    /// They can name any alias.
+    std::unordered_set<std::string> identifiers;
+
+    /// The names of the functions. They can name only an alias of a lambda: `plus` in `n + 1` does not refer
+    /// to `... AS plus`.
+    std::unordered_set<std::string> functions;
+};
+
+/// Collects the names that the expression can refer to. The names hidden by the arguments of the lambdas and by the aliases
+/// of the subqueries are not collected inside of them. The other names inside of the subqueries are collected,
+/// even if they are hidden there by the columns of their tables.
+void collectReferencedNames(const IQueryTreeNode * expression, ReferencedNames & names)
+{
+    using HiddenNames = std::shared_ptr<const std::unordered_set<std::string>>;
+    VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, HiddenNames>> nodes_to_visit;
+    nodes_to_visit.emplace_back(expression, std::make_shared<const std::unordered_set<std::string>>());
+
     while (!nodes_to_visit.empty())
     {
-        const auto * node = nodes_to_visit.back();
+        auto [node, hidden_names] = std::move(nodes_to_visit.back());
         nodes_to_visit.pop_back();
+
+        auto add_name = [&](std::unordered_set<std::string> & to, const std::string & name)
+        {
+            if (!hidden_names->contains(name))
+                to.insert(name);
+        };
 
         if (const auto * identifier_node = node->as<IdentifierNode>())
         {
-            names.insert(identifier_node->getIdentifier().getParts().front());
+            add_name(names.identifiers, identifier_node->getIdentifier().getParts().front());
         }
         else if (const auto * function_node = node->as<FunctionNode>())
         {
-            names.insert(function_node->getFunctionName());
+            add_name(names.functions, function_node->getFunctionName());
         }
         else if (const auto * matcher_node = node->as<MatcherNode>())
         {
             if (matcher_node->isQualified())
-                names.insert(matcher_node->getQualifiedIdentifier().getParts().front());
+                add_name(names.identifiers, matcher_node->getQualifiedIdentifier().getParts().front());
             if (matcher_node->getMatcherType() == MatcherNodeType::COLUMNS_LIST)
                 for (const auto & column_identifier : matcher_node->getColumnsIdentifiers())
-                    names.insert(column_identifier.getParts().front());
+                    add_name(names.identifiers, column_identifier.getParts().front());
+        }
+        else if (const auto * lambda_node = node->as<LambdaNode>())
+        {
+            auto names_in_lambda = std::make_shared<std::unordered_set<std::string>>(*hidden_names);
+            for (const auto & argument_name : lambda_node->getArguments().getNames())
+                names_in_lambda->insert(argument_name);
+            hidden_names = std::move(names_in_lambda);
+        }
+        else if (node->getNodeType() == QueryTreeNodeType::QUERY)
+        {
+            std::unordered_map<std::string, QueryTreeNodePtr> aliases_in_query;
+            for (const auto & child : node->getChildren())
+                if (child)
+                    collectAliasDefinitions(child, aliases_in_query);
+
+            auto names_in_query = std::make_shared<std::unordered_set<std::string>>(*hidden_names);
+            for (const auto & [alias, _] : aliases_in_query)
+                names_in_query->insert(alias);
+            hidden_names = std::move(names_in_query);
         }
 
         for (const auto & child : node->getChildren())
             if (child)
-                nodes_to_visit.push_back(child.get());
+                nodes_to_visit.emplace_back(child.get(), hidden_names);
     }
 }
 
@@ -3466,30 +3507,26 @@ QueryTreeNodes collectAliasDefinitionsOfSiblingsUsedBy(const QueryTreeNodePtr & 
     if (definitions_of_siblings.empty())
         return used_definitions;
 
-    std::unordered_set<std::string> names;
-    collectReferencedNames(element.get(), names);
-
-    std::unordered_set<std::string> visited_names;
-    VectorWithMemoryTracking<std::string> names_to_visit(names.begin(), names.end());
-    while (!names_to_visit.empty())
+    std::unordered_set<const IQueryTreeNode *> used_definition_nodes;
+    VectorWithMemoryTracking<const IQueryTreeNode *> expressions_to_visit{element.get()};
+    while (!expressions_to_visit.empty())
     {
-        auto name = std::move(names_to_visit.back());
-        names_to_visit.pop_back();
+        const auto * expression = expressions_to_visit.back();
+        expressions_to_visit.pop_back();
 
-        if (!visited_names.insert(name).second)
-            continue;
+        ReferencedNames names;
+        collectReferencedNames(expression, names);
 
-        auto it = definitions_of_siblings.find(name);
-        if (it == definitions_of_siblings.end())
-            continue;
-
-        used_definitions.push_back(it->second);
-
-        std::unordered_set<std::string> names_of_definition;
-        collectReferencedNames(it->second.get(), names_of_definition);
-        for (const auto & name_of_definition : names_of_definition)
-            if (!visited_names.contains(name_of_definition))
-                names_to_visit.push_back(name_of_definition);
+        for (const auto & [alias, definition] : definitions_of_siblings)
+        {
+            bool is_used = names.identifiers.contains(alias)
+                || (definition->getNodeType() == QueryTreeNodeType::LAMBDA && names.functions.contains(alias));
+            if (is_used && used_definition_nodes.insert(definition.get()).second)
+            {
+                used_definitions.push_back(definition);
+                expressions_to_visit.push_back(definition.get());
+            }
+        }
     }
 
     return used_definitions;
@@ -3564,7 +3601,34 @@ QueryTreeNodePtr QueryAnalyzer::tryGetTransformerOfNeededNode(
         auto & tuple_arguments = tuple_function->getArguments().getNodes();
         tuple_arguments.push_back(std::move(element));
         for (const auto & alias_definition : alias_definitions)
-            tuple_arguments.push_back(alias_definition->clone());
+        {
+            if (const auto * lambda_definition = alias_definition->as<LambdaNode>())
+            {
+                /** A lambda is not a value, so it is passed to `arrayMap` with empty arrays, where it can be:
+                  *
+                  * WITH ((x, y) -> sum(y)) AS f SELECT f(* APPLY (n -> untuple((arrayMap((z -> z + n) AS g, [n]), g(10))), 'p_'))
+                  * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+                  */
+                size_t arguments_count = lambda_definition->getArguments().getNames().size();
+                if (arguments_count == 0)
+                    return transformer;
+
+                auto array_map_function = std::make_shared<FunctionNode>("arrayMap");
+                if (isLambdaCall(*array_map_function, scope))
+                    return transformer;
+
+                auto & array_map_arguments = array_map_function->getArguments().getNodes();
+                array_map_arguments.push_back(alias_definition->clone());
+                for (size_t i = 0; i < arguments_count; ++i)
+                    array_map_arguments.push_back(std::make_shared<ConstantNode>(Array{}, make_intrusive<DataTypeArray>(make_intrusive<DataTypeNothing>())));
+
+                tuple_arguments.push_back(std::move(array_map_function));
+            }
+            else
+            {
+                tuple_arguments.push_back(alias_definition->clone());
+            }
+        }
 
         auto tuple_element_function = std::make_shared<FunctionNode>("tupleElement");
         tuple_element_function->getArguments().getNodes().push_back(std::move(tuple_function));

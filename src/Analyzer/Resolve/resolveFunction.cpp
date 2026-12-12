@@ -1649,30 +1649,64 @@ NO_INLINE bool QueryAnalyzer::isResolvedIntoOneNode(const QueryTreeNodePtr & exp
       * WITH number AS n, ((x, y) -> sum(x) + y) AS f SELECT f(untuple((n, toUInt64(if(isNullable(number), '1', 'invalid')))))
       * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
       *
-      * The aliases can refer to each other in a cycle (it is an error found later), so the number of followed aliases is limited.
+      * A call of a lambda is followed to the body of the lambda, where an argument of the lambda is a single node:
+      *
+      * WITH (x -> x) AS g, ((x, y) -> sum(x) + y) AS f SELECT f(untuple((g(number), toUInt64(if(isNullable(number), '1', 'invalid')))))
+      * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      *
+      * The aliases and the lambdas can refer to each other in a cycle (it is an error found later), so the number of
+      * followed ones is limited.
       */
-    static constexpr size_t max_followed_aliases = 100;
+    static constexpr size_t max_followed_nodes = 100;
 
     const IQueryTreeNode * node = expression.get();
-    for (size_t followed_aliases = 0; followed_aliases <= max_followed_aliases; ++followed_aliases)
+    /// The arguments of the lambda whose body is `node`.
+    const LambdaArgumentsNode * lambda_arguments = nullptr;
+
+    auto find_alias = [&](const std::string & name, IdentifierLookupContext lookup_context) -> const IQueryTreeNode *
+    {
+        for (auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
+        {
+            const auto & aliases = alias_scope->aliases.getAliasMap(lookup_context);
+            if (auto it = aliases.find(name); it != aliases.end())
+                return it->second.get();
+        }
+        return nullptr;
+    };
+
+    for (size_t followed_nodes = 0; followed_nodes <= max_followed_nodes; ++followed_nodes)
     {
         if (node->getNodeType() == QueryTreeNodeType::MATCHER)
             return false;
 
         if (const auto * function = node->as<FunctionNode>())
-            return function->getFunctionName() != "untuple" && !isLambdaCall(*function, scope);
+        {
+            if (function->getFunctionName() == "untuple")
+                return false;
+
+            if (!isLambdaCall(*function, scope))
+                return true;
+
+            /// A SQL user defined function is not followed.
+            const auto * lambda = find_alias(function->getFunctionName(), IdentifierLookupContext::FUNCTION);
+            const auto * lambda_node = lambda ? lambda->as<LambdaNode>() : nullptr;
+            if (!lambda_node)
+                return false;
+
+            lambda_arguments = &lambda_node->getArguments();
+            node = lambda_node->getExpression().get();
+            continue;
+        }
 
         const auto * identifier_node = node->as<IdentifierNode>();
         if (!identifier_node)
             return true;
 
         const auto & identifier = identifier_node->getIdentifier();
-        const IQueryTreeNode * alias_expression = nullptr;
-        for (const auto * alias_scope = &scope; alias_scope && !alias_expression; alias_scope = alias_scope->parent_scope)
-            if (auto it = alias_scope->aliases.alias_name_to_expression_node.find(identifier.at(0));
-                it != alias_scope->aliases.alias_name_to_expression_node.end())
-                alias_expression = it->second.get();
+        if (lambda_arguments && std::ranges::contains(lambda_arguments->getNames(), identifier.at(0)))
+            return true;
 
+        const auto * alias_expression = find_alias(identifier.at(0), IdentifierLookupContext::EXPRESSION);
         if (!alias_expression)
             return true;
 
@@ -1680,6 +1714,7 @@ NO_INLINE bool QueryAnalyzer::isResolvedIntoOneNode(const QueryTreeNodePtr & exp
         if (identifier.getPartsSize() != 1)
             return false;
 
+        lambda_arguments = nullptr;
         node = alias_expression;
     }
 
