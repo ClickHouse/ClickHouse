@@ -1166,7 +1166,7 @@ static bool writeMetadataFiles(
                 Iceberg::ManifestPartitioning{
                     .spec_id = partition_spec_id,
                     .spec = partititon_spec,
-                    .columns = chunk_partitioner ? chunk_partitioner->getColumns() : std::vector<String>{},
+                    .columns = chunk_partitioner ? chunk_partitioner->getPartitionFieldNames() : std::vector<String>{},
                     .types = chunk_partitioner ? chunk_partitioner->getResultTypes() : DataTypes{}},
                 write_format,
                 sample_block,
