@@ -1807,6 +1807,7 @@ Chunk AsynchronousInsertQueue::processEntriesWithParsing(
         [query_status = insert_context->getProcessListElement()] { return query_status && query_status->isKilled(); });
 
     auto deduplication_info = DeduplicationInfo::create(/*async_insert=*/true);
+    const String format_name = getInputFormatNameFromASTInsertQuery(key.query, insert_context);
 
     for (const auto & entry : data->entries)
     {
@@ -1819,6 +1820,8 @@ Chunk AsynchronousInsertQueue::processEntriesWithParsing(
 
         auto buffer = std::make_unique<ReadBufferFromString>(*bytes);
         executor.setQueryParameters(entry->query_parameters);
+        if (auto callback = makeSkippedUnknownFieldWarningCallback(insert_context, format_name, entry->query_id))
+            executor.setSkippedUnknownFieldCallback(std::move(callback));
 
         size_t num_bytes = bytes->size();
         size_t num_rows = executor.execute(*buffer, num_bytes);
