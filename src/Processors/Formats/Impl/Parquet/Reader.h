@@ -676,6 +676,10 @@ struct Reader
     /// `row_group_idx * COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP` plus the number of the chunk in the row group.
     static constexpr size_t COLUMNS_CACHE_CHUNK_ROWS = 65536;
     static constexpr size_t COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP = size_t(1) << 24;
+    /// The column that the last step of PREWHERE reads as a dictionary and the indexes into it (see
+    /// `PrimitiveColumnInfo::decode_dictionary_as_replicated`) is not taken from the cache in a row group where a
+    /// chunk has at least this many rows per value of the dictionary, see `initColumnsCache`.
+    static constexpr size_t COLUMNS_CACHE_MIN_ROWS_PER_DICTIONARY_VALUE = 8;
     /// The identity of each output column in the cache, parallel to extended_sample_block;
     /// zero for a column that does not use the cache. Empty if the cache is not used.
     VectorWithMemoryTracking<UInt128> columns_cache_identities;
@@ -742,7 +746,14 @@ struct Reader
     size_t max_read_column_indexes_bytes = 0;
     /// The offset and column indexes read from the file and validated so far, see `max_read_offset_indexes_bytes`.
     VectorWithMemoryTracking<KeptOffsetIndexes::Entry> takeReadOffsetIndexes();
+    /// The steps of the row-level filter and PREWHERE. Called after `prefilterAndInitRowGroups`.
     void preparePrewhere();
+    /// Looks the row groups up in the columns cache, plans the writes to it, and the prefetches. Called after
+    /// `preparePrewhere`: what is taken from the cache depends on how the last step reads its column.
+    void initColumnsCacheAndPrefetches();
+    /// Pushes the substring conditions of PREWHERE down into the decoding of strings. Called after
+    /// `initColumnsCacheAndPrefetches`: a column that is written to the columns cache is decoded without the filter.
+    void prepareStringValueFilters();
 
     /// The condition of PREWHERE. Not set unless the statistics of a row group can prove that
     /// PREWHERE passes all its rows (see `prepareFilterPassCondition`).
@@ -842,6 +853,10 @@ struct Reader
     /// Whether `estimateColumnMemoryBytesPerRow` can only guess: the column is of dictionary-encoded strings, the
     /// metadata has no length of the strings, and the dictionary is not decoded.
     bool decodedSizeIsUnknown(const ColumnChunk & column, const PrimitiveColumnInfo & column_info) const;
+    /// Takes the columns whose chunks the columns cache has no room for out of the writes planned for the row group,
+    /// see `ColumnsCache::hasRoomForEntry`: all the writes, if such a column would be decoded in whole chunks only
+    /// for the other columns (`rows_per_subgroup` is the block size that the settings ask for).
+    void dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows_per_subgroup) const;
     /// Bound for memory estimates charged to the read scheduler: the larger memory watermark plus one,
     /// capped far below overflow.
     size_t memoryEstimateLimit() const;

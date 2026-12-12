@@ -74,6 +74,19 @@ public:
         return max_count;
     }
 
+    /// A new entry goes to the probationary segment, and the protected segment does not shrink to make room for it.
+    /// An entry that replaces another is protected, see `set`, unless it is heavier than the protected limit: then it
+    /// goes to the probationary segment as well, next to the protected entries other than the one it replaces.
+    [[nodiscard]] size_t maxSizeOfEntry(const Key & key) const override
+    {
+        auto it = cells.find(key);
+        if (it == cells.end())
+            return max_size_in_bytes - std::min(max_size_in_bytes, current_protected_size);
+
+        const size_t other_protected_size = current_protected_size - (it->second.is_protected ? it->second.size : 0);
+        return std::max(max_protected_size, max_size_in_bytes - std::min(max_size_in_bytes, other_protected_size));
+    }
+
     void setMaxCount(size_t max_count_) override
     {
         const size_t old_size_in_bytes = current_size_in_bytes;
@@ -160,6 +173,8 @@ public:
 
         if (cell.is_protected)
             protected_queue.splice(protected_queue.end(), protected_queue, cell.queue_iterator);
+        else if (!fitsProtected(cell.size))
+            probationary_queue.splice(probationary_queue.end(), probationary_queue, cell.queue_iterator);
         else
         {
             cell.is_protected = true;
@@ -181,6 +196,8 @@ public:
 
         if (cell.is_protected)
             protected_queue.splice(protected_queue.end(), protected_queue, cell.queue_iterator);
+        else if (!fitsProtected(cell.size))
+            probationary_queue.splice(probationary_queue.end(), probationary_queue, cell.queue_iterator);
         else
         {
             cell.is_protected = true;
@@ -237,6 +254,11 @@ public:
 
         cell.value = mapped;
         cell.size = cell.value ? weight_function(*cell.value) : 0;
+        if (cell.is_protected && !fitsProtected(cell.size))
+        {
+            cell.is_protected = false;
+            probationary_queue.splice(probationary_queue.end(), protected_queue, cell.queue_iterator);
+        }
         current_size_in_bytes += cell.size;
         current_protected_size += cell.is_protected ? cell.size : 0;
 
@@ -285,6 +307,10 @@ private:
 
     WeightFunction weight_function;
     OnRemoveEntryFunction on_remove_entry_function;
+
+    /// Whether a cell of this weight can be in the protected segment. A heavier one is not promoted: the protected
+    /// segment would move all its cells to the probationary segment to make room for it, and then the cell itself.
+    [[nodiscard]] bool fitsProtected(size_t weight) const { return weight <= max_protected_size; }
 
     /// Applies size_ratio to a cache limit, in bytes or in entries.
     /// static_cast<double>(std::numeric_limits<size_t>::max()) rounds up to 2^64, which is not representable

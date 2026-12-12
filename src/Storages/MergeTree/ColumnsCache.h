@@ -96,14 +96,18 @@ String getColumnsCachePartName(const String & part_name, const String & parent_p
 std::optional<UUID> getColumnsCacheTableUUIDOfExternalFile(const StorageID & storage_id);
 
 /// How the marks of a part are cut into stripes: `stripe_marks` consecutive granules each, the
-/// last stripe shorter. The same for every reader of the part, since it depends only on the
-/// average size of a granule of the part.
+/// last stripe shorter. The same for every reader of a column of the part, since it depends only
+/// on the average size of a granule of the part and, for a column of long values, on the size of
+/// the column in the part.
 struct ColumnsCacheStripes
 {
     /// A stripe is about this many rows: one block of a read with the default `max_block_size`,
     /// so that a block served from the cache is one copy per column.
     static constexpr size_t TARGET_ROWS = 65536;
     static constexpr size_t MAX_STRIPE_MARKS = 256;
+
+    /// And at most about this many bytes, see `forColumn`.
+    static constexpr size_t TARGET_BYTES = 16 * 1024 * 1024;
 
     size_t stripe_marks = 1;
 
@@ -112,6 +116,16 @@ struct ColumnsCacheStripes
 
     /// The stripes of a part, from the average size of its granules.
     static ColumnsCacheStripes forPart(const MergeTreeIndexGranularity & index_granularity);
+
+    /// The stripes of a column of the part whose granule takes `avg_bytes_per_mark` on average:
+    /// the stripes of the part, divided until a stripe is at most `TARGET_BYTES`. `TARGET_ROWS`
+    /// values of several KB are hundreds of MB: a block that large is slow to process and takes
+    /// as much memory in every thread that reads one, and the cache has room for few entries
+    /// that large. The stripes of a part are divided by the same sequence of factors for every
+    /// column, so a stripe of one column is a whole number of stripes of another, or the other
+    /// way round: a block that ends at the stripes of one column never crosses a stripe of
+    /// another column.
+    [[nodiscard]] ColumnsCacheStripes forColumn(size_t avg_bytes_per_mark) const;
 
     [[nodiscard]] size_t stripeOf(size_t mark) const { return mark / stripe_marks; }
     [[nodiscard]] size_t firstMark(size_t stripe) const { return stripe * stripe_marks; }
@@ -138,6 +152,11 @@ struct ColumnsCacheEntry
     size_t end_mark = 0;
     size_t row_begin = 0;
     size_t rows = 0;
+
+    /// For a chunk of a `Parquet` file whose values are encoded in the file as indexes into a dictionary: the number
+    /// of values in that dictionary; 0 otherwise. A step of `PREWHERE` that can run once per value of the dictionary
+    /// instead of once per row reads such a chunk from the file again, see `Parquet::Reader::initColumnsCache`.
+    size_t dictionary_size = 0;
 
     /// The key the entry is stored under. The eviction callback of the cache does not receive
     /// the key, and the cache has to know which entries of a part it holds, see `removePart`.
@@ -330,12 +349,25 @@ public:
     ///
     /// Called periodically by `MemoryWorker`, and by `MemoryTracker` when an allocation is about
     /// to exceed the limit, before it resorts to stopping a query. Returns true if the memory
-    /// usage fits the limit after the resize.
+    /// usage fits the limit after the resize. Does nothing for an allocation that an operation
+    /// of the cache makes in the same thread: it may hold a mutex the resize takes.
     bool autoResize(Int64 memory_usage, size_t memory_limit) override;
 
     /// The size in effect, see `autoResize`; the configured size while the server has memory to spare.
     /// Also published as the `ColumnsCacheSizeLimit` metric.
     size_t maxSizeInBytes() const { return effective_max_size_in_bytes.load(std::memory_order_relaxed); }
+
+    /// Whether the cache keeps an entry of `weight` under `key`, new or replacing the entry there: its shard has room for
+    /// it next to the entries that SLRU protects, which do not make room for it (see `SLRUCachePolicy::maxSizeOfEntry`).
+    /// A heavier entry would be evicted right after its insertion - after the probationary entries of its shard. `setMany`
+    /// does not insert one, and the readers do not build one.
+    bool keepsEntry(const Key & key, size_t weight) const;
+
+    /// Whether an entry of `weight` is worth the work of building it for the cache, whatever its key: two such entries
+    /// fit the share of a shard that the policy never reserves for protected entries. The cache may keep a heavier one,
+    /// see `keepsEntry`, but two of them whose keys fall into the same shard evict one another on every read, each time
+    /// for the price of building the entry, and each of them evicts most of the unprotected entries of the shard.
+    [[nodiscard]] bool hasRoomForEntry(size_t weight) const { return weight <= unreserved_shard_size.load(std::memory_order_relaxed) / 2; }
 
     /// The size as configured by `columns_cache_size`: what `system.server_settings` reports, so
     /// that a configuration surface does not fluctuate with the memory pressure of the moment.
@@ -372,6 +404,18 @@ public:
     /// reader which started after the invalidation writes the same keys, and its entries are the
     /// ones the recheck has to leave alone, see `removeStaleEntries`.
     std::function<void()> on_entries_inserted_for_test;
+
+    /// Test seam: `setMany` calls this after it has checked the residency of an entry it inserted and
+    /// recorded its stripe again, before it checks the next one. Another thread can evict entries there.
+    std::function<void()> on_residency_checked_for_test;
+
+    /// Test seam: `clearAll` calls this after it has cleared a shard and erased its stripes from the
+    /// index, before it clears the next one. A write can record stripes there.
+    std::function<void(size_t)> on_shard_cleared_for_test;
+
+    /// Test seam: `removeTable` and `removePart` call this after they have erased the stripes from the
+    /// index, before they remove the entries from the shards. A write can record stripes there.
+    std::function<void()> on_removal_staged_for_test;
 
 private:
     using Base = CacheBase<ColumnsCacheKey, ColumnsCacheEntry, ColumnsCacheKeyHash, ColumnsCacheWeightFunction>;
@@ -463,6 +507,11 @@ private:
     /// while the server is short of memory. Every shard gets an equal share of it.
     std::atomic<size_t> configured_max_size_in_bytes;
     std::atomic<size_t> effective_max_size_in_bytes;
+
+    /// The share of a shard that the policy never reserves for protected entries, and that much of the current size
+    /// of a shard: an entry up to it is kept without looking at its shard, see `keepsEntry`.
+    const double unreserved_share;
+    std::atomic<size_t> unreserved_shard_size{0};
 
     /// The fraction of the server memory limit to keep free of the cache, see `autoResize`.
     std::atomic<double> free_memory_ratio{0.0};
