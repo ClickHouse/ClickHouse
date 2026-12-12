@@ -735,34 +735,30 @@ Endpoint processEndpoint(const Poco::Util::AbstractConfiguration & config, const
     return {storage_url, account_name, account_key, container_name, prefix, /* sas_auth */"", /* additional_params */"", container_already_exists, endpoint_contains_account_name};
 }
 
-void RequestSettings::validateUploadSettings() const
+std::optional<PreformattedMessage> RequestSettings::checkUploadSettings() const
 {
     if (max_blocks_in_multipart_upload == 0)
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
+        return PreformattedMessage::create(
             "Setting azure_max_blocks_in_multipart_upload cannot be zero");
 
     /// When strict_upload_part_size is set, a fixed-size allocation policy is used and the
     /// exponential-growth settings below are irrelevant. The maximum part size, however, is a
     /// contract of its own and must hold for the fixed size too.
     if (strict_upload_part_size > max_upload_part_size)
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
+        return PreformattedMessage::create(
             "Setting azure_strict_upload_part_size ({}) can't be greater than setting azure_max_upload_part_size ({})",
             ReadableSize(strict_upload_part_size), ReadableSize(max_upload_part_size));
 
     if (min_upload_part_size == 0)
     {
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
+        return PreformattedMessage::create(
             "Setting azure_min_upload_part_size ({}) cannot be zero",
             ReadableSize(min_upload_part_size));
     }
 
     if (max_upload_part_size < min_upload_part_size)
     {
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
+        return PreformattedMessage::create(
             "Setting azure_max_upload_part_size ({}) can't be less than setting azure_min_upload_part_size ({})",
             ReadableSize(max_upload_part_size), ReadableSize(min_upload_part_size));
     }
@@ -770,23 +766,27 @@ void RequestSettings::validateUploadSettings() const
     if (strict_upload_part_size == 0)
     {
         if (upload_part_size_multiply_factor == 0)
-            throw Exception(
-                ErrorCodes::INVALID_SETTING_VALUE,
+            return PreformattedMessage::create(
                 "Setting azure_upload_part_size_multiply_factor cannot be zero");
 
         if (upload_part_size_multiply_parts_count_threshold == 0)
-            throw Exception(
-                ErrorCodes::INVALID_SETTING_VALUE,
+            return PreformattedMessage::create(
                 "Setting azure_upload_part_size_multiply_parts_count_threshold cannot be zero");
 
         size_t maybe_overflow = 0;
         if (common::mulOverflow(max_upload_part_size, upload_part_size_multiply_factor, maybe_overflow))
-            throw Exception(
-                ErrorCodes::INVALID_SETTING_VALUE,
+            return PreformattedMessage::create(
                 "Setting azure_upload_part_size_multiply_factor is too big ({}). "
                 "Multiplication to azure_max_upload_part_size ({}) will cause integer overflow",
                 upload_part_size_multiply_factor, ReadableSize(max_upload_part_size));
     }
+    return {};
+}
+
+void RequestSettings::validateUploadSettings() const
+{
+    if (auto error = checkUploadSettings())
+        throw Exception(std::move(*error), ErrorCodes::INVALID_SETTING_VALUE);
 }
 
 std::unique_ptr<RequestSettings> getRequestSettings(const Settings & query_settings)
