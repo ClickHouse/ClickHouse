@@ -104,6 +104,7 @@ private:
     std::unique_ptr<ORCColumnToCHColumn> orc_column_to_ch_column;
 
     std::shared_ptr<ORC::SearchArgument> sargs;
+    ORC::RowGroupFilter row_group_filter;
 
     // indices of columns to read from ORC file
     VectorWithMemoryTracking<UInt64> include_indices;
@@ -133,6 +134,7 @@ public:
 
     NamesAndTypesList readSchema() override;
     std::optional<size_t> readNumberOrRows() override;
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
 private:
     void initializeIfNeeded();
@@ -154,21 +156,17 @@ public:
     /// `absent_columns` are proven missing from the file by Iceberg field id (see `column_mapper_`): no field of the file
     /// is read into them, and they get their `absent_column_defaults_` if any. A struct or list column whose subcolumns are
     /// requested is read with its type in `nested_table_type_hints_`, the one its fields were selected with, if it is there.
-    /// `file_column_names_` are the top-level field names of the file in file order, also of the fields that are not read.
     ORCColumnToCHColumn(
         const Block & header_,
-        bool allow_missing_columns_,
-        bool null_as_default_,
-        bool case_insensitive_matching_ = false,
-        bool dictionary_as_low_cardinality_ = false,
-        FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior_ = FormatSettings::DateTimeOverflowBehavior::Ignore,
+        const ORC::Type & file_schema_,
+        const FormatSettings & format_settings_,
         UnorderedSetWithMemoryTracking<UInt64> count_only_fields_ = {},
         const ColumnMapper * column_mapper_ = nullptr,
         NameSet absent_columns_ = {},
         UnorderedMapWithMemoryTracking<String, Field> absent_column_defaults_ = {},
         UnorderedMapWithMemoryTracking<String, DataTypePtr> nested_table_type_hints_ = {},
         UnorderedSetWithMemoryTracking<UInt64> structs_without_field_ids_ = {},
-        Names file_column_names_ = {});
+        std::optional<UnorderedMapWithMemoryTracking<UInt64, String>> top_level_read_names_ = {});
 
     void orcTableToCHChunk(
         Chunk & res,
@@ -193,7 +191,17 @@ private:
         DataTypePtr type_hint = nullptr,
         const String & mapper_path = {}) const;
 
+    /// Reads an unshredded variant, a struct of binary `metadata` and `value`, as `Dynamic` or `JSON`.
+    ColumnWithTypeAndName readVariantFromORCStruct(
+        const ORC::ColumnVectorBatch * orc_column,
+        const ORC::Type * orc_type,
+        const std::string & column_name,
+        const DataTypePtr & type_hint) const;
+
     const Block & header;
+    const FormatSettings format_settings;
+    /// The type tree of the file, which the read types are pruned from.
+    const ORC::Type & file_schema;
     /// If false, throw exception if some columns in header not exists in arrow table.
     bool allow_missing_columns;
     bool null_as_default;
@@ -210,6 +218,9 @@ private:
     /// ORC column ids of the structs of the file a field of which has no Iceberg field id: their fields are matched by name,
     /// also when the fields read have one.
     const UnorderedSetWithMemoryTracking<UInt64> structs_without_field_ids;
+    /// If set, the names the top-level fields are read as, by ORC column id; a field without an entry is not read.
+    const std::optional<UnorderedMapWithMemoryTracking<UInt64, String>> top_level_read_names;
+    /// The names the top-level fields of the file are read as, also of the fields that are not selected.
     const NameSet file_column_names;
     const NameSet lowercase_file_column_names;
 };

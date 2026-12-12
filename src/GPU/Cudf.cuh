@@ -60,8 +60,27 @@ __host__ DeviceFixedColumn deviceViewOf(const cudf::column_view & column, GPUEle
 /// cuDF sums unsigned integers into signed ones.
 __host__ DeviceFixedColumn deviceViewByBits(const cudf::column_view & column, GPUElementType type);
 
+/// Waits for the stream.
+__host__ cudf::size_type leftOutBy(DeviceBitmask kept, cuda::stream_ref stream);
+
+/// That `kept` is a filter of a batch of `rows` rows.
+__host__ void checkFilterOf(DeviceBitmask kept, size_t rows);
+
+/// `leftOutBy` of a filter of a batch of `rows` rows. Waits for the stream.
+__host__ cudf::size_type leftOutOf(DeviceBitmask kept, size_t rows, cuda::stream_ref stream);
+
 __host__ std::unique_ptr<cudf::table> keptRows(
     const cudf::table_view & table, DeviceBitmask kept, cudf::size_type left_out, rmm::device_buffer & all_true, cuda::stream_ref stream);
+
+/// Replaces `columns` by the rows of them that `kept` keeps, of `left_out` left out, in `compacted`, which the views of
+/// `columns` then view: see `keptRows`.
+__host__ void compactColumns(
+    std::vector<cudf::column_view> & columns,
+    DeviceBitmask kept,
+    cudf::size_type left_out,
+    rmm::device_buffer & all_true,
+    std::unique_ptr<cudf::table> & compacted,
+    cuda::stream_ref stream);
 
 struct DeviceVariableColumnOfCudf
 {

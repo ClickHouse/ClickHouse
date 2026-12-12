@@ -52,10 +52,9 @@ void SerializationNullable::enumerateStreams(
         auto null_map_serialization
             = SerializationNamed::create(SerializationNumber<UInt8>::create(), "null", SubstreamType::NamedNullMap);
 
-        bool hide_null_map_subcolumn = type_nullable ? type_nullable->getNestedType()->hasSubcolumn("null") : false;
-        settings.path.push_back(hide_null_map_subcolumn ? Substream::NullMapHidden : Substream::NullMap);
+        settings.path.push_back(Substream::NullMap);
         auto null_map_data = SubstreamData(null_map_serialization)
-                                 .withType(type_nullable ? std::make_shared<DataTypeUInt8>() : nullptr)
+                                 .withType(type_nullable ? make_intrusive<DataTypeUInt8>() : nullptr)
                                  .withColumn(column_null_map)
                                  .withSerializationInfo(data.serialization_info);
 
@@ -238,7 +237,7 @@ void SerializationNullable::serializeForHashCalculation(const IColumn & column, 
 }
 
 template <typename ReturnType>
-ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
+ALWAYS_INLINE ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
 {
     try
     {
@@ -603,7 +602,7 @@ ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const 
         throw DB::Exception(
             ErrorCodes::CANNOT_READ_ALL_DATA,
             "Error while parsing Nullable: got an unquoted string {} instead of a number",
-            String(buf.position(), std::min(10ul, buf.available())));
+            String(buf.position(), std::min(10uz, buf.available())));
     };
 
     return deserializeImpl<ReturnType>(column, peekable_buf, check_for_null, deserialize_nested_with_check, is_null, nested_type);

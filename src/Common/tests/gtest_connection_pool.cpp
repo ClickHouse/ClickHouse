@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <IO/ReadWriteBufferFromHTTP.h>
+#include <IO/WriteBufferFromHTTP.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/CurrentThread.h>
@@ -24,9 +25,11 @@
 #include <Poco/Net/IPAddress.h>
 #include <Poco/Net/MessageHeader.h>
 #include <Poco/Net/NetException.h>
+#include <Poco/Net/HTTPRequest.h>
+#include <Poco/Net/HTTPResponse.h>
 #include <Poco/Net/HTTPServerRequest.h>
 #include <Poco/Net/HTTPServerResponse.h>
-#include <Poco/Net/HTTPServer.h>
+#include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
 #include <Poco/Net/HTTPRequestHandler.h>
 #include <Poco/Net/HTTPRequestHandlerFactory.h>
@@ -219,13 +222,13 @@ protected:
     {
         server_data.reset();
         server_data.handler_factory = new HTTPRequestHandlerFactory(options);
-        server_data.server =  std::make_unique<Poco::Net::HTTPServer>(
+        server_data.server =  std::make_unique<DB::TestHTTPServer>(
             server_data.handler_factory, server_data.port);
 
         server_data.server->start();
     }
 
-    [[nodiscard]] Poco::Net::HTTPServer & getServer() const
+    [[nodiscard]] DB::TestHTTPServer & getServer() const
     {
         return *server_data.server;
     }
@@ -254,7 +257,7 @@ protected:
         UInt16 port = 9871;
 
         HTTPRequestHandlerFactory::Ptr handler_factory;
-        std::unique_ptr<Poco::Net::HTTPServer> server;
+        std::unique_ptr<DB::TestHTTPServer> server;
 
         ServerData() = default;
         ServerData(ServerData &&) = default;
@@ -263,7 +266,10 @@ protected:
         void reset()
         {
             if (server)
+            {
+                DB::HTTPConnectionPools::instance().dropCache();
                 server->stop();
+            }
 
             server = nullptr;
             handler_factory = nullptr;
@@ -1189,6 +1195,55 @@ TEST_F(ConnectionPoolTest, ReadWriteBufferFromHTTPSlowBodyLeavesLessTimeForRespo
     ASSERT_LT(std::chrono::steady_clock::now() - body_written, std::chrono::milliseconds(1000));
 }
 
+TEST_F(ConnectionPoolTest, WriteBufferFromHTTPReportsAnEarlyErrorAtTheNextWrite)
+{
+    /// A server that answers `404` after the request header and never reads the body.
+    Poco::Net::ServerSocket server(Poco::Net::SocketAddress("127.0.0.1", 0));
+    std::atomic<bool> stop = false;
+    std::thread responder([&]
+    {
+        std::vector<Poco::Net::StreamSocket> open;
+        while (!stop)
+        {
+            if (!server.poll(Poco::Timespan(10'000), Poco::Net::Socket::SELECT_READ))
+                continue;
+            auto socket = server.acceptConnection();
+            char request[4096];
+            socket.receiveBytes(request, sizeof(request));
+            const std::string answer = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+            socket.sendBytes(answer.data(), static_cast<int>(answer.size()));
+            open.push_back(socket);
+        }
+    });
+    SCOPE_EXIT({
+        stop = true;
+        responder.join();
+    });
+
+    auto out = DB::BuilderWriteBufferFromHTTP(Poco::URI("http://" + server.address().toString() + "/"))
+                   .withConnectionGroup(DB::HTTPConnectionGroupType::HTTP)
+                   .withBypassProxy(true)
+                   .withTimeouts(timeouts)
+                   .create();
+
+    /// The server reads nothing, so the body cannot leave without the client seeing the answer. The
+    /// producer gets the error at a write, and does not write the rest of the body for nothing.
+    constexpr size_t chunks = 64;
+    const std::string chunk(1 << 20, 'x');
+    size_t written = 0;
+    try
+    {
+        for (; written < chunks; ++written)
+            out->write(chunk.data(), chunk.size());
+        FAIL() << "The whole body was written after the server had answered";
+    }
+    catch (const DB::HTTPException & e)
+    {
+        EXPECT_EQ(e.getHTTPStatus(), Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
+    }
+    EXPECT_LT(written, chunks);
+}
+
 TEST_F(ConnectionPoolTest, ReadWriteBufferFromHTTPNoBackoffAfterSlowRetryCleanup)
 {
     /// A server that sends the headers of a chunked response and then nothing.
@@ -1594,10 +1649,10 @@ TEST_F(ConnectionPoolTest, RetriesNextAddressOnConnectFailure)
     Poco::Net::HTTPRequestHandlerFactory::Ptr factory = new HTTPRequestHandlerFactory(secondary_options);
     Poco::Net::SocketAddress bind_addr(good_ip, secondary_port);
     Poco::Net::ServerSocket server_socket(bind_addr);
-    auto secondary_server = std::make_unique<Poco::Net::HTTPServer>(
+    auto secondary_server = std::make_unique<DB::TestHTTPServer>(
         factory, server_socket, new Poco::Net::HTTPServerParams);
     secondary_server->start();
-    SCOPE_EXIT({ secondary_server->stop(); });
+    SCOPE_EXIT({ DB::HTTPConnectionPools::instance().dropCache(); secondary_server->stop(); });
 
     /// Mock resolver. First call (from the resolver's constructor `update`) returns
     /// only the bad address, so it is the only candidate `selectBest` can pick on
@@ -2560,6 +2615,74 @@ TEST(HTTPClientSessionProxyTunnel, ReportsProxyInResolvedAddress)
 
     ASSERT_THROW(session.proxyTunnel(), Poco::Exception);
     ASSERT_EQ("127.0.0.1:" + std::to_string(dead_port), session.getResolvedAddress());
+}
+
+namespace
+{
+
+/// Accepts one connection on a local port, reads the request header and answers with fixed bytes.
+struct OneResponseServer
+{
+    explicit OneResponseServer(std::string response_)
+        : response(std::move(response_))
+        , server(Poco::Net::SocketAddress("127.0.0.1", 0))
+        , responder([this]
+        {
+            /// A client that fails before it connects must not leave the destructor waiting forever.
+            if (!server.poll(Poco::Timespan(10, 0), Poco::Net::Socket::SELECT_READ))
+                return;
+            auto socket = server.acceptConnection();
+            std::string request;
+            char data[4096];
+            while (!request.contains("\r\n\r\n"))
+            {
+                const int received = socket.receiveBytes(data, sizeof(data));
+                if (received <= 0)
+                    return;
+                request.append(data, received);
+            }
+            socket.sendBytes(response.data(), static_cast<int>(response.size()));
+        })
+    {
+    }
+
+    ~OneResponseServer() { responder.join(); }
+
+    [[nodiscard]] Poco::UInt16 port() const { return server.address().port(); }
+
+    const std::string response;
+    Poco::Net::ServerSocket server;
+    std::thread responder;
+};
+
+}
+
+TEST(HTTPClientSessionProxyTunnel, SkipsInterimResponses)
+{
+    /// The final answer of the proxy to `CONNECT` follows an interim `103`, and the error names it.
+    OneResponseServer proxy("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
+
+    struct ExposedSession : public Poco::Net::HTTPClientSession
+    {
+        using Poco::Net::HTTPClientSession::HTTPClientSession;
+        using Poco::Net::HTTPClientSession::proxyTunnel;
+    };
+
+    ExposedSession session("tunnel-target.invalid", 9999);
+    Poco::Net::HTTPClientSession::ProxyConfig proxy_config;
+    proxy_config.host = "127.0.0.1";
+    proxy_config.port = proxy.port();
+    session.setProxyConfig(proxy_config);
+
+    try
+    {
+        session.proxyTunnel();
+        FAIL() << "Expected the proxy to refuse the tunnel";
+    }
+    catch (const Poco::Net::HTTPException & e)
+    {
+        ASSERT_TRUE(e.displayText().contains("Proxy Authentication Required")) << e.displayText();
+    }
 }
 
 #if USE_SSL

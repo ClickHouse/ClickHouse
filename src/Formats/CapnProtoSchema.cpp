@@ -23,6 +23,9 @@
 
 #include <filesystem>
 #include <unordered_set>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -54,10 +57,10 @@ void checkCapnProtoSchemaNestingDepth(const String & schema_directory, const Str
 {
     const std::filesystem::path root = schema_directory;
 
-    std::vector<std::filesystem::path> to_visit;
+    VectorWithMemoryTracking<std::filesystem::path> to_visit;
     to_visit.push_back(root / schema_path);
 
-    std::unordered_set<String> visited;
+    UnorderedSetWithMemoryTracking<String> visited;
 
     while (!to_visit.empty())
     {
@@ -238,7 +241,7 @@ String getCapnProtoFullTypeName(const capnp::Type & type)
 {
     checkStackSize();
 
-    static const std::map<capnp::schema::Type::Which, String> capnp_simple_type_names =
+    static const MapWithMemoryTracking<capnp::schema::Type::Which, String> capnp_simple_type_names =
     {
         {capnp::schema::Type::Which::BOOL, "Bool"},
         {capnp::schema::Type::Which::VOID, "Void"},
@@ -265,12 +268,12 @@ String getCapnProtoFullTypeName(const capnp::Type & type)
             auto struct_schema = type.asStruct();
 
             auto non_union_fields = struct_schema.getNonUnionFields();
-            std::vector<String> non_union_field_names;
+            VectorWithMemoryTracking<String> non_union_field_names;
             for (auto nested_field : non_union_fields)
                 non_union_field_names.push_back(String(nested_field.getProto().getName()) + " " + getCapnProtoFullTypeName(nested_field.getType()));
 
             auto union_fields = struct_schema.getUnionFields();
-            std::vector<String> union_field_names;
+            VectorWithMemoryTracking<String> union_field_names;
             for (auto nested_field : union_fields)
                 union_field_names.push_back(String(nested_field.getProto().getName()) + " " + getCapnProtoFullTypeName(nested_field.getType()));
 
@@ -316,10 +319,10 @@ namespace
     template <typename ValueType>
     DataTypePtr getEnumDataTypeFromEnumerants(const capnp::EnumSchema::EnumerantList & enumerants)
     {
-        std::vector<std::pair<String, ValueType>> values;
+        typename EnumValues<ValueType>::Values values;
         for (auto enumerant : enumerants)
             values.emplace_back(enumerant.getProto().getName(), ValueType(enumerant.getOrdinal()));
-        return std::make_shared<DataTypeEnum<ValueType>>(std::move(values));
+        return make_intrusive<DataTypeEnum<ValueType>>(std::move(values));
     }
 
     DataTypePtr getEnumDataTypeFromEnumSchema(const capnp::EnumSchema & enum_schema)
@@ -340,29 +343,29 @@ namespace
         switch (capnp_type.which())
         {
             case capnp::schema::Type::INT8:
-                return std::make_shared<DataTypeInt8>();
+                return make_intrusive<DataTypeInt8>();
             case capnp::schema::Type::INT16:
-                return std::make_shared<DataTypeInt16>();
+                return make_intrusive<DataTypeInt16>();
             case capnp::schema::Type::INT32:
-                return std::make_shared<DataTypeInt32>();
+                return make_intrusive<DataTypeInt32>();
             case capnp::schema::Type::INT64:
-                return std::make_shared<DataTypeInt64>();
+                return make_intrusive<DataTypeInt64>();
             case capnp::schema::Type::BOOL: [[fallthrough]];
             case capnp::schema::Type::UINT8:
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
             case capnp::schema::Type::UINT16:
-                return std::make_shared<DataTypeUInt16>();
+                return make_intrusive<DataTypeUInt16>();
             case capnp::schema::Type::UINT32:
-                return std::make_shared<DataTypeUInt32>();
+                return make_intrusive<DataTypeUInt32>();
             case capnp::schema::Type::UINT64:
-                return std::make_shared<DataTypeUInt64>();
+                return make_intrusive<DataTypeUInt64>();
             case capnp::schema::Type::FLOAT32:
-                return std::make_shared<DataTypeFloat32>();
+                return make_intrusive<DataTypeFloat32>();
             case capnp::schema::Type::FLOAT64:
-                return std::make_shared<DataTypeFloat64>();
+                return make_intrusive<DataTypeFloat64>();
             case capnp::schema::Type::DATA: [[fallthrough]];
             case capnp::schema::Type::TEXT:
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
             case capnp::schema::Type::ENUM:
                 return getEnumDataTypeFromEnumSchema(capnp_type.asEnum());
             case capnp::schema::Type::LIST:
@@ -371,7 +374,7 @@ namespace
                 auto nested_type = getDataTypeFromCapnProtoType(list_schema.getElementType(), skip_unsupported_fields);
                 if (!nested_type)
                     return nullptr;
-                return std::make_shared<DataTypeArray>(nested_type);
+                return make_intrusive<DataTypeArray>(nested_type);
             }
             case capnp::schema::Type::STRUCT:
             {
@@ -406,7 +409,7 @@ namespace
                     auto nested_type = getDataTypeFromCapnProtoType(value_type, skip_unsupported_fields);
                     if (!nested_type)
                         return nullptr;
-                    return std::make_shared<DataTypeNullable>(nested_type);
+                    return make_intrusive<DataTypeNullable>(nested_type);
                 }
 
                 if (checkIfStructContainsUnnamedUnion(struct_schema))
@@ -425,7 +428,7 @@ namespace
                 }
                 if (nested_types.empty())
                     return nullptr;
-                return std::make_shared<DataTypeTuple>(std::move(nested_types), std::move(nested_names));
+                return make_intrusive<DataTypeTuple>(std::move(nested_types), std::move(nested_names));
             }
             default:
             {
