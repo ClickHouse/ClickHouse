@@ -203,16 +203,24 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
 }
 
 /// The null map of a type-specific subcolumn (`json.a.:`Int64`.null`) reads `1` where the type is absent.
-static bool isTypeSpecificNullMapSubcolumn(std::string_view column_name)
+/// For an array element it is an `Array(UInt8)` that reads `[]` instead.
+static bool isTypeSpecificNullMapSubcolumn(std::string_view column_name, const IDataType & type)
 {
-    return column_name.contains(".:`") && column_name.ends_with("`.null");
+    return column_name.contains(".:`") && column_name.ends_with("`.null") && WhichDataType(type).isUInt8();
+}
+
+/// The null map of an element inside a type-specific subcolumn (`json.a.:`Tuple(b Nullable(Int64))`.b.null`) reads
+/// `1` or `0` where the type is absent, depending on `allow_nullable_tuple_in_extracted_subcolumns`.
+static bool isNestedNullMapSubcolumn(std::string_view column_name)
+{
+    return column_name.contains(".:`") && column_name.ends_with(".null") && !column_name.ends_with("`.null");
 }
 
 Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node)
 {
     const auto & key_expression_type = key_node.getDAGNode()->result_type;
 
-    if (isTypeSpecificNullMapSubcolumn(key_node.getColumnName()))
+    if (isTypeSpecificNullMapSubcolumn(key_node.getColumnName(), *key_expression_type))
         return Field(UInt64(1));
 
     auto function = key_node.toFunctionNodeOrNull();
@@ -223,7 +231,7 @@ Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node)
         const auto & source_type = function->getArgumentAt(0).getDAGNode()->result_type;
         if (!canContainNull(*source_type))
         {
-            const bool source_is_null_map = isTypeSpecificNullMapSubcolumn(function->getArgumentAt(0).getColumnName());
+            const bool source_is_null_map = isTypeSpecificNullMapSubcolumn(function->getArgumentAt(0).getColumnName(), *source_type);
             auto source_column = source_is_null_map ? source_type->createColumnConst(1, Field(UInt64(1)))
                                                     : source_type->createColumnConstWithDefaultValue(1);
 
@@ -252,6 +260,15 @@ bool isJSONPathFilterSafe(
     const Field & value_field,
     const DataTypePtr & value_type)
 {
+    /// What a missing nested null map reads depends on a setting, so no granule can be skipped.
+    if (isNestedNullMapSubcolumn(key_node.getColumnName()))
+        return false;
+
+    auto function = key_node.toFunctionNodeOrNull();
+    if (function && (function->getFunctionName() == "CAST" || function->getFunctionName() == "_CAST")
+        && function->getArgumentsSize() == 2 && isNestedNullMapSubcolumn(function->getArgumentAt(0).getColumnName()))
+        return false;
+
     /// A missing path that reads NULL is always safe to skip.
     const auto missing_value = getMissingJSONPathValue(key_node);
     if (missing_value.isNull())

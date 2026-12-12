@@ -27,6 +27,9 @@ SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE data.x.:`Int64`.null 
 SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE CAST(data.x.:`Int64`.null, 'String') = '1';
 SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE CAST(data.x.:`Int64`.null, 'String') IN ('1', '2');
 SELECT arraySort(groupArray(id)) FROM t_json_tokenbf_cast WHERE CAST(data.x.:`Int64`.null, 'String') = '1';
+SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE data.x.:`Array(Nullable(Int64))`.null = [];
+SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE CAST(data.x.:`Array(Nullable(Int64))`.null, 'String') = '[]';
+SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE data.x.:`Array(Nullable(Int64))`.null IN ([], [1]);
 
 -- A value other than what a missing path reads keeps the index usable.
 SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE CAST(data.x.:`Array(Nullable(Int64))`, 'String') = '[1]' SETTINGS force_data_skipping_indices = 'idx';
