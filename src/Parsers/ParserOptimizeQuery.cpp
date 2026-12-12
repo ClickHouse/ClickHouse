@@ -6,6 +6,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -109,6 +110,8 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     query->final = final;
     query->deduplicate = deduplicate;
     query->deduplicate_by_columns = deduplicate_by_columns;
+    if (deduplicate_by_columns)
+        query->children.push_back(deduplicate_by_columns);
     query->cleanup = cleanup;
     query->manifest = manifest;
     query->database = database;
@@ -123,9 +126,9 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     return true;
 }
 
-std::map<String, Documentation> ParserOptimizeQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserOptimizeQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["OPTIMIZE"] =
     {

@@ -712,6 +712,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"query_plan_push_down_limit", trueOrFalseSetting},
        {"query_plan_push_down_limit_below_limit_by", trueOrFalseSetting},
        {"query_plan_push_down_volume_reducing_functions", trueOrFalseSetting},
+       {"query_plan_remove_unused_subcolumns", trueOrFalseSetting},
        {"query_plan_push_limit_by_into_sort", trueOrFalseSetting},
        {"query_plan_remove_redundant_distinct", trueOrFalseSetting},
        {"query_plan_remove_redundant_sorting", trueOrFalseSetting},
@@ -1096,9 +1097,6 @@ std::unordered_map<String, CHSetting> serverSettings = {
          false)},
     {"distributed_push_down_limit", trueOrFalseSetting},
     {"do_not_merge_across_partitions_select_final", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_from_env", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_from_zk", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_include", trueOrFalseSettingNoOracle},
     {"empty_result_for_aggregation_by_constant_keys_on_empty_set", trueOrFalseSettingNoOracle},
     {"enable_blob_storage_log", trueOrFalseSettingNoOracle},
     {"enable_blob_storage_log_for_read_operations", trueOrFalseSettingNoOracle},
@@ -1961,6 +1959,16 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          },
          {},
          false)},
+    {"output_format_vortex_compression",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"'default'", "'compact'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"output_format_vortex_parallel_encoding", trueOrFalseSetting},
     {"output_format_vortex_string_as_string", trueOrFalseSettingNoOracle},
     {"output_format_write_statistics", trueOrFalseSettingNoOracle},
     {"page_cache_inject_eviction", trueOrFalseSettingNoOracle},
