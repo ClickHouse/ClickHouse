@@ -60,7 +60,9 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.10"},{"label": "0"},{"label": "Параллельные реплики с задачами чтения перешли на уровень бета. Настройка также доступна под псевдонимом `enable_parallel_replicas`."}]}]} />
 
-Использовать до `max_parallel_replicas` реплик из каждого сегмента при выполнении запроса SELECT. Чтение распараллеливается и координируется динамически. 0 — отключено, 1 — включено, при сбое отключается без уведомления, 2 — включено, при сбое сгенерировать исключение
+Использовать до `max_parallel_replicas` реплик из каждого сегмента при выполнении SELECT-запроса. Чтение распараллеливается и координируется динамически. 0 — отключено, 1 — включено, при сбое отключается без уведомления, 2 — включено, при сбое сгенерировать исключение
+
+При использовании [parallel&#95;replicas&#95;plan&#95;based](/ru/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based) реплики принимают фрагменты плана от initiator только в том случае, если для кластера, указанного в [cluster&#95;for&#95;parallel&#95;replicas](/ru/reference/settings/session-settings/cluster#cluster_for_parallel_replicas), задан `secret`, одинаковый на всех его серверах, либо если на репликах включена настройка сервера `process_query_plan_packet`. В противном случае запрос, использующий параллельные реплики, завершается с ошибкой. Для таблицы `Distributed` или табличных функций `cluster` и `remote`, обращающихся к именованному кластеру, репликами являются реплики этого кластера, и именно для него должен быть задан `secret`.
 
 ## allow_experimental_shuffle_query {#allow_experimental_shuffle_query}
 

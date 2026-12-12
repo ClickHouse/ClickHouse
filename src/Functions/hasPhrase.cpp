@@ -345,7 +345,7 @@ DataTypePtr FunctionHasPhraseInTokenSequences::getReturnTypeImpl(const ColumnsWi
 
     validateFunctionArguments(*this, arguments, mandatory_args);
 
-    return std::make_shared<DataTypeNumber<UInt8>>();
+    return make_intrusive<DataTypeNumber<UInt8>>();
 }
 
 ColumnPtr FunctionHasPhraseInTokenSequences::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const

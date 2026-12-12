@@ -446,6 +446,8 @@ def main():
             f" ./ci/tools/changelog.py -v --debug-helpers"
             f' --gh-user-or-token "$GH_TOKEN"'
             f" --jobs=5"
+            # An entry of an AI agent says who merged the pull request, which takes a token that can read the private membership of the organization. Whether the robot token can is not known here, and a release must not fail over a citation: without it these entries are written as before, and changelog.py logs an error.
+            f" --allow-missing-merged-by"
             f" --reuse-entries-from={changelog_on_master}"
             f" --output=./docs/changelogs/{release_info.release_tag}.md {release_info.release_tag}",
             f"git add ./docs/changelogs/{release_info.release_tag}.md",

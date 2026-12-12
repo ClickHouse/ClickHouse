@@ -59,6 +59,7 @@ struct ZooKeeperArgs
     UInt64 send_sleep_ms = 0;
     UInt64 recv_sleep_ms = 0;
     bool use_compression = false;
+    bool pipelined_requests = true;
     bool use_xid_64 = false;
     bool pass_opentelemetry_tracing_context = false;
     bool prefer_local_availability_zone = false;

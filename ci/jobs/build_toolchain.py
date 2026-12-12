@@ -2,6 +2,7 @@ import argparse
 import glob
 import os
 import platform
+import re
 import shutil
 
 from ci.praktika.result import Result
@@ -71,6 +72,14 @@ CH_BOLT_BUILD_DIR = f"{TEMP}/toolchain-ch-bolt"
 PROFDATA_PATH = f"{TEMP}/clang.profdata"
 BOLT_PROFILES_DIR = f"{TEMP}/bolt-profiles"
 BOLT_FDATA_PATH = f"{TEMP}/bolt.fdata"
+CH_LLD_PROFILE_BUILD_DIR = f"{TEMP}/toolchain-ch-lld-profile"
+CH_LLD_BOLT_BUILD_DIR = f"{TEMP}/toolchain-ch-lld-bolt"
+LLD_PGO_LINKER_DIR = f"{TEMP}/lld-pgo-training"
+LLD_PROFRAW_DIR = f"{TEMP}/lld-profiles"
+LLD_PROFDATA_PATH = f"{TEMP}/lld.profdata"
+LLD_BOLT_INSTRUMENTED_DIR = f"{TEMP}/lld-bolt-instrumented"
+LLD_BOLT_PROFILES_DIR = f"{TEMP}/bolt-profiles-lld"
+LLD_BOLT_FDATA_PATH = f"{TEMP}/bolt-lld.fdata"
 
 REPO_PATH = "/ClickHouse"
 
@@ -82,6 +91,60 @@ OUTPUT_DIR = f"{Utils.cwd()}/ci/tmp"
 # Four jobs for 20 minutes collected ~1600 profiles on amd64; 150 seconds at full
 # parallelism collected 755 on amd64 and 1248 on aarch64, so this collects about as many.
 BOLT_PROFILE_TIMEOUT = 300
+
+# lld is trained (PGO and BOLT) on the ThinLTO links of two small host tools of a ThinLTO ClickHouse build,
+# each linked twice: with an empty ThinLTO cache and with the cache that the first link filled (ClickHouse
+# passes `--thinlto-cache-dir`), as in the builds of pull requests, which restore the cache of master.
+# The PGO training also relinks the non-LTO `clickhouse` of the profile collection build, the link that
+# most CI builds do.
+LLD_TRAINING_TARGETS = "protoc grpc_cpp_plugin"
+# A training build takes about 5 minutes; a stalled link must not hold the job until its timeout.
+LLD_TRAINING_TIMEOUT = 1800
+# The PGO training compiles with the distro clang and links with the lld of the fork. lld rebuilds the
+# symbol table of every bitcode file whose producer differs from its own, a slow path that CI, which
+# compiles and links with one toolchain, never takes. Both read the producer from this variable.
+LLD_TRAINING_PRODUCER = "clickhouse-lld-training"
+# Minimum shares of lld that its profiles must cover, so that a training that silently stopped linking
+# fails the job instead of shipping an untrained lld. At the time of writing, the BOLT profile covered 17.6%
+# of the functions of lld (aarch64), and a broken training that passed the wrong arguments covered 1.3%.
+LLD_BOLT_MIN_PROFILED_PERCENT = 5.0
+# Functions of `lld::elf` with a nonzero count in the PGO profile. The profile has ~920 of them, for all targets and
+# ELF classes; the ThinLTO training links alone run 215 (x86_64) and 228 (aarch64).
+LLD_PGO_MIN_ELF_FUNCTIONS = 150
+
+# The profile runtime of the instrumented clang merges the profile of each process into a pool of files,
+# each under a lock (`%Nm`, at most 9 files per pattern). The default pool of 4 files kept the profile
+# collection build at a few percent of CPU, its compilers waiting for the locks, so the compilers write
+# to PGO_PROFILE_POOLS patterns of 9 files each instead.
+PGO_PROFILE_POOLS = 8
+PGO_PROFILE_LAUNCHER = f"{TEMP}/pgo-profile-launcher.sh"
+
+# A C++ program with exceptions across threads: it exercises libc++, libc++abi, libunwind and the thread stack size.
+MUSL_TEST_PROGRAM = (
+    "#include <cstdio>\n"
+    "#include <stdexcept>\n"
+    "#include <thread>\n"
+    "int main()\n"
+    "{\n"
+    "    int status = 1;\n"
+    "    std::thread thread([&]\n"
+    "    {\n"
+    "        try { throw std::runtime_error(\"test\"); }\n"
+    "        catch (const std::exception &) { status = 0; }\n"
+    "    });\n"
+    "    thread.join();\n"
+    "    std::puts(\"OK\");\n"
+    "    return status;\n"
+    "}\n"
+)
+
+# Flags of the BOLT optimization of clang and lld; they match upstream perf-helper.py bolt_optimize,
+# except `-use-gnu-stack`: it reuses the `PT_GNU_STACK` header for the new segment, and musl takes
+# the default thread stack size from that header when `RLIMIT_STACK` is unlimited.
+BOLT_OPTIMIZE_FLAGS = (
+    "-reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions"
+    " -split-all-cold -split-eh -dyno-stats"
+)
 
 # LLVM projects for the final toolchain (note: "all" doesn't work with cmake).
 # `bolt` is needed by the BOLT stage of this job and by the ClickHouse BOLT builds.
@@ -260,6 +323,90 @@ def clean_dirs(*dirs):
         if os.path.exists(d):
             print(f"Cleaning {d}")
             shutil.rmtree(d, ignore_errors=True)
+
+
+def write_linker_wrapper(path, lld, args, env=""):
+    """Writes an executable `path` that runs `lld` with `args` and the environment `env` added.
+    CMake accepts no extra linker flags (PreLoad.cmake), so the training links get them from a wrapper
+    passed as LINKER_NAME. It must be named `ld.lld`: lld picks its flavor from `argv[0]`."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(f'#!/bin/sh\n{env} exec {lld} {args} "$@"\n')
+    os.chmod(path, 0o755)
+
+
+def shell_remove_ninja_outputs(build_dir, ninja, targets):
+    """Shell commands that remove the files of the phony `targets` of a Ninja build, so that the next build links them again."""
+    return (
+        f"for t in {targets}; do"
+        f" f=$({ninja} -C {build_dir} -t query $t | awk '$1 == \"input:\" {{getline; print $1; exit}}');"
+        f' [ -n "$f" ] || {{ echo "no output of $t"; exit 1; }};'
+        f' rm -f "{build_dir}/$f";'
+        f" done"
+    )
+
+
+def lld_training(name, compiler_c, compiler_cxx, linker, build_dir, toolchain_file, ninja, env=""):
+    """Links LLD_TRAINING_TARGETS with `linker` in a ThinLTO build of ClickHouse, with `env` added to the links,
+    twice: the second link reuses the ThinLTO cache of the build directory, as a warm CI link does.
+    LLD_IN_TEST=1 makes lld return from `main` instead of calling `_Exit`, so its PGO profile gets written."""
+    links = (
+        f"LLD_IN_TEST=1 {env} timeout --signal=INT --kill-after=120 {LLD_TRAINING_TIMEOUT}"
+        f" {ninja} -C {build_dir} {LLD_TRAINING_TARGETS}"
+    )
+    results = [
+        Result.from_commands_run(
+            name=f"{name} CMake (lld, ThinLTO)",
+            command=(
+                f"cmake"
+                f" -DCMAKE_BUILD_TYPE=None"
+                f" -DENABLE_THINLTO=1"
+                f" -DCMAKE_C_COMPILER={compiler_c}"
+                f" -DCMAKE_CXX_COMPILER={compiler_cxx}"
+                f" -DLINKER_NAME={linker}"
+                f" -DCOMPILER_CACHE=disabled"
+                f" -DENABLE_TESTS=0"
+                f" -DENABLE_UTILS=0"
+                f" -DCMAKE_TOOLCHAIN_FILE={toolchain_file}"
+                f" {REPO_PATH}"
+                f" -B {build_dir}"
+            ),
+        )
+    ]
+    if results[-1].is_ok():
+        results.append(
+            Result.from_commands_run(
+                name=f"{name} links (lld, ThinLTO)",
+                command=[
+                    links,
+                    shell_remove_ninja_outputs(build_dir, ninja, LLD_TRAINING_TARGETS),
+                    links,
+                ],
+            )
+        )
+    return results
+
+
+def lld_bolt_profile_check(bolt_log):
+    """Fails if the BOLT optimization of lld, whose output is in `bolt_log`, had a profile for too few functions."""
+    with open(bolt_log) as f:
+        log = f.read()
+    m = re.search(r"BOLT-INFO: (\d+) out of (\d+) functions in the binary \(([\d.]+)%\) have non-empty execution profile", log)
+    if not m:
+        print("No profile summary in the output of the BOLT optimization of lld")
+        return False
+    print(f"The BOLT profile of lld covers {m.group(1)} of {m.group(2)} functions ({m.group(3)}%)")
+    return float(m.group(3)) >= LLD_BOLT_MIN_PROFILED_PERCENT
+
+
+def lld_pgo_profile_check(profdata):
+    """Fails if the PGO profile of lld has a nonzero count for too few functions of its ELF driver (`lld::elf`)."""
+    output = Shell.get_output(f"llvm-profdata-{LLVM_VERSION} show --counts --function=_ZN3lld3elf {profdata}", strict=True)
+    # One `Block counts: [c1, c2, ...]` line per function; a function ran if any of its counters is nonzero
+    blocks = re.findall(r"Block counts: \[([^\]]*)\]", output)
+    executed = sum(1 for b in blocks if any(c.strip() not in ("", "0") for c in b.split(",")))
+    print(f"The PGO profile of lld has {executed} executed of {len(blocks)} functions of lld::elf")
+    return executed >= LLD_PGO_MIN_ELF_FUNCTIONS
 
 
 def parse_args():
@@ -493,23 +640,7 @@ def main():
             test_source = f"{TEMP}/musl-sysroot-test.cpp"
             test_binary = f"{TEMP}/musl-sysroot-test"
             with open(test_source, "w") as f:
-                f.write(
-                    "#include <cstdio>\n"
-                    "#include <stdexcept>\n"
-                    "#include <thread>\n"
-                    "int main()\n"
-                    "{\n"
-                    "    int status = 1;\n"
-                    "    std::thread thread([&]\n"
-                    "    {\n"
-                    "        try { throw std::runtime_error(\"test\"); }\n"
-                    "        catch (const std::exception &) { status = 0; }\n"
-                    "    });\n"
-                    "    thread.join();\n"
-                    "    std::puts(\"OK\");\n"
-                    "    return status;\n"
-                    "}\n"
-                )
+                f.write(MUSL_TEST_PROGRAM)
             results.append(
                 Result.from_commands_run(
                     name="Test musl sysroot",
@@ -731,7 +862,10 @@ def main():
 
     # Stage 2: Profile collection - build ClickHouse with instrumented clang
     if res and JobStages.PROFILE_COLLECTION in stages:
-        clean_dirs(CH_PROFILE_BUILD_DIR)
+        clean_dirs(CH_PROFILE_BUILD_DIR, CH_LLD_PROFILE_BUILD_DIR, LLD_PROFRAW_DIR)
+        if os.path.exists(LLD_PROFDATA_PATH):
+            os.remove(LLD_PROFDATA_PATH)
+        profraw_dir = f"{STAGE1_BUILD_DIR}/profiles"
 
         # Checkout submodules first
         results.append(
@@ -747,17 +881,32 @@ def main():
         )
         res = results[-1].is_ok()
 
+        # The build links with the distro lld through a wrapper: the instrumented lld never writes a profile unless
+        # LLD_IN_TEST=1 (lld exits with `_Exit`), and its multithreaded value profiling uses non-atomic updates on
+        # aarch64, which can make a link spin forever. After the build, the wrapper is switched to the instrumented lld.
+        lld_wrapper = f"{LLD_PGO_LINKER_DIR}/ld.lld"
         if res:
+            os.makedirs(profraw_dir, exist_ok=True)
+            # A compiler launcher spreads the processes over PGO_PROFILE_POOLS pools by their pid; the profile
+            # runtime picks the file of the pool by the pid too, which gives 9 * PGO_PROFILE_POOLS files.
+            with open(PGO_PROFILE_LAUNCHER, "w") as f:
+                f.write(
+                    "#!/bin/sh\n"
+                    f'LLVM_PROFILE_FILE="{profraw_dir}/pool$(($$ % {PGO_PROFILE_POOLS}))-%9m.profraw"\n'
+                    "export LLVM_PROFILE_FILE\n"
+                    'exec "$@"\n'
+                )
+            os.chmod(PGO_PROFILE_LAUNCHER, 0o755)
+            write_linker_wrapper(lld_wrapper, f"ld.lld-{LLVM_VERSION}", "")
             cmake_cmd = (
                 f"cmake"
                 f" -DCMAKE_BUILD_TYPE=None"
                 f" -DENABLE_THINLTO=0"
                 f" -DCMAKE_C_COMPILER={STAGE1_INSTALL_DIR}/bin/clang"
                 f" -DCMAKE_CXX_COMPILER={STAGE1_INSTALL_DIR}/bin/clang++"
-                # Link with the distro lld: the instrumented one never writes a profile
-                # (lld exits with `_Exit`), and its multithreaded value profiling uses
-                # non-atomic updates on aarch64, which can make a link spin forever.
-                f" -DLINKER_NAME=ld.lld-{LLVM_VERSION}"
+                f" -DCMAKE_C_COMPILER_LAUNCHER={PGO_PROFILE_LAUNCHER}"
+                f" -DCMAKE_CXX_COMPILER_LAUNCHER={PGO_PROFILE_LAUNCHER}"
+                f" -DLINKER_NAME={lld_wrapper}"
                 f" -DCOMPILER_CACHE=disabled"
                 f" -DENABLE_TESTS=0"
                 f" -DENABLE_UTILS=0"
@@ -773,6 +922,7 @@ def main():
             )
             res = results[-1].is_ok()
 
+        clickhouse_linked = False
         if res:
             # Build may fail at link step but profraw files from compilation
             # steps are still useful for PGO
@@ -780,6 +930,7 @@ def main():
                 name="Profile collection build (ClickHouse)",
                 command=f"{CUSTOM_NINJA} -C {CH_PROFILE_BUILD_DIR} clickhouse",
             )
+            clickhouse_linked = build_result.is_ok()
             if not build_result.is_ok():
                 print(
                     "ClickHouse build finished with errors"
@@ -790,26 +941,8 @@ def main():
                 build_result.info = "Build failed at link step (expected); profraw files collected"
             results.append(build_result)
 
-        # Merge profraw files with the matching `llvm-profdata` (it supports the zlib-compressed
-        # profile format the instrumented clang can emit)
-        profraw_dir = f"{STAGE1_BUILD_DIR}/profiles/"
-        if os.path.isdir(profraw_dir) and os.listdir(profraw_dir):
-            results.append(
-                Result.from_commands_run(
-                    name="Merge PGO profiles",
-                    command=(
-                        f"llvm-profdata-{LLVM_VERSION} merge"
-                        f" -output={PROFDATA_PATH}"
-                        f" {profraw_dir}"
-                    ),
-                )
-            )
-            res = results[-1].is_ok()
-        else:
-            print(f"ERROR: No profraw files found in {profraw_dir}")
-            res = False
-
-        # Save .ninja_log for packaging (contains build timing data for scheduling)
+        # Save .ninja_log for packaging (contains build timing data for scheduling), before the training relink
+        # below adds the duration of an instrumented single-threaded link to it
         ninja_log_src = f"{CH_PROFILE_BUILD_DIR}/.ninja_log"
         ninja_log_saved = f"{TEMP}/clickhouse-ninja-log"
         if os.path.exists(ninja_log_src):
@@ -818,9 +951,100 @@ def main():
         else:
             print("WARNING: .ninja_log not found after profile collection build")
 
+        # PGO training for lld's own work (best-effort): the clang runs above give no profile to the code that runs only in
+        # lld: the ELF driver (symbol resolution, relocation scan, ICF, output), and, for ThinLTO, bitcode loading, function
+        # import and the IR verifier. Its profile is collected and merged on its own, and joins the merge below only if that
+        # succeeded. `--threads=1` (one ThinLTO job) avoids the multithreaded value profiling problem described above, and
+        # each lld process writes a profile file of its own, so lld never waits for a lock.
+        if res:
+            lld_env = f"LLD_IN_TEST=1 LLVM_PROFILE_FILE={LLD_PROFRAW_DIR}/lld-%p.profraw"
+            lld_args = "--threads=1"
+            lld_results = [
+                Result.from_commands_run(
+                    name="Profile collection wrapper (lld)",
+                    command=lambda: (
+                        os.makedirs(LLD_PROFRAW_DIR, exist_ok=True)
+                        or write_linker_wrapper(lld_wrapper, f"{STAGE1_INSTALL_DIR}/bin/ld.lld", lld_args, lld_env)
+                        or True
+                    ),
+                )
+            ]
+            # The non-LTO link of `clickhouse`, which most CI builds do, with the objects that the build above compiled
+            if lld_results[-1].is_ok() and clickhouse_linked:
+                lld_results.append(
+                    Result.from_commands_run(
+                        name="Profile collection relink (lld, non-LTO)",
+                        command=[
+                            shell_remove_ninja_outputs(CH_PROFILE_BUILD_DIR, CUSTOM_NINJA, "clickhouse"),
+                            f"timeout --signal=INT --kill-after=120 {LLD_TRAINING_TIMEOUT}"
+                            f" {CUSTOM_NINJA} -C {CH_PROFILE_BUILD_DIR} clickhouse",
+                            # The profile runtime does not report a failed write in the exit code
+                            f"ls {LLD_PROFRAW_DIR}/lld-*.profraw",
+                        ],
+                    )
+                )
+            if lld_results[-1].is_ok():
+                lld_results += lld_training(
+                    "Profile collection",
+                    f"clang-{LLVM_VERSION}",
+                    f"clang++-{LLVM_VERSION}",
+                    lld_wrapper,
+                    CH_LLD_PROFILE_BUILD_DIR,
+                    toolchain_file,
+                    CUSTOM_NINJA,
+                    env=f"LLVM_OVERRIDE_PRODUCER={LLD_TRAINING_PRODUCER}",
+                )
+            lld_ok = lld_results[-1].is_ok() and bool(glob.glob(f"{LLD_PROFRAW_DIR}/*.profraw"))
+            if lld_ok:
+                lld_results.append(
+                    Result.from_commands_run(
+                        name="Merge PGO profiles (lld)",
+                        command=f"llvm-profdata-{LLVM_VERSION} merge -output={LLD_PROFDATA_PATH} {LLD_PROFRAW_DIR}",
+                    )
+                )
+                lld_ok = lld_results[-1].is_ok()
+            if not lld_ok:
+                print("lld profile collection failed; lld gets only the profile of the clang runs")
+                for r in lld_results:
+                    r.status = Result.Status.SKIPPED
+                if os.path.exists(LLD_PROFDATA_PATH):
+                    os.remove(LLD_PROFDATA_PATH)
+            results.extend(lld_results)
+            # A training that ran but profiled almost nothing of lld fails the job
+            if lld_ok:
+                results.append(
+                    Result.from_commands_run(
+                        name="Check PGO profile coverage (lld)",
+                        command=lambda: lld_pgo_profile_check(LLD_PROFDATA_PATH),
+                    )
+                )
+                res = results[-1].is_ok()
+            clean_dirs(CH_LLD_PROFILE_BUILD_DIR, LLD_PGO_LINKER_DIR, LLD_PROFRAW_DIR)
+
+        # Merge profraw files with the matching `llvm-profdata` (it supports the zlib-compressed
+        # profile format the instrumented clang can emit)
+        if res and os.path.isdir(profraw_dir) and os.listdir(profraw_dir):
+            lld_profdata = f" {LLD_PROFDATA_PATH}" if os.path.isfile(LLD_PROFDATA_PATH) else ""
+            results.append(
+                Result.from_commands_run(
+                    name="Merge PGO profiles",
+                    command=(
+                        f"llvm-profdata-{LLVM_VERSION} merge"
+                        f" -output={PROFDATA_PATH}"
+                        f" {profraw_dir}{lld_profdata}"
+                    ),
+                )
+            )
+            res = results[-1].is_ok()
+        elif res:
+            print(f"ERROR: No profraw files found in {profraw_dir}")
+            res = False
+
         # Clean up to free disk space (~80 GB)
         print("Cleaning Stage 1 build and CH profile build to free disk space")
         clean_dirs(STAGE1_BUILD_DIR, CH_PROFILE_BUILD_DIR, STAGE1_INSTALL_DIR)
+        if os.path.exists(PGO_PROFILE_LAUNCHER):
+            os.remove(PGO_PROFILE_LAUNCHER)
 
     # Stage 3: Build PGO-optimized clang with all projects/targets and BOLT-ready flags
     if res and JobStages.STAGE2_BUILD in stages:
@@ -1082,9 +1306,7 @@ def main():
                 print("BOLT profile merge failed. Continuing with PGO-only.")
 
         # Step 6: Apply BOLT optimization
-        # Flags match upstream perf-helper.py bolt_optimize, except `-use-gnu-stack`: it reuses
-        # the `PT_GNU_STACK` header for the new segment, and musl takes the default thread
-        # stack size from that header when `RLIMIT_STACK` is unlimited.
+        # Flags: see `BOLT_OPTIMIZE_FLAGS`.
         if bolt_ok:
             result = Result.from_commands_run(
                 name="BOLT optimize clang",
@@ -1092,12 +1314,7 @@ def main():
                     f"{llvm_bolt} {clang_binary}"
                     f" -o {clang_bolted}"
                     f" -data={BOLT_FDATA_PATH}"
-                    f" -reorder-blocks=ext-tsp"
-                    f" -reorder-functions=cdsort"
-                    f" -split-functions"
-                    f" -split-all-cold"
-                    f" -split-eh"
-                    f" -dyno-stats"
+                    f" {BOLT_OPTIMIZE_FLAGS}"
                 ),
             )
             bolt_results.append(result)
@@ -1135,6 +1352,85 @@ def main():
                     os.remove(f)
             except OSError:
                 pass
+
+        # BOLT for lld (best-effort, independent of the clang result above), trained on the same links as its PGO.
+        lld_binary = f"{STAGE2_INSTALL_DIR}/bin/lld"
+        # lld picks its flavor from argv[0]
+        lld_instrumented = f"{LLD_BOLT_INSTRUMENTED_DIR}/ld.lld"
+        lld_bolted = f"{lld_binary}.bolt"
+        lld_bolt_log = f"{TEMP}/bolt-lld.log"
+        clean_dirs(LLD_BOLT_PROFILES_DIR, LLD_BOLT_INSTRUMENTED_DIR, CH_LLD_BOLT_BUILD_DIR)
+        lld_results = []
+        if os.path.isfile(lld_binary):
+            # As for clang, a watcher process writes the profile; ninja waits for it, as it holds the link's output pipe.
+            lld_results.append(
+                Result.from_commands_run(
+                    name="BOLT instrument lld",
+                    command=(
+                        f"mkdir -p {LLD_BOLT_PROFILES_DIR} {LLD_BOLT_INSTRUMENTED_DIR}"
+                        f" && {llvm_bolt} {lld_binary}"
+                        f" -o {lld_instrumented}"
+                        f" -instrument"
+                        f" --instrumentation-file-append-pid"
+                        f" --instrumentation-file={LLD_BOLT_PROFILES_DIR}/prof"
+                        f" --instrumentation-sleep-time=3600"
+                        f" --instrumentation-no-counters-clear"
+                    ),
+                )
+            )
+        if lld_results and lld_results[-1].is_ok():
+            lld_results += lld_training(
+                "BOLT profile collection",
+                f"{STAGE2_INSTALL_DIR}/bin/clang",
+                f"{STAGE2_INSTALL_DIR}/bin/clang++",
+                lld_instrumented,
+                CH_LLD_BOLT_BUILD_DIR,
+                toolchain_file,
+                CUSTOM_NINJA,
+            )
+        lld_ok = bool(lld_results) and lld_results[-1].is_ok() and bool(glob.glob(f"{LLD_BOLT_PROFILES_DIR}/prof.*"))
+        if lld_ok:
+            lld_results.append(
+                Result.from_commands_run(
+                    name="Merge BOLT profiles (lld)",
+                    command=f"{merge_fdata} -o {LLD_BOLT_FDATA_PATH} {LLD_BOLT_PROFILES_DIR}/prof.*",
+                )
+            )
+            lld_ok = lld_results[-1].is_ok()
+        if lld_ok:
+            lld_results.append(
+                Result.from_commands_run(
+                    name="BOLT optimize lld",
+                    # The output is kept for the coverage check below
+                    command=(
+                        f"{llvm_bolt} {lld_binary} -o {lld_bolted} -data={LLD_BOLT_FDATA_PATH} {BOLT_OPTIMIZE_FLAGS}"
+                        f" > {lld_bolt_log} 2>&1; status=$?; cat {lld_bolt_log}; [ $status -eq 0 ]"
+                    ),
+                )
+            )
+            lld_ok = lld_results[-1].is_ok()
+        if lld_ok:
+            # A training that ran but profiled almost nothing of lld fails the job instead of shipping that lld
+            results.extend(lld_results)
+            results.append(
+                Result.from_commands_run(
+                    name="Check BOLT profile coverage (lld)",
+                    command=lambda: lld_bolt_profile_check(lld_bolt_log),
+                )
+            )
+            res = results[-1].is_ok()
+            if res:
+                results.append(Result.from_commands_run(name="Install BOLTed lld", command=f"mv {lld_bolted} {lld_binary}"))
+                res = results[-1].is_ok()
+            if res:
+                print("BOLT optimization of lld applied successfully")
+        else:
+            print("Packaging the PGO-only lld (its BOLT step was skipped or failed)")
+            for r in lld_results:
+                r.status = Result.Status.SKIPPED
+            results.extend(lld_results)
+        clean_dirs(CH_LLD_BOLT_BUILD_DIR, LLD_BOLT_PROFILES_DIR, LLD_BOLT_INSTRUMENTED_DIR)
+        Shell.check(f"rm -f {LLD_BOLT_FDATA_PATH} {lld_bolted} {lld_bolt_log}")
 
     # Stage 5: Package
     if res and JobStages.PACKAGE in stages:
@@ -1223,6 +1519,37 @@ def main():
                 )
             )
             res = results[-1].is_ok()
+
+        # Nothing runs the final (PGO, BOLTed, stripped) lld before the toolchain is used, so link a program with it,
+        # without and with ThinLTO (twice, the second time from the ThinLTO cache), and run it
+        if res:
+            lld_test_dir = f"{TEMP}/toolchain-lld-test"
+            clean_dirs(lld_test_dir)
+            os.makedirs(lld_test_dir)
+            lld_test_source = f"{lld_test_dir}/test.cpp"
+            with open(lld_test_source, "w") as f:
+                f.write(MUSL_TEST_PROGRAM)
+            link = (
+                f"{STAGE2_INSTALL_DIR}/bin/clang++ {musl_cxx_flags()} {musl_exe_linker_flags()}"
+                f" --ld-path={STAGE2_INSTALL_DIR}/bin/ld.lld -O2 {lld_test_source}"
+            )
+            thinlto = f"-flto=thin -Wl,--thinlto-cache-dir={lld_test_dir}/cache"
+            results.append(
+                Result.from_commands_run(
+                    name="Test lld",
+                    command=[
+                        f"{link} -o {lld_test_dir}/test",
+                        f"{lld_test_dir}/test",
+                        f"{link} {thinlto} -o {lld_test_dir}/test-lto",
+                        f"{lld_test_dir}/test-lto",
+                        f"{link} {thinlto} -o {lld_test_dir}/test-lto-cached",
+                        f"{lld_test_dir}/test-lto-cached",
+                        f"cmp {lld_test_dir}/test-lto {lld_test_dir}/test-lto-cached",
+                    ],
+                )
+            )
+            res = results[-1].is_ok()
+            clean_dirs(lld_test_dir)
 
         # The executables link jemalloc, musl, zlib and zstd statically, and their licenses must ship with them
         if res:

@@ -5,6 +5,7 @@ import uuid
 
 from helpers.cluster import ClickHouseCluster, QueryRuntimeException
 from helpers.network import PartitionManager
+from helpers.test_tools import assert_eq_with_retry
 
 
 main_configs = [
@@ -247,3 +248,38 @@ def test_distributed_query_network_timeout(
         assert profile_events["DistributedConnectionStaleReplica"] == 1
     finally:
         node2.query("SYSTEM START FETCHES")
+
+
+@pytest.mark.parametrize("use_hedged_requests", [0, 1])
+@pytest.mark.parametrize("cancel_with", ["max_execution_time", "kill_query"])
+def test_cancel_when_replica_freezes_mid_query(
+    started_cluster, use_hedged_requests, cancel_with
+):
+    query_id = str(uuid.uuid4())
+    settings = f"max_block_size = 1000, max_threads = 1, receive_timeout = 60, use_hedged_requests = {use_hedged_requests}"
+    if cancel_with == "max_execution_time":
+        settings += ", max_execution_time = 5"
+    start = time.monotonic()
+    request = node3.get_query_request(
+        f"SELECT count(), sum(number) FROM remote('node1', numbers(100000000)) WHERE sleepEachRow(0.0002) = 0 SETTINGS {settings}",
+        query_id=query_id,
+        timeout=120,
+    )
+    # Freeze node1 only after it started answering, i.e. in the middle of the query.
+    assert_eq_with_retry(
+        node3,
+        f"SELECT read_rows > 0 FROM system.processes WHERE query_id = '{query_id}'",
+        "1",
+        retry_count=300,
+        sleep_time=0.1,
+    )
+    with cluster.pause_container("node1"):
+        if cancel_with == "kill_query":
+            node3.query(f"KILL QUERY WHERE query_id = '{query_id}' ASYNC")
+        error = request.get_error()
+        elapsed = time.monotonic() - start
+    assert (
+        "TIMEOUT_EXCEEDED" if cancel_with == "max_execution_time" else "QUERY_WAS_CANCELLED"
+    ) in error
+    # The cancellation must not wait for receive_timeout (60 s) on the frozen replica.
+    assert elapsed < 30
