@@ -342,7 +342,8 @@ void IcebergWriteSession::readLatestMetadata()
         log.get(),
         persistent_table_components.table_uuid,
         persistent_table_components.metadata_compression_method,
-        /* ignore_metadata_pointer_overrides */ true);
+        /* ignore_metadata_pointer_overrides */ true,
+        [this](const String & path) { path_resolver->checkAccess(path); });
     base_catalog_metadata_location = std::move(catalog_metadata_location);
 
     if (is_retry)
@@ -1324,7 +1325,8 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     log.get(),
                     persistent_table_components.table_uuid,
                     persistent_table_components.metadata_compression_method,
-                    /* ignore_metadata_pointer_overrides */ true);
+                    /* ignore_metadata_pointer_overrides */ true,
+                    [this](const String & path) { path_resolver->checkAccess(path); });
                 path_resolver->checkAccess(latest.path);
                 return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
             };

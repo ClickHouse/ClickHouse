@@ -91,8 +91,14 @@ for s in m['snapshots']:
 # `mine/uuid` holds only the manifest list of `secret`.
 read_object "secret/metadata/$manifest_list" | write_object "mine/uuid/metadata/$manifest_list"
 uuid=$(read_object "secret/metadata/$(latest_metadata secret)" | python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])")
+# `mine/vh` holds two metadata files of the empty table and a version hint that names the second one.
+for v in 1 2; do
+    edit_metadata mine/empty mine/vh "v$v.metadata.json" "m['location'] = m['location'].replace('/$DIR/mine/empty', '/$DIR/mine/vh')"
+done
+echo 2 | write_object mine/vh/metadata/version-hint.text
+empty_uuid=$(read_object "mine/empty/metadata/$(latest_metadata mine/empty)" | python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])")
 
-$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r"
+$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh"
 $CLICKHOUSE_CLIENT -q "
     CREATE USER $user;
     GRANT CREATE TEMPORARY TABLE ON *.* TO $user;
@@ -105,7 +111,10 @@ $CLICKHOUSE_CLIENT -q "
     CREATE USER ${user}_top;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_top;
     GRANT READ ON S3('$URL/mine/own/[^/]*') TO ${user}_top;
-    GRANT READ ON S3('$URL/mine/empty/[^/]*') TO ${user}_top;"
+    GRANT READ ON S3('$URL/mine/empty/[^/]*') TO ${user}_top;
+    CREATE USER ${user}_vh;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO ${user}_vh;
+    GRANT READ ON S3('$URL/mine/vh/(metadata/(v2[.]metadata[.]json)?)?') TO ${user}_vh;"
 as_user() { run --user "$user" "$@"; }
 f() { echo "icebergS3('$URL/mine/$1/', 'test', 'testtest')"; }
 
@@ -127,6 +136,10 @@ $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log; SELECT ProfileEvents['S3List
     WHERE query_id = '06074_top_${CLICKHOUSE_DATABASE}' AND type != 'QueryStart'"
 # A table without a snapshot has only the metadata file.
 run --user "${user}_top" -q "DESCRIBE $(f empty)"
+echo '-- the grant covers the latest metadata file, but not the version hint or the older metadata file'
+run --user "${user}_vh" -q "DESCRIBE $(f vh)"
+run --user "${user}_vh" -q "DESCRIBE icebergS3('$URL/mine/vh/', 'test', 'testtest', SETTINGS iceberg_use_version_hint = 1)"
+run --user "${user}_vh" -q "DESCRIBE icebergS3('$URL/mine/vh/', 'test', 'testtest', SETTINGS iceberg_metadata_table_uuid = '$empty_uuid')"
 echo '-- the manifest list is in another bucket'
 as_user -q "SELECT s FROM $(f foreign)"
 echo '-- the structure, with the manifest list in the cache'
@@ -195,11 +208,12 @@ run -q "SELECT s FROM icebergLocal('$USER_DIR/mine/escape/')"
 echo '-- a table created from the function does not check the grant for its files'
 $CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.*, TABLE ENGINE ON IcebergS3, SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user"
 as_user -q "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_def_copy AS $(f def)"
+as_user -q "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_escape_copy AS $(f escape); SELECT 'created'"
 edit_metadata mine/def mine/def v100.metadata.json "
 for s in m['snapshots']:
     s['manifest-list'] = s['manifest-list'].replace('/$DIR/mine/def/', '/$DIR/secret/').rsplit('/', 1)[0] + '/$manifest_list'"
 run -q "SELECT s FROM ${CLICKHOUSE_DATABASE}.t_def_copy"
 
-$CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r"
-$CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_empty, t_local, t_def_copy"
+$CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_empty, t_local, t_def_copy, t_escape_copy"
 rm -rf "$USER_DIR"

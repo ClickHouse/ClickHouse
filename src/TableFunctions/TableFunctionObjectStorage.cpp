@@ -281,8 +281,9 @@ ColumnsDescription TableFunctionObjectStorage<
     if (configuration->structure == "auto")
     {
         /// The metadata is initialized here, so the check is set before. Resolving the structure only reads, and `executeImpl`
-        /// sets the check of an insert.
-        checkPathsIfSourceGrantFiltered(context, /*is_insert_query*/ false);
+        /// sets the check of an insert. A table created from the function is not checked, as in `executeImpl`.
+        if (!creates_table)
+            checkPathsIfSourceGrantFiltered(context, /*is_insert_query*/ false);
         configuration->check(context);
         auto storage = getObjectStorage(context, /*create_readonly=*/ true);
         configuration->lazyInitializeIfNeeded(object_storage, context);

@@ -271,12 +271,11 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
     ContextPtr context_,
     LoggerPtr log)
 {
-    /// Finding the metadata file lists the metadata directory and can read files in it.
     const auto check_access = configuration->getSourceAccessCheck()->get();
-    if (check_access)
-        check_access((std::filesystem::path(configuration->getPathForRead().path) / "metadata" / "").string(), /* is_uri */ false);
-    const auto latest_metadata
-        = getLatestOrExplicitMetadataFileAndVersion(object_storage, configuration->getPathForRead().path, *configuration->getDataLakeSettings(), cache_ptr, context_, log.get(), std::nullopt, CompressionMethod::None, /* force_fetch_latest_metadata */ false);
+    const auto latest_metadata = getLatestOrExplicitMetadataFileAndVersion(
+        object_storage, configuration->getPathForRead().path, *configuration->getDataLakeSettings(), cache_ptr, context_, log.get(),
+        std::nullopt, CompressionMethod::None, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false,
+        [&](const String & path) { if (check_access) check_access(path, /* is_uri */ false); });
     const auto & [metadata_version, metadata_file_path, compression_method, _] = latest_metadata;
     LOG_DEBUG(log, "Latest metadata file path is {}, version {}", metadata_file_path, metadata_version);
     if (check_access)
@@ -335,7 +334,6 @@ void IcebergMetadata::update(const ContextPtr &)
 Iceberg::MetadataFileWithInfo IcebergMetadata::fetchLatestMetadata(
     const ContextPtr & context, bool force_fetch_latest_metadata, bool ignore_metadata_pointer_overrides) const
 {
-    persistent_components.path_resolver.checkAccess((std::filesystem::path(persistent_components.table_path) / "metadata" / "").string());
     auto result = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         persistent_components.table_path,
@@ -346,7 +344,8 @@ Iceberg::MetadataFileWithInfo IcebergMetadata::fetchLatestMetadata(
         persistent_components.table_uuid,
         persistent_components.metadata_compression_method,
         force_fetch_latest_metadata,
-        ignore_metadata_pointer_overrides);
+        ignore_metadata_pointer_overrides,
+        [this](const String & path) { persistent_components.path_resolver.checkAccess(path); });
     persistent_components.path_resolver.checkAccess(result.path);
     return result;
 }
