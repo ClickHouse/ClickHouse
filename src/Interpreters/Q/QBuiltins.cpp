@@ -828,6 +828,8 @@ QValue castValue(Call & call, const String & type_name, QValue value)
     {
         QValue result = call.compiler.atomic(call.name, {value}, [](const ASTs & asts) { return fn("toString", asts[0]); }, call.scope);
         result.qtype = QType::Symbol;
+        /// Like any cast, it gives the exact type of its target: `` (`$"abc")~"abc" `` is false.
+        result.qtype_is_exact = true;
         return result;
     }
 
@@ -871,6 +873,8 @@ QValue castValue(Call & call, const String & type_name, QValue value)
     {
         QValue result = call.compiler.atomic(call.name, {value}, [](const ASTs & asts) { return fn("toString", asts[0]); }, call.scope);
         result.qtype = QType::Symbol;
+        /// Like any cast, it gives the exact type of its target: `` (`$"abc")~"abc" `` is false.
+        result.qtype_is_exact = true;
         return result;
     }
     String target = *type;
@@ -3040,10 +3044,17 @@ const std::unordered_map<String, Handler> & handlers()
                 if (values.depth > 1)
                     outer.array_join.push_back(ident((*names)[i]));
             }
+            /// The columns keep the q type of their values, as in a table literal: strings stay strings, not symbols, and
+            /// months stay months, not dates. The values have a single q type for all the columns when it is exact (all
+            /// the lists have the same type), when all of them are strings, or when there is only one column.
+            QTypes qtypes;
+            if (values.qtype && (names->size() == 1 || values.qtype_is_exact || values.is_string))
+                for (const auto & name : *names)
+                    qtypes[name] = values.is_string ? QType::Char : *values.qtype;
             if (outer.array_join.empty())
-                return tableValue(c.compiler, inner.build());
+                return c.compiler.makeTable(inner.build(), {}, qtypes);
             outer.from = makeSubqueryTableExpression(inner.build());
-            return tableValue(c.compiler, outer.build());
+            return c.compiler.makeTable(outer.build(), {}, qtypes);
         };
         h["xasc"] = [](Call & c)
         {

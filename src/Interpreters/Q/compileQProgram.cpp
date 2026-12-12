@@ -1660,6 +1660,9 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
         result.depth += target.depth - 1;
         result.is_string = target.is_string;
         result.qtype = target.qtype;
+        /// An item of a list keeps the exactness of the list's q type: `((1 2h)[0])~1` is false. An item of a column is
+        /// not exact, as the column itself (see `QValue::qtype_is_exact`).
+        result.qtype_is_exact = list.kind != QValueKind::Column && target.qtype_is_exact && result.qtype.has_value();
         return result;
     }
 
