@@ -175,6 +175,14 @@ CREATE ROW POLICY pal3 ON $DB.al3 FOR SELECT USING id IN (SELECT q.id FROM tal3 
 ALTER TABLE tal3 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE tal3 RENAME COLUMN note TO comment; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
+-- a subquery inside a lambda binds its names to its tables first, a lambda parameter of the same name does not hide them
+CREATE TABLE tal11 (id UInt32, tenant UInt32, note String) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE al11 ENGINE = Alias(tal11);
+CREATE ROW POLICY pal11 ON $DB.al11 FOR SELECT USING arrayExists(q -> q IN (SELECT q.tenant FROM tal11 AS q), [1])
+    AND arrayExists(note -> note IN (SELECT note FROM tal11), ['a']) TO CURRENT_USER;
+ALTER TABLE tal11 RENAME COLUMN tenant TO tenant_id; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE tal11 DROP COLUMN note; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
 -- the names of a subquery count only when it, or a subquery around it, reads the target
 CREATE TABLE tal4 (id UInt32, tenant UInt32, note String, extra UInt32) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tal4 VALUES (1, 1, 'a', 1), (2, 2, 'b', 1), (3, 1, 'c', 5);
@@ -320,7 +328,7 @@ DROP ROW POLICY
     ptt ON $DB.tt, ptl ON $DB.tl, ptl2 ON $DB.tl2, ptr ON $DB.tr, pd ON $DB.td, ps ON $DB.ts,
     psame ON $DB.tsame, ptal ON $DB.tal, pal ON $DB.al, pal2 ON $DB.al2, pal3 ON $DB.al3, pal4 ON $DB.al4,
     pal5 ON $DB.al5, pal6 ON $DB.al6, pal7 ON $DB.al7, pal8 ON $DB.al8, pal9 ON $DB.al9, pal10 ON $DB.al10,
-    pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
+    pal11 ON $DB.al11, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
 DROP FUNCTION $UDF;
 DROP FUNCTION ${UDF}_max;
 DROP DATABASE ${DB}_2;
