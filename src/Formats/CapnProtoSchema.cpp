@@ -22,7 +22,9 @@
 #include <fcntl.h>
 
 #include <filesystem>
+#include <optional>
 #include <unordered_set>
+#include <utility>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -52,8 +54,9 @@ namespace
 /// parser, so the whole import graph has to be checked, not just the entry file. Imports with an
 /// absolute path are resolved against the schema directory (the only import root we pass to the
 /// parser), and relative ones against the directory of the importing file, exactly as Cap'n Proto
-/// does it.
-void checkCapnProtoSchemaNestingDepth(const String & schema_directory, const String & schema_path)
+/// does it. When `schema_content` is set, the entry file is checked from it, as the parser gets it.
+void checkCapnProtoSchemaNestingDepth(
+    const String & schema_directory, const String & schema_path, const std::optional<String> & schema_content)
 {
     const std::filesystem::path root = schema_directory;
 
@@ -62,25 +65,38 @@ void checkCapnProtoSchemaNestingDepth(const String & schema_directory, const Str
 
     UnorderedSetWithMemoryTracking<String> visited;
 
+    bool is_entry = true;
     while (!to_visit.empty())
     {
         const std::filesystem::path path = to_visit.back();
         to_visit.pop_back();
+        const bool from_memory = std::exchange(is_entry, false) && schema_content;
 
         std::error_code error;
-        const std::filesystem::path canonical_path = std::filesystem::weakly_canonical(path, error);
+        std::filesystem::path canonical_path = std::filesystem::weakly_canonical(path, error);
         if (error)
-            continue; /// A malformed path is reported with a proper message by the parser below.
+        {
+            if (!from_memory)
+                continue; /// A malformed path is reported with a proper message by the parser below.
+            canonical_path = path;
+        }
 
         if (!visited.emplace(canonical_path.string()).second)
             continue;
 
-        if (!std::filesystem::is_regular_file(canonical_path, error))
-            continue; /// A missing file is reported with a proper message by the parser below.
-
-        ReadBufferFromFile in(canonical_path);
         String content;
-        readStringUntilEOF(content, in);
+        if (from_memory)
+        {
+            content = *schema_content;
+        }
+        else
+        {
+            if (!std::filesystem::is_regular_file(canonical_path, error))
+                continue; /// A missing file is reported with a proper message by the parser below.
+
+            ReadBufferFromFile in(canonical_path);
+            readStringUntilEOF(content, in);
+        }
 
         size_t depth = 0;
         /// The last identifier seen before the current position, to recognize `import "..."`.
@@ -182,6 +198,58 @@ void checkCapnProtoSchemaNestingDepth(const String & schema_directory, const Str
     }
 }
 
+/// The entry file of a schema given as content. Imports are resolved on disk, as `capnp::SchemaFile::newFromDirectory` does.
+class InMemorySchemaFile final : public capnp::SchemaFile
+{
+public:
+    InMemorySchemaFile(
+        const kj::ReadableDirectory & base_dir_,
+        kj::Path path_,
+        kj::ArrayPtr<const kj::ReadableDirectory * const> import_path_,
+        const String & content_)
+        : base_dir(base_dir_), path(kj::mv(path_)), import_path(import_path_), display_name(path.toString()), content(content_)
+    {
+    }
+
+    [[nodiscard]] kj::StringPtr getDisplayName() const override { return display_name; }
+
+    [[nodiscard]] kj::Array<const char> readContent() const override { return kj::heapArray<char>(content.data(), content.size()); }
+
+    [[nodiscard]] kj::Maybe<kj::Own<capnp::SchemaFile>> import(kj::StringPtr target) const override
+    {
+        if (target.startsWith("/"))
+        {
+            auto parsed = kj::Path::parse(target.slice(1));
+            for (const auto * candidate : import_path)
+                if (candidate->tryOpenFile(parsed) != nullptr)
+                    return capnp::SchemaFile::newFromDirectory(*candidate, kj::mv(parsed), import_path);
+            return nullptr;
+        }
+
+        auto parsed = path.parent().eval(target);
+        if (base_dir.tryOpenFile(parsed) == nullptr)
+            return nullptr;
+        return capnp::SchemaFile::newFromDirectory(base_dir, kj::mv(parsed), import_path);
+    }
+
+    bool operator==(const capnp::SchemaFile & other) const override { return this == &other; }
+    bool operator!=(const capnp::SchemaFile & other) const override { return !operator==(other); }
+    [[nodiscard]] size_t hashCode() const override { return reinterpret_cast<uintptr_t>(this); }
+
+    void reportError(SourcePos start, SourcePos /*end*/, kj::StringPtr message) const override
+    {
+        kj::getExceptionCallback().onRecoverableException(
+            kj::Exception(kj::Exception::Type::FAILED, path.toString(), start.line, kj::heapString(message)));
+    }
+
+private:
+    const kj::ReadableDirectory & base_dir;
+    const kj::Path path;
+    const kj::ArrayPtr<const kj::ReadableDirectory * const> import_path;
+    const kj::String display_name;
+    const String content;
+};
+
 }
 
 capnp::StructSchema CapnProtoSchemaParser::getMessageSchema(const FormatSchemaInfo & schema_info)
@@ -189,7 +257,7 @@ capnp::StructSchema CapnProtoSchemaParser::getMessageSchema(const FormatSchemaIn
     /// Bounds the compiler's recursion over chains of declarations, which the text check cannot see.
     [[maybe_unused]] static const bool stack_check_installed = (capnp::compiler::setStackCheck(&checkStackSize), true);
 
-    checkCapnProtoSchemaNestingDepth(schema_info.schemaDirectory(), schema_info.schemaPath());
+    checkCapnProtoSchemaNestingDepth(schema_info.schemaDirectory(), schema_info.schemaPath(), schema_info.schemaContent());
 
     capnp::ParsedSchema schema;
     try
@@ -197,7 +265,10 @@ capnp::StructSchema CapnProtoSchemaParser::getMessageSchema(const FormatSchemaIn
         int fd = 0;
         KJ_SYSCALL(fd = open(schema_info.schemaDirectory().data(), O_RDONLY)); // NOLINT(bugprone-suspicious-semicolon)
         auto schema_dir = kj::newDiskDirectory(kj::OsFileHandle(fd));
-        schema = impl.parseFromDirectory(*schema_dir, kj::Path::parse(schema_info.schemaPath()), {});
+        if (const auto & content = schema_info.schemaContent())
+            schema = impl.parseFile(kj::heap<InMemorySchemaFile>(*schema_dir, kj::Path::parse(schema_info.schemaPath()), nullptr, *content));
+        else
+            schema = impl.parseFromDirectory(*schema_dir, kj::Path::parse(schema_info.schemaPath()), {});
     }
     catch (const kj::Exception & e)
     {

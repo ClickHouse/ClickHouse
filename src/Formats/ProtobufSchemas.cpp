@@ -4,7 +4,10 @@
 #    include <Formats/FormatSchemaInfo.h>
 #    include <Formats/ProtobufSchemas.h>
 #    include <google/protobuf/compiler/importer.h>
+#    include <google/protobuf/io/zero_copy_stream_impl_lite.h>
 #    include <Common/Exception.h>
+
+#    include <limits>
 
 
 namespace DB
@@ -27,12 +30,21 @@ void ProtobufSchemas::clear()
     importers.clear();
 }
 
-class ProtobufSchemas::ImporterWithSourceTree : public google::protobuf::compiler::MultiFileErrorCollector
+/// Serves the main schema file from `schema_content` when it is set, and everything else from disk.
+class ProtobufSchemas::ImporterWithSourceTree : public google::protobuf::compiler::MultiFileErrorCollector,
+                                                public google::protobuf::compiler::SourceTree
 {
 public:
-    explicit ImporterWithSourceTree(const String & schema_directory, const String & google_protos_path, WithEnvelope with_envelope_)
-        : importer(&disk_source_tree, this), with_envelope(with_envelope_)
+    ImporterWithSourceTree(
+        const String & schema_directory,
+        const String & google_protos_path,
+        WithEnvelope with_envelope_,
+        const String & main_schema_path_,
+        std::optional<String> schema_content_)
+        : main_schema_path(main_schema_path_), schema_content(std::move(schema_content_)), importer(this, this), with_envelope(with_envelope_)
     {
+        if (schema_content && schema_content->size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+            throw Exception(ErrorCodes::CANNOT_PARSE_PROTOBUF_SCHEMA, "The schema '{}' is too large", main_schema_path);
         disk_source_tree.MapPath("", schema_directory);
         disk_source_tree.MapPath("", google_protos_path);
     }
@@ -81,6 +93,16 @@ public:
     }
 
 private:
+    // Overrides google::protobuf::compiler::SourceTree:
+    google::protobuf::io::ZeroCopyInputStream * Open(absl::string_view filename) override
+    {
+        if (schema_content && filename == main_schema_path)
+            return new google::protobuf::io::ArrayInputStream(schema_content->data(), static_cast<int>(schema_content->size()));
+        return disk_source_tree.Open(filename);
+    }
+
+    std::string GetLastErrorMessage() override { return disk_source_tree.GetLastErrorMessage(); }
+
     // Overrides google::protobuf::compiler::MultiFileErrorCollector:
     void RecordError(absl::string_view filename, int line, int column, absl::string_view message) override
     {
@@ -94,6 +116,8 @@ private:
         };
     }
 
+    const String main_schema_path;
+    const std::optional<String> schema_content;
     google::protobuf::compiler::DiskSourceTree disk_source_tree;
     google::protobuf::compiler::Importer importer;
     const WithEnvelope with_envelope;
@@ -119,7 +143,8 @@ ProtobufSchemas::getMessageTypeForFormatSchema(const FormatSchemaInfo & info, Wi
     /// return a local importer without caching.
     if (info.isGenerated())
     {
-        auto import = std::make_shared<ImporterWithSourceTree>(info.schemaDirectory(), google_protos_path, with_envelope);
+        auto import = std::make_shared<ImporterWithSourceTree>(
+            info.schemaDirectory(), google_protos_path, with_envelope, info.schemaPath(), info.schemaContent());
         return DescriptorHolder(import, import->import(info.schemaPath(), info.messageName()));
     }
 
@@ -130,7 +155,8 @@ ProtobufSchemas::getMessageTypeForFormatSchema(const FormatSchemaInfo & info, Wi
         it = importers
                  .emplace(
                      key,
-                     std::make_shared<ImporterWithSourceTree>(info.schemaDirectory(), google_protos_path, with_envelope))
+                     std::make_shared<ImporterWithSourceTree>(
+                         info.schemaDirectory(), google_protos_path, with_envelope, info.schemaPath(), info.schemaContent()))
                  .first;
     auto * importer = it->second.get();
     return DescriptorHolder(it->second, importer->import(info.schemaPath(), info.messageName()));

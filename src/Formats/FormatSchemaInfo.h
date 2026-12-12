@@ -7,6 +7,7 @@
 #include <Common/Macros.h>
 
 #include <filesystem>
+#include <optional>
 
 namespace DB
 {
@@ -32,8 +33,6 @@ public:
         ContextPtr definer_context_ = nullptr);
     FormatSchemaInfo(const FormatSettings & settings, const String & format, bool require_message);
 
-    inline static const String CACHE_DIR_NAME = "__cache__";
-
     /// Returns path to the schema file.
     [[nodiscard]] const String & schemaPath() const { return schema_path; }
     [[nodiscard]] String absoluteSchemaPath() const { return schema_directory + schema_path; }
@@ -47,27 +46,25 @@ public:
     /// Returns whether this schema info is auto-generated.
     [[nodiscard]] bool isGenerated() const { return generated; }
 
+    /// The schema text for `format_schema_source` `string` and `query`, parsed by the importers instead of the file.
+    [[nodiscard]] const std::optional<String> & schemaContent() const { return schema_content; }
+
 private:
     void handleSchemaFile(
         const String & format_schema, const String & format, bool require_message, bool is_server, const String & format_schema_path);
     void verifySchemaFileName(const String & format_schema, bool require_message, fs::path & path);
-    void handleSchemaContent(const String & content, const String & format, bool is_server, const String & format_schema_path);
+    void handleSchemaContent(String content, const String & format, const String & format_schema_path);
     void handleSchemaSourceQuery(
-        const String & format_schema, const String & format, bool is_server, const String & format_schema_path, const ContextPtr & definer_context);
+        const String & format_schema, const String & format, const String & format_schema_path, const ContextPtr & definer_context);
     String querySchema(const String & query, const ContextPtr & query_context);
-    void storeSchemaOnDisk(const fs::path & file_path, const String & content);
     void processSchemaFile(fs::path path, const String & default_file_extension, bool is_server, const String & format_schema_path);
-
-    /// `key_salt` participates in the hash but not in the readable part of the name.
-    static String generateSchemaFileName(const String & hashing_content, const String & file_extention, const String & key_salt = "");
 
     String schema_path;
     String schema_directory;
     String message_name;
+    std::optional<String> schema_content;
 
     bool generated = false;
-
-    LoggerPtr log;
 };
 
 
