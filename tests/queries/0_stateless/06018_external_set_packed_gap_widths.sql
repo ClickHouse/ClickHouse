@@ -13,6 +13,8 @@
 SET max_bytes_before_external_set = 1;
 SET max_threads = 1;
 SET max_block_size = 65536;
+-- The ordinary build writes the set to disk while it reads the subquery, so that every probe reads its block.
+SET enable_adaptive_set = 0;
 
 -- Widths 17, 19, 21, 22, 24, 26, 27, 29 and 31, in nine full runs of 128 residuals: 3474 bytes of payload.
 WITH k AS

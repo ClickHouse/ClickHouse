@@ -256,6 +256,13 @@ inline constexpr bool set_method_has_string_keys<SetMethodString<TData>> = true;
 template <typename TData>
 inline constexpr bool set_method_has_string_keys<SetMethodFixedString<TData>> = true;
 
+/// Whether the keys of `Method` are the values of one `String` key column.
+template <typename Method>
+inline constexpr bool set_method_has_string_column_keys = false;
+
+template <typename TData>
+inline constexpr bool set_method_has_string_column_keys<SetMethodString<TData>> = true;
+
 /// Reads the keys of the table of `Method` into new columns of `key_types`, in batches, with
 /// `Method::insertKeyIntoColumns`: the key columns of the set, or one `UInt128` column with the hashes that
 /// the `hashed` method keeps. Packed keys can hold their columns in another order than the original one,

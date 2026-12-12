@@ -4342,6 +4342,14 @@ See [IN in external memory](/reference/statements/in#in-in-external-memory).
 )", 0, \
         {"26.11", 128_MiB, 128_MiB, "The setting was backported to 26.10."}, \
         {"26.10", 0, 128 * 1024 * 1024, "New setting to limit the memory of the cache of blocks that a set of `IN` on disk keeps, so that its lookups do not read the same blocks from the disk again."}) \
+    DECLARE(Bool, enable_adaptive_set, true, R"(
+Builds the set of `IN` with a subquery on all the threads that read the subquery, instead of on one thread. Once all
+threads have finished reading, they build the set together and choose its form for fast probing: a bitmap when the
+keys are dense numbers, and otherwise a hash table, which a large set splits into cache-sized partitions. When a set
+does not fit within `max_bytes_before_external_set`, it is written to disk, and the threads share that work too: each
+thread sorts its own keys before they are written. If the setting is turned off, every set is built on one thread.
+)", 0, \
+        {"26.12", false, true, "New setting to build the set of `IN` with a subquery on all the threads that read the subquery."}) \
     \
     DECLARE(UInt64, max_result_rows, 0, R"(
 Limits the number of rows in the result. Also checked for subqueries, and on remote servers when running parts of a distributed query.
@@ -4913,7 +4921,7 @@ Possible values:
 - Any positive integer. Recommended range of values: \[1000, 100000\].
 )", 0) \
     DECLARE(UInt64ZeroOrAtLeastTwo, max_external_merge_fan_in, 64, R"(
-Limits the number of temporary files merged simultaneously for external sorting, including sorting for `full_sorting_merge` joins, external `DISTINCT` and external `LIMIT BY`. Any remaining in-memory run joins only the final merge and does not count toward this limit. Larger collections are reduced through intermediate merges on disk, which combine the smallest files first to minimize the amount of data rewritten.
+Limits the number of temporary files merged simultaneously for external sorting, including sorting for `full_sorting_merge` joins, external `DISTINCT`, external `LIMIT BY` and the sets of `IN` that spill to disk. A set of `IN` reads files whose keys do not overlap one after another, so they count as one file: a set whose keys arrive in order needs no intermediate merges. Any remaining in-memory run joins only the final merge and does not count toward this limit. Larger collections are reduced through intermediate merges on disk, which combine the smallest files first to minimize the amount of data rewritten.
 
 Smaller nonzero values reduce the number of active readers but can require more disk I/O. This setting does not change the spill threshold or bound total query memory.
 
@@ -8007,7 +8015,7 @@ Enable independent `LIMIT BY` evaluation per partition on separate threads when 
 )", 0, \
         {"26.6", false, true, "New setting to enable independent per-partition evaluation of `LIMIT BY` when the partition expression is a deterministic function of the `LIMIT BY` columns."}) \
     DECLARE(Bool, allow_creating_set_partitions_independently, true, R"(
-Enable parallel per-partition pre-deduplication of the subquery result when building the set for `IN (subquery)`, when the partition expression of the subquery's `MergeTree` table is a deterministic function of the subquery output columns. Each partition is read through a separate stream and deduplicated independently, so the single set-filling transform only hashes unique rows. Not applied with `FINAL`, parallel replicas, or `GLOBAL IN`. The optimization requests the per-partition read itself only when the data has more than one partition and the largest partition holds at most twice the rows of the average partition (see [force_creating_set_partitions_independently](#force_creating_set_partitions_independently) to bypass the skew check); when the streams are already partition-disjoint because another per-partition feature split them (for example per-partition `LIMIT BY`), the pre-deduplication is applied regardless, since the read layout is already fixed. While the set is being built, the per-stream deduplication tables together hold roughly one extra copy of the unique keys.
+Enable parallel per-partition pre-deduplication of the subquery result when building the set for `IN (subquery)`, when the partition expression of the subquery's `MergeTree` table is a deterministic function of the subquery output columns. Each partition is read through a separate stream and deduplicated independently, so the single set-filling transform only hashes unique rows. Not applied with `FINAL`, parallel replicas, or `GLOBAL IN`, nor to a set that [enable_adaptive_set](#enable_adaptive_set) builds on all threads, because those threads drop repeated keys on their own. The optimization requests the per-partition read itself only when the data has more than one partition and the largest partition holds at most twice the rows of the average partition (see [force_creating_set_partitions_independently](#force_creating_set_partitions_independently) to bypass the skew check); when the streams are already partition-disjoint because another per-partition feature split them (for example per-partition `LIMIT BY`), the pre-deduplication is applied regardless, since the read layout is already fixed. While the set is being built, the per-stream deduplication tables together hold roughly one extra copy of the unique keys.
 )", 0, \
         {"26.8", false, true, "New setting to enable parallel per-partition pre-deduplication of the subquery result when building the set for `IN (subquery)`, when the partition expression is a deterministic function of the subquery output columns."}) \
     DECLARE(Bool, force_creating_set_partitions_independently, false, R"(

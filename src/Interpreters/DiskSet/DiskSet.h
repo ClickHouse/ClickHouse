@@ -32,4 +32,7 @@ public:
 template <typename Key>
 size_t estimateDiskSetMemory(size_t keys, size_t max_bytes_for_bloom_filter);
 
+/// Returns `estimateDiskSetMemory<Key>` for the unsigned integer `Key` of `key_bytes` bytes.
+size_t estimateDiskSetMemory(size_t key_bytes, size_t keys, size_t max_bytes_for_bloom_filter);
+
 }

@@ -26,9 +26,27 @@ public:
     /// Whether `buildRange` hashes the rows in batches, rather than with `build` for each row.
     [[nodiscard]] bool hashesRowsInBatches() const { return layout != Layout::PerRow; }
 
-    /// Sets `skip[i]` for the rows [begin, end) whose hashed bytes are those of the last row before them that is not
-    /// skipped, so that their `build` is that of this row. Requires `hashesRowsInBatches`.
-    void markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const;
+    /// Marks in `skip` the rows [begin + 1, end) whose hashed bytes are those of the row before them, unless `skip`
+    /// marks one of the two, so that their `build` is that of the row before them. `skip` is indexed by the row.
+    /// Requires `hashesRowsInBatches`. Returns the number of rows that it marked.
+    size_t markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const;
+
+    /// Sets `keys[i]` to `build(begin + rows[i])` for `i` in [0, num_rows).
+    void buildListedRows(size_t begin, const UInt32 * rows, size_t num_rows, UInt128 * __restrict keys);
+
+    /// A column whose `updateHashWithValue` hashes `size` bytes at `data + row * size`, or, when `offsets` is not
+    /// nullptr, a `String` column with these chars and offsets. With `null_map`, it is the nested column of a `Nullable`.
+    struct Part
+    {
+        const UInt8 * data = nullptr;
+        size_t size = 0;
+        const IColumn::Offset * offsets = nullptr;
+        const UInt8 * null_map = nullptr;
+    };
+
+    /// Appends the parts of `column`: where the bytes that `hash128` hashes for each row are. Returns false if these
+    /// bytes are not stored as they are hashed, so that `buildRange` cannot copy them.
+    static bool addParts(const IColumn & column, std::vector<Part> & parts);
 
 private:
     enum class Layout : uint8_t
@@ -43,18 +61,6 @@ private:
         PerRow,
     };
 
-    /// A column whose `updateHashWithValue` hashes `size` bytes at `data + row * size`, or, when `offsets` is not
-    /// nullptr, a `String` column with these chars and offsets. With `null_map`, it is the nested column of a `Nullable`.
-    struct Part
-    {
-        const UInt8 * data = nullptr;
-        size_t size = 0;
-        const IColumn::Offset * offsets = nullptr;
-        const UInt8 * null_map = nullptr;
-    };
-
-    /// Appends the parts of `column`. Returns false if `buildRange` cannot copy the bytes that `hash128` hashes for it.
-    static bool addParts(const IColumn & column, std::vector<Part> & parts);
     /// These set `keys[i]` to `build(row_at(i))` for `i` in [0, num_rows), for at most 256 rows.
     template <typename RowAt>
     void buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys);

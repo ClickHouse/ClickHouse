@@ -141,3 +141,16 @@ inline void unalignedStoreBigEndian(void * address,
 {
     unalignedStoreEndian<std::endian::big>(address, src);
 }
+
+/// Stores the `size` least significant bytes of `src`, at most `sizeof(T)`, in big-endian order: the reverse
+/// of `unalignedLoadBigEndian` with a size.
+template <typename T>
+inline void unalignedStoreBigEndian(void * address,
+    const typename std::enable_if<true, T>::type & src, size_t size)
+{
+    static_assert(std::is_trivially_copyable_v<T>);
+    if constexpr (std::endian::native == std::endian::big)
+        memcpy(address, reinterpret_cast<const char *>(&src) + sizeof(src) - size, size);
+    else
+        reverseMemcpy(address, &src, size);
+}

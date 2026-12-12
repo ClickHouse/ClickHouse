@@ -1588,6 +1588,15 @@ public:
             resize(num_elements);
     }
 
+    /// Grows the buffer to `num_cells` cells, rounded up to a power of two, whatever the load factor of the
+    /// grower. A larger buffer stays as it is. The caller passes at least two cells: `setBufSize` takes the
+    /// logarithm of `num_cells - 1`.
+    void reserveCells(size_t num_cells)
+    {
+        chassert(num_cells >= 2);
+        resize(0, num_cells);
+    }
+
     /// Insert a value. In the case of any more complex values, it is better to use the `emplace` function.
     std::pair<LookupResult, bool> ALWAYS_INLINE insert(const value_type & x)
     {

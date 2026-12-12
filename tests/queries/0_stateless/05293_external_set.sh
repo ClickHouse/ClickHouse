@@ -14,7 +14,7 @@ run()
 {
     local name="$1"
     shift
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" "$@"
+    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --enable_adaptive_set 0 "$@"
 }
 
 cat > "${LOCAL_DIR}/query-log.yaml" <<'YAML'

@@ -17,7 +17,7 @@ trap 'rm -rf "${LOCAL_DIR}"' EXIT
 # the set on disk is complete. So the set spills while it is used before query memory alone exceeds the
 # threshold. The test prints the result of the query and whether query memory was below the threshold when the
 # set spilled while it was used.
-${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --max_bytes_before_external_set 92274688 --max_bytes_ratio_before_external_set 0 \
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --enable_adaptive_set 0 --max_bytes_before_external_set 92274688 --max_bytes_ratio_before_external_set 0 \
     --max_untracked_memory 0 --max_block_size 1024 --max_threads 1 --send_logs_level trace --query "
     SELECT count(), sum(length(s)) FROM
     (

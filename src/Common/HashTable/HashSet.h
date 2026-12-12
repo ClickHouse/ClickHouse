@@ -5,9 +5,13 @@
 #include <Common/HashTable/HashTableAllocator.h>
 #include <Common/HashTable/Prefetching.h>
 #include <Common/HashTable/TwoLevelHashTable.h>
+#include <Common/PODArray.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/VarInt.h>
+
+#include <algorithm>
+#include <span>
 
 namespace DB
 {
@@ -93,10 +97,90 @@ public:
     /// Call func(const Key &) for each set element. `HashMapTable::forEachValue` passes the mapped value
     /// too; a set has none, so a caller that works over both takes it as a parameter pack.
     template <typename Func>
-    void forEachValue(Func && func)
+    void forEachValue(Func && func) const
     {
-        for (auto & cell : *this)
+        for (const auto & cell : *this)
             func(cell.getKey());
+    }
+
+    /// Sets `found[i]` to whether the set has `keys[i]`. How full the table is decides the loop:
+    /// - At most a quarter full, as a table with several cells per key is: almost every lookup ends at the home
+    ///   cell, whether it finds the key or not, so the branch of `has` predicts well, and each key gets `has`.
+    /// - Fuller: chains are longer and miss the cache more often. While a key is looked up, the cell of the key
+    ///   `prefetch_distance` places ahead is prefetched, so the cache misses of that many lookups overlap. One
+    ///   branch tests the home cell and the next one, and the answer is the comparison with the key: no branch
+    ///   guesses whether the key is found, which is mispredicted when found and absent keys mix.
+    void containsBatch(std::span<const Key> keys, std::span<UInt8> found) const
+    {
+        chassert(found.size() == keys.size());
+        if (this->size() * 4 <= this->getBufferSizeInCells())
+        {
+            UInt8 * __restrict result = found.data();
+            for (size_t i = 0; i < keys.size(); ++i)
+                result[i] = this->has(keys[i]);
+            return;
+        }
+
+        constexpr size_t prefetch_distance = 16;
+        const size_t num_keys = keys.size();
+        const Key * __restrict data = keys.data();
+        UInt8 * __restrict result = found.data();
+        const Cell * cells = this->buf;
+        const Grower local_grower = this->grower;
+        const bool has_zero = this->hasZero();
+
+        const auto look_up = [&](size_t i, size_t hash_value) ALWAYS_INLINE
+        {
+            const Key key = data[i];
+            if (Cell::isZero(key, *this)) [[unlikely]]
+            {
+                result[i] = has_zero;
+                return;
+            }
+
+            /// A key is never stored behind an empty cell of its chain, so an empty home cell, or an empty next
+            /// cell without the key in the home cell, ends the lookup.
+            const size_t place = local_grower.place(hash_value);
+            const Cell & first = cells[place];
+            const Cell & second = cells[local_grower.next(place)];
+            const UInt8 in_first_two = UInt8(first.keyEquals(key, hash_value, *this)) | UInt8(second.keyEquals(key, hash_value, *this));
+            if (__builtin_unpredictable(in_first_two | UInt8(first.isZero(*this)) | UInt8(second.isZero(*this))))
+            {
+                result[i] = in_first_two;
+                return;
+            }
+
+            result[i] = !cells[this->findCell(key, hash_value, local_grower.next(local_grower.next(place)))].isZero(*this);
+        };
+
+        DB::forEachWithPrefetch<prefetch_distance>(
+            num_keys,
+            [&](size_t i) ALWAYS_INLINE { return this->hash(data[i]); },
+            [&](size_t hash_value) ALWAYS_INLINE { DB::prefetchAddress(&cells[local_grower.place(hash_value)]); },
+            look_up);
+    }
+
+    /// Appends the keys of the set to `keys`, each once. The cells are compacted without a branch per cell:
+    /// every cell is stored at the end of `keys`, and the end moves on only past a key. A branch on the empty
+    /// cells, as an iterator takes, is mispredicted for a large share of the cells of a table that is about
+    /// half full, which makes a pass over such a table several times slower.
+    void appendKeysTo(DB::PaddedPODArray<Key> & keys) const
+    {
+        const size_t old_size = keys.size();
+
+        /// One element more than the keys, for the store of an empty cell after the last key.
+        keys.resize(old_size + this->size() + 1);
+        Key * end = keys.data() + old_size;
+        if (this->hasZero())
+            *end++ = this->zeroValue()->getKey();
+        const Cell * cells = this->buf;
+        const size_t num_cells = this->grower.bufSize();
+        for (size_t i = 0; i < num_cells; ++i)
+        {
+            *end = cells[i].getKey();
+            end += !cells[i].isZero(*this);
+        }
+        keys.resize_assume_reserved(end - keys.data());
     }
 
     /// A set has no mapped values, so this visits nothing and `func` is never called. "Iterate the mapped

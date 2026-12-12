@@ -15,6 +15,8 @@ SET max_rows_to_group_by = 0;
 SET max_rows_to_sort = 0;
 SET max_bytes_to_sort = 0;
 SET optimize_use_implicit_projections = 0;
+-- The per-partition build of a set is an optimization of its ordinary build.
+SET enable_adaptive_set = 0;
 
 -- { echo }
 

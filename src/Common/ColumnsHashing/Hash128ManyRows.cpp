@@ -247,11 +247,11 @@ void Hash128ManyRows::buildRange(size_t begin, size_t end, UInt128 * __restrict 
 #endif
 }
 
-void Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const
+size_t Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const
 {
     chassert(hashesRowsInBatches());
     if (end - begin < 2)
-        return;
+        return 0;
 
     /// `repeated[i]`: row `begin + i` has the bytes that `hash128` hashes for row `begin + i - 1`. Each part is compared for
     /// all the rows, so that the loops over fixed-size values vectorize.
@@ -317,8 +317,14 @@ void Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) c
 
     /// A row that repeats the previous one has its hash, unless the previous one is skipped by the caller: then the row is
     /// hashed, which costs only the hashing. From the last row down, so that `skip[row - 1]` is the caller's.
+    size_t marked = 0;
     for (size_t row = end - 1; row > begin; --row)
-        skip[row] |= same[row] & !skip[row - 1];
+    {
+        const UInt8 repeats = same[row] & !skip[row - 1] & !skip[row];
+        skip[row] |= repeats;
+        marked += repeats;
+    }
+    return marked;
 }
 
 template <typename RowAt>
@@ -417,6 +423,30 @@ void Hash128ManyRows::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restr
         sipHash128PaddedStrings(reinterpret_cast<const char *>(buffer.data()), offsets, count, keys + first);
         first += count;
     }
+}
+
+void Hash128ManyRows::buildListedRows(size_t begin, const UInt32 * rows, size_t num_rows, UInt128 * __restrict keys)
+{
+    if (layout == Layout::PerRow)
+    {
+        for (size_t i = 0; i < num_rows; ++i)
+            keys[i] = build(begin + rows[i]);
+        return;
+    }
+    for (size_t chunk_begin = 0; chunk_begin < num_rows; chunk_begin += chunk_rows)
+    {
+        const size_t chunk_size = std::min(chunk_rows, num_rows - chunk_begin);
+        auto row_at = [&](size_t i) { return begin + rows[chunk_begin + i]; };
+        if (layout == Layout::Rows)
+            buildRows(row_at, chunk_size, keys + chunk_begin);
+        else
+            buildFixedRows(row_at, chunk_size, keys + chunk_begin);
+    }
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    for (size_t i = 0; i < num_rows; ++i)
+        chassert(keys[i] == build(begin + rows[i]));
+#endif
 }
 
 Hash128InOrder::Hash128InOrder(const ColumnRawPtrs & key_columns, size_t end_, const UInt8 * skip_)

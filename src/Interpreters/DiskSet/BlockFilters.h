@@ -39,6 +39,9 @@ public:
 
         [[nodiscard]] size_t getCount() const { return counter.size(); }
 
+        /// Adds the keys that `other` counted.
+        void merge(const DistinctKeyCounter & other) { counter.merge(other.counter); }
+
     private:
         HyperLogLogCounter<20, UInt64, TrivialHash, UInt64> counter;
     };

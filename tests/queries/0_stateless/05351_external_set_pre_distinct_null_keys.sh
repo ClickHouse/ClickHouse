@@ -28,7 +28,7 @@ run_case()
     local subquery="$7"
     local settings="${8:-}"
     local in="SELECT count() FROM numbers(100) WHERE ${probe} IN (SELECT ${subquery} FROM t)"
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --max_threads 4 --force_creating_set_partitions_independently 1 \
+    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --max_threads 4 --force_creating_set_partitions_independently 1 --enable_adaptive_set 0 \
         --max_bytes_before_external_set "${threshold}" --max_bytes_ratio_before_external_set 0 ${settings} --multiquery <<SQL
 CREATE TABLE t (${columns}) ENGINE = MergeTree PARTITION BY ${partition} ORDER BY tuple() SETTINGS allow_nullable_key = 1;
 INSERT INTO t SELECT ${values} FROM numbers(1000);

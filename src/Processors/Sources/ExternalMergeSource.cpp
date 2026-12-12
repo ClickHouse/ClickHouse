@@ -173,10 +173,8 @@ ExternalMergeSource::MergeSelection ExternalMergeSource::selectMergeGroup() cons
         if (runs.size() < 2)
             continue;
 
-        /// Merging several files into one reduces the file count by one less than the input count.
-        /// Select only enough files to reach the cap, subject to the reader limit and group size.
-        /// For example, 65 files at a cap of 64 need only a two-input merge.
-        const size_t num_inputs = std::min({max_fan_in, num_files - max_fan_in + 1, runs.size()});
+        /// Only enough files to reach the cap, subject to the group size.
+        const size_t num_inputs = std::min(countIntermediateMergeInputs(num_files, max_fan_in), runs.size());
 
         /// Groups can remove different numbers of files in one merge. Compare compressed input bytes
         /// per file removed to favor inexpensive reductions without predicting output compression or

@@ -59,6 +59,10 @@ public:
     /// Call specified callback on each pair (row, index) in the specified range.
     void callForIndexes(std::function<void(size_t, size_t)> && callback, size_t start, size_t end) const;
 
+    /// Returns the filter of the rows of indexed data of `indexed_data_size` rows that the indexes reference,
+    /// or nullopt when they reference every row.
+    [[nodiscard]] std::optional<IColumn::Filter> buildUsedRowsFilter(size_t indexed_data_size) const;
+
     /// Remove all rows in the indexed data that are not reverenced in the indexes and adjust remaining indexes after it.
     /// Returns filtered indexed data where all rows are referenced in the indexes.
     ColumnPtr removeUnusedRowsInIndexedData(const ColumnPtr & indexed_data);
@@ -108,7 +112,6 @@ private:
     template <typename IndexType>
     void convertIndexes();
 
-    [[nodiscard]] std::optional<IColumn::Filter> buildUsedRowsFilter(size_t indexed_data_size) const;
     size_t compactIndexes(IColumn::FilterView filter, size_t indexed_data_size);
 
     IColumn::WrappedPtr indexes;

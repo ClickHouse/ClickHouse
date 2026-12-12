@@ -30,6 +30,7 @@
 #include <Interpreters/DiskSet/DiskSet.h>
 #include <Interpreters/DiskSet/Builder.h>
 #include <Interpreters/DiskSet/Keys.h>
+#include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -47,6 +48,8 @@
 #include <base/range.h>
 #include <base/sort.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+
+#include <algorithm>
 
 
 namespace ProfileEvents
@@ -76,7 +79,7 @@ Set::~Set() = default;
 
 bool Set::hasExplicitSetElements() const
 {
-    return fill_set_elements || (!set_elements.empty() && set_elements.front()->size() == data->getTotalRowCount());
+    return fill_set_elements;
 }
 
 void Set::setSpillSettings(SetSpillSettings spill_settings_)
@@ -101,17 +104,17 @@ void Set::finishInsert()
 
 ProcessorMemoryStats Set::getMemoryStatsUnlocked() const
 {
-    if (!spill_settings.tmp_data || !data || data->empty() || !data->getTotalRowCount()
-        || spill_after_build_started.load())
+    const bool has_keys_in_memory = adaptive_set ? adaptive_set->isInMemory() : data && !data->empty();
+    if (!spill_settings.tmp_data || !has_keys_in_memory || !getKeysInMemoryCount() || spill_after_build_started.load())
         return {};
 
     ProcessorMemoryStats stats;
-    stats.spillable_memory_bytes = data->getTotalByteCount();
+    stats.spillable_memory_bytes = getKeysInMemoryBytes();
     stats.need_reserved_memory_bytes = estimateMemoryToSpill(/*requested=*/ true);
 
-    /// A built set writes its disk set while lookups keep reading the table, so the directory and the Bloom
-    /// filters of the disk set take memory besides the table until the disk set replaces it. A set that
-    /// spills while it is built frees the table first and creates them only when it finishes.
+    /// A built set writes its disk set while lookups keep reading the keys in memory, so the directory and the
+    /// Bloom filters of the disk set take memory besides the keys until the disk set replaces them. A set
+    /// that spills while it is built frees its keys in memory first and creates them only when it finishes.
     if (isCreated())
         stats.need_reserved_memory_bytes += estimateMemoryOfDiskSet();
     return stats;
@@ -140,16 +143,31 @@ size_t Set::spill(size_t /*at_least_bytes*/)
     return bytes;
 }
 
-bool Set::isLargeEnoughToSpill() const
+bool Set::isLargeEnoughToSpill(size_t bytes_in_memory) const
 {
-    return data->getTotalByteCount() >= DiskSetBuilder::getMinBytesInRun(spill_settings.max_bytes_before_external_set);
+    return bytes_in_memory >= DiskSetBuilder::getMinBytesInRun(spill_settings.max_bytes_before_external_set);
+}
+
+bool Set::checkSizeLimits(size_t rows, size_t bytes) const
+{
+    return limits.check(rows, bytes, "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
+}
+
+size_t Set::getKeysInMemoryCount() const
+{
+    return adaptive_set ? adaptive_set->getTotalRowCount() : data->getTotalRowCount();
+}
+
+size_t Set::getKeysInMemoryBytes() const
+{
+    return adaptive_set ? adaptive_set->allocatedBytes() : data->getTotalByteCount();
 }
 
 bool Set::isSpillNeededBeforeInsert(const ColumnRawPtrs & key_columns, size_t rows) const
 {
     const size_t threshold = spill_settings.max_bytes_before_external_set;
 
-    if (!threshold || !isLargeEnoughToSpill())
+    if (!threshold || !isLargeEnoughToSpill(getKeysInMemoryBytes()))
         return false;
 
     /// Query accounting can briefly become negative while a concurrent free saturates its counter.
@@ -187,8 +205,7 @@ void Set::spillWhileBuilding(std::string_view reason, bool requested)
     /// `fill_set_elements` mainly serves index analysis. Since the set itself has to be spilled, it is safe
     /// to assume that its elements would not fit in memory for index analysis later either. Index analysis
     /// could possibly work on disk, but this is not implemented yet.
-    fill_set_elements = false;
-    set_elements.clear();
+    dropSetElements();
 
     data->callOnMethod([&]<typename Method>(const Method & method)
     {
@@ -202,20 +219,29 @@ void Set::spillWhileBuilding(std::string_view reason, bool requested)
 
 bool Set::isSpillNeeded() const
 {
-    return spill_settings.max_bytes_before_external_set
-        && getCurrentQueryMemoryUsage() > static_cast<Int64>(spill_settings.max_bytes_before_external_set)
-        && isLargeEnoughToSpill();
+    return isSpillNeededFor(getKeysInMemoryBytes());
+}
+
+bool Set::isSpillNeededFor(size_t bytes_in_memory, size_t growth_bytes) const
+{
+    const size_t threshold = spill_settings.max_bytes_before_external_set;
+    return threshold && isLargeEnoughToSpill(bytes_in_memory)
+        && getCurrentQueryMemoryUsage() + static_cast<Int64>(growth_bytes) > static_cast<Int64>(threshold);
 }
 
 bool Set::isSpillNeededAfterBuild() const
 {
-    return spill_settings.max_bytes_before_external_set && isLargeEnoughToSpill()
-        && getCurrentQueryMemoryUsage() + static_cast<Int64>(estimateMemoryOfDiskSet())
-        > static_cast<Int64>(spill_settings.max_bytes_before_external_set);
+    /// `execute` asks for every chunk, so the sizes are computed only when the set has a threshold.
+    return spill_settings.max_bytes_before_external_set
+        && !spill_after_build_started.load(std::memory_order_relaxed) && isSpillNeededFor(getKeysInMemoryBytes(), estimateMemoryOfDiskSet());
 }
 
 size_t Set::estimateMemoryOfDiskSet() const
 {
+    if (adaptive_set)
+        return estimateDiskSetMemory(
+            adaptive_set->getKeyBytes(), adaptive_set->getTotalRowCount(), spill_settings.max_bytes_for_bloom_filter);
+
     return data->callOnMethod(
         [&]<typename Method>(const Method &)
         { return estimateDiskSetMemory<DiskSetKey<Method>>(data->getTotalRowCount(), spill_settings.max_bytes_for_bloom_filter); });
@@ -229,34 +255,49 @@ size_t Set::spillAfterBuild(std::string_view reason, bool requested) const
     size_t bytes = 0;
     std::unique_ptr<DiskSet> new_disk_set;
     ComputeDiskSetKeys new_compute_disk_set_keys = nullptr;
+    std::unique_ptr<AdaptiveSet> new_adaptive_set;
     {
-        /// The table does not change after the build, so other lookups keep reading it while its keys are
-        /// written.
+        /// The keys do not change after the build, so other lookups keep reading them while they are written.
         std::shared_lock lock(rwlock);
 
-        /// Only the lookup that started the spill replaces the table, so the table is still in memory here.
-        chassert(data && !disk_set);
-        bytes = data->getTotalByteCount();
+        /// Only the lookup that started the spill replaces the keys in memory, so they are still there.
+        chassert(adaptive_set ? adaptive_set->isInMemory() : data && !disk_set);
+        bytes = getKeysInMemoryBytes();
         logSpill("while it is used", reason);
 
-        data->callOnMethod([&]<typename Method>(const Method & method)
+        /// The keys are final, so the builder applies no size limits and keeps all of them.
+        if (adaptive_set)
         {
-            /// The keys are final, so the builder applies no size limits and keeps all of them.
-            new_disk_set = createDiskSetBuilderWithKeys(method, SizeLimits{}, requested)->finish();
-            new_compute_disk_set_keys = computeDiskSetKeys<Method>;
-        });
+            const auto builder = createDiskSetBuilderWithLimits(
+                adaptive_set->getKeyBytes(), adaptive_set->hasFixedSizeKeys(), SizeLimits{}, requested);
+            new_adaptive_set = adaptive_set->spill(*builder, spill_settings.max_block_size);
+        }
+        else
+        {
+            data->callOnMethod([&]<typename Method>(const Method & method)
+            {
+                new_disk_set = createDiskSetBuilderWithKeys(method, SizeLimits{}, requested)->finish();
+                new_compute_disk_set_keys = computeDiskSetKeys<Method>;
+            });
+        }
     }
 
-    /// It is freed when the function returns, after the lock is released, so the lookups waiting for the lock
-    /// do not also wait for the table to be freed.
+    /// They are freed when the function returns, after the lock is released, so the lookups waiting for the
+    /// lock do not also wait for the keys in memory to be freed.
     std::unique_ptr<SetVariants> table;
+    std::unique_ptr<AdaptiveSet> adaptive_set_in_memory;
     {
         /// The exclusive lock waits for the lookups in progress, which hold the shared lock for one chunk
         /// each.
         std::lock_guard lock(rwlock);
-        compute_disk_set_keys = new_compute_disk_set_keys;
-        disk_set = std::move(new_disk_set);
-        table = std::move(data);
+        if (new_adaptive_set)
+            adaptive_set_in_memory = std::exchange(adaptive_set, std::move(new_adaptive_set));
+        else
+        {
+            compute_disk_set_keys = new_compute_disk_set_keys;
+            disk_set = std::move(new_disk_set);
+            table = std::move(data);
+        }
     }
     ProfileEvents::increment(ProfileEvents::SetsSpilledToDisk);
     return bytes;
@@ -268,8 +309,8 @@ void Set::logSpill(std::string_view stage, std::string_view reason) const
         "(keys in memory: {}, set memory: {}, query memory: {}, spill threshold: {})",
         stage,
         reason,
-        data->getTotalRowCount(),
-        formatReadableSizeWithBinarySuffix(data->getTotalByteCount()),
+        getKeysInMemoryCount(),
+        formatReadableSizeWithBinarySuffix(getKeysInMemoryBytes()),
         formatReadableSizeWithBinarySuffix(std::max<Int64>(0, getCurrentQueryMemoryUsage())),
         formatReadableSizeWithBinarySuffix(spill_settings.max_bytes_before_external_set));
 }
@@ -281,6 +322,9 @@ size_t Set::getBuilderSpillThreshold(bool requested) const
 
 size_t Set::estimateMemoryToSpill(bool requested) const
 {
+    if (adaptive_set)
+        return estimateMemoryToSpillKeys(adaptive_set->getKeyBytes(), requested);
+
     const size_t buffer_size = spill_settings.tmp_data->getSettings().buffer_size;
     return data->callOnMethod(
         [&]<typename Method>(const Method &)
@@ -292,9 +336,22 @@ size_t Set::estimateMemoryToSpill(bool requested) const
         });
 }
 
-template <typename Method>
-std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithKeys(
-    const Method & method, const SizeLimits & builder_limits, bool requested) const
+size_t Set::estimateMemoryToSpillKeys(size_t key_bytes, bool requested) const
+{
+    /// The keys reach the builder in columns of `max_block_size` integers, which it takes as they are.
+    return spill_settings.max_block_size * key_bytes
+        + DiskSetBuilder::estimateMemoryToWriteRun(
+            getBuilderSpillThreshold(requested), spill_settings.max_block_size, key_bytes,
+            spill_settings.tmp_data->getSettings().buffer_size);
+}
+
+std::unique_ptr<DiskSetBuilder> Set::createEmptyDiskSetBuilder(size_t key_bytes, bool fixed_size_keys, bool requested) const
+{
+    return createDiskSetBuilderWithLimits(key_bytes, fixed_size_keys, limits, requested);
+}
+
+std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithLimits(
+    size_t key_bytes, bool fixed_size_keys, const SizeLimits & builder_limits, bool requested) const
 {
     /// The runs of the external sort of a set use `temporary_files_codec`, as other external sorts do, while
     /// the file of the set is never compressed (see `DiskSetImpl::createFileScope`). For sets of numbers,
@@ -305,39 +362,64 @@ std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithKeys(
     /// only about 6% of their runs and makes the queries that build such sets about 12% slower. So the runs
     /// of such a set are written uncompressed, whatever `temporary_files_codec` is.
     TemporaryDataOnDiskScopePtr tmp_data = spill_settings.tmp_data;
-    if constexpr (!set_method_has_fixed_size_keys<Method>)
+    if (!fixed_size_keys)
         tmp_data = tmp_data->childScope(tmp_data->getSettings().metrics, /*buffer_size_=*/0, "NONE");
 
-    auto builder = createDiskSetBuilder<DiskSetKey<Method>>(
+    return createDiskSetBuilder(
+        key_bytes,
         std::move(tmp_data),
         builder_limits,
         getBuilderSpillThreshold(requested),
         spill_settings.max_block_size,
         spill_settings.min_free_disk_space,
+        spill_settings.max_merge_fan_in,
         spill_settings.max_bytes_for_bloom_filter,
         spill_settings.max_bytes_for_cache,
         spill_settings.process_list_element);
+}
 
+template <typename Method>
+std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithKeys(
+    const Method & method, const SizeLimits & builder_limits, bool requested) const
+{
+    auto builder = createDiskSetBuilderWithLimits(
+        sizeof(DiskSetKey<Method>), set_method_has_fixed_size_keys<Method>, builder_limits, requested);
     computeDiskSetKeysOfTable(method, data_types, key_sizes, spill_settings.max_block_size, [&](ColumnPtr keys)
     {
         builder->add(std::move(keys));
     });
-
     return builder;
+}
+
+/// Turns `vec_res`, which tells for each row whether the set has its key, into the result of `Set::execute`:
+/// a row of `non_members` is never in the set, and `negative` inverts the result.
+static void finishLookup(ColumnUInt8::Container & vec_res, std::optional<NullMapView> non_members, bool negative)
+{
+    /// Keys with a `NULL` component are not in the set, as in `executeImplCase`. The loops read through local
+    /// pointers: a store of a byte could change the pointer inside a column, so the compiler would load it
+    /// again for every row and not vectorize the loop.
+    UInt8 * __restrict result = vec_res.data();
+    const size_t rows = vec_res.size();
+    if (non_members)
+    {
+        const UInt8 * __restrict excluded = non_members->data();
+        for (size_t row = 0; row < rows; ++row)
+            result[row] = negative ^ (result[row] & !excluded[row]);
+    }
+    else
+    {
+        for (size_t row = 0; row < rows; ++row)
+            result[row] = negative ^ result[row];
+    }
 }
 
 void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const
 {
     const size_t rows = vec_res.size();
     auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/std::nullopt);
-
     disk_set->containsBatch(*keys, {vec_res.data(), rows});
-
-    /// Keys with a `NULL` component are not in the set, as in `executeImplCase`.
-    for (size_t row = 0; row < rows; ++row)
-        vec_res[row] = negative ^ (vec_res[row] && !(null_map && (*null_map)[row]));
+    finishLookup(vec_res, null_map, negative);
 }
-
 
 template <typename Method>
 size_t NO_INLINE Set::insertFromBlockImpl(
@@ -539,11 +621,7 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
     if (inserted && fill_set_elements)
     {
         if (max_elements_to_fill && max_elements_to_fill < data->getTotalRowCount())
-        {
-            /// Drop filled elementes
-            fill_set_elements = false;
-            set_elements.clear();
-        }
+            dropSetElements();
         else
         {
             appendSetElements(holder);
@@ -566,27 +644,9 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
     if (data && data->empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Method Set::setHeader must be called before Set::insertFromBlock");
 
-    holder.key_columns.reserve(keys_size);
-    holder.materialized_columns.reserve(keys_size);
-
-    /// Remember the columns we will work with
-    for (size_t i = 0; i < keys_size; ++i)
-    {
-        holder.materialized_columns.emplace_back(recursiveRemoveLowCardinality(columns.at(i)->convertToFullIfWrapped()));
-        holder.key_columns.emplace_back(holder.materialized_columns.back().get());
-    }
-
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    replaceNegativeZeros(holder.key_columns, holder.materialized_columns);
-
-    size_t rows = columns.at(0)->size();
+    const std::optional<NullMapView> null_map = prepareKeyColumns(columns, holder);
+    const size_t rows = columns.at(0)->size();
     rows_taken = rows;
-
-    /// We will insert to the Set only keys, where all components are not NULL.
-    std::optional<NullMapView> null_map;
-    ColumnPtr null_map_holder;
-    if (!transform_null_in)
-        null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
 
     if (!disk_set_builder && isSpillNeededBeforeInsert(holder.key_columns, rows))
         spillWhileBuilding("the projected growth of the set exceeds the memory left under the spill threshold");
@@ -612,13 +672,95 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
             max_keys);
     });
 
-    bool within_limits = limits.check(data->getTotalRowCount(), data->getTotalByteCount(), "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
+    bool within_limits = checkSizeLimits(data->getTotalRowCount(), data->getTotalByteCount());
     if (!within_limits)
         is_truncated = true;
     /// Actual allocations and concurrent operators can consume more memory than projected before insertion.
     else if (isSpillNeeded())
         spillWhileBuilding("query memory exceeds the spill threshold after insertion");
     return within_limits;
+}
+
+std::optional<NullMapView> Set::prepareKeyColumns(const Columns & columns, SetKeyColumns & holder) const
+{
+    holder.key_columns.reserve(keys_size);
+    holder.materialized_columns.reserve(keys_size);
+
+    /// Remember the columns we will work with
+    for (size_t i = 0; i < keys_size; ++i)
+    {
+        holder.materialized_columns.emplace_back(recursiveRemoveLowCardinality(columns.at(i)->convertToFullIfWrapped()));
+        holder.key_columns.emplace_back(holder.materialized_columns.back().get());
+    }
+
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    replaceNegativeZeros(holder.key_columns, holder.materialized_columns);
+
+    /// We will insert to the Set only keys, where all components are not NULL.
+    std::optional<NullMapView> null_map;
+    if (!transform_null_in)
+        holder.null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
+    return null_map;
+}
+
+const SetVariants & Set::getTable() const
+{
+    if (!data)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The table of a set is read after an adaptive build or a spill replaced it");
+    return *data;
+}
+
+void Set::finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_)
+{
+    std::lock_guard lock(rwlock);
+    chassert(!isCreated() && data && !data->getTotalRowCount() && !disk_set_builder);
+    chassert(limits.overflow_mode == OverflowMode::THROW);
+
+    const size_t rows = adaptive_set_->getTotalRowCount();
+    if (adaptive_set_->isInMemory())
+    {
+        /// The limits throw, so a set over them never gets past here.
+        checkSizeLimits(rows, adaptive_set_->getTotalByteCount());
+
+        if (fill_set_elements && max_elements_to_fill && max_elements_to_fill < rows)
+            dropSetElements();
+
+        if (fill_set_elements)
+        {
+            /// The keys are decoded into new columns, so the elements stay as they are if decoding throws.
+            MutableColumns decoded;
+            decoded.reserve(set_elements.size());
+            for (const auto & column : set_elements)
+                decoded.push_back(column->cloneEmpty());
+            adaptive_set_->decode(decoded);
+            set_elements = std::move(decoded);
+        }
+    }
+    else
+        dropSetElements();
+
+    adaptive_set = std::move(adaptive_set_);
+    data.reset();
+    is_created = true;
+}
+
+bool Set::skipsEveryRow(const Block & header) const
+{
+    return !transform_null_in
+        && std::ranges::any_of(header, [](const ColumnWithTypeAndName & column) { return column.column->onlyNull(); });
+}
+
+void Set::finishWithoutAdaptiveSet(bool received_rows)
+{
+    if (received_rows)
+        checkSizeLimits(0, getTotalByteCount());
+    finishInsert();
+}
+
+void Set::dropSetElements()
+{
+    fill_set_elements = false;
+    set_elements.clear();
 }
 
 void Set::appendSetElements(SetKeyColumns & holder)
@@ -850,13 +992,22 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
         return res;
     }
 
-    data->callOnMethod([&](auto & method) { executeImpl(method, key_columns, vec_res, negative, vec_res.size(), null_map); });
+    if (adaptive_set)
+    {
+        executeAdaptiveSet(key_columns, vec_res, negative, null_map);
+
+        /// Keys on disk do not spill again.
+        if (!adaptive_set->isInMemory())
+            return res;
+    }
+    else
+        data->callOnMethod([&](auto & method) { executeImpl(method, key_columns, vec_res, negative, vec_res.size(), null_map); });
 
     /// The set is usually built before the rest of the query takes its memory, so it also spills while it is
     /// used. Spilling takes the lock exclusively, so this lookup releases its shared lock first.
     if (isSpillNeededAfterBuild())
     {
-        /// The reason reads the table, which a concurrent spill can replace once the lock is released.
+        /// The reason reads the keys in memory, which a concurrent spill can replace once the lock is released.
         const auto reason = fmt::format(
             "query memory with the {} of the set on disk exceeds the spill threshold",
             formatReadableSizeWithBinarySuffix(estimateMemoryOfDiskSet()));
@@ -864,6 +1015,12 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
         spillAfterBuild(reason);
     }
     return res;
+}
+
+void Set::executeAdaptiveSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const
+{
+    adaptive_set->containsBatch(key_columns, {vec_res.data(), vec_res.size()});
+    finishLookup(vec_res, null_map, negative);
 }
 
 bool Set::hasNull() const
@@ -895,6 +1052,9 @@ size_t Set::getTotalRowCount() const
 {
     std::shared_lock lock(rwlock);
 
+    if (adaptive_set)
+        return adaptive_set->getTotalRowCount();
+
     if (disk_set)
         return disk_set->getTotalRowCount();
 
@@ -905,6 +1065,9 @@ size_t Set::getTotalRowCount() const
 size_t Set::getTotalByteCount() const
 {
     std::shared_lock lock(rwlock);
+
+    if (adaptive_set)
+        return adaptive_set->getTotalByteCount();
 
     if (disk_set)
         return disk_set->getTotalByteCount();

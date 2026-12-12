@@ -243,6 +243,14 @@ inline String getSipHash128AsHexString(SipHash & sip_hash)
     return getSipHash128AsHexString(sip_hash.get128());
 }
 
+/// The key of a keyed SipHash: two words that change its starting state, so that nobody without the key can
+/// compute the hash. The zero key gives the hash without a key.
+struct SipHashKey
+{
+    UInt64 key0 = 0;
+    UInt64 key1 = 0;
+};
+
 inline UInt128 sipHash128Keyed(UInt64 key0, UInt64 key1, const char * data, const size_t size)
 {
     SipHash hash(key0, key1);
@@ -255,15 +263,15 @@ inline UInt128 sipHash128(const char * data, const size_t size)
     return sipHash128Keyed(0, 0, data, size);
 }
 
-/// The same as `sipHash128`, for data that is followed by at least 7 readable bytes, such as a value of a padded column
-/// (`PaddedPODArray`). The last partial word is read with one load and a mask, instead of a jump on its length to a
-/// load of every byte, which is mispredicted when the lengths of the strings vary.
-inline UInt128 sipHash128Padded(const char * data, const size_t size)
+/// The same as `sipHash128Keyed`, for data that is followed by at least 7 readable bytes, such as a value of
+/// a padded column (`PaddedPODArray`). The last partial word is read with one load and a mask, instead of a
+/// jump on its length to a load of every byte, which is mispredicted when the lengths of the strings vary.
+inline UInt128 sipHash128PaddedKeyed(UInt64 key0, UInt64 key1, const char * data, const size_t size)
 {
-    UInt64 v0 = 0x736f6d6570736575ULL;
-    UInt64 v1 = 0x646f72616e646f6dULL;
-    UInt64 v2 = 0x6c7967656e657261ULL;
-    UInt64 v3 = 0x7465646279746573ULL;
+    UInt64 v0 = 0x736f6d6570736575ULL ^ key0;
+    UInt64 v1 = 0x646f72616e646f6dULL ^ key1;
+    UInt64 v2 = 0x6c7967656e657261ULL ^ key0;
+    UInt64 v3 = 0x7465646279746573ULL ^ key1;
 
     const char * end = data + size;
     for (; end - data >= 8; data += 8)
@@ -294,6 +302,13 @@ inline UInt128 sipHash128Padded(const char * data, const size_t size)
     res.items[UInt128::_impl::little(0)] = v0 ^ v1;
     res.items[UInt128::_impl::little(1)] = v2 ^ v3;
     return res;
+}
+
+/// The same as `sipHash128`, for data that is followed by at least 7 readable bytes (see
+/// `sipHash128PaddedKeyed`).
+inline UInt128 sipHash128Padded(const char * data, const size_t size)
+{
+    return sipHash128PaddedKeyed(0, 0, data, size);
 }
 
 inline String sipHash128String(const char * data, const size_t size)

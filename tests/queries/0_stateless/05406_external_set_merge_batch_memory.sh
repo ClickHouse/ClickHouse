@@ -20,7 +20,7 @@ run()
     local name="$1"
     local subquery="$2"
     local log="${LOCAL_DIR}/${name}.log"
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --send_logs_level trace --ignore-error --multiquery \
+    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --enable_adaptive_set 0 --send_logs_level trace --ignore-error --multiquery \
         > "${LOCAL_DIR}/${name}.out" 2> "${log}" <<SQL
 SELECT count() FROM numbers(10) WHERE number IN (${subquery})
 SETTINGS max_threads = 1, max_block_size = 100000000, max_memory_usage = 67108864,

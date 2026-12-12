@@ -1,0 +1,3 @@
+constant key	1
+replicated	100000
+replicated, rows left out	66666

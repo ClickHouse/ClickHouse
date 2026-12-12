@@ -34,6 +34,7 @@
 #include <Processors/Transforms/ArrayJoinTransform.h>
 #include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <Processors/Transforms/CountingTransform.h>
+#include <Processors/Transforms/AdaptiveCreatingSetsTransform.h>
 #include <Processors/Transforms/CreatingSetsTransform.h>
 #include <Processors/Transforms/DistinctSortedStreamTransform.h>
 #include <Processors/Transforms/DistinctTransform.h>
@@ -411,8 +412,8 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
             continue;
         }
 
-        /// Skip CreatingSetsTransform
-        if (typeid_cast<CreatingSetsTransform *>(processor))
+        /// Skip the processors that build sets.
+        if (typeid_cast<CreatingSetsTransform *>(processor) || typeid_cast<AdaptiveCreatingSetsTransform *>(processor))
             continue;
 
         if (processor->getInputs().empty())

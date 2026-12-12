@@ -5,6 +5,8 @@
 -- single-stream, so any parallelism helps); it only requires more than one partition. max_threads is
 -- pinned so that the `DistinctTransform × N` pipeline assertion below is stable.
 SET max_threads = 8;
+-- The preliminary `DISTINCT` runs in the ordinary set pipeline.
+SET enable_adaptive_set = 0;
 -- The optimization is disabled under parallel replicas.
 SET enable_parallel_replicas = 0;
 -- The abandon cases below need every stream to cross the observation window of the preliminary

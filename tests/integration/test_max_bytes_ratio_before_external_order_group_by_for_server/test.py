@@ -194,6 +194,9 @@ def test_max_bytes_ratio_before_external_set(node, limit_follows_rss, query):
         "max_memory_usage": "0",
         "max_bytes_before_external_set": 0,
         "max_bytes_ratio_before_external_set": 0.3,
+        # The adaptive set keeps 16-byte fingerprints of the strings, which stay far below the limits, so only
+        # the ordinary set needs the external memory that the test checks.
+        "enable_adaptive_set": 0,
     }
     node.query(query, settings=settings, query_id=query_id)
     node.query("SYSTEM FLUSH LOGS query_log")
