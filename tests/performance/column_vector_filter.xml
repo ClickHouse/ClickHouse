@@ -1,0 +1,69 @@
+<test>
+    <create_query>
+        CREATE TABLE IF NOT EXISTS t_filter_column_vector
+        (
+            x           UInt32,
+            i8          Int8,
+            i16         Int16,
+            i32         Int32,
+            i64         Int64
+        )
+        ENGINE = Memory();
+    </create_query>
+
+    <fill_query>
+        INSERT INTO t_filter_column_vector
+        SELECT
+            cityHash64(number) % 10000 AS x,
+            toInt8(x) AS i8,
+            toInt16(x) AS i16,
+            toInt32(x) AS i32,
+            toInt64(x) AS i64
+        FROM numbers_mt(25000000);
+    </fill_query>
+
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>i8</value>
+                <value>i16</value>
+                <value>i32</value>
+                <value>i64</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <!-- 0% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &gt; 9999 FORMAT Null</query>
+
+    <!-- 5% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 500 FORMAT Null</query>
+
+    <!-- 10% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 1000 FORMAT Null</query>
+
+    <!-- 30% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 3000 FORMAT Null</query>
+
+    <!-- 50% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 5000 FORMAT Null</query>
+
+    <!-- 70% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 7000 FORMAT Null</query>
+
+    <!-- 90% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 9000 FORMAT Null</query>
+
+    <!-- 95% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 9500 FORMAT Null</query>
+
+    <!-- 100% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 10000 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS t_filter_column_vector</drop_query>
+</test>

@@ -34,19 +34,28 @@ template <size_t ELEMENT_WIDTH>
 constexpr bool COMPRESS_DWORDS = false;
 #endif
 
-/// One shuffle handles 8 rows of 1-byte elements (a 256-entry table of 16 bytes would be too large for 16 rows),
-/// otherwise the rows of a 16-byte vector (32-byte for `COMPRESS_DWORDS`).
+/// The bytes one shuffle reads: 32 for `COMPRESS_DWORDS`, otherwise 16. A caller can ask for 32-byte byte shuffles
+/// (`ColumnVector::filter` on AArch64 uses the two-register `tbl` for 4 and 8-byte elements).
 template <size_t ELEMENT_WIDTH>
-constexpr size_t COMPRESS_ROWS = ELEMENT_WIDTH == 1 ? 8 : (COMPRESS_DWORDS<ELEMENT_WIDTH> ? 32 : 16) / ELEMENT_WIDTH;
+constexpr size_t COMPRESS_SHUFFLE_BYTES = COMPRESS_DWORDS<ELEMENT_WIDTH> ? 32 : 16;
+
+/// One shuffle handles 8 rows of 1-byte elements (a 256-entry table of 16 bytes would be too large for 16 rows),
+/// otherwise the rows of `SHUFFLE_BYTES` bytes.
+template <size_t ELEMENT_WIDTH, size_t SHUFFLE_BYTES = COMPRESS_SHUFFLE_BYTES<ELEMENT_WIDTH>>
+constexpr size_t COMPRESS_ROWS = ELEMENT_WIDTH == 1 ? 8 : SHUFFLE_BYTES / ELEMENT_WIDTH;
+
+/// Bytes per entry of `compress_table`: byte indices into 32 bytes take 32 (8 KiB for 4-byte elements), otherwise 16.
+template <size_t ELEMENT_WIDTH, size_t SHUFFLE_BYTES = COMPRESS_SHUFFLE_BYTES<ELEMENT_WIDTH>>
+constexpr size_t COMPRESS_CONTROL_BYTES = SHUFFLE_BYTES == 32 && !COMPRESS_DWORDS<ELEMENT_WIDTH> ? 32 : 16;
 
 /// For each mask of `COMPRESS_ROWS` rows, the control that moves the selected elements to the front: byte indices,
-/// or dword indices for `COMPRESS_DWORDS`.
-template <size_t ELEMENT_WIDTH>
-alignas(16) constexpr auto compress_table = []
+/// or dword indices for `COMPRESS_DWORDS`. Aligned to the entry size, so that no entry crosses a cache line.
+template <size_t ELEMENT_WIDTH, size_t SHUFFLE_BYTES = COMPRESS_SHUFFLE_BYTES<ELEMENT_WIDTH>>
+alignas(COMPRESS_CONTROL_BYTES<ELEMENT_WIDTH, SHUFFLE_BYTES>) constexpr auto compress_table = []
 {
-    constexpr size_t rows = COMPRESS_ROWS<ELEMENT_WIDTH>;
+    constexpr size_t rows = COMPRESS_ROWS<ELEMENT_WIDTH, SHUFFLE_BYTES>;
     constexpr size_t units = COMPRESS_DWORDS<ELEMENT_WIDTH> ? ELEMENT_WIDTH / 4 : ELEMENT_WIDTH;
-    std::array<std::array<UInt8, 16>, 1 << rows> table{};
+    std::array<std::array<UInt8, COMPRESS_CONTROL_BYTES<ELEMENT_WIDTH, SHUFFLE_BYTES>>, 1 << rows> table{};
     for (size_t mask = 0; mask < table.size(); ++mask)
     {
         size_t out = 0;
