@@ -1661,11 +1661,18 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
 
     auto & engine_name = storage.engine->name;
 
-    /// Replace ReplicatedMergeTree to ordinary MergeTree
-    /// to avoid inconsistency of metadata in zookeeper.
+    /// Replace ReplicatedMergeTree (and SimpleReplicatedMergeTree, which has the same arguments) to ordinary MergeTree
+    /// to avoid inconsistency of metadata in zookeeper. A fuzzed copy (for example, of an `ATTACH TABLE` with a full
+    /// definition, which does not check that the replica exists) would otherwise use the same replica, and the server
+    /// would fail to start with `DUPLICATE_INTERSERVER_IO_ENDPOINT`.
+    size_t replicated_prefix_size = 0;
     if (startsWith(engine_name, "Replicated"))
+        replicated_prefix_size = strlen("Replicated");
+    else if (startsWith(engine_name, "SimpleReplicated"))
+        replicated_prefix_size = strlen("SimpleReplicated");
+    if (replicated_prefix_size)
     {
-        engine_name = engine_name.substr(strlen("Replicated"));
+        engine_name = engine_name.substr(replicated_prefix_size);
         auto * engine = storage.engine;
         if (engine->arguments)
         {
