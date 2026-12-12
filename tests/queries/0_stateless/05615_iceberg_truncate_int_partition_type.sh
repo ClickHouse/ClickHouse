@@ -259,8 +259,8 @@ for name in py_del_control py_del_wrapped py_upd_wrapped py_del_promoted py_upd_
 done
 ${CH} --use_iceberg_partition_pruning=1 --query "
     SELECT groupArray(id) FROM (SELECT id FROM py_upd_wrapped WHERE x = -2147483641 ORDER BY id)"
-# Java's truncate[1073741825] key of an `int` column: refused, rows unchanged.
-${CH} --query "DELETE FROM java_wide WHERE id = 1" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
+# Java's truncate[1073741825] key of an `int` column: an UPDATE, which computes it for the new row, is refused, rows unchanged.
+${CH} --query "ALTER TABLE java_wide UPDATE id = 100 WHERE id = 1" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
 ${CH} --query "SELECT groupArray(id) FROM (SELECT id FROM java_wide ORDER BY id)"
 # Its key 2147483646 also holds x = 1073741824 of partition 0, so `DROP PARTITION` takes only that recorded key.
 ${CH} --query "
@@ -268,6 +268,12 @@ ${CH} --query "
     SELECT groupArray(id) FROM (SELECT id FROM java_wide ORDER BY id);
     ALTER TABLE java_wide DROP PARTITION 2147483646;
     SELECT groupArray(id) FROM (SELECT id FROM java_wide ORDER BY id)"
+# A DELETE takes the key recorded for the data file.
+cp -r "${WRAP}/java_wide" "${LAKE}/java_wide_del"
+${CH} --query "
+    CREATE TABLE java_wide_del ENGINE = IcebergLocal('${LAKE}/java_wide_del');
+    DELETE FROM java_wide_del WHERE id = 1;
+    SELECT groupArray(id) FROM (SELECT id FROM java_wide_del ORDER BY id)"
 
 ${CH} --query "
     DROP TABLE t_int; DROP TABLE t_nullable; DROP TABLE t_int16; DROP TABLE t_wide; DROP TABLE t_too_wide;
@@ -276,5 +282,5 @@ ${CH} --query "
     DROP TABLE legacy_promoted;
     DROP TABLE legacy_v3_del; DROP TABLE legacy_v3_upd; DROP TABLE t_ml;
     DROP TABLE t_promoted; DROP TABLE t_promoted_ok; DROP TABLE py_del_control; DROP TABLE py_del_wrapped;
-    DROP TABLE py_upd_wrapped; DROP TABLE py_del_promoted; DROP TABLE py_upd_promoted; DROP TABLE java_wide;"
+    DROP TABLE py_upd_wrapped; DROP TABLE py_del_promoted; DROP TABLE py_upd_promoted; DROP TABLE java_wide; DROP TABLE java_wide_del;"
 rm -rf "${LAKE}"
