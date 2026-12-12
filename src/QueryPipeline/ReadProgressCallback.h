@@ -20,7 +20,13 @@ using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
 class ReadProgressCallback
 {
 public:
-    void setQuota(const std::shared_ptr<const EnabledQuota> & quota_) { quota = quota_; }
+    /// Called for the pipelines whose reads are charged to a quota, even if the context has none (`quota_` is null). Then
+    /// the reads are charged by the caller if the context says so (see `Context::setQuotaAccountedByCaller`).
+    void setQuota(const std::shared_ptr<const EnabledQuota> & quota_)
+    {
+        quota = quota_;
+        charge_quota = true;
+    }
     void setNormalizedQueryHash(UInt64 normalized_query_hash_) { normalized_query_hash = normalized_query_hash_; }
     void setProcessListElement(QueryStatusPtr elem);
     QueryStatusPtr getProcessListElement() const { return process_list_elem; }
@@ -36,6 +42,8 @@ public:
 
 private:
     std::shared_ptr<const EnabledQuota> quota;
+    /// See `setQuota`.
+    bool charge_quota = false;
     UInt64 normalized_query_hash = 0;
     ProgressCallback progress_callback;
     QueryStatusPtr process_list_elem;

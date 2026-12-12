@@ -115,6 +115,12 @@ public:
     /// Returns whether any of the governing quotas is keyed by `normalized_query_hash`, i.e. whether its bucket depends on the query.
     bool isKeyedByNormalizedQueryHash() const;
 
+    /// Returns whether the query with `normalized_query_hash` in this context is charged to exactly the same buckets
+    /// as the query with `other_normalized_query_hash` in the context of `other`, and there is at least one of them.
+    /// The quota objects of two contexts can differ by what none of the governing quotas is keyed by (e.g. the client
+    /// key under a quota keyed by the user name), and still charge the same buckets.
+    bool chargesSameBucketsAs(UInt64 normalized_query_hash, const EnabledQuota & other, UInt64 other_normalized_query_hash) const;
+
     /// Same as `checkExceeded(quota_type)`, but for `NORMALIZED_QUERY_HASH` quotas the check is
     /// performed against the intervals resolved for `normalized_query_hash`.
     void checkExceededForQuery(UInt64 normalized_query_hash, QuotaType quota_type) const;

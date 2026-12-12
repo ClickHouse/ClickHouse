@@ -7,7 +7,9 @@
 #include <base/range.h>
 #include <boost/smart_ptr/make_shared.hpp>
 #include <boost/range/algorithm/fill.hpp>
+#include <algorithm>
 #include <optional>
+#include <vector>
 
 
 namespace DB
@@ -628,6 +630,29 @@ bool EnabledQuota::isKeyedByNormalizedQueryHash() const
             return true;
     }
     return false;
+}
+
+
+bool EnabledQuota::chargesSameBucketsAs(UInt64 normalized_query_hash, const EnabledQuota & other, UInt64 other_normalized_query_hash) const
+{
+    auto collect_buckets = [](const EnabledQuota & enabled_quota, UInt64 hash)
+    {
+        std::vector<const Intervals *> buckets;
+        if (enabled_quota.empty)
+            return buckets;
+        auto loaded = enabled_quota.quotas.load();
+        for (const auto & quota : *loaded)
+        {
+            if (auto target = resolveTargetIntervals(*quota, hash))
+                buckets.push_back(target.get());
+        }
+        std::sort(buckets.begin(), buckets.end());
+        return buckets;
+    };
+
+    /// The intervals of a bucket are shared by all the quota objects that charge it (see `QuotaCache::QuotaInfo::getOrBuildIntervals`).
+    auto buckets = collect_buckets(*this, normalized_query_hash);
+    return !buckets.empty() && buckets == collect_buckets(other, other_normalized_query_hash);
 }
 
 

@@ -1518,15 +1518,17 @@ try
                 single_bucket = false;
                 break;
             }
-            /// The hash only matters to the quotas keyed by it.
-            const UInt64 hash = entry->quota->isKeyedByNormalizedQueryHash() ? entry->quota_normalized_query_hash : 0;
             if (!single_quota)
             {
                 single_quota = entry->quota;
-                single_quota_normalized_query_hash = hash;
+                single_quota_normalized_query_hash = entry->quota_normalized_query_hash;
             }
-            else if (single_quota != entry->quota || single_quota_normalized_query_hash != hash)
+            /// Compare the buckets rather than the quota objects: those of two clients can differ by what the quota is
+            /// not keyed by (e.g. the client key or the address under a quota keyed by the user name).
+            else if (single_quota != entry->quota || single_quota_normalized_query_hash != entry->quota_normalized_query_hash)
             {
+                if (single_quota->chargesSameBucketsAs(single_quota_normalized_query_hash, *entry->quota, entry->quota_normalized_query_hash))
+                    continue;
                 single_bucket = false;
                 break;
             }
