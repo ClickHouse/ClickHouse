@@ -67,9 +67,9 @@ SELECT formatQueryFromJSON(replace(parseQueryToJSON('CREATE DICTIONARY d (k UInt
 -- it back the way a server start does.
 DROP DICTIONARY IF EXISTS dict_setting_name;
 CREATE DICTIONARY dict_setting_name (k UInt64, v UInt64) PRIMARY KEY k
-SOURCE(CLICKHOUSE(host 'localhost')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(`my setting` = 1);
+SOURCE(CLICKHOUSE(host 'localhost')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(`custom_my setting` = 1);
 
-SELECT create_table_query LIKE '%`my setting`%' FROM system.tables
+SELECT create_table_query LIKE '%`custom_my setting`%' FROM system.tables
 WHERE database = currentDatabase() AND name = 'dict_setting_name';
 
 DETACH DICTIONARY dict_setting_name;
