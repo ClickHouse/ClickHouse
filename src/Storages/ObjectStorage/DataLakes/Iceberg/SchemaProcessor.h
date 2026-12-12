@@ -174,6 +174,9 @@ public:
     /// Nullable in the ClickHouse type, so a writer emitting Iceberg `required` must consult this.
     static ColumnMapper::Paths collectIcebergOptionalPaths(Poco::JSON::Array::Ptr schema);
 
+    /// All field ids, nested ones included.
+    static ColumnMapper::FieldIds collectIcebergFieldIds(Poco::JSON::Array::Ptr schema);
+
     /// Field ids (including nested ones) whose Iceberg type is `time`.
     static ColumnMapper::FieldIds collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema);
 
