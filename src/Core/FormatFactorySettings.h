@@ -456,7 +456,8 @@ Skip columns with unsupported types while schema inference for format Arrow
 The list of column names to use in schema inference for formats without column names. The format: 'column1,column2,column3,...'
 )", 0) \
     DECLARE(String, schema_inference_hints, "", R"(
-The list of column names and types to use as hints in schema inference for formats without schema.
+The list of column names and types to use as hints in schema inference.
+For `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` and `Native`, the types from the hints replace the types stored in the data.
 
 Example:
 
@@ -1847,6 +1848,10 @@ The preset of the compressor that writes `Vortex` files. Possible values:
 Overrides the `Vortex` compression preset for individual top-level output columns. Keys are exact output column names, including aliases. Values are `default` or `compact`. Columns absent from the map use [output_format_vortex_compression](#output_format_vortex_compression).
 )", 0, \
         {"26.12", "{}", "{}", "New setting to select the preset of the `Vortex` compressor for single columns."}) \
+    DECLARE(Bool, output_format_vortex_parallel_encoding, true, R"(
+Compress the data of a `Vortex` file in up to [max_threads](#max_threads) threads, the thread that writes the file included. The file is the same, byte for byte, as with the setting disabled, which compresses everything on the thread that writes the file.
+)", 0, \
+        {"26.12", false, true, "New setting to compress `Vortex` files in multiple threads. Before, the thread that writes the file compressed everything."}) \
     \
     DECLARE(Bool, output_format_orc_string_as_string, true, R"(
 Use ORC String type instead of Binary for String columns
