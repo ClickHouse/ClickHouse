@@ -11452,11 +11452,6 @@ Possible values:
 - negative integer - never.
 )", 0, \
         {"25.11", -1, 256, "Replace with scalar and use hash as a name for large constants (size is estimated by name length)"}) \
-    DECLARE(Bool, serialize_string_in_memory_with_zero_byte, true, R"(
-Serialize String values during aggregation with zero byte at the end. Enable to keep compatibility when querying cluster of incompatible versions.
-)", 0, \
-        {"25.12", true, true, "New setting"}, \
-        {"25.8", true, true, "New setting"}) \
     DECLARE(UInt64, s3_path_filter_limit, 1000, R"(
 Maximum number of `_path` values that can be extracted from query filters to use for file iteration
 instead of glob listing. 0 means disabled.
@@ -12827,6 +12822,10 @@ grouping lanes on the device as there are readers, up to eight.
     MAKE_OBSOLETE(M, Bool, enable_adaptive_memory_spill_scheduler, false, \
         {"26.12", false, false, "Obsolete: the adaptive memory spill scheduler has been removed. Memory reservations of workloads spill processors to disk under memory pressure instead."}, \
         {"25.2", false, false, "New setting. Enable spill memory data into external storage adaptively."}) \
+    MAKE_OBSOLETE(M, Bool, serialize_string_in_memory_with_zero_byte, false, \
+        {"26.12", true, false, "Obsolete: the `String` values inside the keys of `GROUP BY` are always serialized in memory without a zero byte at the end. The byte was kept for clusters with servers of the versions before 25.8."}, \
+        {"25.12", true, true, "New setting"}, \
+        {"25.8", true, true, "New setting"}) \
     MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_env, false, \
         {"26.12", false, false, "Obsolete setting: `from_env` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
         {"26.5", false, false, "New setting to allow `from_env` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default for security."}) \

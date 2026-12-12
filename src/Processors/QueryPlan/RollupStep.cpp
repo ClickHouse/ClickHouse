@@ -99,7 +99,8 @@ void RollupStep::serializeSettings(QueryPlanSerializationSettings & settings, UI
     /// `Aggregator::Params` from them, like `MergingAggregatedStep` does.
     settings[QueryPlanSerializationSetting::max_block_size] = params.max_block_size;
     settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = params.min_hit_rate_to_use_consecutive_keys_optimization;
-    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = params.serialize_string_with_zero_byte;
+    /// Always `false`, for every peer: see `AggregatingStep::serializeSettings`.
+    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
     /// Every version that can read a `Rollup` step also knows this setting name (see the gate in
     /// `serialize`), so unlike `AggregatingStep` no old-peer narrowing applies.
     settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = params.enable_packed_string_keys;
@@ -181,7 +182,6 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
         query_settings[Setting::max_threads],
         ctx.settings[QueryPlanSerializationSetting::max_block_size],
         ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte],
         ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
         ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation]);
 

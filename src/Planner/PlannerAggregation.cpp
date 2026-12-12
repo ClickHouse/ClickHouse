@@ -42,7 +42,6 @@ namespace Setting
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsFloat min_hit_rate_to_use_consecutive_keys_optimization;
     extern const SettingsBool optimize_group_by_constant_keys;
-    extern const SettingsBool serialize_string_in_memory_with_zero_byte;
     extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
     extern const SettingsString temporary_files_codec;
     extern const SettingsBool use_aggregation_memory_tracker;
@@ -136,7 +135,6 @@ Aggregator::Params getAggregatorParams(const ContextPtr & query_context, const N
         settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
         stats_collecting_params,
         settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
-        settings[Setting::serialize_string_in_memory_with_zero_byte],
         settings[Setting::enable_parallel_single_level_merge],
         settings[Setting::enable_parallel_single_level_merge_by_index],
         settings[Setting::enable_packed_string_keys_in_aggregation],

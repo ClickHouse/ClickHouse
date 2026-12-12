@@ -43,6 +43,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
+    extern const int NOT_IMPLEMENTED;
 }
 
 static ITransformingStep::Traits getTraits(bool should_produce_results_in_order_of_bucket_number)
@@ -293,7 +294,8 @@ void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & s
     settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats] = params.stats_collecting_params.max_entries_for_hash_table_stats;
     settings[QueryPlanSerializationSetting::max_size_to_preallocate_for_aggregation] = params.stats_collecting_params.max_size_to_preallocate;
     settings[QueryPlanSerializationSetting::distributed_aggregation_memory_efficient] = memory_efficient_aggregation;
-    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = params.serialize_string_with_zero_byte;
+    /// Always `false`, for every peer: see `AggregatingStep::serializeSettings`.
+    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
 
     /// A peer whose query-plan serialization version knows the name receives the value whenever the legacy method is
     /// requested; towards an older peer it is written only when this step can actually choose the single-`String`
@@ -506,6 +508,19 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "The memory-efficient merging of aggregated results with grouping sets in a serialized query plan");
 
+    /// A plan with `serialize_string_in_memory_with_zero_byte` on comes from an initiator that serializes the `String`
+    /// values inside the keys with a zero byte at the end, which this server does not do anymore. The servers that
+    /// follow the plan send two-level buckets numbered by the hash of such a key, while this server would split the
+    /// single-level blocks into buckets by the hash of a key without the byte (see `serializeSettings`), and return a
+    /// group once per numbering. Unlike `AggregatingStep`, this step cannot avoid the buckets of its input.
+    if (ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte]
+        && aggregationCanUseSerializedKeys(*ctx.input_headers.front(), keys, grouping_sets_params))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The query plan requires merging of aggregated data whose keys with `String` values are serialized with a zero byte "
+            "at the end (`serialize_string_in_memory_with_zero_byte = 1`), which this server does not support. "
+            "The plan comes from a server of an older version. Set `serialize_string_in_memory_with_zero_byte = 0` "
+            "on the servers of the older version until all servers of the cluster are updated");
+
     const auto & settings = ctx.context->getSettingsRef();
 
     Aggregator::Params params(
@@ -515,7 +530,6 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
         settings[Setting::max_threads],
         ctx.settings[QueryPlanSerializationSetting::max_block_size],
         ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte],
         ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
         ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation]);
 
