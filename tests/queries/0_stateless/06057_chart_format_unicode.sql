@@ -70,3 +70,4 @@ SELECT '-- also for years, which are almost equal, and for bars with ticks betwe
 SELECT toDate('1990-01-01') + INTERVAL number YEAR AS year, number % 4 AS value FROM numbers(30) FORMAT Chart SETTINGS chart_text_height = 6;
 SELECT arrayJoin([0, 10, 20]) AS x, x + 5 AS y FORMAT Chart SETTINGS chart_type = 'bar', chart_text_width = 61, chart_text_height = 6;
 SELECT toDate('2026-01-01') + number AS day, number % 5 AS value FROM numbers(150) FORMAT Chart SETTINGS chart_text_width = 70, chart_text_height = 6;
+-- Temporary line to make the flaky check run this test.

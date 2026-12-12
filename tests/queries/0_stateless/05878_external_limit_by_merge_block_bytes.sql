@@ -48,3 +48,4 @@ WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryF
 ORDER BY test_case;
 
 DROP TABLE wide_rows;
+-- Temporary line to make the flaky check run this test.

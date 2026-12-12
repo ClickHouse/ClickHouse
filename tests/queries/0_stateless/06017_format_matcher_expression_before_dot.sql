@@ -21,3 +21,4 @@ CREATE VIEW v AS SELECT 1 .*;
 DETACH TABLE v;
 ATTACH TABLE v;
 DROP TABLE v;
+-- Temporary line to make the flaky check run this test.

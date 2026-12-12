@@ -27,3 +27,4 @@ ALTER TABLE checked_ready_set ADD CONSTRAINT c3 CHECK id IN not_a_set; -- { serv
 DROP TABLE checked_ready_set;
 DROP TABLE allowed_ready_set;
 DROP TABLE not_a_set;
+-- Temporary line to make the flaky check run this test.

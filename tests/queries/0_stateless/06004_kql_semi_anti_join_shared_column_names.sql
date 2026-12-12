@@ -125,3 +125,4 @@ print '-- a dropped column has the name of the alias of its input --';
 datatable (K:long) [1, 2]
 | join kind=leftsemi (datatable (R:long) [2] | extend kql_right_1 = tuple(11, 22)) on $left.K == $right.R
 | project K;
+-- Temporary line to make the flaky check run this test.

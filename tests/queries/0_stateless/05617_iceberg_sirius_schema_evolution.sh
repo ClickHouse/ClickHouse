@@ -60,3 +60,4 @@ SELECT count() FROM icebergLocal('$T/iceberg_evolved_fields_with_deletes') WHERE
 SELECT count() FROM icebergLocal('$T/iceberg_evolved_fields_with_deletes') WHERE score IS NOT NULL AND count IS NOT NULL;
 SELECT count() FROM icebergLocal('$T/iceberg_evolved_fields_with_deletes') WHERE added = 7;
 "
+# Temporary line to make the flaky check run this test.

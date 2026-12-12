@@ -28,3 +28,4 @@ SELECT name FROM system.tables WHERE database = currentDatabase() AND name = 'or
 SELECT * FROM oracle_experimental_function; -- { serverError ALL_CONNECTION_TRIES_FAILED }
 
 DROP TABLE oracle_experimental_function;
+-- Temporary line to make the flaky check run this test.

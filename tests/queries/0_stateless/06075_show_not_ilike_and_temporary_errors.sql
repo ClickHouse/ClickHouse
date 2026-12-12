@@ -26,3 +26,4 @@ SHOW CLUSTERS NOT ILIKE '%';
 -- (src/Interpreters/InterpreterShowTablesQuery.cpp, `getRewrittenQuery`).
 SHOW TEMPORARY TABLES FROM system; -- { serverError SYNTAX_ERROR }
 SHOW TEMPORARY DICTIONARIES; -- { serverError SYNTAX_ERROR }
+-- Temporary line to make the flaky check run this test.

@@ -36,3 +36,4 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06037_again';
 
 DROP TABLE t_encrypted;
+-- Temporary line to make the flaky check run this test.

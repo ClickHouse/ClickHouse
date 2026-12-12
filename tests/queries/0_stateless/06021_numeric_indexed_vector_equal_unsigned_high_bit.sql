@@ -36,3 +36,4 @@ WITH numericIndexedVectorBuild(map(1::UInt32, toInt8(-128), 2::UInt32, toInt8(12
 SELECT
     numericIndexedVectorToMap(numericIndexedVectorPointwiseEqual(v, -128)),
     numericIndexedVectorToMap(numericIndexedVectorPointwiseEqual(v, 127));
+-- Temporary line to make the flaky check run this test.

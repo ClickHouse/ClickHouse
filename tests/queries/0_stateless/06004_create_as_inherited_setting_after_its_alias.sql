@@ -32,3 +32,4 @@ WHERE database = currentDatabase() AND table = 'dst' AND column = '_block_number
 
 DROP TABLE src;
 DROP TABLE dst;
+-- Temporary line to make the flaky check run this test.
