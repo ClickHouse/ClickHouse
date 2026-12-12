@@ -1717,6 +1717,8 @@ Result:
     DECLARE(Bool, enable_positional_arguments_for_projections, false, R"(
 Enables or disables supporting positional arguments in PROJECTION definitions. See also [enable_positional_arguments](#enable_positional_arguments) setting.
 
+Since version 26.12, a positional argument in the `GROUP BY` of a projection is stored as the name or expression it refers to. Then the projection keeps loading without this setting. If storing it that way would change the projection, the positional argument is stored as written, and the projection still needs this setting.
+
 <Note>
 This is an expert-level setting, and you shouldn't change it if you're just getting started with ClickHouse.
 </Note>
