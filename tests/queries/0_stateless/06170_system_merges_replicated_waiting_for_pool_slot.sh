@@ -41,9 +41,12 @@ $CLICKHOUSE_CLIENT --query "
 
 # One partition for every thread of the pool.
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_rmt_blockers SELECT number % $threads, number, number FROM numbers($((threads * 10)))"
-$CLICKHOUSE_CLIENT --query "INSERT INTO t_rmt_waiting SELECT number, number FROM numbers(10)"
-$CLICKHOUSE_CLIENT --query "INSERT INTO t_rmt_waiting SELECT number, number FROM numbers(10, 10)"
-$CLICKHOUSE_CLIENT --query "INSERT INTO t_rmt_waiting_mutation SELECT number, number FROM numbers(10)"
+
+# The test prints the names of the parts of these two tables. An insert that is retried after a fault injected into
+# its requests to Keeper takes another block number, and the names would differ.
+$CLICKHOUSE_CLIENT --insert_keeper_fault_injection_probability=0 --query "INSERT INTO t_rmt_waiting SELECT number, number FROM numbers(10)"
+$CLICKHOUSE_CLIENT --insert_keeper_fault_injection_probability=0 --query "INSERT INTO t_rmt_waiting SELECT number, number FROM numbers(10, 10)"
+$CLICKHOUSE_CLIENT --insert_keeper_fault_injection_probability=0 --query "INSERT INTO t_rmt_waiting_mutation SELECT number, number FROM numbers(10)"
 
 cleanup()
 {
