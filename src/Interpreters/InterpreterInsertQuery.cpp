@@ -1723,7 +1723,25 @@ BlockIO InterpreterInsertQuery::execute()
     /// that is why the queue route is refused below for a SELECT that may read the destination.
     auto table_lock = table->lockForShare(context->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
 
-    table->updateExternalDynamicMetadataIfExists(context);
+    /// The refresh below may load the storage, e.g. the lazily loaded target of an `Alias`, so a user with no
+    /// `INSERT` grant on the table at all must be rejected before it, and must not see the errors of its
+    /// initialization. The columns are known only after the refresh, so this checks that `INSERT` is granted
+    /// on at least some column of the table, and the full check below follows.
+    /// An `Alias` forwards the refresh to the last table of its chain, and its `write` requires `INSERT` on every
+    /// table of the chain, so a grant on the alias alone must not be enough to load the target. Without that grant
+    /// the insert is denied by the checks below in any case, so the refresh is skipped instead of denying here:
+    /// the checks below deny a user with a grant only on some columns of the alias on the alias itself, without
+    /// naming its target.
+    bool refresh_external_metadata = true;
+    if (!query.table_function && !skip_target_insert_access_check)
+    {
+        context->checkAccess(AccessType::INSERT, query.table_id, Strings{});
+        if (const auto * alias = table->as<StorageAlias>())
+            refresh_external_metadata = alias->isGrantedThroughChain(context, AccessType::INSERT);
+    }
+
+    if (refresh_external_metadata)
+        table->updateExternalDynamicMetadataIfExists(context);
     auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
 
     /// Access the storage itself guards the write with (e.g. the source access of a table of a

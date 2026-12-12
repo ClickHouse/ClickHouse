@@ -1,0 +1,14 @@
+--- only ALTER UPDATE on the alias
+ACCESS_DENIED
+OK
+--- only ALTER DELETE on an alias of the alias
+OK
+ACCESS_DENIED
+--- no ALTER on the target
+ACCESS_DENIED
+ACCESS_DENIED
+1	1
+2	100
+4	4
+5	5
+6	6
