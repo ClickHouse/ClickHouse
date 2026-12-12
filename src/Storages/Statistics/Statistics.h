@@ -204,7 +204,8 @@ public:
     [[nodiscard]] UInt64 getNullCount() const;
     /// Returns `rows - getNullCount()` when null-count tracking is available, else `rows`.
     [[nodiscard]] UInt64 getNonNullRowCount() const;
-    /// True iff null-count tracking is available for this column (e.g. via `Basic` on a Nullable column).
+    /// True iff null-count tracking is available for this column (e.g. via `Basic` on a Nullable column) and the count
+    /// covers all its rows (see `StatisticsBasic::nullCountCoversAllRows`).
     [[nodiscard]] bool hasNullCount() const;
     /// Average byte size of a non-NULL `String` or `FixedString` value when `Basic` statistics are present.
     [[nodiscard]] std::optional<Float64> getAvgStringBytes() const;

@@ -1,0 +1,5 @@
+100000	5000
+--- estimate_distinct_values_from_metadata = 1
+ResultRows: 1000000
+--- estimate_distinct_values_from_metadata = 0
+ResultRows: 1000000
