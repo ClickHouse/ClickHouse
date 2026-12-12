@@ -1,0 +1,55 @@
+{# vi: ft=sql #}
+
+-- The load of a hashed dictionary probes a hash table once per key: the insertion itself finds out whether the key
+-- is already there, and for large hash tables the cells of the keys ahead are prefetched.
+--
+-- If the source returns a key more than once, the first row wins, for every attribute. For a Nullable attribute
+-- the keys with NULL are in a separate set, so the first row wins in both directions: a NULL after a value
+-- and a value after a NULL are skipped.
+--
+-- The source returns every key three times. In the first pass the rows are (key, key, toString(key), NULL or key),
+-- and the rows of the other passes have other values, and NULL where the first pass has a value and vice versa.
+-- With `adjacent` the three rows of a key go one after another, and otherwise the passes go one after another,
+-- so the repeated keys are in other blocks. 150000 keys make hash tables that are larger than the CPU cache.
+
+DROP DICTIONARY IF EXISTS d;
+
+{% for layout in ['HASHED()', 'SPARSE_HASHED()', 'HASHED(SHARDS 2)', 'SPARSE_HASHED(SHARDS 2)', 'COMPLEX_KEY_HASHED()', 'COMPLEX_KEY_SPARSE_HASHED()'] %}
+{% for keys in [100, 150000] %}
+{% for adjacent in [0, 1] %}
+{% set complex = 'COMPLEX_KEY' in layout %}
+{% set key = 'toString(number)' if complex else 'number' %}
+
+CREATE DICTIONARY d (id {% if complex %}String{% else %}UInt64{% endif %}, v UInt64, s String, n Nullable(UInt32))
+PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY '
+    SELECT
+        {% if complex %}toString(key){% else %}key{% endif %} AS id,
+        key + pass * 1000000 AS v,
+        toString(key + pass * 1000000) AS s,
+        if((key + pass) % 3 = 0, NULL, toUInt32(key + pass * 1000000)) AS n
+    FROM
+    (
+        SELECT
+            {% if adjacent %}intDiv(number, 3){% else %}number % {{ keys }}{% endif %} AS key,
+            {% if adjacent %}number % 3{% else %}intDiv(number, {{ keys }}){% endif %} AS pass
+        FROM numbers({{ keys * 3 }})
+    )'))
+LAYOUT({{ layout }}) LIFETIME(0);
+
+SYSTEM RELOAD DICTIONARY d;
+
+SELECT
+    '{{ layout }}', {{ keys }} AS keys, {{ adjacent }} AS adjacent,
+    (SELECT element_count FROM system.dictionaries WHERE database = currentDatabase() AND name = 'd') AS element_count,
+    countIf(NOT dictHas('d', {{ key }})) AS not_found,
+    countIf(dictGet('d', 'v', {{ key }}) != number) AS wrong_values,
+    countIf(dictGet('d', 's', {{ key }}) != toString(number)) AS wrong_strings,
+    countIf(ifNull(dictGet('d', 'n', {{ key }}), 4000000000) != if(number % 3 = 0, 4000000000, number)) AS wrong_nullable_values,
+    (SELECT (count(), sum(v), countIf(n IS NULL)) FROM d) AS rows_of_the_dictionary
+FROM numbers({{ keys }});
+
+DROP DICTIONARY d;
+{% endfor %}
+{% endfor %}
+{% endfor %}
