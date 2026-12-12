@@ -3,6 +3,7 @@
 #include <optional>
 
 #include <Core/BackgroundSchedulePool.h>
+#include <Core/DeduplicateInsert.h>
 #include <Core/ServerSettings.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/FormatFactory.h>
@@ -14,6 +15,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/DatabasesCommon.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/InsertDependenciesBuilder.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -87,6 +89,8 @@ namespace Setting
     extern const SettingsBool stream_like_engine_allow_direct_select;
     extern const SettingsBool use_concurrency_control;
     extern const SettingsBool deduplicate_blocks_in_dependent_materialized_views;
+    extern const SettingsDeduplicateInsertMode deduplicate_insert;
+    extern const SettingsBool async_insert_deduplicate;
     extern const SettingsUInt64 keeper_max_retries;
     extern const SettingsUInt64 keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 keeper_retry_max_backoff_ms;
@@ -143,6 +147,7 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsBool use_persistent_processing_nodes;
     extern const ObjectStorageQueueSettingsBool commit_on_select;
     extern const ObjectStorageQueueSettingsBool deduplication_v2;
+    extern const ObjectStorageQueueSettingsBool deduplication_token_with_path;
     extern const ObjectStorageQueueSettingsUInt32 persistent_processing_node_ttl_seconds;
     extern const ObjectStorageQueueSettingsUInt32 processing_state_cache_ttl_seconds;
     extern const ObjectStorageQueueSettingsUInt32 after_processing_retries;
@@ -913,7 +918,9 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
             max_block_size,
             context,
             commit_once_processed,
-            /*is_direct_select=*/true));
+            /*is_direct_select=*/true,
+            /*add_deduplication_info=*/false,
+            storage->replayAfterAbortIsSafe(context)));
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
     if (pipe.empty())
@@ -923,6 +930,45 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
         processors.emplace_back(processor);
 
     pipeline.init(std::move(pipe));
+}
+
+bool StorageObjectStorageQueue::deduplicationV2Requested(const ContextPtr & local_context) const
+{
+    bool deduplication_v2_is_set = false;
+    {
+        std::lock_guard lock(mutex);
+        deduplication_v2_is_set = deduplication_v2;
+    }
+    return deduplication_v2_is_set && local_context->getSettingsRef()[Setting::deduplicate_blocks_in_dependent_materialized_views];
+}
+
+bool StorageObjectStorageQueue::dependentViewsDeduplicateBlocks(const ContextPtr & local_context) const
+{
+    if (!deduplicationV2Requested(local_context))
+        return false;
+
+    /// `MergeTreeSink` consults block ids only under its own `deduplicate` flag, and `Memory` never
+    /// does, so for such targets the deduplicating insert mode and the per-chunk token are dead
+    /// weight - and the token's own requirement (a strong `ETag`) would fail reads that are perfectly
+    /// safe. The probe fails closed: anything it cannot see through counts as deduplicating.
+    return InsertDependenciesBuilder::dependentViewsDeduplicateBlocksOnInsert(getStorageID(), local_context);
+}
+
+bool StorageObjectStorageQueue::replayAfterAbortIsSafe(const ContextPtr & local_context) const
+{
+    if (!deduplicationV2Requested(local_context))
+        return false;
+
+    /// Aborting a partially processed file and replaying its batch from offset `0` on the next start
+    /// (`ObjectStorageQueueSource::generateImpl`, the mid-insert cancel callback in `streamToViews`)
+    /// re-inserts the rows inserted before the abort. That is safe only when the insert deduplicates
+    /// and every dependent target drops them again, so here, unlike `dependentViewsDeduplicateBlocks`,
+    /// what is not known for sure counts as not deduplicating: the in-flight file is then drained to
+    /// EOF before the source exits, which is always safe. `streamToViews` enables deduplication for the
+    /// insert through `async_insert_deduplicate`, which `deduplicate_insert = disable` overrides.
+    if (local_context->getSettingsRef()[Setting::deduplicate_insert] == DeduplicateInsertMode::DISABLE)
+        return false;
+    return InsertDependenciesBuilder::dependentViewsCertainlyDeduplicateBlocksOnInsert(getStorageID(), local_context);
 }
 
 std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSource(
@@ -936,22 +982,24 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
     ContextPtr local_context,
     bool commit_once_processed,
     bool is_direct_select,
+    bool add_deduplication_info,
+    bool replay_after_abort_is_safe,
     size_t max_processed_files_override)
 {
     CommitSettings commit_settings_copy;
     AfterProcessingSettings after_processing_settings_copy;
-    bool add_deduplication_info = false;
     {
         std::lock_guard lock(mutex);
         commit_settings_copy = commit_settings;
         after_processing_settings_copy = after_processing_settings;
-        add_deduplication_info = deduplication_v2 && !is_direct_select;
     }
     if (max_processed_files_override)
         commit_settings_copy.max_processed_files_before_commit = max_processed_files_override;
-    /// Mirrors `is_deduplication_v2` computed in `streamToViews`.
-    const bool is_deduplication_v2 = add_deduplication_info
-        && local_context->getSettingsRef()[Setting::deduplicate_blocks_in_dependent_materialized_views];
+    /// The per-chunk deduplication token is only ever consumed by the insert into the dependent
+    /// materialized views, so the caller attaches it only when that insert deduplicates. Attaching a
+    /// token to a pipeline that never deduplicates would only make the token's own requirements - a
+    /// strong `ETag` - fail reads that are perfectly safe.
+    chassert(!add_deduplication_info || !is_direct_select);
     return std::make_shared<ObjectStorageQueueSource>(
         getName(),
         processor_id,
@@ -975,7 +1023,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         commit_once_processed,
         is_direct_select,
         add_deduplication_info,
-        is_deduplication_v2,
+        replay_after_abort_is_safe,
         *this);
 }
 
@@ -1140,19 +1188,18 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     size_t min_insert_block_size_rows = 0;
     size_t min_insert_block_size_bytes = 0;
-    bool is_deduplication_v2 = false;
     {
         std::lock_guard lock(mutex);
         min_insert_block_size_rows = min_insert_block_size_rows_for_materialized_views;
         min_insert_block_size_bytes = min_insert_block_size_bytes_for_materialized_views;
-        is_deduplication_v2 = deduplication_v2 && queue_context->getSettingsRef()[Setting::deduplicate_blocks_in_dependent_materialized_views];
     }
     if (min_insert_block_size_rows)
         queue_context->setSetting("min_insert_block_size_rows_for_materialized_views", min_insert_block_size_rows);
     if (min_insert_block_size_bytes)
         queue_context->setSetting("min_insert_block_size_bytes_for_materialized_views", min_insert_block_size_bytes);
-    if (is_deduplication_v2)
-        queue_context->setSetting("async_insert_deduplicate", 1);
+    /// The deduplicating insert mode is decided for each batch (see the loop below); this is the
+    /// value to restore for a batch that does not deduplicate.
+    const bool configured_async_insert_deduplicate = queue_context->getSettingsRef()[Setting::async_insert_deduplicate];
 
     std::shared_ptr<StorageObjectStorageQueue::FileIterator> file_iterator;
     {
@@ -1170,8 +1217,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
     const bool use_parallel_inserts = parallel_inserts;
     const size_t threads = use_parallel_inserts ? 1 : processing_threads_num;
 
-    LOG_TRACE(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {}, async deduplicate: {})",
-        threads, processing_threads_num, use_parallel_inserts, is_deduplication_v2);
+    LOG_TRACE(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {})",
+        threads, processing_threads_num, use_parallel_inserts);
 
     while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch) && !restarting_streaming_tasks)
     {
@@ -1182,6 +1229,17 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         /// converges regardless of which task encounters the bad file.
         const auto batch_size_override = max_files_override.get();
         const size_t effective_max_files = batch_size_override.max_files;
+
+        /// Every iteration builds a new insert pipeline from the current graph of dependent views, so
+        /// the insert mode, the deduplication token and whether this batch may be aborted and replayed
+        /// are all decided together for this pipeline, not once per cycle: a dependent target may have
+        /// started or stopped deduplicating between batches (a view added or dropped, a changed
+        /// `non_replicated_deduplication_window`).
+        const bool is_deduplication_v2 = dependentViewsDeduplicateBlocks(queue_context);
+        queue_context->setSetting("async_insert_deduplicate", static_cast<UInt64>(is_deduplication_v2 || configured_async_insert_deduplicate));
+        /// Whether the insert below actually deduplicates, asked the same way the insert itself asks.
+        const bool insert_deduplicates = is_deduplication_v2
+            && isDeduplicationEnabledForInsert(/*is_async_insert=*/true, queue_context->getSettingsRef());
 
         /// FIXME:
         /// it is possible that MV is dropped just before we start the insert,
@@ -1194,7 +1252,25 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*no_squash_=*/ false,
             /*no_destination=*/ true,
             /*async_insert*/ is_deduplication_v2);
+        /// Replaying is safe only if this very insert deduplicates and every dependent target drops
+        /// the replayed rows. The graph is probed both before and after the pipeline is built, so that
+        /// a view created or dropped meanwhile still counts if it may be in the pipeline. The sources
+        /// and the cancel callback below share this one answer.
+        const bool replay_safe_before_pipeline = insert_deduplicates && replayAfterAbortIsSafe(queue_context);
         auto block_io = interpreter.execute();
+        /// A sink takes whether it deduplicates when the pipeline is built (`MergeTreeSink` reads
+        /// `non_replicated_deduplication_window` in its constructor). If a dependent target started
+        /// deduplicating after the probe above, a sink in this pipeline may deduplicate by the content
+        /// of the blocks, while this batch sends no tokens: identical chunks of different files would be
+        /// dropped as duplicates. Nothing has been read yet, so build the pipeline again in the mode the
+        /// graph asks for now. The opposite change is harmless: a token nobody consults costs nothing.
+        if (!is_deduplication_v2 && dependentViewsDeduplicateBlocks(queue_context))
+        {
+            LOG_DEBUG(log, "A dependent table started deduplicating inserts while the insert pipeline was built, will build it again");
+            block_io.resetPipeline(/*cancel=*/ true);
+            continue;
+        }
+        const bool replay_after_abort_is_safe = replay_safe_before_pipeline && replayAfterAbortIsSafe(queue_context);
         auto read_from_format_info = prepareReadingFromFormat(
             block_io.pipeline.getHeader().getNames(),
             storage_snapshot,
@@ -1232,6 +1308,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                 queue_context,
                 /*commit_once_processed=*/false,
                 /*is_direct_select=*/false,
+                /*add_deduplication_info=*/insert_deduplicates,
+                replay_after_abort_is_safe,
                 effective_max_files);
 
             pipes.emplace_back(source);
@@ -1255,8 +1333,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             std::atomic_bool cancelled_mid_insert = false;
             CompletedPipelineExecutor executor(block_io.pipeline);
             /// Aborting while the insert is running and reprocessing re-adds the same rows
-            /// that is only safe when deduplication is on.
-            if (is_deduplication_v2)
+            /// that is only safe when every dependent target certainly drops them.
+            if (replay_after_abort_is_safe)
                 executor.setCancelCallback(
                     [this, cycle_epoch, &cancelled_mid_insert]
                     {
@@ -2237,6 +2315,9 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     settings[ObjectStorageQueueSetting::tracked_file_ttl_sec] = table_metadata.tracked_files_ttl_sec;
     settings[ObjectStorageQueueSetting::tracked_files_limit] = table_metadata.tracked_files_limit;
     settings[ObjectStorageQueueSetting::buckets] = table_metadata.buckets;
+    /// The scheme is fixed in Keeper when the queue is created, so report the one the queue actually uses.
+    settings[ObjectStorageQueueSetting::deduplication_token_with_path]
+        = table_metadata.deduplication_token_version == ObjectStorageQueueTableMetadata::DEDUPLICATION_TOKEN_VERSION_PATH_AND_ETAG;
 
     auto cleanup_interval_ms = metadata->getCleanupIntervalMS();
     settings[ObjectStorageQueueSetting::cleanup_interval_min_ms] = static_cast<UInt32>(cleanup_interval_ms.first);
