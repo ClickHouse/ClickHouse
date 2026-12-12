@@ -30,15 +30,16 @@ ${CLICKHOUSE_CLIENT} -q "CREATE USER 'q''\\\\05238_${db}'"
 ${CLICKHOUSE_CLIENT} -q "GRANT CREATE TEMPORARY TABLE ON *.* TO 'q''\\\\05238_${db}'"
 
 # A user and a role may share a name; grantee_type tells them apart.
-# A GRANT to an ambiguous name goes to the user, so the role gets its grant first.
-${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS clash_05238_${db}"
+# A GRANT to a name that is both a user and a role can be refused, so the user is granted under another name and renamed.
+${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS clash_05238_${db}, clash_user_05238_${db}"
 ${CLICKHOUSE_CLIENT} -q "DROP ROLE IF EXISTS clash_05238_${db}"
 ${CLICKHOUSE_CLIENT} -q "CREATE ROLE clash_05238_${db}"
 ${CLICKHOUSE_CLIENT} -q "GRANT SHOW DATABASES ON *.* TO clash_05238_${db}"
-${CLICKHOUSE_CLIENT} -q "CREATE USER clash_05238_${db}"
-${CLICKHOUSE_CLIENT} -q "GRANT OPTIMIZE ON *.* TO clash_05238_${db}"
+${CLICKHOUSE_CLIENT} -q "CREATE USER clash_user_05238_${db}"
+${CLICKHOUSE_CLIENT} -q "GRANT OPTIMIZE ON *.* TO clash_user_05238_${db}"
 # An `ON *` grant of a parameterized type is a plain global privilege and must be visible:
-${CLICKHOUSE_CLIENT} -q "GRANT TABLE ENGINE ON * TO clash_05238_${db}"
+${CLICKHOUSE_CLIENT} -q "GRANT TABLE ENGINE ON * TO clash_user_05238_${db}"
+${CLICKHOUSE_CLIENT} -q "ALTER USER clash_user_05238_${db} RENAME TO clash_05238_${db}"
 
 # Not representable in MySQL terms, must not appear in any of the views:
 ${CLICKHOUSE_CLIENT} -q "REVOKE SHOW TABLES ON secret_05238.* FROM $user"
