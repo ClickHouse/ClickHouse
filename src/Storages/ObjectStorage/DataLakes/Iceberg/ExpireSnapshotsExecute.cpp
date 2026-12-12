@@ -126,8 +126,8 @@ ExpireSnapshotsOptions buildOptions(const ExecuteCommandArgs::Result & parsed)
 Pipe resultToPipe(const ExpireSnapshotsResult & result)
 {
     Block header{
-        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "metric_name"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeInt64>(), "metric_value"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "metric_name"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeInt64>(), "metric_value"),
     };
 
     MutableColumns columns = header.cloneEmptyColumns();

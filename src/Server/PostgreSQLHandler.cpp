@@ -1794,7 +1794,7 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
             if (isArray(src.type))
             {
                 array_positions.push_back(col);
-                auto str_type = std::make_shared<DataTypeString>();
+                auto str_type = make_intrusive<DataTypeString>();
                 parse_header.insert({str_type->createColumn(), str_type, src.name});
             }
             else
@@ -2009,7 +2009,7 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
             if (isArray(src.type))
             {
                 is_array_column[col] = 1;
-                auto str_type = std::make_shared<DataTypeString>();
+                auto str_type = make_intrusive<DataTypeString>();
                 output_header.insert({str_type->createColumn(), str_type, src.name});
             }
             else
