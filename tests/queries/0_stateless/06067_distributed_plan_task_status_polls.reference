@@ -1,0 +1,31 @@
+-- The coordinator applies the final status of every task once (ended = tasks), and every task is erased once on its worker,
+-- by an acknowledgement or by the cleanup (erased = tasks). waves: the fast readers are acknowledged and erased while the
+-- slow ones run (acknowledged_while_running = 1). reply_lost: the first reply with an ended task is lost, the poll is sent
+-- again (retried = 1) and gets the ended task again. The results equal local.
+┌─case───────┬─tasks─┬─ended─┬─erased─┬─acknowledged_while_running─┬─retried─┬─result_same─┐
+│ plain      │    17 │    17 │     17 │                       ᴺᵁᴸᴸ │       0 │           1 │
+│ reply_lost │    17 │    17 │     17 │                       ᴺᵁᴸᴸ │       1 │           1 │
+│ waves      │     3 │     3 │      3 │                          1 │       0 │           1 │
+└────────────┴───────┴───────┴────────┴────────────────────────────┴─────────┴─────────────┘
+-- polls_fail: no poll renews the query, so every worker it was opened on expires it and cancels its tasks
+-- (expired_on_every_worker = 1). The polls are retried (retried > 0) until one worker has not answered for its lease
+-- (gave_up = 1). The query fails (failed = 1) about 3 s after the polls started to fail, long before its readers of 25 s
+-- would end (failed_before_readers_end = 1).
+┌─expired_on_every_worker─┬─retried─┬─gave_up─┬─failed─┬─failed_before_readers_end─┐
+│                       1 │       1 │       1 │      1 │                         1 │
+└─────────────────────────┴─────────┴─────────┴────────┴───────────────────────────┘
+-- failing_reply_lost: the reply with the reader's failure is lost (reply_lost = 1) and the poll is sent again (retried = 1);
+-- the failure comes again while the reader still frees its resources, so the client gets the reader's error.
+┌─error───────────────────────────────┬─reply_lost─┬─retried─┐
+│ FUNCTION_THROW_IF_VALUE_IS_NON_ZERO │          1 │       1 │
+└─────────────────────────────────────┴────────────┴─────────┘
+-- schedule_fault: a task that cannot start fails the query with its own error, which its status carries, not with the
+-- error of a refused request, and its worker accepted the whole batch (all_batches_accepted = 1).
+┌─error──────────┬─all_batches_accepted─┐
+│ FAULT_INJECTED │                    1 │
+└────────────────┴──────────────────────┘
+-- short_lease: the teardown's polls keep the cancelled query alive on the worker, so the teardown waits for the held reader
+-- until it gives up (waited_for_reader = 1).
+┌─waited_for_reader─┐
+│                 1 │
+└───────────────────┘

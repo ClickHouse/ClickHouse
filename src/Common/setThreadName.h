@@ -167,6 +167,7 @@ namespace DB
     M(SIGNAL_LISTENER, "SignalListnr") \
     M(SNAPSHOT_ASYNC, "SnapshotAsync") \
     M(SSH_HANDLER, "SSHHandler") \
+    M(STATELESS_WORKER_QUERY_EXPIRY, "SWQueryExpiry") \
     M(SUGGEST, "Suggest") \
     M(SYSTEM_LOG_FLUSH, "SystemLogFlush") \
     M(SYSTEM_REPLICAS, "SysReplicas") \

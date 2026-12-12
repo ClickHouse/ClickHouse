@@ -12235,6 +12235,13 @@ Maximum rows to use broadcast join instead of shuffle join in distributed query 
 A heuristic for the rule-based distributed planner. When the cost-based optimizer is enabled, the broadcast-vs-shuffle choice is made by estimated cost and this setting has no effect.
 )", EXPERIMENTAL, \
         {"25.7", 20000, 20000, "New experimental setting."}) \
+    DECLARE(UInt64, distributed_plan_worker_query_lease_ms, 10000, R"(
+How long a stateless worker keeps a distributed query without a request from its coordinator, in milliseconds. A worker
+cancels the tasks of a query not renewed for this long and drops it; the coordinator renews it with its status polls,
+about every second, and fails the query when a worker has not answered them for this long. From 1000 (1 s) to 86400000 (one
+day).
+)", EXPERIMENTAL, \
+        {"26.12", 10000, 10000, "New experimental setting."}) \
     DECLARE(Bool, distributed_plan_read_in_order, false, R"(
 Allow the read-in-order optimization for `ORDER BY` in a distributed query plan, so a sorted read of the
 table's sorting key can skip the sort and stop early instead of scanning and sorting.

@@ -1,4 +1,5 @@
 #include <cstddef>
+#include <tuple>
 #include <vector>
 #include <memory>
 #include <mutex>
@@ -820,15 +821,17 @@ RuntimeFilterReceiveDescriptor makeDescriptor(const String & key, const DataType
     return descriptor;
 }
 
+/// A batch of one task with these descriptors.
 String serializeTaskWithDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> descriptors)
 {
-    DistributedQueryTaskDescription description;
-    description.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_RUNTIME_FILTERS;
-    description.initial_query_id = "q1";
-    description.task.task_id = "t0";
-    description.task.runtime_filter_descriptors = std::move(descriptors);
+    DistributedQueryTaskBatch batch;
+    batch.initial_query_id = "q1";
+    DistributedQueryTaskBatch::Task batch_task;
+    batch_task.task.task_id = "t0";
+    batch_task.task.runtime_filter_descriptors = std::move(descriptors);
+    batch.stages.push_back({"stage_1", std::make_shared<const String>(), {std::move(batch_task)}});
     WriteBufferFromOwnString out;
-    serializeTask(description, out);
+    serializeTaskBatch(batch, out);
     return out.str();
 }
 
@@ -844,15 +847,16 @@ TEST(DistributedTaskSerialization, RuntimeFilterDescriptorsRoundTrip)
     const String bytes = serializeTaskWithDescriptors({first, second});
 
     ReadBufferFromString in(bytes);
-    DistributedQueryTaskDescription restored;
-    deserializeTask(restored, in);
+    DistributedQueryTaskBatch restored;
+    deserializeTaskBatch(restored, in);
 
-    ASSERT_EQ(restored.task.runtime_filter_descriptors.size(), 2u);
-    EXPECT_EQ(restored.task.runtime_filter_descriptors[1].filter_key, "key_b");
-    EXPECT_EQ(serializeTaskWithDescriptors(restored.task.runtime_filter_descriptors), bytes);
+    const auto & restored_descriptors = restored.stages.at(0).tasks.at(0).task.runtime_filter_descriptors;
+    ASSERT_EQ(restored_descriptors.size(), 2u);
+    EXPECT_EQ(restored_descriptors[1].filter_key, "key_b");
+    EXPECT_EQ(serializeTaskWithDescriptors(restored_descriptors), bytes);
 }
 
-/// `deserializeTask` rejects descriptors that a correct initiator never sends.
+/// `deserializeTaskBatch` rejects descriptors that a correct initiator never sends.
 TEST(DistributedTaskSerialization, InvalidRuntimeFilterDescriptorsAreRejected)
 {
     auto valid = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
@@ -867,10 +871,10 @@ TEST(DistributedTaskSerialization, InvalidRuntimeFilterDescriptorsAreRejected)
     {
         const String bytes = serializeTaskWithDescriptors(descriptors);
         ReadBufferFromString in(bytes);
-        DistributedQueryTaskDescription restored;
+        DistributedQueryTaskBatch restored;
         try
         {
-            deserializeTask(restored, in);
+            deserializeTaskBatch(restored, in);
             ADD_FAILURE() << what << " was accepted";
         }
         catch (const Exception & e)
@@ -878,4 +882,68 @@ TEST(DistributedTaskSerialization, InvalidRuntimeFilterDescriptorsAreRejected)
             EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA) << what;
         }
     }
+}
+
+namespace
+{
+
+DistributedQueryTaskBatch::Task makeBatchTask(const String & task_id, const String & input_exchange)
+{
+    DistributedQueryTaskBatch::Task batch_task;
+    batch_task.task.task_id = task_id;
+    batch_task.task.parameters.parameters["bucket"] = Field(UInt64(1));
+    batch_task.task.input_exchange_streams = {ExchangeStreamId(input_exchange, "0", "0")};
+    batch_task.task.output_exchange_streams = {ExchangeStreamId("exchange_9", "0", "0")};
+    batch_task.exchange_stream_sources.stream_hosts[input_exchange + "_0_0"] = StreamSourceAddress{.host = "host-a", .port = 9001};
+    return batch_task;
+}
+
+/// Two stages: `stage_1` with two tasks, `main` with one.
+DistributedQueryTaskBatch makeBatch()
+{
+    DistributedQueryTaskBatch batch;
+    batch.initial_query_id = "q1";
+    ExchangeDescription exchange;
+    exchange.name = "exchange_0";
+    exchange.kind = ExchangeDescription::Kind::Streaming;
+    batch.exchanges[exchange.name] = exchange;
+    batch.settings_changes.emplace_back("max_threads", Field(UInt64(4)));
+    batch.stages.push_back({"stage_1", std::make_shared<const String>("plan of stage_1"),
+        {makeBatchTask("stage_1_0", "exchange_0"), makeBatchTask("stage_1_1", "exchange_0")}});
+    batch.stages.push_back({"main", std::make_shared<const String>("plan of main"), {makeBatchTask("main", "exchange_1")}});
+    return batch;
+}
+
+String serializeBatch(const DistributedQueryTaskBatch & batch)
+{
+    WriteBufferFromOwnString out;
+    serializeTaskBatch(batch, out);
+    return out.str();
+}
+
+}
+
+/// Each stage's plan is written once, and every field of every task comes back.
+TEST(DistributedTaskSerialization, TaskBatchRoundTrip)
+{
+    const String bytes = serializeBatch(makeBatch());
+
+    ReadBufferFromString in(bytes);
+    DistributedQueryTaskBatch restored;
+    deserializeTaskBatch(restored, in);
+    EXPECT_TRUE(in.eof());
+    ASSERT_EQ(restored.stages.size(), 2u);
+    EXPECT_EQ(restored.stages[0].name, "stage_1");
+    EXPECT_EQ(*restored.stages[0].serialized_query_plan, "plan of stage_1");
+    ASSERT_EQ(restored.stages[0].tasks.size(), 2u);
+    EXPECT_EQ(restored.stages[0].tasks[1].task.task_id, "stage_1_1");
+    EXPECT_EQ(restored.stages[1].tasks[0].exchange_stream_sources.stream_hosts.at("exchange_1_0_0").port, 9001);
+    EXPECT_EQ(restored.exchanges.at("exchange_0").name, "exchange_0");
+    EXPECT_EQ(serializeBatch(restored), bytes);
+
+    /// The plan of `stage_1` appears once although the stage has two tasks.
+    size_t plan_occurrences = 0;
+    for (size_t pos = bytes.find("plan of stage_1"); pos != String::npos; pos = bytes.find("plan of stage_1", pos + 1))
+        ++plan_occurrences;
+    EXPECT_EQ(plan_occurrences, 1u);
 }
