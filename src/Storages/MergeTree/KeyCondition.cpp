@@ -5994,38 +5994,52 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
+static bool isConstantInteger(const RPNBuilderTreeNode & node, UInt64 expected)
+{
+    Field value;
+    DataTypePtr type;
+    return node.tryGetConstant(value, type) && isNativeInteger(type) && accurateEquals(value, expected);
+}
+
+/// Return the prefix if the equality means exactly `startsWith(s, prefix)`.
 static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
     const RPNBuilderFunctionTreeNode & func, const RPNBuilderTreeNode & rhs)
 {
-    const auto matches_integer = [](const RPNBuilderTreeNode & arg, UInt64 expected)
-    {
-        Field value;
-        DataTypePtr type;
-        return arg.tryGetConstant(value, type) && isNativeInteger(type) && accurateEquals(value, expected);
-    };
-
     const auto name = func.getFunctionName();
     const auto num_args = func.getArgumentsSize();
-    const bool is_position = name == "position" && num_args == 2 && matches_integer(rhs, 1);
-    const bool is_slice = (name == "left" && num_args == 2)
-        || (name == "substring" && num_args == 3 && matches_integer(func.getArgumentAt(1), 1));
-    if (!is_position && !is_slice)
+    auto prefix = rhs;
+    std::optional<RPNBuilderTreeNode> slice_length;
+
+    /// `left(s, n) = 'ab'`
+    if (name == "left" && num_args == 2)
+        slice_length = func.getArgumentAt(1);
+    /// `substring(s, 1, n) = 'ab'`
+    else if (name == "substring" && num_args == 3 && isConstantInteger(func.getArgumentAt(1), 1))
+        slice_length = func.getArgumentAt(2);
+    /// `position(s, 'ab') = 1` has the prefix inside the function.
+    else if (name == "position" && num_args == 2 && isConstantInteger(rhs, 1))
+        prefix = func.getArgumentAt(1);
+    else
         return {};
 
     const auto * input = func.getArgumentAt(0).getDAGNode()->getWithoutAlias();
     if (input->type != ActionsDAG::ActionType::INPUT || !isString(removeLowCardinalityAndNullable(input->result_type)))
         return {};
 
-    const auto prefix = is_position ? func.getArgumentAt(1) : rhs;
+    /// `FixedString` equality can match a shorter string through zero padding.
     Field value;
     DataTypePtr type;
-    /// `FixedString` equality can match a shorter string through zero padding.
-    if (!prefix.tryGetConstant(value, type) || !isString(type) || value.safeGet<String>().empty())
+    if (!prefix.tryGetConstant(value, type) || !isString(type))
         return {};
 
-    /// A longer slice can reject a matching prefix, e.g. `left('ab', 2) = 'a'` is false.
-    if (is_slice && !matches_integer(func.getArgumentAt(num_args - 1), value.safeGet<String>().size()))
+    const auto prefix_bytes = value.safeGet<String>().size();
+    if (prefix_bytes == 0)
         return {};
+
+    /// The slice must be exactly as long as the prefix. For example, `left('abc', 3) = 'ab'` is false.
+    if (slice_length && !isConstantInteger(*slice_length, prefix_bytes))
+        return {};
+
     return prefix.getConstantColumn();
 }
 
