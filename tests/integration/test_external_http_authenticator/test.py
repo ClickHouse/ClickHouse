@@ -9,8 +9,10 @@ from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import wait_condition
 
 from .http_auth_server import (
+    BAD_VALUE_USER_RESPONSES,
     EARLY_HINTS_USER,
     GOOD_PASSWORD,
+    PROFILE_USER_RESPONSES,
     RETRY_USER,
     USER_RESPONSES,
 )
@@ -192,3 +194,95 @@ def test_retry_after_rejected_response(started_cluster: ClickHouseCluster):
         )
     finally:
         instance.query(f"DROP USER {user}")
+
+
+def test_profile_from_auth_response(started_cluster: ClickHouseCluster):
+    """A `profile` in the settings of the response switches the profile like `SET profile`:
+    it is applied first, and its constraints bind the other settings."""
+    instance.query(
+        "CREATE SETTINGS PROFILE OR REPLACE auth_profile SETTINGS max_threads = 3, max_block_size = 1234"
+    )
+    instance.query(
+        "CREATE SETTINGS PROFILE OR REPLACE auth_profile_bounded SETTINGS max_threads = 3 MAX 4"
+    )
+    for user in PROFILE_USER_RESPONSES:
+        instance.query(
+            f"CREATE USER OR REPLACE {user} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+        )
+    query = "SELECT getSetting('max_threads'), getSetting('max_block_size')"
+    try:
+        for user, expected in [
+            ("profile_user", "3\t1234\n"),
+            ("profile_and_value_user", "7\t1234\n"),
+            ("quoted_profile_user", "3\t1234\n"),
+            ("spaced_quoted_profile_user", "3\t1234\n"),
+        ]:
+            assert instance.query(query, user=user, password=GOOD_PASSWORD) == expected
+            assert (
+                instance.http_query(query, user=user, password=GOOD_PASSWORD)
+                == expected
+            )
+
+        user = "bounded_profile_user"
+        error = "Setting max_threads shouldn't be greater than 4"
+        assert error in instance.query_and_get_error(
+            query, user=user, password=GOOD_PASSWORD
+        )
+        assert error in instance.http_query_and_get_error(
+            query, user=user, password=GOOD_PASSWORD
+        )
+
+        user = "profile_and_readonly_user"
+        query = "SELECT getSetting('max_threads'), getSetting('readonly')"
+        assert instance.query(query, user=user, password=GOOD_PASSWORD) == "3\t1\n"
+        assert instance.http_query(query, user=user, password=GOOD_PASSWORD) == "3\t1\n"
+
+        for user, profile in [
+            ("unknown_profile_user", "no_such_auth_profile"),
+            ("unclosed_quote_profile_user", "no_such_quoted_auth_profile"),
+        ]:
+            for error in [
+                instance.query_and_get_error(query, user=user, password=GOOD_PASSWORD),
+                instance.http_query_and_get_error(
+                    query, user=user, password=GOOD_PASSWORD
+                ),
+            ]:
+                assert "There is no settings profile" in error
+                assert profile in error
+    finally:
+        for user in PROFILE_USER_RESPONSES:
+            instance.query(f"DROP USER IF EXISTS {user}")
+        instance.query(
+            "DROP SETTINGS PROFILE IF EXISTS auth_profile, auth_profile_bounded"
+        )
+
+
+def test_bad_setting_value_from_auth_response(started_cluster: ClickHouseCluster):
+    """A value in the settings of the response that cannot be converted rejects the login, even when
+    another authentication method of the user accepts the password: skipping the value would drop the
+    other settings of the response, like `readonly`."""
+    for user in BAD_VALUE_USER_RESPONSES:
+        instance.query(
+            f"CREATE USER OR REPLACE {user} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC', "
+            f"sha256_password BY '{GOOD_PASSWORD}'"
+        )
+    query = "SELECT getSetting('max_threads'), getSetting('readonly')"
+    try:
+        for user in BAD_VALUE_USER_RESPONSES:
+            for error in [
+                instance.query_and_get_error(query, user=user, password=GOOD_PASSWORD),
+                instance.http_query_and_get_error(
+                    query, user=user, password=GOOD_PASSWORD
+                ),
+            ]:
+                assert f"{user}: Authentication failed" in error
+        for user, value in [
+            ("bad_value_and_readonly_user", "'max_threads' to value 'abc'"),
+            ("bad_unknown_setting_user", "'zzz_unknown_bad' to value 'x'"),
+        ]:
+            assert instance.contains_in_log(
+                f"user: {user}: Authentication failed: .*while setting {value}"
+            )
+    finally:
+        for user in BAD_VALUE_USER_RESPONSES:
+            instance.query(f"DROP USER IF EXISTS {user}")

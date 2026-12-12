@@ -567,7 +567,11 @@ bool ExternalAuthenticators::checkHTTPBasicCredentials(
     auto params = getHTTPAuthenticationParams(server);
     HTTPBasicAuthClient<SettingsAuthResponseParser> client(params);
 
-    auto [is_ok, settings_from_auth_server] = client.authenticate(credentials.getUserName(), credentials.getPassword(), client_info.http_headers);
+    auto [is_ok, settings_from_auth_server, settings_error]
+        = client.authenticate(credentials.getUserName(), credentials.getPassword(), client_info.http_headers);
+
+    if (settings_error)
+        std::rethrow_exception(settings_error);
 
     if (is_ok)
         std::ranges::move(settings_from_auth_server, std::back_inserter(settings));
