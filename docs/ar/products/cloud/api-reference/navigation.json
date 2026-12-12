@@ -32,10 +32,10 @@
       {
         "group": "Notifications",
         "pages": [
-          "products/cloud/api-reference/notifications/notification-get-list",
-          "products/cloud/api-reference/notifications/notification-types-get-list",
-          "products/cloud/api-reference/notifications/member-notification-settings-get-list",
-          "products/cloud/api-reference/notifications/member-notification-settings-update"
+          "GET /v1/organizations/{organizationId}/notifications",
+          "GET /v1/organizations/{organizationId}/notificationTypes",
+          "GET /v1/organizations/{organizationId}/members/{userId}/notificationSettings",
+          "PATCH /v1/organizations/{organizationId}/members/{userId}/notificationSettings"
         ]
       },
       {
@@ -181,6 +181,36 @@
           "GET /v1/organizations/{organizationId}/services/{serviceId}/saved-queries/{queryId}",
           "PUT /v1/organizations/{organizationId}/services/{serviceId}/saved-queries/{queryId}"
         ]
+      },
+      {
+        "group": "Schema advisor",
+        "pages": [
+          "products/cloud/api-reference/schema-advisor/schema-advisor-list-plans",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-get-plan",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-list-benchmarks",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-start-benchmark",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-get-benchmark",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-update-benchmark-status",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-get-finalization",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-finalization-status-update",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-get-promotion",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-start-promotion",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-promotion-status-update",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-plan-status-update",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-list-table-recommendations",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-get-table-recommendation",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan-from-recommendation",
+          "products/cloud/api-reference/schema-advisor/schema-advisor-recommendation-status-update"
+        ]
+      },
+      {
+        "group": "Query advisor",
+        "pages": [
+          "products/cloud/api-reference/query-advisor/query-advisor-list-recommendations",
+          "products/cloud/api-reference/query-advisor/query-advisor-get-recommendation",
+          "products/cloud/api-reference/query-advisor/query-advisor-recommendation-status-update"
+        ]
       }
     ]
   },
@@ -292,6 +322,10 @@
       "products/cloud/api-reference/postgres/postgres-private-endpoint-post",
       "products/cloud/api-reference/postgres/postgres-private-endpoint-patch",
       "products/cloud/api-reference/postgres/postgres-private-endpoint-delete",
+      "products/cloud/api-reference/postgres/postgres-data-api-get",
+      "products/cloud/api-reference/postgres/postgres-data-api-post",
+      "products/cloud/api-reference/postgres/postgres-data-api-patch",
+      "products/cloud/api-reference/postgres/postgres-data-api-delete",
       "GET /v1/organizations/{organizationId}/postgres/{postgresId}/backups",
       "GET /v1/organizations/{organizationId}/postgres/{postgresId}/slowQueryPatterns",
       "GET /v1/organizations/{organizationId}/postgres/{postgresId}/slowQueryPatterns/{queryId}",
