@@ -1155,11 +1155,12 @@ private:
             /// the flush do not take part in it: enforce the checks registered with the limits of the
             /// buffer's context, as for a direct write. A flush of the rows of other queries only decides
             /// on its own, and must not make the decision of this query before it has written anything.
-            /// The search is linear, but so is the flush in the number of the blocks appended since the
-            /// previous one.
+            /// The rows of this query may be in the buffer behind a group registry as well - e.g. of an upstream
+            /// `Buffer` flush whose block was buffered here - so the whole participant graph is searched, as
+            /// `InsertStartGates::get` does. The search is linear, but so is the flush in the number of the
+            /// blocks appended since the previous one.
             if (insert_start_gates
-                && std::find(buffer.contributing_gates.begin(), buffer.contributing_gates.end(), insert_start_gates)
-                    != buffer.contributing_gates.end())
+                && InsertStartGates::anyWritesOnBehalfOf(buffer.contributing_gates, insert_start_gates.get()))
                 runHiddenPreWriteChecks();
             storage.flushBuffer(buffer, false /* check_thresholds */, true /* locked */);
             buffer.metadata_version = metadata_version;

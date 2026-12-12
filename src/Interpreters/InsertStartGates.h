@@ -481,6 +481,34 @@ public:
     /// For the registry of a group write: the storage whose flush it is. Empty otherwise.
     [[nodiscard]] const std::weak_ptr<const void> & getFlushedBy() const { return flushed_by; }
 
+    /// Whether any of `registries` is `target` or writes on behalf of it, directly or through other group
+    /// registries - e.g. the group registry of an upstream `Buffer` flush whose block was buffered again.
+    /// The whole participant graph is walked, as in `collectRegistries`; `participants` is fixed at
+    /// construction, so no lock is needed.
+    [[nodiscard]] static bool anyWritesOnBehalfOf(
+        const std::vector<std::shared_ptr<InsertStartGates>> & registries, const InsertStartGates * target)
+    {
+        std::unordered_set<const InsertStartGates *> visited;
+        std::vector<const InsertStartGates *> stack;
+        stack.reserve(registries.size());
+        for (const auto & registry : registries)
+            if (registry)
+                stack.push_back(registry.get());
+
+        while (!stack.empty())
+        {
+            const InsertStartGates * registry = stack.back();
+            stack.pop_back();
+            if (registry == target)
+                return true;
+            if (!visited.insert(registry).second)
+                continue;
+            for (const auto & participant : registry->participants)
+                stack.push_back(participant.get());
+        }
+        return false;
+    }
+
     /// `table` is the storage object behind `table_id`. It tells apart the incarnations of a table without a UUID,
     /// see `PhysicalTable`.
     InsertStartGatePtr get(const StorageIDMaybeEmpty & table_id, const std::shared_ptr<const void> & table)
