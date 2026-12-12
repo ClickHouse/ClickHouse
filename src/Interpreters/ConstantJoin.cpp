@@ -535,7 +535,7 @@ protected:
     }
 
     /// Joins the probe row at `left_row` with the given right rows.
-    void appendRightRowsForCurrentLeftRow(const StoredBlock & right_rows, size_t rows_right)
+    ALWAYS_INLINE void appendRightRowsForCurrentLeftRow(const StoredBlock & right_rows, size_t rows_right)
     {
         replicateCurrentLeftRow(rows_right);
         insertRangeFromStoredBlock(dst_columns, src_left_columns.size(), right_rows, 0, rows_right);
