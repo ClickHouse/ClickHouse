@@ -10,13 +10,14 @@
 #include <Common/re2.h>
 #include <Common/RemoteHostFilter.h>
 #include <IO/Archives/ArchiveUtils.h>
+#include <IO/AWS/HTTP.h>
 #include <IO/parseURI.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <aws/s3/S3EndpointProvider.h>
+#include <fmt/format.h>
 
 namespace DB
 {
@@ -351,17 +352,41 @@ void URI::validateKey(const String & key, const Poco::URI & uri)
     }
 }
 
-std::string expandRegionToAmazonPath(const std::string & region)
+namespace
 {
-    Aws::S3::Endpoint::S3EndpointProvider provider;
-    provider.AccessBuiltInParameters().SetStringParameter("Region", Aws::String(region));
-    auto outcome = provider.ResolveEndpoint({});
-    if (outcome.IsSuccess())
-    {
-        auto uri = outcome.GetResult().GetURI();
-        return String(uri.GetURIString());
-    }
-    return "https://s3." + region + ".amazonaws.com";
+
+/// The DNS suffix of the partition that a region of AWS belongs to. The partitions are told apart
+/// by the beginning of the name of the region; a region that is not known is in the commercial partition.
+std::string_view getDNSSuffixForRegion(std::string_view region)
+{
+    if (region.starts_with("cn-"))
+        return "amazonaws.com.cn";
+    if (region.starts_with("us-iso-"))
+        return "c2s.ic.gov";
+    if (region.starts_with("us-isob-"))
+        return "sc2s.sgov.gov";
+    if (region.starts_with("eu-isoe-"))
+        return "cloud.adc-e.uk";
+    if (region.starts_with("us-isof-"))
+        return "csp.hci.ic.gov";
+    if (region.starts_with("eusc-"))
+        return "amazonaws.eu";
+    return "amazonaws.com";
+}
+
+}
+
+std::string expandRegionToAmazonPath(const std::string & region_or_fips_variant)
+{
+    /// The FIPS variant of a region (`fips-us-east-1` or `us-east-1-fips`) selects the FIPS endpoint of that region.
+    const auto [region, is_fips_region] = AWS::splitFIPSRegion(region_or_fips_variant);
+
+    /// The pseudo-region of a client that has no region of its own: the global endpoint.
+    /// It has no FIPS variant, so the FIPS endpoint of `us-east-1` is used instead.
+    if (region == "aws-global")
+        return is_fips_region ? "https://s3-fips.us-east-1.amazonaws.com" : "https://s3.amazonaws.com";
+
+    return fmt::format("https://{}.{}.{}", is_fips_region ? "s3-fips" : "s3", region, getDNSSuffixForRegion(region));
 }
 
 }

@@ -19,7 +19,6 @@
 #include <Interpreters/Context.h>
 #include <Disks/DiskFactory.h>
 
-#include <aws/core/client/DefaultRetryStrategy.h>
 #include <base/getFQDNOrHostName.h>
 #include <IO/S3Common.h>
 #include <IO/S3/Client.h>
@@ -165,8 +164,8 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
         request_settings.request_throttler,
         url.uri.getScheme());
 
-    client_configuration.connectTimeoutMs = auth_settings[S3AuthSetting::connect_timeout_ms];
-    client_configuration.requestTimeoutMs = auth_settings[S3AuthSetting::request_timeout_ms];
+    client_configuration.connect_timeout_ms = auth_settings[S3AuthSetting::connect_timeout_ms];
+    client_configuration.request_timeout_ms = auth_settings[S3AuthSetting::request_timeout_ms];
     client_configuration.http_keep_alive_timeout = auth_settings[S3AuthSetting::http_keep_alive_timeout];
     client_configuration.http_keep_alive_max_requests = auth_settings[S3AuthSetting::http_keep_alive_max_requests];
 
@@ -179,7 +178,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     client_configuration.google_adc_refresh_token = auth_settings[S3AuthSetting::google_adc_refresh_token];
     client_configuration.google_service_account_key = auth_settings[S3AuthSetting::google_service_account_key];
 
-    client_configuration.endpointOverride = url.endpoint;
+    client_configuration.endpoint_override = url.endpoint;
     client_configuration.s3_use_adaptive_timeouts = auth_settings[S3AuthSetting::use_adaptive_timeouts];
 
     if (request_settings.proxy_resolver)

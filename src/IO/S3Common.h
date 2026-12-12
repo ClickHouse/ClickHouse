@@ -22,9 +22,7 @@ using ObjectAttributes = std::map<std::string, std::string>; // STYLE_CHECK_ALLO
 
 #include <IO/S3/URI.h>
 #include <IO/S3/Credentials.h>
-#include <aws/core/Aws.h>
-#include <aws/core/utils/memory/stl/AWSMap.h>
-#include <aws/s3/S3Errors.h>
+#include <IO/S3/Requests.h>
 
 namespace DB
 {
@@ -40,10 +38,10 @@ struct Settings;
 /// though every part was uploaded: NO_SUCH_KEY, or InvalidPart / InvalidPartOrder. These are all
 /// eventual-consistency quirks of the same class and are safe to retry (callers list parts in
 /// ascending order, so a genuine InvalidPartOrder cannot originate here). InvalidPart /
-/// InvalidPartOrder are not in the typed S3Errors enum, so the SDK leaves GetErrorType() == UNKNOWN
-/// and keeps the raw code only in GetExceptionName() -- match by name. NO_SUCH_UPLOAD is not retried
-/// here; `Client::CompleteMultipartUpload` resolves it.
-bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error);
+/// InvalidPartOrder have no type of their own in `S3::ErrorType`, so the type of such an error is `UNKNOWN`
+/// and the name is only in its `code` -- match by name. NO_SUCH_UPLOAD is not retried
+/// here; `Client::completeMultipartUpload` resolves it.
+bool isTransientCompleteMultipartUploadError(const S3::Error & error);
 
 class S3Exception : public Exception
 {
@@ -51,17 +49,17 @@ public:
 
     // Format message with fmt::format, like the logging functions.
     template <typename... Args>
-    S3Exception(Aws::S3::S3Errors code_, FormatStringHelper<Args...> fmt, Args &&... args)
+    S3Exception(S3::ErrorType code_, FormatStringHelper<Args...> fmt, Args &&... args)
         : Exception(PreformattedMessage{fmt.format(std::forward<Args>(args)...)}, ErrorCodes::S3_ERROR), code(code_)
     {
     }
 
-    S3Exception(std::string_view msg, Aws::S3::S3Errors code_)
+    S3Exception(std::string_view msg, S3::ErrorType code_)
         : Exception(std::string(msg), ErrorCodes::S3_ERROR)
         , code(code_)
     {}
 
-    Aws::S3::S3Errors getS3ErrorCode() const
+    S3::ErrorType getS3ErrorCode() const
     {
         return code;
     }
@@ -73,16 +71,9 @@ public:
     void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
 
 private:
-    Aws::S3::S3Errors code;
+    S3::ErrorType code;
 };
 
-namespace S3
-{
-
-Aws::Map<Aws::String, Aws::String> objectAttributesToAwsMap(const ObjectAttributes & attributes);
-ObjectAttributes objectAttributesFromAwsMap(const Aws::Map<Aws::String, Aws::String> & map);
-
-}
 }
 
 #endif

@@ -385,5 +385,20 @@ TEST(S3UriTest, TrailingQuestionMarkWildcard)
     ASSERT_FALSE(uri.is_virtual_hosted_style);
 }
 
+TEST(S3UriTest, ExpandRegionToAmazonPath)
+{
+    using DB::S3::expandRegionToAmazonPath;
+
+    EXPECT_EQ(expandRegionToAmazonPath("eu-west-1"), "https://s3.eu-west-1.amazonaws.com");
+    EXPECT_EQ(expandRegionToAmazonPath("cn-north-1"), "https://s3.cn-north-1.amazonaws.com.cn");
+    EXPECT_EQ(expandRegionToAmazonPath("aws-global"), "https://s3.amazonaws.com");
+
+    /// The FIPS variant of a region gives the FIPS endpoint of the region itself.
+    EXPECT_EQ(expandRegionToAmazonPath("us-east-1-fips"), "https://s3-fips.us-east-1.amazonaws.com");
+    EXPECT_EQ(expandRegionToAmazonPath("fips-us-east-1"), "https://s3-fips.us-east-1.amazonaws.com");
+    EXPECT_EQ(expandRegionToAmazonPath("us-gov-west-1-fips"), "https://s3-fips.us-gov-west-1.amazonaws.com");
+    EXPECT_EQ(expandRegionToAmazonPath("fips-aws-global"), "https://s3-fips.us-east-1.amazonaws.com");
+}
+
 }
 #endif

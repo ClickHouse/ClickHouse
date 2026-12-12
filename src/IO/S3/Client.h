@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <Common/MapWithMemoryTracking.h>
 #include <base/types.h>
 
 #include "config.h"
@@ -35,20 +36,17 @@ struct ServerSideEncryptionKMSConfig
 #include <IO/S3/Credentials.h>
 #include <IO/S3/ProviderType.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/Logger_fwd.h>
+#include <Common/IThrottler.h>
 
-#include <aws/core/Aws.h>
-#include <aws/core/client/DefaultRetryStrategy.h>
-#include <aws/s3/S3Client.h>
-#include <aws/s3/S3ServiceClientModel.h>
-#include <aws/core/client/AWSErrorMarshaller.h>
-#include <aws/core/client/RetryStrategy.h>
+#include <IO/AWS/Credentials.h>
+#include <IO/AWS/HTTPClient.h>
+#include <IO/AWS/Signer.h>
 
 #include <Common/Silk/FiberMutex.h>
 
 namespace DB::S3
 {
-
-namespace Model = Aws::S3::Model;
 
 struct ClientCache
 {
@@ -116,30 +114,55 @@ struct ClientSettings
     bool is_s3express_bucket = false;
 };
 
-/// Client that improves the client from the AWS SDK
-/// - inject region and URI into requests so they are rerouted to the correct destination if needed
-/// - automatically detect endpoint and regions for each bucket and cache them
-///
-/// For this client to work correctly both Client::RetryStrategy and Requests defined in <IO/S3/Requests.h> should be used.
+/// The client of S3 and of the object storages that are compatible with it.
+/// - builds, signs and sends the requests that are defined in <IO/S3/Requests.h>, and parses their results
+/// - retries the errors that are worth it, with `Client::RetryStrategy`
+/// - injects region and URI into requests so they are rerouted to the correct destination if needed
+/// - automatically detects endpoint and regions for each bucket and caches them
 ///
 /// To add support for new type of request
-/// - ExtendedRequest should be defined inside IO/S3/Requests.h
+/// - the request and its result should be defined inside IO/S3/Requests.h
 /// - new method accepting that request should be defined in this Client (check other requests for reference)
-/// - method handling the request from Aws::S3::S3Client should be left to private so we don't use it by accident
-class Client : private Aws::S3::S3Client
+class Client
 {
 public:
-    class RetryStrategy;
+    /// We want to manually handle permanent moves (status code 301) because:
+    /// - redirect location is written in XML format inside the response body something that doesn't exist for HEAD
+    ///   requests so we need to manually find the correct location
+    /// - we want to cache the new location to decrease number of roundtrips for future requests
+    /// Other retries are processed with exponential backoff timeout
+    /// which is limited and rundomly spread
+    class RetryStrategy : public AWS::IRetryStrategy
+    {
+    public:
+        explicit RetryStrategy(const PocoHTTPClientConfiguration::RetryStrategy & config_);
+
+        [[nodiscard]] bool shouldRetry(const AWS::Error & error, size_t attempted_retries) const override;
+        [[nodiscard]] std::chrono::milliseconds getDelayBeforeNextRetry(const AWS::Error & error, size_t attempted_retries) const override;
+        [[nodiscard]] size_t getMaxAttempts() const override;
+
+        /// Sometimes [1] GCS may suggest to use Rewrite over CopyObject, i.e.:
+        ///
+        ///     AWSError 'InternalError': Copy spanning locations and/or storage classes could not complete within 30 seconds. Please use the Rewrite method in the JSON API (https://cloud.google.com/storage/docs/json_api/v1/objects/rewrite) instead.
+        ///
+        /// Note, that GCS may return other errors (like EntityTooLarge), but
+        /// those are not retriable by default S3 RetryStrategy.
+        ///
+        ///   [1]: https://github.com/ClickHouse/ClickHouse/issues/59660
+        static bool useGCSRewrite(const AWS::Error & error);
+
+    private:
+        PocoHTTPClientConfiguration::RetryStrategy config;
+        LoggerPtr log;
+    };
 
     /// we use a factory method to verify arguments before creating a client because
     /// there are certain requirements on arguments for it to work correctly
-    /// e.g. Client::RetryStrategy should be used
     static std::unique_ptr<Client> create(
             size_t max_redirects_,
             ServerSideEncryptionKMSConfig sse_kms_config_,
-            const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> & credentials_provider,
+            const AWS::CredentialsProviderPtr & credentials_provider,
             const PocoHTTPClientConfiguration & client_configuration,
-            Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads,
             const ClientSettings & client_settings,
             const std::shared_ptr<ClientCache> & shared_cache = nullptr);
 
@@ -152,87 +175,48 @@ public:
     Client(Client && other) = delete;
     Client & operator=(Client &&) = delete;
 
-    ~Client() override;
+    virtual ~Client();
 
     /// Returns the initial endpoint.
-    const Aws::String & getInitialEndpoint() const { return initial_endpoint; }
-    const Aws::String & getRegion() const { return explicit_region; }
+    const String & getInitialEndpoint() const { return initial_endpoint; }
+    const String & getRegion() const { return explicit_region; }
 
-    Aws::Auth::AWSCredentials getCredentials() const;
+    AWS::Credentials getCredentials() const;
 
-    /// We want to manually handle permanent moves (status code 301) because:
-    /// - redirect location is written in XML format inside the response body something that doesn't exist for HEAD
-    ///   requests so we need to manually find the correct location
-    /// - we want to cache the new location to decrease number of roundtrips for future requests
-    /// Other retries are processed with exponential backoff timeout
-    /// which is limited and rundomly spread
-    class RetryStrategy : public Aws::Client::RetryStrategy
-    {
-    public:
-        explicit RetryStrategy(const PocoHTTPClientConfiguration::RetryStrategy & config_);
-
-        /// NOLINTNEXTLINE(google-runtime-int)
-        [[nodiscard]] bool ShouldRetry(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error, long attemptedRetries) const override;
-
-        /// NOLINTNEXTLINE(google-runtime-int)
-        [[nodiscard]] long CalculateDelayBeforeNextRetry(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error, long attemptedRetries) const override;
-
-        /// NOLINTNEXTLINE(google-runtime-int)
-        [[nodiscard]] long GetMaxAttempts() const override;
-
-        void RequestBookkeeping(const Aws::Client::HttpResponseOutcome & httpResponseOutcome) override;
-        void RequestBookkeeping(
-            const Aws::Client::HttpResponseOutcome & httpResponseOutcome,
-            const Aws::Client::AWSError<Aws::Client::CoreErrors> & lastError) override;
-
-        /// Sometimes [1] GCS may suggest to use Rewrite over CopyObject, i.e.:
-        ///
-        ///     AWSError 'InternalError': Copy spanning locations and/or storage classes could not complete within 30 seconds. Please use the Rewrite method in the JSON API (https://cloud.google.com/storage/docs/json_api/v1/objects/rewrite) instead.
-        ///
-        /// Note, that GCS may return other errors (like EntityTooLarge), but
-        /// those are not retriable by default S3 RetryStrategy.
-        ///
-        ///   [1]: https://github.com/ClickHouse/ClickHouse/issues/59660
-        static bool useGCSRewrite(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error);
-
-    private:
-        PocoHTTPClientConfiguration::RetryStrategy config;
-        LoggerPtr log;
-    };
-
-    /// SSE-KMS headers MUST be signed, so they need to be added before the SDK signs the message
+    /// SSE-KMS headers MUST be signed, so they need to be added before the request is signed
     /// (before sending the request with one of the methods below).
     /// Per the docs (https://docs.aws.amazon.com/AmazonS3/latest/userguide/specifying-kms-encryption.html),
     /// the headers should only be set for PutObject, CopyObject, POST Object, and CreateMultipartUpload.
     template <typename RequestType>
     void setKMSHeaders(RequestType & request) const;
 
-    Model::HeadObjectOutcome HeadObject(HeadObjectRequest & request) const;
-    Model::GetObjectTaggingOutcome GetObjectTagging(GetObjectTaggingRequest & request) const;
-    Model::ListObjectsV2Outcome ListObjectsV2(ListObjectsV2Request & request) const;
-    Model::ListObjectsOutcome ListObjects(ListObjectsRequest & request) const;
-    Model::GetObjectOutcome GetObject(GetObjectRequest & request) const;
+    Outcome<HeadObjectResult> headObject(HeadObjectRequest & request) const;
+    Outcome<GetObjectTaggingResult> getObjectTagging(GetObjectTaggingRequest & request) const;
+    Outcome<ListObjectsV2Result> listObjectsV2(ListObjectsV2Request & request) const;
+    Outcome<ListObjectsResult> listObjects(ListObjectsRequest & request) const;
+    Outcome<GetObjectResult> getObject(GetObjectRequest & request) const;
 
-    Model::AbortMultipartUploadOutcome AbortMultipartUpload(AbortMultipartUploadRequest & request) const;
-    Model::CreateMultipartUploadOutcome CreateMultipartUpload(CreateMultipartUploadRequest & request) const;
-    Model::CompleteMultipartUploadOutcome CompleteMultipartUpload(CompleteMultipartUploadRequest & request) const;
+    Outcome<AbortMultipartUploadResult> abortMultipartUpload(AbortMultipartUploadRequest & request) const;
+    Outcome<CreateMultipartUploadResult> createMultipartUpload(CreateMultipartUploadRequest & request) const;
+    Outcome<CompleteMultipartUploadResult> completeMultipartUpload(CompleteMultipartUploadRequest & request) const;
 
-    Model::UploadPartOutcome UploadPart(UploadPartRequest & request) const;
-    Model::UploadPartCopyOutcome UploadPartCopy(UploadPartCopyRequest & request) const;
+    Outcome<UploadPartResult> uploadPart(UploadPartRequest & request) const;
+    Outcome<UploadPartCopyResult> uploadPartCopy(UploadPartCopyRequest & request) const;
 
-    Model::CopyObjectOutcome CopyObject(CopyObjectRequest & request) const;
-    Model::PutObjectOutcome PutObject(PutObjectRequest & request) const;
-    Model::PutObjectTaggingOutcome PutObjectTagging(PutObjectTaggingRequest & request) const;
-    Model::DeleteObjectOutcome DeleteObject(DeleteObjectRequest & request) const;
-    Model::DeleteObjectsOutcome DeleteObjects(DeleteObjectsRequest & request) const;
+    Outcome<CopyObjectResult> copyObject(CopyObjectRequest & request) const;
+    Outcome<PutObjectResult> putObject(PutObjectRequest & request) const;
+    Outcome<PutObjectTaggingResult> putObjectTagging(PutObjectTaggingRequest & request) const;
+    Outcome<DeleteObjectResult> deleteObject(DeleteObjectRequest & request) const;
+    Outcome<DeleteObjectsResult> deleteObjects(DeleteObjectsRequest & request) const;
 
-    using ComposeObjectOutcome = Aws::Utils::Outcome<Aws::NoResult, Aws::S3::S3Error>;
+    /// While the processing is disabled, the requests fail at once and the waits between the attempts end.
+    void enableRequestProcessing() const;
+    void disableRequestProcessing() const;
 
-    using Aws::S3::S3Client::EnableRequestProcessing;
-    using Aws::S3::S3Client::DisableRequestProcessing;
-
-    void BuildHttpRequest(const Aws::AmazonWebServiceRequest& request,
-                          const std::shared_ptr<Aws::Http::HttpRequest>& httpRequest) const override;
+    /// Makes the HTTP request of a request of S3: the method, the URL for the endpoint, the bucket and the key,
+    /// the headers and the body, everything but the signature. The headers are in the spelling of the API mode.
+    template <typename RequestType>
+    AWS::HTTPRequest buildHTTPRequest(const RequestType & request) const;
 
     bool supportsMultiPartCopy() const;
 
@@ -260,43 +244,71 @@ public:
     ClientCache * getRawCache() const { return cache.get(); }
 
     /// For testing purposes only
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProviderForTesting() const { return credentials_provider; }
+    AWS::CredentialsProviderPtr getCredentialsProviderForTesting() const { return credentials_provider; }
 
 protected:
     // visible for testing
     Client(size_t max_redirects_,
            ServerSideEncryptionKMSConfig sse_kms_config_,
-           const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> & credentials_provider_,
+           const AWS::CredentialsProviderPtr & credentials_provider_,
            const PocoHTTPClientConfiguration & client_configuration,
-           Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads,
            const ClientSettings & client_settings_,
            const std::shared_ptr<ClientCache> & shared_cache = nullptr);
+
+    /// One request to the service and its parsed result, without what the public functions do around it:
+    /// the choice of the endpoint and of the region, the retries of the network errors, the checks of
+    /// the idempotency id. Virtual, so that a test can stand in for the service.
+    virtual Outcome<HeadObjectResult> headObjectImpl(const HeadObjectRequest & request) const;
+    virtual Outcome<GetObjectResult> getObjectImpl(const GetObjectRequest & request) const;
+    virtual Outcome<ListObjectsV2Result> listObjectsV2Impl(const ListObjectsV2Request & request) const;
+    virtual Outcome<PutObjectResult> putObjectImpl(const PutObjectRequest & request) const;
+    virtual Outcome<CreateMultipartUploadResult> createMultipartUploadImpl(const CreateMultipartUploadRequest & request) const;
+    virtual Outcome<UploadPartResult> uploadPartImpl(const UploadPartRequest & request) const;
+    virtual Outcome<UploadPartCopyResult> uploadPartCopyImpl(const UploadPartCopyRequest & request) const;
+    virtual Outcome<CompleteMultipartUploadResult> completeMultipartUploadImpl(const CompleteMultipartUploadRequest & request) const;
+    virtual Outcome<AbortMultipartUploadResult> abortMultipartUploadImpl(const AbortMultipartUploadRequest & request) const;
+    virtual Outcome<CopyObjectResult> copyObjectImpl(const CopyObjectRequest & request) const;
 
 private:
     Client(
         const Client & other, const PocoHTTPClientConfiguration & client_configuration);
 
-    /// Leave regular functions private so we don't accidentally use them
-    /// otherwise region and endpoint redirection won't work
-    using Aws::S3::S3Client::HeadObject;
-    using Aws::S3::S3Client::GetObjectTagging;
-    using Aws::S3::S3Client::ListObjectsV2;
-    using Aws::S3::S3Client::ListObjects;
-    using Aws::S3::S3Client::GetObject;
+    using ComposeObjectOutcome = Outcome<ComposeObjectResult>;
+    ComposeObjectOutcome composeObject(ComposeObjectRequest & request) const;
 
-    using Aws::S3::S3Client::AbortMultipartUpload;
-    using Aws::S3::S3Client::CreateMultipartUpload;
-    using Aws::S3::S3Client::CompleteMultipartUpload;
-    using Aws::S3::S3Client::UploadPart;
-    using Aws::S3::S3Client::UploadPartCopy;
+    /// Where a request goes and how it is signed.
+    struct RequestTarget;
 
-    using Aws::S3::S3Client::CopyObject;
-    using Aws::S3::S3Client::PutObject;
-    using Aws::S3::S3Client::PutObjectTagging;
-    using Aws::S3::S3Client::DeleteObject;
-    using Aws::S3::S3Client::DeleteObjects;
+    /// Applies the rules of S3 for the endpoint: the host and the path for the bucket (as a part of the name
+    /// of the host or as the first segment of the path), and the region and the service of the signature.
+    /// `uri_override` is the endpoint that was learned for the bucket, instead of the one of the client.
+    /// `without_s3express_session`: a request to a directory bucket is signed with the credentials of the client,
+    /// not with the credentials of a session, see `is_signed_without_s3express_session`.
+    Outcome<RequestTarget> resolveRequestTarget(
+        const String & bucket, const String & region_override, const S3::URI * uri_override, bool without_s3express_session) const;
 
-    ComposeObjectOutcome ComposeObject(ComposeObjectRequest & request) const;
+    /// Completes the HTTP request that a request of S3 made of itself: the host and the path, with the bucket
+    /// and the key (nullptr if the request has no key) percent-encoded once, the additional headers,
+    /// the digest of the body, and the length of the body. Everything but the signature.
+    void prepareHTTPRequest(
+        AWS::HTTPRequest & http_request,
+        const Request & request,
+        const RequestTarget & target,
+        const String * key,
+        bool body_checksum_required,
+        bool translate_to_gcs) const;
+
+    /// Signs the request, sends it, and retries it as the retry strategy tells: one request of S3 from its first
+    /// attempt to the last one. Returns the response if its status tells a success; the body is not read yet.
+    Outcome<AWS::HTTPResponse> sendHTTPRequest(AWS::HTTPRequest & http_request, const RequestTarget & target, const Request & request) const;
+
+    /// Makes the HTTP request of a request of S3 and sends it with `sendHTTPRequest`.
+    template <typename RequestType>
+    Outcome<AWS::HTTPResponse> sendRequest(const RequestType & request) const;
+
+    /// The same, and parses the result.
+    template <typename RequestType, typename ResultType>
+    Outcome<ResultType> makeRequest(const RequestType & request) const;
 
     template <typename RequestType, typename RequestFn>
     std::invoke_result_t<RequestFn, RequestType &>
@@ -307,49 +319,64 @@ private:
     doRequestWithRetryNetworkErrors(RequestType & request, RequestFn request_fn) const;
 
     void updateURIForBucket(std::string_view bucket, S3::URI new_uri) const;
-    std::optional<S3::URI> getURIFromError(const Aws::S3::S3Error & error) const;
-    std::optional<Aws::S3::S3Error> updateURIForBucketForHead(std::string_view bucket) const;
+    std::optional<S3::URI> getURIFromError(const Error & error) const;
+    std::optional<Error> updateURIForBucketForHead(std::string_view bucket) const;
 
-    Model::HeadObjectOutcome headObjectInternal(HeadObjectRequest & request) const;
+    Outcome<HeadObjectResult> headObjectInternal(HeadObjectRequest & request) const;
 
     /// GCS ignores `If-None-Match` on PUT, and an AWS4-signed request cannot also carry
     /// `x-goog-if-generation-match` (GCS rejects the mix). So an HMAC create-if-absent is
     /// signed with GOOG4 instead, with generation 0, which succeeds only when the object does not exist.
-    bool isGCSCreateIfAbsentWithHMAC(const Model::PutObjectRequest & request) const;
-    Model::PutObjectOutcome putObjectWithGOOG4Signature(const Model::PutObjectRequest & request) const;
+    bool isGCSCreateIfAbsentWithHMAC(const PutObjectRequest & request) const;
+    Outcome<PutObjectResult> putObjectWithGOOG4Signature(const PutObjectRequest & request) const;
 
     /// True only if the object at `key` carries `idempotency_id`, i.e. whoever set it wrote the object.
     /// One HeadObject. Logs a failed proof, at warning level if asked.
     bool isObjectWrittenWithIdempotencyId(
-        const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id,
+        const String & bucket, const String & key, const String & idempotency_id,
         bool warn_if_unproven) const;
 
     std::optional<S3::URI> getURIForBucket(std::string_view bucket) const;
 
     /// The URI learned for the bucket of `request`, or else the regional endpoint for its region.
-    template <typename RequestType>
-    std::optional<S3::URI> getURIForRequest(const RequestType & request) const;
+    std::optional<S3::URI> getURIForRequest(const Request & request) const;
 
-    bool checkIfWrongRegionDefined(std::string_view bucket, const Aws::S3::S3Error & error, Aws::String & region) const;
+    bool checkIfWrongRegionDefined(std::string_view bucket, const Error & error, String & region) const;
     void insertRegionOverride(std::string_view bucket, std::string_view region) const;
 
     /// Returns true if a specified error means that the credentials used are expired or may have changed.
-    bool checkIfCredentialsChanged(const Aws::S3::S3Error & error) const;
+    bool checkIfCredentialsChanged(const Error & error) const;
 
     template <typename RequestResult>
     RequestResult processRequestResult(RequestResult && outcome) const;
 
-    void updateNextTimeToRetryAfterRetryableError(Aws::Client::AWSError<Aws::Client::CoreErrors> error, Int64 attempt_no) const;
+    void updateNextTimeToRetryAfterRetryableError(const Error & error, Int64 attempt_no) const;
     void slowDownAfterRetryableError() const;
 
+    /// The credentials of a session with a directory bucket of S3 Express One Zone. They are obtained with
+    /// `CreateSession`, are kept until they are about to expire, and sign the requests to the bucket.
+    /// `request` is the request that needs them: the session is created at the same endpoint and region.
+    Outcome<AWS::Credentials> getS3ExpressSessionCredentials(const Request & request) const;
+
     void logConfiguration() const;
-    Aws::String initial_endpoint;
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider;
+
+    /// Asks the provider for the credentials when the client is made, not when it sends its first request
+    /// (the signer of the AWS SDK did the same to prepare its signing key). A provider that has to ask a service,
+    /// such as STS or the instance metadata, asks it here, on the thread that makes the client: the first request,
+    /// which can be sent from a fiber or close to the deadline of a query, finds the credentials ready.
+    void obtainCredentialsOnCreation() const;
+
+    String initial_endpoint;
+    AWS::CredentialsProviderPtr credentials_provider;
     PocoHTTPClientConfiguration client_configuration;
-    Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads;
     ClientSettings client_settings;
 
-    Aws::String explicit_region;
+    /// Sends the requests. Every client has its own, so that disabling the processing of requests
+    /// of one client does not stop the others.
+    std::shared_ptr<PocoHTTPClient> http_client;
+    AWS::RetryStrategyPtr retry_strategy;
+
+    String explicit_region;
     mutable bool detect_region = true;
 
     /// provider type can determine if some functionality is supported
@@ -366,7 +393,15 @@ private:
     /// S3 requests must wait until this time because some s3 request fails with a retryable error.
     mutable std::atomic<UInt64> next_time_to_retry_after_retryable_error = 0;
 
+    /// The difference between the clock of the service and the local one, as the last response has shown it.
+    /// The requests are signed for the time of the service: a signature for another time is rejected.
+    mutable std::atomic<Int64> clock_skew_ms = 0;
+
     const ServerSideEncryptionKMSConfig sse_kms_config;
+
+    /// The session credentials of S3 Express One Zone by the name of the bucket.
+    mutable std::mutex s3express_sessions_mutex;
+    mutable MapWithMemoryTracking<String, AWS::Credentials, std::less<>> s3express_sessions TSA_GUARDED_BY(s3express_sessions_mutex);
 
     LoggerPtr log;
 };
@@ -375,8 +410,6 @@ class ClientFactory
 {
 public:
     static constexpr size_t AES256_KEY_BYTES = 32;
-
-    ~ClientFactory();
 
     static ClientFactory & instance();
 
@@ -421,9 +454,6 @@ public:
 
 private:
     ClientFactory();
-
-    Aws::SDKOptions aws_options;
-    std::atomic<bool> s3_requests_logging_enabled;
 };
 
 }

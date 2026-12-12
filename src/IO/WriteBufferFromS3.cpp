@@ -3,8 +3,8 @@
 
 #if USE_AWS_S3
 
-#include <IO/StdIStreamFromMemory.h>
 #include <IO/WriteBufferFromS3.h>
+#include <IO/ReadBufferFromMemory.h>
 
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/ThreadPoolTaskTracker.h>
@@ -76,11 +76,10 @@ struct WriteBufferFromS3::PartData
     Memory<> memory;
     size_t data_size = 0;
 
-    std::shared_ptr<std::iostream> createAwsBuffer()
+    /// The body of a request. It refers to the memory of the part: the part has to outlive the request.
+    std::shared_ptr<SeekableReadBuffer> createBody()
     {
-        auto buffer = std::make_shared<StdIStreamFromMemory>(memory.data(), data_size);
-        buffer->exceptions(std::ios::badbit);
-        return buffer;
+        return std::make_shared<ReadBufferFromMemory>(memory.data(), data_size);
     }
 
     [[nodiscard]] bool isEmpty() const
@@ -190,7 +189,7 @@ void WriteBufferFromS3::preFinalize()
     {
         if (!write_settings.object_storage_write_if_none_match_best_effort)
             throw S3Exception(
-                Aws::S3::S3Errors::UNKNOWN,
+                S3::ErrorType::UNKNOWN,
                 "GCS conditional create of {} must be a single PUT. CompleteMultipartUpload ignores preconditions.",
                 key);
         LOG_DEBUG(log, "GCS cannot condition a multipart upload, so {} is written unconditionally", key);
@@ -425,18 +424,18 @@ void WriteBufferFromS3::createMultipartUpload()
 
     S3::CreateMultipartUploadRequest req;
 
-    req.SetBucket(bucket);
-    req.SetKey(key);
+    req.bucket = bucket;
+    req.key = key;
 
-    /// If we don't do it, AWS SDK can mistakenly set it to application/xml, see https://github.com/aws/aws-sdk-cpp/issues/1840
-    req.SetContentType("binary/octet-stream");
+    /// The type that the objects written by ClickHouse have always had.
+    req.content_type = "binary/octet-stream";
 
-    req.SetMetadata(S3::objectAttributesToAwsMap(metadataWithIdempotencyId()));
+    req.metadata = metadataWithIdempotencyId();
 
     /// The storage class of a multipart-uploaded object is determined by the CreateMultipartUpload
     /// request; it cannot be set on UploadPart or CompleteMultipartUpload. See issue #68551.
     if (!request_settings[S3RequestSetting::storage_class_name].value.empty())
-        req.SetStorageClass(S3::getStorageClassForName(request_settings[S3RequestSetting::storage_class_name]));
+        req.storage_class = S3::getStorageClassForName(request_settings[S3RequestSetting::storage_class_name]);
 
     if (auto checksum_algorithm = getUploadChecksumAlgorithm(); checksum_algorithm && S3::RequestChecksum::usesFlexibleChecksumHeader(*checksum_algorithm))
         req.setUploadChecksumAlgorithm(*checksum_algorithm);
@@ -449,22 +448,22 @@ void WriteBufferFromS3::createMultipartUpload()
 
     HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
     Stopwatch watch;
-    auto outcome = client_ptr->CreateMultipartUpload(req);
+    auto outcome = client_ptr->createMultipartUpload(req);
     auto elapsed = watch.elapsedMicroseconds();
 
     ProfileEvents::increment(ProfileEvents::WriteBufferFromS3Microseconds, elapsed);
     if (blob_log)
         blob_log->addEvent(BlobStorageLogElement::EventType::MultiPartUploadCreate, bucket, key, {}, 0, elapsed,
-                           outcome.IsSuccess() ? 0 : static_cast<Int32>(outcome.GetError().GetErrorType()),
-                           outcome.IsSuccess() ? "" : outcome.GetError().GetMessage());
+                           outcome ? 0 : static_cast<Int32>(outcome.error().type),
+                           outcome ? "" : outcome.error().message);
 
-    if (!outcome.IsSuccess())
+    if (!outcome)
     {
         ProfileEvents::increment(ProfileEvents::WriteBufferFromS3RequestsErrors, 1);
-        throw S3Exception(outcome.GetError().GetMessage(), outcome.GetError().GetErrorType());
+        throw S3Exception(outcome.error().message, outcome.error().type);
     }
 
-    multipart_upload_id = outcome.GetResult().GetUploadId();
+    multipart_upload_id = outcome->upload_id;
 
     if (multipart_upload_id.empty())
     {
@@ -492,9 +491,9 @@ void WriteBufferFromS3::abortMultipartUpload()
     LOG_INFO(log, "Abort multipart upload. {}", getVerboseLogDetails());
 
     S3::AbortMultipartUploadRequest req;
-    req.SetBucket(bucket);
-    req.SetKey(key);
-    req.SetUploadId(multipart_upload_id);
+    req.bucket = bucket;
+    req.key = key;
+    req.upload_id = multipart_upload_id;
 
     ProfileEvents::increment(ProfileEvents::S3AbortMultipartUpload);
     if (client_ptr->isClientForDisk())
@@ -502,20 +501,20 @@ void WriteBufferFromS3::abortMultipartUpload()
 
     HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
     Stopwatch watch;
-    auto outcome = client_ptr->AbortMultipartUpload(req);
+    auto outcome = client_ptr->abortMultipartUpload(req);
     auto elapsed = watch.elapsedMicroseconds();
 
     ProfileEvents::increment(ProfileEvents::WriteBufferFromS3Microseconds, elapsed);
 
     if (blob_log)
         blob_log->addEvent(BlobStorageLogElement::EventType::MultiPartUploadAbort, bucket, key, {}, 0, elapsed,
-                           outcome.IsSuccess() ? 0 : static_cast<Int32>(outcome.GetError().GetErrorType()),
-                           outcome.IsSuccess() ? "" : outcome.GetError().GetMessage());
+                           outcome ? 0 : static_cast<Int32>(outcome.error().type),
+                           outcome ? "" : outcome.error().message);
 
-    if (!outcome.IsSuccess())
+    if (!outcome)
     {
         ProfileEvents::increment(ProfileEvents::WriteBufferFromS3RequestsErrors, 1);
-        throw S3Exception(outcome.GetError().GetMessage(), outcome.GetError().GetErrorType());
+        throw S3Exception(outcome.error().message, outcome.error().type);
     }
 
     LOG_INFO(log, "Multipart upload has been aborted successfully. {}", getVerboseLogDetails());
@@ -525,7 +524,7 @@ std::optional<S3::RequestChecksum::Algorithm> WriteBufferFromS3::getUploadChecks
 {
     /// `GCS` does not accept the AWS flexible checksum headers (`x-amz-checksum-*`, `x-amz-sdk-checksum-algorithm`):
     /// with `HMAC`/`SigV4` they are folded into the signed canonical request and `GCS` rejects the request with
-    /// `SignatureDoesNotMatch`. Fall back to the SDK's `Content-MD5` path, which `GCS` accepts (and which is silently
+    /// `SignatureDoesNotMatch`. Fall back to `Content-MD5`, which `GCS` accepts (and which is silently
     /// dropped under FIPS, leaving the upload with no checksum header - the safe pre-flexible-checksum behavior).
     /// `GCS` is never an `S3Express` bucket, so this check can short-circuit before the `S3Express` handling.
     if (client_ptr->isClientForGCS())
@@ -541,21 +540,20 @@ S3::UploadPartRequest WriteBufferFromS3::getUploadRequest(size_t part_number, Pa
     S3::UploadPartRequest req;
 
     /// Setup request.
-    req.SetBucket(bucket);
-    req.SetKey(key);
-    req.SetPartNumber(static_cast<int>(part_number));
-    req.SetUploadId(multipart_upload_id);
-    req.SetContentLength(data.data_size);
-    req.SetBody(data.createAwsBuffer());
-    /// If we don't do it, AWS SDK can mistakenly set it to application/xml, see https://github.com/aws/aws-sdk-cpp/issues/1840
-    req.SetContentType("binary/octet-stream");
+    req.bucket = bucket;
+    req.key = key;
+    req.part_number = static_cast<int>(part_number);
+    req.upload_id = multipart_upload_id;
+    req.content_length = data.data_size;
+    req.body = data.createBody();
+    req.content_type = "binary/octet-stream";
 
     /// Checksums need to be provided on CompleteMultipartUpload requests, so we calculate them manually and store in multipart_checksums.
     const auto checksum_algorithm = getUploadChecksumAlgorithm();
     if (checksum_algorithm && S3::RequestChecksum::usesFlexibleChecksumHeader(*checksum_algorithm))
     {
         req.setUploadChecksumAlgorithm(*checksum_algorithm);
-        auto checksum = S3::RequestChecksum::calculateFlexibleChecksum(req, *checksum_algorithm);
+        auto checksum = S3::RequestChecksum::calculateFlexibleChecksum(req.body.get(), *checksum_algorithm);
         S3::RequestChecksum::setChecksum(req, *checksum_algorithm, checksum);
         multipart_checksums.push_back(std::move(checksum));
     }
@@ -628,7 +626,7 @@ void WriteBufferFromS3::writePart(WriteBufferFromS3::PartData && data)
 
         HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
         Stopwatch watch;
-        auto outcome = client_ptr->UploadPart(request);
+        auto outcome = client_ptr->uploadPart(request);
         auto elapsed = watch.elapsedMicroseconds();
 
         ProfileEvents::increment(ProfileEvents::WriteBufferFromS3Microseconds, elapsed);
@@ -637,17 +635,17 @@ void WriteBufferFromS3::writePart(WriteBufferFromS3::PartData && data)
         {
             blob_log->addEvent(BlobStorageLogElement::EventType::MultiPartUploadWrite,
                 /* bucket = */ bucket, /* remote_path = */ key, /* local_path = */ {}, /* data_size */ data_size, elapsed,
-                               outcome.IsSuccess() ? 0 : static_cast<Int32>(outcome.GetError().GetErrorType()),
-                               outcome.IsSuccess() ? "" : outcome.GetError().GetMessage());
+                               outcome ? 0 : static_cast<Int32>(outcome.error().type),
+                               outcome ? "" : outcome.error().message);
         }
 
-        if (!outcome.IsSuccess())
+        if (!outcome)
         {
             ProfileEvents::increment(ProfileEvents::WriteBufferFromS3RequestsErrors, 1);
-            throw S3Exception(outcome.GetError().GetMessage(), outcome.GetError().GetErrorType());
+            throw S3Exception(outcome.error().message, outcome.error().type);
         }
 
-        part_tag = outcome.GetResult().GetETag();
+        part_tag = outcome->etag;
 
         LOG_TEST(limited_log, "Write part succeeded {}, part size {}, part number {}, etag {}",
                  getShortLogDetails(), data_size, part_number, part_tag);
@@ -675,34 +673,33 @@ bool WriteBufferFromS3::completeMultipartUpload()
     }
 
     S3::CompleteMultipartUploadRequest req;
-    req.SetBucket(bucket);
-    req.SetKey(key);
-    req.SetUploadId(multipart_upload_id);
+    req.bucket = bucket;
+    req.key = key;
+    req.upload_id = multipart_upload_id;
     req.setIdempotencyId(idempotency_id);
 
     /// GCS evaluates no precondition on a multipart upload: it ignores `If-None-Match`
     /// and rejects its `x-goog-if-generation-match` translation.
     if (!write_settings.object_storage_write_if_none_match.empty() && !client_ptr->isClientForGCS())
-        req.SetIfNoneMatch(write_settings.object_storage_write_if_none_match);
+        req.if_none_match = write_settings.object_storage_write_if_none_match;
 
     if (!write_settings.object_storage_write_if_match.empty())
-        req.SetIfMatch(write_settings.object_storage_write_if_match);
+        req.if_match = write_settings.object_storage_write_if_match;
 
-    Aws::S3::Model::CompletedMultipartUpload multipart_upload;
     const auto checksum_algorithm = getUploadChecksumAlgorithm();
+    req.parts.reserve(multipart_tags.size());
     for (size_t i = 0; i < multipart_tags.size(); ++i)
     {
-        Aws::S3::Model::CompletedPart part;
-        part.WithETag(multipart_tags[i]).WithPartNumber(static_cast<int>(i + 1));
+        S3::CompletedPart part;
+        part.etag = multipart_tags[i];
+        part.part_number = static_cast<int>(i + 1);
         if (checksum_algorithm && S3::RequestChecksum::usesFlexibleChecksumHeader(*checksum_algorithm))
             S3::RequestChecksum::setChecksum(part, *checksum_algorithm, multipart_checksums.at(i));
-        multipart_upload.AddParts(part);
+        req.parts.push_back(std::move(part));
     }
 
-    req.SetMultipartUpload(multipart_upload);
-
     size_t max_retry = std::max<UInt64>(request_settings[S3RequestSetting::max_unexpected_write_error_retries].value, 1UL);
-    Aws::S3::S3Errors last_error_type = Aws::S3::S3Errors::NO_SUCH_KEY;
+    S3::ErrorType last_error_type = S3::ErrorType::NO_SUCH_KEY;
     String last_error_details;
     for (size_t i = 0; i < max_retry; ++i)
     {
@@ -712,17 +709,17 @@ bool WriteBufferFromS3::completeMultipartUpload()
 
         HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
         Stopwatch watch;
-        auto outcome = client_ptr->CompleteMultipartUpload(req);
+        auto outcome = client_ptr->completeMultipartUpload(req);
         auto elapsed = watch.elapsedMicroseconds();
 
         ProfileEvents::increment(ProfileEvents::WriteBufferFromS3Microseconds, elapsed);
 
         if (blob_log)
             blob_log->addEvent(BlobStorageLogElement::EventType::MultiPartUploadComplete, bucket, key, {}, 0, elapsed,
-                               outcome.IsSuccess() ? 0 : static_cast<Int32>(outcome.GetError().GetErrorType()),
-                               outcome.IsSuccess() ? "" : outcome.GetError().GetMessage());
+                               outcome ? 0 : static_cast<Int32>(outcome.error().type),
+                               outcome ? "" : outcome.error().message);
 
-        if (outcome.IsSuccess())
+        if (outcome)
         {
             LOG_TRACE(limited_log, "Multipart upload has completed. {}, Parts: {}", getShortLogDetails(), multipart_tags.size());
             return true;
@@ -730,21 +727,21 @@ bool WriteBufferFromS3::completeMultipartUpload()
 
         ProfileEvents::increment(ProfileEvents::WriteBufferFromS3RequestsErrors, 1);
 
-        const auto & error = outcome.GetError();
+        const auto & error = outcome.error();
 
         if (isTransientCompleteMultipartUploadError(error))
         {
-            last_error_type = error.GetErrorType();
-            last_error_details = error.GetExceptionName().empty() ? error.GetMessage() : error.GetExceptionName();
+            last_error_type = error.type;
+            last_error_details = error.code.empty() ? error.message : error.code;
             LOG_INFO(log, "Multipart upload failed with a transient error ({}), will retry. {}, Parts: {}",
                      last_error_details, getVerboseLogDetails(), multipart_tags.size());
         }
         else
         {
             throw S3Exception(
-                error.GetErrorType(),
+                error.type,
                 "Message: {}, Key: {}, Bucket: {}, Tags: {}",
-                error.GetMessage(), key, bucket, fmt::join(multipart_tags.begin(), multipart_tags.end(), " "));
+                error.message, key, bucket, fmt::join(multipart_tags.begin(), multipart_tags.end(), " "));
         }
     }
 
@@ -760,26 +757,26 @@ S3::PutObjectRequest WriteBufferFromS3::getPutRequest(PartData & data)
 
     S3::PutObjectRequest req;
 
-    req.SetBucket(bucket);
-    req.SetKey(key);
-    req.SetContentLength(data.data_size);
-    req.SetBody(data.createAwsBuffer());
-    req.SetMetadata(S3::objectAttributesToAwsMap(metadataWithIdempotencyId()));
+    req.bucket = bucket;
+    req.key = key;
+    req.content_length = data.data_size;
+    req.body = data.createBody();
+    req.metadata = metadataWithIdempotencyId();
     req.setIdempotencyId(idempotency_id);
     if (!request_settings[S3RequestSetting::storage_class_name].value.empty())
-        req.SetStorageClass(S3::getStorageClassForName(request_settings[S3RequestSetting::storage_class_name]));
+        req.storage_class = S3::getStorageClassForName(request_settings[S3RequestSetting::storage_class_name]);
 
     if (auto checksum_algorithm = getUploadChecksumAlgorithm(); checksum_algorithm && S3::RequestChecksum::usesFlexibleChecksumHeader(*checksum_algorithm))
         req.setUploadChecksumAlgorithm(*checksum_algorithm);
 
     if (!write_settings.object_storage_write_if_none_match.empty())
-        req.SetIfNoneMatch(write_settings.object_storage_write_if_none_match);
+        req.if_none_match = write_settings.object_storage_write_if_none_match;
 
     if (!write_settings.object_storage_write_if_match.empty())
-        req.SetIfMatch(write_settings.object_storage_write_if_match);
+        req.if_match = write_settings.object_storage_write_if_match;
 
-    /// If we don't do it, AWS SDK can mistakenly set it to application/xml, see https://github.com/aws/aws-sdk-cpp/issues/1840
-    req.SetContentType("binary/octet-stream");
+    /// The type that the objects written by ClickHouse have always had.
+    req.content_type = "binary/octet-stream";
 
     client_ptr->setKMSHeaders(req);
 
@@ -806,7 +803,7 @@ void WriteBufferFromS3::makeSinglepartUpload(WriteBufferFromS3::PartData && data
         LOG_TEST(limited_log, "writing single part upload started. {}", getShortLogDetails());
 
         auto & request = std::get<0>(*worker_data);
-        size_t content_length = request.GetContentLength();
+        size_t content_length = request.content_length;
 
         size_t max_retry = std::max<UInt64>(request_settings[S3RequestSetting::max_unexpected_write_error_retries].value, 1UL);
         for (size_t i = 0; i < max_retry; ++i)
@@ -820,16 +817,16 @@ void WriteBufferFromS3::makeSinglepartUpload(WriteBufferFromS3::PartData && data
 
             HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
             Stopwatch watch;
-            auto outcome = client_ptr->PutObject(request);
+            auto outcome = client_ptr->putObject(request);
             auto elapsed = watch.elapsedMicroseconds();
 
             ProfileEvents::increment(ProfileEvents::WriteBufferFromS3Microseconds, elapsed);
             if (blob_log)
-                blob_log->addEvent(BlobStorageLogElement::EventType::Upload, bucket, key, {}, request.GetContentLength(), elapsed,
-                                   outcome.IsSuccess() ? 0 : static_cast<Int32>(outcome.GetError().GetErrorType()),
-                                   outcome.IsSuccess() ? "" : outcome.GetError().GetMessage());
+                blob_log->addEvent(BlobStorageLogElement::EventType::Upload, bucket, key, {}, request.content_length, elapsed,
+                                   outcome ? 0 : static_cast<Int32>(outcome.error().type),
+                                   outcome ? "" : outcome.error().message);
 
-            if (outcome.IsSuccess())
+            if (outcome)
             {
                 LOG_TRACE(limited_log, "Single part upload has completed. {}, size {}", getShortLogDetails(), content_length);
                 return;
@@ -837,7 +834,7 @@ void WriteBufferFromS3::makeSinglepartUpload(WriteBufferFromS3::PartData && data
 
             ProfileEvents::increment(ProfileEvents::WriteBufferFromS3RequestsErrors, 1);
 
-            if (outcome.GetError().GetErrorType() == Aws::S3::S3Errors::NO_SUCH_KEY)
+            if (outcome.error().type == S3::ErrorType::NO_SUCH_KEY)
             {
 
                 /// For unknown reason, at least MinIO can respond with NO_SUCH_KEY for put requests
@@ -847,21 +844,21 @@ void WriteBufferFromS3::makeSinglepartUpload(WriteBufferFromS3::PartData && data
             {
                 /// PreconditionFailed is an expected response for conditional writes (e.g. If-None-Match: *),
                 /// not a genuine error — the caller handles it. A replay of our own write never reaches here.
-                if (outcome.GetError().GetExceptionName() == "PreconditionFailed")
+                if (outcome.error().code == "PreconditionFailed")
                     LOG_INFO(log, "S3Exception name {}, Message: {}, bucket {}, key {}, object size {}",
-                              outcome.GetError().GetExceptionName(), outcome.GetError().GetMessage(), bucket, key, content_length);
+                              outcome.error().code, outcome.error().message, bucket, key, content_length);
                 else
                     LOG_ERROR(log, "S3Exception name {}, Message: {}, bucket {}, key {}, object size {}",
-                              outcome.GetError().GetExceptionName(), outcome.GetError().GetMessage(), bucket, key, content_length);
+                              outcome.error().code, outcome.error().message, bucket, key, content_length);
                 throw S3Exception(
-                    outcome.GetError().GetErrorType(),
+                    outcome.error().type,
                     "Message: {}, bucket {}, key {}, object size {}",
-                    outcome.GetError().GetMessage(), bucket, key, content_length);
+                    outcome.error().message, bucket, key, content_length);
             }
         }
 
         throw S3Exception(
-            Aws::S3::S3Errors::NO_SUCH_KEY,
+            S3::ErrorType::NO_SUCH_KEY,
             "Message: Single part upload failed with NO_SUCH_KEY error, retries {}, Key: {}, Bucket: {}",
             max_retry, key, bucket);
     };

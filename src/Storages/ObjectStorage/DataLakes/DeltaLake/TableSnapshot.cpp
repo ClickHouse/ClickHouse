@@ -648,10 +648,10 @@ private:
 
     std::shared_ptr<KernelSnapshotState> kernel_snapshot_state;
     /// Fingerprint of the credentials embedded in `kernel_snapshot_state` at build time.
-    /// Used by the retry path to detect SDK-side auto-refresh of rotating S3 providers
+    /// Used by the retry path to detect the automatic refresh of rotating S3 credentials providers
     /// (assume-role, web-identity, IMDS) — those have no `credentials_refresh_callback`,
     /// but `helper->getCredentialsFingerprint()` re-reads from the live S3 client and
-    /// reflects any refresh the SDK performed transparently between attempts.
+    /// reflects any refresh the providers performed transparently between attempts.
     DB::UInt128 captured_credentials_fingerprint;
     KernelScan scan;
     KernelScanDataIterator scan_data_iterator;

@@ -42,20 +42,15 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
 
-#include <aws/core/auth/AWSCredentialsProvider.h>
-#include <aws/core/client/AWSError.h>
-#include <aws/core/client/CoreErrors.h>
-#include <aws/core/client/RetryStrategy.h>
-#include <aws/core/config/ConfigAndCredentialsCacheManager.h>
-#include <aws/core/http/URI.h>
-#include <aws/core/internal/AWSHttpResourceClient.h>
-#include <aws/core/utils/HashingUtils.h>
+#include <IO/AWS/Credentials.h>
+#include <IO/AWS/ProfileConfig.h>
 
 #include <Common/Crypto/OpenSSLInitializer.h>
 #include <Common/ProxyConfiguration.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
 #include <IO/ReadBufferFromS3.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromS3.h>
@@ -196,17 +191,13 @@ static RequestFn makeDeleteObjectsRequest(const String & delete_checksum_algorit
         if (!delete_checksum_algorithm.empty())
             request_settings[DB::S3RequestSetting::delete_checksum_algorithm] = delete_checksum_algorithm;
 
-        Aws::S3::Model::ObjectIdentifier object;
-        object.SetKey(uri.key);
-        Aws::S3::Model::Delete to_delete;
-        to_delete.AddObjects(object);
-
         DB::S3::DeleteObjectsRequest request;
-        request.SetBucket(uri.bucket);
-        request.SetDelete(to_delete);
+        request.bucket = uri.bucket;
+        request.objects.push_back({.key = uri.key, .version_id = {}});
         request.setUploadChecksumAlgorithm(DB::S3::RequestChecksum::getDeleteChecksumAlgorithm(request_settings, client->isS3ExpressBucket(), /*md5_rejected_by_server=*/false));
 
-        (void)client->DeleteObjects(request);
+        /// Only the request that is sent matters: the test looks at what the server has received.
+        [[maybe_unused]] auto outcome = client->deleteObjects(request);
     };
 }
 
@@ -242,7 +233,7 @@ static std::shared_ptr<DB::S3::Client> makeTestClient(
         /* request_throttler = */ {},
         uri.uri.getScheme());
 
-    client_configuration.endpointOverride = uri.endpoint;
+    client_configuration.endpoint_override = uri.endpoint;
     if (configure)
         configure(client_configuration);
 
@@ -304,9 +295,7 @@ TEST(IOTestAwsS3Client, AppendExtraSSECHeadersRead)
         "amz-sdk-invocation-id;"
         "amz-sdk-request;"
         "clickhouse-request;"
-        "content-type;"
         "host;"
-        "x-amz-api-version;"
         "x-amz-content-sha256;"
         "x-amz-date;"
         "x-amz-server-side-encryption-customer-algorithm;"
@@ -357,9 +346,7 @@ TEST(IOTestAwsS3Client, AppendExtraSSEKMSHeadersRead)
         "amz-sdk-invocation-id;"
         "amz-sdk-request;"
         "clickhouse-request;"
-        "content-type;"
         "host;"
-        "x-amz-api-version;"
         "x-amz-content-sha256;"
         "x-amz-date, ...\n");
 }
@@ -428,7 +415,6 @@ TEST(IOTestAwsS3Client, DeleteObjectsSendsRequestedChecksum)
         "content-length;"
         "content-type;"
         "host;"
-        "x-amz-api-version;"
         "x-amz-checksum-crc32;"
         "x-amz-content-sha256;"
         "x-amz-date;"
@@ -444,7 +430,6 @@ TEST(IOTestAwsS3Client, DeleteObjectsSendsRequestedChecksum)
         "content-length;"
         "content-type;"
         "host;"
-        "x-amz-api-version;"
         "x-amz-checksum-sha256;"
         "x-amz-content-sha256;"
         "x-amz-date;"
@@ -713,7 +698,7 @@ TEST(IOTestAwsS3Client, DeleteChecksumAlgorithmSelection)
 
 TEST(IOTestAwsS3Client, DeleteObjectsDefaultChecksum)
 {
-    /// Without an available `MD5` digest (FIPS) the default is `SHA256`, otherwise the SDK's `Content-MD5`.
+    /// Without an available `MD5` digest (FIPS) the default is `SHA256`, otherwise `Content-MD5`.
     const bool fips = !DB::OpenSSLInitializer::instance().isMD5Available();
     testServerSideEncryption(
         makeDeleteObjectsRequest(""),
@@ -725,7 +710,6 @@ TEST(IOTestAwsS3Client, DeleteObjectsDefaultChecksum)
                "content-length;"
                "content-type;"
                "host;"
-               "x-amz-api-version;"
                "x-amz-checksum-sha256;"
                "x-amz-content-sha256;"
                "x-amz-date;"
@@ -737,7 +721,6 @@ TEST(IOTestAwsS3Client, DeleteObjectsDefaultChecksum)
                "content-md5;"
                "content-type;"
                "host;"
-               "x-amz-api-version;"
                "x-amz-content-sha256;"
                "x-amz-date, ...\n");
 }
@@ -886,7 +869,7 @@ private:
 
 using RequestKind = ServerSideCopyStubServer::Kind;
 
-/// Longer than the 3 s first-attempt receive timeout of a `PUT`, far below the configured `requestTimeoutMs`.
+/// Longer than the 3 s first-attempt receive timeout of a `PUT`, far below the configured `request_timeout_ms`.
 constexpr auto server_side_copy_delay = std::chrono::milliseconds(3500);
 
 std::shared_ptr<DB::S3::Client> makeServerSideCopyTestClient(const DB::S3::URI & uri)
@@ -894,8 +877,8 @@ std::shared_ptr<DB::S3::Client> makeServerSideCopyTestClient(const DB::S3::URI &
     return makeTestClient(uri, "", {}, /*is_s3express_bucket=*/ false, [](DB::S3::PocoHTTPClientConfiguration & configuration)
     {
         configuration.s3_use_adaptive_timeouts = true;
-        /// The SDK default of 3 s would cut the copy by itself.
-        configuration.requestTimeoutMs = 30 * 1000;
+        /// The default of 3 s would cut the copy by itself.
+        configuration.request_timeout_ms = 30 * 1000;
         /// A cut attempt is resent, so it shows up as a second copy request.
         configuration.retry_strategy.max_retries = 1;
     });
@@ -965,7 +948,7 @@ TEST(IOTestAwsS3Client, DetectRegionFromS3ExpressEndpoint)
         /* request_throttler = */ {},
         "https");
 
-    client_configuration.endpointOverride = uri.endpoint;
+    client_configuration.endpoint_override = uri.endpoint;
 
     DB::NormalizedHTTPHeaderEntries headers;
     DB::S3::ClientSettings client_settings{
@@ -1064,11 +1047,20 @@ void validateAssumeRoleQueryParams(
 
 TEST(IOTestAwsS3Client, InstanceProfileCredentialsProviderCaching)
 {
-    DB::S3::ClientFactory::instance();
-
-    Aws::Client::ClientConfiguration client_config;
-    client_config.connectTimeoutMs = 50;
-    client_config.requestTimeoutMs = 1000;
+    static const DB::RemoteHostFilter remote_host_filter;
+    auto client_config = DB::S3::ClientFactory::instance().createClientConfiguration(
+        "eu-west-1",
+        remote_host_filter,
+        /* s3_max_redirects = */ 100,
+        DB::S3::PocoHTTPClientConfiguration::RetryStrategy{.max_retries = 0},
+        /* s3_slow_all_threads_after_network_error = */ true,
+        /* s3_slow_all_threads_after_retryable_error = */ true,
+        /* enable_s3_requests_logging = */ false,
+        /* group = */ DB::HTTPConnectionGroupType::STORAGE,
+        /* opt_disk_name = */ {},
+        /* request_throttler = */ {});
+    client_config.connect_timeout_ms = 50;
+    client_config.request_timeout_ms = 1000;
 
     auto provider1 = DB::S3::AWSInstanceProfileCredentialsProvider::create(client_config, /*use_secure_pull=*/true);
     ASSERT_TRUE(provider1);
@@ -1121,8 +1113,7 @@ TEST(IOTestAwsS3Client, AssumeRole)
         /* request_throttler = */ {},
         "http");
 
-    client_configuration.endpointOverride = uri.endpoint;
-    client_configuration.retryStrategy = std::make_shared<Aws::Client::DefaultRetryStrategy>();
+    client_configuration.endpoint_override = uri.endpoint;
 
     DB::NormalizedHTTPHeaderEntries headers;
     bool use_environment_credentials = false;
@@ -1258,10 +1249,10 @@ TEST(IOTestAwsS3Client, AssumeRoleWithSessionPolicy)
         /* opt_disk_name = */ {},
         /* request_throttler = */ {},
         "http");
-    /// `ClientFactory::create` normally copies the region into the SDK configuration. This test bypasses it.
+    /// `ClientFactory::create` normally sets the region that the requests are signed for. This test bypasses it.
     client_configuration.region = region;
 
-    auto credentials_provider = std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>(Aws::String(access_key_id), "SECRET_ACCESS_KEY");
+    auto credentials_provider = std::make_shared<DB::AWS::StaticCredentialsProvider>(access_key_id, "SECRET_ACCESS_KEY");
     auto client = DB::S3::AWSAssumeRoleClient::create(credentials_provider, client_configuration, sts_http.getUrl());
     ASSERT_TRUE(client);
 
@@ -1270,18 +1261,19 @@ TEST(IOTestAwsS3Client, AssumeRoleWithSessionPolicy)
     const std::string policy
         = R"({"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/table/*"}]})";
 
-    auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest(Aws::String(role_arn), Aws::String(role_session_name), "", Aws::String(policy)));
-    ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+    auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest(role_arn, role_session_name, "", policy));
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
 
     ASSERT_TRUE(sts_http.hasLastRequest());
     validateCredential(getCredentialString(sts_http.getLastRequestHeader()), "sts", access_key_id, region);
     validateAssumeRoleQueryParams(sts_http.getLastQueryParams(), role_arn, role_session_name, "", policy);
 
-    const auto & result = outcome.GetResult();
+    const auto & result = *outcome;
     ASSERT_EQ(result.getAccessKeyID(), role_access_key);
-    ASSERT_EQ(result.getSecretAccessKey(), role_secret_key);
-    ASSERT_EQ(result.getSessionToken(), "session_token");
-    ASSERT_EQ(result.getExpiration().Millis(), Aws::Utils::DateTime("2030-01-01T00:00:00Z", Aws::Utils::DateFormat::ISO_8601).Millis());
+    ASSERT_EQ(std::string_view(result.getSecretAccessKey()), role_secret_key);
+    ASSERT_EQ(std::string_view(result.getSessionToken()), "session_token");
+    /// 2030-01-01 00:00:00 UTC
+    ASSERT_EQ(result.getExpiration(), DB::AWS::TimePoint(std::chrono::seconds(1893456000)));
 }
 
 TEST(IOTestAwsS3Client, ClientCacheRegistryGetOrCreateCacheForKey)
@@ -1320,7 +1312,7 @@ TEST(IOTestAwsS3Client, ClientSharesCacheWithClone)
         {},
         {},
         "https");
-    client_configuration.endpointOverride = uri.endpoint;
+    client_configuration.endpoint_override = uri.endpoint;
 
     DB::S3::ClientSettings client_settings{
         .use_virtual_addressing = uri.is_virtual_hosted_style,
@@ -1377,25 +1369,6 @@ TEST(IOTestAwsS3Client, ClientCacheRegistryRefcount)
     EXPECT_EQ(registry.getClientRefcountForTesting(shared_cache.get()), 0u);
 }
 
-TEST(IOTestAwsS3Client, StsCredentialsClientEndpoint)
-{
-    DB::S3::ClientFactory::instance();
-    const auto endpoint_for = [](const std::string & region, const std::string & endpoint_override = "")
-    {
-        Aws::Client::ClientConfiguration configuration;
-        configuration.region = region;
-        configuration.endpointOverride = endpoint_override;
-        return Aws::Internal::STSCredentialsClient(configuration).GetEndpoint();
-    };
-
-    /// Without an override the SDK derives the endpoint from the region, including the partition suffix.
-    EXPECT_EQ(endpoint_for("eu-west-1"), "https://sts.eu-west-1.amazonaws.com");
-    EXPECT_EQ(endpoint_for("cn-north-1"), "https://sts.cn-north-1.amazonaws.com.cn");
-    EXPECT_EQ(endpoint_for("eusc-de-east-1"), "https://sts.eusc-de-east-1.amazonaws.eu");
-    /// An explicit override wins over the derived endpoint.
-    EXPECT_EQ(endpoint_for("eusc-de-east-1", "http://localhost:1234"), "http://localhost:1234");
-}
-
 /// The configuration keeps a reference to the filter, so the caller owns it.
 static DB::S3::PocoHTTPClientConfiguration createWebIdentityClientConfiguration(const DB::RemoteHostFilter & remote_host_filter)
 {
@@ -1410,6 +1383,38 @@ static DB::S3::PocoHTTPClientConfiguration createWebIdentityClientConfiguration(
         /* group = */ DB::HTTPConnectionGroupType::STORAGE,
         /* opt_disk_name = */ {},
         /* request_throttler = */ {});
+}
+
+TEST(IOTestAwsS3Client, StsCredentialsClientEndpoint)
+{
+    /// Without an override the endpoint is derived from the region, including the suffix of the partition.
+    EXPECT_EQ(DB::S3::getSTSEndpointForRegion("eu-west-1"), "https://sts.eu-west-1.amazonaws.com");
+    EXPECT_EQ(DB::S3::getSTSEndpointForRegion("cn-north-1"), "https://sts.cn-north-1.amazonaws.com.cn");
+    EXPECT_EQ(DB::S3::getSTSEndpointForRegion("eusc-de-east-1"), "https://sts.eusc-de-east-1.amazonaws.eu");
+
+    /// The same as the provider of the web identity credentials sees it. The token file is only read on the first
+    /// request, which this test does not make.
+    static const DB::RemoteHostFilter remote_host_filter;
+    const auto endpoint_for = [](const std::string & region, const std::string & endpoint_override = "")
+    {
+        ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", endpoint_override);
+        auto configuration = createWebIdentityClientConfiguration(remote_host_filter);
+        DB::S3::AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider provider(
+            configuration,
+            /* expiration_window_seconds_ = */ 120,
+            "arn:aws:iam::123456789012:role/clickhouse_sts_endpoint_role",
+            "/tmp/clickhouse_web_identity_token_for_gtest_sts_endpoint",
+            "session",
+            region,
+            /* sts_region_is_from_s3_client = */ false);
+        return provider.getStsEndpoint();
+    };
+
+    EXPECT_EQ(endpoint_for("eu-west-1"), "https://sts.eu-west-1.amazonaws.com");
+    EXPECT_EQ(endpoint_for("cn-north-1"), "https://sts.cn-north-1.amazonaws.com.cn");
+    EXPECT_EQ(endpoint_for("eusc-de-east-1"), "https://sts.eusc-de-east-1.amazonaws.eu");
+    /// An explicit override wins over the derived endpoint.
+    EXPECT_EQ(endpoint_for("eusc-de-east-1", "http://localhost:1234"), "http://localhost:1234");
 }
 
 TEST(IOTestAwsS3Client, WebIdentityUsesStsEndpointFromEnvironment)
@@ -1442,9 +1447,9 @@ TEST(IOTestAwsS3Client, WebIdentityUsesStsEndpointFromEnvironment)
     ASSERT_TRUE(provider);
 
     /// Getting the fake keys back proves the request went to the fake server and not to AWS.
-    const auto credentials = provider->GetAWSCredentials();
-    ASSERT_EQ(credentials.GetAWSAccessKeyId(), role_access_key);
-    ASSERT_EQ(credentials.GetAWSSecretKey(), role_secret_key);
+    const auto credentials = provider->getCredentials();
+    ASSERT_EQ(credentials.access_key_id, role_access_key);
+    ASSERT_EQ(std::string_view(credentials.secret_access_key), role_secret_key);
 
     /// The request carries the web identity action, role, and token.
     ASSERT_TRUE(sts_http.hasLastRequest());
@@ -1476,7 +1481,7 @@ TEST(IOTestAwsS3Client, WebIdentityIgnoresGlobalEndpointFromEnvironment)
         client_configuration, /* expiration_window_seconds = */ 120, /* role_arn = */ {});
     ASSERT_TRUE(provider);
 
-    EXPECT_TRUE(client_configuration.endpointOverride.empty());
+    EXPECT_TRUE(client_configuration.endpoint_override.empty());
 }
 
 TEST(IOTestAwsS3Client, WebIdentityConfiguredFromEnvironment)
@@ -1568,13 +1573,13 @@ TEST(IOTestAwsS3Client, WebIdentityStsRegionFollowsS3RegionThroughCredentialsCha
 
         DB::S3::S3CredentialsProviderChain chain(
             client_configuration,
-            Aws::Auth::AWSCredentials(),
+            DB::AWS::Credentials(),
             DB::S3::CredentialsConfiguration{
                 .use_environment_credentials = true,
                 .forbid_implicit_credentials = false,
                 /// What `ClientFactory::create` passes for an S3 client: its region after `updateSchemeAndRegion`.
                 .s3_client_region = s3_region});
-        return chain.GetProviders().at(0);
+        return chain.getProviders().at(0);
     };
 
     /// Providers are cached by STS region, so S3 clients share one only when they resolve to the same STS region.
@@ -1733,9 +1738,9 @@ TEST(IOTestAwsS3Client, WebIdentityStsRegionIsTheRegionOfS3Client)
     ScopedEnvVarForAwsS3ClientTests imds_env("AWS_EC2_METADATA_DISABLED", "true");
     ScopedEnvVarForAwsS3ClientTests ecs_relative_uri_env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "");
     ScopedEnvVarForAwsS3ClientTests ecs_full_uri_env("AWS_CONTAINER_CREDENTIALS_FULL_URI", "");
-    /// The AWS SDK takes the region of a new client configuration from `AWS_REGION`. An S3 client replaces it
+    /// A new client configuration takes its region from `AWS_REGION`. An S3 client replaces it
     /// with the region from the `region` setting or from the endpoint, so STS is never called there.
-    ScopedEnvVarForAwsS3ClientTests sdk_region_env("AWS_REGION", "ap-southeast-2");
+    ScopedEnvVarForAwsS3ClientTests default_region_env("AWS_REGION", "ap-southeast-2");
 
     auto & remote_host_filter = remoteHostFilterForWebIdentityStsTests("");
 
@@ -1753,7 +1758,7 @@ TEST(IOTestAwsS3Client, WebIdentityStsRegionIsTheRegionOfS3Client)
             /* group = */ DB::HTTPConnectionGroupType::STORAGE,
             /* opt_disk_name = */ {},
             /* request_throttler = */ {});
-        client_configuration.endpointOverride = uri.endpoint;
+        client_configuration.endpoint_override = uri.endpoint;
 
         std::shared_ptr<DB::S3::Client> client = DB::S3::ClientFactory::instance().create(
             client_configuration,
@@ -1772,7 +1777,7 @@ TEST(IOTestAwsS3Client, WebIdentityStsRegionIsTheRegionOfS3Client)
         auto chain = std::dynamic_pointer_cast<DB::S3::S3CredentialsProviderChain>(client->getCredentialsProviderForTesting());
         if (!chain)
             return "the S3 client has no credentials provider chain";
-        auto provider = std::dynamic_pointer_cast<Provider>(chain->GetProviders().at(0));
+        auto provider = std::dynamic_pointer_cast<Provider>(chain->getProviders().at(0));
         if (!provider)
             return "the first provider of the chain is not the web identity one";
         return std::string(std::string_view(provider->getStsEndpoint()));
@@ -1797,21 +1802,21 @@ TEST(IOTestAwsS3Client, WebIdentityStsRegionIsNotTakenFromOtherUsersOfCredential
     ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", "");
     /// Keep the EC2 metadata provider out of the chain.
     ScopedEnvVarForAwsS3ClientTests imds_env("AWS_EC2_METADATA_DISABLED", "true");
-    /// The AWS SDK takes the region of a new client configuration from `AWS_REGION`.
-    ScopedEnvVarForAwsS3ClientTests sdk_region_env("AWS_REGION", "ap-southeast-2");
+    /// A new client configuration takes its region from `AWS_REGION`.
+    ScopedEnvVarForAwsS3ClientTests default_region_env("AWS_REGION", "ap-southeast-2");
 
     auto & remote_host_filter = remoteHostFilterForWebIdentityStsTests("");
 
     /// The way the Glue and S3 Tables catalogs and `AWS_MSK_IAM` for Kafka build the configuration for the credentials chain:
-    /// their region (`eu-west-1`) is only in `force_region`, and `region` is what the AWS SDK picked.
+    /// their region (`eu-west-1`) is only in `force_region`, and `region` is the one from the environment.
     auto client_configuration = createWebIdentityClientConfiguration(remote_host_filter);
     ASSERT_EQ(std::string_view(client_configuration.region), "ap-southeast-2");
 
     DB::S3::S3CredentialsProviderChain chain(
         client_configuration,
-        Aws::Auth::AWSCredentials(),
+        DB::AWS::Credentials(),
         DB::S3::CredentialsConfiguration{.use_environment_credentials = true, .forbid_implicit_credentials = false});
-    auto provider = std::dynamic_pointer_cast<Provider>(chain.GetProviders().at(0));
+    auto provider = std::dynamic_pointer_cast<Provider>(chain.getProviders().at(0));
     ASSERT_TRUE(provider);
 
     /// Neither of the two is the region of an S3 client, so STS is called in `us-east-1`, as before.
@@ -1820,16 +1825,13 @@ TEST(IOTestAwsS3Client, WebIdentityStsRegionIsNotTakenFromOtherUsersOfCredential
 
 TEST(IOTestAwsS3Client, HttpResponseCodeToString)
 {
-    EXPECT_EQ(DB::S3::httpResponseCodeToString(Aws::Http::HttpResponseCode::OK), "200");
-    EXPECT_EQ(DB::S3::httpResponseCodeToString(Aws::Http::HttpResponseCode::NOT_FOUND), "404");
+    EXPECT_EQ(DB::S3::httpResponseCodeToString(200), "200");
+    EXPECT_EQ(DB::S3::httpResponseCodeToString(404), "404");
 
-    /// The AWS SDK uses this value when there was no response at all: it must not be printed as a number,
-    /// and especially not as 18446744073709551615, which is what a cast to an unsigned type produces.
-    EXPECT_EQ(DB::S3::httpResponseCodeToString(Aws::Http::HttpResponseCode::REQUEST_NOT_MADE), "none (no response from the server)");
-
-    /// The same rendering must be used by `{}` in log and exception messages.
-    EXPECT_EQ(fmt::format("{}", Aws::Http::HttpResponseCode::OK), "200");
-    EXPECT_EQ(fmt::format("{}", Aws::Http::HttpResponseCode::REQUEST_NOT_MADE), "none (no response from the server)");
+    /// Zero is the status when there was no response at all: it must not be printed as a number.
+    /// The same for a negative value.
+    EXPECT_EQ(DB::S3::httpResponseCodeToString(0), "none (no response from the server)");
+    EXPECT_EQ(DB::S3::httpResponseCodeToString(-1), "none (no response from the server)");
 }
 
 TEST(IOTestAwsS3Client, WrongSigningRegionBadRequest)
@@ -1912,8 +1914,14 @@ public:
             response.send() << body;
             return;
         }
+        std::string body;
         if (path == "/" || (uri.getHost().starts_with("s3.") && std::ranges::count(path, '/') == 1))
+        {
             response.set("x-amz-bucket-region", "us-west-2");
+            /// A listing is an empty `ListBucketResult`; `HeadBucket` has no body.
+            if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET)
+                body = R"(<?xml version="1.0" encoding="UTF-8"?><ListBucketResult></ListBucketResult>)";
+        }
         else
         {
             record(uri.getHost());
@@ -1921,8 +1929,8 @@ public:
             response.set("Last-Modified", "Thu, 01 Jan 1970 00:00:00 GMT");
         }
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
-        response.setContentLength(0);
-        response.send();
+        response.setContentLength(body.size());
+        response.send() << body;
     }
 private:
     std::function<void(std::string)> record;
@@ -1976,7 +1984,7 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
             /* opt_disk_name = */ {},
             /* request_throttler = */ {},
             DB::ProxyConfiguration::protocolToString(protocol));
-        client_configuration.endpointOverride = endpoint;
+        client_configuration.endpoint_override = endpoint;
         client_configuration.per_request_configuration = [port, protocol]
         {
             return DB::ProxyConfiguration{
@@ -2000,17 +2008,17 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
         if (!get_object)
         {
             DB::S3::HeadObjectRequest request;
-            request.SetBucket(bucket);
-            request.SetKey("key");
-            EXPECT_TRUE(client->HeadObject(request).IsSuccess()) << bucket;
+            request.bucket = bucket;
+            request.key = "key";
+            EXPECT_TRUE(client->headObject(request).has_value()) << bucket;
         }
         else
         {
             DB::S3::GetObjectRequest request;
-            request.SetBucket(bucket);
-            request.SetKey("key");
-            auto outcome = client->GetObject(request);
-            EXPECT_TRUE(outcome.IsSuccess()) << bucket;
+            request.bucket = bucket;
+            request.key = "key";
+            auto outcome = client->getObject(request);
+            EXPECT_TRUE(outcome.has_value()) << bucket;
         }
 
         std::lock_guard lock(mutex);
@@ -2186,7 +2194,7 @@ std::shared_ptr<DB::S3::Client> createTestS3Client(const DB::S3::URI & uri)
         /* opt_disk_name= */ {},
         /* request_throttler= */ {},
         uri.uri.getScheme());
-    client_configuration.endpointOverride = uri.endpoint;
+    client_configuration.endpoint_override = uri.endpoint;
 
     DB::S3::ClientSettings client_settings{
         .use_virtual_addressing = uri.is_virtual_hosted_style,
@@ -2416,8 +2424,8 @@ TEST(IOTestAwsS3Client, CredentialCapDoesNotAffectDataPlaneTimeouts)
         "http");
 
     /// The values BackupIO_S3 sets for a backup.
-    client_configuration.connectTimeoutMs = 10 * 1000;
-    client_configuration.requestTimeoutMs = 60 * 60 * 1000;
+    client_configuration.connect_timeout_ms = 10 * 1000;
+    client_configuration.request_timeout_ms = 60 * 60 * 1000;
 
     GCPOAuthClientWithVisibleTimeouts client(client_configuration);
 
@@ -2569,7 +2577,7 @@ void runFibersAndReleaseWhenAllStarted(size_t fiber_count, Poco::Event & release
 }
 
 /// An invalidation that starts while a web identity refresh waits for STS is not cleared when that refresh completes:
-/// `SetNeedRefresh` waits for the refresh, so the next lookup asks STS again.
+/// `setNeedRefresh` waits for the refresh, so the next lookup asks STS again.
 TEST(IOTestAwsS3Client, WebIdentityInvalidationDuringRefreshIsKept)
 {
     /// The provider is created after the scheduler, so its `Silk::FiberMutex` is a fiber mutex.
@@ -2602,13 +2610,13 @@ TEST(IOTestAwsS3Client, WebIdentityInvalidationDuringRefreshIsKept)
         client_configuration,
         /* expiration_window_seconds_ = */ 0,
         "arn:aws:iam::123456789012:role/clickhouse_web_identity_invalidation_role",
-        Aws::String(token_file.data(), token_file.size()),
+        token_file,
         "session",
         "eu-west-1",
         /* sts_region_is_from_s3_client = */ false);
-    EXPECT_EQ(provider.GetAWSCredentials().GetAWSAccessKeyId(), "web_identity_invalidation_access_key");
+    EXPECT_EQ(provider.getCredentials().access_key_id, "web_identity_invalidation_access_key");
 
-    provider.SetNeedRefresh();
+    provider.setNeedRefresh();
     sts_entered.reset();
     release.reset();
     {
@@ -2622,25 +2630,25 @@ TEST(IOTestAwsS3Client, WebIdentityInvalidationDuringRefreshIsKept)
                 EXPECT_EQ(fibers[i].wait(), 0);
         });
 
-        ASSERT_EQ(Silk::spawn([&] { provider.GetAWSCredentials(); return 0; }, fibers[spawned]), 0);
+        ASSERT_EQ(Silk::spawn([&] { provider.getCredentials(); return 0; }, fibers[spawned]), 0);
         ++spawned;
         ASSERT_TRUE(sts_entered.tryWait(60'000)) << "The refresh did not reach STS within 60 seconds";
 
         ASSERT_EQ(Silk::spawn([&]
         {
             invalidation_started.set();
-            provider.SetNeedRefresh();
+            provider.setNeedRefresh();
             return 0;
         }, fibers[spawned]), 0);
         ++spawned;
-        /// The refresh is released once `SetNeedRefresh` is about to run. If that fiber is suspended for longer than
+        /// The refresh is released once `setNeedRefresh` is about to run. If that fiber is suspended for longer than
         /// the STS answer takes, the invalidation comes after the refresh and the test passes without the wait in
-        /// `SetNeedRefresh`; it cannot fail with it.
+        /// `setNeedRefresh`; it cannot fail with it.
         ASSERT_TRUE(invalidation_started.tryWait(60'000)) << "The invalidation did not start within 60 seconds";
     }
 
     const size_t sts_requests_before = sts_requests;
-    provider.GetAWSCredentials();
+    provider.getCredentials();
     EXPECT_EQ(sts_requests, sts_requests_before + 1);
 }
 
@@ -2671,10 +2679,10 @@ TEST(IOTestAwsS3Client, RequestsFromConcurrentFibersDoNotBlockSchedulerThreads)
     const std::string bucket_url = http.getUrl() + "/IOTestAwsS3ClientRequestsFromConcurrentFibers";
     const DB::S3::URI uri(bucket_url + "/test.txt");
     auto client_configuration = createFiberTestClientConfiguration("eu-west-1");
-    client_configuration.endpointOverride = uri.endpoint;
+    client_configuration.endpoint_override = uri.endpoint;
     /// A request that timed out would free its thread for another fiber, so no request times out before the release.
     client_configuration.s3_use_adaptive_timeouts = false;
-    client_configuration.requestTimeoutMs = 600'000;
+    client_configuration.request_timeout_ms = 600'000;
     std::shared_ptr<DB::S3::Client> client = DB::S3::ClientFactory::instance().create(
         client_configuration,
         DB::S3::ClientSettings{.use_virtual_addressing = uri.is_virtual_hosted_style},
@@ -2736,14 +2744,14 @@ TEST(IOTestAwsS3Client, WebIdentityRefreshWithoutTokenFileFailsOnlyInFiber)
         /* sts_region_is_from_s3_client = */ false);
 
     /// A thread keeps the previous behavior.
-    EXPECT_TRUE(provider.GetAWSCredentials().IsEmpty());
+    EXPECT_TRUE(provider.getCredentials().isEmpty());
 
     int error_code = 0;
     EXPECT_EQ(Silk::runBlocking([&]
     {
         try
         {
-            provider.GetAWSCredentials();
+            provider.getCredentials();
         }
         catch (const DB::Exception & e)
         {
@@ -2769,8 +2777,8 @@ TEST(IOTestAwsS3Client, WebIdentityRefreshInFiber)
         ++sts_requests;
         if (!sts_answers_credentials)
         {
-            /// The request is read as the mock below reads it, so closing the connection does not reset it. The SDK
-            /// takes an empty answer for no credentials and does not retry it.
+            /// The request is read as the mock below reads it, so closing the connection does not reset it.
+            /// An empty answer means no credentials, and it is not retried.
             Poco::Net::HTMLForm form(request, request.stream());
             sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "");
             return;
@@ -2796,20 +2804,20 @@ TEST(IOTestAwsS3Client, WebIdentityRefreshInFiber)
         client_configuration,
         expiration_window_seconds,
         "arn:aws:iam::123456789012:role/clickhouse_web_identity_fiber_role",
-        Aws::String(token_file.data(), token_file.size()),
+        token_file,
         "session",
         "eu-west-1",
         /* sts_region_is_from_s3_client = */ false);
 
     /// A thread keeps the previous behavior: no credentials, cached as the result of this refresh.
-    EXPECT_TRUE(provider.GetAWSCredentials().IsEmpty());
+    EXPECT_TRUE(provider.getCredentials().isEmpty());
     EXPECT_EQ(sts_requests, 1);
 
     auto get_error_code = [&]
     {
         try
         {
-            provider.GetAWSCredentials();
+            provider.getCredentials();
         }
         catch (const DB::Exception & e)
         {
@@ -2832,16 +2840,16 @@ TEST(IOTestAwsS3Client, WebIdentityRefreshInFiber)
         sts_requests_without_credentials = sts_requests;
 
         sts_answers_credentials = true;
-        refreshed_key = provider.GetAWSCredentials().GetAWSAccessKeyId();
+        refreshed_key = provider.getCredentials().access_key_id;
         sts_requests_after_refresh = sts_requests;
 
         sts_answers_credentials = false;
-        key_after_failed_refresh = provider.GetAWSCredentials().GetAWSAccessKeyId();
+        key_after_failed_refresh = provider.getCredentials().access_key_id;
         sts_requests_after_failed_refresh = sts_requests;
-        provider.GetAWSCredentials();
+        provider.getCredentials();
         sts_requests_after_retry = sts_requests;
 
-        provider.SetNeedRefresh();
+        provider.setNeedRefresh();
         error_code_after_invalidation = get_error_code();
         return 0;
     }), 0);
@@ -2896,7 +2904,7 @@ std::shared_ptr<DB::S3::Client> createAssumeRoleTestClient(
     const DB::S3::URI & uri, const std::string & sts_url, const std::string & role_arn, UInt64 expired_token_retry_timeout_ms = 0)
 {
     auto client_configuration = createFiberTestClientConfiguration("eu-west-1");
-    client_configuration.endpointOverride = uri.endpoint;
+    client_configuration.endpoint_override = uri.endpoint;
     client_configuration.expired_token_retry_timeout_ms = expired_token_retry_timeout_ms;
 
     DB::S3::ClientSettings client_settings{.use_virtual_addressing = uri.is_virtual_hosted_style};
@@ -3061,11 +3069,11 @@ TEST(IOTestAwsS3Client, AssumeRoleRefreshInConcurrentFibers)
     /// The provider of the client, which the credentials cache returns for the same role, endpoint and explicit credentials.
     auto provider = DB::S3::getCredentialsProvider(
         createFiberTestClientConfiguration("eu-west-1"),
-        Aws::Auth::AWSCredentials("ACCESS_KEY_ID", "SECRET_ACCESS_KEY"),
+        DB::AWS::Credentials("ACCESS_KEY_ID", "SECRET_ACCESS_KEY"),
         createAssumeRoleCredentialsConfiguration(sts.getUrl(), role_arn));
-    EXPECT_EQ(provider->GetAWSCredentials().GetAWSAccessKeyId(), "first_role_access_key");
+    EXPECT_EQ(provider->getCredentials().access_key_id, "first_role_access_key");
 
-    provider->SetNeedRefresh();
+    provider->setNeedRefresh();
     refreshing = true;
     release.reset();
     const size_t sts_requests_before = sts_requests;
@@ -3130,10 +3138,10 @@ TEST(IOTestAwsS3Client, InstanceProfileCredentialsInConcurrentFibers)
     auto provider = createInstanceProfileTestProvider(imds.getUrl());
 
     const size_t fiber_count = getFiberCountAboveSchedulerThreads();
-    std::vector<Aws::String> access_keys(fiber_count);
+    std::vector<String> access_keys(fiber_count);
     runFibersAndReleaseWhenAllStarted(fiber_count, release, [&](size_t i)
     {
-        access_keys[i] = provider->GetAWSCredentials().GetAWSAccessKeyId();
+        access_keys[i] = provider->getCredentials().access_key_id;
     });
 
     for (const auto & access_key : access_keys)
@@ -3160,9 +3168,9 @@ public:
     {
         std::filesystem::remove_all(directory);
         std::filesystem::create_directories(directory);
-        /// The SDK caches the config and credentials files once per process, so they are read again from the files of
+        /// The config and credentials files are read once per process and kept, so they are read again from the files of
         /// this environment here, and from the original ones when the variables are restored.
-        reloadCachedProfileFiles();
+        DB::AWS::reloadCachedProfileFiles();
     }
 
     ~ProfileFileOnlyEnvironment() { std::filesystem::remove_all(directory); }
@@ -3170,7 +3178,7 @@ public:
     std::unique_ptr<DB::S3::S3CredentialsProviderChain> createChain() const
     {
         return std::make_unique<DB::S3::S3CredentialsProviderChain>(
-            client_configuration, Aws::Auth::AWSCredentials{}, credentials_configuration);
+            client_configuration, DB::AWS::Credentials{}, credentials_configuration);
     }
 
     const std::filesystem::path directory = std::filesystem::temp_directory_path()
@@ -3179,16 +3187,10 @@ public:
     const std::filesystem::path config_file = directory / "config";
 
 private:
-    static void reloadCachedProfileFiles()
-    {
-        Aws::Config::ReloadCachedConfigFile();
-        Aws::Config::ReloadCachedCredentialsFile();
-    }
-
     /// Declared before the variables, so it runs after they are restored.
     struct ReloadOnDestruction
     {
-        ~ReloadOnDestruction() { reloadCachedProfileFiles(); }
+        ~ReloadOnDestruction() { DB::AWS::reloadCachedProfileFiles(); }
     } reload_on_destruction;
 
     ScopedEnvVarForAwsS3ClientTests credentials_file_env{"AWS_SHARED_CREDENTIALS_FILE", credentials_file.string()};
@@ -3213,9 +3215,9 @@ private:
 
 }
 
-/// The local copy of the SDK profile file provider, as `S3CredentialsProviderChain` uses it, on a thread and in a fiber:
-/// a missing file gives no credentials, and a file created later is read after an invalidation, not before the refresh
-/// interval of the SDK has passed.
+/// The provider of the credentials from the profile files, as `S3CredentialsProviderChain` uses it, on a thread and in
+/// a fiber: a missing file gives no credentials, and a file created later is read after an invalidation, not before the
+/// refresh interval has passed.
 TEST(IOTestAwsS3Client, ProfileFileCredentialsOnThreadAndInFiber)
 {
     initializeFiberSchedulerForTests();
@@ -3225,16 +3227,16 @@ TEST(IOTestAwsS3Client, ProfileFileCredentialsOnThreadAndInFiber)
     {
         std::filesystem::remove(environment.credentials_file);
         auto chain = environment.createChain();
-        EXPECT_TRUE(chain->GetAWSCredentials().IsEmpty());
+        EXPECT_TRUE(chain->getCredentials().isEmpty());
 
         writeProfileCredentials(environment.credentials_file, access_key);
         /// The missing file was loaded just now, so the next load waits for the refresh interval.
-        EXPECT_TRUE(chain->GetAWSCredentials().IsEmpty());
+        EXPECT_TRUE(chain->getCredentials().isEmpty());
 
-        chain->SetNeedRefresh();
-        const auto credentials = chain->GetAWSCredentials();
-        EXPECT_EQ(credentials.GetAWSAccessKeyId(), access_key);
-        EXPECT_EQ(credentials.GetAWSSecretKey(), "profile_secret_key");
+        chain->setNeedRefresh();
+        const auto credentials = chain->getCredentials();
+        EXPECT_EQ(credentials.access_key_id, access_key);
+        EXPECT_EQ(std::string_view(credentials.secret_access_key), "profile_secret_key");
     };
 
     check_profile_file_credentials("thread_profile_access_key");
@@ -3250,7 +3252,7 @@ TEST(IOTestAwsS3Client, ProfileFileCredentialsOnThreadAndInFiber)
 }
 
 /// An invalidation that starts while the profile file provider reads the file is not cleared when that read completes:
-/// `SetNeedRefresh` waits for the refresh, so the next lookup reads the file again. The file is a FIFO, so the refresh
+/// `setNeedRefresh` waits for the refresh, so the next lookup reads the file again. The file is a FIFO, so the refresh
 /// stays in the read until the test writes the credentials.
 TEST(IOTestAwsS3Client, ProfileFileInvalidationDuringRefreshIsKept)
 {
@@ -3260,11 +3262,11 @@ TEST(IOTestAwsS3Client, ProfileFileInvalidationDuringRefreshIsKept)
 
     writeProfileCredentials(credentials_file, "first_profile_access_key");
     auto chain = environment.createChain();
-    EXPECT_EQ(chain->GetAWSCredentials().GetAWSAccessKeyId(), "first_profile_access_key");
+    EXPECT_EQ(chain->getCredentials().access_key_id, "first_profile_access_key");
 
     std::filesystem::remove(credentials_file);
     ASSERT_EQ(::mkfifo(credentials_file.c_str(), 0600), 0) << errnoToString();
-    chain->SetNeedRefresh();
+    chain->setNeedRefresh();
     {
         Poco::Event invalidation_started(/* autoReset = */ false);
         std::array<silk::FiberFuture, 2> fibers;
@@ -3276,7 +3278,7 @@ TEST(IOTestAwsS3Client, ProfileFileInvalidationDuringRefreshIsKept)
                 EXPECT_EQ(fibers[i].wait(), 0);
         });
 
-        ASSERT_EQ(Silk::spawn([&] { chain->GetAWSCredentials(); return 0; }, fibers[spawned]), 0);
+        ASSERT_EQ(Silk::spawn([&] { chain->getCredentials(); return 0; }, fibers[spawned]), 0);
         ++spawned;
         /// Opening a FIFO for writing waits for its reader, so the refresh is in the read once this returns.
         std::ofstream writer(credentials_file);
@@ -3284,11 +3286,11 @@ TEST(IOTestAwsS3Client, ProfileFileInvalidationDuringRefreshIsKept)
         ASSERT_EQ(Silk::spawn([&]
         {
             invalidation_started.set();
-            chain->SetNeedRefresh();
+            chain->setNeedRefresh();
             return 0;
         }, fibers[spawned]), 0);
         ++spawned;
-        /// As in `AssumeRoleInvalidationDuringRefreshIsKept`, this can pass without the wait in `SetNeedRefresh` only if
+        /// As in `AssumeRoleInvalidationDuringRefreshIsKept`, this can pass without the wait in `setNeedRefresh` only if
         /// that fiber is suspended for longer than the read takes; it cannot fail with it.
         ASSERT_TRUE(invalidation_started.tryWait(60'000)) << "The invalidation did not start within 60 seconds";
 
@@ -3297,7 +3299,7 @@ TEST(IOTestAwsS3Client, ProfileFileInvalidationDuringRefreshIsKept)
 
     std::filesystem::remove(credentials_file);
     writeProfileCredentials(credentials_file, "third_profile_access_key");
-    EXPECT_EQ(chain->GetAWSCredentials().GetAWSAccessKeyId(), "third_profile_access_key");
+    EXPECT_EQ(chain->getCredentials().access_key_id, "third_profile_access_key");
 }
 
 namespace
@@ -3313,17 +3315,18 @@ void writeSSOSessionProfile(const ProfileFileOnlyEnvironment & environment)
     std::ofstream(environment.config_file)
         << "[default]\nsso_session = fiber-session\nsso_account_id = 123456789012\nsso_role_name = fiber-role\n"
            "[sso-session fiber-session]\nsso_region = us-east-2\nsso_start_url = https://fiber.awsapps.com/start\n";
-    Aws::Config::ReloadCachedConfigFile();
+    DB::AWS::reloadCachedProfileFiles();
 
-    /// The SDK looks for the token next to the credentials file, in a file named after the SHA-1 of the session name.
+    /// The token is looked for next to the credentials file, in a file named after the SHA-1 of the session name,
+    /// where `aws sso login` leaves it. This is the SHA-1 of `fiber-session`, in hex.
     const auto cache_directory = environment.directory / "sso" / "cache";
     std::filesystem::create_directories(cache_directory);
-    const auto token_file_name = Aws::Utils::HashingUtils::HexEncode(Aws::Utils::HashingUtils::CalculateSHA1("fiber-session"));
+    const std::string token_file_name = "c767cc60686d19be1b93e462b84bbee77dae7041";
     std::ofstream(cache_directory / (token_file_name + ".json"))
         << R"({"accessToken": "sso_access_token", "expiresAt": "2100-01-01T00:00:00Z"})";
 }
 
-/// `SSOCredentialsProvider::Reload` sends the credentials request over HTTPS to the portal address of the SDK, so the
+/// `SSOCredentialsProvider::reload` sends the credentials request over HTTPS to the portal address of AWS, so the
 /// request reaches the test server through an HTTP proxy without tunneling, as in `makeClientTalkingToMockGCS`: the portal
 /// host is not resolved, and there is no TLS. The provider is created directly, because `S3CredentialsProviderChain`
 /// creates its SSO provider with its own client configuration.
@@ -3385,10 +3388,10 @@ TEST(IOTestAwsS3Client, SSOCredentialsInConcurrentFibers)
     auto provider = createSSOTestProvider(portal);
 
     const size_t fiber_count = getFiberCountAboveSchedulerThreads();
-    std::vector<Aws::String> access_keys(fiber_count);
+    std::vector<String> access_keys(fiber_count);
     runFibersAndReleaseWhenAllStarted(fiber_count, release, [&](size_t i)
     {
-        access_keys[i] = provider->GetAWSCredentials().GetAWSAccessKeyId();
+        access_keys[i] = provider->getCredentials().access_key_id;
     });
 
     for (const auto & access_key : access_keys)
@@ -3398,7 +3401,7 @@ TEST(IOTestAwsS3Client, SSOCredentialsInConcurrentFibers)
 }
 
 /// An invalidation that starts while an SSO refresh waits for the SSO portal is not cleared when that refresh completes:
-/// `SetNeedRefresh` waits for the refresh, so the next lookup asks the portal again.
+/// `setNeedRefresh` waits for the refresh, so the next lookup asks the portal again.
 TEST(IOTestAwsS3Client, SSOInvalidationDuringRefreshIsKept)
 {
     initializeFiberSchedulerForTests();
@@ -3422,9 +3425,9 @@ TEST(IOTestAwsS3Client, SSOInvalidationDuringRefreshIsKept)
         sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, SSO_TEST_CREDENTIALS_JSON);
     });
     auto provider = createSSOTestProvider(portal);
-    ASSERT_EQ(provider->GetAWSCredentials().GetAWSAccessKeyId(), "sso_access_key");
+    ASSERT_EQ(provider->getCredentials().access_key_id, "sso_access_key");
 
-    provider->SetNeedRefresh();
+    provider->setNeedRefresh();
     portal_entered.reset();
     release.reset();
     {
@@ -3438,25 +3441,135 @@ TEST(IOTestAwsS3Client, SSOInvalidationDuringRefreshIsKept)
                 EXPECT_EQ(fibers[i].wait(), 0);
         });
 
-        ASSERT_EQ(Silk::spawn([&] { provider->GetAWSCredentials(); return 0; }, fibers[spawned]), 0);
+        ASSERT_EQ(Silk::spawn([&] { provider->getCredentials(); return 0; }, fibers[spawned]), 0);
         ++spawned;
         ASSERT_TRUE(portal_entered.tryWait(60'000)) << "The refresh did not reach the SSO portal within 60 seconds";
 
         ASSERT_EQ(Silk::spawn([&]
         {
             invalidation_started.set();
-            provider->SetNeedRefresh();
+            provider->setNeedRefresh();
             return 0;
         }, fibers[spawned]), 0);
         ++spawned;
-        /// As in `AssumeRoleInvalidationDuringRefreshIsKept`, this can pass without the wait in `SetNeedRefresh` only if
+        /// As in `AssumeRoleInvalidationDuringRefreshIsKept`, this can pass without the wait in `setNeedRefresh` only if
         /// that fiber is suspended for longer than the portal answer takes; it cannot fail with it.
         ASSERT_TRUE(invalidation_started.tryWait(60'000)) << "The invalidation did not start within 60 seconds";
     }
 
     const size_t credentials_requests_before = credentials_requests;
-    EXPECT_EQ(provider->GetAWSCredentials().GetAWSAccessKeyId(), "sso_access_key");
+    EXPECT_EQ(provider->getCredentials().access_key_id, "sso_access_key");
     EXPECT_EQ(credentials_requests, credentials_requests_before + 1);
+}
+
+/// The credentials are refreshed some time before they expire. A refresh that gets no credentials from the SSO portal
+/// leaves the current ones, which are good until they expire, and the next lookup asks the portal again.
+/// The credentials that a service has rejected are not kept that way.
+TEST(IOTestAwsS3Client, SSOFailedRefreshKeepsValidCredentials)
+{
+    initializeFiberSchedulerForTests();
+    const ProfileFileOnlyEnvironment environment;
+    writeSSOSessionProfile(environment);
+
+    /// The credentials expire inside the window of 120 seconds of the provider, so every lookup asks for new ones.
+    const auto expiration = std::chrono::system_clock::now() + std::chrono::seconds(100);
+    const std::string expiring_credentials = fmt::format(
+        R"({{"roleCredentials": {{"accessKeyId": "sso_access_key", "secretAccessKey": "sso_secret_key", "sessionToken": "sso_session_token", "expiration": {}}}}})",
+        std::chrono::duration_cast<std::chrono::milliseconds>(expiration.time_since_epoch()).count());
+
+    std::atomic<size_t> credentials_requests = 0;
+    FunctionHTTPServer portal([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    {
+        if (!isSSOCredentialsRequest(request))
+        {
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, "");
+            return;
+        }
+        /// Only the first request gets credentials: the others get a document without them.
+        sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, credentials_requests++ == 0 ? expiring_credentials : "{}");
+    });
+    auto provider = createSSOTestProvider(portal);
+
+    const auto credentials = provider->getCredentials();
+    ASSERT_EQ(credentials.access_key_id, "sso_access_key");
+    EXPECT_EQ(credentials_requests, 1);
+
+    EXPECT_EQ(provider->getCredentials(), credentials);
+    EXPECT_EQ(credentials_requests, 2);
+    EXPECT_EQ(provider->getCredentials(), credentials);
+    EXPECT_EQ(credentials_requests, 3);
+
+    provider->setNeedRefresh();
+    EXPECT_TRUE(provider->getCredentials().isEmpty());
+    EXPECT_EQ(credentials_requests, 4);
+}
+
+/// The cached access token of an SSO session lives for an hour, and the refresh token next to it for much longer.
+/// A process that starts when the access token has expired already gets a new one for the refresh token,
+/// and asks for the role credentials with it.
+TEST(IOTestAwsS3Client, SSOExpiredCachedTokenIsRefreshed)
+{
+    initializeFiberSchedulerForTests();
+    const ProfileFileOnlyEnvironment environment;
+    writeSSOSessionProfile(environment);
+
+    /// The file as `aws sso login` has left it, a long time ago.
+    const auto token_file = environment.directory / "sso" / "cache" / "c767cc60686d19be1b93e462b84bbee77dae7041.json";
+    std::ofstream(token_file)
+        << R"({"accessToken": "expired_access_token", "expiresAt": "2020-01-01T00:00:00Z", "refreshToken": "old_refresh_token", )"
+           R"("clientId": "the_client_id", "clientSecret": "the_client_secret", "registrationExpiresAt": "2100-01-01T00:00:00Z", )"
+           R"("region": "us-east-2", "startUrl": "https://fiber.awsapps.com/start"})";
+
+    std::atomic<size_t> token_requests = 0;
+    std::atomic<size_t> credentials_requests = 0;
+    std::atomic<size_t> unexpected_requests = 0;
+    std::mutex token_request_mutex;
+    std::string token_request_body;
+    FunctionHTTPServer portal([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    {
+        const Poco::URI uri(request.getURI());
+        if (request.getMethod() == "POST" && uri.getHost() == "oidc.us-east-2.amazonaws.com" && uri.getPath() == "/token")
+        {
+            ++token_requests;
+            {
+                std::lock_guard lock(token_request_mutex);
+                token_request_body.assign(std::istreambuf_iterator<char>(request.stream()), std::istreambuf_iterator<char>());
+            }
+            sendHTTPBody(
+                response,
+                Poco::Net::HTTPResponse::HTTP_OK,
+                R"({"accessToken": "new_access_token", "expiresIn": 3600, "refreshToken": "new_refresh_token", "tokenType": "Bearer"})");
+        }
+        else if (uri.getHost() == "portal.sso.us-east-2.amazonaws.com" && uri.getPath() == "/federation/credentials"
+            && request.get("x-amz-sso_bearer_token", "") == "new_access_token")
+        {
+            ++credentials_requests;
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, SSO_TEST_CREDENTIALS_JSON);
+        }
+        else
+        {
+            ++unexpected_requests;
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, "");
+        }
+    });
+    auto provider = createSSOTestProvider(portal);
+
+    EXPECT_EQ(provider->getCredentials().access_key_id, "sso_access_key");
+    EXPECT_EQ(token_requests, 1);
+    EXPECT_EQ(credentials_requests, 1);
+    EXPECT_EQ(unexpected_requests, 0);
+    {
+        std::lock_guard lock(token_request_mutex);
+        EXPECT_TRUE(token_request_body.contains("old_refresh_token")) << token_request_body;
+        EXPECT_TRUE(token_request_body.contains("the_client_id")) << token_request_body;
+        EXPECT_TRUE(token_request_body.contains("refresh_token")) << token_request_body;
+    }
+
+    /// The new tokens are in the file: the next refresh, of this process or of another one, needs the new refresh token.
+    std::ifstream token_stream(token_file);
+    const std::string written((std::istreambuf_iterator<char>(token_stream)), std::istreambuf_iterator<char>());
+    EXPECT_TRUE(written.contains("new_access_token")) << written;
+    EXPECT_TRUE(written.contains("new_refresh_token")) << written;
 }
 
 /// A failed IMDS load in a fiber gives no credentials instead of an error, because IMDS is a member of the credentials
@@ -3489,17 +3602,17 @@ TEST(IOTestAwsS3Client, InstanceProfileFailedLoadAndFallbackInFiber)
     size_t requests_after_failed_load = 0;
     bool next_load_is_empty = false;
     size_t requests_after_next_load = 0;
-    Aws::String access_key_after_invalidation;
+    String access_key_after_invalidation;
     EXPECT_EQ(Silk::runBlocking([&]
     {
-        failed_load_is_empty = provider->GetAWSCredentials().IsEmpty();
+        failed_load_is_empty = provider->getCredentials().isEmpty();
         requests_after_failed_load = requests;
-        next_load_is_empty = provider->GetAWSCredentials().IsEmpty();
+        next_load_is_empty = provider->getCredentials().isEmpty();
         requests_after_next_load = requests;
 
         credentials_available = true;
-        provider->SetNeedRefresh();
-        access_key_after_invalidation = provider->GetAWSCredentials().GetAWSAccessKeyId();
+        provider->setNeedRefresh();
+        access_key_after_invalidation = provider->getCredentials().access_key_id;
         return 0;
     }), 0);
 
@@ -3511,7 +3624,7 @@ TEST(IOTestAwsS3Client, InstanceProfileFailedLoadAndFallbackInFiber)
 }
 
 /// An invalidation that starts while an IMDS refresh waits for its token is not cleared when that refresh completes:
-/// `SetNeedRefresh` waits for the refresh, so the next lookup asks IMDS again.
+/// `setNeedRefresh` waits for the refresh, so the next lookup asks IMDS again.
 TEST(IOTestAwsS3Client, InstanceProfileInvalidationDuringRefreshIsKept)
 {
     initializeFiberSchedulerForTests();
@@ -3539,9 +3652,9 @@ TEST(IOTestAwsS3Client, InstanceProfileInvalidationDuringRefreshIsKept)
             sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, "");
     });
     auto provider = createInstanceProfileTestProvider(imds.getUrl());
-    EXPECT_EQ(provider->GetAWSCredentials().GetAWSAccessKeyId(), "fiber_access_key");
+    EXPECT_EQ(provider->getCredentials().access_key_id, "fiber_access_key");
 
-    provider->SetNeedRefresh();
+    provider->setNeedRefresh();
     token_entered.reset();
     release.reset();
     {
@@ -3555,29 +3668,29 @@ TEST(IOTestAwsS3Client, InstanceProfileInvalidationDuringRefreshIsKept)
                 EXPECT_EQ(fibers[i].wait(), 0);
         });
 
-        ASSERT_EQ(Silk::spawn([&] { provider->GetAWSCredentials(); return 0; }, fibers[spawned]), 0);
+        ASSERT_EQ(Silk::spawn([&] { provider->getCredentials(); return 0; }, fibers[spawned]), 0);
         ++spawned;
         ASSERT_TRUE(token_entered.tryWait(60'000)) << "The refresh did not reach IMDS within 60 seconds";
 
         ASSERT_EQ(Silk::spawn([&]
         {
             invalidation_started.set();
-            provider->SetNeedRefresh();
+            provider->setNeedRefresh();
             return 0;
         }, fibers[spawned]), 0);
         ++spawned;
-        /// As in `AssumeRoleInvalidationDuringRefreshIsKept`, this can pass without the wait in `SetNeedRefresh` only if
+        /// As in `AssumeRoleInvalidationDuringRefreshIsKept`, this can pass without the wait in `setNeedRefresh` only if
         /// that fiber is suspended for longer than the IMDS answer takes; it cannot fail with it.
         ASSERT_TRUE(invalidation_started.tryWait(60'000)) << "The invalidation did not start within 60 seconds";
     }
 
     const size_t token_requests_before = token_requests;
-    provider->GetAWSCredentials();
+    provider->getCredentials();
     EXPECT_EQ(token_requests, token_requests_before + 1);
 }
 
 /// An invalidation that starts while an `AssumeRole` refresh waits for STS is not cleared when that refresh completes:
-/// `SetNeedRefresh` waits for the refresh, so the next lookup asks STS again.
+/// `setNeedRefresh` waits for the refresh, so the next lookup asks STS again.
 TEST(IOTestAwsS3Client, AssumeRoleInvalidationDuringRefreshIsKept)
 {
     initializeFiberSchedulerForTests();
@@ -3598,11 +3711,11 @@ TEST(IOTestAwsS3Client, AssumeRoleInvalidationDuringRefreshIsKept)
     /// The role is unique, so the provider is not shared with other tests through the credentials cache.
     auto provider = DB::S3::getCredentialsProvider(
         createFiberTestClientConfiguration("eu-west-1"),
-        Aws::Auth::AWSCredentials("ACCESS_KEY_ID", "SECRET_ACCESS_KEY"),
+        DB::AWS::Credentials("ACCESS_KEY_ID", "SECRET_ACCESS_KEY"),
         createAssumeRoleCredentialsConfiguration(sts.getUrl(), "arn::role/fiber_invalidation_during_refresh_role"));
-    EXPECT_EQ(provider->GetAWSCredentials().GetAWSAccessKeyId(), "invalidation_role_access_key");
+    EXPECT_EQ(provider->getCredentials().access_key_id, "invalidation_role_access_key");
 
-    provider->SetNeedRefresh();
+    provider->setNeedRefresh();
     sts_entered.reset();
     release.reset();
     {
@@ -3616,28 +3729,166 @@ TEST(IOTestAwsS3Client, AssumeRoleInvalidationDuringRefreshIsKept)
                 EXPECT_EQ(fibers[i].wait(), 0);
         });
 
-        ASSERT_EQ(Silk::spawn([&] { provider->GetAWSCredentials(); return 0; }, fibers[spawned]), 0);
+        ASSERT_EQ(Silk::spawn([&] { provider->getCredentials(); return 0; }, fibers[spawned]), 0);
         ++spawned;
         ASSERT_TRUE(sts_entered.tryWait(60'000)) << "The refresh did not reach STS within 60 seconds";
 
         ASSERT_EQ(Silk::spawn([&]
         {
             invalidation_started.set();
-            provider->SetNeedRefresh();
+            provider->setNeedRefresh();
             return 0;
         }, fibers[spawned]), 0);
         ++spawned;
-        /// The refresh is released once `SetNeedRefresh` is about to run. If that fiber is suspended for longer than
+        /// The refresh is released once `setNeedRefresh` is about to run. If that fiber is suspended for longer than
         /// the STS answer takes, the invalidation comes after the refresh and the test passes without the wait in
-        /// `SetNeedRefresh`; it cannot fail with it.
+        /// `setNeedRefresh`; it cannot fail with it.
         ASSERT_TRUE(invalidation_started.tryWait(60'000)) << "The invalidation did not start within 60 seconds";
     }
 
     const size_t sts_requests_before = sts_requests;
-    provider->GetAWSCredentials();
+    provider->getCredentials();
     EXPECT_EQ(sts_requests, sts_requests_before + 1);
 }
 
+/// The file with the token of the container credentials often ends with a line break. It is not a part of the token:
+/// the token is sent without it, and it does not make the token an invalid one.
+TEST(IOTestAwsS3Client, ContainerCredentialsTokenFileEndsWithLineBreak)
+{
+    initializeFiberSchedulerForTests();
+
+    std::atomic<size_t> requests_with_token = 0;
+    std::atomic<size_t> other_requests = 0;
+    FunctionHTTPServer container_agent([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    {
+        if (request.getURI() == "/credentials" && request.get("authorization", "") == "token-of-the-container")
+            ++requests_with_token;
+        else
+            ++other_requests;
+        sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, FIBER_TEST_CREDENTIALS_JSON);
+    });
+
+    /// The token is sent without TLS only to a loopback address, and the server tells the address that it listens at.
+    const std::string agent_url = fmt::format("http://127.0.0.1:{}/credentials", Poco::URI(container_agent.getUrl()).getPort());
+
+    const std::filesystem::path token_file = std::filesystem::temp_directory_path()
+        / fmt::format("clickhouse_container_token_for_gtest_{}", ::getpid());
+    SCOPE_EXIT({ std::filesystem::remove(token_file); });
+
+    const auto get_access_key = [&](const std::string & file_content)
+    {
+        std::ofstream(token_file) << file_content;
+        DB::S3::GeneralHTTPCredentialsProvider provider(
+            createFiberTestClientConfiguration("eu-west-1"),
+            /* relative_uri = */ "",
+            agent_url,
+            /* auth_token = */ "",
+            token_file.string());
+        return provider.getCredentials().access_key_id;
+    };
+
+    EXPECT_EQ(get_access_key("token-of-the-container\n"), "fiber_access_key");
+    EXPECT_EQ(requests_with_token, 1);
+    EXPECT_EQ(get_access_key("  token-of-the-container\r\n"), "fiber_access_key");
+    EXPECT_EQ(requests_with_token, 2);
+
+    /// A line break inside the token would end the header that it is sent in: there is no request with such a token.
+    EXPECT_EQ(get_access_key("token-of-the-container\nx-injected: 1\n"), "");
+    EXPECT_EQ(requests_with_token, 2);
+    EXPECT_EQ(other_requests, 0);
+}
+
 #endif
+
+/// The path of a redirect is written to the request line encoded the same way as the path of the request,
+/// whether the server has returned it encoded or not.
+TEST(IOTestAwsS3Client, ReencodeRequestPath)
+{
+    using DB::S3::reencodeRequestPath;
+
+    EXPECT_EQ(reencodeRequestPath(""), "");
+    EXPECT_EQ(reencodeRequestPath("/"), "/");
+    EXPECT_EQ(reencodeRequestPath("/bucket/dir/key.csv"), "/bucket/dir/key.csv");
+
+    /// A path that is not encoded.
+    EXPECT_EQ(reencodeRequestPath("/bucket/a key+b=c&d.csv"), "/bucket/a%20key%2Bb%3Dc%26d.csv");
+    EXPECT_EQ(reencodeRequestPath("/bucket/\xD0\xBA\xD0\xBB\xD1\x8E\xD1\x87"), "/bucket/%D0%BA%D0%BB%D1%8E%D1%87");
+
+    /// A path that is encoded already is not encoded twice, and lower case of the escapes becomes upper case.
+    EXPECT_EQ(reencodeRequestPath("/bucket/a%20key%2Bb%3Dc%26d.csv"), "/bucket/a%20key%2Bb%3Dc%26d.csv");
+    EXPECT_EQ(reencodeRequestPath("/bucket/a%2bb%3dc"), "/bucket/a%2Bb%3Dc");
+
+    /// An encoded slash is a part of a segment, and the empty segments are kept.
+    EXPECT_EQ(reencodeRequestPath("/bucket/a%2Fb//c/"), "/bucket/a%2Fb//c/");
+
+    /// The characters that need no encoding.
+    EXPECT_EQ(reencodeRequestPath("/bucket/A-Za-z0-9_.~"), "/bucket/A-Za-z0-9_.~");
+}
+
+/// The results of S3 that must have a particular document do not take a response without it as a success.
+TEST(IOTestAwsS3Client, ResultsRequireTheirDocuments)
+{
+    const auto make_response = [](std::string body)
+    {
+        DB::AWS::HTTPResponse response;
+        response.status = 200;
+        response.body = std::make_unique<DB::ReadBufferFromOwnString>(std::move(body));
+        return response;
+    };
+
+    /// A listing without a document is not the last page of the listing.
+    {
+        auto response = make_response("");
+        EXPECT_FALSE(DB::S3::ListObjectsV2Result::parse(response).has_value());
+    }
+    {
+        auto response = make_response("");
+        EXPECT_FALSE(DB::S3::ListObjectsResult::parse(response).has_value());
+    }
+    {
+        auto response = make_response(R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>m</Message></Error>)");
+        auto outcome = DB::S3::ListObjectsV2Result::parse(response);
+        ASSERT_FALSE(outcome.has_value());
+        EXPECT_EQ(outcome.error().code, "InternalError");
+    }
+    /// An empty listing is still a listing.
+    {
+        auto response = make_response(R"(<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></ListBucketResult>)");
+        auto outcome = DB::S3::ListObjectsV2Result::parse(response);
+        ASSERT_TRUE(outcome.has_value());
+        EXPECT_FALSE(outcome->is_truncated);
+    }
+
+    /// A top-level `Error` of `DeleteObjects` is a failure of the whole batch, the errors of the objects are not.
+    {
+        auto response = make_response(R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>MalformedXML</Code><Message>m</Message></Error>)");
+        auto outcome = DB::S3::DeleteObjectsResult::parse(response);
+        ASSERT_FALSE(outcome.has_value());
+        EXPECT_EQ(outcome.error().code, "MalformedXML");
+    }
+    {
+        auto response = make_response(
+            R"(<?xml version="1.0" encoding="UTF-8"?><DeleteResult><Error><Key>k</Key><Code>AccessDenied</Code><Message>m</Message></Error></DeleteResult>)");
+        auto outcome = DB::S3::DeleteObjectsResult::parse(response);
+        ASSERT_TRUE(outcome.has_value());
+        ASSERT_EQ(outcome->errors.size(), 1);
+        EXPECT_EQ(outcome->errors[0].key, "k");
+    }
+
+    /// The credentials of an S3 Express session are not taken without the time when they expire.
+    const std::string session_credentials = "<AccessKeyId>a</AccessKeyId><SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken>";
+    {
+        auto response = make_response("<CreateSessionResult><Credentials>" + session_credentials + "</Credentials></CreateSessionResult>");
+        EXPECT_FALSE(DB::S3::CreateSessionResult::parse(response).has_value());
+    }
+    {
+        auto response = make_response(
+            "<CreateSessionResult><Credentials>" + session_credentials + "<Expiration>2030-01-01T00:00:00Z</Expiration></Credentials></CreateSessionResult>");
+        auto outcome = DB::S3::CreateSessionResult::parse(response);
+        ASSERT_TRUE(outcome.has_value());
+        EXPECT_EQ(outcome->credentials.access_key_id, "a");
+        EXPECT_TRUE(outcome->credentials.expiration.has_value());
+    }
+}
 
 #endif

@@ -704,7 +704,7 @@ setup_worktree_submodules()
     # Largest-first scheduling: prime the queue with known-heavy submodules.
     {
         for sp in \
-            contrib/llvm-project contrib/google-cloud-cpp contrib/aws \
+            contrib/llvm-project contrib/google-cloud-cpp \
             contrib/openssl contrib/icu contrib/boost contrib/rust_vendor \
             contrib/sysroot contrib/grpc contrib/arrow contrib/curl \
             contrib/rocksdb contrib/postgres contrib/wasmtime; do

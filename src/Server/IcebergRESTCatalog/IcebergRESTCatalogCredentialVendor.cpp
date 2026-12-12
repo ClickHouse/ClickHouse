@@ -9,15 +9,16 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 
+#include <chrono>
 #include <optional>
 #include <sstream>
 
 #if USE_AWS_S3
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
+#include <IO/S3Defines.h>
 
-#include <aws/core/Region.h>
-#include <aws/core/utils/ARN.h>
+#include <boost/algorithm/string/split.hpp>
 #endif
 
 namespace DB
@@ -96,10 +97,12 @@ Poco::JSON::Object makeStatement(
 /// Partition of `arn:<partition>:iam::<account>:role/<name>`, for example `aws`, `aws-cn` or `aws-us-gov`.
 String getPartition(const String & role_arn)
 {
-    const Aws::Utils::ARN arn{Aws::String(role_arn)};
-    if (!arn || arn.GetPartition().empty())
+    /// `arn:partition:service:region:account-id:resource`, and the resource can contain colons.
+    std::vector<std::string_view> components;
+    boost::split(components, role_arn, [](char c) { return c == ':'; });
+    if (components.size() < 6 || components[0] != "arn" || components[1].empty() || components[2].empty() || components[5].empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Role {} is not an ARN", role_arn);
-    return String(arn.GetPartition());
+    return String(components[1]);
 }
 
 }
@@ -195,28 +198,24 @@ S3::AssumeRoleResult CredentialVendor::assumeRole(const String & location, Vende
             MAX_SESSION_POLICY_LENGTH);
 
     /// Build request.
-    S3::AssumeRoleRequest request(
-        Aws::String(warehouse_role.role_arn),
-        Aws::String(warehouse_role.getSessionName()),
-        Aws::String(warehouse_role.external_id),
-        Aws::String(policy));
+    S3::AssumeRoleRequest request(warehouse_role.role_arn, warehouse_role.getSessionName(), warehouse_role.external_id, policy);
 
     /// Send request.
     const auto outcome = sts_client->assumeRole(request);
-    if (!outcome.IsSuccess())
+    if (!outcome)
         throw Exception(
             ErrorCodes::S3_ERROR,
             "Cannot assume role {} to vend credentials for {}: {}",
             warehouse_role.role_arn,
             location,
-            outcome.GetError().GetMessage());
-    const auto & result = outcome.GetResult();
+            outcome.error().message);
+    const auto & result = *outcome;
 
     /// Verify.
     if (result.getAccessKeyID().empty() || result.getSecretAccessKey().empty())
         throw Exception(
             ErrorCodes::S3_ERROR, "STS returned no credentials for role {} to vend credentials for {}", warehouse_role.role_arn, location);
-    if (result.getExpiration().Millis() == 0)
+    if (result.getExpiration() == AWS::TimePoint{})
         throw Exception(
             ErrorCodes::S3_ERROR, "STS returned no expiration time for role {} to vend credentials for {}", warehouse_role.role_arn, location);
 
@@ -228,15 +227,16 @@ VendedCredentials CredentialVendor::toVendedCredentials(const String & location,
     VendedCredentials credentials;
     credentials.prefix = location;
     credentials.config["s3.access-key-id"] = sts_result.getAccessKeyID();
-    credentials.config["s3.secret-access-key"] = sts_result.getSecretAccessKey();
+    credentials.config["s3.secret-access-key"] = String(std::string_view(sts_result.getSecretAccessKey()));
     if (!sts_result.getSessionToken().empty())
-        credentials.config["s3.session-token"] = sts_result.getSessionToken();
-    credentials.config["s3.session-token-expires-at-ms"] = toString(sts_result.getExpiration().Millis());
+        credentials.config["s3.session-token"] = String(std::string_view(sts_result.getSessionToken()));
+    credentials.config["s3.session-token-expires-at-ms"]
+        = toString(static_cast<Int64>(std::chrono::duration_cast<std::chrono::milliseconds>(sts_result.getExpiration().time_since_epoch()).count()));
 
     const auto bucket = IcebergRESTCatalogS3Location::parse(location).bucket;
     /// Region is `AWS_GLOBAL` by default. Admin can set a real one in `<s3>` server config, but usually does not.
     auto region = warehouse_s3_client->getRegion();
-    if (region.empty() || region == Aws::Region::AWS_GLOBAL)
+    if (region.empty() || region == S3::AWS_GLOBAL_REGION)
         region = warehouse_s3_client->getRegionForBucket(bucket, /* force_detect */ true);
     if (!region.empty())
         credentials.config["client.region"] = region;

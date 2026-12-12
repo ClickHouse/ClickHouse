@@ -7,8 +7,14 @@
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/GlueCatalog.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <base/clickhouseGetEnv.h>
 #include <Common/Exception.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 #include <Poco/JSON/Parser.h>
+
+#include <cstdlib>
+#include <optional>
+#include <string>
 
 using namespace DataLake;
 
@@ -86,22 +92,23 @@ TEST(GlueSchemaColumns, ColumnsFromSchema)
     auto columns = GlueCatalog::glueColumnsFromIcebergSchema(schema);
     ASSERT_EQ(columns.size(), 3u);
 
-    EXPECT_EQ(columns[0].GetName(), "id");
-    EXPECT_EQ(columns[0].GetType(), "bigint");
-    EXPECT_EQ(columns[0].GetParameters().at("iceberg.field.id"), "1");
-    EXPECT_EQ(columns[0].GetParameters().at("iceberg.field.optional"), "false");
-    EXPECT_EQ(columns[0].GetParameters().at("iceberg.field.current"), "true");
-    EXPECT_FALSE(columns[0].CommentHasBeenSet());
+    EXPECT_EQ(columns[0].name, "id");
+    EXPECT_EQ(columns[0].type, "bigint");
+    EXPECT_EQ(columns[0].parameters.at("iceberg.field.id"), "1");
+    EXPECT_EQ(columns[0].parameters.at("iceberg.field.optional"), "false");
+    EXPECT_EQ(columns[0].parameters.at("iceberg.field.current"), "true");
+    EXPECT_FALSE(columns[0].comment.has_value());
 
-    EXPECT_EQ(columns[1].GetName(), "message");
-    EXPECT_EQ(columns[1].GetType(), "string");
-    EXPECT_EQ(columns[1].GetParameters().at("iceberg.field.id"), "2");
-    EXPECT_EQ(columns[1].GetParameters().at("iceberg.field.optional"), "true");
-    EXPECT_EQ(columns[1].GetComment(), "Message text");
+    EXPECT_EQ(columns[1].name, "message");
+    EXPECT_EQ(columns[1].type, "string");
+    EXPECT_EQ(columns[1].parameters.at("iceberg.field.id"), "2");
+    EXPECT_EQ(columns[1].parameters.at("iceberg.field.optional"), "true");
+    ASSERT_TRUE(columns[1].comment.has_value());
+    EXPECT_EQ(*columns[1].comment, "Message text");
 
-    EXPECT_EQ(columns[2].GetName(), "details");
-    EXPECT_EQ(columns[2].GetType(), "struct<created_by:string>");
-    EXPECT_EQ(columns[2].GetParameters().at("iceberg.field.id"), "3");
+    EXPECT_EQ(columns[2].name, "details");
+    EXPECT_EQ(columns[2].type, "struct<created_by:string>");
+    EXPECT_EQ(columns[2].parameters.at("iceberg.field.id"), "3");
 }
 
 TEST(GlueSchemaColumns, ColumnCommentWithinGlueConstraints)
@@ -132,10 +139,13 @@ TEST(GlueSchemaColumns, ColumnCommentWithinGlueConstraints)
     auto columns = GlueCatalog::glueColumnsFromIcebergSchema(schema);
     ASSERT_EQ(columns.size(), 4u);
 
-    EXPECT_EQ(columns[0].GetComment(), "first line  second\tline ");
-    EXPECT_EQ(columns[1].GetComment(), Aws::String(255, 'a'));
-    EXPECT_EQ(columns[2].GetComment(), Aws::String(254, 'b'));
-    EXPECT_EQ(columns[3].GetComment(), "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82");
+    for (const auto & column : columns)
+        ASSERT_TRUE(column.comment.has_value());
+
+    EXPECT_EQ(*columns[0].comment, "first line  second\tline ");
+    EXPECT_EQ(*columns[1].comment, String(255, 'a'));
+    EXPECT_EQ(*columns[2].comment, String(254, 'b'));
+    EXPECT_EQ(*columns[3].comment, "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82");
 }
 
 TEST(GlueSchemaColumns, CurrentSchemaSelection)
@@ -151,15 +161,15 @@ TEST(GlueSchemaColumns, CurrentSchemaSelection)
 
     auto columns = GlueCatalog::glueColumnsFromIcebergSchema(GlueCatalog::getCurrentSchema(metadata));
     ASSERT_EQ(columns.size(), 2u);
-    EXPECT_EQ(columns[1].GetName(), "b");
+    EXPECT_EQ(columns[1].name, "b");
 
     /// In v1, `schemas` takes precedence over the deprecated top-level `schema`, which may be stale.
     auto v1_metadata = parseObject(R"json({"format-version": 1, "schema": {"schema-id": 0, "fields": [{"id": 1, "name": "stale", "required": false, "type": "int"}]},
         "current-schema-id": 1, "schemas": [{"schema-id": 1, "fields": [{"id": 2, "name": "x", "required": false, "type": "double"}]}]})json");
     auto v1_columns = GlueCatalog::glueColumnsFromIcebergSchema(GlueCatalog::getCurrentSchema(v1_metadata));
     ASSERT_EQ(v1_columns.size(), 1u);
-    EXPECT_EQ(v1_columns[0].GetName(), "x");
-    EXPECT_EQ(v1_columns[0].GetType(), "double");
+    EXPECT_EQ(v1_columns[0].name, "x");
+    EXPECT_EQ(v1_columns[0].type, "double");
 
     /// An ID-less v1 `schema` defers to the `schemas` entry, as `IcebergMetadata::parseTableSchema` does.
     auto v1_no_id_metadata = parseObject(R"json({"format-version": 1, "schema": {"fields": [{"id": 1, "name": "stale", "required": false, "type": "int"}]},
@@ -177,7 +187,7 @@ TEST(GlueSchemaColumns, CurrentSchemaSelection)
         "schema": {"schema-id": 0, "fields": [{"id": 1, "name": "x", "required": false, "type": "double"}]}})json");
     auto v1_schema_only_columns = GlueCatalog::glueColumnsFromIcebergSchema(GlueCatalog::getCurrentSchema(v1_schema_only_metadata));
     ASSERT_EQ(v1_schema_only_columns.size(), 1u);
-    EXPECT_EQ(v1_schema_only_columns[0].GetName(), "x");
+    EXPECT_EQ(v1_schema_only_columns[0].name, "x");
 
     EXPECT_TRUE(GlueCatalog::glueColumnsFromIcebergSchema(nullptr).empty());
     EXPECT_TRUE(GlueCatalog::getCurrentSchema(nullptr).isNull());
@@ -232,6 +242,92 @@ TEST(GlueSchemaColumns, DeeplyNestedTypeThrows)
     {
         ASSERT_EQ(e.code(), DB::ErrorCodes::TOO_DEEP_RECURSION);
     }
+}
+
+namespace
+{
+
+/// Sets or unsets an environment variable, and puts back what was there. The tests run in one thread.
+class ScopedEnvironmentVariable
+{
+public:
+    ScopedEnvironmentVariable(const char * name_, std::optional<std::string> value) : name(name_)
+    {
+        if (const char * current = clickhouseGetEnv(name))
+            previous = current;
+        set(value);
+    }
+
+    ~ScopedEnvironmentVariable() { set(previous); }
+
+private:
+    void set(const std::optional<std::string> & value) const
+    {
+        if (value)
+            ::setenv(name, value->c_str(), /* overwrite */ 1); /// NOLINT(concurrency-mt-unsafe)
+        else
+            unsetEnvironmentVariable(name);
+    }
+
+    const char * const name;
+    std::optional<std::string> previous;
+};
+
+}
+
+/// A client that is given no endpoint goes where the environment tells the clients of AWS to find Glue,
+/// and to the endpoint of the region only if nothing is set there.
+TEST(GlueClient, DefaultEndpoint)
+{
+    ScopedEnvironmentVariable no_ignore("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", std::nullopt);
+    ScopedEnvironmentVariable no_global("AWS_ENDPOINT_URL", std::nullopt);
+    ScopedEnvironmentVariable no_glue("AWS_ENDPOINT_URL_GLUE", std::nullopt);
+    ScopedEnvironmentVariable no_fips("AWS_USE_FIPS_ENDPOINT", "false");
+    ScopedEnvironmentVariable no_dual_stack("AWS_USE_DUALSTACK_ENDPOINT", "false");
+
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("us-east-1"), "https://glue.us-east-1.amazonaws.com");
+
+    /// The profile of the user who runs the test could set an endpoint, so only the environment is checked here.
+    {
+        ScopedEnvironmentVariable ignore("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true");
+        EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.us-east-1.amazonaws.com");
+    }
+
+    ScopedEnvironmentVariable global("AWS_ENDPOINT_URL", "http://127.0.0.1:4566");
+    EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "http://127.0.0.1:4566");
+
+    ScopedEnvironmentVariable glue("AWS_ENDPOINT_URL_GLUE", "http://127.0.0.1:4567");
+    EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "http://127.0.0.1:4567");
+
+    /// An endpoint without a scheme is an `https` one.
+    ScopedEnvironmentVariable without_scheme("AWS_ENDPOINT_URL_GLUE", "glue.internal.test:8443");
+    EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.internal.test:8443");
+
+    ScopedEnvironmentVariable ignore("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "1");
+    EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.us-east-1.amazonaws.com");
+}
+
+TEST(GlueClient, EndpointOfRegion)
+{
+    ScopedEnvironmentVariable no_fips("AWS_USE_FIPS_ENDPOINT", "false");
+    ScopedEnvironmentVariable no_dual_stack("AWS_USE_DUALSTACK_ENDPOINT", "false");
+
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("us-gov-west-1"), "https://glue.us-gov-west-1.amazonaws.com");
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("cn-north-1"), "https://glue.cn-north-1.amazonaws.com.cn");
+
+    /// A region that is named as its FIPS variant is the region with the FIPS endpoint.
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("fips-us-gov-west-1"), "https://glue-fips.us-gov-west-1.amazonaws.com");
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("us-gov-west-1-fips"), "https://glue-fips.us-gov-west-1.amazonaws.com");
+
+    {
+        ScopedEnvironmentVariable fips("AWS_USE_FIPS_ENDPOINT", "true");
+        EXPECT_EQ(Glue::Client::getEndpointForRegion("us-east-1"), "https://glue-fips.us-east-1.amazonaws.com");
+        EXPECT_EQ(Glue::Client::getEndpointForRegion("us-east-1-fips"), "https://glue-fips.us-east-1.amazonaws.com");
+    }
+
+    /// The region is a part of the name of the host: what cannot be one is refused.
+    for (const auto * region : {"", "us-east-1.example.org", "us-east-1@example.org", "us-east-1/", "us-east-1#", "fips-"})
+        EXPECT_THROW(Glue::Client::getEndpointForRegion(region), DB::Exception) << region;
 }
 
 #endif

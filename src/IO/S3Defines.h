@@ -4,6 +4,10 @@
 namespace DB::S3
 {
 
+/// The name of the region of a client that is not bound to a region: its requests are signed for `us-east-1`,
+/// and it switches to the region of a bucket once the service tells it.
+inline static constexpr auto AWS_GLOBAL_REGION = "aws-global";
+
 /// Client settings.
 inline static constexpr uint64_t DEFAULT_EXPIRATION_WINDOW_SECONDS = 120;
 inline static constexpr uint64_t DEFAULT_CONNECT_TIMEOUT_MS = 1000;

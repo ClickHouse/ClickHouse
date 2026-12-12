@@ -5,6 +5,7 @@
 #if USE_AWS_S3
 
 #include <IO/HTTPHeaderEntries.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
 #include <IO/S3/PocoHTTPClient.h>
@@ -14,8 +15,6 @@
 #include <Common/ProxyConfiguration.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
-
-#include <aws/core/utils/memory/stl/AWSStringStream.h>
 
 #include <Poco/StreamCopier.h>
 
@@ -27,10 +26,17 @@
 namespace
 {
 
-std::string headerOrEmpty(const Aws::Http::HeaderValueCollection & headers, const std::string & name)
+std::string headerOrEmpty(const DB::AWS::HTTPHeaders & headers, const std::string & name)
 {
-    auto it = headers.find(Aws::String(name));
-    return it == headers.end() ? "" : std::string(it->second);
+    auto it = headers.find(name);
+    return it == headers.end() ? "" : it->second;
+}
+
+/// The length of the body is a field of the request: the client does not find it out from the body.
+void setBody(DB::S3::PutObjectRequest & request, std::string data)
+{
+    request.content_length = data.size();
+    request.body = std::make_shared<DB::ReadBufferFromOwnString>(std::move(data));
 }
 
 }
@@ -39,7 +45,7 @@ std::string headerOrEmpty(const Aws::Http::HeaderValueCollection & headers, cons
 /// rejects a request mixing the two prefixes.
 TEST(GCSHeaderTranslation, RenamesTheTranslatedNames)
 {
-    Aws::Http::HeaderValueCollection headers{
+    DB::AWS::HTTPHeaders headers{
         {"x-amz-copy-source", "bucket/key"},
         {"x-amz-metadata-directive", "REPLACE"},
         {"x-amz-storage-class", "COLDLINE"},
@@ -64,7 +70,7 @@ TEST(GCSHeaderTranslation, RenamesTheTranslatedNames)
 /// the prefix would produce a header GCS ignores just as silently as the one it replaced.
 TEST(GCSHeaderTranslation, LeavesEverythingElseAlone)
 {
-    Aws::Http::HeaderValueCollection headers{
+    DB::AWS::HTTPHeaders headers{
         {"x-amz-server-side-encryption", "aws:kms"},
         {"x-amz-server-side-encryption-aws-kms-key-id", "some-key"},
         {"x-amz-request-payer", "requester"},
@@ -83,7 +89,7 @@ TEST(GCSHeaderTranslation, LeavesEverythingElseAlone)
 /// selects metadata carries a trailing hyphen, so it must not be swept up by the family rule.
 TEST(GCSHeaderTranslation, MetadataDirectiveIsNotCustomMetadata)
 {
-    Aws::Http::HeaderValueCollection headers{{"x-amz-metadata-directive", "COPY"}};
+    DB::AWS::HTTPHeaders headers{{"x-amz-metadata-directive", "COPY"}};
 
     const auto translated = DB::S3::translateHeadersToGCS(headers);
 
@@ -92,10 +98,10 @@ TEST(GCSHeaderTranslation, MetadataDirectiveIsNotCustomMetadata)
 }
 
 /// `x-amz-api-version` has no GCS counterpart and some GCS requests reject it, so it is dropped
-/// rather than renamed. The SDK's own `amz-sdk-*` headers carry no `x-amz-` prefix and stay.
+/// rather than renamed. The `amz-sdk-*` headers of the retry loop carry no `x-amz-` prefix and stay.
 TEST(GCSHeaderTranslation, DropsHeadersWithNoCounterpart)
 {
-    Aws::Http::HeaderValueCollection headers{
+    DB::AWS::HTTPHeaders headers{
         {"x-amz-api-version", "2006-03-01"},
         {"amz-sdk-invocation-id", "some-id"},
         {"amz-sdk-request", "attempt=1; max=3"},
@@ -117,8 +123,8 @@ TEST(GCSHeaderTranslation, RecognisesTheSameNamesComingBack)
     EXPECT_EQ(DB::S3::translateHeaderNameFromGCS("x-goog-copy-source"), "x-amz-copy-source");
     EXPECT_EQ(DB::S3::translateHeaderNameFromGCS("x-goog-metadata-directive"), "x-amz-metadata-directive");
 
-    /// HTTP/1.1 preserves the case a server sent. The whole name comes back lower-cased, because the
-    /// SDK makes the part after the prefix a key in a case-sensitive map.
+    /// HTTP/1.1 preserves the case a server sent. The whole name comes back lower-cased, because
+    /// the part after the prefix becomes a key in a case-sensitive map.
     EXPECT_EQ(DB::S3::translateHeaderNameFromGCS("X-Goog-Meta-Owner"), "x-amz-meta-owner");
     EXPECT_EQ(DB::S3::translateHeaderNameFromGCS("X-GOOG-META-CLICKHOUSE-IDEMPOTENCY-ID"), "x-amz-meta-clickhouse-idempotency-id");
 
@@ -180,7 +186,7 @@ namespace
 
 /// A stand-in for GCS on localhost: it records the headers of the last request and answers in the
 /// `x-goog-` spelling, the way GCS does. Metadata is echoed back as `x-goog-meta-*`; `x-goog-hash`
-/// and `x-goog-generation` are GCS-only names we do not translate, so they must not confuse the SDK.
+/// and `x-goog-generation` are GCS-only names we do not translate, so they must not confuse the client.
 class MockGCSHandler : public Poco::Net::HTTPRequestHandler
 {
 public:
@@ -343,13 +349,13 @@ const std::string PRECONDITION_FAILED_BODY
 DB::S3::PutObjectRequest makeCreateIfAbsentRequest(const std::string & idempotency_id)
 {
     DB::S3::PutObjectRequest request;
-    request.SetBucket("test-bucket");
-    request.SetKey("table(1)/metadata/v2.metadata.json");
-    request.SetMetadata({{"owner", "analytics"}, {DB::S3::IDEMPOTENCY_ID_METADATA_KEY, Aws::String(idempotency_id)}});
+    request.bucket = "test-bucket";
+    request.key = "table(1)/metadata/v2.metadata.json";
+    request.metadata = {{"owner", "analytics"}, {DB::S3::IDEMPOTENCY_ID_METADATA_KEY, idempotency_id}};
     request.setIdempotencyId(idempotency_id);
-    request.SetIfNoneMatch("*");
-    request.SetContentType("binary/octet-stream");
-    request.SetBody(std::make_shared<Aws::StringStream>("content"));
+    request.if_none_match = "*";
+    request.content_type = "binary/octet-stream";
+    setBody(request, "content");
     return request;
 }
 
@@ -378,7 +384,7 @@ std::unique_ptr<DB::S3::Client> makeClientTalkingToMockGCS(
         /* request_throttler = */ {},
         "http");
 
-    client_configuration.endpointOverride = "http://storage.googleapis.com";
+    client_configuration.endpoint_override = "http://storage.googleapis.com";
     client_configuration.per_request_configuration = [mock_port]
     {
         return DB::ProxyConfiguration{
@@ -414,7 +420,7 @@ std::unique_ptr<DB::S3::Client> makeClientTalkingToMockGCS(
 
 /// The boundary the helpers exist for: a request built by the real client and sent over the real
 /// HTTP path has to leave in the `x-goog-` spelling. Dropping the `translateHeadersToGCS` call in
-/// `Client::BuildHttpRequest` fails here while every helper test above still passes.
+/// `Client::buildHTTPRequest` fails here while every helper test above still passes.
 TEST(GCSHeaderTranslation, RequestLeavesInTheGoogleSpelling)
 {
     MockGCSServer mock_gcs;
@@ -423,13 +429,13 @@ TEST(GCSHeaderTranslation, RequestLeavesInTheGoogleSpelling)
     ASSERT_TRUE(client);
 
     DB::S3::PutObjectRequest request;
-    request.SetBucket("test-bucket");
-    request.SetKey("test.txt");
-    request.SetMetadata({{"owner", "analytics"}});
-    request.SetBody(std::make_shared<Aws::StringStream>("content"));
+    request.bucket = "test-bucket";
+    request.key = "test.txt";
+    request.metadata = {{"owner", "analytics"}};
+    setBody(request, "content");
 
-    const auto outcome = client->PutObject(request);
-    ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+    const auto outcome = client->putObject(request);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
 
     const auto headers = mock_gcs.getLastRequestHeader();
     EXPECT_EQ(headers.get("x-goog-meta-owner", ""), "analytics");
@@ -454,12 +460,12 @@ TEST(GCSHeaderTranslation, ConfiguredHeaderLeavesInTheGoogleSpellingInAnyCase)
     ASSERT_TRUE(client);
 
     DB::S3::PutObjectRequest request;
-    request.SetBucket("test-bucket");
-    request.SetKey("test.txt");
-    request.SetBody(std::make_shared<Aws::StringStream>("content"));
+    request.bucket = "test-bucket";
+    request.key = "test.txt";
+    setBody(request, "content");
 
-    const auto outcome = client->PutObject(request);
-    ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+    const auto outcome = client->putObject(request);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
 
     /// `MessageHeader` compares a name case-insensitively, so this also rules out the original
     /// spelling reaching the wire.
@@ -470,9 +476,9 @@ TEST(GCSHeaderTranslation, ConfiguredHeaderLeavesInTheGoogleSpellingInAnyCase)
     EXPECT_FALSE(headers.has("x-amz-storage-class"));
 }
 
-/// The other half of the boundary: GCS answers in its own spelling, and the SDK parses only the
-/// `x-amz-` one. Dropping the response shim in `PocoHTTPClient` loses the metadata here.
-TEST(GCSHeaderTranslation, ResponseMetadataReachesTheSDK)
+/// The other half of the boundary: GCS answers in its own spelling, and the results are parsed only from
+/// the `x-amz-` one. Dropping the response shim in `PocoHTTPClient` loses the metadata here.
+TEST(GCSHeaderTranslation, ResponseMetadataReachesTheResult)
 {
     MockGCSServer mock_gcs;
     DB::RemoteHostFilter remote_host_filter;
@@ -480,19 +486,19 @@ TEST(GCSHeaderTranslation, ResponseMetadataReachesTheSDK)
     ASSERT_TRUE(client);
 
     DB::S3::HeadObjectRequest request;
-    request.SetBucket("test-bucket");
-    request.SetKey("test.txt");
+    request.bucket = "test-bucket";
+    request.key = "test.txt";
 
-    const auto outcome = client->HeadObject(request);
-    ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+    const auto outcome = client->headObject(request);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
 
-    const auto & metadata = outcome.GetResult().GetMetadata();
+    const auto & metadata = outcome->metadata;
     const auto it = metadata.find("owner");
     ASSERT_NE(it, metadata.end());
     EXPECT_EQ(it->second, "analytics");
 }
 
-/// With OAuth the request is not signed by the SDK, so the GCS spelling of the condition can be added to it.
+/// With OAuth the request has no signature, so the GCS spelling of the condition can be added to it.
 TEST(GCSHeaderTranslation, CreateIfAbsentWithoutHMACCarriesGenerationZero)
 {
     MockGCSServer mock_gcs;
@@ -501,8 +507,8 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithoutHMACCarriesGenerationZero)
     ASSERT_TRUE(client);
 
     auto request = makeCreateIfAbsentRequest("id");
-    const auto outcome = client->PutObject(request);
-    ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+    const auto outcome = client->putObject(request);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
 
     EXPECT_EQ(mock_gcs.getLastRequestHeader().get("x-goog-if-generation-match", ""), "0");
 }
@@ -519,8 +525,8 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACIsSignedWithGOOG4)
     ASSERT_TRUE(client);
 
     auto request = makeCreateIfAbsentRequest("id");
-    const auto outcome = client->PutObject(request);
-    ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+    const auto outcome = client->putObject(request);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
 
     const auto requests = server.getRequests();
     ASSERT_EQ(requests.size(), 1u);
@@ -568,8 +574,8 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACRetriesAndProvesAReplay)
     ASSERT_TRUE(client);
 
     auto request = makeCreateIfAbsentRequest("this-write");
-    const auto outcome = client->PutObject(request);
-    ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+    const auto outcome = client->putObject(request);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
 
     const auto requests = server.getRequests();
     ASSERT_EQ(requests.size(), 3u);
@@ -596,9 +602,9 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACReportsALostRace)
     ASSERT_TRUE(client);
 
     auto request = makeCreateIfAbsentRequest("this-write");
-    const auto outcome = client->PutObject(request);
-    ASSERT_FALSE(outcome.IsSuccess());
-    EXPECT_EQ(outcome.GetError().GetExceptionName(), "PreconditionFailed");
+    const auto outcome = client->putObject(request);
+    ASSERT_FALSE(outcome.has_value());
+    EXPECT_EQ(outcome.error().code, "PreconditionFailed");
     EXPECT_EQ(server.getRequests().size(), 2u);
 }
 
@@ -621,18 +627,18 @@ TEST(GCSHeaderTranslation, CopyObjectIsNotRetriedAfterTheAdaptiveTimeout)
         [](DB::S3::PocoHTTPClientConfiguration & configuration)
         {
             configuration.s3_use_adaptive_timeouts = true;
-            configuration.requestTimeoutMs = 30 * 1000;
+            configuration.request_timeout_ms = 30 * 1000;
         });
     ASSERT_TRUE(client);
 
     DB::S3::CopyObjectRequest request;
-    request.SetBucket("test-bucket");
-    request.SetKey("dst");
-    request.SetCopySource("test-bucket/src");
+    request.bucket = "test-bucket";
+    request.key = "dst";
+    request.copy_source = "test-bucket/src";
 
     Stopwatch watch;
-    const auto outcome = client->CopyObject(request);
-    ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+    const auto outcome = client->copyObject(request);
+    ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
 
     const auto requests = server.getRequests();
     ASSERT_EQ(requests.size(), 1u);

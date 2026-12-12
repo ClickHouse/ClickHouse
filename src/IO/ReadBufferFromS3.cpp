@@ -5,7 +5,6 @@
 #if USE_AWS_S3
 
 #include <IO/ReadBufferFromS3.h>
-#include <IO/StdStreamBufFromReadBuffer.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/HTTPConnectionPool.h>
@@ -13,7 +12,7 @@
 #include <IO/S3/getObjectInfo.h>
 #include <IO/S3/Requests.h>
 
-#include <aws/core/http/HttpResponse.h>
+#include <Poco/Net/HTTPResponse.h>
 
 #include <Common/Stopwatch.h>
 #include <Common/HistogramMetrics.h>
@@ -324,19 +323,16 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
 
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3Microseconds);
 
-        std::optional<Aws::S3::Model::GetObjectResult> result;
+        std::optional<S3::GetObjectResult> result;
 
         try
         {
             result = sendRequest(attempt, range_begin, range_begin + n - 1);
 
-            /// The body of the response is a ReadBuffer wrapped into a stream, because the AWS
-            /// SDK accepts nothing else; read from the buffer, so that the data goes into `to`
-            /// without a copy in between.
-            auto * stream_buf = dynamic_cast<StdStreamBufFromReadBuffer *>(result->GetBody().rdbuf());
-            if (!stream_buf)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "The body of a GetObject response is not a ReadBuffer");
-            ReadBuffer & body = stream_buf->getReadBuffer();
+            /// Read from the buffer of the response, so that the data goes into `to` without a copy in between.
+            if (!result->body)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "A GetObject response has no body to read");
+            ReadBuffer & body = *result->body;
 
             bool cancelled = false;
             copyFromReadBufferWithProgressCallback(body, to, n, progress_callback, &bytes_copied, &cancelled);
@@ -622,31 +618,31 @@ std::unique_ptr<S3::ReadBufferFromGetObjectResult> ReadBufferFromS3::initialize(
     return std::make_unique<S3::ReadBufferFromGetObjectResult>(std::move(read_result), buffer_size, std::move(watch));
 }
 
-Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl) const
+S3::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl) const
 {
     S3::GetObjectRequest req;
-    req.SetBucket(bucket);
-    req.SetKey(key);
+    req.bucket = bucket;
+    req.key = key;
     if (!version_id.empty())
-        req.SetVersionId(version_id);
+        req.version_id = version_id;
     /// Pin the GET to the generation seen at read setup via If-Match, so an in-place overwrite is
     /// rejected with 412 instead of transferring torn cross-generation bytes. Only for non-versioned
     /// reads with a known expected_etag.
     else if (!expected_etag.empty())
-        req.SetIfMatch(expected_etag);
+        req.if_match = expected_etag;
 
-    S3::setClickHouseAttemptNumber(req, attempt);
+    req.setClickHouseAttemptNumber(attempt);
 
     if (range_end_incl)
     {
-        req.SetRange(fmt::format("bytes={}-{}", range_begin, *range_end_incl));
+        req.range = fmt::format("bytes={}-{}", range_begin, *range_end_incl);
         LOG_TEST(
             log, "Read S3 object. Bucket: {}, Key: {}, Version: {}, Range: {}-{}",
             bucket, key, version_id.empty() ? "Latest" : version_id, range_begin, *range_end_incl);
     }
     else if (range_begin)
     {
-        req.SetRange(fmt::format("bytes={}-", range_begin));
+        req.range = fmt::format("bytes={}-", range_begin);
         LOG_TEST(
             log, "Read S3 object. Bucket: {}, Key: {}, Version: {}, Offset: {}",
             bucket, key, version_id.empty() ? "Latest" : version_id, range_begin);
@@ -665,7 +661,7 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     fiu_do_on(FailPoints::s3_send_request_throw_expired_token,
     {
         throw S3Exception(
-            Aws::S3::S3Errors::UNKNOWN,
+            S3::ErrorType::UNKNOWN,
             "Unable to parse ExceptionName: ExpiredToken Message: The provided token has expired.");
     });
 
@@ -679,13 +675,13 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     /// Each sendRequest call is logged individually, unlike HDFS/Local which aggregate.
     HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
     Stopwatch blob_log_watch;
-    Aws::S3::Model::GetObjectOutcome outcome = client_ptr->GetObject(req);
+    auto outcome = client_ptr->getObject(req);
 
-    if (outcome.IsSuccess())
+    if (outcome)
     {
-        auto result = outcome.GetResultWithOwnership();
+        S3::GetObjectResult result = std::move(*outcome);
 
-        auto response_etag = result.GetETag();
+        auto response_etag = result.etag;
         fiu_do_on(FailPoints::s3_read_inject_etag_mismatch, { response_etag = "<injected-etag-mismatch>"; });
 
         /// Defense-in-depth for backends that ignore If-Match and return the new bytes with 200: reject
@@ -708,7 +704,7 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
 
         if (blob_storage_log)
         {
-            size_t data_size = static_cast<size_t>(result.GetContentLength());
+            size_t data_size = result.content_length;
             blob_storage_log->addEvent(
                 BlobStorageLogElement::EventType::Read,
                 bucket, key, /* local_path */ {},
@@ -719,7 +715,7 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
         return result;
     }
 
-    const auto & error = outcome.GetError();
+    const auto & error = outcome.error();
     if (blob_storage_log)
     {
         size_t data_size = range_end_incl ? (*range_end_incl - range_begin + 1) : 0;
@@ -728,21 +724,21 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
             bucket, key, /* local_path */ {},
             data_size,
             blob_log_watch.elapsedMicroseconds(),
-            static_cast<Int32>(error.GetErrorType()), error.GetMessage());
+            static_cast<Int32>(error.type), error.message);
     }
 
     /// Map the If-Match 412 to the same non-retryable S3_OBJECT_CHANGED_DURING_READ as the success-path
     /// comparison (a generic S3 error would be retried by processException). Must map here from the raw
-    /// error: S3Exception keeps only the Aws S3Errors code, not the HTTP 412 status.
+    /// error: `S3Exception` keeps only the type of the error, not the HTTP 412 status.
     if (version_id.empty() && !expected_etag.empty()
-        && error.GetResponseCode() == Aws::Http::HttpResponseCode::PRECONDITION_FAILED)
+        && error.http_status == Poco::Net::HTTPResponse::HTTP_PRECONDITION_FAILED)
         throw Exception(
             ErrorCodes::S3_OBJECT_CHANGED_DURING_READ,
             "S3 object {}/{} was replaced during read (If-Match on etag {} failed); "
             "retry the query, or set s3_validate_etag_on_read=0 to disable this check",
             bucket, key, expected_etag);
 
-    throw S3Exception(error.GetMessage(), error.GetErrorType());
+    throw S3Exception(error.message, error.type);
 }
 
 ObjectMetadata ReadBufferFromS3::getObjectMetadataFromTheLastRequest() const

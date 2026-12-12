@@ -1,0 +1,32 @@
+-- a single-part upload, and reading it back
+10	45
+-- a key with characters that have to be percent-encoded in the path
+5	10
+-- a listing whose prefix has characters that have to be percent-encoded in the query string
+6	4	3
+-- a multipart upload
+2000000	1999999000000
+-- temporary credentials: the session token is sent and signed
+3	3
+-- requests without a signature
+4	6
+(S3_ERROR)
+-- a wrong secret key is a wrong signature
+(S3_ERROR)
+-- what the stub has seen: the operations whose signatures it verified, the reasons of the rejections, the objects
+verified CompleteMultipartUpload
+verified CreateMultipartUpload
+verified GetObject
+verified ListObjectsV2
+verified PutObject
+verified UploadPart
+rejected: no signature
+rejected: signature mismatch
+object dir/multipart.bin 16000000
+object dir/simple.csv 60
+object dir/sp ace+plus=eq&amp@at,comma;semi!bang$dollar(paren)~tilde:colon/юникод.csv 10
+object dir/token.csv 6
+object list/sp ace=eq&amp@at,comma;semi!bang~tilde:colon/юникод_1.csv 2
+object list/sp ace=eq&amp@at,comma;semi!bang~tilde:colon/юникод_2.csv 4
+object list/sp ace=eq&amp@at,comma;semi!bang~tilde:colon/юникод_3.csv 6
+object public/anonymous.csv 8

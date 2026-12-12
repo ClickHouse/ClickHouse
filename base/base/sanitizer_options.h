@@ -34,7 +34,7 @@ const char * __lsan_default_suppressions()
            "leak:OSSL_LIB_CTX_new\n"
            "leak:ossl_legacy_provider_init\n"
            /// OpenSSL EVP method objects are cached in the provider method store and never freed at exit.
-           /// Reached both via the AWS SDK (HMAC_Init_ex) and via direct EVP_MD_fetch in our functions (e.g. HMAC).
+           /// Reached via EVP_MD_fetch in our functions (e.g. HMAC, and with it the signatures of the requests to AWS).
            "leak:evp_md_new\n"
            "leak:construct_evp_method\n"
            "leak:evp_generic_fetch\n"

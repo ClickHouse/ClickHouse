@@ -5,8 +5,8 @@
 #if USE_AWS_S3
 
 #include <IO/S3/copyS3File.h>
+#include <IO/ReadHelpers.h>
 #include <IO/SeekableReadBuffer.h>
-#include <IO/StdStreamFromReadBuffer.h>
 
 #include <Common/Exception.h>
 
@@ -30,9 +30,9 @@ namespace
 /// production body reads the source exactly once.
 ///
 /// createS3UploadBody must copy the whole part into memory up front, so the S3 request body it
-/// returns has no inner source buffer and survives any number of SDK rewinds (clear(); seekg(0)).
+/// returns has no inner source buffer and survives any number of rewinds by the client (a seek to the beginning).
 /// If the production code regressed to attaching a LimitSeekableReadBuffer straight over the
-/// source, the SDK rewind would re-read this source and trip the throw below, failing the test.
+/// source, the rewind would re-read this source and trip the throw below, failing the test.
 class ReadOnceThenFailSource : public SeekableReadBuffer
 {
 public:
@@ -76,12 +76,11 @@ private:
     }
 };
 
-/// Reads the whole body the way the AWS SDK does on a successful send, then returns what it got.
-std::string drainBody(StdStreamFromReadBuffer & body, size_t size)
+/// Reads the whole body the way the client does when it hashes or sends it, then returns what it got.
+std::string drainBody(SeekableReadBuffer & body)
 {
-    std::string out(size, '\0');
-    body.read(out.data(), static_cast<std::streamsize>(size));
-    out.resize(static_cast<size_t>(body.gcount()));
+    std::string out;
+    readStringUntilEOF(out, body);
     return out;
 }
 
@@ -93,7 +92,7 @@ std::string drainBody(StdStreamFromReadBuffer & body, size_t size)
 /// This drives the production request-body builder createS3UploadBody (used by both
 /// CopyDataToFileHelper::fillPutRequest and makeUploadPartRequest). It asserts the body is a
 /// self-contained in-memory copy: the source is read exactly once, and the body can be rewound
-/// and reread (as a retrying SDK does) even after the source has become unreadable. A regression
+/// and reread (as a retrying client does) even after the source has become unreadable. A regression
 /// that puts a LimitSeekableReadBuffer straight on the request would re-read the source on the
 /// rewind and fail here.
 TEST(CopyS3FileBody, BodyIsMemoryBackedAndSurvivesRewind)
@@ -118,13 +117,12 @@ TEST(CopyS3FileBody, BodyIsMemoryBackedAndSurvivesRewind)
     auto body = createS3UploadBody(create_read_buffer, offset, size);
     ASSERT_TRUE(body);
 
-    /// The SDK reads the body, then rewinds and rereads it across retry attempts
-    /// (GetContentBody()->clear(); seekg(0)). Repeat that cycle several times.
+    /// The client reads the body from its beginning to hash it and to send it, and once more for every
+    /// retry attempt (`seek(0, SEEK_SET)`). Repeat that cycle several times.
     for (int attempt = 0; attempt < 3; ++attempt)
     {
-        body->clear();
-        body->seekg(0);
-        EXPECT_EQ(drainBody(*body, size), payload) << "rewind attempt " << attempt;
+        body->seek(0, SEEK_SET);
+        EXPECT_EQ(drainBody(*body), payload) << "rewind attempt " << attempt;
     }
 
     /// The body is memory-backed: the source was opened once and read exactly `size` bytes total,
@@ -158,9 +156,8 @@ TEST(CopyS3FileBody, BodyForPartAtOffsetIsMemoryBacked)
 
     for (int attempt = 0; attempt < 3; ++attempt)
     {
-        body->clear();
-        body->seekg(0);
-        EXPECT_EQ(drainBody(*body, size), part) << "rewind attempt " << attempt;
+        body->seek(0, SEEK_SET);
+        EXPECT_EQ(drainBody(*body), part) << "rewind attempt " << attempt;
     }
 
     EXPECT_EQ(source_factory_calls, 1u);
