@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <optional>
-#include <numeric>
 #include <ranges>
 #include <DataTypes/DataTypeString.h>
 #include <Common/CurrentThread.h>
@@ -22,6 +21,7 @@
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
+#include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -31,8 +31,8 @@
 #include <Parsers/IAST.h>
 #include <Parsers/IASTHash.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #if CLICKHOUSE_CLOUD
 #include <Access/ContextAccess.h>
@@ -77,6 +77,7 @@
 #include <base/sleep.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
@@ -177,19 +178,18 @@ struct CPUSlotHolder : boost::noncopyable
 {
     CPUSlotHolder(AcquiredSlotPtr slot_, bool preemptible)
         : slot(std::move(slot_))
-        , previous_lease(getCurrentCPULease())
+        , previous_lease(getCurrentCPUSlot())
     {
         if (auto * lease = dynamic_cast<ISlotLease *>(slot.get()))
         {
             lease->startConsumption();
-            if (lease->isParkingEnabled())
-                setCurrentCPULease(lease);
+            setCurrentCPUSlot(lease);
             if (preemptible)
                 renewable_lease = lease;
         }
     }
 
-    ~CPUSlotHolder() { setCurrentCPULease(previous_lease); }
+    ~CPUSlotHolder() { setCurrentCPUSlot(previous_lease); }
 
     /// Reports the CPU time spent to the workload scheduler, which can preempt the thread in return.
     /// Returns false if it did: the slot is lost, and the thread has to stop.
@@ -499,9 +499,16 @@ QueryPlanPtr MergeTreeDataSelectExecutor::read(
     PartitionIdToMaxBlockPtr max_block_numbers_to_read,
     bool enable_parallel_reading) const
 {
-    if (query_info.isStream() && enable_parallel_reading)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "STREAM is not supported with parallel replicas");
+    if (query_info.isStream())
+    {
+        if (enable_parallel_reading)
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "STREAM is not supported with parallel replicas");
+
+        auto plan = std::make_unique<QueryPlan>();
+        plan->addStep(std::make_unique<StreamFromMergeTree>(data, column_names_to_return, query_info, storage_snapshot, context, max_block_size, num_streams));
+        return plan;
+    }
 
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
@@ -771,9 +778,7 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
                 sampling.filter_function->children.push_back(sampling.filter_function->arguments);
             }
 
-            ASTPtr query = sampling.filter_function;
-            auto syntax_result = TreeRewriter(context).analyze(query, available_real_columns);
-            sampling.filter_expression = std::make_shared<const ActionsDAG>(ExpressionAnalyzer(sampling.filter_function, syntax_result, context).getActionsDAG(false));
+            sampling.filter_expression = std::make_shared<const ActionsDAG>(analyzeExpressionToActionsDAG(sampling.filter_function, available_real_columns, context));
         }
     }
 
@@ -795,8 +800,8 @@ ConditionTemplate<KeyCondition>::Ptr MergeTreeDataSelectExecutor::buildKeyCondit
     if (!filter_dag || !filter_dag->predicate)
         return nullptr;
 
-    auto part_offset_type = std::make_shared<DataTypeUInt64>();
-    auto part_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto part_offset_type = make_intrusive<DataTypeUInt64>();
+    auto part_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     Block sample
         = {ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_offset"),
            ColumnWithTypeAndName(part_type->createColumn(), part_type, "_part")};
@@ -833,7 +838,7 @@ ConditionTemplate<KeyCondition>::Ptr MergeTreeDataSelectExecutor::buildKeyCondit
     if (!filter_dag || !filter_dag->predicate)
         return nullptr;
 
-    auto part_offset_type = std::make_shared<DataTypeUInt64>();
+    auto part_offset_type = make_intrusive<DataTypeUInt64>();
     Block sample
         = {ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_offset"),
            ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_starting_offset")};
@@ -1439,7 +1444,7 @@ SkipIndexOrder MergeTreeDataSelectExecutor::computeSkipIndexOrder(
     std::vector<size_t> & index_sizes_scratch)
 {
     auto index_order = std::make_shared<VectorWithMemoryTracking<size_t>>(useful_indices.size());
-    std::iota(index_order->begin(), index_order->end(), 0);
+    iota(index_order->data(), index_order->size(), size_t{0});
 
     index_sizes_scratch.clear();
 
@@ -1645,6 +1650,7 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                 std::tie(ranges.ranges, ranges.read_hints) = filterMarksUsingIndex(
                     index_and_condition.index,
                     index_and_condition.condition_template->generateForPart(part),
+                    tryGetIndexReadTask(params.index_read_tasks, index_and_condition.index->index.name),
                     rpn_template_for_part,
                     part_for_skip_indexes,
                     ranges.ranges,
@@ -1701,6 +1707,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
     const auto & total_offset_condition = filter_context.indexes.total_offset_condition;
     const auto & key_condition_rpn_template = filter_context.indexes.key_condition_rpn_template;
     const auto & skip_indexes = filter_context.indexes.skip_indexes;
+    const auto & index_read_tasks = filter_context.index_read_tasks;
     const auto & top_k_filter_info = filter_context.top_k_filter_info;
     const auto & reader_settings = filter_context.reader_settings;
     const auto & log = filter_context.log;
@@ -1792,6 +1799,16 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
         num_threads = std::min<size_t>(num_threads, settings[Setting::max_threads_for_indexes]);
     }
 
+    /// Nothing to search in any part: taking the ranges of a part is cheaper than starting a thread.
+    /// A condition that becomes useful only after partition constants folding is searched in one thread too.
+    auto is_useless = [](const ConditionTemplate<KeyCondition>::Ptr & condition)
+    {
+        return !condition || condition->generateUnsubstituted().alwaysUnknownOrTrue();
+    };
+
+    if (is_useless(key_condition) && is_useless(part_offset_condition) && is_useless(total_offset_condition) && skip_indexes.empty())
+        num_threads = 1;
+
     bool use_skip_indexes_for_disjunctions = useSkipIndexesForDisjunctions(
         use_skip_indexes_for_disjunctions_, use_skip_indexes_on_data_read_, key_condition_rpn_template.get(), settings);
 
@@ -1850,6 +1867,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             /// The primary key decides part emptiness only when no skip index filters its ranges afterwards.
             .stop_at_first_match = filter_context.stop_at_first_match && skip_indexes.empty(),
             .skip_indexes = skip_indexes,
+            .index_read_tasks = index_read_tasks,
             .key_condition_rpn_template = key_condition_rpn_template.get(),
             .use_skip_indexes_for_disjunctions = use_skip_indexes_for_disjunctions,
             .use_skip_indexes_on_data_read = use_skip_indexes_on_data_read_,
@@ -2439,17 +2457,28 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
             /// This is one logical cache consultation, so it must emit at most one
             /// QueryConditionCacheHits/Misses event regardless of how many keys are probed: count
             /// the hit/miss ourselves and suppress the per-read events on every lookup.
-            auto row_level_marks_opt = query_condition_cache->read(storage_id.uuid, part_name, condition_hash, /*increment_profile_events=*/false);
+            const size_t marks_count = data_part->index_granularity->getMarksCount();
+            auto read_marks = [&](UInt64 hash)
+            {
+                auto marks = query_condition_cache->read(storage_id.uuid, part_name, hash, /*increment_profile_events=*/false);
+                /// An entry with another number of marks was written for an earlier part with the same name.
+                if (marks && marks->size() != marks_count)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "The query condition cache entry for part {} has {} marks instead of {}",
+                        part_name, marks->size(), marks_count);
+                return marks;
+            };
+            auto row_level_marks_opt = read_marks(condition_hash);
             std::optional<QueryConditionCache::MatchingMarks> skip_index_marks_opt;
             if (probe_profiled_condition_hash)
-                skip_index_marks_opt = query_condition_cache->read(storage_id.uuid, part_name, profiled_condition_hash, /*increment_profile_events=*/false);
+                skip_index_marks_opt = read_marks(profiled_condition_hash);
             std::optional<QueryConditionCache::MatchingMarks> topk_reuse_predicate_only_row_level_marks_opt;
             std::optional<QueryConditionCache::MatchingMarks> topk_reuse_predicate_only_skip_index_marks_opt;
             if (also_probe_topk_reuse_predicate_only_hash)
             {
-                topk_reuse_predicate_only_row_level_marks_opt = query_condition_cache->read(storage_id.uuid, part_name, topk_reuse_predicate_only_hash, /*increment_profile_events=*/false);
+                topk_reuse_predicate_only_row_level_marks_opt = read_marks(topk_reuse_predicate_only_hash);
                 if (probe_topk_reuse_predicate_only_profiled_hash)
-                    topk_reuse_predicate_only_skip_index_marks_opt = query_condition_cache->read(storage_id.uuid, part_name, topk_reuse_predicate_only_profiled_hash, /*increment_profile_events=*/false);
+                    topk_reuse_predicate_only_skip_index_marks_opt = read_marks(topk_reuse_predicate_only_profiled_hash);
             }
             if (!row_level_marks_opt && !skip_index_marks_opt
                 && !topk_reuse_predicate_only_row_level_marks_opt && !topk_reuse_predicate_only_skip_index_marks_opt)
@@ -2640,6 +2669,7 @@ ReadFromMergeTree::AnalysisResultPtr MergeTreeDataSelectExecutor::estimateNumMar
         column_names_to_return,
         log,
         indexes,
+        /*index_read_tasks=*/ {},
         /*find_exact_ranges*/false,
         /*is_parallel_reading_from_replicas*/false,
         use_query_condition_cache,
@@ -2668,17 +2698,12 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     /// If merge_tree_select_result_ptr != nullptr, we use analyzed result so parts will always be empty.
     if (merge_tree_select_result_ptr)
     {
-        if (!query_info.isStream() && merge_tree_select_result_ptr->parts_with_ranges.empty())
+        if (merge_tree_select_result_ptr->parts_with_ranges.empty())
             return {};
     }
     else if (!parts)
-    {
-        if (!query_info.isStream())
-            return {};
-
-        parts = std::make_shared<const RangesInDataParts>();
-    }
-    else if (parts->empty() && !query_info.isStream())
+        return {};
+    else if (parts->empty())
         return {};
 
     std::optional<MergeTreeAllRangesCallback> all_ranges_callback;
@@ -3116,7 +3141,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
     /// For _part_offset and _part virtual columns
     DataTypes part_offset_types
-        = {std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
+        = {make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
     std::vector<FieldRef> part_offset_left(2);
     std::vector<FieldRef> part_offset_right(2);
 
@@ -3535,6 +3560,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::filterMarksUsingIndex(
     MergeTreeIndexPtr index_helper,
     MergeTreeIndexConditionPtr condition,
+    const IndexReadTask * index_read_task,
     const KeyCondition * key_condition_rpn_template,
     const MergeTreeDataPartInfoForReaderPtr & part_info,
     const MarkRanges & ranges,
@@ -3635,7 +3661,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     if (index_helper->isTextIndex())
     {
         MergeTreeIndexGranulePtr granule;
-        reader.read(0, condition.get(), granule, all_match ? nullptr : &ranges);
+        reader.read(0, condition.get(), granule, all_match ? nullptr : &ranges, index_read_task);
         auto & granule_text = assert_cast<MergeTreeIndexGranuleText &>(*granule);
 
         auto may_be_true_on_range = [&](size_t mark_begin, size_t mark_end, auto && disjunction_result_fn) -> bool
@@ -3788,7 +3814,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
 
                 if (index_mark != index_range.begin || !granule || last_index_mark != index_range.begin)
                 {
-                    reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr);
+                    reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
                 }
 
                 if (index_helper->isVectorSimilarityIndex())

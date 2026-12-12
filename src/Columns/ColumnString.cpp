@@ -1,6 +1,8 @@
 #include <Columns/ColumnString.h>
 
+#include <algorithm>
 #include <cstring>
+#include <functional>
 #include <Columns/Collator.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/ColumnsCommon.h>
@@ -250,12 +252,12 @@ void insertStringsFromEither(
     ColumnString::Offsets & res_offsets,
     const ColumnString & src_true,
     const ColumnString & src_false,
-    const IColumn::Filter & condition)
+    IColumn::FilterView condition)
 {
     const size_t rows = condition.size();
     const UInt8 * condition_data = condition.data();
-    const ColumnString::Offsets & true_offsets = src_true.getOffsets();
-    const ColumnString::Offsets & false_offsets = src_false.getOffsets();
+    ColumnString::OffsetsView true_offsets = src_true.getOffsets();
+    ColumnString::OffsetsView false_offsets = src_false.getOffsets();
 
     /// The first pass computes the offsets, so that `res_chars` is resized once.
     const size_t old_rows = res_offsets.size();
@@ -296,7 +298,7 @@ void insertStringsFromEither(
 }
 
 void ColumnString::insertFromEither(
-    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, const IColumn::Filter & condition)
+    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
 {
     const ColumnString & src_true = assert_cast<const ColumnString &>(src_true_);
     const ColumnString & src_false = assert_cast<const ColumnString &>(src_false_);
@@ -311,10 +313,36 @@ void ColumnString::insertFromEither(
         insertStringsFromEither<false, false>(chars, offsets, src_true, src_false, condition);
 }
 
-ColumnPtr ColumnString::filter(const Filter & filt, ssize_t result_size_hint) const
+namespace
+{
+
+/// `filterArraysImpl` and `filterArraysImplInPlace` size their copies from differences of `offsets`,
+/// so the last offset must match `chars` and the offsets must not decrease.
+void checkOffsetsBeforeFilter(ColumnString::OffsetsView offsets, size_t chars_size)
+{
+    if (offsets.back() != chars_size)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "ColumnString::filter: offsets inconsistent with chars array. Last offset: {}, chars size: {}",
+            offsets.back(), chars_size);
+
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    /// A linear scan, so debug and sanitizer builds only, as in the `ColumnArray` constructor.
+    const auto * non_monotonic = std::adjacent_find(offsets.begin(), offsets.end(), std::greater<>());
+    if (non_monotonic != offsets.end())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "ColumnString::filter: offsets inconsistent with chars array. Offset {} at position {} is greater than the next offset {}",
+            *non_monotonic, non_monotonic - offsets.begin(), *(non_monotonic + 1));
+#endif
+}
+
+}
+
+ColumnPtr ColumnString::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (offsets.empty())
         return ColumnString::create();
+
+    checkOffsetsBeforeFilter(offsets, chars.size());
 
     auto res = ColumnString::create();
 
@@ -326,15 +354,17 @@ ColumnPtr ColumnString::filter(const Filter & filt, ssize_t result_size_hint) co
     return res;
 }
 
-void ColumnString::filter(const Filter & filt)
+void ColumnString::filter(FilterView filt)
 {
     if (offsets.empty())
         return;
 
+    checkOffsetsBeforeFilter(offsets, chars.size());
+
     filterArraysImplInPlace<UInt8>(chars, offsets, filt);
 }
 
-void ColumnString::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnString::expand(IColumn::FilterView mask, bool inverted)
 {
     auto & offsets_data = getOffsets();
     if (mask.size() < offsets_data.size())
@@ -364,7 +394,7 @@ void ColumnString::expand(const IColumn::Filter & mask, bool inverted)
 }
 
 
-ColumnPtr ColumnString::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnString::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -566,7 +596,7 @@ ColumnPtr ColumnString::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnString::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnString::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -724,7 +754,7 @@ void ColumnString::updatePermutationWithCollation(const Collator & collator, Per
             DefaultPartialSort());
 }
 
-size_t ColumnString::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnString::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -742,7 +772,7 @@ size_t ColumnString::estimateCardinalityInPermutedRange(const Permutation & perm
     return elements.size();
 }
 
-ColumnPtr ColumnString::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
 {
     size_t col_size = size();
     if (col_size != replicate_offsets.size())
@@ -1089,7 +1119,7 @@ bool ColumnString::hasOnlyTypeDefaults() const
 }
 
 ColumnPtr ColumnString::createWithOffsets(
-    const Offsets & positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+    OffsetsView positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     const size_t num_values = positions.size();
     if (num_values + shift != size())

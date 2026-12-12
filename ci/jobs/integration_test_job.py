@@ -1577,10 +1577,11 @@ def setup_ci_logs_export_env(check_start_time: float) -> None:
     """
     Enable the export of system log tables to the CI Logs cluster for the
     ClickHouse servers started by the integration tests, see
-    tests/integration/helpers/ci_logs_export.py. The credentials are passed to
-    pytest (and further into the server containers) through the process
-    environment only: they must never be materialized in files, since the
-    instance directories are collected as CI artifacts. Best effort: if the
+    tests/integration/helpers/ci_logs_export.py. The credentials are read from
+    the file the `fetch_ci_logs_credentials` pre-hook writes into `ci/tmp`, and
+    passed to pytest (and further into the server containers) through the
+    process environment only: they must never be written into the instance
+    directories, since those are collected as CI artifacts. Best effort: if the
     credentials cannot be fetched, the tests run without the export.
     """
     try:
@@ -1864,7 +1865,11 @@ tar -czf ./ci/tmp/logs.tar.gz \
         assert not args.test, "--test not supposed to be used for targeted check ???"
         targeter = Targeting(info=info)
         try:
-            tests, results_with_info = targeter.get_all_relevant_tests_with_info()
+            # The CIDB-backed selection runs host-side in the targeted-selection
+            # pre-hook (`job_hooks/select_tests_hook.py`), where the CIDB secret
+            # is reachable; this job only loads its result. The loader fails the
+            # job when the pre-hook left no manifest.
+            tests, results_with_info = targeter.load_prehook_selection()
         except (CIDBTimeoutError, GitHubUnavailableError) as ex:
             # CIDB is overloaded (typically while the coverage export inserts),
             # or the GitHub API keeps failing.
@@ -1977,7 +1982,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
         and not args.test
     ):
         changed_files = info.get_changed_files() or []
-        # The `arm_binary` jobs replacing the LLVM coverage jobs in pull requests must run in full
+        # The `arm_release` jobs replacing the LLVM coverage jobs in pull requests must run in full
         # when a CI job script changes: `filter_job.py` lets them through for that very reason.
         is_coverage_replacement_with_ci_script_changes = False
         if info.pr_number > 0 and any(
@@ -1987,7 +1992,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
             from ci.defs.job_configs import JobConfigs
 
             is_coverage_replacement_with_ci_script_changes = info.job_name in [
-                j.name for j in JobConfigs.integration_test_arm_binary_coverage_replacement_pr_jobs
+                j.name for j in JobConfigs.integration_test_arm_release_coverage_replacement_pr_jobs
             ]
         if (
             changed_files

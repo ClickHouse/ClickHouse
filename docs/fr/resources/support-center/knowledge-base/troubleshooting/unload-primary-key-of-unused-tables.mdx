@@ -1,0 +1,164 @@
+---
+title: 'Les tables inutilisées conservent leur clé primaire en mémoire : comment les identifier et la décharger'
+sidebarTitle: 'Décharger la clé primaire des tables inutilisées'
+slug: /resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables
+description: 'Identifiez les tables que personne n’interroge mais qui gardent leur index primaire en mémoire, libérez cette mémoire avec SYSTEM UNLOAD PRIMARY KEY et veillez à ce qu’elle le reste.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Performance and Optimizations', 'System Tables']
+keywords: ['primary key', 'memory usage', 'SYSTEM UNLOAD PRIMARY KEY', 'primary_key_bytes_in_memory', 'unused tables']
+---
+
+Une fois chargé, l’index primaire des parts d’une table `MergeTree` reste en mémoire, que la table soit encore interrogée ou non. C’est typiquement le cas des tables laissées à l’abandon après une migration par renommage (`sessions_old`, `events_backup`) : la nouvelle table est petite, tandis que l’ancienne conserve l’intégralité de son index. Identifiez ces tables à l’aide de la colonne `primary_key_bytes_in_memory` de [`system.parts`](/fr/reference/system-tables/parts), libérez la mémoire avec [`SYSTEM UNLOAD PRIMARY KEY`](/fr/reference/statements/system#unload-primary-key), puis supprimez les tables dès que vous n’en avez plus besoin.
+
+## Exemple {#example}
+
+Créez une table, remplissez-la, puis migrez vers une nouvelle clé de tri en renommant l&#39;ancienne table et en en créant une nouvelle :
+
+```sql
+CREATE TABLE sessions
+(
+    session_id String,
+    started_at DateTime,
+    duration_ms UInt32
+)
+ENGINE = MergeTree
+ORDER BY (session_id, started_at);
+
+INSERT INTO sessions
+SELECT
+    hex(sipHash128(number)),
+    toDateTime('2026-01-01 00:00:00') + number,
+    number % 1000
+FROM numbers(1000000);
+
+RENAME TABLE sessions TO sessions_old;
+
+CREATE TABLE sessions AS sessions_old
+ENGINE = MergeTree
+ORDER BY (started_at, session_id);
+
+INSERT INTO sessions
+SELECT *
+FROM sessions_old
+WHERE started_at >= '2026-01-12 00:00:00';
+```
+
+Ventilez la mémoire utilisée par les clés primaires selon le nom exact de la table :
+
+```sql
+SELECT
+    database,
+    `table`,
+    formatReadableSize(sum(primary_key_bytes_in_memory)) AS pk_in_memory,
+    sum(rows) AS rows,
+    sum(marks) AS marks
+FROM system.parts
+WHERE active
+GROUP BY
+    database,
+    `table`
+ORDER BY sum(primary_key_bytes_in_memory) DESC
+LIMIT 20;
+```
+
+```text
+   ┌─database─┬─table────────┬─pk_in_memory─┬────rows─┬─marks─┐
+1. │ default  │ sessions_old │ 4.84 KiB     │ 1000000 │   124 │
+2. │ default  │ sessions     │ 308.00 B     │   49600 │     7 │
+   └──────────┴──────────────┴──────────────┴─────────┴───────┘
+```
+
+La table renommée conserve toujours son index. Les valeurs sont infimes ici parce que la table est très petite : l&#39;index comporte une entrée par marque, si bien que sa taille croît avec le nombre de marques et avec la largeur des colonnes de clé.
+
+Déchargez la clé primaire de la table qui n&#39;est plus utilisée, puis exécutez de nouveau la requête :
+
+```sql
+SYSTEM UNLOAD PRIMARY KEY default.sessions_old;
+```
+
+```text
+   ┌─database─┬─table────────┬─pk_in_memory─┬────rows─┬─marks─┐
+1. │ default  │ sessions     │ 308.00 B     │   49600 │     7 │
+2. │ default  │ sessions_old │ 0.00 B       │ 1000000 │   124 │
+   └──────────┴──────────────┴──────────────┴─────────┴───────┘
+```
+
+Le statement libère uniquement la copie in-memory de l&#39;index. Il ne modifie pas les données sur le disque et la table reste accessible en lecture.
+
+## Pourquoi la mémoire n&#39;est pas libérée d&#39;elle-même {#why-the-memory-is-not-released-on-its-own}
+
+* Une part écrite par un `INSERT` ou par une fusion conserve en mémoire l&#39;index qu&#39;elle a construit.
+* Après un restart du serveur, le paramètre [`primary_key_lazy_load`](/fr/reference/settings/merge-tree-settings/primary-key#primary_key_lazy_load) (activé par défaut) charge l&#39;index d&#39;une part lorsqu&#39;une requête en a besoin pour la première fois : une table que personne n&#39;interroge démarre donc sans aucun index chargé.
+* Une fois chargé, l&#39;index d&#39;une part active reste en mémoire. `RENAME TABLE` ne touche pas aux parts : la table renommée conserve donc tout ce qu&#39;elle avait chargé.
+
+Lorsque vous recherchez des candidats, regroupez par nom de table exact, comme dans la requête ci-dessus. Un filtre ou une agrégation selon un motif de nom cumule l&#39;ancienne et la nouvelle table, et masque laquelle des deux occupe la mémoire.
+
+## L&#39;index est rechargé lors de sa prochaine utilisation {#the-index-is-loaded-again-on-the-next-use}
+
+Le déchargement n&#39;est pas définitif. Une requête qui filtre sur la clé recharge l&#39;index :
+
+```sql
+SELECT count()
+FROM sessions_old
+WHERE session_id = 'no such session';
+```
+
+Après cette requête, la requête de diagnostic affiche de nouveau l&#39;ancienne table en tête :
+
+```text
+   ┌─database─┬─table────────┬─pk_in_memory─┬────rows─┬─marks─┐
+1. │ default  │ sessions_old │ 4.84 KiB     │ 1000000 │   124 │
+2. │ default  │ sessions     │ 308.00 B     │   49600 │     7 │
+   └──────────┴──────────────┴──────────────┴─────────┴───────┘
+```
+
+Les parts créées par les fusions ultérieures de la table contiennent elles aussi leur index. Pour que la mémoire reste libérée, supprimez la table après avoir vérifié qu&#39;aucune requête ne la lit plus et que tout chargement de données historiques à partir de celle-ci est terminé :
+
+```sql
+DROP TABLE sessions_old;
+```
+
+## Clusters et privilèges {#clusters-and-privileges}
+
+La commande `SYSTEM UNLOAD PRIMARY KEY` s&#39;applique au serveur qui l&#39;exécute. Sur un cluster, exécutez-la sur chaque réplique ou ajoutez `ON CLUSTER` :
+
+```sql
+SYSTEM UNLOAD PRIMARY KEY default.sessions_old ON CLUSTER my_cluster;
+```
+
+Pour afficher la mémoire par réplique, interrogez `system.parts` via `clusterAllReplicas` et ajoutez `hostName()` au regroupement. Dans ClickHouse Cloud, le nom du cluster est `default`, comme indiqué dans [Exécution de requêtes sur plusieurs nœuds](/fr/products/cloud/features/monitoring/system-tables#querying-across-nodes) :
+
+```sql
+SELECT
+    hostName() AS host,
+    database,
+    `table`,
+    formatReadableSize(sum(primary_key_bytes_in_memory)) AS pk_in_memory
+FROM clusterAllReplicas(default, system.parts)
+WHERE active
+GROUP BY
+    host,
+    database,
+    `table`
+ORDER BY sum(primary_key_bytes_in_memory) DESC
+LIMIT 20;
+```
+
+Ce statement requiert le privilège `SYSTEM UNLOAD PRIMARY KEY`, qui peut être accordé sur une seule table :
+
+```sql
+GRANT SYSTEM UNLOAD PRIMARY KEY ON default.sessions_old TO my_user;
+```
+
+Sans nom de table, `SYSTEM UNLOAD PRIMARY KEY` décharge les clés primaires de toutes les tables et requiert le privilège au niveau global. Ce statement est disponible à partir de ClickHouse 24.4.
+
+## Tables volumineuses encore utilisées {#large-tables-that-are-still-in-use}
+
+Le déchargement est utile pour les tables qui ne sont pas lues. Pour une table interrogée dont l&#39;index primaire est volumineux, utilisez plutôt le paramètre [`use_primary_key_cache`](/fr/reference/settings/merge-tree-settings/use#use_primary_key_cache) : les index sont alors conservés dans un cache partagé de taille limitée au lieu d&#39;être conservés par chaque part. Les parts qui détiennent déjà leur index le conservent jusqu&#39;à ce qu&#39;il soit déchargé.
+
+## Pages associées {#related-pages}
+
+* [`SYSTEM UNLOAD PRIMARY KEY`](/fr/reference/statements/system#unload-primary-key)
+* [`system.parts`](/fr/reference/system-tables/parts)
+* [Débogage des problèmes de mémoire](/fr/concepts/features/performance/troubleshoot/debugging-memory-issues)
