@@ -118,6 +118,7 @@ if (ENABLE_GPU)
     add_subdirectory (GPU)
 
     add_headers_and_sources(dbms GPU)
+    add_headers_and_sources(dbms GPU/QueryPlan)
 endif ()
 
 if (ENABLE_EXAMPLES)
