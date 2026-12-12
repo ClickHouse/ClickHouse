@@ -739,6 +739,30 @@ static bool evaluateRPNElement(const Field & field, const KeyCondition::RPNEleme
     }
 }
 
+/// The type of `orc_type` as schema inference infers it, or nullptr if it has an unsupported type.
+static DataTypePtr inferORCType(const ORC::Type & orc_type, const FormatSettings & format_settings)
+{
+    bool skipped = false;
+    auto type = parseORCType(&orc_type, true, false, nullptr, skipped, format_settings.max_parser_depth);
+    if (!type || skipped)
+        return nullptr;
+    return makeNullableRecursively(type, format_settings);
+}
+
+/// Whether `subpath` is a subcolumn of `orc_type` as schema inference infers it.
+static bool isORCSubcolumn(const ORC::Type & orc_type, const String & subpath, const FormatSettings & format_settings)
+{
+    const auto type = inferORCType(orc_type, format_settings);
+    if (!type)
+        return false;
+    if (type->tryGetSubcolumnType(subpath))
+        return true;
+    if (!format_settings.orc.case_insensitive_column_matching)
+        return false;
+    const auto names = type->getSubcolumnNames();
+    return std::ranges::any_of(names, [&](const String & name) { return boost::iequals(name, subpath); });
+}
+
 /// Make sure key column in header has exactly the same type with key column in ORC file schema
 /// Counter-example 1:
 ///     Column a has type "Nullable(Int64)" in ORC file, but in header column a has type "Int64", which is allowed in CH.
@@ -750,8 +774,7 @@ static bool evaluateRPNElement(const Field & field, const KeyCondition::RPNEleme
 ///     down filters would result in different outputs.
 static bool isSameTypeAsInORCFile(const DataTypePtr & column_type, const ORC::Type & orc_type, const FormatSettings & format_settings)
 {
-    bool skipped = false;
-    auto expect_type = makeNullableRecursively(parseORCType(&orc_type, true, false, nullptr, skipped, format_settings.max_parser_depth), format_settings);
+    auto expect_type = inferORCType(orc_type, format_settings);
     if (!expect_type)
         return false;
 
@@ -1269,13 +1292,21 @@ static VectorWithMemoryTracking<std::optional<size_t>> matchORCStructFieldsByNam
     const ORC::Type * orc_type, const Strings & element_names, bool ignore_case, bool * ambiguous);
 
 /// With `ambiguous`, a name that matches several fields only case-insensitively sets it and resolves to nothing instead of throwing.
+/// `last_node` gets the deepest node visited, where a request it does not resolve stops.
 static const ORC::Type * traverseDownORCTypeByName(
-    const std::string & target, const ORC::Type * orc_type, DataTypePtr & type, bool ignore_case, bool * ambiguous = nullptr)
+    const std::string & target,
+    const ORC::Type * orc_type,
+    DataTypePtr & type,
+    bool ignore_case,
+    bool * ambiguous = nullptr,
+    const ORC::Type ** last_node = nullptr)
 {
     /// Recurses the file-controlled ORC type tree. The matching CH type (and the requested column
     /// name) bound the depth in practice, but keep a stack backstop here too, since this runs in
     /// prepareFileReader before the readColumnFromORCColumn guard is reached.
     checkStackSize();
+    if (last_node)
+        *last_node = orc_type;
 
     if (target.empty())
         return orc_type;
@@ -1334,7 +1365,7 @@ static const ORC::Type * traverseDownORCTypeByName(
                 return nullptr;
         }
         const auto [next_target, next_orc_type] = search_struct_field(target, orc_type);
-        return next_orc_type ? traverseDownORCTypeByName(next_target, next_orc_type, type, ignore_case, ambiguous) : nullptr;
+        return next_orc_type ? traverseDownORCTypeByName(next_target, next_orc_type, type, ignore_case, ambiguous, last_node) : nullptr;
     }
     if (ORC::LIST == orc_type->getKind())
     {
@@ -1352,7 +1383,7 @@ static const ORC::Type * traverseDownORCTypeByName(
             {
                 /// Adjust CH type to avoid inconsistency between CH and ORC type brought by flattened Nested type.
                 type = array_type->getNestedType();
-                return traverseDownORCTypeByName(next_target, next_orc_type, type, ignore_case, ambiguous);
+                return traverseDownORCTypeByName(next_target, next_orc_type, type, ignore_case, ambiguous, last_node);
             }
         }
     }
@@ -1859,11 +1890,12 @@ void NativeORCBlockInputFormat::prepareFileReader()
         /// Under the data lake schema the fields of a struct are selected below by field id, so the name of a column is
         /// resolved through the structs only for an absent one.
         const ORC::Type * orc_type = nullptr;
+        const ORC::Type * last_node = nullptr;
         const bool absent = absent_columns.contains(column.name);
         bool name_is_ambiguous = false;
         if (!column_mapper || absent)
             orc_type = traverseDownORCTypeByName(
-                column.name, &file_schema, adjusted_type, ignore_case, absent ? &name_is_ambiguous : nullptr);
+                column.name, &file_schema, adjusted_type, ignore_case, absent ? &name_is_ambiguous : nullptr, &last_node);
         if (absent && (orc_type || name_is_ambiguous))
         {
             absent_column_has_namesake = true;
@@ -1919,6 +1951,25 @@ void NativeORCBlockInputFormat::prepareFileReader()
         }
         if (orc_type)
             updateIncludeTypeIds(adjusted_type, orc_type, ignore_case, include_typeids, requested_structs);
+        /// A subcolumn that is not a struct field is read from the node the walk stopped at.
+        else if (!column_mapper && last_node)
+        {
+            const String root_name = Nested::extractTableName(column.name);
+            const auto field = root_name == column.name ? std::nullopt : find_top_level_field(root_name);
+            const auto * root = field ? file_schema.getSubtype(*field) : nullptr;
+            /// A top-level map is read with its requested key and value types by position, which this does not give.
+            if (root && root->getKind() != ORC::MAP && root->getColumnId() <= last_node->getColumnId()
+                && last_node->getColumnId() <= root->getMaximumColumnId()
+                && isORCSubcolumn(*root, column.name.substr(root_name.size() + 1), format_settings))
+            {
+                /// The only such subcolumns of a struct or a list of structs are its null map and sizes, which need no field.
+                const auto * orc_struct = last_node->getKind() == ORC::LIST ? last_node->getSubtype(0) : last_node;
+                if (orc_struct->getKind() == ORC::STRUCT)
+                    requested_structs.push_back(orc_struct);
+                else
+                    include_typeids.insert(last_node->getColumnId());
+            }
+        }
     }
 
     /// A requested struct none of whose requested fields is in the file is still read, through its narrowest field,
@@ -3943,7 +3994,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                         if (name_and_type.name.starts_with(nested_table_name + "."))
                             nested_columns.push_back(name_and_type);
                     }
-                    auto nested_table_type = Nested::collect(nested_columns).front().type;
+                    DataTypePtr nested_table_type;
 
                     const auto & orc_column_with_type = orc_nested_column_it->second;
                     /// Under the data lake schema the fields of a struct are matched by field id and get their defaults, which
@@ -3952,6 +4003,16 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     /// The read type of the file lacks the unselected fields, so the hint is the one the fields were selected with.
                     if (auto it = nested_table_type_hints.find(nested_table_name); column_mapper && it != nested_table_type_hints.end())
                         nested_table_type = it->second;
+                    /// Read only for subcolumns that are not struct fields, a column is read as schema inference types it, which has them all.
+                    /// A map's hint below is its requested key and value types by position.
+                    else if (!column_mapper && orc_kind != ORC::MAP && std::ranges::none_of(nested_columns, [&](const NameAndTypePair & request)
+                             {
+                                 /// A request that a file column of the same name answers is read as that column.
+                                 auto request_type = request.type;
+                                 return find_orc_column(request.name) == name_to_column_ptr.end()
+                                     && traverseDownORCTypeByName(request.name, &file_schema, request_type, case_insensitive_matching);
+                             }))
+                        nested_table_type = inferORCType(*orc_column_with_type.second, format_settings);
                     /// Without it, an element of a struct is requested by name: the hint carries its requested type down to the
                     /// field, e.g. for an Iceberg `uuid` field, which is read as `UUID` or as raw bytes depending on the hint.
                     else if (orc_kind == ORC::STRUCT || (column_mapper && orc_kind == ORC::LIST))
@@ -3968,6 +4029,8 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             case_insensitive_matching,
                             field_ids_cache);
                     }
+                    else
+                        nested_table_type = Nested::collect(nested_columns).front().type;
                     ColumnsWithTypeAndName cols = {readColumnFromORCColumn(
                         orc_column_with_type.first,
                         orc_column_with_type.second,
