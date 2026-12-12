@@ -3817,6 +3817,39 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
     }
 }
 
+ColumnWithTypeAndName ORCColumnToCHColumn::readORCMapSides(
+    const ORC::ColumnVectorBatch * orc_column,
+    const ORC::Type * orc_type,
+    const std::array<DataTypePtr, 2> & side_types,
+    const String & column_name) const
+{
+    const auto & orc_map_column = typeid_cast<const ORC::MapVectorBatch &>(*orc_column);
+    auto offsets_column = readOffsetsFromORCListColumn(&orc_map_column);
+    Columns columns;
+    DataTypes types;
+    Strings names;
+    for (size_t side = 0; side < 2; ++side)
+    {
+        if (!side_types[side])
+            continue;
+        const auto * orc_side_column = side == 0 ? orc_map_column.keys.get() : orc_map_column.elements.get();
+        auto side_column = readColumnFromORCColumn(orc_side_column, orc_type->getSubtype(side), side == 0 ? "key" : "value", false, side_types[side]);
+        columns.push_back(std::move(side_column.column));
+        types.push_back(std::move(side_column.type));
+        names.emplace_back(side == 0 ? "keys" : "values");
+    }
+    ColumnPtr tuple_column;
+    if (columns.empty())
+    {
+        const auto & offsets = assert_cast<const ColumnArray::ColumnOffsets &>(*offsets_column).getData();
+        tuple_column = ColumnTuple::create(offsets.empty() ? 0 : offsets.back());
+    }
+    else
+        tuple_column = ColumnTuple::create(std::move(columns));
+    auto type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(std::move(types), std::move(names)));
+    return {ColumnArray::create(tuple_column, offsets_column), std::move(type), column_name};
+}
+
 /// The field of the ORC struct `orc_type` that the element `name` of the struct `path` is read from, as `updateIncludeTypeIds`
 /// selects it: by field id if the struct has them, else by name.
 static const ORC::Type * findStructElementORCType(
@@ -3918,24 +3951,33 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     return make_intrusive<DataTypeTuple>(types, names);
 }
 
-/// A map's positional hint from its whole `keys` and `values` requests; none unless both are requested.
-static DataTypePtr makeORCMapHintFromSubcolumns(const NamesAndTypesList & requests, const String & root, bool ignore_case)
+/// The requested element types of a map's whole `keys` and `values` (the first request of a side), and whether another
+/// request (a `key_<k>`, a path below a side, a side requested twice) needs the whole map.
+struct ORCMapRequests
 {
     std::array<DataTypePtr, 2> sides;
+    bool whole_map = false;
+};
+
+static ORCMapRequests getORCMapRequests(const NamesAndTypesList & requests, const String & root, bool ignore_case)
+{
+    ORCMapRequests result;
     for (const auto & request : requests)
     {
-        const auto * array_type = typeid_cast<const DataTypeArray *>(request.type.get());
         const String name = request.name.substr(root.size() + 1);
-        for (size_t side = 0; side < 2 && array_type; ++side)
+        const auto is = [&](std::string_view subcolumn) { return ignore_case ? boost::iequals(name, subcolumn) : name == subcolumn; };
+        if (is("size0"))
+            continue;
+        const auto * array_type = typeid_cast<const DataTypeArray *>(request.type.get());
+        const size_t side = is("keys") ? 0 : 1;
+        if (!array_type || (side == 1 && !is("values")) || result.sides[side])
         {
-            const char * side_name = side == 0 ? "keys" : "values";
-            if (!sides[side] && (ignore_case ? boost::iequals(name, side_name) : name == side_name))
-                sides[side] = array_type->getNestedType();
+            result.whole_map = true;
+            continue;
         }
+        result.sides[side] = array_type->getNestedType();
     }
-    if (!sides[0] || !sides[1])
-        return nullptr;
-    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{sides[0], sides[1]}, Strings{"keys", "values"}));
+    return result;
 }
 
 void ORCColumnToCHColumn::orcColumnsToCHChunk(
@@ -3996,6 +4038,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     /// Under the data lake schema the fields of a struct are matched by field id and get their defaults, which
                     /// needs the type of the column itself, not of a requested element of it.
                     const auto orc_kind = orc_column_with_type.second->getKind();
+                    std::optional<std::array<DataTypePtr, 2>> map_sides;
                     /// The read type of the file lacks the unselected fields, so the hint is the one the fields were selected with.
                     if (auto it = nested_table_type_hints.find(nested_table_name); column_mapper && it != nested_table_type_hints.end())
                         nested_table_type = it->second;
@@ -4018,19 +4061,47 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     /// A request that a file column of the same name answers is read as that column, not as a map subcolumn.
                     else if (!column_mapper && orc_kind == ORC::MAP)
                     {
+                        const auto & map_type = *orc_column_with_type.second;
+                        const auto is_map_request = [&](const String & name, const String & root)
+                        {
+                            return find_orc_column(name) == name_to_column_ptr.end()
+                                && isORCSubcolumn(map_type, name.substr(root.size() + 1), format_settings);
+                        };
                         NamesAndTypesList map_requests;
                         for (const auto & request : nested_columns)
-                            if (find_orc_column(request.name) == name_to_column_ptr.end())
+                            if (is_map_request(request.name, nested_table_name))
                                 map_requests.push_back(request);
-                        nested_table_type = makeORCMapHintFromSubcolumns(map_requests, nested_table_name, case_insensitive_matching);
+                        auto map = getORCMapRequests(map_requests, nested_table_name, case_insensitive_matching);
+                        /// The read is shared with the requests under another spelling of the root, so it keeps both sides for them.
+                        if (case_insensitive_matching)
+                        {
+                            for (const auto & request : header)
+                            {
+                                const String root = Nested::extractTableName(request.name);
+                                if (root == nested_table_name || root == request.name || !is_map_request(request.name, root))
+                                    continue;
+                                if (auto root_it = find_orc_column(root);
+                                    root_it != name_to_column_ptr.end() && root_it->first == resolved_nested_table_name)
+                                    map.whole_map = true;
+                            }
+                        }
+                        if (!map.whole_map)
+                            map_sides = map.sides;
+                        else if (map.sides[0] && map.sides[1])
+                            nested_table_type = make_intrusive<DataTypeArray>(
+                                make_intrusive<DataTypeTuple>(DataTypes{map.sides[0], map.sides[1]}, Strings{"keys", "values"}));
+                        else
+                            nested_table_type = nullptr;
                     }
-                    ColumnsWithTypeAndName cols = {readColumnFromORCColumn(
-                        orc_column_with_type.first,
-                        orc_column_with_type.second,
-                        nested_table_name,
-                        false,
-                        nested_table_type,
-                        column_mapper ? nested_table_name : String{})};
+                    ColumnsWithTypeAndName cols = {map_sides
+                        ? readORCMapSides(orc_column_with_type.first, orc_column_with_type.second, *map_sides, nested_table_name)
+                        : readColumnFromORCColumn(
+                              orc_column_with_type.first,
+                              orc_column_with_type.second,
+                              nested_table_name,
+                              false,
+                              nested_table_type,
+                              column_mapper ? nested_table_name : String{})};
                     BlockPtr block_ptr = std::make_shared<Block>(cols);
                     auto column_extractor = std::make_shared<NestedColumnExtractHelper>(*block_ptr, case_insensitive_matching);
                     nested_tables[resolved_nested_table_name] = {block_ptr, column_extractor};

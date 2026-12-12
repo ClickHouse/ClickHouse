@@ -28,3 +28,17 @@ SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `t.q` UInt8')
 INSERT INTO FUNCTION file(currentDatabase() || '_C.orc', ORC) SELECT map('a', 1)::Map(String, UInt64) AS m, [7]::Array(UInt64) AS `m.keys`;
 -- A file column named like a side of the map is read as itself and is not a side of the map's hint.
 SELECT * FROM file(currentDatabase() || '_C.orc', ORC, '`m.keys` Array(UInt64), `m.values` Array(UInt64)');
+
+-- A side requested without the other, or the sizes alone: only the requested sides are decoded, with their requested types.
+SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `t.values` Array(DateTime64(3, \'UTC\'))') ORDER BY id;
+SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `t.keys` Array(String), `t.size0` UInt64') ORDER BY id;
+SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, t Map(String, DateTime64(3, \'UTC\')), `t.keys` Array(String)') ORDER BY id;
+SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `t.size0` UInt64') ORDER BY id;
+
+INSERT INTO FUNCTION file(currentDatabase() || '_I.orc', ORC) SELECT map('k', toIPv6('::1')) AS ip, map(toIPv6('::2'), 1)::Map(IPv6, UInt8) AS ipk;
+SELECT * FROM file(currentDatabase() || '_I.orc', ORC, '`ip.values` Array(IPv6), `ipk.keys` Array(IPv6)');
+SELECT ip.values FROM file(currentDatabase() || '_I.orc', ORC, 'ip Nested(keys String, values IPv6)');
+-- A request that is not a subcolumn of the map, and two fields whose names differ only by case, keep the side reads.
+SELECT * FROM file(currentDatabase() || '_N.orc', ORC, 'id UInt64, `t.values` Array(DateTime64(3, \'UTC\')), `t.q` UInt8') ORDER BY id;
+INSERT INTO FUNCTION file(currentDatabase() || '_D.orc', ORC) SELECT map('k', toIPv6('::1')) AS m, map('K', toIPv6('::2')) AS M;
+SELECT * FROM file(currentDatabase() || '_D.orc', ORC, '`m.values` Array(IPv6), `M.keys` Array(String)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
