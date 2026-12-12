@@ -34,11 +34,6 @@
 namespace DB
 {
 
-namespace Setting
-{
-    extern const SettingsMap additional_table_filters;
-}
-
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -260,18 +255,20 @@ ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
 
         auto query_context = sql_security.getSQLSecurityOverriddenContext(context);
 
-        /// For a view, the changed settings of the incoming context are the ones of its invoker, who must not add
-        /// filters to the body of the view, so `getSQLSecurityOverriddenContext` drops `additional_table_filters`.
-        /// Here they are the settings of the dictionary, and its filters are a part of its definition, like
-        /// the `WHERE` of its source: put them back. A definer who is not allowed to change the setting makes
-        /// the query fail: clamping the filters away would load the rows that the dictionary excludes.
-        const auto & filters_of_dictionary = context->getSettingsRef()[Setting::additional_table_filters];
-        if (filters_of_dictionary.changed)
+        /// For a view, the changed settings of the incoming context are the ones of its invoker, who must not add filters
+        /// to the body of the view nor choose where its relative sources point, so `getSQLSecurityOverriddenContext` drops
+        /// `additional_table_filters`, `url_base` and `s3_base`. Here they are the settings of the dictionary, a part of its
+        /// definition like the `WHERE` of its source: put them back. A definer who is not allowed to change one makes the
+        /// query fail: clamping it away would load other rows than the dictionary defines.
+        const auto & settings_of_dictionary = context->getSettingsRef();
+        for (const auto * name : {"additional_table_filters", "url_base", "s3_base"})
         {
-            const SettingChange filters{"additional_table_filters", filters_of_dictionary.value};
+            if (!settings_of_dictionary.isChanged(name))
+                continue;
+            const SettingChange change{name, settings_of_dictionary.get(name)};
             if (configuration.sql_security_type == SQLSecurityType::DEFINER)
-                query_context->checkSettingsConstraints(filters, SettingSource::QUERY);
-            query_context->applySettingChange(filters);
+                query_context->checkSettingsConstraints(change, SettingSource::QUERY);
+            query_context->applySettingChange(change);
         }
 
         query_context->setQueryKind(ClientInfo::QueryKind::INITIAL_QUERY);
