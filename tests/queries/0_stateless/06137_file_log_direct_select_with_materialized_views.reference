@@ -1,0 +1,12 @@
+-- a direct SELECT while a materialized view is attached
+with attached materialized views
+-- a refresh of a refreshable view that reads the table
+with attached materialized views
+-- after DETACH of the materialized view, every record is read once
+1
+2
+3
+4
+5
+-- after ATTACH of the materialized view
+with attached materialized views
