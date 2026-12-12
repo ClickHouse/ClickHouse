@@ -1,0 +1,12 @@
+local, no clause
+[1,2]
+client, no clause
+[1,2]
+local, COMPRESSION 'none'
+[1,2]
+client, COMPRESSION 'none'
+[1,2]
+local, COMPRESSION 'auto'
+[1,2]
+client, COMPRESSION 'auto'
+[1,2]

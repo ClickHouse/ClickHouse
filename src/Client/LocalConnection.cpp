@@ -26,6 +26,7 @@
 #include <Storages/StorageFile.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <IO/CompressionMethod.h>
 #include <Parsers/IAST.h>
 #include <Storages/IStorage.h>
 #include <base/getThreadId.h>
@@ -78,6 +79,7 @@ namespace Setting
     extern const SettingsString promql_database;
     extern const SettingsString promql_table;
     extern const SettingsDoubleAuto promql_evaluation_time;
+    extern const SettingsSnappyMode snappy_mode;
     extern const SettingsBool enable_logsql_dialect;
     extern const SettingsString logsql_database;
     extern const SettingsString logsql_table;
@@ -103,6 +105,7 @@ LocalConnection::LocalConnection(ContextPtr context_, ReadBuffer * in_, bool sen
     , send_profile_events(send_profile_events_)
     , server_display_name(server_display_name_)
     , in(in_)
+    , default_input_compression_method(CompressionMethod::None)
 {
     /// Authenticate and create a context to execute queries.
     session->authenticate("default", "", Poco::Net::SocketAddress{});
@@ -119,6 +122,7 @@ LocalConnection::LocalConnection(
     , send_profile_events(send_profile_events_)
     , server_display_name(server_display_name_)
     , in(in_)
+    , default_input_compression_method(CompressionMethod::None)
 {
 }
 
@@ -575,9 +579,29 @@ void LocalConnection::sendQuery(
             throw Exception(ErrorCodes::NO_DATA_TO_INSERT, "No data to insert");
         }
 
+        /// `COMPRESSION` next to a bare `FORMAT` means the `input` data is compressed, mirroring
+        /// `ClientBase::sendDataFrom` on the networked-client path.
+        ReadBuffer * in_to_read = in;
+        if (insert && !insert->infile && insert->compression)
+        {
+            /// 'auto' falls back to the client's already-detected stdin method (see `resolveCompressionMethod`).
+            CompressionMethod compression_method = insert->resolveCompressionMethod(default_input_compression_method);
+
+            /// Without decompression, read `in` directly. The reference wrapper copies the read position back
+            /// only when it refills, so a reader that stops early (for example `Values` at `;`)
+            /// would leave `in` at consumed data and the next statement would read it again.
+            if (compression_method != CompressionMethod::None)
+            {
+                compressed_in = wrapReadBufferWithCompressionMethod(
+                    wrapReadBufferReference(*in), compression_method,
+                    /*zstd_window_log_max=*/ 0, settings[Setting::snappy_mode]);
+                in_to_read = compressed_in.get();
+            }
+        }
+
         auto source = context->getInputFormat(
             current_format,
-            *in,
+            *in_to_read,
             sample,
             settings[Setting::max_insert_block_size],
             std::nullopt,
