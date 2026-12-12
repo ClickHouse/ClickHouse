@@ -3133,7 +3133,15 @@ namespace
 
         bool isNullGoogleWrapper(size_t row_num)
         {
-            return isGoogleWrapperField(parent_field_descriptor) && mutable_columns[0].get()->isNullAt(row_num);
+            if (!isGoogleWrapperField(parent_field_descriptor))
+                return false;
+            const auto * value_field_descriptor = parent_field_descriptor->message_type()->field(0);
+            for (const FieldInfo & info : field_infos)
+            {
+                if (info.field_descriptor == value_field_descriptor)
+                    return info.column_indices.size() == 1 && mutable_columns[info.column_indices[0]]->isNullAt(row_num);
+            }
+            return false;
         }
 
         bool isNullableGoogleWrapper(const FieldDescriptor & field_descriptor, const VectorWithMemoryTracking<size_t> & column_indices)
