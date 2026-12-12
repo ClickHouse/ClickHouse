@@ -8,6 +8,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Common/OptimizedRegularExpression.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Databases/IDatabase.h>
 
 
@@ -312,7 +313,9 @@ private:
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
         Aliases & aliases,
-        bool cast_drifted_columns) const;
+        bool cast_drifted_columns,
+        UnorderedMapWithMemoryTracking<String, QueryTreeNodePtr> & missing_column_defaults,
+        std::unordered_map<String, QueryTreeNodePtr> & column_conversions) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
@@ -406,6 +409,8 @@ private:
         const StorageSnapshotPtr & snapshot,
         const ColumnsDescription & merge_columns,
         const Aliases & aliases,
+        const UnorderedMapWithMemoryTracking<String, QueryTreeNodePtr> & missing_column_defaults,
+        const std::unordered_map<String, QueryTreeNodePtr> & column_conversions,
         const RowPolicyDataOpt & row_policy_data_opt,
         ContextPtr context,
         ChildPlan & child,
