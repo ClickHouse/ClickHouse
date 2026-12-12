@@ -62,7 +62,7 @@ INSERT INTO t_final SELECT number, nullIf(toUInt64(2), toUInt64(2)), number = 0,
 
 -- { echoOn }
 SELECT arraySort(groupArray(ver)) FROM t_final FINAL WHERE v = 1
-SETTINGS query_plan_optimize_lazy_final = 1, do_not_merge_across_partitions_select_final = 0,
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, do_not_merge_across_partitions_select_final = 0,
          enable_automatic_decision_for_merging_across_partitions_for_final = 0, max_threads = 1;
 -- { echoOff }
 

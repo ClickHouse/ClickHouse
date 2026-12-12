@@ -27,7 +27,7 @@ $CLICKHOUSE_CLIENT -q "
 echo "=== Case 1: set truncated ==="
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_log FINAL WHERE category = 1
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10
 " --send_logs_level='trace' 2>&1 \
     | grep 'LazyFinalKeyAnalysisTransform.*Lazy FINAL' \
     | sed 's/.*Lazy FINAL/Lazy FINAL/' \
@@ -38,7 +38,7 @@ $CLICKHOUSE_CLIENT -q "
 echo "=== Case 2: filtered ratio too low ==="
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_log FINAL WHERE category = 2
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0.5
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0.5
 " --send_logs_level='trace' 2>&1 \
     | grep 'LazyFinalKeyAnalysisTransform.*Lazy FINAL' \
     | sed 's/.*Lazy FINAL/Lazy FINAL/' \
@@ -49,7 +49,7 @@ $CLICKHOUSE_CLIENT -q "
 echo "=== Case 3: optimization enabled ==="
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_log FINAL WHERE category = 1
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0.5
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0.5
 " --send_logs_level='trace' 2>&1 \
     | grep 'LazyFinalKeyAnalysisTransform.*Lazy FINAL' \
     | sed 's/.*Lazy FINAL/Lazy FINAL/' \

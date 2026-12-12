@@ -20,7 +20,7 @@ SELECT length(flameGraph(['a'], toInt64(9223372036854775807))) > 0 FROM numbers(
 DROP TABLE IF EXISTS t_lazy_final_huge_limit;
 CREATE TABLE t_lazy_final_huge_limit (id UInt64, v UInt64) ENGINE = ReplacingMergeTree ORDER BY id;
 INSERT INTO t_lazy_final_huge_limit SELECT number, number FROM numbers(10);
-SELECT count() FROM (SELECT id FROM t_lazy_final_huge_limit FINAL LIMIT 8, 18446744073709551615) SETTINGS query_plan_optimize_lazy_final = 1, exact_rows_before_limit = 0;
+SELECT count() FROM (SELECT id FROM t_lazy_final_huge_limit FINAL LIMIT 8, 18446744073709551615) SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, exact_rows_before_limit = 0;
 DROP TABLE t_lazy_final_huge_limit;
 
 -- `generateRandom` of `Date32` covers the days before the epoch.

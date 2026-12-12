@@ -8806,6 +8806,14 @@ Maximum number of bytes in the set for lazy FINAL optimization. If exceeded, fal
 Minimum ratio of marks filtered by index analysis for lazy FINAL optimization. If less than this fraction of marks is filtered, falls back to normal FINAL. Value 0 disables this check.
 )", 0, \
         {"26.4", 0.5, 0.5, "New setting for minimum ratio of marks filtered for lazy FINAL optimization to proceed"}) \
+    DECLARE(UInt64, min_rows_to_read_for_lazy_final, 5000000, R"(
+Minimum number of rows that the query with FINAL reads after index analysis for lazy FINAL optimization. For a small read, normal FINAL is fast, and the additional reads of lazy FINAL (the read that builds the set of keys and the lazy read) cost more than they save. Lazy FINAL is applied if the read has at least this number of rows or at least `min_bytes_to_read_for_lazy_final` bytes. Value 0 in any of the two settings disables this check.
+)", 0, \
+        {"26.12", 5000000, 5000000, "New setting for minimum number of rows in the read for lazy FINAL optimization to proceed"}) \
+    DECLARE(UInt64, min_bytes_to_read_for_lazy_final, 1000000000, R"(
+Minimum uncompressed size of the data that the query with FINAL reads after index analysis for lazy FINAL optimization. The size is an estimate from the average size of the columns in each part. Lazy FINAL is applied if the read has at least this number of bytes or at least `min_rows_to_read_for_lazy_final` rows. Value 0 in any of the two settings disables this check.
+)", 0, \
+        {"26.12", 1000000000, 1000000000, "New setting for minimum size of the read for lazy FINAL optimization to proceed"}) \
     DECLARE(Bool, enable_lazy_columns_replication, true, R"(
 Enables lazy columns replication in `JOIN`, `ARRAY JOIN` and lambda captures of higher-order functions (e.g. `arrayMap`), it allows to avoid unnecessary copy of the same rows multiple times in memory.
 )", 0, \

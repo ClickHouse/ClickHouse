@@ -34,11 +34,11 @@ INSERT INTO t_lazy_final_split SELECT number, number FROM numbers(64);
 INSERT INTO t_lazy_final_split SELECT number, number FROM numbers(16);
 
 SELECT k FROM t_lazy_final FINAL WHERE k = 5 SETTINGS query_plan_optimize_lazy_final = 0, log_comment = 'lazy_final_1_off' FORMAT Null;
-SELECT k FROM t_lazy_final FINAL WHERE k = 5 SETTINGS query_plan_optimize_lazy_final = 1, log_comment = 'lazy_final_1_on' FORMAT Null;
+SELECT k FROM t_lazy_final FINAL WHERE k = 5 SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, log_comment = 'lazy_final_1_on' FORMAT Null;
 SELECT k FROM t_lazy_final FINAL WHERE a = 5 SETTINGS query_plan_optimize_lazy_final = 0, log_comment = 'lazy_final_2_off' FORMAT Null;
-SELECT k FROM t_lazy_final FINAL WHERE a = 5 SETTINGS query_plan_optimize_lazy_final = 1, log_comment = 'lazy_final_2_on' FORMAT Null;
+SELECT k FROM t_lazy_final FINAL WHERE a = 5 SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, log_comment = 'lazy_final_2_on' FORMAT Null;
 SELECT k FROM t_lazy_final_split FINAL WHERE a IN (5, 40) SETTINGS query_plan_optimize_lazy_final = 0, log_comment = 'lazy_final_3_off' FORMAT Null;
-SELECT k FROM t_lazy_final_split FINAL WHERE a IN (5, 40) SETTINGS query_plan_optimize_lazy_final = 1, log_comment = 'lazy_final_3_on' FORMAT Null;
+SELECT k FROM t_lazy_final_split FINAL WHERE a IN (5, 40) SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, log_comment = 'lazy_final_3_on' FORMAT Null;
 
 SYSTEM FLUSH LOGS query_log;
 

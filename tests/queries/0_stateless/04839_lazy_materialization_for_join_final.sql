@@ -34,12 +34,12 @@ SELECT f.k, f.v, f.heavy, d.dheavy FROM f FINAL JOIN d ON f.k = d.k WHERE f.k % 
 SELECT countIf(explain LIKE '%LazilyReadFromMergeTree%'), countIf(explain LIKE '%InputSelector%') FROM (EXPLAIN SELECT f.k, f.v, f.heavy, d.dheavy FROM f FINAL JOIN d ON f.k = d.k WHERE f.k % 5 = 1 ORDER BY f.a DESC, f.k LIMIT 5 SETTINGS query_plan_optimize_lazy_final = 0);
 
 SELECT '-- the same with lazy FINAL';
-SELECT f.k, f.v, f.heavy, d.dheavy FROM f FINAL JOIN d ON f.k = d.k WHERE f.k % 5 = 1 ORDER BY f.a DESC, f.k LIMIT 5 SETTINGS query_plan_optimize_lazy_final = 1;
-SELECT countIf(explain LIKE '%LazilyReadFromMergeTree%') >= 3, countIf(explain LIKE '%InputSelector%') FROM (EXPLAIN SELECT f.k, f.v, f.heavy, d.dheavy FROM f FINAL JOIN d ON f.k = d.k WHERE f.k % 5 = 1 ORDER BY f.a DESC, f.k LIMIT 5 SETTINGS query_plan_optimize_lazy_final = 1);
+SELECT f.k, f.v, f.heavy, d.dheavy FROM f FINAL JOIN d ON f.k = d.k WHERE f.k % 5 = 1 ORDER BY f.a DESC, f.k LIMIT 5 SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0;
+SELECT countIf(explain LIKE '%LazilyReadFromMergeTree%') >= 3, countIf(explain LIKE '%InputSelector%') FROM (EXPLAIN SELECT f.k, f.v, f.heavy, d.dheavy FROM f FINAL JOIN d ON f.k = d.k WHERE f.k % 5 = 1 ORDER BY f.a DESC, f.k LIMIT 5 SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0);
 
 SELECT '-- the FINAL table on the side a join can leave unmatched';
-SELECT f.k, f.v, f.heavy, d.dheavy FROM d LEFT JOIN f FINAL ON f.k = d.k WHERE d.b = 2 AND f.k % 3 != 0 ORDER BY f.v DESC, f.k, d.k LIMIT 5 SETTINGS query_plan_optimize_lazy_final = 1;
-SELECT f.k, f.v, f.heavy, d.dheavy FROM d LEFT JOIN f FINAL ON f.k = d.k WHERE d.b = 2 AND d.k >= 29980 ORDER BY d.k LIMIT 6 SETTINGS query_plan_optimize_lazy_final = 1, join_use_nulls = 1;
+SELECT f.k, f.v, f.heavy, d.dheavy FROM d LEFT JOIN f FINAL ON f.k = d.k WHERE d.b = 2 AND f.k % 3 != 0 ORDER BY f.v DESC, f.k, d.k LIMIT 5 SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0;
+SELECT f.k, f.v, f.heavy, d.dheavy FROM d LEFT JOIN f FINAL ON f.k = d.k WHERE d.b = 2 AND d.k >= 29980 ORDER BY d.k LIMIT 6 SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, join_use_nulls = 1;
 
 SELECT '-- the same results without either optimization';
 SELECT f.k, f.v, f.heavy, d.dheavy FROM f FINAL JOIN d ON f.k = d.k WHERE f.k % 5 = 1 ORDER BY f.a DESC, f.k LIMIT 5 SETTINGS query_plan_optimize_lazy_final = 0, query_plan_lazy_materialization_for_join = 0;

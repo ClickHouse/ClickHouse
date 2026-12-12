@@ -30,7 +30,7 @@ function index_consulted()
     $CLICKHOUSE_CLIENT -q "
         SELECT count() FROM t_text_index_in_setting FINAL
         PREWHERE m['k'] IN (SELECT arrayJoin(['val0', 'val2', 'val4']))
-        SETTINGS use_index_for_in_with_subqueries = $1, query_plan_optimize_lazy_final = 1,
+        SETTINGS use_index_for_in_with_subqueries = $1, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
                  min_filtered_ratio_for_lazy_final = 0
     " --send_logs_level='debug' 2>&1 \
         | grep -c -F 'Index `idx_keys` has dropped' \

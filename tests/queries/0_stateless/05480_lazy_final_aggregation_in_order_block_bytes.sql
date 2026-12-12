@@ -9,7 +9,7 @@ INSERT INTO t_lazy_final_agg_in_order SELECT number, number, 1 FROM numbers(2000
 INSERT INTO t_lazy_final_agg_in_order SELECT number, number + 1, 2 FROM numbers(10000);
 
 SELECT count(), sum(v) FROM t_lazy_final_agg_in_order FINAL WHERE v % 10 = 3
-SETTINGS query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0, optimize_aggregation_in_order = 1,
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0, optimize_aggregation_in_order = 1,
     aggregation_in_order_max_block_bytes = 50000000, max_block_size = 65536, log_comment = '05480_lazy_final_aggregation_in_order_block_bytes';
 
 SYSTEM FLUSH LOGS query_log;

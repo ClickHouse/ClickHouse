@@ -1,6 +1,10 @@
 #include <Columns/ColumnConst.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/formatReadable.h>
+#include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
@@ -28,6 +32,8 @@
 #include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
+
+#include <functional>
 
 namespace DB
 {
@@ -286,6 +292,36 @@ static std::optional<QueryPlan> createNonIntersectingPlan(
     return plan;
 }
 
+/// Lazy FINAL adds two reads to the query: the read that builds the set of keys, and the lazy read.
+/// For a small read, normal FINAL is fast and these reads cost more than they save, at any selectivity
+/// of the predicates. So do not build the set at all. The read is large enough if it has many rows
+/// (the cost of the merge) or many bytes (the cost of the read of wide columns).
+static bool isReadTooSmallForLazyFinal(
+    const RangesInDataParts & parts,
+    const ReadFromMergeTree & reading_step,
+    const QueryPlanOptimizationSettings & optimization_settings)
+{
+    if (optimization_settings.min_rows_to_read_for_lazy_final == 0 || optimization_settings.min_bytes_to_read_for_lazy_final == 0)
+        return false;
+
+    size_t rows_to_read = 0;
+    for (const auto & part : parts)
+        rows_to_read += part.getRowsCount();
+
+    if (rows_to_read >= optimization_settings.min_rows_to_read_for_lazy_final)
+        return false;
+
+    const size_t bytes_to_read = ReadFromMergeTree::estimateReadBytesByPartAverage(parts, reading_step.getAllColumnNames());
+    if (bytes_to_read >= optimization_settings.min_bytes_to_read_for_lazy_final)
+        return false;
+
+    LOG_TRACE(getLogger("optimizeLazyFinal"),
+        "Lazy FINAL disabled: the read is small: {} rows (minimum {}), estimated size {} (minimum {})",
+        rows_to_read, optimization_settings.min_rows_to_read_for_lazy_final,
+        ReadableSize(bytes_to_read), ReadableSize(optimization_settings.min_bytes_to_read_for_lazy_final));
+    return true;
+}
+
 struct SplitResult
 {
     std::unique_ptr<QueryPlan> non_intersecting_plan;
@@ -305,6 +341,7 @@ static SplitResult trySplitNonIntersectingParts(
     FilterStep * filter_step,
     QueryPlan::Node * read_node,
     QueryPlan & query_plan,
+    const QueryPlanOptimizationSettings & optimization_settings,
     bool allow_partial_split)
 {
     const auto & metadata_snapshot = reading_step->getStorageMetadata();
@@ -352,6 +389,11 @@ static SplitResult trySplitNonIntersectingParts(
     /// For queries that can stop reading early the set-building plan is a pessimization, and the
     /// partial split alone does not preserve the reading order; keep the regular FINAL read.
     if (!allow_partial_split)
+        return {.non_intersecting_plan = nullptr, .fully_replaced = true};
+
+    /// Lazy FINAL can apply only to the intersecting parts. If they are a small read, keep normal FINAL
+    /// for the full read. This check must be before the reading step loses the non-intersecting parts.
+    if (isReadTooSmallForLazyFinal(split.intersecting_parts_ranges, *reading_step, optimization_settings))
         return {.non_intersecting_plan = nullptr, .fully_replaced = true};
 
     if (split.non_intersecting_parts_ranges.empty())
@@ -404,6 +446,262 @@ static SplitResult trySplitNonIntersectingParts(
     return {.non_intersecting_plan = std::make_unique<QueryPlan>(std::move(*plan))};
 }
 
+static constexpr auto filter_zero_column_name = "__lazy_final_filter_zero";
+
+/// The same rule as for the arguments of `and` in `ExpressionActions`: the node has no function that is suitable
+/// for short-circuit evaluation of arguments. Such a node is calculated for all rows there.
+static bool isCheapForShortCircuitEvaluation(const ActionsDAG::Node * node)
+{
+    switch (node->type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+        case ActionsDAG::ActionType::COLUMN:
+            return true;
+        case ActionsDAG::ActionType::ALIAS:
+            return isCheapForShortCircuitEvaluation(node->children.front());
+        case ActionsDAG::ActionType::FUNCTION:
+        {
+            DataTypesWithConstInfo types;
+            types.reserve(node->children.size());
+            for (const auto * child : node->children)
+                types.push_back({child->result_type, child->column != nullptr});
+
+            return !node->function_base->isSuitableForShortCircuitArgumentsExecution(types)
+                && std::ranges::all_of(node->children, isCheapForShortCircuitEvaluation);
+        }
+        default:
+            return false;
+    }
+}
+
+/// The lazy FINAL plan adds columns with internal names to the blocks that have the columns of the table,
+/// and it finds the columns by name. A column of the table with such a name gives a wrong result.
+static bool hasColumnWithInternalName(const ColumnsDescription & columns)
+{
+    static constexpr std::string_view internal_names[] = {"__sign_bit", "__shift_64", "__shift_1", "__lower_64_bits"};
+
+    for (const auto & column : columns)
+    {
+        /// Also the names of the aggregate functions over the internal columns, e.g. `max(__lazy_final_tiebreaker)`.
+        if (column.name.contains("__lazy_final_") || column.name.contains("__global_row_index"))
+            return true;
+
+        if (std::ranges::find(internal_names, column.name) != std::end(internal_names))
+            return true;
+    }
+
+    return false;
+}
+
+/// Build the predicates of the query (the row policy, `PREWHERE` and `WHERE`) for `LazyFinalSharedState::filter`.
+/// The predicates stay in the plan as well: this filter only lets the lazy FINAL plan drop rows earlier.
+/// Returns null if a predicate cannot be calculated for the rows of the read of the sorting key.
+///
+/// The read applies the predicates in stages, and it can also calculate the conjuncts of one predicate in
+/// separate steps. For a row that an earlier stage drops, a later predicate is not calculated, and so it cannot
+/// throw an exception. `LazyFinalFilter` keeps this: there is one DAG for each conjunct of each predicate.
+/// One conjunction of the stages does not keep it, e.g. `and` does not stop on NULL.
+///
+/// The read also does not fill a column of a later stage for such a row, but the read of the sorting key gets
+/// all columns of the filter for all rows. So the read of a column that only a later stage uses must not
+/// calculate anything, because a calculation can throw an exception:
+/// - the column must not have a default expression (the read calculates it for a part without this column);
+/// - each part of `parts` must have the column with the type of the table, or not have it (the read converts
+///   a column that still has an old type, e.g. after `ALTER MODIFY COLUMN` with a mutation that did not finish);
+/// - there must be no mutations and patch parts that the read applies on the fly.
+///
+/// The step that calculates several stages is not an `ExpressionStep`, so the aggregation over the sorting key
+/// cannot use the order of the read through it. With `optimize_aggregation_in_order`, several stages are not used.
+///
+/// The order of the stages of one predicate: first the conjuncts that are cheap for short-circuit evaluation,
+/// then the other conjuncts, both in the written order. The read calculates a conjunct that is not cheap only
+/// for the rows that pass the conjuncts before it, and it can also calculate a cheap conjunct before it
+/// (`short_circuit_function_evaluation_reorder_arguments`). With this order, a conjunct that is not cheap gets
+/// only rows for which the read can calculate it. The order does not depend on the settings of short-circuit
+/// evaluation.
+static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
+    const ReadFromMergeTree & reading_step,
+    const FilterStep * filter_step,
+    const NameSet & filter_derived_inputs,
+    const std::function<bool(const String &)> & is_storage_column,
+    const RangesInDataParts & parts,
+    bool aggregation_in_order,
+    const ContextPtr & context)
+{
+    auto filter = std::make_shared<LazyFinalFilter>();
+    const auto & columns = reading_step.getStorageMetadata()->getColumns();
+
+    /// The columns that the stages added up to now calculate, and the storage columns that they read.
+    NameSet calculated_columns;
+    NameSet storage_columns;
+
+    /// Returns true if the read of the column only takes the values from the parts.
+    auto is_read_without_calculation = [&](const String & name)
+    {
+        const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (!column || columns.hasDefault(column->getNameInStorage()))
+            return false;
+
+        const auto mutations_snapshot = reading_step.getMutationsSnapshot();
+        if (mutations_snapshot
+            && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasMetadataMutations()
+                || mutations_snapshot->hasPatchParts()))
+            return false;
+
+        for (const auto & part : parts)
+        {
+            const auto column_in_part = part.data_part->tryGetColumn(column->getNameInStorage());
+            if (column_in_part && !column_in_part->type->equals(*column->getTypeInStorage()))
+                return false;
+        }
+
+        return true;
+    };
+
+    /// `used_later` has the inputs of the next stages.
+    /// False if the read with the predicates can fill the columns of the first stage only for a part of the rows.
+    bool first_stage_reads_all_rows = true;
+
+    /// The first output of `dag` is the predicate.
+    auto add_stage = [&](ActionsDAG dag, const NameSet & used_later)
+    {
+        const auto * result = dag.getOutputs().front();
+
+        if (!WhichDataType(removeLowCardinalityAndNullable(result->result_type)).isUInt8())
+            return false;
+
+        /// The calculated columns that a later stage uses, e.g. the predicate column itself in
+        /// `PREWHERE flag = 1 WHERE flag = 1 AND x`. Other columns are not kept: a later stage can calculate
+        /// a column with the same name.
+        ActionsDAG::NodeRawConstPtrs outputs;
+        for (const auto * output : dag.getOutputs())
+        {
+            if (output->type != ActionsDAG::ActionType::INPUT && used_later.contains(output->result_name))
+                outputs.push_back(output);
+        }
+
+        auto zero_type = std::make_shared<DataTypeUInt8>();
+        const auto * zero = &dag.addColumn(zero_type->createColumnConst(0, Field(UInt8(0))), zero_type, filter_zero_column_name);
+
+        /// A filter drops a row with NULL.
+        const auto * value = result;
+        if (isNullableOrLowCardinalityNullable(value->result_type))
+            value = &dag.addFunction(FunctionFactory::instance().get("ifNull", context), {value, zero}, {});
+
+        /// The value is packed into an integer as one bit, so it must be 0 or 1 (a filter keeps a row with any value
+        /// that is not zero), and exactly `UInt8`, e.g. not `LowCardinality(UInt8)`.
+        value = &dag.addFunction(FunctionFactory::instance().get("notEquals", context), {value, zero}, {});
+        if (!WhichDataType(value->result_type).isUInt8())
+            value = &dag.addCast(*value, std::make_shared<DataTypeUInt8>(), {}, context);
+
+        value = &dag.addAlias(*value, LazyFinalSharedState::filter_column_name);
+
+        dag.getOutputs() = {value};
+        dag.getOutputs().insert(dag.getOutputs().end(), outputs.begin(), outputs.end());
+        dag.removeUnusedActions();
+
+        /// The value is calculated for more rows than the result has, and the plan calculates the predicates
+        /// one more time for the rows of the result.
+        if (dag.hasArrayJoin() || dag.hasNonDeterministicOrStatefulFunctions())
+            return false;
+
+        const bool is_first_stage = filter->stages.empty();
+        for (const auto * input : dag.getInputs())
+        {
+            const auto & name = input->result_name;
+            if (!calculated_columns.contains(name))
+            {
+                if (!is_storage_column(name))
+                    return false;
+
+                if (storage_columns.insert(name).second)
+                {
+                    if ((!is_first_stage || !first_stage_reads_all_rows) && !is_read_without_calculation(name))
+                        return false;
+
+                    filter->storage_columns.push_back(name);
+                }
+            }
+
+            /// Keep the columns for the next stages.
+            dag.getOutputs().push_back(input);
+        }
+
+        for (const auto * output : outputs)
+            calculated_columns.insert(output->result_name);
+
+        filter->stages.push_back(std::move(dag));
+        return true;
+    };
+
+    /// A stage, and true if a later stage can use the columns that this stage calculates.
+    VectorWithMemoryTracking<std::pair<ActionsDAG, bool>> stages;
+
+    /// The read calculates the conjuncts of one predicate in separate steps (`enable_multiple_prewhere_read_steps`),
+    /// so there is one stage for each conjunct. The last one also calculates the columns of `exposed_names`:
+    /// the rows that it gets are the rows for which the read calculates all conjuncts.
+    auto add_predicate = [&](const ActionsDAG & actions, const String & column_name, const NameSet & exposed_names)
+    {
+        auto dag = cloneFilterSubDAG(actions, column_name);
+        auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(dag.getOutputs().front());
+
+        const auto * first_written = atoms.front();
+        std::ranges::stable_partition(atoms, isCheapForShortCircuitEvaluation);
+
+        /// The read can fill the columns of the first conjunct for all rows only if this conjunct is the first
+        /// in both orders.
+        if (stages.empty() && atoms.front() != first_written)
+            first_stage_reads_all_rows = false;
+
+        for (size_t i = 0; i < atoms.size(); ++i)
+        {
+            const bool is_last = i + 1 == atoms.size();
+            ActionsDAG::NodeRawConstPtrs outputs = {atoms[i]};
+            if (is_last)
+            {
+                for (const auto & node : dag.getNodes())
+                {
+                    if (&node != atoms[i] && exposed_names.contains(node.result_name))
+                        outputs.push_back(&node);
+                }
+            }
+
+            stages.emplace_back(ActionsDAG::cloneSubDAG(outputs, /*remove_aliases=*/ false), is_last);
+        }
+    };
+
+    const auto & query_info = reading_step.getQueryInfo();
+    if (const auto & row_level_filter = query_info.row_level_filter)
+        add_predicate(row_level_filter->actions, row_level_filter->column_name, filter_derived_inputs);
+    if (const auto & prewhere_info = query_info.prewhere_info)
+        add_predicate(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, filter_derived_inputs);
+    if (filter_step)
+        add_predicate(filter_step->getExpression(), filter_step->getFilterColumnName(), {});
+
+    if (stages.size() > 1 && aggregation_in_order)
+        return nullptr;
+
+    /// For each stage, the inputs of the stages after it.
+    VectorWithMemoryTracking<NameSet> used_later(stages.size());
+    for (size_t i = stages.size(); i > 1; --i)
+    {
+        used_later[i - 2] = used_later[i - 1];
+        for (const auto * input : stages[i - 1].first.getInputs())
+            used_later[i - 2].insert(input->result_name);
+    }
+
+    for (size_t i = 0; i < stages.size(); ++i)
+    {
+        if (!add_stage(std::move(stages[i].first), stages[i].second ? used_later[i] : NameSet{}))
+            return nullptr;
+    }
+
+    if (filter->stages.empty())
+        return nullptr;
+
+    return filter;
+}
+
 void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::Nodes & nodes [[maybe_unused]], const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Match ReadFromMergeTree at the bottom of the stack.
@@ -424,6 +722,9 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     /// Only ReplacingMergeTree is supported.
     const auto & data = reading_step->getMergeTreeData();
     if (data.merging_params.mode != MergeTreeData::MergingParams::Replacing)
+        return;
+
+    if (hasColumnWithInternalName(reading_step->getStorageMetadata()->getColumns()))
         return;
 
     /// The steps above may rely on the reading step producing rows in the order of the
@@ -525,13 +826,20 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     /// When all parts are non-intersecting, replaceNodeWithPlan is called inside
     /// and fully_replaced is set — in that case we're done.
     auto split_result = trySplitNonIntersectingParts(
-        reading_step, analyzed_result, filter_step, read_node, query_plan, /*allow_partial_split=*/ !stops_reading_early);
+        reading_step, analyzed_result, filter_step, read_node, query_plan, optimization_settings,
+        /*allow_partial_split=*/ !stops_reading_early);
 
     if (split_result.fully_replaced)
         return;
 
     /// `trySplitNonIntersectingParts` can return before running these checks, e.g. for a `Nullable` key.
     if (stops_reading_early || !reading_step->getIndexReadTasks().empty())
+        return;
+
+    /// With a plan for the non-intersecting parts, the split made this check for the intersecting parts already.
+    /// A return at this point would lose that plan, and the rows of the non-intersecting parts with it.
+    if (!split_result.non_intersecting_plan && analyzed_result
+        && isReadTooSmallForLazyFinal(analyzed_result->parts_with_ranges, *reading_step, optimization_settings))
         return;
 
     const auto & context = reading_step->getContext();
@@ -780,6 +1088,9 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
 
     /// Shared state between LazyFinalKeyAnalysisTransform and LazyReadReplacingFinalSource.
     auto shared_state = std::make_shared<LazyFinalSharedState>();
+    shared_state->filter = buildFilterForNewestRows(
+        *reading_step, filter_step, filter_derived_inputs, is_storage_column, *parts_for_set,
+        optimization_settings.aggregation_in_order, context);
 
     /// Builds the ReadFromMergeTree step with IN-set filter, runs index analysis,
     /// checks if enough marks were filtered, and signals.

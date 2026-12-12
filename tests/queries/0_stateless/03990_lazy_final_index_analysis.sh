@@ -37,12 +37,12 @@ $CLICKHOUSE_CLIENT -q "
 
 echo "-- correctness"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(length(payload)) FROM t_lazy_final_index FINAL WHERE status = 'target' SETTINGS query_plan_optimize_lazy_final = 0"
-$CLICKHOUSE_CLIENT -q "SELECT count(), sum(length(payload)) FROM t_lazy_final_index FINAL WHERE status = 'target' SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(length(payload)) FROM t_lazy_final_index FINAL WHERE status = 'target' SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000"
 
 echo "-- index analysis"
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_final_index FINAL WHERE status = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000
 " --send_logs_level='debug' 2>&1 \
     | grep 'LazyFinalKeyAnalysisTransform.*Selected' \
     | sed 's/.*Selected /Selected /' \
@@ -81,12 +81,12 @@ $CLICKHOUSE_CLIENT -q "
 
 echo "-- correctness"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(length(payload)) FROM t_lazy_final_tuple_pk FINAL WHERE status = 'target' SETTINGS query_plan_optimize_lazy_final = 0"
-$CLICKHOUSE_CLIENT -q "SELECT count(), sum(length(payload)) FROM t_lazy_final_tuple_pk FINAL WHERE status = 'target' SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(length(payload)) FROM t_lazy_final_tuple_pk FINAL WHERE status = 'target' SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000"
 
 echo "-- index analysis"
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_final_tuple_pk FINAL WHERE status = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000
 " --send_logs_level='debug' 2>&1 \
     | grep 'LazyFinalKeyAnalysisTransform.*Selected' \
     | sed 's/.*Selected /Selected /' \
@@ -123,12 +123,12 @@ $CLICKHOUSE_CLIENT -q "
 
 echo "-- correctness"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(length(payload)) FROM t_lazy_final_pk_prefix FINAL WHERE status = 'target' SETTINGS query_plan_optimize_lazy_final = 0"
-$CLICKHOUSE_CLIENT -q "SELECT count(), sum(length(payload)) FROM t_lazy_final_pk_prefix FINAL WHERE status = 'target' SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(length(payload)) FROM t_lazy_final_pk_prefix FINAL WHERE status = 'target' SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000"
 
 echo "-- index analysis (PK is only category, so set has fewer columns)"
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM t_lazy_final_pk_prefix FINAL WHERE status = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0
 " --send_logs_level='debug' 2>&1 \
     | grep 'LazyFinalKeyAnalysisTransform.*Selected' \
     | sed 's/.*Selected /Selected /' \
