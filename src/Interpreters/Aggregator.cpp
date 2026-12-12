@@ -3204,6 +3204,9 @@ bool Aggregator::executeOnBlock(Columns columns,
     AggregateFunctionInstructions aggregate_functions_instructions;
     /// The columns of the block as they came, if they are replaced in `columns` (see below).
     Columns block_columns;
+    /// The groups of the rows of replicated keys, if the keys of the groups are looked up instead of the keys of the rows
+    /// (see below).
+    std::optional<ReplicatedRowsGroups> key_groups;
 
     /// The block's materialized key and argument columns are temporaries of this call, created and released in
     /// `aggregator_scope`: the guard releases them there, because a release is charged to the tracker current at the
@@ -3214,6 +3217,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         Columns().swap(materialized_columns);
         NestedColumnsHolder().swap(nested_columns_holder);
         AggregateFunctionInstructions().swap(aggregate_functions_instructions);
+        key_groups.reset();
         /// The columns that replaced those of the block are temporaries of this call too,
         /// while the columns of the block are released by the caller, as they were.
         if (!block_columns.empty())
@@ -3230,7 +3234,6 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// of such rows matters, so the others are dropped here, whatever way the aggregation goes then.
     /// With aggregate functions the key of such rows is looked up once, in the ordinary way of the aggregation
     /// (the adaptive one keeps the rows of every key it has not seen, and the top-K one ranks every row).
-    std::optional<ReplicatedRowsGroups> key_groups;
     if (params.keys_size != 0 && row_begin == 0 && row_end == columns.at(keys_positions[0])->size()
         && (params.aggregates_size == 0 || (!params.top_k && !(adaptive && adaptive->isFrozen()))))
     {
