@@ -2195,6 +2195,29 @@ PrometheusQueryTree(INSTANT_VECTOR):
         Scalar(0.1)
 )");
 
+    EXPECT_EQ(parse("integral(up[5m])"), R"(
+integral(up[5m])
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    Function(integral):
+        RangeSelector:
+            range: 300
+            InstantSelector:
+                __name__ EQ 'up'
+)");
+
+    EXPECT_EQ(parse("integral(up[5m], 1)"), R"(
+integral(up[5m], 1)
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    Function(integral):
+        RangeSelector:
+            range: 300
+            InstantSelector:
+                __name__ EQ 'up'
+        Scalar(1)
+)");
+
     EXPECT_EQ(parse("limit_ratio(0.5, up)"), R"(
 limit_ratio(0.5, up)
 
