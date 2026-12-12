@@ -69,7 +69,7 @@ static std::pair<DataTypePtr, DataTypeCustomDescPtr> create(const ASTPtr & argum
         nested_names.push_back(name_type->name);
     }
 
-    auto data_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(nested_types, nested_names));
+    auto data_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(nested_types, nested_names));
     auto custom_name = std::make_unique<DataTypeNestedCustomName>(nested_types, nested_names);
 
     return std::make_pair(std::move(data_type), std::make_unique<DataTypeCustomDesc>(std::move(custom_name)));
@@ -242,7 +242,7 @@ DataTypePtr createNested(const DataTypes & types, const Names & names)
     /// parse starts with a fresh `max_parser_backtracks` budget, so a `Nested` decoded from
     /// untrusted binary type encoding (`decodeDataType`) could spend that whole budget once per
     /// `Nested` node in the input.
-    auto data_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
+    auto data_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(types, names));
     data_type->setCustomization(std::make_unique<DataTypeCustomDesc>(
         std::make_unique<DataTypeNestedCustomName>(types, names)));
 

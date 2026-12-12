@@ -920,9 +920,11 @@ Lit comme un variant, c&#39;est-à-dire en tant que `Dynamic` plutôt que `Tuple
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "Nouveau paramètre permettant l'élagage des groupes de lignes Parquet selon le contenu des pages de dictionnaire (lecteur v3). La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles l'optimisation s'applique ; 0 (le comportement précédent) la désactive."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "Nouveau paramètre permettant l'élagage des groupes de lignes Parquet selon le contenu des pages de dictionnaire (lecteur v3). La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles l'optimisation s'applique ; 0 (le comportement précédent) la désactive."}]}]} />
 
-Lors de la lecture de fichiers Parquet (avec le lecteur v3), ignore les groupes de lignes entiers en fonction des expressions WHERE/PREWHERE et du contenu des pages de dictionnaire, lorsque toutes les pages de données d&#39;un fragment de colonne sont encodées par dictionnaire. La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles cette optimisation s&#39;applique ; définissez-la sur 0 pour la désactiver. Cette optimisation prévaut sur le filtre de Bloom lorsque les deux sont disponibles.
+Lors de la lecture de fichiers Parquet (avec le lecteur v3), ignore les groupes de lignes entiers en fonction des expressions WHERE/PREWHERE et du contenu des pages de dictionnaire, lorsque toutes les pages de données d&#39;un bloc de colonne sont encodées par dictionnaire. La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles cette optimisation s&#39;applique ; définissez-la sur 0 pour la désactiver.
+
+Depuis la version 26.10, lorsque des filtres de Bloom sont également utilisés (voir `input_format_parquet_bloom_filter_push_down`), ils sont vérifiés en premier. Le filtre de dictionnaire n&#39;est ensuite appliqué qu&#39;aux groupes de lignes que les filtres de Bloom n&#39;ont pas exclus.
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 
@@ -940,6 +942,22 @@ Lors de la lecture de fichiers Parquet, interprète les colonnes JSON comme des 
 
 Activer le préchargement des groupes de lignes lors de l’analyse de Parquet. Actuellement, seule l’analyse en mono-thread peut effectuer un préchargement.
 
+## input_format_parquet_filesystem_cache_min_bytes_for_seek {#input_format_parquet_filesystem_cache_min_bytes_for_seek}
+
+<SettingsInfoBlock type="UInt64" default_value="8192" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8192"},{"label": "Nouveau paramètre : seuil de positionnement pour un fichier Parquet dont toutes les plages se trouvent dans le cache du système de fichiers ; avec la valeur de `remote_read_min_bytes_for_seek` (4 Mio par défaut), ces fichiers sont lus comme auparavant."}]}]} />
+
+Nombre minimal d’octets requis pour effectuer un positionnement (seek) plutôt qu’une lecture avec ignorance des données, dans le format d’entrée Parquet (lecteur v3), pour un fichier situé dans le stockage d’objet, lorsque toutes les données que le lecteur lirait avec ce seuil se trouvent déjà dans le cache du système de fichiers. Chaque lecture depuis le cache ayant un coût fixe, une lacune plus courte entre les plages nécessaires est lue depuis le cache au lieu d’être ignorée. Avec une valeur supérieure ou égale à `remote_read_min_bytes_for_seek`, les lacunes de ces fichiers sont ignorées comme s’ils n’étaient pas mis en cache. Les blocs de colonne sont divisés en pages selon `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
+
+## input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read {#input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read}
+
+<SettingsInfoBlock type="UInt64" default_value="4194304" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4194304"},{"label": "Nouveau paramètre : longueur à partir de laquelle un bloc de colonne d’un fichier Parquet dont toutes les plages se trouvent dans le cache du système de fichiers est lu page par page ; la valeur par défaut, identique à celle de `remote_read_min_bytes_for_seek`, découpe ces fichiers comme auparavant."}]}]} />
+
+Longueur minimale d’un bloc de colonne (ou d’un filtre de Bloom) à partir de laquelle le format d’entrée Parquet (lecteur v3) le lit page par page (bloc par bloc) plutôt que d’un seul tenant, pour un fichier situé dans un stockage d’objet dont toutes les plages à lire se trouvent dans le cache du système de fichiers (voir `input_format_parquet_filesystem_cache_min_bytes_for_seek`). Chaque lecture depuis le cache ayant un coût fixe, un fragment plus court est lu en une seule fois plutôt qu’en une lecture par sous-groupe de lignes. Une valeur supérieure ou égale à `remote_read_min_bytes_for_seek` découpe ces fichiers comme s’ils n’étaient pas mis en cache.
+
 ## input_format_parquet_filter_push_down {#input_format_parquet_filter_push_down}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -952,7 +970,7 @@ Lors de la lecture de fichiers Parquet, ignore les groupes de lignes entiers en 
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nouveau paramètre définissant la taille de lecture initiale du footer Parquet ; 0 lit 64 Kio d’un fichier local et adapte la taille de lecture pour les autres sources."}]}]} />
 
-Taille (en octets) de la lecture initiale en fin de fichier qui récupère le footer Parquet (`FileMetaData`) à l’ouverture d’un fichier avec le lecteur v3. Avec `0` (valeur par défaut), 64 Kio sont lus en fin de fichier lorsque celui-ci est lu directement depuis le système de fichiers local ; pour les autres sources (stockage d’objet, URL, HDFS), la taille de la lecture s’adapte au fichier (1 % de sa taille, bornée à `[128 KiB, 2 MiB]`), ce qui permet généralement de lire l’intégralité du footer en une seule fois, même pour des fichiers au format wide comportant des centaines de colonnes. Définissez une valeur non nulle pour imposer une taille de lecture initiale fixe à la place de la taille adaptative. C’est utile avec un stockage d’objet à très forte latence : lire d’emblée une portion plus importante de la fin du fichier évite un second aller-retour. La valeur est bornée à la taille du fichier.
+Taille (en octets) de la lecture initiale en fin de fichier qui récupère le footer Parquet (`FileMetaData`) à l’ouverture d’un fichier avec le lecteur v3. Avec `0` (valeur par défaut), 64 Kio sont lus en fin de fichier lorsque celui-ci est lu directement depuis le système de fichiers local ou lorsque la portion de fin de fichier de taille adaptative se trouve déjà dans le cache du système de fichiers ; dans les autres cas (stockage d’objet, URL, HDFS), la taille de la lecture s’adapte au fichier (1 % de sa taille, bornée à `[128 KiB, 2 MiB]`), ce qui permet généralement de lire l’intégralité du footer en une seule fois, même pour des fichiers au format wide comportant des centaines de colonnes. Définissez une valeur non nulle pour imposer une taille de lecture initiale fixe à la place de la taille adaptative. C’est utile avec un stockage d’objet à très forte latence : lire d’emblée une portion plus importante de la fin du fichier évite un second aller-retour. La valeur est bornée à la taille du fichier.
 
 ## input_format_parquet_local_file_min_bytes_for_seek {#input_format_parquet_local_file_min_bytes_for_seek}
 
@@ -1021,6 +1039,14 @@ Taille moyenne, en octets, des blocs produits par le lecteur Parquet
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 Ignorer les colonnes dont les types ne sont pas pris en charge lors de l’inférence de schéma pour le format Parquet
+
+## input_format_parquet_skip_prewhere_for_matching_row_groups {#input_format_parquet_skip_prewhere_for_matching_row_groups}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre."}]}]} />
+
+Lors de la lecture de fichiers Parquet, PREWHERE n&#39;est pas évalué dans les groupes de lignes pour lesquels les statistiques min/max des métadonnées Parquet indiquent que toutes les lignes satisfont la condition, et les colonnes utilisées uniquement par PREWHERE n&#39;y sont pas lues. Ce paramètre n&#39;est pas appliqué lorsqu&#39;une politique de ligne s&#39;applique à la requête. Nécessite `input_format_parquet_filter_push_down`.
 
 ## input_format_parquet_spatial_filter_push_down {#input_format_parquet_spatial_filter_push_down}
 

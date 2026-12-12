@@ -155,7 +155,7 @@ public:
             tmp.emplace_back(getLeastSupertype(keys, allow_lossy_numeric_supertype));
             tmp.emplace_back(getLeastSupertype(values, allow_lossy_numeric_supertype));
         }
-        return std::make_shared<DataTypeMap>(tmp);
+        return make_intrusive<DataTypeMap>(tmp);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -175,8 +175,8 @@ public:
         const auto & result_type_map = static_cast<const DataTypeMap &>(*result_type);
         const DataTypePtr & key_type = result_type_map.getKeyType();
         const DataTypePtr & value_type = result_type_map.getValueType();
-        const DataTypePtr & key_array_type = std::make_shared<DataTypeArray>(key_type);
-        const DataTypePtr & value_array_type = std::make_shared<DataTypeArray>(value_type);
+        const DataTypePtr & key_array_type = make_intrusive<DataTypeArray>(key_type);
+        const DataTypePtr & value_array_type = make_intrusive<DataTypeArray>(value_type);
 
         /// key_array = array(args[0], args[2]...)
         ColumnPtr key_array = function_array->build(key_args)->execute(key_args, key_array_type, input_rows_count, /* dry_run = */ false);
@@ -244,7 +244,7 @@ public:
             if (const auto * type_as_array = checkAndGetDataType<DataTypeArray>(type.get()))
                 nested = type_as_array->getNestedType();
             else if (const auto * type_as_map = checkAndGetDataType<DataTypeMap>(type.get()))
-                nested = std::make_shared<DataTypeTuple>(type_as_map->getKeyValueTypes());
+                nested = make_intrusive<DataTypeTuple>(type_as_map->getKeyValueTypes());
             else
                 throw Exception(
                     ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -262,7 +262,7 @@ public:
         key_type = removeNullableOrLowCardinalityNullable(key_type);
 
         DataTypes key_value_types{key_type, value_type};
-        return std::make_shared<DataTypeMap>(key_value_types);
+        return make_intrusive<DataTypeMap>(key_value_types);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(
@@ -465,6 +465,8 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     /// A `NULL` needle is a value to search for, not one that makes the result `NULL`.
@@ -484,7 +486,7 @@ public:
         validateComparison(map_type->getKeyType(), arguments[1]);
         validateComparison(map_type->getValueType(), arguments[2]);
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

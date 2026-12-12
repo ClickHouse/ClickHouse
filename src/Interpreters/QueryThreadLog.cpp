@@ -21,72 +21,72 @@ namespace DB
 
 ColumnsDescription QueryThreadLogElement::getColumnsDescription()
 {
-    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 
     return ColumnsDescription
     {
         {"hostname", low_cardinality_string, "Hostname of the server executing the query."},
         {"clickhouse_version", low_cardinality_string, "Version of the ClickHouse server that produced the row."},
         {"system_processor", low_cardinality_string, "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", std::make_shared<DataTypeDate>(), "The date when the thread has finished execution of the query."},
-        {"event_time", std::make_shared<DataTypeDateTime>(), "The date and time when the thread has finished execution of the query."},
-        {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "The date and time when the thread has finished execution of the query with microseconds precision."},
-        {"query_start_time", std::make_shared<DataTypeDateTime>(), "Start time of query execution."},
-        {"query_start_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Start time of query execution with microsecond precision."},
-        {"query_duration_ms", std::make_shared<DataTypeUInt64>(), "Duration of query execution."},
+        {"event_date", make_intrusive<DataTypeDate>(), "The date when the thread has finished execution of the query."},
+        {"event_time", make_intrusive<DataTypeDateTime>(), "The date and time when the thread has finished execution of the query."},
+        {"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "The date and time when the thread has finished execution of the query with microseconds precision."},
+        {"query_start_time", make_intrusive<DataTypeDateTime>(), "Start time of query execution."},
+        {"query_start_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Start time of query execution with microsecond precision."},
+        {"query_duration_ms", make_intrusive<DataTypeUInt64>(), "Duration of query execution."},
 
-        {"read_rows", std::make_shared<DataTypeUInt64>(), "Number of read rows."},
-        {"read_bytes", std::make_shared<DataTypeUInt64>(), "Number of read bytes."},
-        {"written_rows", std::make_shared<DataTypeUInt64>(), "For INSERT queries, the number of written rows. For other queries, the column value is 0."},
-        {"written_bytes", std::make_shared<DataTypeUInt64>(), "For INSERT queries, the number of written bytes. For other queries, the column value is 0."},
-        {"memory_usage", std::make_shared<DataTypeInt64>(), "The difference between the amount of allocated and freed memory in context of this thread."},
-        {"peak_memory_usage", std::make_shared<DataTypeInt64>(), "The maximum difference between the amount of allocated and freed memory in context of this thread."},
+        {"read_rows", make_intrusive<DataTypeUInt64>(), "Number of read rows."},
+        {"read_bytes", make_intrusive<DataTypeUInt64>(), "Number of read bytes."},
+        {"written_rows", make_intrusive<DataTypeUInt64>(), "For INSERT queries, the number of written rows. For other queries, the column value is 0."},
+        {"written_bytes", make_intrusive<DataTypeUInt64>(), "For INSERT queries, the number of written bytes. For other queries, the column value is 0."},
+        {"memory_usage", make_intrusive<DataTypeInt64>(), "The difference between the amount of allocated and freed memory in context of this thread."},
+        {"peak_memory_usage", make_intrusive<DataTypeInt64>(), "The maximum difference between the amount of allocated and freed memory in context of this thread."},
 
         {"thread_name", low_cardinality_string, "Name of the thread."},
-        {"thread_id", std::make_shared<DataTypeUInt64>(), "Internal thread ID."},
-        {"master_thread_id", std::make_shared<DataTypeUInt64>(), "OS initial ID of initial thread."},
+        {"thread_id", make_intrusive<DataTypeUInt64>(), "Internal thread ID."},
+        {"master_thread_id", make_intrusive<DataTypeUInt64>(), "OS initial ID of initial thread."},
         {"current_database", low_cardinality_string, "Name of the current database."},
-        {"query", std::make_shared<DataTypeString>(), "Query string."},
-        {"normalized_query_hash", std::make_shared<DataTypeUInt64>(), "The hash of normalized query - with wiped constants, etc."},
+        {"query", make_intrusive<DataTypeString>(), "Query string."},
+        {"normalized_query_hash", make_intrusive<DataTypeUInt64>(), "The hash of normalized query - with wiped constants, etc."},
 
-        {"is_initial_query", std::make_shared<DataTypeUInt8>(), "Whether the query is initial. Possible values: 1 — an initial (top-level) query, 0 — a child query initiated by another query, including queries for distributed execution and internal subqueries."},
+        {"is_initial_query", make_intrusive<DataTypeUInt8>(), "Whether the query is initial. Possible values: 1 — an initial (top-level) query, 0 — a child query initiated by another query, including queries for distributed execution and internal subqueries."},
         {"connection_address", DataTypeFactory::instance().get("IPv6"), "The client IP address from which the connection was made. When connected through a proxy, this will be the address of the proxy."},
-        {"connection_port", std::make_shared<DataTypeUInt16>(), "The client port from which the connection was made. When connected through a proxy, this will be the port of the proxy."},
+        {"connection_port", make_intrusive<DataTypeUInt16>(), "The client port from which the connection was made. When connected through a proxy, this will be the port of the proxy."},
         {"user", low_cardinality_string, "Name of the user who initiated the current query."},
-        {"query_id", std::make_shared<DataTypeString>(), "ID of the query."},
+        {"query_id", make_intrusive<DataTypeString>(), "ID of the query."},
         {"address", DataTypeFactory::instance().get("IPv6"), "IP address that was used to make the query. When connected through a proxy and `auth_use_forwarded_address` is set, this will be the address of the client instead of the proxy."},
-        {"port", std::make_shared<DataTypeUInt16>(), "The client port that was used to make the query. When connected through a proxy and `auth_use_forwarded_address` is set, this will be the port of the client instead of the proxy."},
+        {"port", make_intrusive<DataTypeUInt16>(), "The client port that was used to make the query. When connected through a proxy and `auth_use_forwarded_address` is set, this will be the port of the client instead of the proxy."},
         {"initial_user", low_cardinality_string, "Name of the user who ran the initial query in the same query chain."},
-        {"initial_query_id", std::make_shared<DataTypeString>(), "ID of the initial query in the same query chain."},
+        {"initial_query_id", make_intrusive<DataTypeString>(), "ID of the initial query in the same query chain."},
         {"initial_address", DataTypeFactory::instance().get("IPv6"), "IP address from which the initial query in the same query chain was launched."},
-        {"initial_port", std::make_shared<DataTypeUInt16>(), "Client port from which the initial query in the same query chain was launched."},
-        {"initial_query_start_time", std::make_shared<DataTypeDateTime>(), "Start time of the initial query in the same query chain."},
-        {"initial_query_start_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Start time of the initial query in the same query chain, with microsecond precision."},
+        {"initial_port", make_intrusive<DataTypeUInt16>(), "Client port from which the initial query in the same query chain was launched."},
+        {"initial_query_start_time", make_intrusive<DataTypeDateTime>(), "Start time of the initial query in the same query chain."},
+        {"initial_query_start_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Start time of the initial query in the same query chain, with microsecond precision."},
         {"authenticated_user", low_cardinality_string, "Name of the user who was authenticated in the session."},
         {"interface", getReportedClientInterfaceEnum(), "Interface that the query was initiated from, as reported by the client. `Unknown` if the reported interface is not one this server recognizes."},
-        {"is_secure", std::make_shared<DataTypeUInt8>(), "The flag which shows whether the connection was secure."},
+        {"is_secure", make_intrusive<DataTypeUInt8>(), "The flag which shows whether the connection was secure."},
         {"tls_sni", low_cardinality_string, "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. It shows which host name the client used to address the server. For a distributed query, it is the value of the initial query. Empty if the connection was not secure or the client sent no SNI."},
         {"os_user", low_cardinality_string, "OSs username who runs clickhouse-client."},
         {"client_hostname", low_cardinality_string, "Hostname of the client machine where the clickhouse-client or another TCP client is run."},
         {"client_name", low_cardinality_string, "The clickhouse-client or another TCP client name."},
         {"client_agent", low_cardinality_string, "The AI coding agent that invoked the client (e.g. `claude-code`, `cursor`), detected from environment variables. Empty if no agent was detected."},
-        {"client_revision", std::make_shared<DataTypeUInt32>(), "Revision of the clickhouse-client or another TCP client."},
-        {"client_version_major", std::make_shared<DataTypeUInt32>(), "Major version of the clickhouse-client or another TCP client."},
-        {"client_version_minor", std::make_shared<DataTypeUInt32>(), "Minor version of the clickhouse-client or another TCP client."},
-        {"client_version_patch", std::make_shared<DataTypeUInt32>(), "Patch component of the clickhouse-client or another TCP client version."},
-        {"script_query_number", std::make_shared<DataTypeUInt32>(), "A sequential query number in a multi-query script."},
-        {"script_line_number", std::make_shared<DataTypeUInt32>(), "A line number in a multi-query script where the current query starts."},
+        {"client_revision", make_intrusive<DataTypeUInt32>(), "Revision of the clickhouse-client or another TCP client."},
+        {"client_version_major", make_intrusive<DataTypeUInt32>(), "Major version of the clickhouse-client or another TCP client."},
+        {"client_version_minor", make_intrusive<DataTypeUInt32>(), "Minor version of the clickhouse-client or another TCP client."},
+        {"client_version_patch", make_intrusive<DataTypeUInt32>(), "Patch component of the clickhouse-client or another TCP client version."},
+        {"script_query_number", make_intrusive<DataTypeUInt32>(), "A sequential query number in a multi-query script."},
+        {"script_line_number", make_intrusive<DataTypeUInt32>(), "A line number in a multi-query script where the current query starts."},
         {"http_method", getClientHTTPMethodEnum(), "HTTP method that initiated the query. `UNKNOWN` if the query did not arrive over HTTP, or if the reported method is not one this server recognizes."},
         {"http_host", low_cardinality_string, "HTTP header `Host` passed in the HTTP query. It shows which host name (and, possibly, port) the client used to address the server. Empty if the query did not arrive over HTTP."},
         {"http_user_agent", low_cardinality_string, "The UserAgent header passed in the HTTP request."},
-        {"http_referer", std::make_shared<DataTypeString>(), "HTTP header `Referer` passed in the HTTP query (contains an absolute or partial address of the page making the query)."},
-        {"forwarded_for", std::make_shared<DataTypeString>(), "HTTP header `X-Forwarded-For` passed in the HTTP query."},
-        {"quota_key", std::make_shared<DataTypeString>(), "The 'quota key' specified in the quotas setting."},
-        {"distributed_depth", std::make_shared<DataTypeUInt64>(), "How many times a query was forwarded between servers."},
+        {"http_referer", make_intrusive<DataTypeString>(), "HTTP header `Referer` passed in the HTTP query (contains an absolute or partial address of the page making the query)."},
+        {"forwarded_for", make_intrusive<DataTypeString>(), "HTTP header `X-Forwarded-For` passed in the HTTP query."},
+        {"quota_key", make_intrusive<DataTypeString>(), "The 'quota key' specified in the quotas setting."},
+        {"distributed_depth", make_intrusive<DataTypeUInt64>(), "How many times a query was forwarded between servers."},
 
-        {"revision", std::make_shared<DataTypeUInt32>(), "ClickHouse revision."},
+        {"revision", make_intrusive<DataTypeUInt32>(), "ClickHouse revision."},
 
-        {"ProfileEvents", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeUInt64>()), "ProfileEvents that measure different metrics for this thread. The description of them could be found in the table system.events."},
+        {"ProfileEvents", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeUInt64>()), "ProfileEvents that measure different metrics for this thread. The description of them could be found in the table system.events."},
     };
 }
 
@@ -94,8 +94,8 @@ NamesAndAliases QueryThreadLogElement::getNamesAndAliases()
 {
     return
     {
-        {"ProfileEvents.Names", {std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()))}, "mapKeys(ProfileEvents)"},
-        {"ProfileEvents.Values", {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())}, "mapValues(ProfileEvents)"}
+        {"ProfileEvents.Names", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))}, "mapKeys(ProfileEvents)"},
+        {"ProfileEvents.Values", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())}, "mapValues(ProfileEvents)"}
     };
 }
 

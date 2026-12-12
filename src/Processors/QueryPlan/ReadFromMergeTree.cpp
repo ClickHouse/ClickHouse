@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Common/quoteString.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -19,6 +20,7 @@
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>
@@ -193,6 +195,89 @@ bool isNodeOverSortingKey(const ActionsDAG::Node * node, const NameSet & sorting
         if (!isNodeOverSortingKey(child, sorting_key_set))
             return false;
     return true;
+}
+
+/// Adds to `names` the inputs that the text search functions of the predicate read. Such a function takes the tokenizer
+/// and the preprocessor of a text index over the expression it reads only if the names match (see `TextIndexDAGReplacer`),
+/// so its result depends on the name.
+void addInputsOfTextSearchFunctions(const ActionsDAG::Node & predicate, NameSet & names)
+{
+    auto is_text_search_function = [](const ActionsDAG::Node & node)
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base)
+            return false;
+        const auto & name = node.function_base->getName();
+        return MergeTreeIndexConditionText::needApplyTokenizer(name) || MergeTreeIndexConditionText::needApplyPreprocessor(name)
+            || MergeTreeIndexConditionText::needApplyPostprocessor(name);
+    };
+
+    std::array<UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>, 2> visited;
+    StackWithMemoryTracking<std::pair<const ActionsDAG::Node *, bool>> stack;
+    stack.emplace(&predicate, false);
+    while (!stack.empty())
+    {
+        auto [node, in_text_search_function] = stack.top();
+        stack.pop();
+        if (!visited[in_text_search_function].insert(node).second)
+            continue;
+
+        if (in_text_search_function && node->type == ActionsDAG::ActionType::INPUT)
+            names.insert(node->result_name);
+
+        const bool in_text_search_function_below = in_text_search_function || is_text_search_function(*node);
+        for (const auto * child : node->children)
+            stack.emplace(child, in_text_search_function_below);
+    }
+}
+
+/// The indexes match the filter by column name, so a `JSON` subcolumn read with a redundant type hint, e.g.
+/// ``j.a.:`UInt32` `` for `j JSON(a UInt32)`, is renamed in the filter to its name without the hints (see
+/// `DataTypeObject::removeRedundantTypeHints`). The name is kept if a key or an index reads the subcolumn by it, if
+/// the name without the hints is another column, such as `j.a` beside `j`, or if a text search function reads it.
+std::optional<ActionsDAG> buildIndexFilterWithoutRedundantTypeHints(const ActionsDAG & filter, const StorageInMemoryMetadata & metadata)
+{
+    const auto & columns = metadata.getColumns();
+    const auto & predicate = *filter.getOutputs().front();
+    UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> renamed_inputs;
+    std::optional<NameSet> kept_names;
+    for (const auto * input : filter.getInputs())
+    {
+        if (!input->result_name.contains(".:`") || renamed_inputs.contains(input->result_name))
+            continue;
+
+        auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input->result_name);
+        if (!subcolumn || !subcolumn->isSubcolumn())
+            continue;
+
+        auto subcolumn_name = DataTypeObject::removeRedundantTypeHints(*subcolumn->getTypeInStorage(), subcolumn->getSubcolumnName());
+        if (subcolumn_name == subcolumn->getSubcolumnName())
+            continue;
+
+        auto name = subcolumn->getNameInStorage() + "." + subcolumn_name;
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (!column || column->getNameInStorage() != subcolumn->getNameInStorage())
+            continue;
+
+        if (!kept_names)
+        {
+            kept_names.emplace();
+            auto add = [&](const Names & names) { kept_names->insert(names.begin(), names.end()); };
+            add(metadata.getColumnsRequiredForPartitionKey());
+            add(metadata.getColumnsRequiredForSortingKey());
+            add(metadata.getColumnsRequiredForPrimaryKey());
+            for (const auto & index : metadata.getSecondaryIndices())
+                add(index.expression->getRequiredColumns());
+            addInputsOfTextSearchFunctions(predicate, *kept_names);
+        }
+
+        if (!kept_names->contains(input->result_name))
+            renamed_inputs.emplace(input->result_name, ColumnWithTypeAndName{input->result_type, name});
+    }
+
+    if (renamed_inputs.empty())
+        return {};
+
+    return ActionsDAG::buildFilterActionsDAG({&predicate}, renamed_inputs);
 }
 
 /// `Graphite` FINAL rolls rows with different times into one row, so the indexes may prune only by the path,
@@ -3489,6 +3574,46 @@ MergeTreeData::MutationsSnapshotPtr ReadFromMergeTree::getMutationsSnapshotForPr
     return mutations_snapshot_for_projections;
 }
 
+ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadApplyingSkipIndexes() const
+{
+    if (!supportsSkipIndexesOnDataRead())
+        return getOrCreateAnalyzedResult();
+
+    auto result = selectRangesToRead(
+        getParts(),
+        mutations_snapshot,
+        vector_search_parameters,
+        top_k_filter_info,
+        storage_snapshot->metadata,
+        query_info,
+        context,
+        requested_num_streams,
+        max_block_numbers_to_read,
+        data,
+        data_settings,
+        all_column_names,
+        log,
+        indexes,
+        index_read_tasks,
+        /*find_exact_ranges=*/false,
+        is_parallel_reading_from_replicas,
+        allow_query_condition_cache,
+        allow_top_k_prewhere_query_condition_cache,
+        /*supports_skip_indexes_on_data_read=*/false,
+        /*check_row_limits=*/true,
+        /*skip_ranges_analysis=*/false,
+        /*report_index_usage=*/false,
+        /*stop_at_first_match=*/false);
+
+    /// The analysis above records in `indexes` that they are not applied on reading, which is still so for this read.
+    indexes->use_skip_indexes_on_data_read = true;
+
+    if (const auto * uk_read_snapshot = tryGetDeleteBitmapSnapshot(*storage_snapshot))
+        uk_read_snapshot->dropFullyDeadGranules(result->parts_with_ranges);
+
+    return result;
+}
+
 bool ReadFromMergeTree::hasThrowingReadRowLimit() const
 {
     const auto & settings = context->getSettingsRef();
@@ -3724,7 +3849,15 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
         filter_actions_dag_ = graphite_final_filter ? &*graphite_final_filter : nullptr;
     }
 
-    /// The wrapper clones the predicate, so `graphite_final_filter` may be destroyed on return.
+    std::optional<ActionsDAG> filter_without_type_hints;
+    if (filter_actions_dag_)
+    {
+        filter_without_type_hints = buildIndexFilterWithoutRedundantTypeHints(*filter_actions_dag_, metadata);
+        if (filter_without_type_hints)
+            filter_actions_dag_ = &*filter_without_type_hints;
+    }
+
+    /// The wrapper clones the predicate, so `graphite_final_filter` and `filter_without_type_hints` may be destroyed on return.
     auto dag = std::make_shared<ActionsDAGWithInversionPushDown>(
         filter_actions_dag_ ? filter_actions_dag_->getOutputs().front() : nullptr, query_context, /* boolean_context */ true);
     const bool skip_constant_folding
@@ -3762,6 +3895,41 @@ void ReadFromMergeTree::buildKeyConditions(
         };
         indexes->key_condition_rpn_template = std::make_shared<ConditionTemplate<KeyCondition>>(filter.dag, std::move(key_condition_factory), metadata_snapshot, query_context, filter.skip_constant_folding);
     }
+}
+
+bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const TopKFilterInfo & top_k_filter_info)
+{
+    if (!index.isSimpleSingleColumnIndex()
+        || index.type != "minmax"
+        || top_k_filter_info.column_name != index.column_names[0])
+        return false;
+
+    /// The skip-index top-k path ranks granules via raw Field comparison
+    /// (MinMaxGranuleItem::operator<) which does not respect nulls_direction
+    /// or collation. Only allow types where raw Field ordering matches
+    /// the ORDER BY semantics.
+    /// TODO: generalize MinMaxGranuleItem comparison and getTopKMarks to use
+    /// nulls_direction/collator so this restriction can be lifted.
+    if (top_k_filter_info.data_type->isNullable()
+        || !top_k_filter_info.data_type->isValueRepresentedByNumber())
+        return false;
+
+    if (top_k_filter_info.threshold_tracker
+        && top_k_filter_info.threshold_tracker->getCollator())
+        return false;
+
+    /// The `minmax` index leaves NaN out of the granule bounds. That is harmless while NaN ranks last,
+    /// but under NULLS FIRST a granule whose finite values are all beyond the threshold would be
+    /// skipped together with the NaN rows it holds, which rank before the threshold. The max is also
+    /// NaN for an all-NaN granule and for an index granule merging an all-NaN range with finite ones,
+    /// which a DESC ranking puts first and a DESC threshold skips. So a float key needs ASC NULLS LAST;
+    /// without a threshold tracker, tryOptimizeTopK has already checked NULLS FIRST.
+    if (hasTypeThatCanContainFloat(top_k_filter_info.data_type)
+        && (top_k_filter_info.direction != 1
+            || (top_k_filter_info.threshold_tracker && top_k_filter_info.threshold_tracker->getNullsDirection() != 1)))
+        return false;
+
+    return true;
 }
 
 void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
@@ -3845,42 +4013,8 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
         if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
             skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
 
-        auto can_skip_index_be_used_for_top_k_filtering = [top_k_filter_info](const MergeTreeIndexPtr & skip_index)
-        {
-                if (!top_k_filter_info || !skip_index->index.isSimpleSingleColumnIndex()
-                    || skip_index->index.type != "minmax"
-                    || top_k_filter_info->column_name != skip_index->index.column_names[0])
-                    return false;
-
-                /// The skip-index top-k path ranks granules via raw Field comparison
-                /// (MinMaxGranuleItem::operator<) which does not respect nulls_direction
-                /// or collation. Only allow types where raw Field ordering matches
-                /// the ORDER BY semantics.
-                /// TODO: generalize MinMaxGranuleItem comparison and getTopKMarks to use
-                /// nulls_direction/collator so this restriction can be lifted.
-                if (top_k_filter_info->data_type->isNullable()
-                    || !top_k_filter_info->data_type->isValueRepresentedByNumber())
-                    return false;
-
-                if (top_k_filter_info->threshold_tracker
-                    && top_k_filter_info->threshold_tracker->getCollator())
-                    return false;
-
-                /// The `minmax` index leaves NaN out of the granule bounds. That is harmless while NaN ranks last,
-                /// but under NULLS FIRST a granule whose finite values are all beyond the threshold would be
-                /// skipped together with the NaN rows it holds, which rank before the threshold. The max is also
-                /// NaN for an all-NaN granule and for an index granule merging an all-NaN range with finite ones,
-                /// which a DESC ranking puts first and a DESC threshold skips. So a float key needs ASC NULLS LAST;
-                /// without a threshold tracker, tryOptimizeTopK has already checked NULLS FIRST.
-                if (hasTypeThatCanContainFloat(top_k_filter_info->data_type)
-                    && (top_k_filter_info->direction != 1
-                        || (top_k_filter_info->threshold_tracker && top_k_filter_info->threshold_tracker->getNullsDirection() != 1)))
-                    return false;
-
-                return true;
-        };
-
-        if (settings[Setting::use_skip_indexes_for_top_k] && can_skip_index_be_used_for_top_k_filtering(index_helper))
+        if (settings[Setting::use_skip_indexes_for_top_k] && top_k_filter_info
+            && canSkipIndexBeUsedForTopKFiltering(index_helper->index, *top_k_filter_info))
         {
             skip_indexes.skip_index_for_top_k_filtering = index_helper;
             LOG_TRACE(getLogger("MergeTreeSkipIndexReader"), "Selected index {} on column {} for top-K optimization, k = {}, direction = {}, sort columns = {}",
@@ -8566,7 +8700,8 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     /// and its `TopKThresholdTracker` are local to this server. Plan-based parallel replicas ship such a read
     /// before `installTopKDynamicFilter` adds `__topKFilter` to its PREWHERE, and a replica optimizes the
     /// fragment it receives again, so it selects the read for Top-K itself, with its own tracker, when the
-    /// fragment has the sorting step with the limit. `make_distributed_plan` does not select a read for Top-K.
+    /// fragment has the sorting step with the limit. `make_distributed_plan` selects a read only for the skip
+    /// index, which narrowed its marks before they were split, and each worker selects the read again.
 
     verifyBucketedReadSupported();
     /// The replica path serializes deferred FINAL filters as ordinary read filters, which would apply them

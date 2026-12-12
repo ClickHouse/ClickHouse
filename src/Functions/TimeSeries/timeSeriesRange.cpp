@@ -116,9 +116,9 @@ public:
         if (timestamp_scale > 0)
         {
             if (const auto * timezone = dynamic_cast<const TimezoneMixin *>(start_timestamp_type.get()))
-                timestamp_type = std::make_shared<DataTypeDateTime64>(timestamp_scale, *timezone);
+                timestamp_type = make_intrusive<DataTypeDateTime64>(timestamp_scale, *timezone);
             else
-                timestamp_type = std::make_shared<DataTypeDateTime64>(timestamp_scale);
+                timestamp_type = make_intrusive<DataTypeDateTime64>(timestamp_scale);
         }
         else
             timestamp_type = start_timestamp_type;
@@ -127,11 +127,11 @@ public:
         {
             const auto & values_type = arguments[3].type;
             auto value_type = removeNullable(typeid_cast<const DataTypeArray &>(*values_type).getNestedType());
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
         }
         else
         {
-            return std::make_shared<DataTypeArray>(timestamp_type);
+            return make_intrusive<DataTypeArray>(timestamp_type);
         }
     }
 

@@ -119,8 +119,8 @@ StorageMySQL::StorageMySQL(
 VirtualColumnsDescription StorageMySQL::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -553,7 +553,7 @@ StorageMySQL::Configuration StorageMySQL::processNamedCollectionResult(
         else
             configuration.table_or_query = TableNameOrQuery(TableNameOrQuery::Type::TABLE, named_collection.get<String>("table"));
     }
-    configuration.replace_query = named_collection.getOrDefault<UInt64>("replace_query", false);
+    configuration.replace_query = named_collection.getOrDefault<bool>("replace_query", false);
     configuration.on_duplicate_clause = named_collection.getOrDefault<String>("on_duplicate_clause", "");
     configuration.ssl_params = getSSLParams(named_collection);
 
@@ -606,7 +606,7 @@ StorageMySQL::Configuration StorageMySQL::getConfiguration(
         configuration.username = checkAndGetLiteralArgument<String>(engine_args[3], "username");
         configuration.password = checkAndGetLiteralArgument<String>(engine_args[4], "password");
         if (engine_args.size() >= 6)
-            configuration.replace_query = checkAndGetLiteralArgument<UInt64>(engine_args[5], "replace_query");
+            configuration.replace_query = checkAndGetLiteralArgument<bool>(engine_args[5], "replace_query");
         if (engine_args.size() == 7)
             configuration.on_duplicate_clause = checkAndGetLiteralArgument<String>(engine_args[6], "on_duplicate_clause");
     }

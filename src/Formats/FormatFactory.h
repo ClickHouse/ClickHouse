@@ -212,10 +212,6 @@ private:
         bool supports_reset_parser{false};
         bool prefers_large_blocks{false};
         bool is_tty_friendly{true}; /// If false, client will ask before output in the terminal.
-        /// If true, the format honors `FormatSettings::sanitize_data_for_terminal`: with it, nothing of
-        /// the data reaches the output as a control of a terminal, only the escape sequences of the
-        /// format itself do.
-        bool sanitizes_data_for_terminal{false};
         /// If true, the output can contain arbitrary bytes that are not guaranteed to be valid UTF-8 text
         /// (raw passthrough formats such as `RawBLOB`, `TSVRaw`, `LineAsString`). Such output cannot be
         /// embedded into a text framing format (see `IFramingFormat::requiresTextPayload`), even though the
@@ -395,7 +391,6 @@ public:
     void markOutputFormatSupportsParallelFormatting(const String & name);
     void markOutputFormatPrefersLargeBlocks(const String & name);
     void markOutputFormatNotTTYFriendly(const String & name);
-    void markOutputFormatSanitizesDataForTerminal(const String & name);
     void markOutputFormatMayProduceRawBytes(const String & name);
     void registerOutputFormatMayProduceRawBytesChecker(const String & name, MayProduceRawBytesChecker checker);
 
@@ -414,7 +409,6 @@ public:
     [[nodiscard]] bool checkIfFormatHasAnySchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatPrefersLargeBlocks(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatIsTTYFriendly(const String & name) const;
-    [[nodiscard]] bool checkIfOutputFormatSanitizesDataForTerminal(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const;
     /// Whether reading `name` will seek instead of consuming the input from the start. A
     /// random-access format reads its footer at the tail first, but only while it is allowed to

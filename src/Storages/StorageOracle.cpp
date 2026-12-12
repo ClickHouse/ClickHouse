@@ -106,7 +106,8 @@ String getQualifiedTableName(const String & schema, const String & table)
 String buildQueryOverUserQuery(const String & user_query, const Names & columns)
 {
     WriteBufferFromOwnString out;
-    out << "SELECT ";
+    /// Oracle allows a query that declares a function in its `WITH` clause in a subquery only with this hint.
+    out << "SELECT /*+ WITH_PLSQL */ ";
     for (size_t i = 0; i < columns.size(); ++i)
     {
         if (i)
@@ -114,7 +115,8 @@ String buildQueryOverUserQuery(const String & user_query, const Names & columns)
         out << quoteIdentifier(columns[i]);
     }
     /// Unlike in other databases, a subquery needs no alias in Oracle, and `AS` is not allowed before one.
-    out << " FROM (" << user_query << ")";
+    /// The parenthesis is on a new line, so that a comment at the end of the query does not hide it.
+    out << " FROM (" << user_query << "\n)";
     return out.str();
 }
 
@@ -1003,8 +1005,8 @@ StorageOracle::StorageOracle(
 VirtualColumnsDescription StorageOracle::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 

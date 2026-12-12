@@ -14,7 +14,7 @@ use vortex::io::{IoBuf, VortexWrite};
 use vortex::session::VortexSession;
 
 use crate::ffi_wrap;
-use crate::runtime::{DropDeferredOnExit, HostRuntime};
+use crate::runtime::{DropDeferredOnExit, FFI_VortexRuntime, HostRuntime};
 use crate::session::shared_session;
 
 /// Consumes `length` bytes of the file being written. Returns zero on success.
@@ -28,8 +28,10 @@ pub struct FFI_VortexWriter {
     writer: Option<vortex::file::Writer<'static>>,
 }
 
-/// A `VortexWrite` on top of the caller's write callback. Writing never leaves the calling thread,
-/// so the callback only ever runs from inside an FFI call.
+/// A `VortexWrite` on top of the caller's write callback. The bytes are written by the future that
+/// `vortex_ffi_writer_write` and `vortex_ffi_writer_finish` poll on the calling thread, never by a
+/// task in the runtime's queues, so the callback only ever runs on the thread inside one of these
+/// calls, even when the caller's threads compress.
 struct CallbackWriter {
     context: usize,
     write: FFI_VortexWriteCallback,
@@ -107,10 +109,17 @@ pub struct FFI_VortexWriterOptions {
 }
 
 /// Creates a writer for a file with the given schema, which it consumes. The bytes are sent to
-/// `write` with the given `context`; `options` may be null. It drives a runtime of its own on the
-/// calling thread, so writing needs no threads from the caller. Returns null on failure.
+/// `write` with the given `context`, always on the thread inside `vortex_ffi_writer_write` or
+/// `vortex_ffi_writer_finish`; `options` may be null. Returns null on failure.
+///
+/// The chunks are compressed by tasks in the CPU queue of `runtime`, several at a time, and the
+/// threads that run the queue share the work with the thread inside the call. The file is the same
+/// byte for byte, whichever threads run the tasks: the segments are written in the order of the
+/// chunks. A null `runtime` gives the writer one of its own, without a notification callback, so
+/// all of the work is done inside the calls and writing needs no threads from the caller.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_writer_create(
+    runtime: *const FFI_VortexRuntime,
     context: *mut c_void,
     write: FFI_VortexWriteCallback,
     schema: *mut FFI_ArrowSchema,
@@ -121,7 +130,11 @@ pub unsafe extern "C" fn vortex_ffi_writer_create(
         ffi_wrap(error, std::ptr::null_mut(), || {
             let ffi_schema = std::ptr::read(schema);
             let arrow_schema = Schema::try_from(&ffi_schema).map_err(|e| e.to_string())?;
-            let runtime = HostRuntime::new(0, None);
+            let runtime = if runtime.is_null() {
+                HostRuntime::new(0, None)
+            } else {
+                (*runtime).host()
+            };
             let _enter = runtime.enter();
             let session = shared_session();
             let dtype = session

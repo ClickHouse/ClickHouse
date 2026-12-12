@@ -64,22 +64,22 @@ ColumnsDescription StorageSystemDDLWorkerQueue::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"entry",               std::make_shared<DataTypeString>(), "Query id."},
-        {"entry_version",       std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()), "Version of the entry."},
-        {"initiator_host",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Host that initiated the DDL operation."},
-        {"initiator_port",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt16>()), "Port used by the initiator."},
-        {"cluster",             std::make_shared<DataTypeString>(), "Cluster name, empty if not determined."},
-        {"query",               std::make_shared<DataTypeString>(), "Query executed."},
-        {"settings",            std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "Settings used in the DDL operation."},
-        {"query_create_time",   std::make_shared<DataTypeDateTime>(), "Query created time."},
+        {"entry",               make_intrusive<DataTypeString>(), "Query id."},
+        {"entry_version",       make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()), "Version of the entry."},
+        {"initiator_host",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Host that initiated the DDL operation."},
+        {"initiator_port",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt16>()), "Port used by the initiator."},
+        {"cluster",             make_intrusive<DataTypeString>(), "Cluster name, empty if not determined."},
+        {"query",               make_intrusive<DataTypeString>(), "Query executed."},
+        {"settings",            make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "Settings used in the DDL operation."},
+        {"query_create_time",   make_intrusive<DataTypeDateTime>(), "Query created time."},
 
-        {"host",                std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Hostname."},
-        {"port",                std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt16>()), "Host Port."},
-        {"status",              std::make_shared<DataTypeNullable>(std::make_shared<DataTypeEnum8>(getStatusEnumsAndValues())), "Status of the query."},
-        {"exception_code",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt16>()), "Exception code."},
-        {"exception_text",      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Exception message."},
-        {"query_finish_time",   std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "Query finish time."},
-        {"query_duration_ms",   std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Duration of query execution (in milliseconds)."},
+        {"host",                make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Hostname."},
+        {"port",                make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt16>()), "Host Port."},
+        {"status",              make_intrusive<DataTypeNullable>(make_intrusive<DataTypeEnum8>(getStatusEnumsAndValues())), "Status of the query."},
+        {"exception_code",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt16>()), "Exception code."},
+        {"exception_text",      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Exception message."},
+        {"query_finish_time",   make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "Query finish time."},
+        {"query_duration_ms",   make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "Duration of query execution (in milliseconds)."},
     };
 }
 

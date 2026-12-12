@@ -38,6 +38,10 @@ import SystemTableCloud from '/snippets/ko/_system_table_cloud.mdx';
 
 적응형 집계의 머지 단위 중, 그룹별 개수를 먼저 집계한 뒤 개수 기준 상위 그룹에 대해서만 나머지 집계 상태(aggregate states)를 생성한 단위의 수입니다. 이는 집계 결과가 `ORDER BY count() LIMIT n`으로 전달되며, 최종 변환 단계에서 해당 그룹만 유지되기 때문입니다.
 
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+적응형 집계 스레드에 의해 행을 조회하지 않고 자체 루프에서 임시 저장된 블록(blocks)의 수입니다. 스레드가 고정된 로컬 테이블 probe를 중단하고 누락된 행을 해당 파티션의 마지막 레코드에서 조회하는 작업도 중단한 상태에서, 쿼리가 단일 `Nullable` 또는 `LowCardinality` 키를 제외한 고정 폭 키로 그룹화하며 집계 함수가 없거나 `count` 하나만 사용할 때 발생합니다.
+
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
 적응형(adaptive) 집계가 머지 대상 테이블(tables)로 비운 임시 준비된 레코드 수입니다.
@@ -221,6 +225,18 @@ AI 채팅 서비스 제공업체가 보고한, 제공업체 캐시에서 읽은 
 ### AICacheWriteTokens {#aicachewritetokens}
 
 AI 채팅 서비스 제공업체가 보고한 값으로, provider 캐시에 기록된 프롬프트 토큰 수입니다. AIInputTokens에 포함됩니다.
+
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+AI 호출 결과 캐시가 가득 찼거나 `ai_call_result_cache_ttl`보다 오래되어 캐시에서 제거된 응답의 수입니다.
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+AI 호출 결과 캐시로 응답한 AI 함수 요청 수입니다.
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+AI 호출 결과 캐시에서 찾지 못한 AI 함수 요청 수입니다.
 
 ### AIInputTokens {#aiinputtokens}
 
@@ -629,6 +645,14 @@ Azure 쓰기 요청 리디렉션 횟수입니다.
 ### BackupLockFileReads {#backuplockfilereads}
 
 백업 생성 중 &#39;.lock&#39; 파일을 읽은 횟수
+
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+객체 스토리지에서 복원하는 동안 임시 디스크로 다운로드된 패킹 백업(backup)의 팩 객체 바이트 수입니다.
+
+### BackupPackDownloads {#backuppackdownloads}
+
+객체 스토리지에서 복원하는 동안 임시 디스크로 전체 다운로드된, 패킹된 백업(backup)의 팩 객체 수입니다.
 
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
@@ -2469,13 +2493,29 @@ LIMIT BY 처리를 위해 외부 메모리에 기록된 데이터 양(압축 전
 
 메모리를 확보하기 위해, 기록 중인 패킹된 데이터 파트(data part)의 버퍼에 저장된 데이터를 해당 임시 파일로 옮긴 횟수입니다.
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+파일 시스템 캐시에 공간이 부족하여 외부 처리(external processing)가 `tmp_policy`의 볼륨에 기록한 압축된 바이트 수
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 외부 처리(정렬/집계/조인) 중 기록된 압축 바이트 수
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+외부 처리에 사용된 파일 중 파일 시스템 캐시에 공간이 부족하여 파일의 나머지 부분이 `tmp_policy`의 볼륨에 기록된 파일 수입니다.
+
 ### ExternalProcessingFilesTotal {#externalprocessingfilestotal}
 
 외부 처리(정렬/집계/조인)에 사용되는 파일 수
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+외부 정렬(sorting), 외부 DISTINCT 및 LIMIT BY, 부분 병합 조인(partial merge JOIN)에서 수행된 중간 머지 횟수입니다. 중간 머지는 남아 있는 파일 수가 최종 머지에서 처리할 수 있는 수(`max_external_merge_fan_in` 또는 `join_on_disk_max_files_to_merge`)보다 많을 때 여러 임시 파일을 하나의 새 임시 파일로 합치는 작업입니다. 최종 머지는 집계에 포함되지 않습니다.
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+중간 머지가 읽은 임시 파일의 총수로, 모든 중간 머지에 대해 합산한 값입니다. 한 중간 머지에서 생성된 파일을 이후의 중간 머지가 읽으면 해당 파일은 중복으로 집계됩니다. 이 값에서 ExternalProcessingIntermediateMerge를 빼면 중간 머지로 줄어든 파일 수를 구할 수 있습니다.
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -2705,6 +2745,14 @@ SLRU 캐시 정책에서 보호된 큐에서 검사 큐로 하향 조정되어(�
 
 파일 시스템 캐시에서 축출된 파일 세그먼트 수
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+캐시에 저장되거나 로드된 이후 캐시에서 한 번도 제공되지 않은 파일 세그먼트 중 파일 시스템 캐시에서 축출된 바이트 수입니다. 시작 시 로드된 파일 세그먼트는 첫 번째 캐시 히트가 발생할 때까지 제공되지 않은 것으로 간주됩니다. `efficiency_window_sec` &gt; 0이어야 합니다.
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+우선순위 읽기 잠금(read lock)을 보유한 상태에서 파일 시스템 캐시 eviction 후보를 수집하는 데 소요된 시간
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 파일 시스템 캐시 반복자 재사용 횟수
@@ -2716,6 +2764,10 @@ evicting 상태이므로 eviction 과정에서 건너뛴 파일 세그먼트 수
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 해제할 수 없는 상태이므로 eviction 대상에서 제외된 파일 세그먼트 수
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+다른 스레드가 캐시 키를 잠그고 있어 eviction 대상에서 건너뛴 파일 세그먼트 수
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2745,13 +2797,37 @@ moving 상태이어서 eviction이 건너뛴 파일 세그먼트 수
 
 캐시 잠금 경합이 심해 공간 예약을 건너뛴 횟수
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+백그라운드 여유 공간 유지 작업이 eviction 스레드에 넘겨준 파일 세그먼트 배치 수
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 백그라운드 여유 공간 유지 작업(수집, 제거 또는 최종화)에서 포착된 예외 수
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+백그라운드 캐시 제거 스레드가 제거하지 못한 파일 세그먼트 수
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+캐시가 여유 공간 목표치를 초과한 상태였으나 축출할 수 있는 파일 세그먼트가 없어 백그라운드 여유 공간 유지 작업이 중지된 횟수입니다
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+백그라운드 여유 공간 유지 작업에서 캐시가 목표 여유 공간을 충족하여 축출할 항목이 없었던 횟수입니다
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+eviction 스레드가 수집된 배치를 제때 가져가지 않아 백그라운드 여유 공간 유지 작업이 중단된 횟수입니다.
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 백그라운드 스레드가 여유 공간 유지 작업을 실행한 횟수
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+백그라운드 여유 공간 유지 작업이 `keep_free_space_state_lock_timeout_ms` 이내에 캐시 상태 잠금(state lock)을 획득하지 못해 작업을 포기한 횟수입니다
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -2812,6 +2888,10 @@ moving 상태이어서 eviction이 건너뛴 파일 세그먼트 수
 ### FilesystemCachePromotedFileSegments {#filesystemcachepromotedfilesegments}
 
 SLRU 캐시 정책에서 시험(probationary) 큐에서 보호 큐로 승격(이동)된 파일 세그먼트 수입니다.
+
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+파일 시스템 캐시 파일 세그먼트에 해당하는 파일을 파일 시스템에서 제거하는 데 소요된 시간
 
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
@@ -3065,6 +3145,10 @@ PREWHERE에 의해 완전히 제외된 그래뉼의 수입니다. 즉, 그래뉼
 
 이 레플리카 또는 다른 레플리카의 쿼리가 아직 읽고 있어서 Iceberg 테이블(Iceberg table) 정리 작업이 다음 실행 때까지 삭제하지 않고 남겨 둔 오래된 스냅샷의 수입니다.
 
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
+
+백그라운드 작업의 메모리 사용량(memory usage)이 `merges_mutations_memory_usage_soft_limit`를 초과하여 머지를 하나도 시작하지 못한 Iceberg 테이블(Iceberg tables) 백그라운드 컴팩션의 라운드 수입니다.
+
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
 Iceberg 테이블(Iceberg tables)의 현재 상태를 확인하는 데 소요된 총 시간입니다. 현재 메타데이터 파일을 찾고(버전 힌트 또는 목록 조회 사용) 해당 파일을 읽어 파싱하는 과정이 포함됩니다.
@@ -3160,6 +3244,10 @@ Iceberg에서 MinMax 인덱스로 건너뛴 파일 수
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 파티셔닝과 시퀀스 번호를 기준으로 적합하다고 판단된 쌍 중, minmax 분석에서 허용된 데이터 파일-포지션 삭제 파일 쌍의 총 개수입니다.
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+데이터 파일을 읽지 않고 매니페스트 파일의 컬럼 통계(Column Statistics)만으로 Iceberg 테이블(Iceberg table)의 `min`, `max`, `count` 집계 함수(aggregates) 결과를 산출한 횟수입니다
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3419,7 +3507,7 @@ Kafka에 소비된 오프셋이 성공적으로 커밋된 횟수(일반적으로
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-폴링 중 librdkafka가 보고한 오류 수
+폴링 중 Kafka 클라이언트가 보고한 오류 수
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3431,7 +3519,7 @@ ClickHouse가 파싱하지 못한 Kafka 메시지 수
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-librdkafka에서 ClickHouse로 폴링해 가져온 Kafka 메시지 수
+브로커에서 ClickHouse로 폴링해 가져온 Kafka 메시지 수
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -4969,6 +5057,10 @@ announcement 전송에 소요된 시간
 
 hash로 할당된 세그먼트를 수집하는 데 소요된 시간
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+실행 계획 기반 병렬 복제본(Plan-based Parallel Replicas)의 레플리카에서 테이블 스키마(schema)가 전송된 계획의 스키마와 달라 해당 레플리카가 쿼리에서 제외된 횟수입니다.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 레플리카 announcement를 처리하는 데 소요된 시간
@@ -5132,6 +5224,10 @@ DB::Parquet::Prefetcher가 읽은 범위 중 Parquet 리더가 실제로 사용�
 ### ParquetReadRowGroups {#parquetreadrowgroups}
 
 Parquet 데이터에서 읽은 row groups의 총수
+
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+min/max 통계상 모든 행(rows)이 조건을 만족하는 것으로 확인되어 PREWHERE를 평가하지 않고 읽은 Parquet 행 그룹(row groups)의 수입니다(`input_format_parquet_skip_prewhere_for_matching_row_groups` 참조).
 
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
@@ -5733,6 +5829,10 @@ MergeTree 머지 중 처음부터 재구축된 프로젝션 수입니다.
 
 갱신 가능 구체화 뷰에 대해 SELECT를 수행할 때 암시적으로 SYNC REPLICA가 수행된 횟수
 
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+`match`가 비트 스트림으로 컴파일된 정규식(설정 `compile_regular_expressions_to_bitstreams`)을 사용해 검색한 행(rows)의 수입니다.
+
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
 로컬 캐시에서 컴파일된 정규식을 가져온 총 횟수입니다.
@@ -5908,6 +6008,14 @@ Prewhere 리더가 MergeTree 테이블에서 읽은 전체 행 수입니다.
 ### RowsSkippedByPrewhereReaders {#rowsskippedbyprewherereaders}
 
 PREWHERE에서 거부된 행 수, 즉 PREWHERE 조건이 false로 평가된 행의 수입니다. 이 값은 논리적 필터(filter) 기준으로 집계한 개수이며, 주 리더가 이러한 행을 실제로 읽지 않았음을 의미하지는 않습니다.
+
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+자동 병렬 복제본(Automatic Parallel Replicas)이 쿼리가 읽은 바이트 수를 측정하기 위해 압축 블록 범위에 할당한 슬롯 수입니다. 이 값은 쿼리 실행 내내 누적되며, `automatic_parallel_replicas_max_counted_ranges`는 한 번에 유지되는 슬롯 수만 제한합니다
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+자동 병렬 복제본(Automatic Parallel Replicas)이 쿼리가 읽은 바이트 수를 측정하기 위해 유지하는 범위의 수가 `automatic_parallel_replicas_max_counted_ranges`에 도달한 횟수입니다.
 
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
@@ -6665,6 +6773,10 @@ sleep 함수(`sleep`, `sleepEachRow`)에서 설정된 대기 시간입니다.
 
 worker를 확보하기 위해 상태 비저장 워커 디스커버리 서비스로 전송된 create&#95;lease 요청 수입니다.
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+상태 비저장 워커 디스커버리 서비스에 보낸 요청 중 제한 시간 내에 완료되지 않은 요청 수입니다.
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 상태 비저장 워커 디스커버리 서비스가 오류로 응답한 create&#95;lease 요청의 수입니다.
@@ -6825,6 +6937,10 @@ worker를 확보하기 위해 상태 비저장 워커 디스커버리 서비스�
 
 쿼리가 상태 비저장 워커가 프로비저닝되기를 기다린 총 시간입니다.
 
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+쿼리가 요청한 상태 비저장 워커를 모두 확보하기 전에 `distributed_plan_workers_provisioning_timeout_ms`에 도달한 횟수입니다.
+
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
 상태 비저장 워커 디스커버리 서비스가 worker를 제공할 때까지 쿼리가 대기해야 했던 횟수입니다.
@@ -6979,7 +7095,7 @@ streaming exchange 소스가 스트림을 끝까지 읽기 전에(예를 들어 
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-스트리밍 exchange의 소켓에 온전히 기록된 데이터 패킷 수로, 청크당 1개와 스트림당 1개의 스트림 종료 패킷이 포함됩니다. 패킷은 온전히 기록된 경우에만 집계되며, 수신기가 더 이상 데이터를 필요로 하지 않아 중간에 잘린 패킷은 집계되지 않습니다.
+스트리밍 exchange의 소켓에 온전히 기록된 데이터 패킷 수로, 청크당 1개와 스트림당 1개의 스트림 종료 패킷이 포함됩니다. 하나의 버퍼로 함께 전송되는 패킷은 그중 마지막 패킷이 온전히 기록된 시점에 집계되며, 수신기가 더 이상 데이터를 필요로 하지 않아 버퍼가 온전히 기록되지 않은 경우 해당 버퍼의 패킷은 집계되지 않습니다.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6992,6 +7108,10 @@ streaming exchange 소스가 스트림을 끝까지 읽기 전에(예를 들어 
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 분산 쿼리 계획의 스트리밍 exchange 소켓에 기록된 바이트 수입니다. `NetworkSendBytes`에는 포함되지 않습니다.
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+스트리밍 exchange의 소켓에 바이트를 기록한 호출 횟수입니다. 한 번의 호출로 작은 패킷을 여러 개 기록할 수 있습니다.
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -7048,6 +7168,18 @@ OS kernel 모드에서 CPU 명령어를 실행하는 처리(쿼리 및 기타 �
 ### TableFunctionExecute {#tablefunctionexecute}
 
 테이블 함수 호출 횟수입니다.
+
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+디스크에서 디코딩된 `bitpacking` 또는 `pfor` 텍스트 인덱스 포스팅 목록(text index posting list)의 비트맵에서 생성된 배열 컨테이너의 수입니다.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+디스크에서 디코딩된 `bitpacking` 또는 `pfor` 텍스트 인덱스 포스팅 목록(text index posting list)의 비트맵에 생성된 bitset 컨테이너 수입니다.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+디스크에서 디코딩된 `bitpacking` 또는 `pfor` 텍스트 인덱스 포스팅 목록(text index posting list)의 비트맵에서 생성된 run 컨테이너 수입니다. run 컨테이너는 연속된 행 ID를 최대 65536개까지 하나의 범위로 저장합니다.
 
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
@@ -7497,6 +7629,10 @@ crash-before-flush 윈도우 이후 로드 시점에 `unique_key_index.sst`가 �
 
 이 서버에서 파티션별 UNIQUE KEY 뮤텍스를 획득할 때마다 보유한 시간을 모두 합산한 총 실제 경과 시간입니다(보유 시간의 마이크로초 단위 합계).
 
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+UNIQUE KEY 조회 시 데이터 파트(part)에서 해당 SST의 키 범위를 벗어나 건너뛴 키의 수입니다.
+
 ### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
 
 이미 열린 UNIQUE KEY SST 리더를 리더 캐시에서 찾아 SST를 다시 열 필요가 없었던 횟수입니다.
@@ -7577,6 +7713,10 @@ Vortex 스캔(Scan)에 맞게 변환할 수 없어 이후 ClickHouse에서만 �
 
 Vortex 스캔(Scan)이 ClickHouse 읽기 버퍼(read buffer)를 통해 읽은 바이트 수
 
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+데이터를 읽지 않고 파일 통계(statistics)에서 `min` / `max`를 계산한 Vortex 파일 수입니다(`optimize_min_max_from_files` 참조).
+
 ### VortexReadRequests {#vortexreadrequests}
 
 Vortex 스캔(Scan)이 ClickHouse 읽기 버퍼(read buffer)를 통해 보낸 읽기 요청 수
@@ -7592,6 +7732,10 @@ Vortex 스캔(Scan)이 ClickHouse 읽기 버퍼(read buffer)를 통해 보낸 �
 ### VortexScanSplits {#vortexscansplits}
 
 Vortex 스캔(Scan)이 전달한 분할 수
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+`ORDER BY ... LIMIT`의 현재 임계값과 비교하여 이를 벗어나는 영역과 행(rows)을 건너뛴 Vortex 스캔 횟수입니다
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

@@ -82,7 +82,7 @@ namespace
         if (!bounds->second.first.tryGet(left_str) || !bounds->second.second.tryGet(right_str))
             return std::nullopt;
 
-        auto type = std::make_shared<DB::DataTypeUInt64>();
+        auto type = make_intrusive<DB::DataTypeUInt64>();
         auto left = deserializeFieldFromBinaryRepr(left_str, type, true);
         auto right = deserializeFieldFromBinaryRepr(right_str, type, false);
         if (!left || !right)
