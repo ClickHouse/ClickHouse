@@ -1501,6 +1501,9 @@ public:
         /// A null map belongs to an in-process plan, which createDistributedQueryExecutor routes to
         /// the local executor instead.
         chassert(task_to_host_map);
+        /// Tasks of the query that run on this server are scheduled together with the query.
+        auto scheduling_group = context->getSchedulingGroup();
+        DistributedQuerySchedulingGroups::instance().add(toString(scheduling_group->getId()), scheduling_group);
         QueryStatusPtr query_status = context->getProcessListElement();
         Strings worker_hosts;
         for (const auto & worker : task_to_host_map->getWorkerAddresses())
@@ -2075,6 +2078,10 @@ protected:
         task_description.serialized_query_plan = serializeQueryPlan(stage.query_plan_fragment, context);
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
         task_description.settings_changes = getTaskSettingsChanges(context);
+        auto scheduling_group = context->getSchedulingGroup();
+        task_description.sched_id = toString(scheduling_group->getId());
+        task_description.sched_workload = scheduling_group->getWorkload();
+        task_description.sched_settings = scheduling_group->getSettings();
 
         /// Ask for worker logs only when the initiator has a queue to receive them (e.g. not over
         /// HTTP without a framing format); the worker attaches its log collector accordingly.

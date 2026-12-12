@@ -3028,10 +3028,10 @@ QuerySchedulingGroupPtr Context::getSchedulingGroup() const
         else if (is_metadata_query)
         {
             static const ClassifierPtr metadata_exempt_classifier = std::make_shared<ExemptClassifier>();
-            scheduling_group = std::make_shared<QuerySchedulingGroup>(metadata_exempt_classifier);
+            scheduling_group = std::make_shared<QuerySchedulingGroup>(workload, settings, metadata_exempt_classifier);
         }
         else
-            scheduling_group = std::make_shared<QuerySchedulingGroup>(getResourceManager()->acquire(workload, settings));
+            scheduling_group = std::make_shared<QuerySchedulingGroup>(workload, settings, getResourceManager()->acquire(workload, settings));
     }
     return scheduling_group;
 }
