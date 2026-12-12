@@ -13,6 +13,7 @@
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/Config/ConfigHelper.h>
 #include <Common/DNSResolver.h>
+#include <Common/PortUtils.h>
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isLocalAddress.h>
@@ -109,10 +110,13 @@ Cluster::Address::Address(
     proto_send_chunked = config.getString(config_prefix + ".proto_caps.send", "notchunked");
     proto_recv_chunked = config.getString(config_prefix + ".proto_caps.recv", "notchunked");
 
+    /// The port this server actually listens on: `port_offset` shifts the local listeners, so both the
+    /// port a replica inherits when it omits `<port>` and the port used for locality detection must
+    /// carry it. An explicit `<port>` is taken as is.
     const char * port_type = secure == Protocol::Secure::Enable ? "tcp_port_secure" : "tcp_port";
-    auto default_port = config.getInt(port_type, 0);
+    const UInt16 bound_port = applyPortOffset(static_cast<UInt16>(config.getInt(port_type, 0)), getPortOffsetFromConfig(config));
 
-    port = static_cast<UInt16>(config.getInt(config_prefix + ".port", default_port));
+    port = static_cast<UInt16>(config.getInt(config_prefix + ".port", bound_port));
     if (!port)
         throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "Port is not specified in cluster configuration: {}.port", config_prefix);
 
@@ -134,7 +138,7 @@ Cluster::Address::Address(
     /// in with the default value regardless (see `LocalServer::processConfig`). The port a replica
     /// inherits from the top-level `tcp_port` - the shape of the built-in `remote_servers.default`
     /// cluster - therefore says nothing about this process, exactly like an explicit `<port>`.
-    is_this_server = !treat_local_port_as_remote && isThisServer(static_cast<UInt16>(config.getInt(port_type, 0)));
+    is_this_server = !treat_local_port_as_remote && isThisServer(bound_port);
     /// A replica with a default database is queried over TCP even when it is this server (only reason is to avoid query rewrite).
     is_local = is_this_server && default_database.empty();
 
@@ -184,6 +188,8 @@ Cluster::Address::Address(
     priority = params.priority;
     if (info.is_local.has_value())
         is_local = *info.is_local;
+    else if (params.local_port && !params.treat_local_port_as_remote)
+        is_local = *params.local_port != 0 && isThisServer(*params.local_port);
     else
         is_local = can_be_local && isThisServer(params.clickhouse_port);
     is_this_server = is_local;
