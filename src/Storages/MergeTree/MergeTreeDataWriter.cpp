@@ -828,6 +828,17 @@ static void skipEmptyColumnsOnInsert(
     infos.setMissingColumns(std::move(mc));
 }
 
+/// The part writers expect a column to be sparse only if its serialization is sparse.
+static void removeSparseColumnsNotSerializedAsSparse(Block & block, const NamesAndTypesList & columns, const SerializationInfoByName & infos)
+{
+    for (const auto & [column_name, _] : columns)
+    {
+        auto & column = block.getByName(column_name);
+        if (!ISerialization::hasKind(infos.getKindStack(column_name), ISerialization::Kind::SPARSE))
+            column.column = recursiveRemoveSparse(column.column);
+    }
+}
+
 
 MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPart(
     BlockWithPartition & block,
@@ -1132,13 +1143,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     infos.add(block);
 
     skipEmptyColumnsOnInsert(columns, block, infos, metadata_snapshot, data_settings, new_data_part->info.isPatch());
-
-    for (const auto & [column_name, _] : columns)
-    {
-        auto & column = block.getByName(column_name);
-        if (!ISerialization::hasKind(infos.getKindStack(column_name), ISerialization::Kind::SPARSE))
-            column.column = recursiveRemoveSparse(column.column);
-    }
+    removeSparseColumnsNotSerializedAsSparse(block, columns, infos);
 
     new_data_part->setColumns(columns, infos, metadata_snapshot->getMetadataVersion());
 
@@ -1376,6 +1381,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     };
     SerializationInfoByName infos(columns, settings);
     infos.add(block);
+    removeSparseColumnsNotSerializedAsSparse(block, columns, infos);
 
     new_data_part->setColumns(columns, infos, metadata_snapshot->getMetadataVersion());
 

@@ -1,0 +1,17 @@
+source	t_src	k	Default
+source	t_src	n	Sparse
+source	t_src	u	Sparse
+source	t_src_null	k	Default
+source	t_src_null	n	Sparse
+compact	1
+compact	k	Default
+compact	n	Sparse
+compact	u	Sparse
+compact	p	Compact
+wide	1
+wide	k	Default
+wide	n	Sparse
+wide	u	Sparse
+wide	p	Wide
+skip_empty	1
+skip_empty	k	Default
