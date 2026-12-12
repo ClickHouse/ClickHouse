@@ -4,19 +4,24 @@
 #include <Processors/QueryPlan/ReadFromTableFunctionStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/Sources/NullSource.h>
 
+#include <Access/Common/RowPolicyDefs.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
 
+#include <Interpreters/Cache/QueryPlanCacheUtils.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/getEffectiveMaxThreads.h>
 
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
@@ -33,6 +38,8 @@
 
 #include <stack>
 #include <Common/StackWithMemoryTracking.h>
+#include <Common/AsyncCallback.h>
+#include <Common/NaNUtils.h>
 
 namespace DB
 {
@@ -43,7 +50,9 @@ namespace Setting
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsNonZeroUInt64 max_block_size;
-    extern const SettingsMaxThreads max_threads;
+    extern const SettingsBool async_socket_for_remote;
+    extern const SettingsNonZeroUInt64 max_distributed_connections;
+    extern const SettingsFloat max_streams_to_max_threads_ratio;
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsSetOperationMode union_default_mode;
@@ -53,6 +62,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int PARAMETER_OUT_OF_BOUND;
     extern const int UNKNOWN_TABLE;
     extern const int CANNOT_PARSE_TEXT;
 }
@@ -125,7 +135,12 @@ static ASTPtr wrapWithUnion(ASTPtr select)
     return select_with_union;
 }
 
-static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const ContextPtr & context)
+static QueryPlanResourceHolder replaceReadingFromTable(
+    QueryPlan::Node & node,
+    QueryPlan::Nodes & nodes,
+    const ContextPtr & context,
+    const QueryPlan::ExpectedStorageIdentities * expected_identities,
+    const StorageLimitsList * enclosing_storage_limits)
 {
     const auto * reading_from_table = typeid_cast<const ReadFromTableStep *>(node.step.get());
     const auto * reading_from_table_function = typeid_cast<const ReadFromTableFunctionStep *>(node.step.get());
@@ -212,6 +227,44 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         select_query_info.table_expression_modifiers = reading_from_table_function->getTableExpressionModifiers();
     }
 
+    /// Bind the read to the identity the caller has already validated. The check must happen here,
+    /// between name resolution and `lockForShare`, exactly where normal planning pins the storage:
+    /// once the lock is taken the resolved storage cannot be replaced underneath the query, so an
+    /// identity proven here is the identity that executes. Anything the caller did not validate -
+    /// a different UUID after a concurrent `DROP`/`CREATE` in an `Atomic` database, an unexpected
+    /// table, or a table function (which has no UUID and can never be a cached-plan leaf) - is
+    /// rejected with `INCORRECT_DATA`, which the query plan cache treats as a stale entry and
+    /// recovers from by re-planning. Note that in UUID-less databases the recorded UUID is
+    /// `Nil` for every table, so there the comparison only confirms the table name, exactly like
+    /// the validation that produced it.
+    if (expected_identities)
+    {
+        const auto & storage_id = storage->getStorageID();
+        auto it = expected_identities->find({storage_id.getDatabaseName(), storage_id.table_name});
+        if (it == expected_identities->end() || it->second.uuid != storage_id.uuid)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Table {} resolved to a storage that was not validated for this query plan",
+                storage->getStorageID().getNameForLogs());
+
+        /// The UUID pins the table object, but not its semantics: an in-place change
+        /// (`ALTER TABLE ... MODIFY COLUMN`, `ALTER ROW POLICY`) landing between the caller's
+        /// validation and this point keeps the UUID while the plan still bakes in the old schema
+        /// or row-policy filter. The read would then execute the stale plan over the snapshot
+        /// bound here. Re-check the proven semantics fingerprint against this exact snapshot -
+        /// the metadata the read executes with - and reject the plan on any drift, exactly like
+        /// an unexpected UUID.
+        if (computeQueryPlanCacheSemanticsFingerprint(
+                snapshot->metadata,
+                context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.table_name, RowPolicyFilterType::SELECT_FILTER),
+                context)
+            != it->second.semantics_fingerprint)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Table {} was altered between query plan validation and execution",
+                storage->getStorageID().getNameForLogs());
+    }
+
     auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     /// The `SelectQueryInfo` built above has no query: the step carries only a table name and the
@@ -276,18 +329,41 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         }
 
         InterpreterSelectQueryAnalyzer interpreter(wrapWithUnion(std::move(query)), analysis_context, options);
+        if (enclosing_storage_limits)
+            interpreter.addStorageLimits(*enclosing_storage_limits);
         reading_plan = std::move(interpreter).extractQueryPlan();
         reading_plan.addInterpreterContext(context);
         if (analysis_context != context)
             reading_plan.addInterpreterContext(analysis_context);
+
+        /// The interpreter applies the row policy of the table by itself; this filter repeats it on top
+        /// to keep the plan independent of that.
+        if (reading_from_table && reading_from_table->getRowLevelFilter() && reading_plan.isInitialized())
+        {
+            const auto & row_level_filter = *reading_from_table->getRowLevelFilter();
+            reading_plan.addStep(std::make_unique<FilterStep>(
+                reading_plan.getCurrentHeader(),
+                row_level_filter.actions.clone(),
+                row_level_filter.column_name,
+                row_level_filter.do_remove_column));
+        }
     }
     else
     {
         SelectQueryOptions options(QueryProcessingStage::FetchColumns);
-        auto storage_limits = std::make_shared<StorageLimitsList>();
+        auto storage_limits = enclosing_storage_limits ? std::make_shared<StorageLimitsList>(*enclosing_storage_limits)
+                                                       : std::make_shared<StorageLimitsList>();
         storage_limits->emplace_back(buildStorageLimits(*context, options));
         select_query_info.storage_limits = std::move(storage_limits);
         select_query_info.query = std::move(query);
+        /// The planner put the row policy here only for a storage that applies it inside the read (see
+        /// `ReadFromTableStep::getRowLevelFilter`), and the identity check above pins that very storage.
+        if (reading_from_table && reading_from_table->getRowLevelFilter())
+        {
+            const auto & row_level_filter = *reading_from_table->getRowLevelFilter();
+            select_query_info.row_level_filter = std::make_shared<FilterDAGInfo>(
+                FilterDAGInfo{row_level_filter.actions.clone(), row_level_filter.column_name, row_level_filter.do_remove_column});
+        }
 
         bool use_parallel_replicas = false;
         if (reading_from_table)
@@ -296,9 +372,39 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", use_parallel_replicas);
 
-        /// A direct read bypasses the planner, which checks `SELECT` on the columns.
-        if (storage_id_to_check)
+        /// A direct read bypasses the planner, which checks `SELECT` on the columns. A plan of the
+        /// query plan cache (`expected_identities` is passed) was checked already: by the planner when
+        /// it was built, and by `validateQueryPlanCacheEntry` on a hit, both with the columns the query
+        /// selects. The columns read here are the physical ones (the column behind an `ALIAS` column,
+        /// the column picked for `count`), and checking them would deny what the planner allows.
+        if (storage_id_to_check && !expected_identities)
             checkAccessRights(storage, *storage_id_to_check, snapshot, column_names, context);
+
+        const auto & settings = context->getSettingsRef();
+        const ReadFromTableStep::ReadShape read_shape = reading_from_table ? reading_from_table->getReadShape() : ReadFromTableStep::ReadShape{};
+
+        /// The same block size and number of streams as `PlannerJoinTree` chooses for the read.
+        const UInt64 max_block_size = read_shape.max_block_size ? read_shape.max_block_size : UInt64(settings[Setting::max_block_size]);
+        size_t max_streams = getEffectiveMaxThreads(*context);
+        const bool is_sync_remote = storage->isRemote() && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote]);
+        if (is_sync_remote)
+            max_streams = settings[Setting::max_distributed_connections];
+        if (read_shape.single_stream)
+            max_streams = 1;
+
+        if (max_streams > 1 && !is_sync_remote)
+        {
+            const double streams_with_ratio = static_cast<double>(max_streams) * static_cast<double>(settings[Setting::max_streams_to_max_threads_ratio]);
+            if (!canConvertTo<size_t>(streams_with_ratio))
+                throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
+                    "Exceeded limit for `max_streams` with `max_streams_to_max_threads_ratio`. "
+                    "Make sure that `max_streams * max_streams_to_max_threads_ratio` is in some reasonable boundaries, current value: {}",
+                    streams_with_ratio);
+            max_streams = static_cast<size_t>(streams_with_ratio);
+        }
+
+        if (max_streams == 0)
+            max_streams = 1;
 
         storage->read(
             reading_plan,
@@ -307,9 +413,8 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
             select_query_info,
             mutable_context,
             QueryProcessingStage::FetchColumns,
-            context->getSettingsRef()[Setting::max_block_size],
-            context->getSettingsRef()[Setting::max_threads]
-        );
+            max_block_size,
+            max_streams);
 
         /// Reads of a serialized plan bypass the planner, which records what a read accesses.
         if (context->hasQueryContext())
@@ -351,7 +456,8 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
     return std::move(nodes_and_resource.second);
 }
 
-void QueryPlan::resolveStorages(const ContextPtr & context)
+void QueryPlan::resolveStorages(
+    const ContextPtr & context, const ExpectedStorageIdentities * expected_identities, const StorageLimitsList * enclosing_storage_limits)
 {
     StackWithMemoryTracking<QueryPlan::Node *> stack;
     stack.push(getRootNode());
@@ -365,7 +471,7 @@ void QueryPlan::resolveStorages(const ContextPtr & context)
             for (const auto & set : delayed_creating_sets->getSets())
             {
                 auto * set_plan = set->getQueryPlan();
-                set_plan->resolveStorages(context);
+                set_plan->resolveStorages(context, expected_identities, enclosing_storage_limits);
                 /// The set-source plan is kept aside, so the contexts its resolved reads captured must be handed to
                 /// this plan for a fallback to reach them, as the planner does for the set sources it builds.
                 takeContextsFrom(*set_plan);
@@ -376,7 +482,7 @@ void QueryPlan::resolveStorages(const ContextPtr & context)
             stack.push(child);
 
         if (node->children.empty())
-            addResources(replaceReadingFromTable(*node, nodes, context));
+            addResources(replaceReadingFromTable(*node, nodes, context, expected_identities, enclosing_storage_limits));
     }
 }
 

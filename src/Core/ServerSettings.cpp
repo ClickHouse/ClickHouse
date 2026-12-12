@@ -32,6 +32,7 @@
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
+#include <Interpreters/Cache/QueryPlanCache.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #if USE_AVRO
 #    include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
@@ -2319,6 +2320,8 @@ Configured as `named_collections_storage.type` (`<named_collections_storage><typ
     DECLARE(UInt64, query_cache_max_entries, 1024, R"(The maximum number of SELECT query results stored in the cache.)", 0, "query_cache.max_entries") \
     DECLARE(UInt64, query_cache_max_entry_size_in_bytes, 1048576, R"(The maximum size in bytes SELECT query results may have to be saved in the cache.)", 0, "query_cache.max_entry_size_in_bytes") \
     DECLARE(UInt64, query_cache_max_entry_size_in_rows, 30000000, R"(The maximum number of rows SELECT query results may have to be saved in the cache.)", 0, "query_cache.max_entry_size_in_rows") \
+    DECLARE(UInt64, query_plan_cache_max_size_in_bytes, 536870912, R"(The maximum size of the query plan cache in bytes. 0 means the query plan cache is disabled.)", 0, "query_plan_cache.max_size_in_bytes") \
+    DECLARE(UInt64, query_plan_cache_max_entries, 1024, R"(The maximum number of query plans stored in the cache. 0 means the query plan cache is disabled.)", 0, "query_plan_cache.max_entries") \
     DECLARE(String, logger_level, "trace", R"(Log level. Acceptable values: `<none>` (turn logging off), `<fatal>`, `<critical>`, `<error>`, `<warning>`, `<notice>`, `<information>`, `<debug>`, `<trace>`, `<test>`.)", 0, "logger.level") \
     DECLARE(String, logger_log, "", R"(The path to the log file.)", 0, "logger.log") \
     DECLARE(String, logger_errorlog, "", R"(The path to the error log file.)", 0, "logger.errorlog") \
@@ -4033,6 +4036,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     auto cache_max_count = [](const auto & cache) { return std::to_string(cache ? cache->maxCount() : 0); };
     const auto query_result_cache = context->getQueryResultCache();
     const auto ai_call_result_cache = context->getAICallResultCache();
+    const auto query_plan_cache = context->getQueryPlanCache();
 
     ChangeableSettingsMap changeable_settings
         = {
@@ -4128,6 +4132,8 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"query_cache_max_size_in_bytes", {cache_max_size(query_result_cache), ChangeableWithoutRestart::Yes}},
             {"query_cache_max_entries", {cache_max_count(query_result_cache), ChangeableWithoutRestart::Yes}},
             {"query_cache_max_entry_size_in_bytes", {std::to_string(query_result_cache ? query_result_cache->maxEntrySizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
+            {"query_plan_cache_max_size_in_bytes", {cache_max_size(query_plan_cache), ChangeableWithoutRestart::Yes}},
+            {"query_plan_cache_max_entries", {cache_max_count(query_plan_cache), ChangeableWithoutRestart::Yes}},
             {"point_in_polygon_cache_size", {std::to_string(CurrentMetrics::get(CurrentMetrics::PointInPolygonCacheSizeLimit)), ChangeableWithoutRestart::Yes}},
             {"unique_key_bitmap_cache_size_bytes",
                 {std::to_string(context->getDeleteBitmapCache() ? context->getDeleteBitmapCache()->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},

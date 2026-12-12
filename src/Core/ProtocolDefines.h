@@ -175,6 +175,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
+/// Version 22 also adds version 1 of the `ReadFromTable` step, which carries the row-level filter of a plan built for
+/// the query plan cache. A peer below it receives version 0, and a step with such a filter is not sent to it.
 ///
 /// Rules for this version:
 /// - Bump it at most once per release: the first change in a release that needs it bumps it, later changes
@@ -295,6 +297,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_ME
 /// `max_bytes_before_external_limit_by` and `max_bytes_ratio_before_external_limit_by` plan settings
 /// and the input-order flag. Gates writing the settings in `LimitByStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_LIMIT_BY = 22;
+/// First global query-plan version that writes version 1 of `ReadFromTable`, which carries the row-level filter
+/// of a plan built for the query plan cache. Below it, a `ReadFromTable` step with a row-level filter is refused
+/// rather than sent without the filter.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_ROW_LEVEL_FILTER = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY = 21;
 /// First query-plan serialization version that carries the `hash_join_layout` plan setting. Gates writing it in
 /// `JoinSettings::updatePlanSettings`.

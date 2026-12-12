@@ -1,0 +1,6 @@
+06065_limit_off	0	1	8192
+06065_ratio_off	0	8	1000000
+06065_limit_miss	0	1	8192
+06065_limit_hit	1	1	8192
+06065_ratio_miss	0	8	1000000
+06065_ratio_hit	1	8	1000000

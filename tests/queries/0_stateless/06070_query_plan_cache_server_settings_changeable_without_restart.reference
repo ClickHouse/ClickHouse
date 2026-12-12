@@ -1,0 +1,2 @@
+query_plan_cache.max_entries	Yes
+query_plan_cache.max_size_in_bytes	Yes
