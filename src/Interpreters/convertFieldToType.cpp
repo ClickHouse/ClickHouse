@@ -640,6 +640,9 @@ bool hintIsSameType(const IDataType & hint, const IDataType & type)
 {
     if (!hint.equals(type))
         return false;
+    /// A `Bool` column can hold a raw byte (`reinterpret`), so even identical `Bool` types go through the conversion.
+    if (type.getName().contains("Bool"))
+        return false;
     /// A container hides the custom names of its elements (`Array(Bool)` vs `Array(UInt8)`), so compare the full names.
     if (type.isNullable() || type.lowCardinality() || WhichDataType(type).isArray() || WhichDataType(type).isTuple()
         || WhichDataType(type).isMap())
@@ -803,7 +806,16 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// A non-strict caller stores the value, so apply `date_time_overflow_behavior` as `CAST` does
         /// instead of letting the `UInt32` storage wrap the timestamp silently.
         if (!strict && !seconds_representable_as_datetime(timestamp))
+        {
+            /// `Saturate` clamps the day number first, as `ToDateTimeImpl` does.
+            if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
+            {
+                const Int32 day_num = std::clamp<Int32>(src.safeGet<Int32>(), 0, MAX_DATETIME_DAY_NUM);
+                const auto & time_zone = static_cast<const DataTypeDateTime &>(type).getTimeZone();
+                return static_cast<UInt64>(std::max<Int64>(time_zone.fromDayNum(ExtendedDayNum(day_num)), 0));
+            }
             return seconds_to_datetime(timestamp);
+        }
         return timestamp;
     }
     if (which_type.isDateTime64() && which_from_type.isDate())

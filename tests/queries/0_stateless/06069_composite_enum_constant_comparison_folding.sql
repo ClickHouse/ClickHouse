@@ -44,9 +44,23 @@ SELECT toUInt8(t.1[1]), t.1[1] = true FROM values('t Tuple(Array(Bool), UInt16)'
 -- A wrapped timestamp is not stored silently when the overflow behavior is `throw`.
 CREATE TABLE t_wrapped_ts (a Array(DateTime('UTC'))) ENGINE = Memory;
 INSERT INTO t_wrapped_ts SETTINGS input_format_values_deduce_templates_of_expressions = 0, date_time_overflow_behavior = 'throw'
-VALUES ([toDate32('2106-02-08')]); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+VALUES ([toDate32('2106-02-08')]); -- { clientError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT count() FROM t_wrapped_ts;
 DROP TABLE t_wrapped_ts;
 
 -- A custom-named element type is not treated as `Bool` just because both have custom names.
 SELECT toUInt8(t.1), t.1 = true FROM values('t Tuple(Bool, UInt16)', (CAST(2 AS SimpleAggregateFunction(max, UInt8)), toUInt8(1)));
+
+-- A saturated Date32 element is stored as by `CAST`.
+CREATE TABLE t_saturated_ts (a Array(DateTime('UTC'))) ENGINE = Memory;
+INSERT INTO t_saturated_ts SETTINGS input_format_values_deduce_templates_of_expressions = 0, date_time_overflow_behavior = 'saturate'
+VALUES ([toDate32('2106-02-08')]);
+SELECT a FROM t_saturated_ts;
+DROP TABLE t_saturated_ts;
+
+-- A raw Bool byte is normalized on the direct VALUES path, also in a nested Array.
+CREATE TABLE t_raw_bool (a Tuple(Bool, UInt16), b Tuple(Array(Bool), UInt16)) ENGINE = Memory;
+INSERT INTO t_raw_bool SETTINGS input_format_values_deduce_templates_of_expressions = 0
+VALUES ((reinterpret(toUInt8(2), 'Bool'), toUInt8(1)), ([reinterpret(toUInt8(2), 'Bool')], toUInt8(1)));
+SELECT toUInt8(a.1), a.1 = true, toUInt8(b.1[1]), b.1[1] = true FROM t_raw_bool;
+DROP TABLE t_raw_bool;
