@@ -362,12 +362,6 @@ namespace Net
         /// This method should only be called if the request contains
         /// a "Expect: 100-continue" header.
 
-        bool receiveEarlyResponse(HTTPResponse & response);
-        /// After sending the request failed, drops the rest of it and reads the final response header
-        /// the server has already sent, skipping interim `1xx` responses. Returns false and closes the
-        /// connection when the header cannot be read or is `101 Switching Protocols`. If true,
-        /// receiveResponse() must be called with the same response.
-
         virtual void flushRequest();
         /// Flushes the request stream.
         ///
@@ -411,6 +405,7 @@ namespace Net
         int write(const char * buffer, std::streamsize length);
         /// Tries to re-connect if keep-alive is on.
 
+        std::string originScheme() const;
         virtual std::string proxyRequestPrefix() const;
         /// Returns the prefix prepended to the URI for proxy requests
         /// (e.g., "http://myhost.com").

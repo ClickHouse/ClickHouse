@@ -7,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnConst.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/iota.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Core/Range.h>
 #include <DataTypes/DataTypeArray.h>
@@ -33,7 +34,6 @@
 #include <Access/Common/AccessFlags.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
-#include <numeric>
 
 namespace DB
 {
@@ -169,7 +169,7 @@ private:
             const size_t block_end = std::min(end_rank, (block_idx + 1) * block_size);
 
             block_local_ranks.resize(block_end - rank);
-            std::iota(block_local_ranks.begin(), block_local_ranks.end(), static_cast<UInt32>(rank % block_size));
+            iota(block_local_ranks.data(), block_local_ranks.size(), static_cast<UInt32>(rank % block_size));
 
             in.seek(static_cast<off_t>(positions_directory.block_offsets[block_idx]), SEEK_SET);
             TextIndexBlockedPositionsCodec::decodeBlock(in, positions_directory, block_idx, block_local_ranks, position_offsets, positions, positions_scratch);
@@ -575,7 +575,7 @@ private:
     void computeMatchingBlocks()
     {
         size_t num_blocks = index_header.sparse_index.size();
-        auto string_type = std::make_shared<DataTypeString>();
+        auto string_type = make_intrusive<DataTypeString>();
         DataTypes key_types = {string_type};
 
         /// FieldRef can reference a column cell by pointer, avoiding string copies.
@@ -672,7 +672,7 @@ void ReadFromMergeTreeTextIndex::applyFilters(ActionDAGNodes added_filter_nodes)
     {
         Block block_to_filter
         {
-            { {}, std::make_shared<DataTypeString>(), StorageMergeTreeTextIndex::part_name_column.name },
+            { {}, make_intrusive<DataTypeString>(), StorageMergeTreeTextIndex::part_name_column.name },
         };
 
         auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);
@@ -683,7 +683,7 @@ void ReadFromMergeTreeTextIndex::applyFilters(ActionDAGNodes added_filter_nodes)
         /// whose token range does not match the filter.
         ActionsDAGWithInversionPushDown inverted_dag(filter_actions_dag->getOutputs().at(0), context, /* boolean_context */ true);
 
-        auto token_column = ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "token");
+        auto token_column = ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "token");
         auto key_expr = std::make_shared<ExpressionActions>(ActionsDAG({token_column}));
         auto key_condition = std::make_shared<KeyCondition>(inverted_dag, context, Names{"token"}, key_expr);
 
@@ -733,7 +733,7 @@ void ReadFromMergeTreeTextIndex::initializePipeline(QueryPipelineBuilder & pipel
     pipeline.init(std::move(pipe));
 }
 
-const ColumnWithTypeAndName StorageMergeTreeTextIndex::part_name_column{std::make_shared<DataTypeString>(), "part_name"};
+const ColumnWithTypeAndName StorageMergeTreeTextIndex::part_name_column{make_intrusive<DataTypeString>(), "part_name"};
 
 StorageMergeTreeTextIndex::StorageMergeTreeTextIndex(
     const StorageID & table_id_,
@@ -758,17 +758,17 @@ StorageMergeTreeTextIndex::StorageMergeTreeTextIndex(
 VirtualColumnsDescription StorageMergeTreeTextIndex::createVirtuals(const MergeTreeIndexText & text_index)
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
 
     desc.addEphemeral("row_id",
-        std::make_shared<DataTypeUInt32>(),
+        make_intrusive<DataTypeUInt32>(),
         "Number of the row in the data part from the posting list of the token", VirtualsMaterializationPlace::Reader);
 
     if (text_index.params.enable_positions)
     {
         desc.addEphemeral("positions",
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt32>()),
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt32>()),
             "Positions of the token in the row", VirtualsMaterializationPlace::Reader);
     }
 
