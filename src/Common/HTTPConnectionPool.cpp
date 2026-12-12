@@ -1647,6 +1647,22 @@ public:
         }
     }
 
+    [[nodiscard]] HTTPConnectionPools::Limits getLimits(HTTPConnectionGroupType type) const
+    {
+        /// ConnectionGroup has its own mutex, no need for Impl::mutex here.
+        switch (type)
+        {
+            case HTTPConnectionGroupType::DISK:
+                return disk_group->getLimits();
+            case HTTPConnectionGroupType::STORAGE:
+                return storage_group->getLimits();
+            case HTTPConnectionGroupType::HTTP:
+                return http_group->getLimits();
+            case HTTPConnectionGroupType::AMBER:
+                return amber_group->getLimits();
+        }
+    }
+
     void dropCache()
     {
         /// The pools and their stored connections are destroyed after `mutex` is released.
@@ -1856,6 +1872,11 @@ HTTPConnectionPools::SocketBufferSizes HTTPConnectionPools::getSocketBufferSizes
 bool HTTPConnectionPools::isSoftLimitReached(HTTPConnectionGroupType type) const
 {
     return impl->isSoftLimitReached(type);
+}
+
+HTTPConnectionPools::Limits HTTPConnectionPools::getLimits(HTTPConnectionGroupType type) const
+{
+    return impl->getLimits(type);
 }
 
 void HTTPConnectionPools::dropCache()
