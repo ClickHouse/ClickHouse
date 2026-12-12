@@ -1,0 +1,20 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <create_query>CREATE TABLE byte_prefix (s String, v UInt32) ENGINE = MergeTree ORDER BY s</create_query>
+    <fill_query>
+        INSERT INTO byte_prefix
+        SELECT concat(char(97 + intDiv(number, 100000)), '_', leftPad(toString(number), 8, '0'), '_test'), intHash32(number)
+        FROM numbers(2000000)
+    </fill_query>
+
+    <query>SELECT sum(v) FROM byte_prefix WHERE left(s, 2) = 't_'</query>
+    <query>SELECT sum(v) FROM byte_prefix WHERE substring(s, 1, 2) = 't_'</query>
+    <query>SELECT sum(v) FROM byte_prefix WHERE position(s, 't_') = 1</query>
+
+    <drop_query>DROP TABLE byte_prefix</drop_query>
+</test>
