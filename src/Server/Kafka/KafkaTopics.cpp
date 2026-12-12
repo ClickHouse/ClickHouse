@@ -13,6 +13,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Common/ThreadStatus.h>
+#include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
@@ -57,7 +58,6 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <mutex>
-#include <numeric>
 
 
 namespace DB
@@ -916,7 +916,7 @@ void produce(
         if (topic.format.empty())
         {
             row_records.resize(batch.records.size());
-            std::iota(row_records.begin(), row_records.end(), 0);
+            iota(row_records.data(), row_records.size(), size_t(0));
         }
         else
         {
