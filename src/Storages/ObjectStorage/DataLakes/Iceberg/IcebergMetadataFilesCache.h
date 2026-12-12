@@ -69,6 +69,8 @@ struct ManifestFileCacheKey
     Iceberg::PartitionFieldSummaries partition_summaries;
     Int64 live_files_count;
     std::optional<UInt64> first_row_id;
+    /// All entries of the manifest, deleted ones included; -1 if unknown.
+    Int64 entries_count = -1;
 };
 
 using ManifestFileCacheKeys = std::vector<ManifestFileCacheKey>;
