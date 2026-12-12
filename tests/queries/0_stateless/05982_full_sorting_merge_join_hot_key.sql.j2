@@ -1,0 +1,80 @@
+-- A key with many rows on one side of an `ALL` `full_sorting_merge` join and few on the other: the rows of the large
+-- side are joined and released block by block instead of all being kept until the key ends.
+
+SET join_algorithm = 'full_sorting_merge';
+SET max_block_size = 8192;
+SET max_threads = 1;
+SET optimize_read_in_order = 1;
+SET optimize_sorting_by_input_stream_properties = 1;
+SET force_primary_key_reverse_order = 0;
+SET query_plan_join_swap_table = 'false';
+SET query_plan_optimize_join_order_limit = 0;
+SET query_plan_optimize_join_order_randomize = 0;
+SET query_plan_join_shard_by_pk_ranges = 0;
+SET enable_join_runtime_filters = 0;
+SET use_uncompressed_cache = 0;
+SET use_columns_cache = 0;
+SET join_use_nulls = 0;
+-- `length(payload)` must read the column itself, not only its `size` subcolumn.
+SET optimize_functions_to_subcolumns = 0;
+-- With `LIMIT`, `payload` must be read before the join, not only for the returned rows.
+SET query_plan_optimize_lazy_materialization = 0;
+
+DROP TABLE IF EXISTS fsm_hot;
+DROP TABLE IF EXISTS fsm_keys;
+CREATE TABLE fsm_hot (k UInt64, i UInt64, payload String) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
+CREATE TABLE fsm_keys (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
+INSERT INTO fsm_hot SELECT if(number < 1000000, 1, number), number, repeat('x', 128) FROM numbers(1000100);
+INSERT INTO fsm_keys SELECT number, number FROM numbers(1000);
+
+-- The large side is the left input, then the right one.
+SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_hot AS h ALL INNER JOIN fsm_keys AS k ON h.k = k.k SETTINGS max_memory_usage = 50000000;
+SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_hot AS h ALL LEFT JOIN fsm_keys AS k ON h.k = k.k SETTINGS max_memory_usage = 50000000;
+SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_keys AS k ALL RIGHT JOIN fsm_hot AS h ON k.k = h.k SETTINGS max_memory_usage = 50000000;
+
+-- The other side has few rows of the key, but one per block: it is read to its end before the large side.
+SELECT length(h.payload), s.i % 8192 FROM fsm_hot AS h ALL INNER JOIN (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ON h.k = s.k LIMIT 1 SETTINGS max_memory_usage = 50000000;
+
+-- One row of the key on one side and one row per block on the other: the joined rows are still returned in one block.
+-- Parallel replicas would split the rows of the key between the replicas.
+SELECT max(blockSize()), count() FROM (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ALL INNER JOIN fsm_keys AS k ON s.k = k.k SETTINGS enable_parallel_replicas = 0;
+SELECT max(blockSize()), count() FROM fsm_keys AS k ALL INNER JOIN (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ON k.k = s.k SETTINGS enable_parallel_replicas = 0;
+
+DROP TABLE fsm_hot;
+DROP TABLE fsm_keys;
+
+-- The left side has the key in several blocks: the right rows are kept, so the copies of a wide right row are spread
+-- over the output blocks as before, one block per left block.
+DROP TABLE IF EXISTS fsm_narrow;
+DROP TABLE IF EXISTS fsm_wide;
+CREATE TABLE fsm_narrow (k UInt64, i UInt64) ENGINE = MergeTree ORDER BY (k, i)
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
+CREATE TABLE fsm_wide (k UInt64, i UInt64, payload String) ENGINE = MergeTree ORDER BY (k, i)
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
+INSERT INTO fsm_narrow SELECT 1, number FROM numbers(1024);
+INSERT INTO fsm_wide SELECT 1, number, repeat('x', if(number = 512, 262144, 1)) FROM numbers(513);
+SELECT count(), sum(length(w.payload)) FROM (SELECT k, i FROM fsm_narrow WHERE i % 256 < 16) AS n
+ALL INNER JOIN fsm_wide AS w ON n.k = w.k
+SETTINGS max_block_size = 256, max_memory_usage = 25000000;
+DROP TABLE fsm_narrow;
+DROP TABLE fsm_wide;
+
+DROP TABLE IF EXISTS fsm_l;
+DROP TABLE IF EXISTS fsm_r;
+CREATE TABLE fsm_l (k UInt64, i UInt64) ENGINE = Memory;
+CREATE TABLE fsm_r (k UInt64, i UInt64) ENGINE = Memory;
+-- Rows per key, left: 1 x1, 2 x3, 5 x4, 6 x12, 7 x1, 9 x2; right: 0 x1, 2 x1, 5 x12, 6 x4, 7 x3, 8 x1.
+INSERT INTO fsm_l SELECT k, rowNumberInAllBlocks() FROM (SELECT arrayJoin([1, 2, 2, 2, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 9, 9]) AS k);
+INSERT INTO fsm_r SELECT k, rowNumberInAllBlocks() FROM (SELECT arrayJoin([0, 2, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 8]) AS k);
+
+{% for kind in ['INNER', 'LEFT', 'RIGHT', 'FULL'] -%}
+SELECT '{{ kind }}', 'hash', count(), sum(cityHash64(l.k, l.i, r.k, r.i)) FROM fsm_l AS l ALL {{ kind }} JOIN fsm_r AS r ON l.k = r.k SETTINGS join_algorithm = 'hash';
+{% for block_size in [1, 2, 3, 5] -%}
+SELECT '{{ kind }}', {{ block_size }}, count(), sum(cityHash64(l.k, l.i, r.k, r.i)) FROM fsm_l AS l ALL {{ kind }} JOIN fsm_r AS r ON l.k = r.k SETTINGS max_block_size = {{ block_size }};
+{% endfor -%}
+{% endfor -%}
+
+DROP TABLE fsm_l;
+DROP TABLE fsm_r;
