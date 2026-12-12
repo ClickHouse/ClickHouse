@@ -325,6 +325,8 @@ public:
 
     bool isKilled() const { return is_killed; }
 
+    OverflowMode getTimeoutOverflowMode() const { return overflow_mode; }
+
     /// Returns the reason `cancelQuery` was called with, or `UNDEFINED` if the query has not been cancelled.
     /// Always returns `UNDEFINED` when `isKilled` is false, so consult `isKilled` first.
     CancelReason getCancelReason() const;
