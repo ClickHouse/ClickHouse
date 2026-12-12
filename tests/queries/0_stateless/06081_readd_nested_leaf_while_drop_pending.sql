@@ -24,3 +24,24 @@ ALTER TABLE t_readd_nested DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT 'after it materialized', id, x, `n.a`, `n.d`, c FROM t_readd_nested;
 
 DROP TABLE t_readd_nested;
+
+-- A leaf holding a tuple with an array has a second, private level of sizes: it must read as defaults too.
+DROP TABLE IF EXISTS t_readd_nested_tuple;
+CREATE TABLE t_readd_nested_tuple (id UInt64, `n.a` Array(String), `n.d` Array(Tuple(s String, a Array(UInt64))))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_readd_nested_tuple VALUES (1, ['a', 'b'], [('old1', [1, 2]), ('old2', [3])]);
+
+SYSTEM STOP MERGES t_readd_nested_tuple;
+ALTER TABLE t_readd_nested_tuple DROP COLUMN `n.d` SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_readd_nested_tuple ADD COLUMN `n.d` Array(Tuple(s String, a Array(UInt64)));
+
+SELECT 'tuple, while the drop is pending', `n.a`, `n.d` FROM t_readd_nested_tuple;
+SELECT 'tuple, no sibling is read', `n.d` FROM t_readd_nested_tuple;
+
+SYSTEM START MERGES t_readd_nested_tuple;
+ALTER TABLE t_readd_nested_tuple DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'tuple, after it materialized', `n.a`, `n.d` FROM t_readd_nested_tuple;
+
+DROP TABLE t_readd_nested_tuple;

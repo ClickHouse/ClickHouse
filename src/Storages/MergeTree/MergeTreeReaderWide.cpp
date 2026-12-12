@@ -1079,8 +1079,16 @@ void MergeTreeReaderWide::addStreams(
         }
 
         auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
-        if (offsets_only && (substream_path.empty() || substream_path.back().type != ISerialization::Substream::ArraySizes))
-            stream_name.reset();
+        /// Only the outermost sizes are shared with the sibling members of the `Nested`. The sizes nested deeper
+        /// (an array inside a tuple or an array) belong to the dropped leaf and must not be read.
+        if (offsets_only)
+        {
+            bool is_outer_sizes = !substream_path.empty() && substream_path.back().type == ISerialization::Substream::ArraySizes
+                && std::none_of(substream_path.begin(), substream_path.end(),
+                    [](const auto & elem) { return elem.type == ISerialization::Substream::ArrayElements; });
+            if (!is_outer_sizes)
+                stream_name.reset();
+        }
 
         /// Resolved for the callbacks of `readData` whether the part has the file or not: a missing file is an answer too.
         /// A stream shared by several substreams of the column is enumerated more than once and resolved the same.
