@@ -22,6 +22,7 @@ struct LiteralTokenMap;
 struct FailedKeywordReadings;
 struct FailedSubqueryReadings;
 struct FailedLiteralReadings;
+struct FailedDataTypeReadings;
 
 namespace ErrorCodes
 {
@@ -100,6 +101,9 @@ struct Expected
 
     /// Opening brackets where reading a literal failed in this parse; copies share it.
     std::shared_ptr<FailedLiteralReadings> failed_literal_readings;
+
+    /// Positions where reading a data type for a cast failed in this parse; copies share it.
+    std::shared_ptr<FailedDataTypeReadings> failed_data_type_readings;
 
     /// 'description' should be statically allocated string.
     ALWAYS_INLINE void add(const char * current_pos, const char * description)
