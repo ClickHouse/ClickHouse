@@ -13,3 +13,11 @@ SELECT count(), sum(cityHash64(k, x, payload)) FROM (SELECT k, x, payload FROM a
 SELECT count(), sum(cityHash64(k, x, payload)) FROM (SELECT k, x, payload FROM array_join_runs ARRAY JOIN arr AS x ORDER BY k, x LIMIT 50000) SETTINGS enable_lazy_columns_replication = 0, max_block_size = 333;
 
 DROP TABLE array_join_runs;
+
+-- More than 255 destination rows in runs of two: the type of the indexes is widened while runs are inserted.
+DROP TABLE IF EXISTS array_join_runs_wide;
+CREATE TABLE array_join_runs_wide (k UInt64, a Array(UInt8), b Array(UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO array_join_runs_wide SELECT number, [0, 1], [0, 1] FROM numbers(3000);
+SELECT count(), sum(k + x + y) FROM array_join_runs_wide ARRAY JOIN a AS x ARRAY JOIN b AS y SETTINGS enable_lazy_columns_replication = 1, max_block_size = 4096, max_threads = 1;
+SELECT count(), sum(k + x + y) FROM array_join_runs_wide ARRAY JOIN a AS x ARRAY JOIN b AS y SETTINGS enable_lazy_columns_replication = 0, max_block_size = 4096, max_threads = 1;
+DROP TABLE array_join_runs_wide;
