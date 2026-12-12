@@ -183,7 +183,8 @@ REVOKE NAMED COLLECTION ADMIN ON *.* FROM ${U_SA2};
 REVOKE ACCESS MANAGEMENT ON *.* FROM ${U_SA3};
 CREATE USER ${U_SA4} NOT IDENTIFIED;"
 # The grants of a stored user are reloaded from their SQL text.
-http_query "SHOW GRANTS FOR ${U_SA1}" | sed "s/ TO ${U_SA1} / TO ${U_SA4} /; s/$/;/" | $CLICKHOUSE_CLIENT
+http_query "SHOW GRANTS FOR ${U_SA1}" | sed "s/${U_SA1}/${U_SA4}/g; s/$/;/" | $CLICKHOUSE_CLIENT
+http_query_as "${U_SA4}" "CHECK GRANT SHOW NAMED COLLECTIONS SECRETS ON *"
 for n in 1 2 4; do
     u="u_sa${n}_${DB}"
     as_user "$u" "CREATE HANDLER h18a${n}_${DB} URL '/${DB}/h18a${n}' AS SELECT * FROM ${DB}.t WHERE id = {id:UInt32}"
