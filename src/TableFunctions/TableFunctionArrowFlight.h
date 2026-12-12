@@ -25,13 +25,14 @@ private:
         bool is_insert_query) const override;
 
     const char * getStorageEngineName() const override { return "ArrowFlight"; }
-    std::string_view getFunctionURI() const override { return config.host; }
+    std::string_view getFunctionURI() const override { return target; }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
     StorageArrowFlight::Configuration config;
     std::shared_ptr<ArrowFlightConnection> connection;
+    String target;
 };
 
 }

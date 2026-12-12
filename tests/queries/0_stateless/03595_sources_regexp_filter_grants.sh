@@ -58,3 +58,55 @@ echo '--invalid regexp--'
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP USER IF EXISTS $user1, $user2;
 EOF
+
+# arrowFlight is matched against `host:port` as written, 8815 when the port is omitted; a target with other characters
+# matches no filter. The ports are closed: a query the grant allows fails to connect instead of with ACCESS_DENIED.
+reader="user03595_reader_${CLICKHOUSE_DATABASE}_$RANDOM"
+default_port="user03595_default_port_${CLICKHOUSE_DATABASE}_$RANDOM"
+writer="user03595_writer_${CLICKHOUSE_DATABASE}_$RANDOM"
+wide="user03595_wide_${CLICKHOUSE_DATABASE}_$RANDOM"
+v6="user03595_v6_${CLICKHOUSE_DATABASE}_$RANDOM"
+nc="nc03595_${CLICKHOUSE_DATABASE}"
+
+function is_denied()
+{
+    ${CLICKHOUSE_CLIENT} --user "$1" --query "$2" 2>&1 | grep -q "ACCESS_DENIED" && echo "denied" || echo "not denied"
+}
+
+${CLICKHOUSE_CLIENT} <<EOF
+DROP USER IF EXISTS $reader, $default_port, $writer, $wide, $v6;
+DROP NAMED COLLECTION IF EXISTS $nc;
+CREATE USER $reader;
+CREATE USER $default_port;
+CREATE USER $writer;
+CREATE USER $wide;
+CREATE USER $v6;
+GRANT CREATE TEMPORARY TABLE ON *.* TO $reader, $default_port, $writer, $wide, $v6;
+GRANT READ ON ARROW_FLIGHT('localhost(:56789)?') TO $reader;
+GRANT READ ON ARROW_FLIGHT('localhost:8815') TO $default_port;
+GRANT WRITE ON ARROW_FLIGHT('localhost(:56789)?') TO $writer;
+GRANT READ ON ARROW_FLIGHT TO $writer;
+GRANT READ ON ARROW_FLIGHT('.*:56789') TO $wide;
+GRANT READ ON ARROW_FLIGHT('[[]::1[]]:56789') TO $v6;
+CREATE NAMED COLLECTION $nc AS host = 'localhost', port = 56790, dataset = 'ds', use_basic_authentication = false;
+GRANT NAMED COLLECTION ON $nc TO $reader;
+EOF
+
+echo '--arrowFlight endpoint--'
+is_denied "$reader" "SELECT * FROM arrowFlight('localhost:56789', 'ds')"
+is_denied "$reader" "SELECT * FROM arrowFlight('localhost:56790', 'ds')"
+is_denied "$reader" "SELECT * FROM arrowFlight('127.0.0.1:56789', 'ds')"
+is_denied "$reader" "SELECT * FROM arrowFlight($nc)"
+is_denied "$default_port" "SELECT * FROM arrowFlight('localhost', 'ds')"
+is_denied "$writer" "INSERT INTO FUNCTION arrowFlight('localhost:56789', 'ds') SELECT 1"
+is_denied "$writer" "INSERT INTO FUNCTION arrowFlight('localhost:56790', 'ds') SELECT 1"
+is_denied "$wide" "SELECT * FROM arrowFlight('localhost:56789', 'ds')"
+is_denied "$wide" "SELECT * FROM arrowFlight('localhost?x:56789', 'ds')"
+is_denied "$wide" "DESCRIBE TABLE arrowFlight('localhost%00.x:56789', 'ds')"
+is_denied "$v6" "SELECT * FROM arrowFlight('[::1]:56789', 'ds')"
+is_denied "$v6" "SELECT * FROM arrowFlight('[::1]:56790', 'ds')"
+
+${CLICKHOUSE_CLIENT} <<EOF
+DROP USER IF EXISTS $reader, $default_port, $writer, $wide, $v6;
+DROP NAMED COLLECTION IF EXISTS $nc;
+EOF

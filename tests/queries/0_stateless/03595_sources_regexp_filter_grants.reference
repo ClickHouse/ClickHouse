@@ -11,3 +11,16 @@ OK
 --invalid regexp--
 OK
 OK
+--arrowFlight endpoint--
+not denied
+denied
+denied
+denied
+not denied
+not denied
+denied
+not denied
+denied
+denied
+not denied
+denied
