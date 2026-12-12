@@ -148,6 +148,7 @@ FillingRow::FillingRow(const SortDescription & sort_description_)
     row.resize(sort_description.size());
     checked_walk_cursor.resize(sort_description.size());
     checked_walk_constraint.resize(sort_description.size());
+    constraint_is_stalled_border.resize(sort_description.size());
 
     constraints.reserve(sort_description.size());
     for (size_t i = 0; i < size(); ++i)
@@ -390,8 +391,8 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
         if (constraints[i].isNull())
             continue;
 
-        /// A NaN border generates nothing, see the comment at the same check above.
-        if (constraints[i].isNaN())
+        /// A NaN border, or a STALENESS border that does not advance the value it was derived from, generates nothing.
+        if (constraints[i].isNaN() || constraint_is_stalled_border[i])
             continue;
 
         Field next_value = row[i];
@@ -438,6 +439,11 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
 
     if ((next_original_row[pos].isNaN() || next_original_row[pos].isInf())
         && (constraints[pos].isNull() || !less(constraints[pos], next_original_row[pos], getDirection(pos))))
+        return false;
+
+    /// Neither does it reach a STALENESS border that does not advance its value, unless the next value comes first.
+    if (constraint_is_stalled_border[pos]
+        && (next_original_row[pos].isNull() || less(constraints[pos], next_original_row[pos], getDirection(pos))))
         return false;
 
     auto next_value = row[pos];
@@ -643,6 +649,7 @@ void FillingRow::updateConstraintsWithStalenessRow(const Columns& base_row, size
             }
 
             constraints[i] = findBorder(descr.fill_to, staleness_border, direction);
+            constraint_is_stalled_border[i] = equals(staleness_border, base_value) && equals(constraints[i], staleness_border);
         }
     }
 }
