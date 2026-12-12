@@ -324,8 +324,9 @@ std::unique_ptr<ReadBufferFromFileBase> SFTPObjectStorage::readObject( /// NOLIN
         object.remote_path,
         patchSettings(read_settings),
         use_external_buffer,
-        /// `bytes_size` is a sentinel when the size is not known. Then it is requested from the server.
-        (object.bytes_size && object.bytes_size != StoredObject::UnknownSize) ? std::optional<size_t>(object.bytes_size) : std::nullopt);
+        /// `bytes_size` is `UnknownSize` when the size is not known. Then it is requested from the server.
+        /// A known size of zero is kept: the file is read only up to its size at discovery, even if it has grown since.
+        object.bytes_size != StoredObject::UnknownSize ? std::optional<size_t>(object.bytes_size) : std::nullopt);
 }
 
 std::optional<ObjectMetadata> SFTPObjectStorage::tryGetObjectMetadata(const std::string & path, bool) const
