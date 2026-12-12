@@ -310,8 +310,9 @@ def rewrite_create(query, table_engine, test_name, rewritten_tables=()):
 
 def format_one_line(binary, query):
     """`query` in the canonical one-line format of `clickhouse format`."""
+    # The formatted statement is run, so it keeps its credentials (`--show_secrets`).
     result = subprocess.run(
-        [binary, "format", "--oneline"],
+        [binary, "format", "--oneline", "--show_secrets"],
         input=query,
         capture_output=True,
         text=True,
@@ -353,25 +354,34 @@ def _setting_value_end(s, start):
 
 SETTING_NAME = re.compile(r"\w+")
 
-# The statements that store a query instead of running it. The clauses of the
-# stored query apply to the queries that read the view, the measured ones too.
-STORED_QUERY = re.compile(r"CREATE (?:OR REPLACE )?(?:MATERIALIZED )?VIEW |ALTER TABLE \S+ \(MODIFY QUERY ")
+CREATE_TABLE = re.compile(r"CREATE (?:OR REPLACE )?(?:TEMPORARY )?TABLE ")
+
+
+def _fills_table(query):
+    """Whether a statement in the canonical one-line format runs a query that writes
+    rows into a table: an `INSERT`, or a `CREATE TABLE ... AS SELECT`."""
+    if query.startswith("INSERT INTO "):
+        return True
+    return bool(CREATE_TABLE.match(query)) and any(_find_keyword(query, keyword) != -1 for keyword in ("AS SELECT", "AS WITH"))
 
 
 def rewrite_setup_settings(query, binary):
-    """`query` with the values of `SETUP_SETTINGS` in its own `SETTINGS` clauses.
+    """A statement that fills a table, with the values of `SETUP_SETTINGS` in its
+    own `SETTINGS` clauses; any other statement as it is.
 
     A clause of a statement overrides the settings that the statement is run with,
     so a fill with `SETTINGS max_insert_threads = 8` would keep its eight threads.
-    A statement that does not set them to other values is returned as it is, and
-    so is the definition of a view: its clauses belong to the queries that read
-    the view (a fill that reads through such a view keeps the threads of the view)."""
+    A fill that does not set them to other values is returned as it is. So are the
+    statements that do not write rows: they can store a query (a view, `MODIFY
+    QUERY`, an SQL function), whose clauses belong to the queries that use it
+    later, the measured ones too. A fill that reads through such a view or
+    function keeps the threads that the stored query sets."""
     if not any(name in query for name in SETUP_SETTINGS):
         return query
     # `clickhouse format` prints a clause as `SETTINGS name = value, name = value`,
     # at any depth of the statement, and the clause of an `INSERT ... SELECT` twice.
     canonical = format_one_line(binary, query)
-    if STORED_QUERY.match(canonical):
+    if not _fills_table(canonical):
         return query
     result, last = [], 0
     for i, _, _ in _scan(canonical):
