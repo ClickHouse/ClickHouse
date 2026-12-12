@@ -2739,6 +2739,9 @@ def test_alter_modify_definer_replays_on_replica_without_user(started_cluster):
     main_node.query(
         "CREATE TABLE modify_definer_db.t (n Int32) ENGINE = MergeTree ORDER BY n"
     )
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA modify_definer_db", timeout=60)
+    # The rows of a MergeTree table are local: a replica that fails to replay the ALTER recovers and loses them.
+    dummy_node.query("INSERT INTO modify_definer_db.t VALUES (1), (2), (3)")
     main_node.query(
         "ALTER TABLE modify_definer_db.t MODIFY DEFINER = modify_definer_user"
     )
@@ -2750,6 +2753,7 @@ def test_alter_modify_definer_replays_on_replica_without_user(started_cluster):
         "SHOW CREATE TABLE modify_definer_db.t"
     )
     assert dummy_node.query("EXISTS TABLE modify_definer_db.t2") == "1\n"
+    assert dummy_node.query("SELECT count() FROM modify_definer_db.t") == "3\n"
 
     for node in [main_node, dummy_node]:
         node.query("DROP DATABASE modify_definer_db SYNC")
