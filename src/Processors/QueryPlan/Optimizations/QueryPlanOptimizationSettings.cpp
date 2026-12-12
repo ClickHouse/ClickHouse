@@ -62,6 +62,7 @@ namespace Setting
     extern const SettingsBool optimize_limit_by_in_order;
     extern const SettingsBool optimize_read_in_order;
     extern const SettingsBool optimize_sorting_by_input_stream_properties;
+    extern const SettingsBool optimize_use_aggregate_projections_through_join;
     extern const SettingsBool optimize_use_implicit_projections;
     extern const SettingsBool optimize_use_projections;
     extern const SettingsBool query_plan_aggregation_bucket_top_k;
@@ -386,6 +387,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
         && !from[Setting::make_distributed_plan];
 
     optimize_use_implicit_projections = optimize_projection && from[Setting::optimize_use_implicit_projections];
+    optimize_use_aggregate_projections_through_join = optimize_projection && from[Setting::optimize_use_aggregate_projections_through_join];
     force_use_projection = optimize_projection && from[Setting::force_optimize_projection];
     force_projection_name = optimize_projection ? from[Setting::force_optimize_projection_name].value : "";
     max_set_size_for_projection_match = from[Setting::query_plan_max_set_size_for_projection_match];

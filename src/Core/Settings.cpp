@@ -7338,6 +7338,21 @@ Possible values:
     DECLARE(Bool, optimize_use_implicit_projections, true, R"(
 Automatically choose implicit projections to perform SELECT query
 )", 0) \
+    DECLARE(Bool, optimize_use_aggregate_projections_through_join, true, R"(
+Allows a query with `GROUP BY` over `JOIN` to read an aggregate [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) of one of the joined tables instead of the table, when projection optimization is enabled (see [optimize_use_projections](#optimize_use_projections) setting).
+
+The projection is used if the join conditions, the filters and the `GROUP BY` keys read the table only through the keys of the projection, and the aggregate functions are computed from the columns of the table alone. The states of the aggregate functions stored in the projection are then passed through the joins, and merged by the aggregation above them. For example, a projection `SELECT dim_id, sum(value) GROUP BY dim_id` of the table `fact` can serve the query `SELECT dim.name, sum(fact.value) FROM fact INNER JOIN dim ON fact.dim_id = dim.id GROUP BY dim.name`.
+
+The table has to be on the side of the join whose rows the join does not extend with default values: on any side of `INNER JOIN`, on the left side of `LEFT JOIN`, and on the right side of `RIGHT JOIN`. With the `ANY`, `SEMI` and `ANTI` strictness, only `LEFT` and `RIGHT` joins qualify, for the table on the corresponding side.
+
+The projection is chosen over the table if it has fewer marks to read. This tells how much work there is when the states of the aggregate functions have a fixed size, as the states of `sum`, `count`, `min`, `max` and `avg` do. A state of a function like `uniq`, `groupArray` or `quantile` can be as large as the rows it stands for: then reading the projection is not less work than reading the table, and it is done in fewer threads. The size of such states is not estimated, so for a query with such a function the projection is read under a join only if [prefer_optimize_projection](#prefer_optimize_projection) or [force_optimize_projection](#force_optimize_projection) is enabled.
+
+Possible values:
+
+- 0 — An aggregate projection is used only when the aggregation reads the table directly.
+- 1 — An aggregate projection can also be used for a table under joins.
+)", 0, \
+        {"26.12", false, true, "New setting to read an aggregate projection of a table that is under `JOIN`s below the `GROUP BY`. Earlier versions did not use aggregate projections for such queries."}) \
     DECLARE(Bool, optimize_use_projection_filtering, true, R"(
 Enables using projections to filter part ranges even when projections are not selected to perform SELECT query.
 )", 0, \

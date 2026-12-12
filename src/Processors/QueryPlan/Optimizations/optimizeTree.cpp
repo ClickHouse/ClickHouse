@@ -394,6 +394,23 @@ void optimizeTreeSecondPass(
         }
     }
 
+    /// Aggregate projections of the tables that are under joins below an aggregation. While the joins are logical and
+    /// as the query has them: before they are reordered and get runtime filters, which would be between an aggregation
+    /// and the table, and before the keys of the aggregation hash tables, which the changed aggregations get as well.
+    /// Parallel replicas and a distributed plan read a table on several nodes, and are not taught to read the
+    /// projection in place of it there.
+    if (optimization_settings.optimize_use_aggregate_projections_through_join
+        && !optimization_settings.enable_parallel_replicas && !optimization_settings.make_distributed_plan)
+    {
+        traverseQueryPlan(stack, root, [&](auto & frame_node)
+        {
+            auto result = optimizeUseAggregateProjectionsThroughJoin(frame_node, nodes, optimization_settings, extra_settings);
+            projection_reject_reasons.merge(result.projection_reject_reasons);
+            if (result.applied_projection)
+                applied_projection_names.insert(*result.applied_projection);
+        });
+    }
+
     /// Compute aggregation hash-table preallocation keys here, BEFORE join runtime filters are added
     /// in the traversal below. A join runtime filter injects a per-execution-random constant into the
     /// probe-side Filter (see `joinRuntimeFilter.cpp`); hashing a plan that contains it would make an

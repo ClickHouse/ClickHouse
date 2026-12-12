@@ -3,6 +3,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/aggregationThroughJoin.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Columns/ColumnConst.h>
@@ -55,10 +56,16 @@
 #include <Storages/ProjectionsDescription.h>
 
 #include <algorithm>
+#include <functional>
 #include <unordered_map>
 
 namespace DB
 {
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 namespace Setting
 {
     extern const SettingsBool force_optimize_projection;
@@ -829,6 +836,118 @@ static bool canMinMaxCountProjectionMatchAggregates(const AggregateDescriptions 
     return true;
 }
 
+/// Leaves the projection that the setting `preferred_optimize_projection_name` names, if it is among `agg_projections`.
+static void filterPreferredAggregateProjections(
+    UnorderedMapWithMemoryTracking<String, String> & reject_reasons,
+    VectorWithMemoryTracking<const ProjectionDescription *> & agg_projections,
+    const ContextPtr & context)
+{
+    const auto all_agg_projections = agg_projections;
+    filterProjectionCandidates(agg_projections, context->getSettingsRef()[Setting::preferred_optimize_projection_name].value);
+    rejectProjections(reject_reasons, all_agg_projections, agg_projections, "the setting preferred_optimize_projection_name names another projection");
+}
+
+/// Whether the filter of the query implies the `WHERE` of the projection, if it has one. Records the reject reason if not.
+static bool isProjectionWhereImpliedByQuery(
+    UnorderedMapWithMemoryTracking<String, String> & reject_reasons,
+    const QueryDAG & dag,
+    const ProjectionDescription & projection,
+    const ContextPtr & context)
+{
+    if (!projection.where_clause_ast
+        || doesQueryFilterImplyProjectionWhere(dag.filter_node, projection.where_clause_ast, projection.query_ast, context))
+        return true;
+
+    reject_reasons.try_emplace(projection.name, "the query WHERE does not imply the projection WHERE");
+    return false;
+}
+
+/// Matches an explicit aggregate projection, whose `WHERE` the query implies, against the query: `keys` and the
+/// arguments of `aggregates` are names in `query_index`, the nodes of `dag`. Adds it to `candidates.real`, or records
+/// the reject reason.
+static void addRealAggregateProjectionCandidate(
+    AggregateProjectionCandidates & candidates,
+    QueryDAG & dag,
+    const DAGIndex & query_index,
+    const Names & keys,
+    const AggregateDescriptions & aggregates,
+    const ProjectionDescription & projection,
+    AggregateProjectionInfo info,
+    size_t max_set_size_for_match,
+    const char * cannot_compute_reason)
+{
+    /// When the projection has a WHERE, strip the implied conjuncts from the query
+    /// filter so that analyzeAggregateProjection does not require the filter column
+    /// to be computable from projection keys (it is already satisfied by the projection).
+    const auto * original_filter = dag.filter_node;
+    if (projection.where_clause_ast && dag.filter_node && dag.dag)
+        dag.filter_node = buildResidualFilterNode(original_filter, projection.where_clause_ast, *dag.dag);
+
+    if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+    {
+        AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
+        candidate.projection = &projection;
+        candidate.has_filter = (dag.filter_node != nullptr);
+        candidates.real.emplace_back(std::move(candidate));
+    }
+    else
+        candidates.reject_reasons.try_emplace(projection.name, cannot_compute_reason);
+
+    dag.filter_node = original_filter;
+}
+
+/// Matches the explicit aggregate projections against the query: `keys` and the arguments of `aggregates` are
+/// names in `query_index`, the nodes of `dag`. Fills `candidates.real` and the reject reasons.
+static void addRealAggregateProjectionCandidates(
+    AggregateProjectionCandidates & candidates,
+    QueryDAG & dag,
+    const DAGIndex & query_index,
+    const Names & keys,
+    const AggregateDescriptions & aggregates,
+    VectorWithMemoryTracking<const ProjectionDescription *> agg_projections,
+    const ReadFromMergeTree & reading,
+    size_t max_set_size_for_match,
+    const char * cannot_compute_reason)
+{
+    const auto metadata = reading.getStorageMetadata();
+    const Block key_virtual_columns = reading.getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
+    ContextPtr context = reading.getContext();
+
+    /// Prefer the user specified projection if any.
+    filterPreferredAggregateProjections(candidates.reject_reasons, agg_projections, context);
+
+    candidates.real.reserve(agg_projections.size());
+    for (const auto * projection : agg_projections)
+    {
+        /// Skip projections whose WHERE condition is not implied by the query's filter.
+        if (!isProjectionWhereImpliedByQuery(candidates.reject_reasons, dag, *projection, context))
+            continue;
+
+        addRealAggregateProjectionCandidate(
+            candidates, dag, query_index, keys, aggregates, *projection,
+            getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns),
+            max_set_size_for_match, cannot_compute_reason);
+    }
+}
+
+/// The nodes of the DAG of the query that have the value of a key of the projection as the projection stores it.
+static AggregationThroughJoin::StoredKeys
+findStoredProjectionKeys(const AggregateProjectionInfo & info, const ActionsDAG & query_dag, size_t max_set_size_for_match)
+{
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> proj_key_nodes;
+    for (const auto * key : info.keys)
+        proj_key_nodes.insert(skipAliases(key));
+
+    const auto matches = matchTrees(info.before_aggregation->getOutputs(), query_dag, false /* check_monotonicity */, max_set_size_for_match);
+
+    AggregationThroughJoin::StoredKeys stored_keys;
+    for (const auto & [node, match] : matches)
+        if (match.node && !match.monotonicity && proj_key_nodes.contains(match.node))
+            stored_keys.insert(node);
+
+    return stored_keys;
+}
+
 static AggregateProjectionCandidates getAggregateProjectionCandidates(
     QueryPlan::Node & node,
     AggregatingStep & aggregating,
@@ -913,45 +1032,9 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     }
 
     if (!candidates.minmax_projection)
-    {
-        const auto all_agg_projections = agg_projections;
-        filterProjectionCandidates(agg_projections, context->getSettingsRef()[Setting::preferred_optimize_projection_name].value);
-        rejectProjections(candidates.reject_reasons, all_agg_projections, agg_projections, "the setting preferred_optimize_projection_name names another projection");
-
-        candidates.real.reserve(agg_projections.size());
-        for (const auto * projection : agg_projections)
-        {
-            /// Skip projections whose WHERE condition is not implied by the query's filter.
-            if (projection->where_clause_ast)
-            {
-                if (!doesQueryFilterImplyProjectionWhere(dag.filter_node, projection->where_clause_ast, projection->query_ast, context))
-                {
-                    candidates.reject_reasons.try_emplace(projection->name, "the query WHERE does not imply the projection WHERE");
-                    continue;
-                }
-            }
-
-            /// When the projection has a WHERE, strip the implied conjuncts from the query
-            /// filter so that analyzeAggregateProjection does not require the filter column
-            /// to be computable from projection keys (it is already satisfied by the projection).
-            const auto * original_filter = dag.filter_node;
-            if (projection->where_clause_ast && dag.filter_node && dag.dag)
-                dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
-
-            auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-            if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
-            {
-                AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
-                candidate.projection = projection;
-                candidate.has_filter = (dag.filter_node != nullptr);
-                candidates.real.emplace_back(std::move(candidate));
-            }
-            else
-                candidates.reject_reasons.try_emplace(projection->name, "the projection cannot compute the aggregation keys and functions of the query");
-
-            dag.filter_node = original_filter;
-        }
-    }
+        addRealAggregateProjectionCandidates(
+            candidates, dag, query_index, keys, aggregates, std::move(agg_projections), reading, max_set_size_for_match,
+            "the projection cannot compute the aggregation keys and functions of the query");
 
     /// When no projection can serve the aggregation, try to answer it directly
     /// from per-part column statistics.
@@ -972,11 +1055,6 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     size_t max_set_size_for_match,
     VectorWithMemoryTracking<const ProjectionDescription *> agg_projections)
 {
-    const auto metadata = reading.getStorageMetadata();
-    Block key_virtual_columns = reading.getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
-
-    ContextPtr context = reading.getContext();
-
     AggregateProjectionCandidates candidates;
 
     if (agg_projections.empty())
@@ -996,45 +1074,11 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     /// The header is passed through, so a replacement must reproduce all of it, positions included.
     const Names keys = distinct.getOutputHeader()->getNames();
 
-    /// Prefer the user specified projection if any.
-    const auto all_agg_projections = agg_projections;
-    filterProjectionCandidates(agg_projections, context->getSettingsRef()[Setting::preferred_optimize_projection_name].value);
-    rejectProjections(candidates.reject_reasons, all_agg_projections, agg_projections, "the setting preferred_optimize_projection_name names another projection");
-
-    AggregateDescriptions aggregates; // Empty for DISTINCT
-    candidates.real.reserve(agg_projections.size());
-
     /// Only select a projection that can compute every column of the output header.
-    for (const auto * projection : agg_projections)
-    {
-        /// Skip projections whose WHERE condition is not implied by the query's filter.
-        if (projection->where_clause_ast)
-        {
-            if (!doesQueryFilterImplyProjectionWhere(dag.filter_node, projection->where_clause_ast, projection->query_ast, context))
-            {
-                candidates.reject_reasons.try_emplace(projection->name, "the query WHERE does not imply the projection WHERE");
-                continue;
-            }
-        }
-
-        /// Strip implied conjuncts from the query filter (see aggregation path above).
-        const auto * original_filter = dag.filter_node;
-        if (projection->where_clause_ast && dag.filter_node && dag.dag)
-            dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
-
-        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
-        {
-            AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
-            candidate.projection = projection;
-            candidate.has_filter = (dag.filter_node != nullptr);
-            candidates.real.emplace_back(std::move(candidate));
-        }
-        else
-            candidates.reject_reasons.try_emplace(projection->name, "the projection cannot compute the DISTINCT columns of the query");
-
-        dag.filter_node = original_filter;
-    }
+    AggregateDescriptions aggregates; // Empty for DISTINCT
+    addRealAggregateProjectionCandidates(
+        candidates, dag, query_index, keys, aggregates, std::move(agg_projections), reading, max_set_size_for_match,
+        "the projection cannot compute the DISTINCT columns of the query");
 
     return candidates;
 }
@@ -1306,6 +1350,198 @@ static Block makeBlockFromStatistics(
     return block;
 }
 
+/// Returns why a candidate, analyzed for the parts it would read, cannot be used, if it cannot.
+using RejectAnalyzedCandidate = std::function<std::optional<String>(const AggregateProjectionCandidate &)>;
+
+/// Analyzes which parts and marks every candidate would read, and returns the one that reads the fewest marks,
+/// if it reads fewer than the table (or if `relax_projection_checks`). `hypothetical` is the projection of
+/// `EXPLAIN WHATIF`, if the read has one.
+static AggregateProjectionCandidate * chooseBestRealCandidate(
+    VectorWithMemoryTracking<AggregateProjectionCandidate> & candidates,
+    ReadFromMergeTree & reading,
+    ReadFromMergeTree::AnalysisResult & parent_reading_select_result,
+    HypotheticalProjection * hypothetical,
+    bool relax_projection_checks,
+    UseProjectionsResult & result,
+    const LoggerPtr & logger,
+    const RejectAnalyzedCandidate & reject_analyzed_candidate = {})
+{
+    const auto & query_info = reading.getQueryInfo();
+    const auto metadata = reading.getStorageMetadata();
+    ContextPtr context = reading.getContext();
+    const ProjectionDescription * hypothetical_projection = hypothetical ? &hypothetical->projection : nullptr;
+    auto empty_mutations_snapshot = reading.getMutationsSnapshot()->cloneEmpty();
+
+    AggregateProjectionCandidate * best_candidate = nullptr;
+    for (auto & candidate : candidates)
+    {
+        auto required_column_names = candidate.dag.getRequiredColumnsNames();
+
+        auto projection_query_info = query_info;
+        projection_query_info.prewhere_info = nullptr;
+        projection_query_info.row_level_filter = nullptr;
+        /// `candidate.dag` is the projection-rewrite DAG. Its first output is a real `WHERE` /
+        /// `PREWHERE` filter predicate only when this candidate has a (residual) filter
+        /// (`candidate.has_filter`); otherwise — either the query has no filter, or the projection's
+        /// own `WHERE` fully covers it — the first output is a projection key column. Part selection
+        /// in `MergeTreeDataSelectExecutor::estimateNumMarksToRead` treats
+        /// `filter_actions_dag->getOutputs().front()` as a filter predicate for primary-key and
+        /// skip-index analysis, so installing the rewrite DAG as the pruning filter when there is no
+        /// real filter would make it prune on a bare key column (e.g. since #89222 a numeric key
+        /// column is read as `key != 0`), which is wrong. See #89222.
+        projection_query_info.filter_actions_dag = candidate.has_filter
+            ? std::make_unique<ActionsDAG>(candidate.dag.clone())
+            : nullptr;
+
+        MergeTreeDataSelectExecutor reader(reading.getMergeTreeData(), candidate.projection);
+        bool analyzed = analyzeProjectionCandidate(
+            candidate,
+            reader,
+            reading.getMutationsSnapshot(),
+            empty_mutations_snapshot,
+            required_column_names,
+            metadata,
+            parent_reading_select_result,
+            projection_query_info,
+            reading.getTopKFilterInfo(),
+            reading.isQueryConditionCacheAllowed(),
+            reading.isTopKPrewhereQueryConditionCacheAllowed(),
+            context,
+            candidate.projection == hypothetical_projection ? hypothetical : nullptr);
+
+        if (!analyzed)
+        {
+            result.projection_reject_reasons.try_emplace(candidate.projection->name, "no selected part has the projection materialized, or its analysis exceeded the read limits");
+            continue;
+        }
+
+        auto & stat = parent_reading_select_result.projection_stats.emplace_back();
+        stat.name = candidate.projection->name;
+        for (const auto & index_stat : candidate.merge_tree_projection_select_result_ptr->index_stats)
+        {
+            if (index_stat.type == ReadFromMergeTree::IndexType::PrimaryKey)
+            {
+                stat.condition = index_stat.condition;
+                stat.search_algorithm = index_stat.search_algorithm;
+            }
+        }
+        stat.selected_parts = candidate.selected_parts;
+        stat.selected_marks = candidate.selected_marks;
+        stat.selected_ranges = candidate.selected_ranges;
+        stat.selected_rows = candidate.selected_rows;
+        stat.filtered_parts = candidate.filtered_parts;
+        candidate.stat = &stat;
+
+        size_t parent_reading_marks = parent_reading_select_result.selected_marks;
+        if (candidate.projection == hypothetical_projection)
+        {
+            hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
+            hypothetical->outcome.parent_marks = parent_reading_marks;
+        }
+        if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
+        {
+            auto message = PreformattedMessage::create(
+                "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
+                candidate.projection->name,
+                candidate.sum_marks,
+                parent_reading_marks);
+            stat.description = message.text;
+
+            result.projection_reject_reasons.try_emplace(candidate.projection->name, stat.description);
+            LOG_DEBUG(logger, message);
+            continue;
+        }
+
+        if (reject_analyzed_candidate)
+        {
+            if (auto reason = reject_analyzed_candidate(candidate))
+            {
+                stat.description = *reason;
+                result.projection_reject_reasons.try_emplace(candidate.projection->name, std::move(*reason));
+                continue;
+            }
+        }
+
+        if (best_candidate == nullptr || best_candidate->sum_marks > candidate.sum_marks)
+            best_candidate = &candidate;
+    }
+
+    return best_candidate;
+}
+
+/// Describes, in the statistics of the candidates and in the log, which candidate was chosen and why not the others.
+static void describeChosenCandidate(
+    const VectorWithMemoryTracking<AggregateProjectionCandidate> & candidates,
+    const AggregateProjectionCandidate * best_candidate,
+    size_t parent_reading_marks,
+    UseProjectionsResult & result,
+    const LoggerPtr & logger)
+{
+    for (const auto & candidate : candidates)
+    {
+        if (&candidate == best_candidate)
+        {
+            chassert(candidate.stat);
+            chassert(candidate.stat->description.empty());
+            auto message = PreformattedMessage::create(
+                "Projection {} is selected as the best with {} marks to read, while the original table requires scanning {} marks",
+                candidate.projection->name,
+                candidate.sum_marks,
+                parent_reading_marks);
+            candidate.stat->description = message.text;
+            LOG_DEBUG(logger, message);
+        }
+        else if (candidate.stat && candidate.stat->description.empty())
+        {
+            auto message = PreformattedMessage::create(
+                "Projection {} is usable but requires reading {} marks, which is less efficient than projection {} with {} marks",
+                candidate.projection->name,
+                candidate.sum_marks,
+                best_candidate->projection->name,
+                best_candidate->sum_marks);
+            candidate.stat->description = message.text;
+            result.projection_reject_reasons.try_emplace(candidate.projection->name, candidate.stat->description);
+            LOG_DEBUG(logger, message);
+        }
+    }
+}
+
+/// The step that reads the parts of the projection the candidate was analyzed for, or nullptr if there is nothing to read.
+static QueryPlanStepPtr makeProjectionReading(
+    ReadFromMergeTree & reading, const AggregateProjectionCandidate & candidate, const PartitionIdToMaxBlockPtr & max_added_blocks)
+{
+    auto storage_snapshot = reading.getStorageSnapshot();
+    auto proj_snapshot = std::make_shared<StorageSnapshot>(storage_snapshot->storage, candidate.projection->metadata);
+    auto projection_query_info = reading.getQueryInfo();
+    projection_query_info.prewhere_info = nullptr;
+    projection_query_info.row_level_filter = nullptr;
+    projection_query_info.filter_actions_dag = nullptr;
+
+    MergeTreeDataSelectExecutor reader(reading.getMergeTreeData(), candidate.projection);
+    return reader.readFromParts(
+        /* parts = */ {},
+        reading.getMutationsSnapshot()->cloneEmpty(),
+        candidate.dag.getRequiredColumnsNames(),
+        proj_snapshot,
+        projection_query_info,
+        reading.getContext(),
+        reading.getMaxBlockSize(),
+        reading.getNumStreams(),
+        max_added_blocks,
+        candidate.merge_tree_projection_select_result_ptr,
+        reading.isParallelReadingEnabled(),
+        reading.getParallelReadingExtension());
+}
+
+/// A step that returns no rows with the header of a read of the projection of the candidate.
+static QueryPlanStepPtr makeEmptyProjectionReading(const ReadFromMergeTree & reading, const AggregateProjectionCandidate & candidate)
+{
+    StorageSnapshot proj_snapshot(reading.getStorageSnapshot()->storage, candidate.projection->metadata);
+    Pipe pipe(std::make_shared<NullSource>(
+        std::make_shared<const Block>(proj_snapshot.getSampleBlockForColumns(candidate.dag.getRequiredColumnsNames()))));
+    return std::make_unique<ReadFromPreparedSource>(std::move(pipe));
+}
+
 static QueryPlan::Node * findReadingStep(QueryPlan::Node & node)
 {
     IQueryPlanStep * step = node.step.get();
@@ -1573,94 +1809,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
             }
         }
 
-        auto empty_mutations_snapshot = reading->getMutationsSnapshot()->cloneEmpty();
-
         /// If there are remaining parts to read, attempt to select the best candidate.
         if (!parent_reading_select_result->parts_with_ranges.empty() || relax_projection_checks)
-        {
-            for (auto & candidate : candidates.real)
-            {
-                auto required_column_names = candidate.dag.getRequiredColumnsNames();
-
-                auto projection_query_info = query_info;
-                projection_query_info.prewhere_info = nullptr;
-                projection_query_info.row_level_filter = nullptr;
-                /// `candidate.dag` is the projection-rewrite DAG. Its first output is a real `WHERE` /
-                /// `PREWHERE` filter predicate only when this candidate has a (residual) filter
-                /// (`candidate.has_filter`); otherwise — either the query has no filter, or the projection's
-                /// own `WHERE` fully covers it — the first output is a projection key column. Part selection
-                /// in `MergeTreeDataSelectExecutor::estimateNumMarksToRead` treats
-                /// `filter_actions_dag->getOutputs().front()` as a filter predicate for primary-key and
-                /// skip-index analysis, so installing the rewrite DAG as the pruning filter when there is no
-                /// real filter would make it prune on a bare key column (e.g. since #89222 a numeric key
-                /// column is read as `key != 0`), which is wrong. See #89222.
-                projection_query_info.filter_actions_dag = candidate.has_filter
-                    ? std::make_unique<ActionsDAG>(candidate.dag.clone())
-                    : nullptr;
-
-                MergeTreeDataSelectExecutor reader(reading->getMergeTreeData(), candidate.projection);
-                bool analyzed = analyzeProjectionCandidate(
-                    candidate,
-                    reader,
-                    reading->getMutationsSnapshot(),
-                    empty_mutations_snapshot,
-                    required_column_names,
-                    metadata,
-                    *parent_reading_select_result,
-                    projection_query_info,
-                    reading->getTopKFilterInfo(),
-                    reading->isQueryConditionCacheAllowed(),
-                    reading->isTopKPrewhereQueryConditionCacheAllowed(),
-                    context,
-                    candidate.projection == hypothetical_projection ? hypothetical.get() : nullptr);
-
-                if (!analyzed)
-                {
-                    result.projection_reject_reasons.try_emplace(candidate.projection->name, "no selected part has the projection materialized, or its analysis exceeded the read limits");
-                    continue;
-                }
-
-                auto & stat = parent_reading_select_result->projection_stats.emplace_back();
-                stat.name = candidate.projection->name;
-                for (const auto & index_stat : candidate.merge_tree_projection_select_result_ptr->index_stats)
-                {
-                    if (index_stat.type == ReadFromMergeTree::IndexType::PrimaryKey)
-                    {
-                        stat.condition = index_stat.condition;
-                        stat.search_algorithm = index_stat.search_algorithm;
-                    }
-                }
-                stat.selected_parts = candidate.selected_parts;
-                stat.selected_marks = candidate.selected_marks;
-                stat.selected_ranges = candidate.selected_ranges;
-                stat.selected_rows = candidate.selected_rows;
-                stat.filtered_parts = candidate.filtered_parts;
-                candidate.stat = &stat;
-
-                size_t parent_reading_marks = parent_reading_select_result->selected_marks;
-                if (candidate.projection == hypothetical_projection)
-                {
-                    hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
-                    hypothetical->outcome.parent_marks = parent_reading_marks;
-                }
-                if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
-                {
-                    auto message = PreformattedMessage::create(
-                        "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
-                        candidate.projection->name,
-                        candidate.sum_marks,
-                        parent_reading_marks);
-                    stat.description = message.text;
-
-                    result.projection_reject_reasons.try_emplace(candidate.projection->name, stat.description);
-                    LOG_DEBUG(logger, message);
-                    continue;
-                }
-
-                if (best_candidate == nullptr || best_candidate->sum_marks > candidate.sum_marks)
-                    best_candidate = &candidate;
-            }
-        }
+            best_candidate = chooseBestRealCandidate(
+                candidates.real, *reading, *parent_reading_select_result, hypothetical.get(), relax_projection_checks, result, logger);
 
         /// No suitable projection found, and exact count optimization is not used.
         if (!best_candidate && exact_count == 0)
@@ -1676,37 +1828,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
     }
 
     /// Identify projections selected as the best candidates and update their stat descriptions with appropriate logging
-    if (best_candidate)
+    if (best_candidate && !candidates.minmax_projection)
     {
-        for (const auto & candidate : candidates.real)
-        {
-            chassert(parent_reading_select_result);
-
-            if (&candidate == best_candidate)
-            {
-                chassert(candidate.stat);
-                chassert(candidate.stat->description.empty());
-                auto message = PreformattedMessage::create(
-                    "Projection {} is selected as the best with {} marks to read, while the original table requires scanning {} marks",
-                    candidate.projection->name,
-                    candidate.sum_marks,
-                    parent_reading_select_result->selected_marks);
-                candidate.stat->description = message.text;
-                LOG_DEBUG(logger, message);
-            }
-            else if (candidate.stat && candidate.stat->description.empty())
-            {
-                auto message = PreformattedMessage::create(
-                    "Projection {} is usable but requires reading {} marks, which is less efficient than projection {} with {} marks",
-                    candidate.projection->name,
-                    candidate.sum_marks,
-                    best_candidate->projection->name,
-                    best_candidate->sum_marks);
-                candidate.stat->description = message.text;
-                result.projection_reject_reasons.try_emplace(candidate.projection->name, candidate.stat->description);
-                LOG_DEBUG(logger, message);
-            }
-        }
+        chassert(parent_reading_select_result);
+        describeChosenCandidate(candidates.real, best_candidate, parent_reading_select_result->selected_marks, result, logger);
     }
 
     if (hypothetical)
@@ -1807,27 +1932,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
     else
     {
         chassert(parent_reading_select_result);
-        auto storage_snapshot = reading->getStorageSnapshot();
-        auto proj_snapshot = std::make_shared<StorageSnapshot>(storage_snapshot->storage, best_candidate->projection->metadata);
-        auto projection_query_info = query_info;
-        projection_query_info.prewhere_info = nullptr;
-        projection_query_info.row_level_filter = nullptr;
-        projection_query_info.filter_actions_dag = nullptr;
-
-        MergeTreeDataSelectExecutor reader(reading->getMergeTreeData(), best_candidate->projection);
-        projection_reading = reader.readFromParts(
-            /* parts = */ {},
-            reading->getMutationsSnapshot()->cloneEmpty(),
-            best_candidate->dag.getRequiredColumnsNames(),
-            proj_snapshot,
-            projection_query_info,
-            context,
-            reading->getMaxBlockSize(),
-            reading->getNumStreams(),
-            max_added_blocks,
-            best_candidate->merge_tree_projection_select_result_ptr,
-            reading->isParallelReadingEnabled(),
-            reading->getParallelReadingExtension());
+        projection_reading = makeProjectionReading(*reading, *best_candidate, max_added_blocks);
 
         /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection
         filterPartsByProjection(*parent_reading_select_result, best_candidate->parent_parts);
@@ -1837,9 +1942,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
         bool should_skip_projection_reading_on_remote_replicas = is_parallel_reading_on_remote_replicas && has_parent_parts;
         if (!projection_reading || should_skip_projection_reading_on_remote_replicas)
         {
-            Pipe pipe(std::make_shared<NullSource>(std::make_shared<const Block>(
-                proj_snapshot->getSampleBlockForColumns(best_candidate->dag.getRequiredColumnsNames()))));
-            projection_reading = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
+            projection_reading = makeEmptyProjectionReading(*reading, *best_candidate);
             /// The projection read that would have announced the base-table stream is gone (the stored
             /// projection selected no ranges, or reads only on the initiator). If no parent parts remain
             /// either, `reading` is detached below with nothing left to announce.
@@ -1960,6 +2063,341 @@ UseProjectionsResult optimizeUseAggregateProjections(
         node.children.front() = source_node;
 
     result.applied_projection = std::move(selected_projection_name);
+    return result;
+}
+
+/// Whether the state of the function is its fixed-size data alone, with nothing allocated next to it.
+static bool hasStateOfFixedSize(const IAggregateFunction & function)
+{
+    return function.hasTrivialDestructor() && !function.allocatesMemoryInArena();
+}
+
+/// Tries to read an aggregate projection in place of the table at the end of `path`, which is under joins below
+/// the aggregation. See `AggregationThroughJoin`.
+static bool tryUseAggregateProjectionThroughJoin(
+    QueryPlan::Node & node,
+    AggregatingStep & aggregating,
+    const AggregationThroughJoin::Path & path,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & optimization_settings,
+    const Optimization::ExtraSettings & extra_settings,
+    UseProjectionsResult & result)
+{
+    auto * reading = typeid_cast<ReadFromMergeTree *>(path.reading->step.get());
+    auto * source = path.source;
+
+    VectorWithMemoryTracking<const ProjectionDescription *> agg_projections;
+    for (const auto & projection : reading->getStorageMetadata()->projections)
+        if (projection.type == ProjectionDescription::Type::Aggregate)
+            agg_projections.push_back(&projection);
+
+    if (agg_projections.empty())
+        return false;
+
+    auto reject_all = [&](const String & reason)
+    {
+        rejectProjections(result.projection_reject_reasons, agg_projections, {}, reason);
+        return false;
+    };
+
+    /// `EXPLAIN WHATIF` weighs a hypothetical projection only for a read right under the aggregation.
+    if (reading->getHypotheticalProjection())
+        return false;
+
+    if (auto can_use = canUseProjectionForReadingStep(reading); !can_use)
+        return reject_all(can_use.error());
+
+    /// The rows of an aggregate projection are not rows of the table, which a lazy read could read more columns of.
+    if (reading->hasLazilyReadColumns())
+        return reject_all("some columns of the read are read lazily by their part offsets");
+
+    if (reading->isParallelReadingEnabled())
+        return reject_all("the table is under a join and is read by parallel replicas");
+
+    const auto metadata = reading->getStorageMetadata();
+    const Block key_virtual_columns = reading->getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
+    ContextPtr context = reading->getContext();
+    const auto & aggregates = aggregating.getParams().aggregates;
+
+    const bool relax_projection_checks
+        = context->getSettingsRef()[Setting::force_optimize_projection] || context->getSettingsRef()[Setting::prefer_optimize_projection];
+
+    /// A projection is chosen over the table by the number of marks to read. It tells how much work there is to do if
+    /// a row of the projection is not heavier than a row of the table, which holds for the states of a fixed size.
+    /// A state of a function like `uniq` or `groupArray` can be as large as the rows it stands for. Then reading the
+    /// projection and merging its states is no less work than aggregating the rows of the table, and the few rows of
+    /// the projection are read in fewer streams, so the query takes longer. The size of such states is not estimated,
+    /// so they are read under a join only when the choice by the cost is switched off.
+    if (!relax_projection_checks)
+    {
+        for (const auto & aggregate : aggregates)
+            if (!hasStateOfFixedSize(*aggregate.function))
+                return reject_all(fmt::format(
+                    "the table is under a join, and the state of the aggregate function {} does not have a fixed size, "
+                    "so the number of marks does not tell how much there is to read from the projection "
+                    "(the setting prefer_optimize_projection reads it regardless)",
+                    aggregate.function->getName()));
+    }
+
+    /// Prefer the user specified projection if any.
+    filterPreferredAggregateProjections(result.projection_reject_reasons, agg_projections, context);
+
+    /// What is read below the joins depends on what the projection stores, so every projection has its own analysis:
+    /// the one of the candidate at the same position.
+    AggregateProjectionCandidates candidates;
+    VectorWithMemoryTracking<std::unique_ptr<AggregationThroughJoin>> analyses;
+    for (const auto * projection : agg_projections)
+    {
+        auto analysis = std::make_unique<AggregationThroughJoin>(aggregating, path);
+        if (auto traced = analysis->trace(); !traced)
+            return reject_all(fmt::format("the table is under a join, and {}", traced.error()));
+
+        auto & query = analysis->getQuery();
+        if (!isProjectionWhereImpliedByQuery(result.projection_reject_reasons, query, *projection, context))
+            continue;
+
+        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
+        const auto stored_keys = findStoredProjectionKeys(info, *query.dag, optimization_settings.max_set_size_for_projection_match);
+        if (auto found = analysis->findGroupKeys(stored_keys); !found)
+        {
+            result.projection_reject_reasons.try_emplace(projection->name, fmt::format("the table is under a join, and {}", found.error()));
+            continue;
+        }
+
+        const size_t num_candidates = candidates.real.size();
+        addRealAggregateProjectionCandidate(
+            candidates, query, analysis->getIndex(), analysis->getGroupKeys(), aggregates, *projection, std::move(info),
+            optimization_settings.max_set_size_for_projection_match,
+            "the projection cannot compute what the join and the aggregation above it read of the table");
+
+        if (candidates.real.size() != num_candidates)
+            analyses.push_back(std::move(analysis));
+    }
+
+    for (auto & [name, reason] : candidates.reject_reasons)
+        result.projection_reject_reasons.try_emplace(name, std::move(reason));
+
+    if (candidates.real.empty())
+        return false;
+
+    auto logger = getLogger("optimizeUseAggregateProjections");
+
+    auto parent_reading_select_result = reading->getAnalyzedResult();
+    if (!parent_reading_select_result)
+        parent_reading_select_result = reading->selectRangesToRead(false);
+
+    /// Nothing to read. Ignore projections.
+    if (parent_reading_select_result->parts_with_ranges.empty() && !relax_projection_checks)
+        return reject_all("the read selects no parts");
+
+    auto analysis_of = [&](const AggregateProjectionCandidate & candidate) -> AggregationThroughJoin &
+    {
+        return *analyses[&candidate - candidates.real.data()];
+    };
+
+    auto has_parent_parts_of = [&](const AggregateProjectionCandidate & candidate)
+    {
+        return std::ranges::any_of(
+            parent_reading_select_result->parts_with_ranges,
+            [&](const auto & part) { return candidate.parent_parts.contains(part.data_part.get()); });
+    };
+
+    /// The rows of the parts that do not have the projection are aggregated by the group keys under the joins (see
+    /// below). The group keys and the arguments of the aggregate functions are computed there for every row of these
+    /// parts, while the steps above the joins compute them only for the rows that the joins return.
+    auto reject_analyzed_candidate = [&](const AggregateProjectionCandidate & candidate) -> std::optional<String>
+    {
+        if (has_parent_parts_of(candidate) && analysis_of(candidate).mayThrowBeforeAggregationByGroupKeys())
+            return "the table is under a join, some of its parts do not have the projection, and an expression that would be "
+                   "computed for their rows under the join may throw for the rows that the join removes";
+        return {};
+    };
+
+    auto * best_candidate = chooseBestRealCandidate(
+        candidates.real, *reading, *parent_reading_select_result, /*hypothetical=*/nullptr, relax_projection_checks, result, logger,
+        reject_analyzed_candidate);
+    if (!best_candidate)
+        return false;
+
+    auto & through_join = analysis_of(*best_candidate);
+    const auto & group_keys = through_join.getGroupKeys();
+    const auto & query = through_join.getQuery();
+
+    const String projection_name = best_candidate->projection->name;
+    auto reject_best = [&](const String & reason)
+    {
+        result.projection_reject_reasons.try_emplace(projection_name, reason);
+        return false;
+    };
+
+    /// The steps are made first, and put into the plan once every one of them is known to fit.
+    auto projection_reading = makeProjectionReading(*reading, *best_candidate, getMaxAddedBlocks(reading));
+    if (!projection_reading)
+        projection_reading = makeEmptyProjectionReading(*reading, *best_candidate);
+    projection_reading->setStepDescription(projection_name, optimization_settings.max_step_description_length);
+
+    QueryPlanStepPtr projection_expression;
+    const bool has_projection_filter = query.filter_node && best_candidate->has_filter;
+    if (has_projection_filter)
+    {
+        /// Copy the name: the FilterStep constructor may fold and prune the node it belongs to
+        const String filter_column_name = best_candidate->dag.getOutputs().front()->result_name;
+        auto filter_step = std::make_unique<FilterStep>(
+            projection_reading->getOutputHeader(), std::move(best_candidate->dag), filter_column_name, true);
+        filter_step->setOptimizeConstantColumnsAfterFilter(query.optimize_constant_columns_after_filter);
+        projection_expression = std::move(filter_step);
+    }
+    else
+        projection_expression = std::make_unique<ExpressionStep>(projection_reading->getOutputHeader(), std::move(best_candidate->dag));
+
+    const SharedHeader projection_header = projection_expression->getOutputHeader();
+    if (projection_header->columns() != group_keys.size() + aggregates.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Projection {} returns [{}] for the group keys [{}] and {} aggregate functions",
+            projection_name, projection_header->dumpNames(), fmt::join(group_keys, ", "), aggregates.size());
+
+    /// The parts that do not have the projection are read from the table and aggregated by the group keys under
+    /// the joins, into the same states that the projection has:
+    ///
+    ///   Union
+    ///     Aggregating (by the group keys, to states)
+    ///       Expression (the group keys and the arguments of the aggregate functions)
+    ///         the read of the table, with what was above it
+    ///     Expression
+    ///       ReadFromMergeTree (the projection)
+    const bool has_parent_parts = has_parent_parts_of(*best_candidate);
+
+    QueryPlanStepPtr before_table_aggregating;
+    QueryPlanStepPtr table_aggregating;
+    Block expected_header;
+    if (has_parent_parts)
+    {
+        auto step = aggregating.clone();
+        auto & table_aggregating_step = typeid_cast<AggregatingStep &>(*step);
+        /// The step is under the joins now: it must return every group, and to an aggregation that merges them.
+        table_aggregating_step.setStatsCacheKey(0);
+        table_aggregating_step.disableThresholdTopK();
+        table_aggregating_step.disableBucketTopK();
+        table_aggregating_step.disableKeptKeysCutoff();
+
+        const auto & params = table_aggregating_step.getParams();
+        if (params.overflow_row || params.max_rows_to_group_by != 0 || table_aggregating_step.explicitSortingRequired())
+            return reject_best(
+                "the table is under a join, some of its parts do not have the projection, and the aggregation limits the number of keys, has an overflow row or requires sorting");
+
+        before_table_aggregating
+            = std::make_unique<ExpressionStep>(source->step->getOutputHeader(), through_join.getActionsBeforeAggregationByGroupKeys());
+
+        table_aggregating_step.setFinal(false);
+        table_aggregating_step.rebaseOntoInput(before_table_aggregating->getOutputHeader(), group_keys);
+        expected_header = *table_aggregating_step.getOutputHeader();
+        table_aggregating = std::move(step);
+    }
+    else
+    {
+        Block states_header;
+        for (size_t position = group_keys.size(); position < projection_header->columns(); ++position)
+            states_header.insert(projection_header->getByPosition(position));
+        expected_header = through_join.getExpectedHeader(states_header);
+    }
+
+    /// A key can have another type in the projection, e.g. after `ALTER` that changes only the metadata, or in
+    /// `LowCardinality`. The steps above the read were made for the types of the table.
+    QueryPlanStepPtr converting;
+    if (!blocksHaveEqualStructure(*projection_header, expected_header))
+    {
+        converting = std::make_unique<ExpressionStep>(
+            projection_header,
+            ActionsDAG::makeConvertingActions(
+                projection_header->getColumnsWithTypeAndName(),
+                expected_header.getColumnsWithTypeAndName(),
+                ActionsDAG::MatchColumnsMode::Position,
+                context));
+    }
+
+    const SharedHeader converted_header = converting ? converting->getOutputHeader() : projection_header;
+
+    QueryPlanStepPtr union_step;
+    if (has_parent_parts)
+        union_step = std::make_unique<UnionStep>(SharedHeaders{table_aggregating->getOutputHeader(), converted_header});
+
+    if (auto prepared = through_join.prepare(union_step ? union_step->getOutputHeader() : converted_header); !prepared)
+        return reject_best(fmt::format("the table is under a join, and {}", prepared.error()));
+
+    /// Now the plan is changed.
+    describeChosenCandidate(candidates.real, best_candidate, parent_reading_select_result->selected_marks, result, logger);
+
+    /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection
+    filterPartsByProjection(*parent_reading_select_result, best_candidate->parent_parts);
+    reading->setAnalyzedResult(parent_reading_select_result);
+
+    if (!reading->getQueryInfo().is_internal && context->hasQueryContext())
+    {
+        context->getQueryContext()->addQueryAccessInfo(Context::QualifiedProjectionName
+        {
+            .storage_id = reading->getMergeTreeData().getStorageID(),
+            .projection_name = projection_name,
+        });
+    }
+
+    auto add_node = [&](QueryPlanStepPtr step, QueryPlan::Node * child)
+    {
+        auto & new_node = nodes.emplace_back();
+        new_node.step = std::move(step);
+        if (child)
+            new_node.children.push_back(child);
+        return &new_node;
+    };
+
+    auto * replacement = add_node(std::move(projection_reading), nullptr);
+    replacement = add_node(std::move(projection_expression), replacement);
+
+    /// The filter has the expressions of the source as well, which the source may compute above its filters: only
+    /// for the rows that they return. Compute them after the filter here too, as for a filter that an expression
+    /// was merged into. Not an optimization here, so it does not depend on the setting `query_plan_split_filter`.
+    if (has_projection_filter)
+    {
+        trySplitFilter(replacement, nodes, extra_settings);
+        if (!blocksHaveEqualStructure(*replacement->step->getOutputHeader(), *projection_header))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The filter of projection {} returns [{}] after it was split, and [{}] before",
+                projection_name, replacement->step->getOutputHeader()->dumpStructure(), projection_header->dumpStructure());
+    }
+
+    if (converting)
+        replacement = add_node(std::move(converting), replacement);
+
+    if (has_parent_parts)
+    {
+        auto * table_node = add_node(std::move(before_table_aggregating), source);
+        table_node = add_node(std::move(table_aggregating), table_node);
+        auto * union_node = add_node(std::move(union_step), table_node);
+        union_node->children.push_back(replacement);
+        replacement = union_node;
+    }
+
+    through_join.apply(node, *replacement, nodes);
+
+    result.applied_projection = projection_name;
+    return true;
+}
+
+UseProjectionsResult optimizeUseAggregateProjectionsThroughJoin(
+    QueryPlan::Node & node,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & optimization_settings,
+    const Optimization::ExtraSettings & extra_settings)
+{
+    UseProjectionsResult result;
+
+    auto * aggregating = typeid_cast<AggregatingStep *>(node.step.get());
+    if (!aggregating || !aggregating->canUseProjection() || aggregating->getParams().only_merge)
+        return result;
+
+    for (const auto & path : AggregationThroughJoin::findPaths(node))
+        if (tryUseAggregateProjectionThroughJoin(node, *aggregating, path, nodes, optimization_settings, extra_settings, result))
+            break;
+
     return result;
 }
 

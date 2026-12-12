@@ -265,6 +265,7 @@ bool QueryDAG::build(QueryPlan::Node & node)
     if (!buildImpl(node, filter_nodes))
         return false;
 
+    num_filters = filter_nodes.size();
     if (!filter_nodes.empty())
     {
         filter_node = filter_nodes.back();

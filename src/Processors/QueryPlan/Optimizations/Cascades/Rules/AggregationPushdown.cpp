@@ -7,6 +7,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/RuleUtils.h>
+#include <Processors/QueryPlan/Optimizations/aggregationThroughJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
@@ -113,37 +114,11 @@ private:
         Memo & memo) const;
 };
 
-/// Which (kind, strictness, side) combinations the rule may push through; extend here.
-/// The pushed side must never be default-extended by the join - a default-extended
-/// `AggregateFunction` state is an empty state that silently contributes nothing where the
-/// original plan counts rows - so push-left forbids `isRightOrFull` kinds and push-right
-/// forbids `isLeftOrFull` (`Full`, `Cross`, `Comma` and `Paste` never qualify).
-/// Per strictness:
-/// - `All`: a pushed row is emitted once per matching other-side row (or once default-extended
-///   for an outer kind) - a function of its join-condition columns only, which are all partial
-///   group keys, so groups are duplicated uniformly and the merge above restores the result.
-/// - `Any`/`Semi`/`Anti`: legal only when the strictness filters the pushed side itself
-///   (kind == pushed side): each pushed row is then emitted at most once, kept or dropped by a
-///   predicate on its join-condition columns only. `Inner` + `Any` is excluded: it emits at
-///   most one row per join *key*, so a group of `m` raw rows contributes one raw row originally
-///   but its whole `m`-row state when pushed. `RightAny` (deduplicate right keys) is excluded
-///   for the same per-key reason, and `Asof` resolves the closest match per individual row.
+/// Which (kind, strictness, side) combinations the rule may push through: see `canPassGroupedRowsThroughJoin`,
+/// which the aggregate projections of a table under a join obey as well.
 bool isPushdownAllowed(JoinKind kind, JoinStrictness strictness, JoinTableSide side)
 {
-    const JoinKind pushed_side_kind = side == JoinTableSide::Left ? JoinKind::Left : JoinKind::Right;
-    if (kind != JoinKind::Inner && kind != pushed_side_kind)
-        return false;
-    switch (strictness)
-    {
-        case JoinStrictness::All:
-            return true;
-        case JoinStrictness::Any:
-        case JoinStrictness::Semi:
-        case JoinStrictness::Anti:
-            return kind == pushed_side_kind;
-        default:
-            return false;
-    }
+    return QueryPlanOptimizations::canPassGroupedRowsThroughJoin(kind, strictness, side);
 }
 
 /// Variant B additionally requires that the join can never emit a pushed row twice, so the

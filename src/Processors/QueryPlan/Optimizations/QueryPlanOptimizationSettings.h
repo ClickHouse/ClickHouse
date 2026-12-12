@@ -241,6 +241,8 @@ struct QueryPlanOptimizationSettings
     size_t max_block_size = 0;
 
     bool optimize_use_implicit_projections;
+    /// Read an aggregate projection of a table that is under joins below the aggregation.
+    bool optimize_use_aggregate_projections_through_join = false;
     bool force_use_projection;
     /// `EXPLAIN WHATIF` plans cannot see the projections that it weighs, so a forced projection must not fail them
     bool skip_forced_projection_check = false;
