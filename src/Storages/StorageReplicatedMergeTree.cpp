@@ -7375,22 +7375,13 @@ void StorageReplicatedMergeTree::alter(
     /// The SQL security is local metadata, like a comment: it is not stored in Keeper.
     if (commands.isCommentAlter() || commands.isSQLSecurityAlter())
     {
-        auto old_metadata = getInMemoryMetadataPtr(query_context, true);
+        /// Merges read the SQL security, so the metadata is persisted before they can see it.
+        /// Safe because the early max_query_size check already passed.
+        DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(query_context, table_id, future_metadata, /*validate_new_create_query=*/true);
         {
             /// Route the long-lived metadata snapshot clone into the dedicated MergeTree arena.
             ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
             setInMemoryMetadata(future_metadata);
-        }
-
-        try
-        {
-            /// Safe because the early max_query_size check already passed.
-            DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(query_context, table_id, future_metadata, /*validate_new_create_query=*/true);
-        }
-        catch (...)
-        {
-            setInMemoryMetadata(*old_metadata);
-            throw;
         }
         updateDefinerDependency(future_metadata);
         return;
