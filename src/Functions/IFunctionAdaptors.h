@@ -199,6 +199,7 @@ public:
     bool isExpensive() const override { return function->isExpensive(); }
 
     String getName() const override { return function->getName(); }
+    void updateHash(SipHash & hash) const override { function->updateHash(hash); }
     void checkAccessOnBuild() const override { function->checkAccessOnBuild(); }
     void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { function->checkArgumentsAccessOnBuild(arguments); }
     bool isStateful() const override { return function->isStateful(); }
