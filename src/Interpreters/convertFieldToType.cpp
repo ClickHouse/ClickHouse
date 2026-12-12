@@ -1,4 +1,5 @@
 #include <Interpreters/convertFieldToType.h>
+#include <Interpreters/parseStringForConversion.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -1528,86 +1529,92 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// TODO: add conversion from Map/Tuple to Object.
     }
 
-    /// Conversion from string by parsing.
+    /// Conversion from string by parsing. The parse step is shared with the column-native `convertColumnToType`.
     if (src.getType() == Field::Types::String)
     {
-        /// Integer text deserialization does not check for overflow: a literal too large wraps into an unrelated value.
-        const auto literal_range = classifyIntegerLiteralRange(src.safeGet<String>(), type);
-        if (literal_range == IntegerLiteralRange::BelowMin || literal_range == IntegerLiteralRange::AboveMax)
+        const auto parsed = parseStringForConversion(src.safeGet<String>(), type, format_settings);
+        if (!parsed)
             return {};
 
-        /// Promote data type to avoid overflows. Note that overflows in the largest data type are still possible.
-        /// But don't promote narrow floats (Float32, BFloat16): parsing the string into Float64 and narrowing back
-        /// would fail the strict equality check inside `accurate::convertNumeric` for any decimal value that is not
-        /// exactly representable in the narrow type, producing a Null Field and silently zero-matching comparisons
-        /// like `WHERE bf16_col = '49.9'`.
-        /// Also don't promote domain types (like bool) because we would otherwise use the serializer of the promoted type (e.g. UInt64 for
-        /// bool, which does not allow 'true' and 'false' as input values)
-        const IDataType * type_to_parse = &type;
-        DataTypePtr holder;
-
-        if (type.canBePromoted() && !which_type.isFloat32() && !which_type.isBFloat16() && !type.getCustomSerialization())
-        {
-            holder = type.promoteNumericType();
-            type_to_parse = holder.get();
-        }
-
-        /// A composite or `Variant` type cannot be promoted, so its integer leaves are parsed at their own width.
-        const bool parse_composite = which_type.isArray() || which_type.isTuple() || which_type.isMap() || which_type.isVariant();
-        std::optional<FormatSettings> composite_settings;
-        if (parse_composite)
-        {
-            composite_settings.emplace(format_settings);
-            composite_settings->check_integer_text_overflow = true;
-        }
-        const FormatSettings & parse_settings = composite_settings ? *composite_settings : format_settings;
-
-        /// Returns false when an integer does not fit a composite type.
-        Field parsed;
-        auto parse = [&](const IDataType & parse_type, const FormatSettings & settings)
-        {
-            const auto column = parse_type.createColumn();
-            ReadBufferFromString in_buffer(src.safeGet<String>());
-            try
-            {
-                parse_type.getDefaultSerialization()->deserializeWholeText(*column, in_buffer, settings);
-            }
-            catch (Exception & e)
-            {
-                /// Another error with this code, such as an out-of-range date, is thrown again by the unchecked validation read below.
-                if (settings.check_integer_text_overflow && e.code() == ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
-                    return false;
-
-                /// A value that ends before the deserializer expected is reported as an attempt to read after eof,
-                /// which says nothing about the query - it reads like a problem with the data. Comparing a numeric
-                /// column with an empty string, `WHERE n <> ''`, is a common mistake and deserves the same message
-                /// as `WHERE n <> 'abc'` already gets.
-                if (e.code() == ErrorCodes::UNEXPECTED_DATA_AFTER_PARSED_VALUE || e.code() == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF)
-                    throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot convert string '{}' to type {}", src.safeGet<String>(), type.getName());
-
-                e.addMessage(fmt::format("while converting '{}' to {}", src.safeGet<String>(), type.getName()));
-                throw;
-            }
-            parsed = (*column)[0];
-            return true;
-        };
-
-        if (!parse(*type_to_parse, parse_settings))
-        {
-            /// The checked read stops at the integer that does not fit, so the rest of the literal is validated by an
-            /// unchecked read with signed 256-bit integers, which accepts any sign and any number of digits.
-            const auto signed_type = widenIntegerElements(type.getPtr(), WideIntegerCarrier::Signed);
-            parse(signed_type ? *signed_type : type, format_settings);
-            return {};
-        }
-
-        return convertFieldToType(parsed, type, from_type_hint, format_settings);
+        return convertFieldToType((*parsed->column)[0], type, from_type_hint, format_settings);
     }
 
     throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch in IN or VALUES section. Expected: {}. Got: {}",
         type.getName(), src.getType());
 }
 
+}
+
+std::optional<StringParsedForConversion> parseStringForConversion(
+    std::string_view text, const IDataType & type, const FormatSettings & format_settings)
+{
+    const WhichDataType which_type(type);
+
+    /// Integer text deserialization does not check for overflow: a literal too large wraps into an unrelated value.
+    const auto literal_range = classifyIntegerLiteralRange(text, type);
+    if (literal_range == IntegerLiteralRange::BelowMin || literal_range == IntegerLiteralRange::AboveMax)
+        return {};
+
+    /// Promote data type to avoid overflows. Note that overflows in the largest data type are still possible.
+    /// But don't promote narrow floats (Float32, BFloat16): parsing the string into Float64 and narrowing back
+    /// would fail the strict equality check inside `accurate::convertNumeric` for any decimal value that is not
+    /// exactly representable in the narrow type, producing a Null Field and silently zero-matching comparisons
+    /// like `WHERE bf16_col = '49.9'`.
+    /// Also don't promote domain types (like bool) because we would otherwise use the serializer of the promoted type (e.g. UInt64 for
+    /// bool, which does not allow 'true' and 'false' as input values)
+    DataTypePtr promoted_type;
+    if (type.canBePromoted() && !which_type.isFloat32() && !which_type.isBFloat16() && !type.getCustomSerialization())
+        promoted_type = type.promoteNumericType();
+
+    /// A composite or `Variant` type cannot be promoted, so its integer leaves are parsed at their own width.
+    const bool parse_composite = which_type.isArray() || which_type.isTuple() || which_type.isMap() || which_type.isVariant();
+    std::optional<FormatSettings> composite_settings;
+    if (parse_composite)
+    {
+        composite_settings.emplace(format_settings);
+        composite_settings->check_integer_text_overflow = true;
+    }
+    const FormatSettings & parse_settings = composite_settings ? *composite_settings : format_settings;
+
+    /// Returns nullptr when an integer does not fit a composite type.
+    auto parse = [&](const IDataType & parse_type, const FormatSettings & settings) -> MutableColumnPtr
+    {
+        auto column = parse_type.createColumn();
+        ReadBufferFromString in_buffer(text);
+        try
+        {
+            parse_type.getDefaultSerialization()->deserializeWholeText(*column, in_buffer, settings);
+        }
+        catch (Exception & e)
+        {
+            /// Another error with this code, such as an out-of-range date, is thrown again by the unchecked validation read below.
+            if (settings.check_integer_text_overflow && e.code() == ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
+                return nullptr;
+
+            /// A value that ends before the deserializer expected is reported as an attempt to read after eof,
+            /// which says nothing about the query - it reads like a problem with the data. Comparing a numeric
+            /// column with an empty string, `WHERE n <> ''`, is a common mistake and deserves the same message
+            /// as `WHERE n <> 'abc'` already gets.
+            if (e.code() == ErrorCodes::UNEXPECTED_DATA_AFTER_PARSED_VALUE || e.code() == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF)
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot convert string '{}' to type {}", text, type.getName());
+
+            e.addMessage(fmt::format("while converting '{}' to {}", text, type.getName()));
+            throw;
+        }
+        return column;
+    };
+
+    auto column = parse(promoted_type ? *promoted_type : type, parse_settings);
+    if (!column)
+    {
+        /// The checked read stops at the integer that does not fit, so the rest of the literal is validated by an
+        /// unchecked read with signed 256-bit integers, which accepts any sign and any number of digits.
+        const auto signed_type = widenIntegerElements(type.getPtr(), WideIntegerCarrier::Signed);
+        parse(signed_type ? *signed_type : type, format_settings);
+        return {};
+    }
+
+    return StringParsedForConversion{std::move(column), std::move(promoted_type)};
 }
 
 IntegerLiteralRange classifyIntegerLiteralRange(std::string_view literal, const IDataType & to_type)
