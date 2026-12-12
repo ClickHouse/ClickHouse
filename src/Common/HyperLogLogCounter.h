@@ -344,7 +344,8 @@ public:
     EstimateCache(const EstimateCache & other) noexcept : value(other.value.load(std::memory_order_relaxed)) {}
     EstimateCache & operator=(const EstimateCache & other) noexcept
     {
-        value.store(other.value.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        if (this != &other)
+            value.store(other.value.load(std::memory_order_relaxed), std::memory_order_relaxed);
         return *this;
     }
 
