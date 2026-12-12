@@ -112,7 +112,7 @@ struct Optimization
         /// When short-circuit is off, a FilterStep still masks a throwing atom by splitting the AND into
         /// sequential filters. fuseFilterIntoArrayJoin can't reproduce that, so it won't fuse a multi-atom
         /// AND in this mode.
-        bool short_circuit_function_evaluation_disabled = false;
+        ShortCircuitFunctionEvaluation short_circuit_function_evaluation = ShortCircuitFunctionEvaluation::ENABLE;
         bool lower_array_join_function = false;
         bool enable_lazy_columns_replication = false;
         bool filter_push_down_below_limit_by = true;
