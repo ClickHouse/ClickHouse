@@ -1,0 +1,41 @@
+array tokenizer
+-- aggregate argument
+47	47
+47	47
+-- SELECT-list column filtered above
+47
+47
+-- WHERE, PREWHERE disabled
+47
+47
+-- WHERE, PREWHERE enabled
+47
+47
+-- explicit PREWHERE
+47
+47
+-- with a cursor: subquery count and countIf
+47
+47
+47
+47
+-- EXPLAIN: the stream read gets the tokenizer of the index
+1
+1
+preprocessor
+-- aggregate argument
+10	10	10
+10	10	10
+-- WHERE, PREWHERE disabled
+10
+10
+-- WHERE, PREWHERE enabled
+10
+10
+postprocessor
+-- aggregate argument
+10	10
+10	10
+-- WHERE, PREWHERE disabled
+10
+10
