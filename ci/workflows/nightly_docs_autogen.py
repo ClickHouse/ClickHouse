@@ -3,6 +3,7 @@ from praktika import Job, Workflow
 from ci.defs.defs import (
     BASE_BRANCH,
     DOCKERS,
+    GH_AUTH_WRITE_LAMBDA_NAME,
     SECRETS,
     ArtifactConfigs,
     ArtifactNames,
@@ -30,15 +31,9 @@ docs_autogen_job = Job.Config(
     command="python3 ./ci/jobs/docs_autogen_nightly.py",
     requires=[ArtifactNames.CH_ARM_RELEASE],
     enable_gh_auth=True,
-)
-
-# The changelog needs only Python and git, not reference-doc artifacts or Docker.
-changelog_sync_job = Job.Config(
-    name="Sync OSS changelog",
-    runs_on=RunnerLabels.ARM_TINY,
-    command="python3 ./ci/jobs/scripts/sync_oss_changelog.py",
-    enable_gh_auth=True,
-    wait_for_dockers=False,
+    # Pushes the branch and opens the PR, so it needs the write-capable minter
+    # rather than the minimal-scope default.
+    gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
 )
 
 workflow = Workflow.Config(
@@ -49,7 +44,6 @@ workflow = Workflow.Config(
     jobs=[
         arm_release_build,
         docs_autogen_job,
-        changelog_sync_job,
     ],
     dockers=DOCKERS,
     secrets=SECRETS,
@@ -58,7 +52,7 @@ workflow = Workflow.Config(
     ],
     enable_report=True,
     enable_cidb=False,
-    cron_schedules=["13 7 * * *"],  # off-peak, distinct from the other nightlies
+    cron_schedules=["0 14 * * *"],  # 09:00 EST / 10:00 EDT, distinct from the other nightlies
 )
 
 WORKFLOWS = [
