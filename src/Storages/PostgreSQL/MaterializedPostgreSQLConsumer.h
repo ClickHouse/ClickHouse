@@ -171,7 +171,7 @@ private:
 
     /// Whether the relation currently has the name of the table in PostgreSQL. A separate connection is used, because
     /// `connection` streams the replication changes.
-    bool relationCurrentlyHasName(Int32 relation_id, const String & table_name) const;
+    [[nodiscard]] bool relationCurrentlyHasName(Int32 relation_id, const String & table_name) const;
 
     void markTableAsSkipped(
         Int32 relation_id,
