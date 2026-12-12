@@ -4,6 +4,8 @@
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Common/SipHash.h>
+#include <Common/StringHashForHeterogeneousLookup.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -221,7 +223,14 @@ struct MergeTreeIndexAggregatorBloomSliced final : IMergeTreeIndexAggregator
     /// Bloom filter consumes) and a per-chunk memoization of the raw-token probe mapping
     /// `tokenize(processConstant(token))`, which is row-independent.
     UnorderedSetWithMemoryTracking<BloomSlicedHashPairKey, BloomSlicedHashPairKeyHash> chunk_tombstone_hashes;
-    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> chunk_probe_tokens_cache;
+    /// The cached raw tokens and probe tokens grow with the data, so their character buffers are allocated
+    /// with the throwing memory tracker too. Lookups are by `std::string_view` and do not allocate a key.
+    struct ProbeTokensCacheKeyEqual
+    {
+        using is_transparent = void;
+        bool operator()(std::string_view a, std::string_view b) const { return a == b; }
+    };
+    UnorderedMapWithMemoryTracking<StringWithMemoryTracking, VectorWithMemoryTracking<StringWithMemoryTracking>, StringHashForHeterogeneousLookup, ProbeTokensCacheKeyEqual> chunk_probe_tokens_cache;
     UnorderedSetWithMemoryTracking<std::string_view> row_stored_tokens;
     UInt64 chunk_first_group = 0;
     bool has_chunk = false;

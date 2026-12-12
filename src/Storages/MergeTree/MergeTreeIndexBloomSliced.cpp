@@ -663,7 +663,7 @@ Result compactBloomSlicedTokens(const ITokenizer & tokenizer, const VectorWithMe
 /// Errors that do not depend on the data (memory limit, cancellation) are propagated.
 ///
 /// The build side keeps the mappings in a per-chunk cache whose size depends on the data, so it
-/// requests a `VectorWithMemoryTracking` to have the allocations refused at the memory limit.
+/// requests a `VectorWithMemoryTracking<StringWithMemoryTracking>` to have the allocations refused at the memory limit.
 template <typename Result = std::vector<String>>
 std::optional<Result> probeTokensForRawToken(
     const ITokenizer & tokenizer, const MergeTreeIndexTextPreprocessor & preprocessor, const String & raw_token)
@@ -1651,16 +1651,17 @@ void MergeTreeIndexAggregatorBloomSliced::collectTombstoneTokensForRow(
             if (chunk_tombstone_hashes.contains(key))
                 return false;
 
-            String raw_token(token_data, token_length);
-            const VectorWithMemoryTracking<String> * probe_tokens = nullptr;
-            VectorWithMemoryTracking<String> uncached_probe_tokens;
-            if (auto it = chunk_probe_tokens_cache.find(raw_token); it != chunk_probe_tokens_cache.end())
+            const std::string_view raw_token_view(token_data, token_length);
+            const VectorWithMemoryTracking<StringWithMemoryTracking> * probe_tokens = nullptr;
+            VectorWithMemoryTracking<StringWithMemoryTracking> uncached_probe_tokens;
+            if (auto it = chunk_probe_tokens_cache.find(raw_token_view); it != chunk_probe_tokens_cache.end())
             {
                 probe_tokens = &it->second;
             }
             else
             {
-                auto maybe_probe_tokens = probeTokensForRawToken<VectorWithMemoryTracking<String>>(*probe_tokenizer, *preprocessor, raw_token);
+                const String raw_token(raw_token_view);
+                auto maybe_probe_tokens = probeTokensForRawToken<VectorWithMemoryTracking<StringWithMemoryTracking>>(*probe_tokenizer, *preprocessor, raw_token);
                 /// The probe mapping is unknown, so the query side does not constrain the chunk with
                 /// this raw token anyway; tombstoning it keeps the chunk readable for it as well.
                 if (!maybe_probe_tokens)
@@ -1671,7 +1672,7 @@ void MergeTreeIndexAggregatorBloomSliced::collectTombstoneTokensForRow(
 
                 uncached_probe_tokens = std::move(*maybe_probe_tokens);
                 if (chunk_probe_tokens_cache.size() < MAX_PROBE_TOKENS_CACHE_SIZE)
-                    probe_tokens = &chunk_probe_tokens_cache.emplace(std::move(raw_token), std::move(uncached_probe_tokens)).first->second;
+                    probe_tokens = &chunk_probe_tokens_cache.emplace(StringWithMemoryTracking(raw_token_view), std::move(uncached_probe_tokens)).first->second;
                 else
                     probe_tokens = &uncached_probe_tokens;
             }
