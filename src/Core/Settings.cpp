@@ -1564,6 +1564,8 @@ index serialization path cannot handle heterogeneous Field values that JSON colu
         {"26.7", true, false, "Forbid creating minmax skip index on JSON columns by default because the index serialization cannot handle heterogeneous Field values"}) \
     DECLARE(Bool, allow_suspicious_ttl_expressions, false, R"(
 Reject TTL expressions that don't depend on any of table's columns. It indicates a user error most of the time.
+
+Since version 26.12, also reject a TTL with a part that has the name of a stored column, for example `DELETE WHERE a = b` next to a column named `a = b`. Such a TTL uses the column in place of that part, or the other way around.
 )", 0, \
         {"23.12", true, false, "It is a new setting, and in previous versions the behavior was equivalent to allowing."}) \
     DECLARE(Bool, allow_suspicious_variant_types, false, R"(
@@ -10364,13 +10366,15 @@ Skip the Parquet row groups and pages of any read from object storage (`s3`, `az
 Requires [enable_join_runtime_filters_index_analysis](#enable_join_runtime_filters_index_analysis). Skipping Iceberg data files also requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning). Row groups also require [input_format_parquet_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_filter_push_down), and pages require it and [input_format_parquet_page_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down).
 )", 0, \
         {"26.11", false, true, "New setting to prune Iceberg data files, Parquet row groups and pages by JOIN runtime filters."}) \
-    DECLARE(Bool, use_datalake_metadata_statistics, false, R"(
+    DECLARE(Bool, use_datalake_metadata_statistics, true, R"(
 With [`use_statistics`](#use_statistics) enabled, estimate a data lake read for join reordering from the table metadata, without reading data. Only Iceberg is supported: the estimate comes from the manifest files of its data files left after partition and min-max pruning by the query filter, the rows from their `record_count`, and the number of distinct values, min/max and NULL fraction of the columns it returns from their identity partition values, value bounds and NULL counts. The filter, `PREWHERE` and row policy of the read are estimated on these statistics, as for MergeTree tables with column statistics; if no requested column has statistics, a filter that prunes no file gives no estimate, as for MergeTree tables without them. The row estimate is exact without a filter and without delete files. Pruning by the filter requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning) to be enabled.
 )", 0, \
+        {"26.12", false, true, "Enabled by default."}, \
         {"26.11", false, false, "New setting to estimate the rows and column statistics of data lake reads (Iceberg for now) for join reordering from the table metadata."}) \
-    DECLARE(Bool, use_iceberg_table_statistics_ndv, false, R"(
+    DECLARE(Bool, use_iceberg_table_statistics_ndv, true, R"(
 With [`use_datalake_metadata_statistics`](#use_datalake_metadata_statistics) enabled, take the number of distinct values of an Iceberg column for which the manifest files give none from the table statistics in `metadata.json`: the `ndv` property of an `apache-datasketches-theta-v1` blob over that one column, as written by Spark `compute_table_stats` or Trino `ANALYZE`. Only the blobs computed from the snapshot that is read are used. The numbers drive join reordering and condition estimates only and never change query results.
 )", 0, \
+        {"26.12", false, true, "Enabled by default."}, \
         {"26.11", false, false, "New setting to take the numbers of distinct values of Iceberg columns from the table statistics in `metadata.json` for join reordering."}) \
     DECLARE(Bool, iceberg_tolerate_conflicting_manifest_schemas, true, R"(
 If enabled and the schema-id of an Iceberg manifest file is already registered from metadata.json, the metadata.json schema is used and the copy in the `schema` key of the manifest file header is ignored without being compared. If disabled, the manifest header copy is compared with the metadata.json schema, and a conflict fails the query with an ICEBERG_SPECIFICATION_VIOLATION error.
@@ -10585,13 +10589,14 @@ The automatic decision on whether to use parallel replicas (see `automatic_paral
         {"24.11", false, true, "Use local plan for local replica in a query with parallel replicas"}, \
         {"24.10", false, true, "Use local plan for local replica in a query with parallel replicas"}, \
         {"24.9", false, false, "Use local plan for local replica in a query with parallel replicas"}) \
-    DECLARE(Bool, parallel_replicas_plan_based, false, R"(
-Decide whether and where to use parallel replicas by analyzing the query plan, as opposed to the query-tree-based analysis. As a result, a plan fragment is sent to the remote replicas instead of a SQL query. Experimental.
+    DECLARE(Bool, parallel_replicas_plan_based, true, R"(
+Decide whether and where to use parallel replicas by analyzing the query plan, as opposed to the query-tree-based analysis. As a result, a plan fragment is sent to the remote replicas instead of a SQL query.
 
 The replicas accept a plan fragment from another server only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if they enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails with `SUPPORT_IS_DISABLED`. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, it is that cluster that needs the `secret`.
 
 Has no effect on a distributed `INSERT SELECT` ([parallel_distributed_insert_select](#parallel_distributed_insert_select) = 2), which ships the whole `INSERT` as a query to every replica: a replica executing that query reads with the query-tree-based implementation, so the initiator, taking part as one more replica, uses it too.
-)", EXPERIMENTAL, \
+)", 0, \
+        {"26.12", false, true, "Enable plan-based parallel replicas by default."}, \
         {"26.7", false, false, "New setting"}) \
     DECLARE(Bool, parallel_replicas_allow_merge_tables, false, R"(
 Allow reading from a `Merge` table with parallel replicas. Effective only together with [parallel_replicas_plan_based](#parallel_replicas_plan_based): the read from the `Merge` table is expanded into a union of the reads from the underlying `MergeTree` tables, which is then distributed like any other union. A `Merge` table is left to a single replica when any of its underlying tables cannot be read that way (a non-`MergeTree` table, a `FINAL` read). Set it to `false` to read every `Merge` table on a single replica, as before the support was added. Experimental.
@@ -11683,10 +11688,6 @@ Name of the named collection used by the text AI functions (`aiGenerate`, `aiCla
 Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimilarity`) when the call does not pass `credentials` in its parameter map. Empty means no default: such calls must pass `credentials` explicitly. These functions take `model` as a required positional argument, not from the named collection. Kept separate from `ai_function_text_default_credentials` because an embeddings endpoint differs from a chat one.
 )", BETA, \
         {"26.8", "", "", "New setting"}) \
-    DECLARE(Bool, ai_function_allow_insecure_endpoint, false, R"(
-If false (default), AI functions refuse to use a named-collection `endpoint` that would send prompts and API keys over an unencrypted connection to a remote host: any non-HTTPS endpoint whose host is not loopback is rejected with an exception. Loopback endpoints (e.g. a local `http://localhost` model server) are always allowed. Set to true to permit plaintext `http://` endpoints on remote hosts.
-)", BETA, \
-        {"26.8", true, false, "AI functions now reject insecure (http) endpoints to remote hosts by default."}) \
     DECLARE(Bool, use_ai_call_result_cache, true, R"(
 When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature` are always sent. The size of the cache is set by the server setting [`ai_call_result_cache_size`](/reference/settings/server-settings/settings).
 )", BETA, \
@@ -12264,7 +12265,7 @@ Serialize the distributed query plan for execution at replicas.
 )", PRIVATE_PREVIEW, \
         {"26.4", false, false, "New setting to serialize distributed plan for replicas"}) \
     DECLARE(String, distributed_plan_worker_cluster, "", R"(
-Name of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
+Name (or configured alias) of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
 )", PRIVATE_PREVIEW, \
         {"26.11", "", "", "New setting to select the stateless worker cluster for distributed plan execution."}) \
     DECLARE(Bool, distributed_plan_join_runtime_filters, false, R"(
@@ -12818,7 +12819,10 @@ Enable table function `eval`.
         {"26.5", false, false, "New setting to allow `include` in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
     MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_zk, false, \
         {"26.12", false, false, "Obsolete setting: `from_zk` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
-        {"26.5", false, false, "New setting to allow `from_zk` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default."})
+        {"26.5", false, false, "New setting to allow `from_zk` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
+    MAKE_OBSOLETE(M, Bool, ai_function_allow_insecure_endpoint, false, \
+        {"26.12", false, false, "Obsolete setting: replaced by the named collection key `allow_insecure_endpoint`."}, \
+        {"26.8", true, false, "AI functions now reject insecure (http) endpoints to remote hosts by default."})
     /** The section above is for obsolete settings. Do not add anything there. */
 #endif /// __CLION_IDE__
 

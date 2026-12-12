@@ -907,16 +907,16 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
 
     const auto stream_column = accessor->getStreamColumn();
     const auto * query_scope = scope.getNearestQueryScope();
-    const auto source = query_scope ? tryGetStreamColumnSource(std::static_pointer_cast<ITableExpressionNode>(query_scope->scope_node), stream_column) : std::nullopt;
+    const auto time_attribute = query_scope ? tryGetStreamColumnSource(std::static_pointer_cast<ITableExpressionNode>(query_scope->scope_node), StreamColumn::TimeAttribute) : std::nullopt;
 
-    if (!source)
+    if (!time_attribute)
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Function {} can be used only in a query that reads a table as a stream with WATERMARK: only such rows have the column {}. In scope {}",
+            "Function {} reads the column {} of a stream and can be used only in a query that reads a table as a stream with WATERMARK. In scope {}",
             getStreamColumnAccessorName(stream_column),
             getStreamColumnName(stream_column),
             scope.scope_node->formatASTForErrorMessage());
 
-    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, source->type));
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, time_attribute->type));
 }
 }
 

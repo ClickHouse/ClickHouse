@@ -28,7 +28,7 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 仅捕获使用 analyzer 执行的 `SELECT` 查询 (`enable_analyzer = 1`，即默认值) ，且仅在该行本身会被写入时才捕获，因此还必须启用 [`log_queries`](/zh/reference/settings/session-settings/log-queries#log_queries)。对于执行期间失败的查询，会捕获其失败时正在运行的执行计划，但不包含统计信息。`QueryStart` 行中该列为空，因为写入这些行时尚未生成执行计划。
 
-与 `query` 列一样，执行计划会使用服务器的 [`query_masking_rules`](/zh/reference/settings/server-settings/settings/query#query_masking_rules) 进行脱敏。如果某个查询的文本或查询参数命中了任一规则，则不会存储其执行计划，因为常量折叠可能会将被脱敏的文本以任何规则都无法匹配的形式带入执行计划。对于其他查询，执行计划中的所有文本 (例如过滤条件、`IN` 列表和输出列名) 都会在存储前进行脱敏。包含机密参数 (例如 `encrypt` 的密钥) 的查询同样不会存储执行计划，因为无法在执行计划中可靠地隐藏这些参数。
+与 `query` 列一样，执行计划会使用服务器的 [`query_masking_rules`](/zh/reference/settings/server-settings/settings/query#query_masking_rules) 进行脱敏。如果某个查询的文本或查询参数命中了任一规则，则不会存储其执行计划，因为常量折叠可能会将被脱敏的文本以任何规则都无法匹配的形式带入执行计划。对于其他查询，执行计划中的所有文本 (例如过滤条件、`IN` 列表和输出列名) 都会在存储前进行脱敏，其中的凭证 (例如 URL 中的凭证) 也会像 `query` 列中那样被隐藏。包含机密参数 (例如 `encrypt` 的密钥) 的查询同样不会存储执行计划，因为无法在执行计划中可靠地隐藏这些参数。
 
 启用此设置后，被捕获的查询会收集每个处理器的耗时数据，所用插桩与 [`log_processors_profiles`](/zh/reference/settings/session-settings/log#log_processors_profiles) 相同，因此会带来一定开销。未被捕获的查询不受影响。可使用 [`log_query_plans_probability`](/zh/reference/settings/session-settings/log-query#log_query_plans_probability) 仅对查询进行随机抽样捕获。
 
