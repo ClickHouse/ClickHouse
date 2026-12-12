@@ -72,12 +72,6 @@ cids[mounted]="$(docker run -d -v "$dir/profile.xml":/etc/clickhouse-server/user
 cids[user_overridden]="$(docker run -d -e CLICKHOUSE_USER=listen_test_user -e CLICKHOUSE_PASSWORD=listen_test_password -v "$dir/empty-user-password.xml":/etc/clickhouse-server/users.d/users.xml:ro --name "$(cname)" "$image")"
 cids[methods]="$(docker run -d -v "$dir/auth-methods.xml":/etc/clickhouse-server/users.d/auth-methods.xml:ro --name "$(cname)" "$image")"
 cids[password]="$(docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password --name "$(cname)" "$image")"
-cids[protected]="$(
-  docker run -d -e CLICKHOUSE_USER=listen_test_user -e CLICKHOUSE_PASSWORD=listen_test_password \
-    -v "$dir/encryption-key.xml":/etc/clickhouse-server/config.d/encryption-key.xml:ro \
-    -v "$dir/protected-users.xml":/etc/clickhouse-server/users.d/users.xml:ro \
-    --name "$(cname)" "$image"
-)"
 cids[alternate]="$(
   docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password \
     -v "$config/alternate.xml":/etc/clickhouse-server/alternate.xml:ro \
@@ -159,7 +153,20 @@ checkPorts() {
   done
 }
 
-for name in none user mounted user_overridden methods password protected; do
+# The OpenSSL FIPS build cannot decrypt the GCM-SIV value of `protected-users.xml`, so it has no `protected` server.
+waitForServer none
+protected=()
+if [ "$(localQuery none "SELECT value FROM system.build_options WHERE name = 'USE_OPENSSL_FIPS'")" != 1 ]; then
+  protected=(protected)
+  cids[protected]="$(
+    docker run -d -e CLICKHOUSE_USER=listen_test_user -e CLICKHOUSE_PASSWORD=listen_test_password \
+      -v "$dir/encryption-key.xml":/etc/clickhouse-server/config.d/encryption-key.xml:ro \
+      -v "$dir/protected-users.xml":/etc/clickhouse-server/users.d/users.xml:ro \
+      --name "$(cname)" "$image"
+  )"
+fi
+
+for name in none user mounted user_overridden methods password "${protected[@]}"; do
   waitForServer "$name"
   [ "$(localQuery "$name" 'SELECT currentUser()')" = "${users[$name]}" ] \
     || fail "$name: a local client is not the user ${users[$name]}"
@@ -171,7 +178,9 @@ checkPorts password open 9000 8123 9009
 for name in user mounted user_overridden methods; do
   checkPorts "$name" closed 9000
 done
-checkPorts protected open 9000
+for name in "${protected[@]}"; do
+  checkPorts "$name" open 9000
+done
 
 # The mounted file is still in effect.
 [ "$(localQuery mounted "SELECT value FROM system.settings WHERE name = 'readonly'")" = 1 ] \
@@ -180,9 +189,11 @@ checkPorts protected open 9000
 # The password is needed, and it is enough.
 [ "$(networkClient password --user default --password listen_test_password --query 'SELECT 1')" = 1 ] \
   || fail "password: a client with a non-local address is not let in with the password"
-[ "$(networkClient protected --user listen_test_user --password listen_test_password --query 'SELECT 1')" = 1 ] \
-  || fail "protected: a client with a non-local address is not let in with the password"
-for name in password protected; do
+for name in "${protected[@]}"; do
+  [ "$(networkClient "$name" --user listen_test_user --password listen_test_password --query 'SELECT 1')" = 1 ] \
+    || fail "$name: a client with a non-local address is not let in with the password"
+done
+for name in password "${protected[@]}"; do
   if networkClient "$name" --user default --password '' --query 'SELECT 1' > /dev/null 2>&1; then
     echo "$name: the server lets a client in without a password or a one-time password" >&2
     exit 1
