@@ -2866,9 +2866,10 @@ static BlockIO executeQueryImpl(
                 settings[Setting::implicit_select]);
             out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
 
-            /// Settings that align the query semantics with Trino: outer joins
-            /// produce NULLs (not type defaults) and set operations use the numeric
-            /// supertype (not `Variant`).
+            /// Settings that align the query semantics with Trino: outer joins and
+            /// the subtotal rows of `ROLLUP`, `CUBE` and `GROUPING SETS` produce NULLs
+            /// (not type defaults) for the types that can be inside `Nullable`, and
+            /// set operations use the numeric supertype (not `Variant`).
             /// They are applied to the context rather than injected into the
             /// query text, so that they also hold for a query that carries its
             /// own `SETTINGS` clause and for wrappers such as `INSERT ... SELECT`
@@ -2877,6 +2878,7 @@ static BlockIO executeQueryImpl(
             if (!out_ast->as<ASTSetQuery>())
             {
                 context->setSetting("join_use_nulls", true);
+                context->setSetting("group_by_use_nulls", true);
                 context->setSetting("use_variant_as_common_type", false);
             }
         }

@@ -27,3 +27,20 @@ b	2
 -- ... and for an EXPLAIN wrapper
 1
 -- LEFT JOIN UNNEST of an element type that cannot be Nullable is rejected
+-- the subtotal rows of ROLLUP, CUBE and GROUPING SETS have NULL keys, not the defaults
+1	2
+2	1
+\N	3
+a	1
+b	1
+\N	2
+1	a	1
+1	\N	1
+\N	a	1
+\N	\N	1
+-- ... a plain GROUP BY keeps the key type
+UInt8
+-- ... and an explicit SETTINGS clause still wins
+0	3
+1	2
+2	1

@@ -12063,8 +12063,9 @@ is translated to ClickHouse SQL, and Trino function names are mapped to their
 ClickHouse equivalents. The `SET` query is still parsed as plain SQL so that the
 dialect can be switched back.
 
-The dialect also aligns the query semantics with Trino: `join_use_nulls` is turned
-on, `use_variant_as_common_type` is turned off, and the query analyzer is turned on.
+The dialect also aligns the query semantics with Trino: `join_use_nulls` and (since
+version 26.12) `group_by_use_nulls` are turned on, `use_variant_as_common_type` is
+turned off, and the query analyzer is turned on.
 An explicit `SETTINGS` clause in the query still takes precedence.
 )", BETA, \
         {"26.10", false, false, "The `trino` dialect was moved to Beta."}, \

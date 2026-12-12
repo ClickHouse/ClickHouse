@@ -133,7 +133,7 @@ public:
             translateRange(0, tokens.size(), /*type_context=*/ false);
 
         /// The settings that align query semantics with Trino (`join_use_nulls`,
-        /// `use_variant_as_common_type`, `enable_analyzer`) are applied to the query
+        /// `group_by_use_nulls`, `use_variant_as_common_type`) are applied to the query
         /// context instead of the query text, so that they also hold for statements
         /// that carry their own `SETTINGS` clause and for wrappers such as
         /// `INSERT ... SELECT` or `EXPLAIN SELECT`. See `executeQuery.cpp`.
