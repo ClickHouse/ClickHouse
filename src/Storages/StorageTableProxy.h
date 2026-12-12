@@ -416,12 +416,16 @@ public:
     }
 
     std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override
     {
-        std::lock_guard lock{nested_mutex};
-        if (nested)
-            return nested->getMinMaxCountStatistics(columns, nullptr, query_context);
-        return std::nullopt;
+        StoragePtr storage;
+        {
+            std::lock_guard lock{nested_mutex};
+            storage = nested;
+        }
+        if (!storage)
+            return std::nullopt;
+        return storage->getMinMaxCountStatistics(columns, getNestedSnapshotIfStatePinned(storage, storage_snapshot, query_context), query_context);
     }
 
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override

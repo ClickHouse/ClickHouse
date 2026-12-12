@@ -153,10 +153,12 @@ public:
     }
 
     std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override
     {
         auto storage = nestedIfResolved();
-        return storage ? storage->getMinMaxCountStatistics(columns, nullptr, query_context) : std::nullopt;
+        if (!storage)
+            return std::nullopt;
+        return storage->getMinMaxCountStatistics(columns, getNestedSnapshotIfStatePinned(storage, storage_snapshot, query_context), query_context);
     }
 
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override

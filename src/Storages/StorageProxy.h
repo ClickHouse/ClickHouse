@@ -51,6 +51,16 @@ public:
         return nested->getStorageSnapshot(nested_metadata, context);
     }
 
+    /// The snapshot of `nested` to pass to a method that only cares about the data lake state pinned during analysis
+    /// (e.g. `getMinMaxCountStatistics`): the one from `getNestedSnapshot` if a state is pinned, otherwise null,
+    /// so that `nested` answers from its current state without building a snapshot.
+    StorageSnapshotPtr getNestedSnapshotIfStatePinned(const StoragePtr & nested, const StorageSnapshotPtr & proxy_snapshot, ContextPtr context) const
+    {
+        if (proxy_snapshot && proxy_snapshot->metadata && proxy_snapshot->metadata->datalake_table_state)
+            return getNestedSnapshot(nested, proxy_snapshot, context);
+        return nullptr;
+    }
+
     String getName() const override { return "Proxy"; }
 
     bool isRemote() const override { return getNested()->isRemote(); }
@@ -386,9 +396,10 @@ public:
 
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override { return getNested()->totalBytes(query_context); }
     std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override
     {
-        return getNested()->getMinMaxCountStatistics(columns, nullptr, query_context);
+        auto nested = getNested();
+        return nested->getMinMaxCountStatistics(columns, getNestedSnapshotIfStatePinned(nested, storage_snapshot, query_context), query_context);
     }
     std::optional<UInt64> lifetimeRows() const override { return getNested()->lifetimeRows(); }
     std::optional<UInt64> lifetimeBytes() const override { return getNested()->lifetimeBytes(); }
