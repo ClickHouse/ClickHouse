@@ -21,6 +21,10 @@ WHERE cityHash64(x, CAST([toUInt8(1)], 'Array(Dynamic)')) = cityHash64(toUInt64(
 
 DROP TABLE t_dynamic;
 
+-- A query sent to another server loses the payload of a NaN constant (it is serialized as `nan`),
+-- so the result would not depend on the index analysis. Read only on the local server.
+SET enable_parallel_replicas = 0;
+
 DROP TABLE IF EXISTS t_nan;
 CREATE TABLE t_nan
 (
