@@ -1,41 +1,23 @@
---- without null_count
-x	1	5	\N
-x	100	104	\N
-WHERE x IS NULL
+statistics
+without	1	5	\N
+without	100	104	\N
+with	1	5	1
+with	100	104	0
+results
 1	2
-ParquetReadRowGroups: 2
-ParquetRowsFilterExpression: 10
-WHERE x > 50
-5	35
-ParquetPrunedRowGroups: 1
-ParquetReadRowGroups: 1
-ParquetRowsFilterExpression: 5
-WHERE x < 50
-4	8
-ParquetReadRowGroups: 2
-ParquetRowsFilterExpression: 10
-PREWHERE x >= 1
-9	43
-ParquetReadRowGroups: 2
-ParquetRowsFilterExpression: 10
---- with null_count
-x	1	5	1
-x	100	104	0
-WHERE x IS NULL
 1	2
-ParquetPrunedRowGroups: 1
-ParquetReadRowGroups: 1
-ParquetRowsFilterExpression: 5
-WHERE x > 50
 5	35
-ParquetPrunedRowGroups: 1
-ParquetReadRowGroups: 1
-WHERE x < 50
+5	35
 4	8
-ParquetPrunedRowGroups: 1
-ParquetReadRowGroups: 1
-ParquetRowsFilterExpression: 5
-PREWHERE x >= 1
+4	8
 9	43
-ParquetReadRowGroups: 2
-ParquetRowsFilterExpression: 5
+9	43
+profile events
+with_gt_50	1	1	0
+with_is_null	1	1	5
+with_lt_50	1	1	5
+with_prewhere_ge_1	0	2	5
+without_gt_50	1	1	5
+without_is_null	0	2	10
+without_lt_50	0	2	10
+without_prewhere_ge_1	0	2	10
