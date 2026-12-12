@@ -409,7 +409,7 @@ bool canPushFilterIntoSubquery(const QueryTreeNodePtr & subquery, size_t column_
     if (query_node->hasGroupBy())
     {
         for (const auto & key : query_node->getGroupBy().getNodes())
-            if (key->isEqual(*projection_nodes[column_index], {.compare_aliases = false}))
+            if (key->isEqualLocal(*projection_nodes[column_index], {.compare_aliases = false}))
                 return true;
         return false;
     }
@@ -458,7 +458,7 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
     if (query_node->hasGroupBy())
     {
         for (const auto & key : query_node->getGroupBy().getNodes())
-            if (key->isEqual(*column, {.compare_aliases = false}))
+            if (key->isEqualLocal(*column, {.compare_aliases = false}))
                 return false;
     }
 
@@ -470,7 +470,7 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
     {
         traverseQueryTree(clause, ExceptSubqueries{}, [&](const QueryTreeNodePtr & node)
         {
-            if (!is_used_elsewhere && node.get() != column.get() && node->isEqual(*column, {.compare_aliases = false}))
+            if (!is_used_elsewhere && node.get() != column.get() && node->isEqualLocal(*column, {.compare_aliases = false}))
                 is_used_elsewhere = true;
         });
     };
