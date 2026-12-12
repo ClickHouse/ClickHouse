@@ -168,6 +168,7 @@ VortexScanPlan planVortexScan(
         {
             ProfileEvents::increment(ProfileEvents::VortexTopKFilterPushdown);
             plan.filter = plan.filter ? buildVortexExpression(vortex_ffi_expr_and, plan.filter.get(), threshold.get()) : std::move(threshold);
+            plan.has_top_k_threshold = true;
         }
     }
 
