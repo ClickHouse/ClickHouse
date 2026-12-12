@@ -291,6 +291,9 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
 /// internal tuple of bit planes.
 bool typeNeedsExactLiteralSerialization(const IDataType & type);
 
+/// False if no constant of this type needs `columnConstantToExactLiteralAST`, without looking at its value.
+bool typeMayNeedExactLiteralSerialization(const IDataType & type);
+
 /// True if this constant needs `columnConstantToExactLiteralAST`: its type does, or it holds a `Date32` or `Time` past its range.
 bool constantNeedsExactLiteralSerialization(const IColumn & column, const IDataType & type);
 

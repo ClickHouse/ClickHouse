@@ -1764,11 +1764,6 @@ bool isRangeLimitedLiteralType(const IDataType & type)
     return which.isDate32() || which.isTime();
 }
 
-bool typeMayNeedExactLiteralSerialization(const IDataType & type)
-{
-    return anyInTypeTree(type, [](const IDataType & nested) { return isInexactLiteralType(nested) || isRangeLimitedLiteralType(nested); });
-}
-
 bool isDateOrTimeValueOutOfRange(const IColumn & column, size_t row, const IDataType & type)
 {
     switch (type.getTypeId())
@@ -2130,6 +2125,11 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
     }
 }
 
+}
+
+bool typeMayNeedExactLiteralSerialization(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & nested) { return isInexactLiteralType(nested) || isRangeLimitedLiteralType(nested); });
 }
 
 bool constantNeedsExactLiteralSerialization(const IColumn & column, const IDataType & type)
