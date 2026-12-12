@@ -548,7 +548,8 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
             /*new_names=*/ nullptr,
             /*columns_contain_compiled_function=*/ nullptr,
             /*materialize_constants=*/ true,
-            &nulls_from_source_only);
+            &nulls_from_source_only,
+            /*relabel_aggregate_states=*/ true);
     auto actions = std::make_shared<ExpressionActions>(std::move(actions_dag), ExpressionActionsSettings(context_, CompileExpressions::yes));
 
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
