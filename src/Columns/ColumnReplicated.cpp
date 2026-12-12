@@ -406,7 +406,11 @@ void ColumnReplicated::doInsertRangeFrom(const IColumn & src, size_t start, size
                     size_t run_end = i + 1;
                     while (run_end != end && src_indexes_data[run_end] == src_row)
                         ++run_end;
-                    indexes.insertManyIndexes(getOrInsertSourceRow(*src_replicated, src_row), run_end - i);
+                    const size_t row = getOrInsertSourceRow(*src_replicated, src_row);
+                    if (run_end - i == 1)
+                        indexes.insertIndex(row);
+                    else
+                        indexes.insertManyIndexes(row, run_end - i);
                     i = run_end;
                 }
             };
