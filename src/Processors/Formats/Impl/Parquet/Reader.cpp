@@ -1781,7 +1781,10 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         join_runtime_filter_key_condition->extractSingleColumnConditions(join_runtime_filter_column_conditions, nullptr);
         add_column_index_conditions(join_runtime_filter_column_conditions, /*from_join_runtime_filter=*/ true);
     }
+}
 
+void Reader::initColumnsCacheAndPrefetches()
+{
     initColumnsCache();
     initializePrefetches();
     cached_column_chunks.clear();
@@ -2410,6 +2413,49 @@ void Reader::preparePrewhere()
             && pc.idx_in_output_block >= sample_block->columns())
             pc.first_step_to_calculate = SIZE_MAX;
 
+    /// `decode_dictionary_as_replicated`: the last step's single input, a plain column no other step reads.
+    if (steps.empty() || steps.back().input_idxs.size() != 1
+        || steps.back().input_idxs[0] >= extended_sample_block.columns()
+        || QueryPlanOptimizations::isSensitiveToEvaluationCount(steps.back().actions.getActionsDAG()))
+        return;
+    const auto & output_idx = sample_block_to_output_columns_idx.at(steps.back().input_idxs[0]);
+    if (!output_idx.has_value())
+        return;
+    const OutputColumnInfo & output_info = output_columns.at(*output_idx);
+    if (!output_info.is_primitive || output_info.is_missing_column || output_info.needs_cast || output_info.nullable_group
+        || output_info.primitive_start + 1 != output_info.primitive_end)
+        return;
+    PrimitiveColumnInfo & pc = primitive_columns.at(output_info.primitive_start);
+    /// Also a column that can be written to the columns cache: a chunk decoded this way is not written,
+    /// see `addToColumnsCacheWrite`, and a chunk with a small dictionary that another query has written is
+    /// not taken from the cache, see `initColumnsCache`.
+    if (pc.first_step_to_calculate == steps.size() && !pc.output_nullable && !pc.group_nullable && pc.levels.back().rep == 0
+        && isLazyReplicationUseful(pc.decoded_type->createColumn()))
+    {
+        pc.decode_dictionary_as_replicated = true;
+        for (const auto & node : steps.back().actions.getActionsDAG().getNodes())
+        {
+            /// A function whose result is already known is not executed.
+            if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
+                continue;
+            DataTypesWithConstInfo arguments;
+            arguments.reserve(node.children.size());
+            for (const auto * child : node.children)
+                arguments.push_back({child->result_type, child->column && isColumnConst(*child->column)});
+            if (!node.function_base || node.function_base->canThrow(arguments))
+            {
+                pc.last_step_can_throw = true;
+                break;
+            }
+        }
+    }
+}
+
+void Reader::prepareStringValueFilters()
+{
+    const auto & row_level_filter = format_filter_info->row_level_filter;
+    const auto & prewhere_info = format_filter_info->prewhere_info;
+
     /// Push down substring search conditions from PREWHERE into string decoding: values that do not
     /// match are decoded as empty strings without copying their data (see `StringValueFilter`).
     /// This is allowed only when PREWHERE is guaranteed to filter out the non-matching rows
@@ -2453,42 +2499,6 @@ void Reader::preparePrewhere()
                 auto it = filters->find(extended_sample_block.getByPosition(pc.idx_in_output_block).name);
                 if (it != filters->end())
                     pc.string_value_filter = it->second;
-            }
-        }
-    }
-
-    /// `decode_dictionary_as_replicated`: the last step's single input, a plain column no other step reads.
-    if (steps.empty() || steps.back().input_idxs.size() != 1
-        || steps.back().input_idxs[0] >= extended_sample_block.columns()
-        || QueryPlanOptimizations::isSensitiveToEvaluationCount(steps.back().actions.getActionsDAG()))
-        return;
-    const auto & output_idx = sample_block_to_output_columns_idx.at(steps.back().input_idxs[0]);
-    if (!output_idx.has_value())
-        return;
-    const OutputColumnInfo & output_info = output_columns.at(*output_idx);
-    if (!output_info.is_primitive || output_info.is_missing_column || output_info.needs_cast || output_info.nullable_group
-        || output_info.primitive_start + 1 != output_info.primitive_end)
-        return;
-    PrimitiveColumnInfo & pc = primitive_columns.at(output_info.primitive_start);
-    /// Also a column that can be written to the columns cache: a chunk decoded this way is not written,
-    /// see `addToColumnsCacheWrite`.
-    if (pc.first_step_to_calculate == steps.size() && !pc.output_nullable && !pc.group_nullable && pc.levels.back().rep == 0
-        && isLazyReplicationUseful(pc.decoded_type->createColumn()))
-    {
-        pc.decode_dictionary_as_replicated = true;
-        for (const auto & node : steps.back().actions.getActionsDAG().getNodes())
-        {
-            /// A function whose result is already known is not executed.
-            if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
-                continue;
-            DataTypesWithConstInfo arguments;
-            arguments.reserve(node.children.size());
-            for (const auto * child : node.children)
-                arguments.push_back({child->result_type, child->column && isColumnConst(*child->column)});
-            if (!node.function_base || node.function_base->canThrow(arguments))
-            {
-                pc.last_step_can_throw = true;
-                break;
             }
         }
     }
@@ -5528,6 +5538,12 @@ void Reader::initColumnsCache()
     if (columns_cache_writes_possible)
         columns_cache_generation = cache.getInvalidationGeneration(cache_options.table_uuid);
 
+    /// The output column that the last step of PREWHERE reads as a dictionary and the indexes into it, see `preparePrewhere`.
+    size_t dictionary_step_column_idx = SIZE_MAX;
+    for (const PrimitiveColumnInfo & primitive : primitive_columns)
+        if (primitive.decode_dictionary_as_replicated)
+            dictionary_step_column_idx = primitive.idx_in_output_block;
+
     size_t hits = 0;
     size_t misses = 0;
     size_t estimated_bytes_to_write = 0;
@@ -5561,6 +5577,31 @@ void Reader::initColumnsCache()
                 bool all_chunks = !entries.empty();
                 for (size_t chunk = 0; chunk < entries.size() && all_chunks; ++chunk)
                     all_chunks = entries[chunk] && entries[chunk]->rows == std::min(COLUMNS_CACHE_CHUNK_ROWS, num_rows - chunk * COLUMNS_CACHE_CHUNK_ROWS);
+
+                /// The last step of PREWHERE runs once per value of the dictionary on a chunk decoded from the file as
+                /// the dictionary and the indexes into it, and once per row on an entry of the cache, which holds the
+                /// value of every row. With a small dictionary the former costs less: by times for a step that is not
+                /// cheap (20 times for a pattern with several wildcards over a dictionary of 16 values, 4 times over
+                /// one of 8192 values), and about the same for a cheap one. So the column is read from the file as
+                /// without the cache, and it is neither a hit nor a miss. With a larger dictionary a cheap step is
+                /// faster over the entries (2 times with 16384 values), and they are taken.
+                /// The step is not run in a row group that its condition passes as a whole.
+                if (all_chunks && idx == dictionary_step_column_idx
+                    && !(row_group.filter_passes_all_rows && steps.back().is_query_filter)
+                    && !row_group.columns[info.primitive_start].need_null_map)
+                {
+                    size_t dictionary_size = 0;
+                    bool all_chunks_have_dictionary = true;
+                    for (const auto & entry : entries)
+                    {
+                        all_chunks_have_dictionary = all_chunks_have_dictionary && entry->dictionary_size != 0;
+                        dictionary_size = std::max(dictionary_size, entry->dictionary_size);
+                    }
+                    if (all_chunks_have_dictionary
+                        && dictionary_size * COLUMNS_CACHE_MIN_ROWS_PER_DICTIONARY_VALUE <= std::min(COLUMNS_CACHE_CHUNK_ROWS, num_rows))
+                        continue;
+                }
+
                 if (all_chunks)
                 {
                     if (row_group.cached_columns.empty())
@@ -5715,6 +5756,17 @@ void Reader::addToColumnsCacheWrite(
     entry->rows = chunk_rows;
     entry->key = ColumnsCacheKey{columns_cache_identities.at(idx_in_output_block), row_group.row_group_idx * COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP + chunk};
     entry->column = column;
+
+    /// See `ColumnsCacheEntry::dictionary_size`. A column chunk has one dictionary, and a writer that gives it up
+    /// encodes the pages that follow in another way, so the encoding of the last page read tells that of the rows
+    /// before it. It is only a hint: a chunk is decoded from the file as its pages are encoded.
+    const OutputColumnInfo & output_info = output_columns.at(sample_block_to_output_columns_idx.at(idx_in_output_block).value());
+    if (output_info.is_primitive && output_info.primitive_start + 1 == output_info.primitive_end)
+    {
+        const ColumnChunk & column_chunk = row_group.columns.at(output_info.primitive_start);
+        if (column_chunk.dictionary.isInitialized() && column_chunk.page.initialized && column_chunk.page.is_dictionary_encoded)
+            entry->dictionary_size = column_chunk.dictionary.count;
+    }
 
     std::vector<bool> resident; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- filled by `ColumnsCache::setMany`
     const size_t bytes_admitted = cache_options.cache->setMany({entry}, columns_cache_generation, &resident);

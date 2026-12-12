@@ -139,6 +139,11 @@ struct ColumnsCacheEntry
     size_t row_begin = 0;
     size_t rows = 0;
 
+    /// For a chunk of a `Parquet` file whose values are encoded in the file as indexes into a dictionary: the number
+    /// of values in that dictionary; 0 otherwise. A step of `PREWHERE` that can run once per value of the dictionary
+    /// instead of once per row reads such a chunk from the file again, see `Parquet::Reader::initColumnsCache`.
+    size_t dictionary_size = 0;
+
     /// The key the entry is stored under. The eviction callback of the cache does not receive
     /// the key, and the cache has to know which entries of a part it holds, see `removePart`.
     ColumnsCacheKey key;
