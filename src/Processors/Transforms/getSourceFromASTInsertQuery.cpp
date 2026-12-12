@@ -37,6 +37,7 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Interpreters/StorageID.h>
+#include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -811,7 +812,7 @@ String getInsertDataSchemaMismatchDescriptionImpl(
             {
                 whole_sample_scanned = true;
                 VectorWithMemoryTracking<size_t> all_indices(inferred.size());
-                std::iota(all_indices.begin(), all_indices.end(), 0);
+                iota(all_indices.data(), all_indices.size(), size_t(0));
                 scan_sample(all_indices);
             }
         }
