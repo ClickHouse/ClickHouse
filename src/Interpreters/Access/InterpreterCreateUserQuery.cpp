@@ -413,6 +413,9 @@ BlockIO InterpreterCreateUserQuery::execute()
     if (settings_from_query && !query.attach)
         getContext()->checkSettingsConstraints(*settings_from_query, SettingSource::USER);
 
+    if (query.or_replace)
+        getContext()->checkSettingsConstraintsForRemoval(AccessEntityType::USER, query.names->toStrings(), query.storage_name);
+
     if (!query.cluster.empty())
     {
         /// The deadline of a `VALID FOR <interval>` or `VALID UNTIL <datetime>` clause is resolved on the

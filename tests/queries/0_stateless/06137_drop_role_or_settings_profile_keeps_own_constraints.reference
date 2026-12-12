@@ -1,0 +1,39 @@
+henry: DROP SETTINGS PROFILE p_henry: refused
+henry: DROP SETTINGS PROFILE p_free, p_henry: refused
+p_free exists	1
+henry: DROP SETTINGS PROFILE p_henry ON CLUSTER test_shard_localhost: refused
+henry: CREATE SETTINGS PROFILE OR REPLACE p_henry SETTINGS max_query_size = 1000 MAX 1000: refused
+henry: CREATE SETTINGS PROFILE OR REPLACE p_henry ON CLUSTER test_shard_localhost SETTINGS max_query_size = 1000 MAX 1000: refused
+henry: max_query_size = 1000
+henry: SELECT 1 SETTINGS max_query_size = 2000 FORMAT Null: refused
+henry: DROP SETTINGS PROFILE IF EXISTS p_absent: ok
+henry: CREATE SETTINGS PROFILE OR REPLACE p_bob SETTINGS max_query_size = 500 MAX 500 TO bob: ok
+henry: CREATE SETTINGS PROFILE OR REPLACE p_new SETTINGS max_threads = 3: ok
+henry: DROP SETTINGS PROFILE p_free: ok
+henry: DROP SETTINGS PROFILE p_bob: ok
+iris: DROP ROLE r_iris: refused
+iris: DROP SETTINGS PROFILE p_iris: refused
+iris: CREATE ROLE OR REPLACE r_iris SETTINGS PROFILE 'p_iris': refused
+iris: max_query_size = 1000
+iris: SELECT 1 SETTINGS max_query_size = 2000 FORMAT Null: refused
+jane: DROP ROLE r_outer: refused
+jane: DROP ROLE r_inner: refused
+jane: CREATE ROLE OR REPLACE r_inner: refused
+jane: max_query_size = 1000
+vera: CREATE USER OR REPLACE vera IDENTIFIED WITH no_password: refused
+vera: max_query_size = 1000
+walt: CREATE USER OR REPLACE walt IDENTIFIED WITH no_password: ok
+kate: SELECT 1 SETTINGS max_query_size = 2000 FORMAT Null: refused
+kate: DROP SETTINGS PROFILE p_kate_max: refused
+kate: SELECT 1 SETTINGS max_query_size = 2000 FORMAT Null: refused
+leo: max_query_size = 900
+leo: DROP SETTINGS PROFILE p_leo_val: refused
+leo: max_query_size = 900
+nina: network_zstd_compression_level = 1
+nina: DROP SETTINGS PROFILE p_nina_compat: refused
+nina: network_zstd_compression_level = 1
+admin: CREATE ROLE OR REPLACE r_inner: ok
+admin: DROP ROLE r_iris, r_outer, r_inner: ok
+admin: DROP SETTINGS PROFILE p_iris, p_to, p_kate_max, p_leo_val: ok
+olga: DROP SETTINGS PROFILE p_olga: refused
+default: DROP SETTINGS PROFILE p_default: ok

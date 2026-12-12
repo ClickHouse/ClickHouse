@@ -119,6 +119,7 @@
 #include <Access/SettingsProfile.h>
 #include <Access/SettingsProfilesInfo.h>
 #include <Access/SettingsConstraintsAndProfileIDs.h>
+#include <Access/resolveEffectiveSettings.h>
 #include <Access/ExternalAuthenticators.h>
 #include <Access/GSSAcceptor.h>
 #include <Backups/BackupsWorker.h>
@@ -4330,6 +4331,54 @@ void Context::checkSettingsConstraintsForOverwrite(
         auto id = storage->find(new_entity->getType(), new_entity->getName());
         if (auto old_entity = id ? storage->tryRead(*id) : nullptr)
             checkRemovedSettings(old_entity, new_entity);
+    }
+}
+
+void Context::checkSettingsConstraintsForRemoval(AccessEntityType type, const Strings & names, const String & storage_name) const
+{
+    auto current_user_id = getUserID();
+    /// A config-defined admin may drop constraints freely; no user means an internal operation.
+    if (!current_user_id || isUserDefinedInConfig(*current_user_id))
+        return;
+    const auto & access_control = getAccessControl();
+    const IAccessStorage * storage = &access_control;
+    MultipleAccessStorage::ConstStoragePtr storage_ptr;
+    if (!storage_name.empty())
+    {
+        storage_ptr = access_control.findStorageByName(storage_name);
+        storage = storage_ptr.get();
+    }
+    if (!storage)
+        return;
+    auto ids = storage->find(type, names);
+    auto elements = resolveElementsOfUserForRemovedAccessEntities(access_control, *current_user_id, ids);
+    if (!elements)
+        return;
+
+    /// A new session is a copy of the global context with the user's profile elements applied, as `setUser` does.
+    auto new_session = [&](const SettingsProfileElements & user_elements)
+    {
+        SettingsProfilesInfo info(access_control);
+        info.settings = user_elements.toSettingsChanges();
+        info.constraints = user_elements.toSettingsConstraints(access_control);
+        auto session_context = Context::createCopy(getGlobalContext());
+        session_context->setCurrentProfiles(info, /* check_constraints= */ false);
+        return session_context;
+    };
+    auto before = new_session(elements->first);
+    auto after = new_session(elements->second);
+    try
+    {
+        before->getSettingsConstraintsAndCurrentProfiles()->constraints.checkConstrainedSettingsKept(
+            before->getSettingsRef(), elements->first.toSettingsChanges(),
+            after->getSettingsConstraintsAndCurrentProfiles()->constraints, after->getSettingsRef(),
+            elements->second.toSettingsChanges());
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("the current user {} is constrained on it, and the removal changes it for new sessions of that user",
+            backQuote(getUserName()));
+        throw;
     }
 }
 
