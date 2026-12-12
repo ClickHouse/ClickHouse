@@ -33,16 +33,6 @@ set(LLVMAARCH64DESC_SOURCES
 
 # AArch64 CodeGen sources
 set(LLVMAARCH64CODEGEN_SOURCES
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64CallLowering.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64GlobalISelUtils.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64InstructionSelector.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64O0PreLegalizerCombiner.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PostLegalizerCombiner.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PostLegalizerLowering.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PostSelectOptimize.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PreLegalizerCombiner.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64RegisterBankInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64A53Fix835769.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64A57FPLoadBalancing.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64AdvSIMDScalarPass.cpp
@@ -60,7 +50,6 @@ set(LLVMAARCH64CODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64ExpandImm.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64ExpandPseudoInsts.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64FalkorHWPFFix.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64FastISel.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64FrameLowering.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64InstrInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64ISelDAGToDAG.cpp

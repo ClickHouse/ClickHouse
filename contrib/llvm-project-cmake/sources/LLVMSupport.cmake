@@ -1,36 +1,23 @@
 # Source files for LLVMSupport
 set(LLVMSUPPORT_SOURCES
-    ${LLVM_SOURCE_DIR}/lib/Support/AArch64AttributeParser.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/AArch64BuildAttributes.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ABIBreak.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/AllocToken.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/Allocator.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/AMDGPUMetadata.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/APFixedPoint.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/APFloat.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/APInt.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/APSInt.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ARMAttributeParser.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ARMBuildAttributes.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/ARMWinEH.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/Atomic.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/AutoConvert.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/BalancedPartitioning.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Base64.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/BinaryStreamError.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/BinaryStreamReader.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/BinaryStreamRef.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/BinaryStreamWriter.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/BlockFrequency.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/BranchProbability.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/BuryPointer.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/CachePruning.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/Caching.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/CHERICapabilityFormat.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Chrono.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/circular_raw_ostream.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/CodeGenCoverage.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/COM.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/CommandLine.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Compression.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ConvertEBCDIC.cpp
@@ -40,7 +27,6 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/CRC.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/CSKYAttributeParser.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/CSKYAttributes.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/DAGDeltaAlgorithm.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/DataExtractor.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/DebugCounter.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Debug.cpp
@@ -49,19 +35,14 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/DivisionByConstantInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/DJB.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/DXILABI.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/DynamicAPInt.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/DynamicLibrary.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ELFAttributes.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ELFAttrParserCompact.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/ELFAttrParserExtended.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Errno.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Error.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ErrorHandling.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ExponentialBackoff.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ExtensibleRTTI.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/FileCollector.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/FileOutputBuffer.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/FileUtilities.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/FloatingPointMode.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/FoldingSet.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/FormattedStream.cpp
@@ -85,7 +66,6 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/LockFileManager.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/LSP/Logging.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/LSP/Protocol.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/LSP/Transport.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ManagedStatic.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/MathExtras.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/MD5.cpp
@@ -94,9 +74,6 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/MemoryBufferRef.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Memory.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ModRef.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/MSP430AttributeParser.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/MSP430Attributes.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/Mustache.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/NativeFormatting.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/OptimizedStructLayout.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Optional.cpp
@@ -104,23 +81,18 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/Parallel.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Path.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/PGOOptions.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/PluginLoader.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/PrettyStackTrace.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Process.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Program.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/ProgramStack.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/RandomNumberGenerator.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/raw_os_ostream.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/raw_ostream.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/raw_ostream_proxy.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/raw_socket_stream.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/regcomp.c
     ${LLVM_SOURCE_DIR}/lib/Support/regerror.c
     ${LLVM_SOURCE_DIR}/lib/Support/Regex.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/regexec.c
     ${LLVM_SOURCE_DIR}/lib/Support/regfree.c
     ${LLVM_SOURCE_DIR}/lib/Support/regstrlcpy.c
-    ${LLVM_SOURCE_DIR}/lib/Support/RewriteBuffer.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/RewriteRope.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/RISCVAttributeParser.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/RISCVAttributes.cpp
@@ -129,7 +101,6 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/ScaledNumber.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ScopedPrinter.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/SHA1.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/SHA256.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Signals.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Signposts.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/SipHash.cpp
@@ -145,35 +116,26 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/StringSaver.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/SuffixTree.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/SuffixTreeNode.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/SystemUtils.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/TarWriter.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/TextEncoding.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Threading.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ThreadPool.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/TimeProfiler.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Timer.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/ToolOutputFile.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/TrieRawHashMap.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Twine.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/UnicodeCaseFold.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Unicode.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/UnicodeNameToCodepoint.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/UnicodeNameToCodepointGenerated.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Valgrind.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/VersionTuple.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/VirtualFileSystem.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/VirtualOutputBackend.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/VirtualOutputBackends.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/VirtualOutputConfig.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/VirtualOutputError.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/VirtualOutputFile.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/Watchdog.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/Win64EH.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/WithColor.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/xxhash.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/YAMLParser.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/YAMLTraits.cpp
-    ${LLVM_SOURCE_DIR}/lib/Support/Z3Solver.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/zOSLibFunctions.cpp
     # BLAKE3
     ${LLVM_SOURCE_DIR}/lib/Support/BLAKE3/blake3.c

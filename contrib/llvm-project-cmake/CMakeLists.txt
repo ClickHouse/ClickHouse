@@ -113,6 +113,9 @@ else()
     add_compile_definitions(BLAKE3_NO_AVX512 BLAKE3_NO_AVX2 BLAKE3_NO_SSE41 BLAKE3_NO_SSE2)
 endif()
 
+# The source lists leave out the files that nothing in ClickHouse links (found by the symbols that the
+# objects of the aarch64 and x86_64 builds reference). If a new use needs one, put it back into its list.
+
 # Include source file lists
 include(${LLVM_CMAKE_DIR}/sources/LLVMDemangle.cmake)
 include(${LLVM_CMAKE_DIR}/sources/LLVMSupport.cmake)
@@ -924,6 +927,15 @@ add_dependencies(llvm_tablegen_outputs llvm_gen_vt)
 #
 function(add_llvm_library name)
     cmake_parse_arguments(ARG "NO_TABLEGEN" "" "SOURCES;DEPENDS" ${ARGN})
+
+    if (NOT ARG_SOURCES)
+        # Nothing of this library is linked into ClickHouse, but other libraries still depend on it.
+        add_library(${name} INTERFACE)
+        if(ARG_DEPENDS)
+            target_link_libraries(${name} INTERFACE ${ARG_DEPENDS})
+        endif()
+        return()
+    endif()
 
     add_library(${name} STATIC ${ARG_SOURCES})
 
