@@ -57,6 +57,30 @@ INSERT INTO t_text_array SELECT number, [if(number % 3 = 0, 'Disk ERROR on node'
 SELECT count(), sum(k) FROM t_text_array WHERE hasAllTokens(s, 'ERROR') SETTINGS force_data_skipping_indices = 'idx';
 DROP TABLE t_text_array;
 
+-- Array needles are taken as they are: the replicas use the index for the rewritten function as well.
+SELECT count(), sum(k) FROM t_text_lower WHERE hasAnyTokens(s, ['error', 'ERROR']) SETTINGS force_data_skipping_indices = 'idx';
+
+-- An index on map values keeps the read local: the rewrite gives the function an array needle. The direct read of a map
+-- value is only a hint, so it needs `query_plan_text_index_add_hint`: without the direct read the read is shipped, and the
+-- replicas do not match the rewritten function to the index, the same as before this change.
+DROP TABLE IF EXISTS t_text_map;
+CREATE TABLE t_text_map (k UInt64, m Map(String, String), INDEX idx mapValues(m) TYPE text(tokenizer = 'splitByNonAlpha'))
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
+INSERT INTO t_text_map SELECT number, map('key', if(number % 3 = 0, 'disk error', 'all good')) FROM numbers(100000);
+SELECT count(), sum(k) FROM t_text_map WHERE hasAllTokens(m['key'], 'error')
+SETTINGS force_data_skipping_indices = 'idx', query_plan_text_index_add_hint = 1;
+DROP TABLE t_text_map;
+
+-- A function written on `lower(s)` without the tokenizer of the index uses its own tokenizer, not the one of the index.
+DROP TABLE IF EXISTS t_text_ngrams;
+CREATE TABLE t_text_ngrams (k UInt64, s String, INDEX idx s TYPE text(tokenizer = ngrams(3), preprocessor = lower(s)))
+ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_text_ngrams VALUES (1, 'Disk ERROR'), (2, 'all good');
+SELECT groupArray(k) FROM t_text_ngrams WHERE hasAnyTokens(lower(s), ['error']);
+SELECT groupArray(k) FROM t_text_ngrams WHERE NOT hasAnyTokens(lower(s), ['error']);
+SELECT groupArray(k) FROM t_text_ngrams WHERE hasAnyTokens(lower(s), ['error']) SETTINGS use_skip_indexes = 0;
+DROP TABLE t_text_ngrams;
+
 -- The function on the preprocessed `Nullable` column is not read directly: the direct read does not keep the NULLs.
 DROP TABLE IF EXISTS t_text_nullable;
 CREATE TABLE t_text_nullable (k UInt8, s Nullable(String), INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(s)))

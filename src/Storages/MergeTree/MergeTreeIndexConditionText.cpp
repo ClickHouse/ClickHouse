@@ -526,31 +526,42 @@ bool MergeTreeIndexConditionText::canAnswerFunctionNode(const ActionsDAG::Node &
 
 bool MergeTreeIndexConditionText::answersRewrittenFunctions() const
 {
-    if (has_postprocessor)
+    /// A postprocessor would also have to be matched, so it is not supported.
+    if (has_postprocessor || header.columns() != 1)
         return false;
 
-    if (!has_preprocessor)
-        return true;
+    /// Only an index on a string column. On an array or a map the rewrite also changes how the function is matched to the
+    /// index (`arrayMap` for the preprocessor, an array needle for a map value). A `Nullable` column is not read directly
+    /// on the replicas now, which keeps https://github.com/ClickHouse/ClickHouse/issues/106922 from reaching them.
+    if (!isStringOrFixedString(removeLowCardinality(header.getByPosition(0).type)))
+        return false;
 
     /// Only `lower` and `upper` of the index column: they give the same result when applied again, so the index stores the
-    /// tokens of the preprocessed column itself. A postprocessor would also have to be matched, so it is not supported.
-    /// Only for a string column: for an array the preprocessor is applied through `arrayMap`, which is not matched.
-    /// Not for a `Nullable` column: the direct read does not keep its NULLs, see https://github.com/ClickHouse/ClickHouse/issues/106922,
-    /// and a function on the preprocessed column, which is not read directly now, must not start to be.
-    return preprocessor->isASCIILowerOrUpper() && header.columns() == 1
-        && isStringOrFixedString(removeLowCardinality(header.getByPosition(0).type));
+    /// tokens of the preprocessed column itself.
+    return !has_preprocessor || preprocessor->isASCIILowerOrUpper();
 }
 
-bool MergeTreeIndexConditionText::isPreprocessedIndexColumn(const RPNBuilderTreeNode & node, const Field & value) const
+bool MergeTreeIndexConditionText::isPreprocessedIndexColumn(
+    const RPNBuilderFunctionTreeNode & function_node, const String & function_name, const RPNBuilderTreeNode & node, const Field & value) const
 {
     if (!has_preprocessor || !answersRewrittenFunctions() || !node.isFunction())
         return false;
 
-    const auto function_node = node.toFunctionNode();
-    if (function_node.getArgumentsSize() != 1)
+    /// Only the functions the rewrite gives the preprocessor of the index.
+    const bool takes_tokenizer = function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+    if (!takes_tokenizer && function_name != "hasToken")
         return false;
 
-    const auto argument_name = function_node.getArgumentAt(0).getColumnName();
+    /// The rewrite gives these functions the tokenizer of the index. A call without it uses its own tokenizer, which the
+    /// index does not answer for.
+    if (takes_tokenizer && (function_node.getArgumentsSize() != 3 || !tokenizerArgumentMatchesIndex(function_name, function_node.getArgumentAt(2))))
+        return false;
+
+    const auto preprocessed_node = node.toFunctionNode();
+    if (preprocessed_node.getArgumentsSize() != 1)
+        return false;
+
+    const auto argument_name = preprocessed_node.getArgumentAt(0).getColumnName();
     if (!hasIndexForColumn(argument_name))
         return false;
 
@@ -558,16 +569,13 @@ bool MergeTreeIndexConditionText::isPreprocessedIndexColumn(const RPNBuilderTree
     if (!expression || expression->getColumnName() != node.getColumnName())
         return false;
 
-    /// A lookup in the index applies the preprocessor to the needle, the function does not. They agree only on a needle that
-    /// the preprocessor leaves as it is: `hasToken(lower(s), 'X')` is always false, while the index has the token `x`.
-    auto is_kept_by_preprocessor = [&](const Field & needle)
-    {
-        return needle.getType() == Field::Types::String && preprocessor->processConstant(needle.safeGet<String>()) == needle.safeGet<String>();
-    };
-
+    /// The tokens of an array needle are taken as they are, by the function and by the index alike.
     if (value.getType() == Field::Types::Array)
-        return std::ranges::all_of(value.safeGet<Array>(), is_kept_by_preprocessor);
-    return is_kept_by_preprocessor(value);
+        return true;
+
+    /// A lookup in the index applies the preprocessor to a string needle, the function does not. They agree only on a needle
+    /// that the preprocessor leaves as it is: `hasToken(lower(s), 'X')` is always false, while the index has the token `x`.
+    return value.getType() == Field::Types::String && preprocessor->processConstant(value.safeGet<String>()) == value.safeGet<String>();
 }
 
 bool MergeTreeIndexConditionText::isIndexExpression(const ActionsDAG::Node & node) const
@@ -1372,7 +1380,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
     /// A function that the text index rewrite has already given the preprocessor of the index, e.g. on a replica of parallel
     /// replicas, which optimizes a shipped plan again: the index is used as for the function on the index column.
-    if (isPreprocessedIndexColumn(index_column_node, value_field))
+    if (isPreprocessedIndexColumn(function_node, function_name, index_column_node, value_field))
         index_column_node = index_column_node.toFunctionNode().getArgumentAt(0);
 
     /// The builders below tokenize a string needle or expect an index on `mapKeys` / `mapValues` / a JSON

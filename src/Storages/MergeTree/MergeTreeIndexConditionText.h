@@ -308,7 +308,8 @@ private:
     /// Whether `node` is the index column under the preprocessor of the index, e.g. `lower(s)`, as in a function that the
     /// text index rewrite has already given the preprocessor of the index (`hasToken(lower(s), 'x')`), and the index
     /// answers the function on it the same way as it answers the function on the index column.
-    [[nodiscard]] bool isPreprocessedIndexColumn(const RPNBuilderTreeNode & node, const Field & value) const;
+    [[nodiscard]] bool isPreprocessedIndexColumn(
+        const RPNBuilderFunctionTreeNode & function_node, const String & function_name, const RPNBuilderTreeNode & node, const Field & value) const;
 
     /// The argument of `arrayJoin` that has the index. LEFT ARRAY JOIN is `arrayJoin(emptyArrayToSingle(arr))`:
     /// `padded` is set when the index is on `arr`, which does not have the element added for an empty array.
