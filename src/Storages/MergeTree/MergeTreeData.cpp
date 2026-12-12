@@ -7571,7 +7571,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
     }
 
-    /// The parts of a projection stay sorted by its key and hold only the rows of its WHERE, so an ALTER must not change either of a projection it keeps.
+    /// The parts of a projection are sorted by its key and hold only the rows of its WHERE,
+    /// so an ALTER must not change the key or the WHERE of a projection it keeps.
     if (!is_secondary_replay)
     {
         const NameSet added_projections = commands.getAddedProjectionNames(old_metadata.projections);
