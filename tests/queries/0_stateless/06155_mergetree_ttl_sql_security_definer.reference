@@ -50,6 +50,9 @@ HAVE_DEPENDENT_OBJECTS
 dropped
 HAVE_DEPENDENT_OBJECTS
 dropped
+dropped
+2	3
+1
 -- ReplicatedMergeTree keeps the definer in the local metadata
 HAVE_DEPENDENT_OBJECTS
 dropped

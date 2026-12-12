@@ -30,7 +30,7 @@ cleanup()
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${db}.$t SYNC" 2>/dev/null
     done
     $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${db}_ord SYNC" 2>/dev/null
-    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_ins, ${u}_alt, ${u}_ord, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_ins, ${u}_alt, ${u}_ord, ${u}_gone, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -225,6 +225,16 @@ $CLICKHOUSE_CLIENT -q "RENAME TABLE ${db}_ord.t8 TO ${db}.t8_from_ordinary"
 expect_error HAVE_DEPENDENT_OBJECTS "" $CLICKHOUSE_CLIENT -q "DROP USER ${u}_ord"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t8_from_ordinary SYNC"
 $CLICKHOUSE_CLIENT -q "DROP USER ${u}_ord" && echo "dropped"
+$CLICKHOUSE_CLIENT -q "CREATE USER ${u}_gone"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}_ord.t11 (id UInt32) ENGINE = MergeTree ORDER BY id DEFINER = ${u}_gone SQL SECURITY DEFINER"
+$CLICKHOUSE_CLIENT -q "INSERT INTO ${db}_ord.t11 VALUES (1)"
+$CLICKHOUSE_CLIENT -q "INSERT INTO ${db}_ord.t11 VALUES (2)"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE ${db}_ord.t11 ADD COLUMN c UInt8"
+$CLICKHOUSE_CLIENT -q "DROP USER ${u}_gone" && echo "dropped"
+# A merge that runs no TTL expression does not need the definer.
+$CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE ${db}_ord.t11 FINAL SETTINGS optimize_throw_if_noop = 1"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM ${db}_ord.t11"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = '${db}_ord' AND table = 't11' AND active"
 
 echo "-- ReplicatedMergeTree keeps the definer in the local metadata"
 $CLICKHOUSE_CLIENT -q "
