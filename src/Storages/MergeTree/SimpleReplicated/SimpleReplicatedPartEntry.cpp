@@ -287,6 +287,51 @@ bool SimpleReplicatedPartEntry::addReplicaWithSourcePart(
     return true;
 }
 
+bool SimpleReplicatedPartEntry::removeReplicaWithSourcePart(
+    const String & replica, const String & part_name, MergeTreeDataFormatVersion format_version)
+{
+    /// A replica that has the part itself has all its rows.
+    if (hasReplica(replica))
+        return false;
+
+    const auto info = MergeTreePartInfo::fromPartName(part_name, format_version);
+
+    auto contains_part = [&](const String & name)
+    {
+        return MergeTreePartInfo::fromPartName(name, format_version).contains(info);
+    };
+
+    if (auto it = std::ranges::find(replicas_with_sources, replica); it != replicas_with_sources.end())
+    {
+        replicas_with_sources.erase(it);
+
+        /// The replica has the other source parts. The source part that contains the part is not kept:
+        /// the parts that it was made of are not known anymore.
+        ReplicaWithSomeSources replica_with_some_sources;
+        replica_with_some_sources.replica = replica;
+        for (const auto & source_part : source_parts)
+            if (!contains_part(source_part))
+                replica_with_some_sources.parts.push_back(source_part);
+
+        if (!replica_with_some_sources.parts.empty())
+            replicas_with_some_sources.push_back(std::move(replica_with_some_sources));
+
+        return true;
+    }
+
+    auto it = std::ranges::find_if(replicas_with_some_sources, [&](const ReplicaWithSomeSources & elem) { return elem.replica == replica; });
+    if (it == replicas_with_some_sources.end())
+        return false;
+
+    if (!std::erase_if(it->parts, contains_part))
+        return false;
+
+    if (it->parts.empty())
+        replicas_with_some_sources.erase(it);
+
+    return true;
+}
+
 void SimpleReplicatedPartEntry::setReplicasWithSources(const std::vector<SimpleReplicatedPartEntry> & source_entries)
 {
     chassert(source_entries.size() == source_parts.size());

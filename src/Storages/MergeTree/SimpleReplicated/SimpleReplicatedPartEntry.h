@@ -144,6 +144,12 @@ struct SimpleReplicatedPartEntry
     /// Returns false if it is already known.
     bool addReplicaWithSourcePart(const String & replica, const String & part_name, MergeTreeDataFormatVersion format_version);
 
+    /// The opposite: the replica does not have the rows of the part `part_name` that is inside this part, although the entry tells that it has.
+    /// It happens if the replica was registered for that part, failed to obtain it, and the part was replaced with this part in the meantime:
+    /// this entry has inherited the registration. A replica that was counted as having all source parts is counted as having
+    /// the other source parts. Returns false if nothing is changed.
+    bool removeReplicaWithSourcePart(const String & replica, const String & part_name, MergeTreeDataFormatVersion format_version);
+
     /// Fills `replicas_with_sources`, `replicas_with_some_sources` and `oldest_rows_time` of an entry that replaces
     /// the parts `source_entries` (they correspond to `source_parts`) in the common set.
     void setReplicasWithSources(const std::vector<SimpleReplicatedPartEntry> & source_entries);

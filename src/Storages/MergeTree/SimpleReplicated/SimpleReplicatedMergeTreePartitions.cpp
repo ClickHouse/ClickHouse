@@ -46,6 +46,7 @@ namespace FailPoints
     extern const char simple_replicated_merge_tree_insert_lose_parts_after_commit[];
     extern const char simple_replicated_merge_tree_insert_fail_between_parts[];
     extern const char simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum[];
+    extern const char simple_replicated_merge_tree_pause_after_registering_duplicate[];
     extern const char simple_replicated_merge_tree_pause_before_processing_removed_ranges[];
     extern const char simple_replicated_merge_tree_pause_before_quorum_of_duplicates[];
     extern const char simple_replicated_merge_tree_pause_before_removing_blocks[];
@@ -686,11 +687,14 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                         && arePartHeadersEqual(entry.part_header, headers[i])
                         && !getPartIfExists(existing_info, {DataPartState::PreActive, DataPartState::Outdated, DataPartState::Deleting});
 
+                    /// The replica does not register itself for a part while its registration for the part is being removed,
+                    /// see `parts_to_unregister`: that request would remove the new registration as well. The query waits for it.
                     bool can_store = false;
                     if (is_the_same_part)
                     {
                         std::lock_guard lock(state_mutex);
-                        can_store = currently_fetching_parts.insert(existing_part_name).second;
+                        can_store = !parts_to_unregister.contains(existing_part_name)
+                            && currently_fetching_parts.insert(existing_part_name).second;
                     }
 
                     if (can_store)
@@ -720,13 +724,14 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
 
                         /// A replica that is registered for a part has the part. So if the part is not made visible, also if the query
                         /// fails here, the registration is removed, and it is removed before the part is returned to the temporary state.
-                        /// The registration is counted by the queries that wait for the quorum, and otherwise it would be removed
-                        /// only when the replica looks for the part again, see `selectPartTask`.
+                        /// The registration is counted by the queries that wait for the quorum. If the part is replaced with the result
+                        /// of a merge in the meantime, the registration is inherited by the entry of the result, and it is removed from there.
+                        /// If the request that removes it fails, it is repeated, see `parts_to_unregister`.
                         /// The request that registers the replica can fail with an unknown result, so the flag is set before the request.
                         bool may_be_registered = false;
                         SCOPE_EXIT_MEMORY_SAFE({
                             if (may_be_registered && !is_committed)
-                                unregisterReplicaForPart(zookeeper, existing_info, existing_part_name);
+                                unregisterReplicaForNotObtainedPart(zookeeper, existing_info, existing_part_name);
                         });
 
                         if (renamePartToItsPlace(part, transaction))
@@ -734,6 +739,9 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                             may_be_registered = true;
                             if (registerReplicaForPart(zookeeper, existing_info, existing_part_name, headers[i]))
                             {
+                                /// The part can be replaced with the result of a merge at this moment.
+                                FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_after_registering_duplicate);
+
                                 fiu_do_on(FailPoints::simple_replicated_merge_tree_fail_after_registering_duplicate,
                                 {
                                     throw Exception(ErrorCodes::FAULT_INJECTED,
@@ -764,8 +772,8 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                             /// An error of this request is an error of the query.
                             if (may_be_registered)
                             {
-                                unregisterReplicaForPart(zookeeper, existing_info, existing_part_name);
                                 may_be_registered = false;
+                                unregisterReplicaForNotObtainedPart(zookeeper, existing_info, existing_part_name);
                             }
                             return false;
                         }

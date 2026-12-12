@@ -126,6 +126,7 @@ namespace FailPoints
     extern const char simple_replicated_merge_tree_session_expired[];
     extern const char simple_replicated_merge_tree_pause_before_removing_lost_part[];
     extern const char simple_replicated_merge_tree_keeper_error_after_adding_fetched_part[];
+    extern const char simple_replicated_merge_tree_keeper_error_before_removing_registration[];
     extern const char simple_replicated_merge_tree_connection_loss_before_commit[];
     extern const char simple_replicated_merge_tree_connection_loss_after_commit[];
     extern const char simple_replicated_merge_tree_pause_before_checking_commit[];
@@ -1507,6 +1508,10 @@ void StorageSimpleReplicatedMergeTree::syncTask()
                 continue;
             delay_ms = std::min(delay_ms, std::max<UInt64>(missing_part.postpone_until_ms - now_ms, 10));
         }
+
+        /// The requests that have failed are repeated, see `parts_to_register` and `parts_to_unregister`.
+        if (!parts_to_register.empty() || !parts_to_unregister.empty())
+            delay_ms = std::min(delay_ms, SYNC_RETRY_PERIOD_MS);
     }
 
     sync_task->scheduleAfter(delay_ms);
@@ -1585,6 +1590,9 @@ void StorageSimpleReplicatedMergeTree::syncWithKeeper(const zkutil::ZooKeeperPtr
 
     reconcileParts(zookeeper);
     loadEntriesOfNewMissingParts(zookeeper);
+    /// The order is important: a part that the replica has obtained is registered after the request
+    /// that removes the registration of its previous attempt is done.
+    unregisterReplicaForNotObtainedParts(zookeeper);
     registerReplicaForObtainedParts(zookeeper);
     updateMutationsState(zookeeper);
     reportDelayStartTime(zookeeper);
@@ -2257,6 +2265,25 @@ void StorageSimpleReplicatedMergeTree::registerReplicaForSourcePart(
 void StorageSimpleReplicatedMergeTree::registerReplicaForObtainedPart(
     const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name)
 {
+    {
+        /// The registration of a previous attempt to obtain the part is being removed, see `parts_to_unregister`:
+        /// that request would remove the registration that is made here. The replica has the part,
+        /// so it is registered by `syncWithKeeper` when that request is done, see `registerReplicaForObtainedParts`.
+        bool is_being_removed = false;
+        {
+            std::lock_guard lock(state_mutex);
+            is_being_removed = parts_to_unregister.contains(part_name);
+            if (is_being_removed)
+                parts_to_register.insert(part_name);
+        }
+
+        if (is_being_removed)
+        {
+            sync_task->scheduleAfter(SYNC_RETRY_PERIOD_MS);
+            return;
+        }
+    }
+
     /// If the part is not in the common set, it is a source part of a merge or a mutation whose result this replica does not have.
     /// The replica has its rows now, and the inserts with a quorum take it into account.
     if (!registerReplicaForPart(zookeeper, info, part_name, {}))
@@ -2424,27 +2451,165 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
 
 void StorageSimpleReplicatedMergeTree::unregisterReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name)
 {
-    const String path = getPartPath(info, part_name);
+    const String partition_path = getPartitionPath(info.getPartitionId());
+    const String path = zkutil::joinZooKeeperPath(partition_path, part_name);
 
     while (true)
     {
         String data;
         Coordination::Stat stat;
-        if (!zookeeper->tryGet(path, data, &stat))
+        if (zookeeper->tryGet(path, data, &stat))
+        {
+            auto entry = PartEntry::parse(data);
+            if (!entry.hasReplica(replica_name))
+                return;
+
+            entry.removeReplica(replica_name);
+
+            auto code = zookeeper->trySet(path, entry.toString(), stat.version);
+            if (code == Coordination::Error::ZOK)
+                return;
+            if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
+                throw Coordination::Exception::fromPath(code, path);
+
+            /// The entry was changed, or the part was replaced in the meantime.
+            continue;
+        }
+
+        /// The part is not in the common set. If it was replaced with the result of a merge or of a mutation while the replica
+        /// was registered for it, the entry of the result has inherited the registration, see `prepareReplacementOfSourceParts`:
+        /// the replica is counted there as having the rows of the part. It is removed from that entry.
+        const Strings names_in_partition = zookeeper->getChildren(partition_path);
+
+        String containing_part;
+        for (const auto & name : names_in_partition)
+        {
+            auto common_info = MergeTreePartInfo::tryParsePartName(name, format_version);
+            if (common_info && containsPart(*common_info, info))
+            {
+                containing_part = name;
+                break;
+            }
+        }
+
+        /// The part was removed.
+        if (containing_part.empty())
             return;
+
+        /// The part is listed: read its node again.
+        if (containing_part == part_name)
+            continue;
+
+        const String containing_path = zkutil::joinZooKeeperPath(partition_path, containing_part);
+
+        /// The part that contains it was replaced in turn: look for the new one.
+        if (!zookeeper->tryGet(containing_path, data, &stat))
+            continue;
 
         auto entry = PartEntry::parse(data);
-        if (!entry.hasReplica(replica_name))
+        if (entry.type == PartEntry::Type::Drop || !entry.removeReplicaWithSourcePart(replica_name, part_name, format_version))
             return;
 
-        entry.removeReplica(replica_name);
-
-        auto code = zookeeper->trySet(path, entry.toString(), stat.version);
-        if (code == Coordination::Error::ZOK || code == Coordination::Error::ZNONODE)
+        auto code = zookeeper->trySet(containing_path, entry.toString(), stat.version);
+        if (code == Coordination::Error::ZOK)
             return;
-        if (code != Coordination::Error::ZBADVERSION)
-            throw Coordination::Exception::fromPath(code, path);
+        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
+            throw Coordination::Exception::fromPath(code, containing_path);
     }
+}
+
+void StorageSimpleReplicatedMergeTree::unregisterReplicaForNotObtainedPart(
+    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name)
+{
+    {
+        /// The part has to be remembered, because the request can fail.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+        std::lock_guard lock(state_mutex);
+        parts_to_unregister[part_name] = true;
+    }
+
+    bool is_done = false;
+    SCOPE_EXIT_MEMORY_SAFE({
+        bool is_waiting_for_registration = false;
+        {
+            std::lock_guard lock(state_mutex);
+            if (is_done)
+            {
+                parts_to_unregister.erase(part_name);
+                /// The replica has obtained the part in the meantime, see `registerReplicaForObtainedPart`.
+                is_waiting_for_registration = parts_to_register.contains(part_name);
+            }
+            else if (auto it = parts_to_unregister.find(part_name); it != parts_to_unregister.end())
+            {
+                it->second = false;
+            }
+        }
+
+        /// The request is repeated, see `unregisterReplicaForNotObtainedParts`.
+        if (!is_done)
+            sync_task->scheduleAfter(SYNC_RETRY_PERIOD_MS);
+        else if (is_waiting_for_registration)
+            sync_task->schedule();
+    });
+
+    fiu_do_on(FailPoints::simple_replicated_merge_tree_keeper_error_before_removing_registration,
+    {
+        throw Coordination::Exception::fromMessage(Coordination::Error::ZCONNECTIONLOSS,
+            "Injected fault: the connection with Keeper is lost before the registration of the replica for a part is removed");
+    });
+
+    unregisterReplicaForPart(zookeeper, info, part_name);
+    is_done = true;
+}
+
+void StorageSimpleReplicatedMergeTree::unregisterReplicaForNotObtainedParts(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    /// The parts whose requests have failed. They are marked, so nobody else repeats their requests at the same time.
+    Strings part_names;
+    size_t num_done = 0;
+
+    SCOPE_EXIT({
+        std::lock_guard lock(state_mutex);
+        for (size_t i = num_done; i < part_names.size(); ++i)
+            if (auto it = parts_to_unregister.find(part_names[i]); it != parts_to_unregister.end())
+                it->second = false;
+    });
+
+    {
+        std::lock_guard lock(state_mutex);
+        for (auto & [part_name, is_in_progress] : parts_to_unregister)
+        {
+            if (is_in_progress)
+                continue;
+
+            part_names.push_back(part_name);
+            is_in_progress = true;
+        }
+    }
+
+    for (; num_done < part_names.size(); ++num_done)
+    {
+        const auto & part_name = part_names[num_done];
+        const auto info = MergeTreePartInfo::fromPartName(part_name, format_version);
+
+        /// If the replica has obtained the part or a part that covers it in the meantime, it has the rows of the part,
+        /// and it registers itself after that, see `registerReplicaForObtainedPart`.
+        if (!getActiveContainingPart(info))
+        {
+            LOG_INFO(log, "The replica does not have the part {}, but the request that removes its registration for the part has failed. "
+                "Repeating it", part_name);
+            unregisterReplicaForPart(zookeeper, info, part_name);
+        }
+
+        std::lock_guard lock(state_mutex);
+        parts_to_unregister.erase(part_name);
+    }
+}
+
+bool StorageSimpleReplicatedMergeTree::isRegistrationBeingRemoved(const String & part_name) const
+{
+    std::lock_guard lock(state_mutex);
+    return parts_to_unregister.contains(part_name);
 }
 
 
@@ -2906,9 +3071,26 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
                 continue;
             }
 
-            LOG_WARNING(log, "The replica is registered as having the part {}, but it does not have it. The part will be obtained again", part_name);
-            unregisterReplicaForPart(zookeeper, info, part_name);
+            {
+                /// A query can store its data as this part right now: it registers the replica for the part before the part is visible,
+                /// see `ensureDuplicatesAreNotLost`. And if the registration is already being removed, the part is looked at after that.
+                /// The replica could also obtain the part after the checks above, so they are repeated.
+                /// The part is marked under the same lock, and the request follows at once: the replica does not register itself
+                /// for a marked part, and if it obtains the part after that, it registers itself when the request is done.
+                std::lock_guard lock(state_mutex);
+                if (currently_fetching_parts.contains(part_name)
+                    || parts_being_committed.contains(part_name)
+                    || parts_to_unregister.contains(part_name)
+                    || getPartIfExists(info, {DataPartState::PreActive, DataPartState::Active}))
+                    continue;
+                parts_to_unregister.emplace(part_name, true);
+            }
+
+            unregisterReplicaForNotObtainedPart(zookeeper, info, part_name);
             entry.removeReplica(replica_name);
+
+            LOG_WARNING(log, "The replica was registered as having the part {}, but it does not have it. "
+                "The registration is removed, the part will be obtained again", part_name);
         }
 
         /// If another replica has already written the part to the storage of this replica, there is nothing to do.
@@ -3002,7 +3184,8 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             for (const auto & source_part : source_parts)
             {
                 const Strings replicas_with_data = entry.getReplicasWithDataOfPart(source_part->info, format_version);
-                if (std::ranges::find(replicas_with_data, replica_name) == replicas_with_data.end())
+                if (std::ranges::find(replicas_with_data, replica_name) == replicas_with_data.end()
+                    && !isRegistrationBeingRemoved(source_part->name))
                     registerReplicaForSourcePart(zookeeper, source_part->info, source_part->name);
             }
 
@@ -3081,6 +3264,14 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
         auto it = missing_parts.find(part_name);
         if (it == missing_parts.end() || it->second.is_processing)
             continue;
+
+        /// The registration of a previous attempt to obtain the part is being removed, see `parts_to_unregister`.
+        /// The part is obtained after that: the replica must not register itself for the part in the meantime.
+        if (parts_to_unregister.contains(part_name))
+        {
+            it->second.postpone_until_ms = nowMilliseconds() + SYNC_RETRY_PERIOD_MS;
+            continue;
+        }
 
         const auto task_kind = task->type == PartTask::Type::Fetch ? MissingPart::TaskKind::Fetch : MissingPart::TaskKind::MergeOrMutation;
         it->second.last_task_kind = task_kind;
@@ -3630,16 +3821,24 @@ bool StorageSimpleReplicatedMergeTree::commitMergedOrMutatedPart(MutableDataPart
     if (!renamePartToItsPlace(part, transaction))
         return false;
 
+    /// A task for a part is not selected while the registration of its previous attempt is being removed, see `selectPartTask`.
+    /// If it is being removed nevertheless, the replica does not register itself: that request would remove the registration.
+    if (isRegistrationBeingRemoved(part_name))
+        throw Exception(ErrorCodes::ABORTED,
+            "The registration of the replica for the part {} is being removed after its previous attempt to obtain the part, "
+            "the part will be produced again", part_name);
+
     /// A replica that is registered for a part has the part. So if the part is not made visible, also if the task fails here,
     /// the registration is removed, and it is removed before the caller rolls the transaction back and removes the part.
-    /// The registration is counted by the queries that wait for the replicas, and otherwise it would be removed
-    /// only when the replica looks for the part again, see `selectPartTask`.
+    /// The registration is counted by the queries that wait for the replicas. If the part is replaced with the result
+    /// of another merge in the meantime, the registration is inherited by the entry of the result, and it is removed from there.
+    /// If the request that removes it fails, it is repeated, see `parts_to_unregister`.
     /// The request that registers the replica can fail with an unknown result, so the flag is set before the request.
     bool may_be_registered = true;
     bool is_committed = false;
     SCOPE_EXIT_MEMORY_SAFE({
         if (may_be_registered && !is_committed)
-            unregisterReplicaForPart(zookeeper, part->info, part_name);
+            unregisterReplicaForNotObtainedPart(zookeeper, part->info, part_name);
     });
 
     /// The first replica that has produced the part writes its checksums, and the other replicas compare their results with it.
@@ -3658,8 +3857,8 @@ bool StorageSimpleReplicatedMergeTree::commitMergedOrMutatedPart(MutableDataPart
     if (!is_committed)
     {
         /// An error of this request is an error of the task.
-        unregisterReplicaForPart(zookeeper, part->info, part_name);
         may_be_registered = false;
+        unregisterReplicaForNotObtainedPart(zookeeper, part->info, part_name);
         return false;
     }
 
