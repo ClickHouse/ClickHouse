@@ -51,6 +51,14 @@ Número de hilos del pool de hilos de Aggregator que están ejecutando una tarea
 
 Número de trabajos en cola o activos en el pool de hilos de Aggregator.
 
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+Tamaño total, en bytes, de la caché de resultados de llamadas a IA
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+Número total de entradas en la caché de resultados de llamadas a IA
+
 ### AIRequestThreads {#airequestthreads}
 
 Número de threads en el pool de hilos de solicitudes de IA.
@@ -1131,10 +1139,6 @@ Número de consumidores utilizados actualmente por lecturas directas o en segund
 
 Número de consumidores de Kafka activos con particiones asignadas.
 
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-Número de hilos activos de librdkafka
-
 ### KafkaProducers {#kafkaproducers}
 
 Número de productores de Kafka activos creados
@@ -2083,6 +2087,18 @@ Número de hilos del pool de hilos StartupSystemTables que están ejecutando una
 
 Número de trabajos en cola o activos en el pool de hilos de StartupSystemTables.
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+Número de threads del grupo que envía solicitudes de arrendamiento al servicio de discovery de stateless workers.
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+Número de threads del grupo que envía solicitudes de arrendamiento al servicio de discovery de stateless workers que están ejecutando una solicitud.
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+Número de solicitudes de arrendamiento en cola o en ejecución enviadas al servicio de discovery de stateless workers.
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 Número de stateless workers que han sido expulsados y están pendientes de eliminación, según el seguimiento del servicio de discovery de stateless workers.
@@ -2106,6 +2122,18 @@ Cantidad de stateless workers que el servidor mantiene actualmente, pero que no 
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 Número de stateless workers actualmente en uso por las consultas en ejecución.
+
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+Número de threads del grupo que comprueba si los trabajadores sin estado recién arrendados están accesibles.
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+Número de threads del grupo que comprueba si los trabajadores sin estado recién arrendados son accesibles que están ejecutando una comprobación.
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+Número de comprobaciones de conectividad, en cola o en ejecución, de los trabajadores sin estado recién arrendados.
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2294,6 +2322,10 @@ Número de trabajos en cola o activos en el pool de hilos de los listeners basad
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 Número de archivos temporales creados para la agregación externa
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+Número de archivos temporales con los objetos del paquete de una copia de seguridad empaquetada descargados por RESTORE
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 
