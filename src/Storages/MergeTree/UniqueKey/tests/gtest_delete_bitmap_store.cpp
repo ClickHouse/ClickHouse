@@ -21,16 +21,24 @@
 #include <Storages/MergeTree/UniqueKey/tests/gtest_part_storage_fixture.h>
 #include <Storages/StorageMergeTree.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
+#include <base/scope_guard.h>
 
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace DB;
+
+namespace DB::ErrorCodes
+{
+    extern const int ABORTED;
+}
 
 namespace
 {
@@ -484,6 +492,83 @@ TEST(DeleteBitmapStoreTest, AVersionWhoseOnlyHolderLeftThePartSetIsRejected)
     store.registerLinks(tbl.partInfo("all_9_9_0"), {{target->info, /*csn=*/ 7}});
 
     EXPECT_THROW(store.readBitmap(target->info, UNBOUNDED_CSN), Exception);
+}
+
+#endif
+
+namespace
+{
+/// `target` with one version, held by `holder` and resolved by a first read, as the reads before a drop leave it.
+void stageAResolvedVersion(TableFixture & tbl, DeleteBitmapStore & store, DataPartPtr & target, DataPartPtr & holder)
+{
+    target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
+    holder = tbl.addPart("all_2_2_0", /*first_id=*/ 100, /*rows=*/ 1);
+    DeleteBitmapFileOps::stageBitmap(partStorage(*holder), {0, target->name}, bitmapWithRow(1));
+    store.loadPart(holder->info, holder->getDataPartStorage());
+
+    /// Unresolved, the version would be skipped once its holder left the set, and the read would find nothing to resolve.
+    ASSERT_EQ(store.readBitmap(target->info, UNBOUNDED_CSN).first->cardinality(), 1u);
+}
+}
+
+/// A table in a `Memory` database is dropped while a reader still holds its parts.
+TEST(DeleteBitmapStoreTest, AReadAfterTheTableIsDroppedFindsNoBitmap)
+{
+    TableFixture tbl{/*with_unique_key=*/ true};
+    auto & store = tbl.table->uniqueKeyTxnManager().deleteBitmapStore();
+
+    DataPartPtr target;
+    DataPartPtr holder;
+    ASSERT_NO_FATAL_FAILURE(stageAResolvedVersion(tbl, store, target, holder));
+
+    tbl.table->dropAllData();
+
+    EXPECT_TRUE(store.readBitmap(target->info, UNBOUNDED_CSN).first->empty());
+}
+
+#if USE_LIBFIU
+
+TEST(DeleteBitmapStoreTest, AReadThatADropOvertakesIsAborted)
+{
+    TableFixture tbl{/*with_unique_key=*/ true};
+    auto & store = tbl.table->uniqueKeyTxnManager().deleteBitmapStore();
+
+    DataPartPtr target;
+    DataPartPtr holder;
+    ASSERT_NO_FATAL_FAILURE(stageAResolvedVersion(tbl, store, target, holder));
+
+    /// By name: a build without this failpoint then fails the test instead of the link.
+    const String failpoint = "unique_key_read_bitmap_pause_before_resolving_part";
+    FailPointInjection::enableFailPoint(failpoint);
+
+    int code = -1;
+    std::thread reader([&]
+    {
+        /// A read that never pauses must not leave the wait below hanging.
+        SCOPE_EXIT({ FailPointInjection::disableFailPoint(failpoint); });
+        try
+        {
+            store.readBitmap(target->info, UNBOUNDED_CSN);
+            code = 0;
+        }
+        catch (const Exception & e)
+        {
+            code = e.code();
+        }
+    });
+    SCOPE_EXIT({
+        FailPointInjection::disableFailPoint(failpoint);
+        if (reader.joinable())
+            reader.join();
+    });
+
+    /// The reader has found the entry and the version, and resolves the part next.
+    FailPointInjection::waitForPause(failpoint);
+    tbl.table->dropAllData();
+    FailPointInjection::disableFailPoint(failpoint);
+    reader.join();
+
+    EXPECT_EQ(code, ErrorCodes::ABORTED);
 }
 
 #endif

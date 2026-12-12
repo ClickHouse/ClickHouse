@@ -89,9 +89,14 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
 
     const auto part = findPart(part_info);
     if (!part)
+    {
+        if (!isIndexed(part_info, *entry))
+            throw Exception(ErrorCodes::ABORTED,
+                "Part {} was removed while its delete bitmap was being read", part_info.getPartNameV1());
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Delete bitmap versions of part {} are indexed, but the part is in neither Active nor "
             "Outdated", part_info.getPartNameV1());
+    }
 
     /// The newest visible version names the union: a delta is never rewritten and the set below a
     /// csn only grows by appending, so one csn identifies one union for the life of the part.
@@ -112,13 +117,13 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
             if (const auto prefix = cache->get(below))
             {
                 united->merge(*prefix);
-                united->merge(*readVersion(*part, versions.back()));
+                united->merge(*readVersion(*part, *entry, versions.back()));
                 return united;
             }
         }
 
         for (const auto & version : versions)
-            united->merge(*readVersion(*part, version));
+            united->merge(*readVersion(*part, *entry, version));
 
         return united;
     };
@@ -171,6 +176,13 @@ DeleteBitmapStore::PartEntryPtr DeleteBitmapStore::findEntry(const MergeTreePart
     std::lock_guard lock(entries_mutex);
     const auto it = entries.find(part);
     return it == entries.end() ? nullptr : it->second;
+}
+
+bool DeleteBitmapStore::isIndexed(const MergeTreePartInfo & part, const PartEntry & entry) const
+{
+    std::lock_guard lock(entries_mutex);
+    const auto it = entries.find(part);
+    return it != entries.end() && it->second.get() == &entry;
 }
 
 void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part)
@@ -229,6 +241,18 @@ void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part)
 
     if (cache)
         cache->removeEntriesForPart(part.getDeleteBitmapCacheIdentity());
+}
+
+void DeleteBitmapStore::dropAllParts(const std::vector<DataPartPtr> & parts)
+{
+    {
+        std::lock_guard lock(entries_mutex);
+        entries.clear();
+    }
+
+    if (cache)
+        for (const auto & part : parts)
+            cache->removeEntriesForPart(part->getDeleteBitmapCacheIdentity());
 }
 
 void DeleteBitmapStore::loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage)
@@ -347,16 +371,21 @@ DeleteBitmapStore::pinVersions(const MergeTreePartInfo & part, PartEntry & entry
         }
 
         if (!version.held_in)
+        {
+            if (!isIndexed(part, entry))
+                throw Exception(ErrorCodes::ABORTED,
+                    "Part {} was removed while its delete bitmap was being read", part.getPartNameV1());
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Every part indexed as holding version {} of the delete bitmap of part {} is in "
                 "neither Active nor Outdated, so the kills in it cannot be resolved",
                 csn, part.getPartNameV1());
+        }
         versions.push_back(std::move(version));
     }
     return versions;
 }
 
-DeleteBitmapPtr DeleteBitmapStore::readVersion(const IMergeTreeDataPart & part, const Version & version) const
+DeleteBitmapPtr DeleteBitmapStore::readVersion(const IMergeTreeDataPart & part, const PartEntry & entry, const Version & version) const
 {
     ProfileEventTimeIncrement<Time::Microseconds> measure(ProfileEvents::UniqueKeyBitmapLoadMicroseconds);
     const String name = partNameV1(part);
@@ -369,6 +398,9 @@ DeleteBitmapPtr DeleteBitmapStore::readVersion(const IMergeTreeDataPart & part, 
     const auto file = version.fileFor(name);
     if (auto held = DeleteBitmapFileOps::tryReadBitmap(version.held_in->getDataPartStorage(), file))
         return held;
+
+    if (!findPart(part.info) && !isIndexed(part.info, entry))
+        throw Exception(ErrorCodes::ABORTED, "Part {} was removed while its delete bitmap was being read", name);
 
     throw Exception(ErrorCodes::LOGICAL_ERROR,
         "Delete bitmap version {} of part {} is indexed as held by part {}, but that part's "
