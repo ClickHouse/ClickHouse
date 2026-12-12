@@ -1,0 +1,6 @@
+a NULL partition column: INCORRECT_DATA
+a NULL reader feature: INCORRECT_DATA
+a NULL writer feature: INCORRECT_DATA
+a checkpoint in Parquet: 0
+a checkpoint in Parquet without partition columns: INCORRECT_DATA
+a checkpoint in Parquet without a configuration: INCORRECT_DATA

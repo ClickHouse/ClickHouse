@@ -12508,6 +12508,14 @@ Enable table function `eval`.
 )", EXPERIMENTAL, allow_experimental_eval_table_function, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
+    DECLARE(Bool, allow_experimental_delta_lake_native_metadata_reader, false, R"(
+Read the metadata of Delta Lake tables (the transaction log in `_delta_log`) with the implementation in ClickHouse instead of the `delta-kernel-rs` library.
+
+The log is then read with the `JSONEachRow` and `Parquet` input formats through the object storage of the table, so the settings and the caches of reading from the storage apply to it. It covers snapshots, time travel by version (`delta_lake_snapshot_version`), column mapping, deletion vectors, classic, multi-part and V2 checkpoints, skipping of data files by statistics and by partition values, and the change data feed (`delta_lake_snapshot_start_version`).
+
+Writes (`INSERT`, `CREATE TABLE`) use `delta-kernel-rs` regardless of this setting.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to read the transaction log of Delta Lake tables without the `delta-kernel-rs` library."}) \
     DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
 Compute a `GROUP BY` over a `MergeTree` table on a CUDA GPU: the compressed blocks of the columns are sent to the device,
 which decompresses them, evaluates the `PREWHERE`, computes the aggregated expressions and groups the rows, and only the
