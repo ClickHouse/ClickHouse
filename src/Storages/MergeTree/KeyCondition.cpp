@@ -5994,13 +5994,6 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
-static bool isConstantInteger(const RPNBuilderTreeNode & node, UInt64 expected)
-{
-    Field value;
-    DataTypePtr type;
-    return node.tryGetConstant(value, type) && isNativeInteger(type) && accurateEquals(value, expected);
-}
-
 /// Return the prefix if the equality means exactly `startsWith(s, prefix)`.
 static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
     const RPNBuilderFunctionTreeNode & func, const RPNBuilderTreeNode & rhs)
@@ -6008,17 +6001,26 @@ static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
     const auto name = func.getFunctionName();
     const auto num_args = func.getArgumentsSize();
     auto prefix = rhs;
+    std::optional<RPNBuilderTreeNode> start;
     std::optional<RPNBuilderTreeNode> slice_length;
 
-    /// `left(s, n) = 'ab'`
     if (name == "left" && num_args == 2)
+    {
+        /// `left(s, n) = 'ab'`
         slice_length = func.getArgumentAt(1);
-    /// `substring(s, 1, n) = 'ab'`
-    else if (name == "substring" && num_args == 3 && isConstantInteger(func.getArgumentAt(1), 1))
+    }
+    else if (name == "substring" && num_args == 3)
+    {
+        /// `substring(s, start, n) = 'ab'`
+        start = func.getArgumentAt(1);
         slice_length = func.getArgumentAt(2);
-    /// `position(s, 'ab') = 1` has the prefix inside the function.
-    else if (name == "position" && num_args == 2 && isConstantInteger(rhs, 1))
+    }
+    else if (name == "position" && num_args == 2)
+    {
+        /// `position(s, 'ab') = start`
         prefix = func.getArgumentAt(1);
+        start = rhs;
+    }
     else
         return {};
 
@@ -6026,9 +6028,14 @@ static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
     if (input->type != ActionsDAG::ActionType::INPUT || !isString(removeLowCardinalityAndNullable(input->result_type)))
         return {};
 
-    /// `FixedString` equality can match a shorter string through zero padding.
     Field value;
     DataTypePtr type;
+
+    /// Both `substring` and `position` count bytes from one.
+    if (start && (!start->tryGetConstant(value, type) || !isNativeInteger(type) || !accurateEquals(value, 1)))
+        return {};
+
+    /// `FixedString` equality can match a shorter string through zero padding.
     if (!prefix.tryGetConstant(value, type) || !isString(type))
         return {};
 
@@ -6037,7 +6044,7 @@ static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
         return {};
 
     /// The slice must be exactly as long as the prefix. For example, `left('abc', 3) = 'ab'` is false.
-    if (slice_length && !isConstantInteger(*slice_length, prefix_bytes))
+    if (slice_length && (!slice_length->tryGetConstant(value, type) || !isNativeInteger(type) || !accurateEquals(value, prefix_bytes)))
         return {};
 
     return prefix.getConstantColumn();
