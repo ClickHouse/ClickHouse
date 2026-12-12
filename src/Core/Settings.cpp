@@ -9581,7 +9581,7 @@ For the `fair` workload scheduler: once the query has been running (wall-clock) 
 )", 0, \
     {"26.10", 0, 0, "New query setting: wall-clock age threshold after which a query's weight is lowered in the `fair` workload scheduler."}) \
     DECLARE(Double, weight_lowering_cpu_seconds, 0, R"(
-For the `fair` workload scheduler: once the query has attained this many CPU-seconds, its weight is lowered by `weight_lowering_factor`. Applies to CPU resources. `0` (or any negative value) disables the CPU threshold. Attained CPU is the granted scheduler service, charged when a request is granted rather than as CPU is spent, so it leads actual consumption by at most one quantum (`cpu_slot_quantum_ns`) per active slot. This is only meaningful with CPU slot preemption (`cpu_slot_preemption = 1`, the default); without preemption CPU slots carry a fixed per-slot cost rather than real CPU time, so this threshold — like the other `fair` CPU settings — no longer reflects actual CPU consumption.
+For the `fair` workload scheduler: once the query has attained this many CPU-seconds, its weight is lowered by `weight_lowering_factor`. Applies to CPU resources. `0` (or any negative value) disables the CPU threshold. Attained CPU is the granted scheduler service, charged when a request is granted rather than as CPU is spent, so it leads actual consumption by at most one quantum (`cpu_slot_quantum_ns`) per active slot.
 )", 0, \
     {"26.10", 0, 0, "New query setting: attained CPU-seconds threshold after which a query's weight is lowered in the `fair` workload scheduler."}) \
     DECLARE(Double, weight_lowering_io_bytes, 0, R"(
@@ -12512,6 +12512,42 @@ Enable table function `eval`.
 )", EXPERIMENTAL, allow_experimental_eval_table_function, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
+    DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
+Compute a `GROUP BY` over a `MergeTree` table on a CUDA GPU: the compressed blocks of the columns are sent to the device,
+which decompresses them, evaluates the `PREWHERE`, computes the aggregated expressions and groups the rows, and only the
+groups are sent back. `EXPLAIN` shows `ReadFromGPUCompressedColumns` and `GPUAggregating` when the device is used.
+
+The device takes `sum`, `min`, `max`, `count` and `avg` (the last two only with `GROUP BY`) of numeric columns, or of
+expressions of them, grouped by integer or `String` columns, over wide parts. The rest - other aggregate functions,
+`Nullable`, `Decimal` and `LowCardinality` columns, sums of `Float32`, `min` and `max` of floats, `ROLLUP`, `CUBE`,
+`GROUPING SETS`, `FINAL`, sampling, mutations not yet materialized, distributed queries - is aggregated on the CPU, so the
+setting changes where a query is computed, not what it returns. A sum of floats adds the values in another order than
+the CPU, so its last bits can differ.
+
+Requires a build with `-DENABLE_GPU=1`. A query the device takes fails on a machine without a usable device.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting to compute supported aggregations on a GPU."}) \
+    DECLARE(UInt64, gpu_aggregation_batch_bytes, 256 * 1024 * 1024, R"(
+The most compressed bytes of the columns that a reader of `allow_experimental_gpu_aggregation` sends to the device at
+once, as one batch it decompresses and groups. Batches are smaller where those of all the readers would take more than
+an eighth of the memory of the device.
+)", EXPERIMENTAL, \
+        {"26.12", 268435456, 268435456, "New experimental setting, the batch size of the GPU aggregation."}) \
+    DECLARE(Bool, gpu_aggregation_hash_table, true, R"(
+Whether a `GROUP BY` that `allow_experimental_gpu_aggregation` runs over keys of integers, at most 8 bytes together, goes
+into one hash table on the device (`CucoGroupBy`), which the batches of every stream add to at once, rather than through
+cuDF, which groups each batch apart and merges them.
+)", EXPERIMENTAL, \
+        {"26.12", true, true, "New experimental setting, a `GROUP BY` on the GPU of integer keys in one hash table."}) \
+    DECLARE(UInt64, gpu_aggregation_readers, 0, R"(
+How many threads read the parts of a `GROUP BY` that `allow_experimental_gpu_aggregation` runs. 0 takes as many as the
+read of the parts on the CPU would have, see `max_threads`.
+
+The threads take the parts in tasks of a few batches, whichever is free first. A thread copies the compressed blocks of a
+task into pinned host memory, and its batches are decompressed and grouped on the device as it reads them, with as many
+grouping lanes on the device as there are readers, up to eight.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New experimental setting, the number of threads that read parts for a GPU aggregation; 0 takes as many as the read on the CPU would have."}) \
     \
     /* ####################################################### */ \
     /* ############ END OF EXPERIMENTAL FEATURES ############# */ \
