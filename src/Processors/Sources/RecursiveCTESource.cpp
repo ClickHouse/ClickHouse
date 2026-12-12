@@ -38,7 +38,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
     extern const int TOO_DEEP_RECURSION;
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
 }
@@ -88,9 +87,9 @@ public:
         auto & recursive_cte_table = recursive_cte_union_node_typed.getRecursiveCTETable();
 
         const auto & cte_name = recursive_cte_union_node_typed.getCTEName();
+        /// Analysis validates the recursive reference before optimization. Optimization can remove
+        /// every working-table read; the recursive member still determines when evaluation stops.
         recursive_table_nodes = collectTableNodesWithTemporaryTableName(cte_name, recursive_cte_union_node.get());
-        if (recursive_table_nodes.empty())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "UNION query {} is not recursive", recursive_cte_union_node->formatASTForErrorMessage());
 
         size_t recursive_cte_union_node_queries_size = recursive_cte_union_node_typed.getQueries().getNodes().size();
         chassert(recursive_cte_union_node_queries_size > 1);
