@@ -34,6 +34,7 @@
 #include <Columns/ColumnAggregateFunction.h>
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorSum.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
@@ -63,6 +64,7 @@ namespace Setting
 {
     extern const SettingsBool force_optimize_projection;
     extern const SettingsMaxThreads max_threads;
+    extern const SettingsBool optimize_use_projections_with_folded_null_checks;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool use_statistics_for_min_max_aggregation;
@@ -73,6 +75,7 @@ namespace FailPoints
 {
     extern const char parallel_replicas_skip_aggregate_projection_on_follower[];
 }
+
 }
 
 namespace DB::QueryPlanOptimizations
@@ -304,6 +307,10 @@ struct AggregateProjectionInfo
     /// the keys under the names of the columns of the projection part, they are not outputs of before_aggregation
     ActionsDAG::NodeRawConstPtrs keys;
     AggregateDescriptions aggregates;
+    /// For a function of the projection query (keyed by its column name, which is the name of the aggregate),
+    /// the physical column `c` of each argument which is `isNull(c)` or `isNotNull(c)` for a non-nullable `c`,
+    /// or an empty string for other arguments. The analyzer folds such an argument into a constant.
+    UnorderedMapWithMemoryTracking<String, Names> null_check_arguments;
 
     /// A context copy from interpreter which was used for analysis.
     /// Just in case it is used by some function.
@@ -324,6 +331,46 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     info.context = projection_planner.getContext();
     info.before_aggregation = projection_planner.buildBeforeAggregationActions(info.keys);
     info.aggregates = projection_planner.getAggregates();
+
+    /// Prove nullability from the stored expression and physical schema, not re-analyzed argument types:
+    /// settings such as `cast_keep_nullable` can change the nullability of intermediate expressions.
+    const auto * select = projection.query_ast->as<ASTSelectQuery>();
+    if (select && !select->with() && !containsAliases(projection.query_ast))
+    {
+        ASTs pending = select->select()->children;
+        while (!pending.empty())
+        {
+            auto ast = std::move(pending.back());
+            pending.pop_back();
+            const auto * function = ast->as<ASTFunction>();
+            if (!function || function->name == "lambda" || function->isWindowFunction() || !function->arguments)
+                continue;
+
+            const auto & arguments = function->arguments->children;
+            Names columns(arguments.size());
+            bool has_null_check = false;
+            for (size_t i = 0; i < arguments.size(); ++i)
+            {
+                const auto * argument = arguments[i]->as<ASTFunction>();
+                if (!argument || (argument->name != "isNull" && argument->name != "isNotNull")
+                    || !argument->arguments || argument->arguments->children.size() != 1)
+                    continue;
+                const auto * identifier = argument->arguments->children.front()->as<ASTIdentifier>();
+                if (!identifier)
+                    continue;
+                const auto column = table_metadata.getColumns().tryGetPhysical(identifier->name());
+                if (column && !canContainNull(*column->type))
+                {
+                    columns[i] = identifier->name();
+                    has_null_check = true;
+                }
+            }
+            if (has_null_check)
+                info.null_check_arguments.emplace(function->getColumnName(), std::move(columns));
+
+            pending.insert(pending.end(), arguments.begin(), arguments.end());
+        }
+    }
 
     /// Add part/partition virtual columns to projection aggregation keys.
     /// We can do it because projection is stored for every part separately.
@@ -352,7 +399,9 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
     const AggregateDescriptions & aggregates,
     const MatchedTrees::Matches & matches,
     const DAGIndex & query_index,
-    const DAGIndex & proj_index)
+    const DAGIndex & proj_index,
+    bool allow_constant_null_check_match,
+    NameSet & non_nullable_part_columns)
 {
     AggregateFunctionMatches res;
 
@@ -409,6 +458,7 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
             if (num_args != candidate.argument_names.size())
                 continue;
 
+            NameSet candidate_non_nullable_part_columns;
             size_t next_arg = 0;
             while (next_arg < num_args)
             {
@@ -426,8 +476,38 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
                 const auto * proj_node = skipAliases(kt->second);
 
                 auto mt = matches.find(query_node);
-                if (mt == matches.end())
+                if (mt == matches.end() || mt->second.node == nullptr)
+                {
+                    /// The analyzer folds `isNull` on a non-nullable column into a constant, which `matchTrees` does not match.
+                    /// Only match arguments which are null checks directly over physical columns with non-nullable schema types
+                    /// in the projection declaration: their results are independent of settings. Other folded constants can
+                    /// depend on the schema or settings the stored states were computed with. Require `UInt8` to preserve types.
+                    /// See https://github.com/ClickHouse/ClickHouse/issues/68949
+                    /// The current schema does not prove the nullability of the column the stored states were computed from,
+                    /// so the column is recorded and each projection part is used only if its parent part stores it as non-nullable.
+                    const String * null_check_column = nullptr;
+                    if (auto null_check_it = info.null_check_arguments.find(candidate.column_name);
+                        null_check_it != info.null_check_arguments.end() && next_arg < null_check_it->second.size()
+                        && !null_check_it->second[next_arg].empty())
+                        null_check_column = &null_check_it->second[next_arg];
+
+                    if (allow_constant_null_check_match && null_check_column
+                        && query_node->type == ActionsDAG::ActionType::COLUMN && query_node->column
+                        && isColumnConst(*query_node->column) && query_node->isDeterministic()
+                        && proj_node->type == ActionsDAG::ActionType::COLUMN && proj_node->column
+                        && isColumnConst(*proj_node->column) && proj_node->isDeterministic()
+                        && WhichDataType(proj_node->result_type).isUInt8()
+                        && proj_node->result_type->equals(*query_node->result_type)
+                        && assert_cast<const ColumnConst &>(*proj_node->column).getField()
+                            == assert_cast<const ColumnConst &>(*query_node->column).getField())
+                    {
+                        candidate_non_nullable_part_columns.insert(*null_check_column);
+                        argument_types.push_back(query_node->result_type);
+                        ++next_arg;
+                        continue;
+                    }
                     break;
+                }
 
                 const auto & node_match = mt->second;
                 if (node_match.node != proj_node || node_match.monotonicity)
@@ -441,6 +521,7 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
                 continue;
 
             found_match = true;
+            non_nullable_part_columns.merge(candidate_non_nullable_part_columns);
             res.push_back({&candidate, std::move(argument_types)});
             break;
         }
@@ -497,13 +578,16 @@ static std::optional<ActionsDAG> analyzeAggregateProjection(
     const DAGIndex & query_index,
     const Names & keys,
     const AggregateDescriptions & aggregates,
-    size_t max_set_size_for_match)
+    size_t max_set_size_for_match,
+    bool allow_constant_null_check_match,
+    NameSet & non_nullable_part_columns)
 {
     auto proj_index = buildDAGIndex(*info.before_aggregation);
 
     MatchedTrees::Matches matches = matchTrees(
         info.before_aggregation->getOutputs(), *query.dag, false /* check_monotonicity */, max_set_size_for_match);
-    auto matched_aggregates = matchAggregateFunctions(info, aggregates, matches, query_index, proj_index);
+    auto matched_aggregates = matchAggregateFunctions(
+        info, aggregates, matches, query_index, proj_index, allow_constant_null_check_match, non_nullable_part_columns);
     if (!matched_aggregates)
         return {};
 
@@ -846,6 +930,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     AggregateProjectionCandidates candidates;
 
     ContextPtr context = reading.getContext();
+    const bool allow_folded_null_checks = context->getSettingsRef()[Setting::optimize_use_projections_with_folded_null_checks];
 
     bool can_use_minmax_projection = allow_implicit_projections
         && metadata->minmax_count_projection
@@ -875,7 +960,12 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     {
         const auto * projection = &*(metadata->minmax_count_projection);
         auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+        /// The block of this projection is computed from the metadata of all parts at once, so a per-part check
+        /// of the folded null checks is not possible.
+        NameSet non_nullable_part_columns;
+        if (auto proj_dag = analyzeAggregateProjection(
+                info, dag, query_index, keys, aggregates, max_set_size_for_match,
+                /*allow_constant_null_check_match=*/ false, non_nullable_part_columns))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.has_filter = (dag.filter_node != nullptr);
@@ -939,10 +1029,14 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
                 dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
             auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-            if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+            NameSet non_nullable_part_columns;
+            if (auto proj_dag = analyzeAggregateProjection(
+                    info, dag, query_index, keys, aggregates, max_set_size_for_match,
+                    allow_folded_null_checks, non_nullable_part_columns))
             {
                 AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
                 candidate.projection = projection;
+                candidate.non_nullable_parent_part_columns.assign(non_nullable_part_columns.begin(), non_nullable_part_columns.end());
                 candidate.has_filter = (dag.filter_node != nullptr);
                 candidates.real.emplace_back(std::move(candidate));
             }
@@ -976,6 +1070,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     Block key_virtual_columns = reading.getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
 
     ContextPtr context = reading.getContext();
+    const bool allow_folded_null_checks = context->getSettingsRef()[Setting::optimize_use_projections_with_folded_null_checks];
 
     AggregateProjectionCandidates candidates;
 
@@ -1023,10 +1118,14 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
         auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+        NameSet non_nullable_part_columns;
+        if (auto proj_dag = analyzeAggregateProjection(
+                info, dag, query_index, keys, aggregates, max_set_size_for_match,
+                allow_folded_null_checks, non_nullable_part_columns))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.projection = projection;
+            candidate.non_nullable_parent_part_columns.assign(non_nullable_part_columns.begin(), non_nullable_part_columns.end());
             candidate.has_filter = (dag.filter_node != nullptr);
             candidates.real.emplace_back(std::move(candidate));
         }

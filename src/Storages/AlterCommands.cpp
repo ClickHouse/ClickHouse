@@ -2954,8 +2954,8 @@ static MutationCommand createMaterializeTTLCommand()
 MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata metadata, bool materialize_ttl, ContextPtr context, bool with_alters, bool share_nested_offsets) const
 {
     /// Save a copy of the original metadata before applying commands.
-    /// We need it for isTTLAlter check below, because apply() updates TTL in metadata,
-    /// making it impossible to detect TTL changes afterwards.
+    /// We need it for the `isTTLAlter` check and projection dependencies below: applying commands
+    /// can change TTL and fold away projection inputs in the new schema.
     const StorageInMemoryMetadata original_metadata = metadata;
 
     /// Remove implicit statistics before applying commands to the metadata copy.
@@ -2969,8 +2969,39 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
     const UInt64 max_parser_backtracks = settings[Setting::max_parser_backtracks];
 
     MutationCommands result;
+    NameSet projections_to_clear;
     for (const auto & alter_cmd : *this)
     {
+        if (alter_cmd.type == AlterCommand::DROP_COLUMN && !alter_cmd.clear && !alter_cmd.ignore)
+        {
+            /// A drop followed by an add can preserve the declaration but change the meaning of stored states.
+            /// `required_columns` of an aggregate projection also holds the columns its analysis folded away.
+            /// The physical columns the drop removes: the column itself, or the columns of a flattened `Nested`.
+            /// A column named like `a.b` is a column of its own and not dropped with `a` unless `a` is such a `Nested`.
+            const auto & original_columns = original_metadata.columns;
+            NameSet dropped_columns;
+            if (original_columns.hasPhysical(alter_cmd.column_name))
+                dropped_columns.insert(alter_cmd.column_name);
+            else
+                for (const auto & column : original_columns.getAllPhysical())
+                    if (Nested::extractTableName(column.name) == alter_cmd.column_name)
+                        dropped_columns.insert(column.name);
+
+            auto is_dropped_column = [&](const String & name)
+            {
+                if (dropped_columns.contains(name))
+                    return true;
+                /// A subcolumn depends on the column it is stored in.
+                if (original_columns.hasPhysical(name))
+                    return false;
+                auto subcolumn = original_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+                return subcolumn && dropped_columns.contains(subcolumn->getNameInStorage());
+            };
+            for (const auto & projection : original_metadata.projections)
+                if (std::ranges::any_of(projection.required_columns, is_dropped_column))
+                    projections_to_clear.insert(projection.name);
+        }
+
         if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets); mutation_cmd)
         {
             result.push_back(*mutation_cmd);
@@ -2985,6 +3016,26 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
                 .has_partition = isCommandScopedToPartitions(alter_cmd.ast->as<const ASTAlterCommand &>()),
             });
         }
+    }
+
+    for (const auto & projection : original_metadata.projections)
+    {
+        if (!projections_to_clear.contains(projection.name) || !metadata.projections.has(projection.name))
+            continue;
+
+        /// `CLEAR PROJECTION` removes existing parts without removing the declaration used by future inserts.
+        auto ast = make_intrusive<ASTAlterCommand>();
+        ast->type = ASTAlterCommand::DROP_PROJECTION;
+        ast->clear_projection = true;
+        ast->set(ast->projection, make_intrusive<ASTIdentifier>(projection.name));
+        result.push_back(MutationCommand{
+            .ast_text = ast->formatWithSecretsOneLine(),
+            .max_parser_depth = max_parser_depth,
+            .max_parser_backtracks = max_parser_backtracks,
+            .type = MutationCommand::DROP_PROJECTION,
+            .column_name = projection.name,
+            .clear = true,
+        });
     }
 
     if (materialize_ttl)

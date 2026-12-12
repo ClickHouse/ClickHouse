@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
@@ -1868,7 +1869,9 @@ void MutationsInterpreter::prepare(bool dry_run)
                     if (const auto & alter_conversions = source.getAlterConversions();
                         alter_conversions && alter_conversions->isColumnRenamed(marker_name))
                         marker_name = alter_conversions->getColumnOldName(marker_name);
-                    if (const auto * missing = infos.getMissingColumnInfo(marker_name); missing && !missing->type_name.empty())
+                    if (const auto renamed_column = merge_tree_data_part->tryGetColumn(marker_name))
+                        old_type = renamed_column->type;
+                    else if (const auto * missing = infos.getMissingColumnInfo(marker_name); missing && !missing->type_name.empty())
                         old_type = DataTypeFactory::instance().get(missing->type_name);
                 }
 
@@ -2014,6 +2017,84 @@ void MutationsInterpreter::prepare(bool dry_run)
     {
         for (const auto & name : getColumnsRequiredToRecalculateTTL(*metadata_snapshot))
             dependencies.emplace(name, ColumnDependency::TTL_EXPRESSION);
+    }
+
+    /// The states of an aggregate projection part were computed from the columns of its parent part, and they can depend on
+    /// the nullability of a column even when the analysis folds the expression into a constant (`isNull(x)` for a
+    /// non-nullable `x`), so a query can match the projection by that constant, checking only the type the parent part stores.
+    /// A column written by this mutation gets its current type in the new part. If the source part stores it with another
+    /// nullability (a type change, or an unrelated mutation after a killed one), or does not store it and does not record
+    /// the type it had (it was added after the part was written), the kept states would not match the new parent part:
+    /// rebuild such projections from the written columns instead. This is decided by the columns the mutation writes,
+    /// not by the kind of the command, so that every command that writes a column (`MODIFY COLUMN`, `MATERIALIZE COLUMN`,
+    /// `MATERIALIZE INDEX` of an absent column, the rewrite of a `Compact` part) is covered.
+    if (const auto & merge_tree_data_part = source.getMergeTreeDataPart())
+    {
+        /// A `Compact` part, or a stage that affects all columns, rewrites every column of the part.
+        const bool writes_all_columns = source.isCompactPart() || settings.return_all_columns
+            || std::ranges::any_of(stages, [](const Stage & stage) { return !stage.is_readonly && stage.affects_all_columns; });
+
+        NameSet written_columns;
+        for (const auto & stage : stages)
+        {
+            if (stage.is_readonly)
+                continue;
+            for (const auto & [column_name, _] : stage.column_to_updated)
+                written_columns.insert(column_name);
+        }
+        for (const auto & dependency : dependencies)
+            if (!dependency.isReadOnly())
+                written_columns.insert(dependency.column_name);
+
+        auto get_stored_type = [&](const String & column_name) -> DataTypePtr
+        {
+            if (const auto column = merge_tree_data_part->tryGetColumn(column_name))
+                return column->type;
+            auto stored_name = column_name;
+            if (const auto & alter_conversions = source.getAlterConversions();
+                alter_conversions && alter_conversions->isColumnRenamed(stored_name))
+                stored_name = alter_conversions->getColumnOldName(stored_name);
+            if (const auto column = merge_tree_data_part->tryGetColumn(stored_name))
+                return column->type;
+            if (const auto * missing = merge_tree_data_part->getSerializationInfos().getMissingColumnInfo(stored_name);
+                missing && !missing->type_name.empty())
+                return DataTypeFactory::instance().get(missing->type_name);
+            return nullptr;
+        };
+
+        /// A projection cleared by this mutation is not kept, so there is nothing to rebuild.
+        NameSet dropped_projections;
+        for (const auto & command : commands)
+            if (command.type == MutationCommand::DROP_PROJECTION)
+                dropped_projections.insert(command.projection_name);
+
+        for (const auto & projection : metadata_snapshot->getProjections())
+        {
+            if (projection.type != ProjectionDescription::Type::Aggregate || materialized_projections.contains(projection.name)
+                || dropped_projections.contains(projection.name)
+                || !(source.hasProjection(projection.name) || source.hasUnloadedProjection(projection.name)))
+                continue;
+
+            const bool stale = std::ranges::any_of(projection.required_columns, [&](const String & column_name)
+            {
+                if (!writes_all_columns && !written_columns.contains(column_name))
+                    return false;
+                const auto current = columns_desc.tryGetPhysical(column_name);
+                if (!current)
+                    return false;
+                const auto stored_type = get_stored_type(column_name);
+                return !stored_type || canContainNull(*stored_type) != canContainNull(*current->type);
+            });
+
+            if (stale)
+            {
+                LOG_DEBUG(logger, "Will rebuild projection {} because the mutation writes its source columns with another nullability",
+                    projection.name);
+                for (const auto & col : projection.required_columns)
+                    dependencies.emplace(col, ColumnDependency::PROJECTION);
+                materialized_projections.insert(projection.name);
+            }
+        }
     }
 
     /// We care about affected indices and projections because we also need to rewrite them

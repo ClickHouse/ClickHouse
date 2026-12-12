@@ -7,6 +7,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
 #include <Common/iota.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -476,6 +478,47 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     const auto & query_node = query_tree->as<QueryNode &>();
 
     bool is_aggregate = query_node.hasGroupBy() || hasAggregateFunctionNodes(query_tree);
+
+    /// The analysis can fold an expression into a constant, e.g. `isNull(x)` for a non-nullable `x`, and then does not
+    /// read every physical column the declaration references. The states of existing projection parts can still depend
+    /// on such a column: keep it as a dependency, so that a change of the column (e.g. `MODIFY COLUMN x` from `Nullable`)
+    /// rebuilds the projection instead of keeping the states computed from the old values.
+    if (is_aggregate)
+    {
+        /// The table columns the resolved query references, also inside expressions folded into constants.
+        NameSet referenced_table_columns;
+        /// Column nodes are bound to their sources, so the parameters of lambdas and the aliases of `WITH`
+        /// are not taken for columns of the table. A constant keeps the expression it was folded from.
+        /// A shared node, such as an alias substituted in several places, is expanded once.
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited{query_tree.get()};
+        VectorWithMemoryTracking<const IQueryTreeNode *> pending{query_tree.get()};
+        auto push = [&](const IQueryTreeNode * node)
+        {
+            if (visited.insert(node).second)
+                pending.push_back(node);
+        };
+        while (!pending.empty())
+        {
+            const auto * node = pending.back();
+            pending.pop_back();
+            if (const auto * column = node->as<ColumnNode>())
+            {
+                if (auto source = column->getColumnSourceOrNull(); source && source->getNodeType() == QueryTreeNodeType::TABLE)
+                    referenced_table_columns.insert(column->getColumnName());
+            }
+            else if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
+            {
+                push(constant->getSourceExpression().get());
+            }
+            for (const auto & child : node->getChildren())
+                if (child)
+                    push(child.get());
+        }
+        NameSet required(result.required_columns.begin(), result.required_columns.end());
+        for (const auto & name : referenced_table_columns)
+            if (columns.hasPhysical(name) && required.insert(name).second)
+                result.required_columns.push_back(name);
+    }
 
     {
         ConvertToASTOptions ast_options;
