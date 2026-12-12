@@ -5994,6 +5994,62 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
+/// Return the prefix if the equality means exactly `startsWith(s, prefix)`.
+static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
+    const RPNBuilderFunctionTreeNode & func, const RPNBuilderTreeNode & rhs)
+{
+    const auto name = func.getFunctionName();
+    const auto num_args = func.getArgumentsSize();
+    auto prefix = rhs;
+    std::optional<RPNBuilderTreeNode> start;
+    std::optional<RPNBuilderTreeNode> slice_length;
+
+    if (name == "left" && num_args == 2)
+    {
+        /// `left(s, n) = 'ab'`
+        slice_length = func.getArgumentAt(1);
+    }
+    else if (name == "substring" && num_args == 3)
+    {
+        /// `substring(s, start, n) = 'ab'`
+        start = func.getArgumentAt(1);
+        slice_length = func.getArgumentAt(2);
+    }
+    else if (name == "position" && num_args == 2)
+    {
+        /// `position(s, 'ab') = start`
+        prefix = func.getArgumentAt(1);
+        start = rhs;
+    }
+    else
+        return {};
+
+    const auto * input = func.getArgumentAt(0).getDAGNode()->getWithoutAlias();
+    if (input->type != ActionsDAG::ActionType::INPUT || !isString(removeLowCardinalityAndNullable(input->result_type)))
+        return {};
+
+    Field value;
+    DataTypePtr type;
+
+    /// Both `substring` and `position` count bytes from one.
+    if (start && (!start->tryGetConstant(value, type) || !isNativeInteger(type) || !accurateEquals(value, 1)))
+        return {};
+
+    /// `FixedString` equality can match a shorter string through zero padding.
+    if (!prefix.tryGetConstant(value, type) || !isString(type))
+        return {};
+
+    const auto prefix_bytes = value.safeGet<String>().size();
+    if (prefix_bytes == 0)
+        return {};
+
+    /// The slice must be exactly as long as the prefix. For example, `left('abc', 3) = 'ab'` is false.
+    if (slice_length && (!slice_length->tryGetConstant(value, type) || !isNativeInteger(type) || !accurateEquals(value, prefix_bytes)))
+        return {};
+
+    return prefix.getConstantColumn();
+}
+
 void KeyCondition::extractBinaryComparisonAtoms(
     const RPNBuilderFunctionTreeNode & func,
     const BuildInfo & info,
@@ -6101,6 +6157,14 @@ void KeyCondition::extractBinaryComparisonAtoms(
     }
 
     extractComparisonAtomsForKeyArgument(key_arg, info, normalized_func_name, constant, allow_relaxed_pruning, group);
+
+    /// Prefer a key on the full expression. Otherwise use the `startsWith` range for pruning only.
+    if (group.atoms.empty() && normalized_func_name == "equals" && key_arg.isFunction())
+    {
+        const auto inner = key_arg.toFunctionNode();
+        if (auto prefix = getBytePrefixForEquality(inner, func.getArgumentAt(const_arg_pos)))
+            extractComparisonAtomsForKeyArgument(inner.getArgumentAt(0), info, "startsWith", *prefix, /*allow_relaxed_pruning*/ false, group);
+    }
 }
 
 /// `key <=> NULL` is "key IS NULL", so it is analyzed with the `isNull` atom. That atom
