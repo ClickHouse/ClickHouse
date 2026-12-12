@@ -99,6 +99,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int TOO_LARGE_ARRAY_SIZE;
+    extern const int INCORRECT_DATA;
 }
 
 Connection::~Connection()
@@ -1083,6 +1084,7 @@ void Connection::sendQuery(
     const NameToNameMap & query_parameters,
     const String & query_id_,
     UInt64 stage,
+    Protocol::DataEncoding data_encoding_,
     const Settings * settings,
     const ClientInfo * client_info,
     bool with_pending_data,
@@ -1111,6 +1113,14 @@ void Connection::sendQuery(
     }
 
     reconnectIfNeededImpl(timeouts, reconnect_in_send_query_allowed);
+
+    /// Checked before anything is sent: an older server would return the result in `Native` blocks.
+    if (data_encoding_ == Protocol::DataEncoding::Formatted && server_revision < DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA)
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Server {} with protocol revision {} does not support the formatted data encoding (the minimum revision is {})",
+            getDescription(), server_revision, DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA);
+    data_encoding = data_encoding_;
 
     /// Query is not executed within sendQuery() function.
     ///
@@ -1266,6 +1276,9 @@ void Connection::sendQuery(
     writeVarUInt(stage, *out);
     writeVarUInt(static_cast<bool>(compression), *out);
 
+    if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA)
+        writeVarUInt(static_cast<UInt64>(data_encoding), *out);
+
     writeStringBinary(query, *out);
 
     if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_PARAMETERS)
@@ -1360,14 +1373,58 @@ void Connection::sendCancelNoWait()
 }
 
 
-void Connection::sendData(const Block & block, const String & name, bool scalar)
+void Connection::initMaybeCompressedOutput()
 {
-    if (!block_out)
+    if (!maybe_compressed_out)
     {
         if (compression == Protocol::Compression::Enable)
             maybe_compressed_out = std::make_unique<CompressedWriteBuffer>(*out, compression_codec);
         else
             maybe_compressed_out = out;
+    }
+}
+
+void Connection::sendFormattedData(std::string_view data)
+{
+    while (!data.empty())
+    {
+        const size_t size = std::min<size_t>(data.size(), DBMS_MAX_FORMATTED_DATA_PACKET_SIZE);
+        sendFormattedDataPacket(data.substr(0, size));
+        data.remove_prefix(size);
+    }
+}
+
+void Connection::sendEndOfFormattedData()
+{
+    sendFormattedDataPacket({});
+}
+
+void Connection::sendFormattedDataPacket(std::string_view data)
+{
+    initMaybeCompressedOutput();
+
+    writeVarUInt(Protocol::Client::FormattedData, *out);
+
+    size_t prev_bytes = out->count();
+
+    /// The compressed frames end with the packet, like those of a `Data` packet.
+    writeStringBinary(data, *maybe_compressed_out);
+    if (maybe_compressed_out != out)
+        maybe_compressed_out->next();
+    /// Like the `Data` packets of an `INSERT`, the packets of the data are one chunk, ended by the empty packet.
+    if (data.empty())
+        out->finishChunk();
+    out->next();
+
+    if (throttler)
+        throttler->throttle(out->count() - prev_bytes);
+}
+
+void Connection::sendData(const Block & block, const String & name, bool scalar)
+{
+    if (!block_out)
+    {
+        initMaybeCompressedOutput();
 
         block_out = std::make_unique<NativeWriter>(*maybe_compressed_out, server_revision, std::make_shared<const Block>(block.cloneEmpty()), optionalFormatSettings());
     }
@@ -1684,12 +1741,38 @@ Packet Connection::receivePacket()
             readVarUInt(res.type, *in);
         }
 
+        /// A packet of the other encoding is a violation of the protocol: the packets are not read as something they are not.
+        const bool formatted_packet = res.type == Protocol::Server::ResultFormat || res.type == Protocol::Server::FormattedData
+            || res.type == Protocol::Server::FormattedDataRequest;
+        const bool native_result_packet
+            = res.type == Protocol::Server::Data || res.type == Protocol::Server::Totals || res.type == Protocol::Server::Extremes;
+        if ((formatted_packet && data_encoding != Protocol::DataEncoding::Formatted)
+            || (native_result_packet && data_encoding != Protocol::DataEncoding::Native))
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "Unexpected packet {} from server {} for a query with the {} data encoding",
+                Protocol::Server::toString(res.type), getDescription(),
+                data_encoding == Protocol::DataEncoding::Formatted ? "Formatted" : "Native");
+
         switch (res.type)
         {
             case Protocol::Server::Data:
             case Protocol::Server::Totals:
             case Protocol::Server::Extremes:
                 res.block = receiveData();
+                return res;
+
+            case Protocol::Server::ResultFormat:
+                /// Capped and sanitized like the other strings of the server: the client shows them in the terminal.
+                readStringBinary(res.result_format, *in, DBMS_MAX_HELLO_STRING_SIZE);
+                sanitizeUntrustedServerString(res.result_format);
+                readStringBinary(res.result_content_type, *in, DBMS_MAX_HELLO_STRING_SIZE);
+                sanitizeUntrustedServerString(res.result_content_type);
+                return res;
+
+            case Protocol::Server::FormattedData:
+                res.formatted_data = receiveFormattedData();
+                return res;
+
+            case Protocol::Server::FormattedDataRequest:
                 return res;
 
             case Protocol::Server::Exception:
@@ -1784,6 +1867,29 @@ Block Connection::receiveData()
 {
     initBlockInput();
     return receiveDataImpl(*block_in);
+}
+
+
+StringWithMemoryTracking Connection::receiveFormattedData()
+{
+    initMaybeCompressedInput();
+
+    size_t prev_bytes = in->count();
+
+    UInt64 size = 0;
+    readVarUInt(size, *maybe_compressed_in);
+    if (size == 0 || size > DBMS_MAX_FORMATTED_DATA_PACKET_SIZE)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid size of a FormattedData packet: {} (expected from 1 to {})",
+            size, DBMS_MAX_FORMATTED_DATA_PACKET_SIZE);
+
+    StringWithMemoryTracking data;
+    data.resize(size);
+    maybe_compressed_in->readStrict(data.data(), size);
+
+    if (throttler)
+        throttler->throttle(in->count() - prev_bytes);
+
+    return data;
 }
 
 

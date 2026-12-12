@@ -52,6 +52,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/PNGTerminalOutput.h>
 
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
@@ -97,6 +98,7 @@
 #include <Interpreters/processColumnTransformers.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
 #include <Processors/Formats/IInputFormat.h>
+#include <Processors/Formats/Impl/ChartOutputFormat.h>
 #include <Processors/Formats/Impl/NullFormat.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
@@ -176,6 +178,11 @@ namespace Setting
     extern const SettingsUInt64 output_format_pretty_max_rows;
     extern const SettingsUInt64 output_format_pretty_max_value_width;
     extern const SettingsString output_format_pretty_grid_charset;
+    extern const SettingsUInt64Auto output_format_pretty_color;
+    extern const SettingsUInt64Auto output_format_pretty_glue_chunks;
+    extern const SettingsString output_format_image_terminal_mode;
+    extern const SettingsChartOutput chart_output;
+    extern const SettingsUInt64 chart_text_width;
     extern const SettingsBool partial_result_on_first_cancel;
     extern const SettingsBool throw_if_no_data_to_insert;
     extern const SettingsBool implicit_select;
@@ -1081,6 +1088,144 @@ void ClientBase::onData(Block & block, ASTPtr parsed_query)
 }
 
 
+void ClientBase::onResultFormat(const String & format_name, ASTPtr parsed_query)
+try
+{
+    if (std_out_wrapper)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "Unexpected second ResultFormat packet from server");
+
+    String non_empty_appended_file;
+    initOutputBuffers(parsed_query, non_empty_appended_file);
+
+    /// The client would skip the prefix of the format (e.g. the header of `CSVWithNames`), but the server writes it.
+    if (!non_empty_appended_file.empty())
+        throw Exception(
+            ErrorCodes::CANNOT_APPEND_TO_FILE,
+            "Data cannot be appended to file {} because the result is encoded by the server (--server-side-formatting). "
+            "Use TRUNCATE instead of APPEND, or write into a new file",
+            non_empty_appended_file);
+
+    discard_formatted_result = !confirmBinaryOutputToTerminal(format_name);
+}
+catch (...)
+{
+    if (out_file_buf)
+        out_file_buf->cancel();
+    out_file_buf.reset();
+
+    if (std_out_wrapper)
+        std_out_wrapper->cancel();
+    std_out_wrapper.reset();
+
+    local_format_error_happened = true;
+    throw LocalFormatError(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+}
+
+
+void ClientBase::onFormattedData(std::string_view data)
+{
+    received_formatted_result = true;
+
+    /// After a local error (e.g. in setting up the output in `onResultFormat`) the query is cancelled,
+    /// and the rest of the result that is already on the way is dropped.
+    if (local_format_error_happened)
+        return;
+
+    if (!std_out_wrapper)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "Unexpected FormattedData packet from server before ResultFormat");
+
+    if (discard_formatted_result)
+        return;
+
+    try
+    {
+        WriteBuffer & out = out_file_buf ? *out_file_buf : *std_out_wrapper;
+        out.write(data.data(), data.size());
+        /// Received data is immediately displayed to the user.
+        out.next();
+    }
+    catch (const NetException &)
+    {
+        throw;
+    }
+    catch (const ErrnoException &)
+    {
+        throw;
+    }
+    catch (const Exception &)
+    {
+        local_format_error_happened = true;
+        throw LocalFormatError(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+    }
+
+    /// Restore progress bar and progress table after the data.
+    if (need_render_progress && tty_buf)
+    {
+        if (select_into_file && !select_into_file_and_stdout)
+            error_stream << "\r";
+        std::unique_lock lock(tty_mutex);
+        progress_indication.writeProgress(*tty_buf, lock);
+    }
+    if (need_render_progress_table && tty_buf && !cancelled)
+    {
+        if (!need_render_progress && select_into_file && !select_into_file_and_stdout)
+            error_stream << "\r";
+        std::unique_lock lock(tty_mutex);
+        progress_table.writeTable(*tty_buf, lock, progress_table_toggle_on.load(), progress_table_toggle_enabled, false);
+    }
+}
+
+
+void ClientBase::onFormattedDataRequest(ASTPtr parsed_query)
+{
+    if (formatted_data_requested)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "Unexpected second FormattedDataRequest packet from server");
+    formatted_data_requested = true;
+
+    /// A cancelled query does not need the data. The `Cancel` packet ends it.
+    if (cancelled)
+        return;
+
+    if (formatted_input_from_stdin)
+    {
+        try
+        {
+            if (default_input_compression_method != CompressionMethod::None)
+                std_in = wrapReadBufferWithCompressionMethod(
+                    std::move(std_in), default_input_compression_method,
+                    /*zstd_window_log_max=*/ 0, client_context->getSettingsRef()[Setting::snappy_mode]);
+
+            /// Send what has arrived, so that the server reads the data as it comes, e.g. from `tail -f`.
+            while (!std_in->eof())
+            {
+                if (query_interrupt_handler.cancelled())
+                {
+                    cancelQuery();
+                    return;
+                }
+
+                connection->sendFormattedData(std::string_view(std_in->position(), std_in->available()));
+                std_in->position() = std_in->buffer().end();
+
+                /// The server sends logs, progress and profile events while it reads the data, and they must be read.
+                receiveLogsAndProfileEvents(parsed_query);
+
+                /// The query has failed: its data is not needed. The exception is received after the end of the data.
+                if (auto packet_type = connection->checkPacket(0); packet_type && *packet_type == Protocol::Server::Exception)
+                    break;
+            }
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("data for INSERT was read from stdin");
+            throw;
+        }
+    }
+
+    connection->sendEndOfFormattedData();
+}
+
+
 void ClientBase::onLogData(Block & block)
 {
     initLogsOutputStream();
@@ -1208,10 +1353,317 @@ void ClientBase::armResynchronizationAndSendQuery(std::function<void()> send_que
 
 void ClientBase::onProfileInfo(const ProfileInfo & profile_info)
 {
+    /// The rows of a result encoded by the server (the output buffers are set up without a format) do not pass through the client.
+    if (std_out_wrapper && !output_format)
+    {
+        processed_rows_from_blocks += profile_info.rows;
+        written_first_block |= profile_info.rows > 0;
+
+#if USE_CLIENT_AI
+        /// The context of the AI agent gets the number of rows of such a result, but not a sample of its values.
+        if (is_interactive && ai_query_context)
+            ai_query_context->addRowsWithoutSample(profile_info.rows);
+#endif
+    }
+
     if (profile_info.hasAppliedLimit() && output_format)
         output_format->setRowsBeforeLimit(profile_info.getRowsBeforeLimit());
     if (profile_info.hasAppliedAggregation() && output_format)
         output_format->setRowsBeforeAggregation(profile_info.getRowsBeforeAggregation());
+}
+
+
+String ClientBase::getOutputFormatName(const ASTPtr & parsed_query) const
+{
+    String current_format = default_output_format;
+    bool has_format_clause = false;
+    /// True when the output format was derived from an `INTO OUTFILE` file extension; like an explicit
+    /// format, it must not be overridden by the `default_format` setting fallback below.
+    bool outfile_format_from_extension = false;
+    /// The query can specify output format or output file.
+    if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get()))
+    {
+        String out_file;
+        if (query_with_output->out_file)
+        {
+            out_file = query_with_output->out_file->as<ASTLiteral &>().value.safeGet<std::string>();
+
+            // We are writing to file, so default format is the same as in non-interactive mode.
+            if (is_interactive && is_default_format)
+                current_format = "TabSeparated";
+        }
+        if (query_with_output->format_ast != nullptr)
+        {
+            has_format_clause = true;
+            if (has_vertical_output_suffix)
+                throw Exception(ErrorCodes::CLIENT_OUTPUT_FORMAT_SPECIFIED, "Output format already specified");
+            const auto & id = query_with_output->format_ast->as<ASTIdentifier &>();
+            current_format = id.name();
+
+            const bool ignore_null_for_explain = client_context->getSettingsRef()[Setting::ignore_format_null_for_explain];
+            if (boost::iequals(current_format, "Null") && parsed_query->as<ASTExplainQuery>() && ignore_null_for_explain)
+                current_format = default_output_format;
+        }
+        else if (query_with_output->out_file)
+        {
+            auto format_name = FormatFactory::instance().tryGetFormatFromFileName(out_file);
+            if (format_name)
+            {
+                current_format = *format_name;
+                outfile_format_from_extension = true;
+            }
+        }
+    }
+
+    /// Mirror the server-side output-format precedence (`resolveOutputFormatName`): an explicit
+    /// `output_format` / `format` setting wins over the query `FORMAT` clause, and a
+    /// `default_format` setting is the fallback when the query has neither a `FORMAT` clause nor
+    /// an override. Without this, these settings (set via an in-query `SETTINGS` clause) were
+    /// ignored by the native client, which formatted from its own `default_output_format`.
+    {
+        const auto & format_settings_ref = client_context->getSettingsRef();
+        if (!format_settings_ref[Setting::output_format].value.empty())
+            current_format = format_settings_ref[Setting::output_format];
+        else if (!format_settings_ref[Setting::format].value.empty())
+            current_format = format_settings_ref[Setting::format];
+        /// ... only when the client itself was not given an explicit output format. `--output-format`,
+        /// `--format` and `--vertical` all set `is_default_format = false` (the last via
+        /// `default_output_format = "Vertical"`), and such an explicit choice must win over the
+        /// `default_format` *setting* — e.g. the display default the local client now seeds as a
+        /// setting. Without this guard, `clickhouse-local --vertical` is silently overridden by that
+        /// setting and prints TSV instead of Vertical.
+        else if (is_default_format && !has_format_clause && !outfile_format_from_extension
+            && !format_settings_ref[Setting::default_format].value.empty())
+            current_format = format_settings_ref[Setting::default_format];
+    }
+
+    if (has_vertical_output_suffix)
+        current_format = "Vertical";
+
+    return current_format;
+}
+
+
+bool ClientBase::useServerSideFormatting() const
+{
+#if USE_CLIENT_AI
+    /// The result of a query of the AI agent is passed to the model from its blocks (see `runQueryForAI`).
+    if (ai_running_query)
+        return false;
+#endif
+    return server_side_formatting;
+}
+
+
+void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, const ASTPtr & parsed_query) const
+{
+    const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get());
+    const bool into_file = query_with_output && query_with_output->out_file;
+    const bool only_into_file = into_file && !query_with_output->isIntoOutfileWithStdout();
+
+    /// The same as `FormatSettings::is_writing_to_terminal` and the adjustments of the format settings in `initOutputFormat`.
+    if (stdout_is_a_tty && !into_file)
+    {
+        if (settings[Setting::output_format_pretty_color].is_auto)
+            settings.set("output_format_pretty_color", 1);
+        if (settings[Setting::output_format_pretty_glue_chunks].is_auto)
+            settings.set("output_format_pretty_glue_chunks", 1);
+        if (settings[Setting::chart_output].value == FormatSettings::ChartOutput::Auto)
+            settings.set("chart_output", "unicode");
+        if (settings[Setting::chart_text_width] == 0)
+            settings.set("chart_text_width", ChartOutputFormat::getAutoTextWidth(getTerminalSize().first));
+#if USE_SIMDUTF
+        /// The capabilities of the terminal are detected from the environment of the client.
+        if (boost::iequals(settings[Setting::output_format_image_terminal_mode].value, "auto"))
+        {
+            switch (parseImageTerminalMode("auto", /* is_writing_to_terminal */ true))
+            {
+                case ImageTerminalMode::None: settings.set("output_format_image_terminal_mode", ""); break;
+                case ImageTerminalMode::ITerm: settings.set("output_format_image_terminal_mode", "iterm"); break;
+                case ImageTerminalMode::Kitty: settings.set("output_format_image_terminal_mode", "kitty"); break;
+                case ImageTerminalMode::Sixel: settings.set("output_format_image_terminal_mode", "sixel"); break;
+            }
+        }
+#endif
+    }
+
+    if (stdout_is_a_tty
+        && !only_into_file
+        && !settings[Setting::output_format_pretty_grid_charset].changed
+        && !terminalSupportsUTF8())
+        settings.set("output_format_pretty_grid_charset", "ASCII");
+
+    /// The server disables squashing for a streaming query by itself.
+}
+
+
+void ClientBase::initOutputBuffers(const ASTPtr & parsed_query, String & non_empty_appended_file)
+{
+    output_buffer_canceled = false;
+
+    if (connection)
+        connection->onQueryOutputCreated();
+
+    WriteBuffer * underlying_buf = nullptr;
+    if (!pager.empty() && !isEmbeeddedClient())
+    {
+#if !defined(OS_WINDOWS)
+        /// Neither signal exists on Windows: a write to a closed pipe fails with an error
+        /// rather than raising `SIGPIPE`, and there is no `SIGQUIT`. Nothing to ignore.
+        if (SIG_ERR == signal(SIGPIPE, SIG_IGN))
+            throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGPIPE");
+        if (SIG_ERR == signal(SIGQUIT, SIG_IGN))
+            throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGQUIT");
+#endif
+
+        ShellCommand::Config config(pager);
+        config.pipe_stdin_only = true;
+        config.terminate_in_destructor_strategy.terminate_in_destructor = true;
+        config.terminate_in_destructor_strategy.termination_signal = SIGTERM;
+        pager_cmd = ShellCommand::execute(config);
+        underlying_buf = &pager_cmd->in;
+    }
+    else
+    {
+        underlying_buf = std_out.get();
+    }
+
+    /// The data written to stdout can mix with the progress only if it is displayed on the terminal,
+    /// either directly or through a pager. Otherwise (e.g., stdout is redirected to a pipe or a file),
+    /// clearing the progress on every flush only makes it flicker.
+    const bool output_goes_to_terminal = stdout_is_a_tty || !pager.empty();
+
+    /// Use the flush callback wrapper to prevent progress flickering
+    std_out_wrapper = std::make_unique<CancellationReportingWriteBuffer<FlushCallbackWriteBuffer>>(
+        output_buffer_canceled,
+        underlying_buf,
+        [this, output_goes_to_terminal]()
+        {
+            /// If results are written INTO OUTFILE, we can avoid clearing progress to avoid flicker.
+            bool output_may_mix_with_progress = output_goes_to_terminal && (!select_into_file || select_into_file_and_stdout);
+
+            if (need_render_progress && tty_buf && output_may_mix_with_progress)
+            {
+                std::unique_lock lock(tty_mutex);
+                progress_indication.clearProgressOutput(*tty_buf, lock);
+            }
+            if (need_render_progress_table && tty_buf && output_may_mix_with_progress)
+            {
+                std::unique_lock lock(tty_mutex);
+                progress_table.clearTableOutput(*tty_buf, lock);
+            }
+        }
+    );
+
+    WriteBuffer * out_buf = std_out_wrapper.get();
+
+    select_into_file = false;
+    select_into_file_and_stdout = false;
+    /// The query can specify output file.
+    if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get()))
+    {
+        if (query_with_output->out_file && isEmbeeddedClient())
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Out files are disabled when you are running client embedded into server.");
+
+        if (query_with_output->out_file)
+        {
+            select_into_file = true;
+
+            const auto & out_file_node = query_with_output->out_file->as<ASTLiteral &>();
+            const auto out_file = out_file_node.value.safeGet<std::string>();
+
+            std::string compression_method_string;
+
+            if (query_with_output->compression)
+            {
+                const auto & compression_method_node = query_with_output->compression->as<ASTLiteral &>();
+                compression_method_string = compression_method_node.value.safeGet<std::string>();
+            }
+
+            CompressionMethod compression_method = chooseCompressionMethod(out_file, compression_method_string);
+            UInt64 compression_level = 3;
+
+            if (query_with_output->compression_level)
+            {
+                const auto & compression_level_node = query_with_output->compression_level->as<ASTLiteral &>();
+                compression_level_node.value.tryGet<UInt64>(compression_level);
+            }
+
+            auto flags = O_WRONLY | O_EXCL;
+
+            auto file_exists = fs::exists(pathFromString(out_file));
+            if (file_exists && query_with_output->isOutfileAppend())
+                flags |= O_APPEND;
+            else if (file_exists && query_with_output->isOutfileTruncate())
+                flags |= O_TRUNC;
+            else
+                flags |= O_CREAT;
+
+            chassert(out_file_buf.get() == nullptr);
+
+            /// A canceled compression buffer or ForkWriteBuffer above cancels the file too.
+            auto file_buf = std::make_unique<CancellationReportingWriteBuffer<WriteBufferFromFile>>(
+                output_buffer_canceled, out_file, DBMS_DEFAULT_BUFFER_SIZE, flags);
+            if ((flags & O_APPEND) && file_buf->size() > 0)
+                non_empty_appended_file = out_file;
+
+            out_file_buf = wrapWriteBufferWithCompressionMethod(
+                std::move(file_buf),
+                compression_method,
+                static_cast<int>(compression_level),
+                /*zstd_window_log=*/ 0,
+                client_context->getSettingsRef()[Setting::snappy_mode],
+                DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+                client_context->getSettingsRef()[Setting::max_generic_compression_threads]
+            );
+
+            if (query_with_output->isIntoOutfileWithStdout())
+            {
+                select_into_file_and_stdout = true;
+                out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{std::move(out_file_buf),
+                    std::make_shared<WriteBufferToStdout>(stdout_fd, stdout_is_broken)});
+            }
+        }
+    }
+
+    if (!out_file_buf && default_output_compression_method != CompressionMethod::None)
+        out_file_buf = wrapWriteBufferWithCompressionMethod(
+            out_buf, default_output_compression_method, 3, 0, client_context->getSettingsRef()[Setting::snappy_mode],
+            DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+            client_context->getSettingsRef()[Setting::max_generic_compression_threads]);
+}
+
+
+void ClientBase::checkOutputFormatSupportsAppend(const String & format_name, const String & non_empty_appended_file, const FormatSettings & format_settings) const
+{
+    if (!non_empty_appended_file.empty()
+        && !FormatFactory::instance().checkIfFormatSupportAppend(format_name, client_context, format_settings))
+        throw Exception(
+            ErrorCodes::CANNOT_APPEND_TO_FILE,
+            "Data cannot be appended to file {} because the {} format doesn't support appends. "
+            "Use TRUNCATE instead of APPEND, or write into a new file",
+            non_empty_appended_file, format_name);
+}
+
+
+bool ClientBase::confirmBinaryOutputToTerminal(const String & format_name)
+{
+    if ((select_into_file && !select_into_file_and_stdout)
+        || !stdout_is_a_tty
+        || !stdin_is_a_tty
+        || FormatFactory::instance().checkIfOutputFormatIsTTYFriendly(format_name))
+        return true;
+
+    stopKeystrokeInterceptorIfExists();
+    SCOPE_EXIT({ startKeystrokeInterceptorIfExists(); });
+
+    const auto question = fmt::format(R"(The requested output format `{}` is binary and could produce side-effects when output directly into the terminal.
+If you want to output it into a file, use the "INTO OUTFILE" modifier in the query or redirect the output of the shell command.
+Do you want to output it anyway? [y/N] )", format_name);
+
+    const bool confirmed = ask(question, *std_in, *std_out);
+    *std_out << '\n';
+    return confirmed;
 }
 
 
@@ -1220,206 +1672,25 @@ try
 {
     if (!output_format)
     {
-        output_buffer_canceled = false;
-
-        if (connection)
-            connection->onQueryOutputCreated();
-
         /// Ignore all results when fuzzing as they can be huge.
         if (query_fuzzer_runs)
         {
+            output_buffer_canceled = false;
+            if (connection)
+                connection->onQueryOutputCreated();
             output_format = std::make_shared<NullOutputFormat>(std::make_shared<const Block>(block));
             return;
         }
 
-        WriteBuffer * underlying_buf = nullptr;
-        if (!pager.empty() && !isEmbeeddedClient())
-        {
-#if !defined(OS_WINDOWS)
-            /// Neither signal exists on Windows: a write to a closed pipe fails with an error
-            /// rather than raising `SIGPIPE`, and there is no `SIGQUIT`. Nothing to ignore.
-            if (SIG_ERR == signal(SIGPIPE, SIG_IGN))
-                throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGPIPE");
-            if (SIG_ERR == signal(SIGQUIT, SIG_IGN))
-                throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGQUIT");
-#endif
-
-            ShellCommand::Config config(pager);
-            config.pipe_stdin_only = true;
-            config.terminate_in_destructor_strategy.terminate_in_destructor = true;
-            config.terminate_in_destructor_strategy.termination_signal = SIGTERM;
-            pager_cmd = ShellCommand::execute(config);
-            underlying_buf = &pager_cmd->in;
-        }
-        else
-        {
-            underlying_buf = std_out.get();
-        }
-
-        /// The data written to stdout can mix with the progress only if it is displayed on the terminal,
-        /// either directly or through a pager. Otherwise (e.g., stdout is redirected to a pipe or a file),
-        /// clearing the progress on every flush only makes it flicker.
-        const bool output_goes_to_terminal = stdout_is_a_tty || !pager.empty();
-
-        /// Use the flush callback wrapper to prevent progress flickering
-        std_out_wrapper = std::make_unique<CancellationReportingWriteBuffer<FlushCallbackWriteBuffer>>(
-            output_buffer_canceled,
-            underlying_buf,
-            [this, output_goes_to_terminal]()
-            {
-                /// If results are written INTO OUTFILE, we can avoid clearing progress to avoid flicker.
-                bool output_may_mix_with_progress = output_goes_to_terminal && (!select_into_file || select_into_file_and_stdout);
-
-                if (need_render_progress && tty_buf && output_may_mix_with_progress)
-                {
-                    std::unique_lock lock(tty_mutex);
-                    progress_indication.clearProgressOutput(*tty_buf, lock);
-                }
-                if (need_render_progress_table && tty_buf && output_may_mix_with_progress)
-                {
-                    std::unique_lock lock(tty_mutex);
-                    progress_table.clearTableOutput(*tty_buf, lock);
-                }
-            }
-        );
-
+        String non_empty_appended_file;
+        initOutputBuffers(parsed_query, non_empty_appended_file);
         WriteBuffer * out_buf = std_out_wrapper.get();
 
-        select_into_file = false;
-        select_into_file_and_stdout = false;
-        String current_format = default_output_format;
-        bool has_format_clause = false;
-        /// True when the output format was derived from an `INTO OUTFILE` file extension; like an explicit
-        /// format, it must not be overridden by the `default_format` setting fallback below.
-        bool outfile_format_from_extension = false;
-        String non_empty_appended_file;
-        /// The query can specify output format or output file.
-        if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get()))
-        {
-            if (query_with_output->out_file && isEmbeeddedClient())
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Out files are disabled when you are running client embedded into server.");
-
-            String out_file;
-            if (query_with_output->out_file)
-            {
-                select_into_file = true;
-
-                const auto & out_file_node = query_with_output->out_file->as<ASTLiteral &>();
-                out_file = out_file_node.value.safeGet<std::string>();
-
-                std::string compression_method_string;
-
-                if (query_with_output->compression)
-                {
-                    const auto & compression_method_node = query_with_output->compression->as<ASTLiteral &>();
-                    compression_method_string = compression_method_node.value.safeGet<std::string>();
-                }
-
-                CompressionMethod compression_method = chooseCompressionMethod(out_file, compression_method_string);
-                UInt64 compression_level = 3;
-
-                if (query_with_output->compression_level)
-                {
-                    const auto & compression_level_node = query_with_output->compression_level->as<ASTLiteral &>();
-                    compression_level_node.value.tryGet<UInt64>(compression_level);
-                }
-
-                auto flags = O_WRONLY | O_EXCL;
-
-                auto file_exists = fs::exists(pathFromString(out_file));
-                if (file_exists && query_with_output->isOutfileAppend())
-                    flags |= O_APPEND;
-                else if (file_exists && query_with_output->isOutfileTruncate())
-                    flags |= O_TRUNC;
-                else
-                    flags |= O_CREAT;
-
-                chassert(out_file_buf.get() == nullptr);
-
-                /// A canceled compression buffer or ForkWriteBuffer above cancels the file too.
-                auto file_buf = std::make_unique<CancellationReportingWriteBuffer<WriteBufferFromFile>>(
-                    output_buffer_canceled, out_file, DBMS_DEFAULT_BUFFER_SIZE, flags);
-                if ((flags & O_APPEND) && file_buf->size() > 0)
-                    non_empty_appended_file = out_file;
-
-                out_file_buf = wrapWriteBufferWithCompressionMethod(
-                    std::move(file_buf),
-                    compression_method,
-                    static_cast<int>(compression_level),
-                    /*zstd_window_log=*/ 0,
-                    client_context->getSettingsRef()[Setting::snappy_mode],
-                    DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-                    client_context->getSettingsRef()[Setting::max_generic_compression_threads]
-                );
-
-                if (query_with_output->isIntoOutfileWithStdout())
-                {
-                    select_into_file_and_stdout = true;
-                    out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{std::move(out_file_buf),
-                        std::make_shared<WriteBufferToStdout>(stdout_fd, stdout_is_broken)});
-                }
-
-                // We are writing to file, so default format is the same as in non-interactive mode.
-                if (is_interactive && is_default_format)
-                    current_format = "TabSeparated";
-            }
-            if (query_with_output->format_ast != nullptr)
-            {
-                has_format_clause = true;
-                if (has_vertical_output_suffix)
-                    throw Exception(ErrorCodes::CLIENT_OUTPUT_FORMAT_SPECIFIED, "Output format already specified");
-                const auto & id = query_with_output->format_ast->as<ASTIdentifier &>();
-                current_format = id.name();
-
-                const bool ignore_null_for_explain = client_context->getSettingsRef()[Setting::ignore_format_null_for_explain];
-                if (boost::iequals(current_format, "Null") && parsed_query->as<ASTExplainQuery>() && ignore_null_for_explain)
-                    current_format = default_output_format;
-            }
-            else if (query_with_output->out_file)
-            {
-                auto format_name = FormatFactory::instance().tryGetFormatFromFileName(out_file);
-                if (format_name)
-                {
-                    current_format = *format_name;
-                    outfile_format_from_extension = true;
-                }
-            }
-        }
-
-        /// Mirror the server-side output-format precedence (`resolveOutputFormatName`): an explicit
-        /// `output_format` / `format` setting wins over the query `FORMAT` clause, and a
-        /// `default_format` setting is the fallback when the query has neither a `FORMAT` clause nor
-        /// an override. Without this, these settings (set via an in-query `SETTINGS` clause) were
-        /// ignored by the native client, which formatted from its own `default_output_format`.
-        {
-            const auto & format_settings_ref = client_context->getSettingsRef();
-            if (!format_settings_ref[Setting::output_format].value.empty())
-                current_format = format_settings_ref[Setting::output_format];
-            else if (!format_settings_ref[Setting::format].value.empty())
-                current_format = format_settings_ref[Setting::format];
-            /// ... only when the client itself was not given an explicit output format. `--output-format`,
-            /// `--format` and `--vertical` all set `is_default_format = false` (the last via
-            /// `default_output_format = "Vertical"`), and such an explicit choice must win over the
-            /// `default_format` *setting* — e.g. the display default the local client now seeds as a
-            /// setting. Without this guard, `clickhouse-local --vertical` is silently overridden by that
-            /// setting and prints TSV instead of Vertical.
-            else if (is_default_format && !has_format_clause && !outfile_format_from_extension
-                && !format_settings_ref[Setting::default_format].value.empty())
-                current_format = format_settings_ref[Setting::default_format];
-        }
-
-        if (has_vertical_output_suffix)
-            current_format = "Vertical";
+        const String current_format = getOutputFormatName(parsed_query);
 
         bool logs_into_stdout = server_logs_file == "-";
         bool extras_into_stdout = need_render_progress || logs_into_stdout;
         bool select_only_into_file = select_into_file && !select_into_file_and_stdout;
-
-        if (!out_file_buf && default_output_compression_method != CompressionMethod::None)
-            out_file_buf = wrapWriteBufferWithCompressionMethod(
-                out_buf, default_output_compression_method, 3, 0, client_context->getSettingsRef()[Setting::snappy_mode],
-                DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-                client_context->getSettingsRef()[Setting::max_generic_compression_threads]);
 
         auto format_settings = getFormatSettings(client_context);
         format_settings.is_writing_to_terminal = stdout_is_a_tty && !select_into_file;
@@ -1444,13 +1715,7 @@ try
             format_settings.pretty.squash_max_wait_ms = 0;
         }
 
-        if (!non_empty_appended_file.empty()
-            && !FormatFactory::instance().checkIfFormatSupportAppend(current_format, client_context, format_settings))
-            throw Exception(
-                ErrorCodes::CANNOT_APPEND_TO_FILE,
-                "Data cannot be appended to file {} because the {} format doesn't support appends. "
-                "Use TRUNCATE instead of APPEND, or write into a new file",
-                non_empty_appended_file, current_format);
+        checkOutputFormatSupportsAppend(current_format, non_empty_appended_file, format_settings);
 
         /// It is not clear how to write progress and logs
         /// intermixed with data with parallel formatting.
@@ -1474,23 +1739,8 @@ try
         if (replayed.read_rows || replayed.read_bytes)
             output_format->onProgress(replayed);
 
-        if ((!select_into_file || select_into_file_and_stdout)
-            && stdout_is_a_tty
-            && stdin_is_a_tty
-            && !FormatFactory::instance().checkIfOutputFormatIsTTYFriendly(current_format))
-        {
-            stopKeystrokeInterceptorIfExists();
-            SCOPE_EXIT({ startKeystrokeInterceptorIfExists(); });
-
-            const auto question = fmt::format(R"(The requested output format `{}` is binary and could produce side-effects when output directly into the terminal.
-If you want to output it into a file, use the "INTO OUTFILE" modifier in the query or redirect the output of the shell command.
-Do you want to output it anyway? [y/N] )", current_format);
-
-            if (!ask(question, *std_in, *std_out))
-                output_format = std::make_shared<NullOutputFormat>(std::make_shared<const Block>(block));
-
-            *std_out << '\n';
-        }
+        if (!confirmBinaryOutputToTerminal(current_format))
+            output_format = std::make_shared<NullOutputFormat>(std::make_shared<const Block>(block));
     }
 }
 catch (...)
@@ -2185,6 +2435,18 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
     const auto settings_without_compat = settingsWithoutCompatibilityDerived();
     const Settings * settings_to_send = settings_without_compat ? &*settings_without_compat : &settings;
 
+    auto data_encoding = Protocol::DataEncoding::Native;
+    std::optional<Settings> settings_with_output_format;
+    if (useServerSideFormatting())
+    {
+        /// The server encodes the result in the same format as the client would, e.g. the one of the file of `INTO OUTFILE`.
+        data_encoding = Protocol::DataEncoding::Formatted;
+        settings_with_output_format.emplace(*settings_to_send);
+        settings_with_output_format->set("output_format", getOutputFormatName(parsed_query));
+        resolveTerminalDependentOutputSettings(*settings_with_output_format, parsed_query);
+        settings_to_send = &*settings_with_output_format;
+    }
+
     int retries_left = 10;
     while (retries_left)
     {
@@ -2211,6 +2473,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
                         query_parameters,
                         client_context->getCurrentQueryId(),
                         query_processing_stage,
+                        data_encoding,
                         settings_to_send,
                         &client_context->getClientInfo(),
                         true,
@@ -2250,7 +2513,8 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             /// Retry when the server said "Client should retry" and no rows
             /// has been received yet.
-            if (processed_rows_from_blocks == 0 && e.code() == ErrorCodes::DEADLOCK_AVOIDED && --retries_left)
+            if (processed_rows_from_blocks == 0 && !received_formatted_result && !formatted_data_requested
+                && e.code() == ErrorCodes::DEADLOCK_AVOIDED && --retries_left)
             {
                 error_stream << "Got a transient error from the server, will"
                         << " retry (" << retries_left << " retries left)";
@@ -2411,6 +2675,20 @@ bool ClientBase::receiveAndProcessPacket(ASTPtr parsed_query, bool cancelled_)
         case Protocol::Server::Data:
             if (!cancelled_)
                 onData(packet.block, parsed_query);
+            return true;
+
+        case Protocol::Server::ResultFormat:
+            if (!cancelled_)
+                onResultFormat(packet.result_format, parsed_query);
+            return true;
+
+        case Protocol::Server::FormattedData:
+            if (!cancelled_)
+                onFormattedData(packet.formatted_data);
+            return true;
+
+        case Protocol::Server::FormattedDataRequest:
+            onFormattedDataRequest(parsed_query);
             return true;
 
         case Protocol::Server::Progress:
@@ -2727,6 +3005,7 @@ void ClientBase::resetOutput()
 
     output_format.reset();
     pending_progress.reset();
+    discard_formatted_result = false;
 
     /// out_file_buf wraps std_out_wrapper (via a raw pointer), so it must be finalized
     /// first to flush remaining data (e.g. the gzip footer) into std_out_wrapper.
@@ -3012,6 +3291,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             query_parameters,
             client_context->getCurrentQueryId(),
             query_processing_stage,
+            Protocol::DataEncoding::Native,
             settings_to_send,
             &client_context->getClientInfo(),
             true,
@@ -3564,6 +3844,8 @@ void ClientBase::processParsedSingleQuery(
     processed_rows_from_blocks = 0;
     processed_rows_from_progress = 0;
     written_first_block = false;
+    received_formatted_result = false;
+    formatted_data_requested = false;
     progress_indication.resetProgress();
     progress_table.resetTable();
     profile_events.watch.restart();
@@ -3668,70 +3950,99 @@ void ClientBase::processParsedSingleQuery(
         if (insert && insert->select)
             insert->tryFindInputFunction(input_function);
 
-        /// When the user explicitly requested inline insert data mode (via `--inline-insert-data` or
-        /// `send_table_structure_on_insert_with_inline_data = 0`), it takes precedence over `async_insert`
-        /// on the client side: both paths send the data inline with the query, and the explicit user choice
-        /// determines which client-side flow (and rejection message) applies.
-        bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data])
-            && insert && insert->hasInlinedData() && !insert->select;
-
-        /// Update async_insert after applying settings from server
-        is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
-            && insert && insert->hasInlinedData() && !is_inline_insert_data;
-
-        if (is_async_insert_with_inlined_data)
+        if (useServerSideFormatting())
         {
-            auto stdin_state = StdinState::EndOfFile;
-            if (!is_interactive && !stdin_is_a_tty)
-                stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
+            /// The server parses the data of an `INSERT`: the data inlined in the query, followed by the data from stdin, which
+            /// is sent when the server asks for it. So the whole text of the query is sent, as with `--inline-insert-data`.
+            bool has_data = true;
+            formatted_input_from_stdin = false;
+            if (insert && (!insert->select || input_function))
+            {
+                if (insert->infile)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "INSERT ... FROM INFILE is not supported with --server-side-formatting, pass the data to stdin instead");
 
-            const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
+                /// The inline data is a complete payload of an INSERT, so an open inherited stdin must not block it.
+                if (!is_interactive && !stdin_is_a_tty)
+                    formatted_input_from_stdin = insert->data
+                        ? getStdinStateNonBlocking(*std_in, stdin_fd) == StdinState::Data && isStdinNotEmptyAndValid(*std_in)
+                        : isStdinNotEmptyAndValid(*std_in);
 
-            if (have_external_data)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
-        }
+                has_data = insert->data || formatted_input_from_stdin;
+                if (!has_data && client_context->getSettingsRef()[Setting::throw_if_no_data_to_insert])
+                    throw Exception(ErrorCodes::NO_DATA_TO_INSERT, "No data to insert");
+            }
 
-        if (is_inline_insert_data)
-        {
-            auto stdin_state = StdinState::EndOfFile;
-            if (!is_interactive && !stdin_is_a_tty)
-                stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
-
-            const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Processing inline insert data with both inlined and external data (from stdin or infile) is not supported");
-        }
-
-        String query;
-        /// An INSERT query may have the data that follows query text.
-        /// Send part of the query without data, because data will be sent separately.
-        /// But for asynchronous inserts or inline insert data mode we don't extract data,
-        /// because it's needed to be done on server side.
-        if (insert && insert->data && !is_async_insert_with_inlined_data && !is_inline_insert_data && insert_query_without_data_length)
-            query = query_.substr(0, insert_query_without_data_length);
-        else
-            query = query_;
-
-        /// INSERT query for which data transfer is needed (not an INSERT SELECT or input()) is processed separately.
-        if (insert && (!insert->select || input_function) && (!is_async_insert_with_inlined_data || input_function) && !is_inline_insert_data)
-        {
-            /// The reader format for `input()` can come from the query `FORMAT` clause or from the
-            /// `input_format` / `format` settings (mirrors `getSourceFromASTInsertQuery`); only reject
-            /// when none of them is set.
-            if (input_function && insert->format.empty()
-                && client_context->getSettingsRef()[Setting::input_format].value.empty()
-                && client_context->getSettingsRef()[Setting::format].value.empty())
-                throw Exception(ErrorCodes::INVALID_USAGE_OF_INPUT, "FORMAT must be specified for function input()");
-
-            processInsertQuery(query, parsed_query);
+            if (has_data)
+                processOrdinaryQuery(String(query_), parsed_query);
         }
         else
-            processOrdinaryQuery(query, parsed_query);
+        {
+            /// When the user explicitly requested inline insert data mode (via `--inline-insert-data` or
+            /// `send_table_structure_on_insert_with_inline_data = 0`), it takes precedence over `async_insert`
+            /// on the client side: both paths send the data inline with the query, and the explicit user choice
+            /// determines which client-side flow (and rejection message) applies.
+            bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data])
+                && insert && insert->hasInlinedData() && !insert->select;
+
+            /// Update async_insert after applying settings from server
+            is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
+                && insert && insert->hasInlinedData() && !is_inline_insert_data;
+
+            if (is_async_insert_with_inlined_data)
+            {
+                auto stdin_state = StdinState::EndOfFile;
+                if (!is_interactive && !stdin_is_a_tty)
+                    stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
+
+                const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
+                bool have_external_data = have_data_in_stdin || insert->infile;
+
+                if (have_external_data)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
+            }
+
+            if (is_inline_insert_data)
+            {
+                auto stdin_state = StdinState::EndOfFile;
+                if (!is_interactive && !stdin_is_a_tty)
+                    stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
+
+                const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
+                bool have_external_data = have_data_in_stdin || insert->infile;
+
+                if (have_external_data)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Processing inline insert data with both inlined and external data (from stdin or infile) is not supported");
+            }
+
+            String query;
+            /// An INSERT query may have the data that follows query text.
+            /// Send part of the query without data, because data will be sent separately.
+            /// But for asynchronous inserts or inline insert data mode we don't extract data,
+            /// because it's needed to be done on server side.
+            if (insert && insert->data && !is_async_insert_with_inlined_data && !is_inline_insert_data && insert_query_without_data_length)
+                query = query_.substr(0, insert_query_without_data_length);
+            else
+                query = query_;
+
+            /// INSERT query for which data transfer is needed (not an INSERT SELECT or input()) is processed separately.
+            if (insert && (!insert->select || input_function) && (!is_async_insert_with_inlined_data || input_function) && !is_inline_insert_data)
+            {
+                /// The reader format for `input()` can come from the query `FORMAT` clause or from the
+                /// `input_format` / `format` settings (mirrors `getSourceFromASTInsertQuery`); only reject
+                /// when none of them is set.
+                if (input_function && insert->format.empty()
+                    && client_context->getSettingsRef()[Setting::input_format].value.empty()
+                    && client_context->getSettingsRef()[Setting::format].value.empty())
+                    throw Exception(ErrorCodes::INVALID_USAGE_OF_INPUT, "FORMAT must be specified for function input()");
+
+                processInsertQuery(query, parsed_query);
+            }
+            else
+                processOrdinaryQuery(query, parsed_query);
+        }
     }
 
     /// Do not change context (current DB, settings) in case of an exception.
@@ -7212,6 +7523,7 @@ Block ClientBase::fetchInternalQueryResult(
             params,
             internal_query_id,
             QueryProcessingStage::Complete,
+            Protocol::DataEncoding::Native,
             settings_to_send ? &*settings_to_send : nullptr,
             &client_context->getClientInfo(), /// a valid client info (with a query kind) is required by the TCP server
             false, /// with_pending_data

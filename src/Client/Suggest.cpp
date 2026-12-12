@@ -238,7 +238,7 @@ void Suggest::fetch(IServerConnection & connection, const ConnectionTimeouts & t
     /// would make the server fail to parse it.
     const Settings compression_settings = networkCompressionSettings(settings);
     connection.sendQuery(
-        timeouts, query, {} /* query_parameters */, "" /* query_id */, QueryProcessingStage::Complete, &compression_settings, &client_info, false, {} /* external_roles*/, {});
+        timeouts, query, {} /* query_parameters */, "" /* query_id */, QueryProcessingStage::Complete, Protocol::DataEncoding::Native, &compression_settings, &client_info, false, {} /* external_roles*/, {});
 
     while (true)
     {

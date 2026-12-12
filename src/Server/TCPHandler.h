@@ -9,6 +9,7 @@
 #include <Core/QueryProcessingStage.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/Progress.h>
 #include <IO/ReadBufferFromPocoSocketChunked.h>
 #include <IO/TimeoutSetter.h>
@@ -22,6 +23,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Common/SettingsChanges.h>
 #include <Common/StringWithMemoryTracking.h>
 
 #include <IO/WriteBuffer.h>
@@ -79,6 +81,10 @@ struct QueryState
 
     QueryProcessingStage::Enum stage = QueryProcessingStage::Complete;
     Protocol::Compression compression = Protocol::Compression::Disable;
+    Protocol::DataEncoding data_encoding = Protocol::DataEncoding::Native;
+    /// With `DataEncoding::Formatted`, the values the client sent for the settings whose automatic value depends on
+    /// whether the output is a terminal.
+    SettingsChanges terminal_dependent_output_settings;
 
     /// A queue with internal logs that will be passed to client. It must be
     /// destroyed after input/output blocks, because they may contain other
@@ -141,6 +147,12 @@ struct QueryState
     /// sample block from StorageInput
     Block input_header;
 
+    /// With `DataEncoding::Formatted`: the server has asked the client for the data of the query (`FormattedDataRequest`).
+    /// From then on until `read_all_data`, the client sends `FormattedData` packets.
+    bool formatted_input_requested = false;
+    /// The payload of the last `FormattedData` packet of the client.
+    Memory<> formatted_input;
+
     /// If true, the data packets will be skipped instead of reading. Used to recover after errors.
     bool skipping_data = false;
     /// Whether the input is positioned at the start of a packet. Cleared before the packet type is
@@ -154,6 +166,9 @@ struct QueryState
 
     /// To output progress, the difference after the previous sending of progress.
     Progress progress;
+    /// With `DataEncoding::Formatted`, the difference after the previous passing of progress to the output format
+    /// of the result, which writes it (e.g. the statistics of `JSON`, the progress rows of `JSONEachRowWithProgress`).
+    Progress progress_for_formatted_result;
     Stopwatch watch;
     UInt64 prev_elapsed_ns = 0;
 
@@ -177,6 +192,8 @@ struct QueryState
     }
 
     bool isEnanbledPartialResultOnFirstCancel() const;
+
+    bool isReceivingFormattedInput() const { return formatted_input_requested && !read_all_data; }
 };
 
 
@@ -326,6 +343,11 @@ private:
     void killQueryIfStoppedByClient(QueryState & state);
     void processQuery(std::shared_ptr<QueryState> & state);
     bool processData(QueryState & state, bool scalar) TSA_REQUIRES(callback_mutex);
+    /// Reads a `FormattedData` packet of the client into `state.formatted_input`. False for the empty packet that ends the data.
+    bool processFormattedData(QueryState & state) TSA_REQUIRES(callback_mutex);
+    /// Receives the next part of the data of the query sent in `FormattedData` packets, asking the client for the data first.
+    /// False at the end of the data. Called by the thread that reads the data, which may be a thread of the pipeline.
+    bool receiveFormattedInput(QueryState & state, Memory<> & data);
     void processClusterNameAndSalt();
 
     void readTemporaryTables(QueryState & state) TSA_REQUIRES(callback_mutex);
@@ -347,6 +369,8 @@ private:
 
     void sendHello();
     void sendData(QueryState & state, const Block & block); /// Write a block to the network.
+    void sendResultFormat(const String & format_name, const String & content_type) TSA_REQUIRES(callback_mutex);
+    void sendFormattedData(QueryState & state, std::string_view data) TSA_REQUIRES(callback_mutex);
     static void sendLogData(QueryState & state, const Block & block, std::shared_ptr<TCPHandlerPocoChunkedWriter> out, UInt32 client_tcp_protocol_version);
     void sendTableColumns(QueryState & state, const ColumnsDescription & columns);
     void sendException(const Exception & e, bool with_stack_trace);

@@ -256,7 +256,7 @@ void HedgedConnections::sendQuery(
         modified_settings.set("send_profile_events", true);
 
         replica.connection->sendQuery(
-            timeouts, query, /* query_parameters */ {}, query_id, stage, &modified_settings, &client_info, with_pending_data, external_roles, {});
+            timeouts, query, /* query_parameters */ {}, query_id, stage, Protocol::DataEncoding::Native, &modified_settings, &client_info, with_pending_data, external_roles, {});
 
         replica.change_replica_timeout.setRelative(timeouts.receive_data_timeout);
         replica.packet_receiver->setTimeout(hedged_connections_factory.getConnectionTimeouts().receive_timeout);

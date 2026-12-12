@@ -97,7 +97,13 @@ namespace Protocol
             MergeTreeReadTaskRequest = 16,  /// Request from a MergeTree replica to a coordinator
             TimezoneUpdate = 17,            /// Receive server's (session-wide) default timezone
             SSHChallenge = 18,              /// Return challenge for SSH signature signing
-            MAX = SSHChallenge,
+            ResultFormat = 19,              /// The query has a result, and it follows in `FormattedData` packets, encoded in the named
+                                            /// output format. Only with `DataEncoding::Formatted`.
+            FormattedData = 20,             /// A part of the result encoded in an output format (compressed or not). Only with
+                                            /// `DataEncoding::Formatted`. The parts are not aligned to rows or blocks.
+            FormattedDataRequest = 21,      /// The server reads the data of the query: the client sends it encoded in the input format,
+                                            /// in `FormattedData` packets. Only with `DataEncoding::Formatted`.
+            MAX = FormattedDataRequest,
 
         };
 
@@ -138,7 +144,10 @@ namespace Protocol
                                             /// Initiator's reply to a follower's announcement,
                                             /// carrying the authoritative parts list for the stream.
 
-            MAX = MergeTreeAllRangesAnnouncementResponse,
+            FormattedData = 15,             /// A part of the data of the query encoded in the input format (compressed or not), sent
+                                            /// after `FormattedDataRequest`. The parts are not aligned to rows. An empty one ends the data.
+
+            MAX = FormattedData,
         };
 
         /// See the note on Server::toString: returns the numeric value for out-of-range packets.
@@ -150,6 +159,19 @@ namespace Protocol
     {
         Disable = 0,
         Enable = 1,
+    };
+
+    /// How the data of a query is encoded on the wire. The data of external tables and scalars,
+    /// and the data exchanged between the servers of a cluster, is always sent in `Native` blocks.
+    enum class DataEncoding : uint8_t
+    {
+        /// `Data` packets with `Native` blocks.
+        Native = 0,
+        /// As with the HTTP interface, the server encodes the result of the query in the output format and sends it in
+        /// `ResultFormat` and `FormattedData` packets, and parses the data of an `INSERT` in the input format, which the
+        /// client sends in `FormattedData` packets when the server asks for it with `FormattedDataRequest`.
+        /// The client passes the bytes as they are.
+        Formatted = 1,
     };
 
     /// Whether the ssl must be used.

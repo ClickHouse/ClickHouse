@@ -44,6 +44,8 @@ namespace po = boost::program_options;
 namespace DB
 {
 
+struct FormatSettings;
+
 static constexpr std::string_view DEFAULT_CLIENT_NAME = "client";
 
 constexpr std::array<std::string_view, 20> exit_strings
@@ -516,6 +518,10 @@ private:
     void onProgress(const Progress & value);
     void onTimezoneUpdate(const String & tz);
     void onData(Block & block, ASTPtr parsed_query);
+    void onResultFormat(const String & format_name, ASTPtr parsed_query);
+    void onFormattedData(std::string_view data);
+    /// Sends the data of the query from stdin (`formatted_input_from_stdin`), or no data.
+    void onFormattedDataRequest(ASTPtr parsed_query);
     void onLogData(Block & block);
     void onTotals(Block & block, ASTPtr parsed_query);
     void onExtremes(Block & block, ASTPtr parsed_query);
@@ -532,6 +538,21 @@ private:
     void sendExternalTables(ASTPtr parsed_query);
 
     void initOutputFormat(const Block & block, ASTPtr parsed_query);
+    /// The output format the client encodes the result of the query in.
+    String getOutputFormatName(const ASTPtr & parsed_query) const;
+    /// With `server_side_formatting` the server encodes the result without knowing the terminal of the client. Sets the
+    /// settings whose `auto` value depends on the terminal (colors, `Chart`, ...) to the values the client would use.
+    void resolveTerminalDependentOutputSettings(Settings & settings, const ASTPtr & parsed_query) const;
+
+    /// Whether the current query uses `server_side_formatting`. The queries of the AI agent do not: their results are
+    /// passed to the model from the blocks.
+    bool useServerSideFormatting() const;
+    /// Sets up the buffers the result of the query is written into: stdout or the pager, the file of `INTO OUTFILE`,
+    /// the compression. `non_empty_appended_file` is set if the result is appended to a file that is not empty.
+    void initOutputBuffers(const ASTPtr & parsed_query, String & non_empty_appended_file);
+    void checkOutputFormatSupportsAppend(const String & format_name, const String & non_empty_appended_file, const FormatSettings & format_settings) const;
+    /// Asks the user to confirm writing a binary format into the terminal. True if the output goes elsewhere.
+    bool confirmBinaryOutputToTerminal(const String & format_name);
     void initLogsOutputStream();
 
     String getPrompt() const;
@@ -637,6 +658,17 @@ protected:
     bool highlight_queries = true; /// Highlight the command prompt and the echoed queries.
     bool ignore_error = false; /// In case of errors, report the error, continue to the next query and do not fail the run. Only applicable for non-interactive mode.
     bool inline_insert_data = false; /// Send INSERT data as is in the query text instead of converting to native blocks.
+    /// Ask the server to encode the result of the query in the output format, as the HTTP interface does
+    /// (`Protocol::DataEncoding::Formatted`), instead of encoding the `Native` blocks in the client.
+    bool server_side_formatting = false;
+    /// The server has sent a part of the result encoded in the output format, so the query must not be retried.
+    bool received_formatted_result = false;
+    /// The user declined writing the binary result encoded by the server into the terminal.
+    bool discard_formatted_result = false;
+    /// With `server_side_formatting`, the data of the query is sent from stdin when the server asks for it.
+    bool formatted_input_from_stdin = false;
+    /// The server has asked for the data of the query, so the query must not be retried: stdin may have been consumed.
+    bool formatted_data_requested = false;
 
     std::optional<Suggest> suggest;
     bool load_suggestions = false;

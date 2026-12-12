@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -16,12 +17,14 @@
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Common/StringUtils.h>
 #include <Core/QueryProcessingStage.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/Progress.h>
 #include <IO/ReadHelpers.h>
@@ -40,6 +43,7 @@
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Server/TCPServer.h>
 #include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
 #include <Storages/StorageReplicatedMergeTree.h>
@@ -75,6 +79,7 @@
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
+#include <Processors/Formats/IOutputFormat.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
 #if USE_SSL
@@ -132,6 +137,12 @@ namespace Setting
     extern const SettingsSeconds wait_for_async_insert_timeout;
     extern const SettingsBool use_concurrency_control;
     extern const SettingsBool apply_settings_from_server;
+    extern const SettingsChartOutput chart_output;
+    extern const SettingsUInt64 chart_text_width;
+    extern const SettingsString output_format_image_terminal_mode;
+    extern const SettingsUInt64Auto output_format_pretty_color;
+    extern const SettingsUInt64Auto output_format_pretty_glue_chunks;
+    extern const SettingsString output_format_pretty_grid_charset;
 }
 
 namespace ServerSetting
@@ -184,6 +195,7 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int TOO_LARGE_STRING_SIZE;
     extern const int SOCKET_TIMEOUT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
@@ -223,6 +235,169 @@ namespace
         "Unexpected packet {} received from client",
         Protocol::Client::toString(packet_type));
 }
+
+/// The settings whose automatic value depends on whether the output is a terminal (`FormatSettings::is_writing_to_terminal`),
+/// and whether `settings` hold that automatic value. With `Protocol::DataEncoding::Formatted` the server does not see where
+/// the client writes the result, so the client resolves these settings and sends the values in the `Query` packet.
+/// They describe the display of the client, which formats the result itself without `Formatted`, so they are not checked
+/// against the settings constraints (e.g. `readonly`) and only replace a value that is still automatic.
+/// `output_format_pretty_grid_charset` has no automatic value: the client sets it for a terminal without UTF-8 unless it is changed.
+using IsAutoSettingValue = bool (*)(const Settings &);
+
+constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 6> terminal_dependent_output_setting_checks
+{{
+    {"output_format_pretty_grid_charset", [](const Settings & s) { return !s[Setting::output_format_pretty_grid_charset].changed; }},
+    {"output_format_pretty_color", [](const Settings & s) { return s[Setting::output_format_pretty_color].is_auto; }},
+    {"output_format_pretty_glue_chunks", [](const Settings & s) { return s[Setting::output_format_pretty_glue_chunks].is_auto; }},
+    {"chart_output", [](const Settings & s) { return s[Setting::chart_output].value == FormatSettings::ChartOutput::Auto; }},
+    {"chart_text_width", [](const Settings & s) { return s[Setting::chart_text_width] == 0; }},
+    {"output_format_image_terminal_mode",
+        [](const Settings & s) { return equalsCaseInsensitive(s[Setting::output_format_image_terminal_mode].value, "auto"); }},
+}};
+
+/// Returns true if any `ASTTableExpression` in the query tree carries a `STREAM` modifier.
+bool hasStreamingTableExpression(const IAST & ast)
+{
+    if (const auto * table_expression = ast.as<ASTTableExpression>())
+        if (table_expression->stream_settings)
+            return true;
+
+    for (const auto & child : ast.children)
+        if (hasStreamingTableExpression(*child))
+            return true;
+
+    return false;
+}
+
+/// Hands the bytes written into it to a callback, in parts of at most `DBMS_DEFAULT_BUFFER_SIZE` bytes.
+class WriteBufferToCallback final : public BufferWithOwnMemory<WriteBuffer>
+{
+public:
+    using Callback = std::function<void(std::string_view)>;
+
+    explicit WriteBufferToCallback(Callback callback_)
+        : BufferWithOwnMemory<WriteBuffer>(DBMS_DEFAULT_BUFFER_SIZE)
+        , callback(std::move(callback_))
+    {
+    }
+
+private:
+    void nextImpl() override
+    {
+        if (offset())
+            callback(std::string_view(working_buffer.begin(), offset()));
+    }
+
+    Callback callback;
+};
+
+/// The data of a query sent by the client in `FormattedData` packets, for `Protocol::DataEncoding::Formatted`.
+/// `receive` replaces the memory with the next part of the data and returns false at the end of the data.
+/// The client is asked for the data on the first read, so a query that does not read data does not get it.
+class ReadBufferFromFormattedData final : public ReadBuffer
+{
+public:
+    using Receive = std::function<bool(Memory<> &)>;
+
+    explicit ReadBufferFromFormattedData(Receive receive_)
+        : ReadBuffer(nullptr, 0)
+        , receive(std::move(receive_))
+    {
+    }
+
+private:
+    bool nextImpl() override
+    {
+        /// The end of the data is not always the end of the stream of packets (e.g. the first `Cancel` with
+        /// `partial_result_on_first_cancel`), so the packets are not read again after it.
+        if (finished)
+            return false;
+
+        if (!receive(memory))
+        {
+            finished = true;
+            return false;
+        }
+
+        BufferBase::set(memory.data(), memory.size(), 0);
+        return true;
+    }
+
+    Receive receive;
+    Memory<> memory;
+    bool finished = false;
+};
+
+/// The result of a query encoded in an output format on the server, for `Protocol::DataEncoding::Formatted`.
+/// The bytes are handed to `send` as soon as they are produced. With parallel formatting, `send` is called from
+/// another thread, also during the calls of `write`, `onProgress` and `finalize`.
+/// If the object is destroyed before `finalize`, the rest of the result is dropped.
+class FormattedQueryResult
+{
+public:
+    /// `progress_before_format` is the progress of the query before the format is created (e.g. of scalar subqueries),
+    /// which later calls of `onProgress` do not include.
+    FormattedQueryResult(
+        const String & format_name,
+        const Block & header,
+        const ContextPtr & context,
+        Progress progress_before_format,
+        WriteBufferToCallback::Callback send)
+        : buffer(std::move(send))
+        , format(FormatFactory::instance().getOutputFormatParallelIfPossible(format_name, buffer, materializeBlock(header), context))
+    {
+        /// Replaces the progress that the format takes from the process list element at creation, which overlaps with it,
+        /// the same way as with the HTTP interface (see `OutputFormatForProgress`).
+        format->setProgress(std::move(progress_before_format));
+
+        /// Each block reaches the client as soon as it is formatted, as with the `Native` encoding.
+        format->setAutoFlush();
+    }
+
+    ~FormattedQueryResult()
+    {
+        if (finalized)
+            return;
+
+        format->cancel();
+        /// The threads of parallel formatting write into the buffer, so the format goes first.
+        format.reset();
+        buffer.cancel();
+    }
+
+    void write(const Block & block)
+    {
+        format->write(materializeBlock(block, !format->supportsSpecialSerializationKinds()));
+    }
+
+    /// Some formats write the progress of the query, e.g. the statistics of `JSON`.
+    void onProgress(Progress progress)
+    {
+        if (!progress.empty())
+            format->onProgress(progress);
+    }
+
+    void finalize(const Block & totals, const Block & extremes, const ProfileInfo & profile_info)
+    {
+        if (!totals.empty())
+            format->setTotals(materializeBlock(totals, !format->supportsSpecialSerializationKinds()));
+        if (!extremes.empty())
+            format->setExtremes(materializeBlock(extremes, !format->supportsSpecialSerializationKinds()));
+        if (profile_info.hasAppliedLimit())
+            format->setRowsBeforeLimit(profile_info.getRowsBeforeLimit());
+        if (profile_info.hasAppliedAggregation())
+            format->setRowsBeforeAggregation(profile_info.getRowsBeforeAggregation());
+
+        format->finalize();
+        buffer.finalize();
+        finalized = true;
+    }
+
+private:
+    WriteBufferToCallback buffer;
+    OutputFormatPtr format;
+    bool finalized = false;
+};
 
 struct TurnOffBoolSettingTemporary
 {
@@ -731,7 +906,12 @@ void TCPHandler::runImpl()
                         throw;
                     }
                 });
+            }
 
+            /// With the formatted encoding, the `input` function reads the data the same way as with the HTTP interface,
+            /// from the data of the query (see `executeQuery`), not from `Native` blocks received with these callbacks.
+            if (!query_state->run_query_in_background && query_state->data_encoding == Protocol::DataEncoding::Native)
+            {
                 /// Send structure of columns to client for function input()
                 query_state->query_context->setInputInitializer([this, &query_state] (ContextPtr context, const ColumnsDescription & columns, const Block & header)
                 {
@@ -989,14 +1169,32 @@ void TCPHandler::runImpl()
             connection_handle.setActive(query_state->query_context->getCurrentQueryId());
             SCOPE_EXIT(connection_handle.setIdle());
 
+            /// The data of an `INSERT` in the formatted encoding is read by the pipeline, as the body of an HTTP request is.
+            /// A query run in the background outlives the connection, so it cannot read the data from it.
+            ReadBufferUniquePtr formatted_input;
+            if (query_state->data_encoding == Protocol::DataEncoding::Formatted && !query_state->run_query_in_background)
+                formatted_input = std::make_unique<ReadBufferFromFormattedData>(
+                    [this, &query_state](Memory<> & data) { return receiveFormattedInput(*query_state, data); });
+
             /// Processing Query
-            std::tie(query_state->parsed_query, query_state->io) = executeQuery(query_state->query, query_state->query_context, QueryFlags{}, query_state->stage);
+            std::tie(query_state->parsed_query, query_state->io) = executeQuery(
+                query_state->query, query_state->query_context, QueryFlags{}, query_state->stage, /*result_details=*/ nullptr, std::move(formatted_input));
+
+            /// The result of `INSERT ... RETURNING` is sent while the data is received, so the data and the result would be
+            /// read and written under the same `callback_mutex` by different threads, which would deadlock on full socket buffers.
+            if (query_state->data_encoding == Protocol::DataEncoding::Formatted)
+                if (const auto * insert_query = query_state->parsed_query->as<ASTInsertQuery>(); insert_query && insert_query->returning)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "INSERT ... RETURNING is not supported with the formatted data encoding");
 
             after_check_cancelled.restart();
             after_send_progress.restart();
 
             if (query_state->io.pipeline.pushing())
             {
+                /// The pipeline of an `INSERT` reads the formatted data itself, so it is completed.
+                if (query_state->data_encoding == Protocol::DataEncoding::Formatted)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of a query with the formatted data encoding expects Native blocks");
+
                 /// FIXME: check explicitly that insert query suggests to receive data via native protocol,
                 query_state->need_receive_data_for_insert = true;
                 processInsertQuery(*query_state);
@@ -1440,9 +1638,25 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
             case Protocol::Client::IgnoredPartUUIDs:
                 processObsoleteIgnoredPartUUIDs();
 
+            case Protocol::Client::FormattedData:
+            {
+                /// Only after `FormattedDataRequest` and until the empty packet; otherwise the payload is not read.
+                if (!state.isReceivingFormattedInput())
+                    throwUnexpectedPacket(packet_type);
+
+                const bool has_data = processFormattedData(state);
+                if (!has_data)
+                    state.read_all_data = true;
+                return has_data;
+            }
+
             case Protocol::Client::Data:
             case Protocol::Client::Scalar:
             {
+                /// The client sends the data of the query in `FormattedData` packets.
+                if (state.isReceivingFormattedInput())
+                    throwUnexpectedPacket(packet_type);
+
                 bool empty_block = false;
                 if (state.skipping_data)
                     empty_block = !skipDataPacket(state);
@@ -1724,8 +1938,50 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
     const bool discard_query_data = state.query_context->getSettingsRef()[Setting::discard_query_data]
         && state.query_context->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY;
 
-    /// Send header-block, to allow client to prepare output format for data to send.
+    /// Declared before the executor: its threads may still push blocks into the format until the executor is destroyed.
+    std::optional<FormattedQueryResult> formatted_result;
+
+    if (state.data_encoding == Protocol::DataEncoding::Formatted)
     {
+        /// The `SETTINGS` clause of the query is applied after the settings of the `Query` packet. An automatic value there
+        /// means the choice of the client, which sees where the result is written.
+        for (const auto & [name, is_auto] : terminal_dependent_output_setting_checks)
+        {
+            if (const auto * value = state.terminal_dependent_output_settings.tryGet(name);
+                value && is_auto(state.query_context->getSettingsRef()))
+                state.query_context->setSetting(name, *value);
+        }
+
+        /// The result of a streaming query is shown as soon as it arrives, as the client does in `initOutputFormat`.
+        if (state.parsed_query && hasStreamingTableExpression(*state.parsed_query))
+        {
+            state.query_context->setSetting("output_format_pretty_squash_consecutive_ms", Field(0));
+            state.query_context->setSetting("output_format_pretty_squash_max_wait_ms", Field(0));
+        }
+
+        /// The result is encoded in the same format as with the HTTP interface. Nothing is written with `discard_query_data`.
+        const String format_name = discard_query_data ? "Null" : getOutputFormatNameOfQueryResult(state.query_context, state.parsed_query);
+        const String content_type = FormatFactory::instance().getContentType(format_name, getFormatSettings(state.query_context));
+
+        formatted_result.emplace(
+            format_name,
+            pipeline.getHeader(),
+            state.query_context,
+            state.progress_for_formatted_result.fetchAndResetPiecewiseAtomically(),
+            [this, &state](std::string_view data)
+            {
+                std::lock_guard lock(*callback_mutex);
+                sendFormattedData(state, data);
+                out->sync();
+            });
+
+        std::lock_guard lock(*callback_mutex);
+        sendResultFormat(format_name, content_type);
+        out->sync();
+    }
+    else
+    {
+        /// Send header-block, to allow client to prepare output format for data to send.
         const auto & header = pipeline.getHeader();
 
         if (!header.empty())
@@ -1743,6 +1999,8 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
     /// we would not read the data while blocked on sending the result, and the client would not read the result
     /// while blocked on sending the data. So, until all the data is received, only the result is sent, without the mutex.
     state.send_result_while_receiving_data_for_input = state.need_receive_data_for_input && !state.received_all_data_for_input;
+    if (state.send_result_while_receiving_data_for_input && formatted_result)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The data of a query with the formatted data encoding cannot be received in Native blocks");
 
     {
         PullingAsyncPipelineExecutor executor(pipeline);
@@ -1789,7 +2047,7 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
                         sendLogs(state);
 
                     // Block might be empty in case of timeout, i.e. there is no data to process
-                    if (!block.empty() && !state.io.null_format && !discard_query_data)
+                    if (!block.empty() && !state.io.null_format && !discard_query_data && !formatted_result)
                     {
                         /// An older initiator cannot receive the number of rows of a block with no columns, so the
                         /// rows of this part of the result would be lost there. Fail rather than return a wrong result.
@@ -1810,6 +2068,14 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
                     out->sync();
                 }
+
+                /// Outside of `callback_mutex`: the format sends the bytes itself, under the mutex.
+                if (formatted_result)
+                {
+                    formatted_result->onProgress(state.progress_for_formatted_result.fetchAndResetPiecewiseAtomically());
+                    if (!block.empty() && !state.io.null_format && !discard_query_data)
+                        formatted_result->write(block);
+                }
             }
         }
         catch (...)
@@ -1828,21 +2094,38 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
           */
 
 
+        if (formatted_result)
+        {
+            {
+                std::lock_guard lock(*callback_mutex);
+                receivePacketsExpectCancel(state);
+            }
+
+            /// Outside of `callback_mutex`, see above.
+            formatted_result->onProgress(state.progress_for_formatted_result.fetchAndResetPiecewiseAtomically());
+            formatted_result->finalize(executor.getTotalsBlock(), executor.getExtremesBlock(), executor.getProfileInfo());
+        }
+
         std::lock_guard lock(*callback_mutex);
 
-        receivePacketsExpectCancel(state);
-
-        if (!discard_query_data)
+        if (!formatted_result)
         {
-            sendTotals(state, executor.getTotalsBlock());
-            sendExtremes(state, executor.getExtremesBlock());
+            receivePacketsExpectCancel(state);
+
+            if (!discard_query_data)
+            {
+                sendTotals(state, executor.getTotalsBlock());
+                sendExtremes(state, executor.getExtremesBlock());
+            }
         }
         sendProfileInfo(state, executor.getProfileInfo());
         sendProgress(state);
         sendLogs(state);
         sendSelectProfileEvents(state);
 
-        sendData(state, {});
+        /// The empty block marks the end of the result in `Native` blocks. The end of the formatted result is `EndOfStream`.
+        if (!formatted_result)
+            sendData(state, {});
 
         sendProgress(state);
     }
@@ -2836,6 +3119,15 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             compression);
     state->compression = static_cast<Protocol::Compression>(compression);
 
+    if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA)
+    {
+        UInt64 data_encoding = 0;
+        readVarUInt(data_encoding, *in);
+        if (data_encoding > static_cast<UInt64>(Protocol::DataEncoding::Formatted))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown data encoding: {}", data_encoding);
+        state->data_encoding = static_cast<Protocol::DataEncoding>(data_encoding);
+    }
+
     readStringBinary(state->query, *in);
 
     NameToNameMap passed_params;
@@ -3023,6 +3315,24 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         passed_settings.set("optimize_const_name_size", -1);
 
     auto settings_changes = passed_settings.changes();
+
+    /// The values of the client for the settings that depend on its terminal. They are applied when the result is
+    /// formatted, only in place of an automatic value, see `processOrdinaryQuery`. They are not settings of the query
+    /// that the constraints restrict: the client formats the result itself with the `Native` encoding.
+    if (state->data_encoding == Protocol::DataEncoding::Formatted)
+    {
+        for (const auto & [name, is_auto] : terminal_dependent_output_setting_checks)
+        {
+            if (passed_settings.isChanged(name) && !is_auto(passed_settings))
+                state->terminal_dependent_output_settings.emplace_back(String(name), passed_settings.get(name));
+        }
+
+        std::erase_if(settings_changes, [](const SettingChange & change)
+        {
+            return std::ranges::any_of(terminal_dependent_output_setting_checks, [&](const auto & check) { return check.first == change.name; });
+        });
+    }
+
     if (query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
     {
         /// Throw an exception if the passed settings violate the constraints.
@@ -3080,6 +3390,14 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     state->query_context->addQueryParameters(passed_params);
 
     state->allow_partial_result_on_first_cancel = state->query_context->getSettingsRef()[Setting::partial_result_on_first_cancel];
+
+    /// The servers of a cluster exchange the data in `Native` blocks: the formatted encoding is for the final result only.
+    if (state->data_encoding == Protocol::DataEncoding::Formatted
+        && (query_kind != ClientInfo::QueryKind::INITIAL_QUERY || is_interserver_mode || state->stage != QueryProcessingStage::Complete))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The formatted data encoding is supported only for an initial query executed up to the {} stage",
+            QueryProcessingStage::toString(QueryProcessingStage::Complete));
 
     /// For testing hedged requests
     if (unlikely(sleep_after_receiving_query.totalMilliseconds()))
@@ -3225,6 +3543,88 @@ bool TCPHandler::skipDataPacket(QueryState & state)
 
     state.at_packet_boundary = true;
     return has_rows;
+}
+
+
+bool TCPHandler::processFormattedData(QueryState & state)
+{
+    /// The compressed frames end with the packet, so each packet is decompressed on its own.
+    std::unique_ptr<CompressedReadBuffer> decompressing_in;
+    ReadBuffer * body = in.get();
+    if (state.compression == Protocol::Compression::Enable)
+    {
+        decompressing_in = std::make_unique<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ true);
+        body = decompressing_in.get();
+    }
+
+    UInt64 size = 0;
+    readVarUInt(size, *body);
+    if (size > DBMS_MAX_FORMATTED_DATA_PACKET_SIZE)
+        throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large FormattedData packet: {} bytes (maximum: {})",
+            size, DBMS_MAX_FORMATTED_DATA_PACKET_SIZE);
+
+    if (state.skipping_data)
+    {
+        body->ignore(size);
+    }
+    else
+    {
+        state.formatted_input.resize(size);
+        body->readStrict(state.formatted_input.data(), size);
+    }
+
+    state.at_packet_boundary = true;
+    return size != 0;
+}
+
+
+bool TCPHandler::receiveFormattedInput(QueryState & state, Memory<> & data)
+{
+    try
+    {
+        std::lock_guard lock(*callback_mutex);
+
+        checkIfQueryCanceled(state);
+
+        try
+        {
+            if (!state.formatted_input_requested)
+            {
+                /// The input of the query (external tables) is read before the data of the query.
+                if (!state.read_all_data)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "The data of the query is read before the end of the input of the query");
+
+                state.formatted_input_requested = true;
+                state.read_all_data = false;
+
+                writeVarUInt(Protocol::Server::FormattedDataRequest, *out);
+                out->finishChunk();
+                sendLogs(state);
+                out->sync();
+            }
+
+            if (!receivePacketsExpectData(state))
+                return false;
+
+            std::swap(data, state.formatted_input);
+
+            /// Data upload can take a long time, so send logs and profile events without waiting for it to finish.
+            sendLogs(state);
+            sendInsertProfileEvents(state);
+            out->sync();
+            return true;
+        }
+        catch (...)
+        {
+            state.stop_query = true;
+            throw;
+        }
+    }
+    catch (...)
+    {
+        killQueryIfStoppedByClient(state);
+        throw;
+    }
 }
 
 
@@ -3384,6 +3784,10 @@ void TCPHandler::receivePacketsExpectCancel(QueryState & state, bool force)
     if (!force && after_check_cancelled.elapsed() / 1000 < interactive_delay)
         return;
 
+    /// The thread that reads the data handles `Cancel` among the data packets.
+    if (state.isReceivingFormattedInput())
+        return;
+
     after_check_cancelled.restart();
 
     /// During request execution the only packet that can come from the client is stopping the query.
@@ -3425,6 +3829,32 @@ void TCPHandler::receivePacketsExpectCancel(QueryState & state, bool force)
         }
     }
 }
+
+void TCPHandler::sendResultFormat(const String & format_name, const String & content_type)
+{
+    writeVarUInt(Protocol::Server::ResultFormat, *out);
+    writeStringBinary(format_name, *out);
+    writeStringBinary(content_type, *out);
+    out->finishChunk();
+}
+
+
+void TCPHandler::sendFormattedData(QueryState & state, std::string_view data)
+{
+    chassert(!data.empty() && data.size() <= DBMS_MAX_FORMATTED_DATA_PACKET_SIZE);
+
+    initMaybeCompressedOut(state);
+
+    writeVarUInt(Protocol::Server::FormattedData, *out);
+    writeStringBinary(data, *state.maybe_compressed_out);
+
+    /// The compressed frames end with the packet, like those of a `Data` packet.
+    if (state.maybe_compressed_out != out)
+        state.maybe_compressed_out->next();
+
+    out->finishChunk();
+}
+
 
 void TCPHandler::sendData(QueryState & state, const Block & block)
 {
@@ -3633,6 +4063,8 @@ void TCPHandler::sendEndOfStream(QueryState & state)
 void TCPHandler::updateProgress(QueryState & state, const Progress & value)
 {
     state.progress.incrementPiecewiseAtomically(value);
+    if (state.data_encoding == Protocol::DataEncoding::Formatted)
+        state.progress_for_formatted_result.incrementPiecewiseAtomically(value);
 }
 
 

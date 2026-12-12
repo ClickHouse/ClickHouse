@@ -6,6 +6,7 @@
 #include <Core/QueryProcessingStage.h>
 #include <Core/Block.h>
 #include <Core/Protocol.h>
+#include <Common/StringWithMemoryTracking.h>
 
 #include <QueryPipeline/ProfileInfo.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -44,6 +45,12 @@ struct Packet
     std::optional<ParallelReadRequest> request;
 
     std::string server_timezone;
+
+    /// `ResultFormat`: the output format the result is encoded in, and its MIME type.
+    String result_format;
+    String result_content_type;
+    /// `FormattedData`: a part of the result in the output format.
+    StringWithMemoryTracking formatted_data;
 };
 
 
@@ -99,6 +106,9 @@ public:
         const NameToNameMap & query_parameters,
         const String & query_id_,
         UInt64 stage,
+        /// With `Formatted`, the result comes in `ResultFormat` and `FormattedData` packets instead of `Data` packets.
+        /// Throws if the server does not support it.
+        Protocol::DataEncoding data_encoding,
         const Settings * settings,
         const ClientInfo * client_info,
         bool with_pending_data,
@@ -111,6 +121,12 @@ public:
 
     /// Send block of data; if name is specified, server will write it to external (temporary) table of that name.
     virtual void sendData(const Block & block, const String & name, bool scalar) = 0;
+
+    /// Send the next part of the data of the query encoded in its input format, after the server has asked for it with
+    /// `FormattedDataRequest` (`Protocol::DataEncoding::Formatted`). The parts need not be aligned to rows; empty parts are skipped.
+    virtual void sendFormattedData(std::string_view data) = 0;
+    /// Send the end of the data of the query, after its last part.
+    virtual void sendEndOfFormattedData() = 0;
 
     /// Whether the client needs to read and send the data for the INSERT.
     /// False if the server will read the data through other means (in particular if clickhouse-local added input reading step directly into the query pipeline).

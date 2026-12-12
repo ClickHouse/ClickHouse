@@ -1,0 +1,33 @@
+--- the data from stdin, the defaults of the omitted columns
+1,"a","2000-01-01"
+2,"b","2000-01-01"
+3,"c","2024-01-02"
+4,"","2000-01-01"
+5,"e","2000-01-01"
+6,"f","2024-01-03"
+7,"g","2024-01-04"
+--- the data inlined in the query, then the data from stdin
+1,"inline","2000-01-01"
+2,"inline","2000-01-01"
+3,"stdin","2000-01-01"
+--- the input function
+10,"A","2024-01-05"
+20,"B","2024-01-05"
+--- a large insert, with and without compression
+2000000	1999999000000	1999999000000
+--- asynchronous inserts
+1,"a","2000-01-01"
+2,"b","2000-01-01"
+3,"c","2000-01-01"
+4,"d","2000-01-01"
+--- errors
+CANNOT_PARSE_INPUT_ASSERTION_FAILED
+0
+NOT_IMPLEMENTED
+INVALID_USAGE_OF_INPUT
+BAD_ARGUMENTS
+NO_DATA_TO_INSERT
+BAD_ARGUMENTS
+UNKNOWN_TABLE
+stdin is ignored
+0
