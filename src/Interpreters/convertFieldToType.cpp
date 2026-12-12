@@ -738,14 +738,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     /// same way as the column path (`ToDateTransformFromTime64` / `ToDate32TransformFromTime64`).
     /// Route through `ToDateImpl` so that a `VALUES` constant and the runtime conversion of the same
     /// value agree under every `date_time_overflow_behavior`.
-    const auto seconds_to_date = [&](Int64 seconds) -> Field
+    const auto seconds_to_date = [&](Int64 seconds, const DateLUTImpl & time_zone = DateLUT::instance("UTC")) -> Field
     {
-        const auto & utc = DateLUT::instance("UTC");
         if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
-            return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Throw>::execute(seconds, utc));
+            return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Throw>::execute(seconds, time_zone));
         if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
-            return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Saturate>::execute(seconds, utc));
-        return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Ignore>::execute(seconds, utc));
+            return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Saturate>::execute(seconds, time_zone));
+        return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Ignore>::execute(seconds, time_zone));
     };
 
     /// Mirror `ToDateTimeImpl::execute(Int64)` - the column path used by `CAST` and `INSERT SELECT` - so that
@@ -918,7 +917,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             && (day_num < 0 || day_num > DATE_LUT_MAX_DAY_NUM || !decimal64_has_whole_seconds()
                 || time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))) != seconds))
             return {};
-        return static_cast<UInt16>(day_num);
+        /// A non-strict caller stores the value, so apply `date_time_overflow_behavior` as `CAST` does.
+        return seconds_to_date(seconds, time_zone);
     }
     if (which_type.isDate32() && which_from_type.isDateTime64())
     {

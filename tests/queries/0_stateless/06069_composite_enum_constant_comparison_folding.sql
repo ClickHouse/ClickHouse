@@ -111,3 +111,13 @@ FROM values('a Array(DateTime(''Asia/Tokyo''))', [toDate32('1970-01-01')])
 SETTINGS date_time_overflow_behavior = 'ignore';
 SELECT [toDate32('2020-01-02')] = [toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo')], [toDate32('2020-01-02')] IN [[toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo')]] SETTINGS session_timezone = 'UTC';
 SELECT map('a', toDate32('2020-01-02')) = map('a', toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo')), map('a', toDate32('2020-01-02')) IN (map('a', toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo'))) SETTINGS session_timezone = 'UTC';
+
+-- A `DateTime64` before the epoch does not wrap into a `Date` when the overflow behavior is `throw` or `saturate`.
+CREATE TABLE t_dt64_to_date (a Array(Date)) ENGINE = Memory;
+INSERT INTO t_dt64_to_date SETTINGS input_format_values_deduce_templates_of_expressions = 0, date_time_overflow_behavior = 'throw'
+VALUES ([toDateTime64('1969-12-31 00:00:00', 3, 'UTC')]); -- { clientError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT count() FROM t_dt64_to_date;
+INSERT INTO t_dt64_to_date SETTINGS input_format_values_deduce_templates_of_expressions = 0, date_time_overflow_behavior = 'saturate'
+VALUES ([toDateTime64('1969-12-31 00:00:00', 3, 'UTC')]);
+SELECT a FROM t_dt64_to_date;
+DROP TABLE t_dt64_to_date;
