@@ -494,9 +494,12 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
             bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
 
             /// Each split atom gets the same query condition cache key.
-            return std::make_shared<FilterTransform>(
+            auto transform = std::make_shared<FilterTransform>(
                 header, transformed_header, expression, and_atom.name, true, on_totals, nullptr, condition,
                 /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
+            if (settings.query_condition_cache_sink)
+                transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
+            return transform;
         });
     }
 

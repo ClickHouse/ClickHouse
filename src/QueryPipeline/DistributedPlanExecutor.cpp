@@ -1817,13 +1817,22 @@ protected:
             if (!query_condition_cache)
                 return;
 
+            /// An entry keeps one bit per mark. One larger than the whole cache could never be kept, and `write`
+            /// would allocate it before evicting it, so `marks_count` from the wire must not size an allocation.
+            const size_t max_marks_count = query_condition_cache->maxSizeInBytes() * 8;
+            size_t merged = 0;
             for (const auto & entry : task_status.query_condition_cache_entries)
+            {
+                if (entry.marks_count > max_marks_count)
+                    continue;
                 query_condition_cache->write(
                     entry.table_id, entry.part_name, entry.condition_hash, entry.condition,
                     entry.unmatched_marks, entry.marks_count, entry.has_final_mark);
+                ++merged;
+            }
 
-            LOG_TRACE(logger, "Merged {} query condition cache entries from task {}",
-                task_status.query_condition_cache_entries.size(), task.task_id);
+            LOG_TRACE(logger, "Merged {} of {} query condition cache entries from task {}",
+                merged, task_status.query_condition_cache_entries.size(), task.task_id);
         }
 
         /// Thead function to check one task. If the task is not finished, adds the task back to the queue for checking.
