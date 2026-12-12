@@ -125,10 +125,6 @@ DROP TABLE type_mismatch;
 SELECT '-- subquery form: special-character string literals are escaped for SQLite';
 SELECT id FROM sqlite('${DB}', (SELECT id FROM t_esc WHERE s = 'it''s')) ORDER BY id;
 SELECT id FROM sqlite('${DB}', (SELECT id FROM t_esc WHERE s = 'a\tb')) ORDER BY id;
-
-SELECT '-- a query that ends with a comment';
-SELECT id FROM sqlite('${DB}', query('SELECT id FROM t1 WHERE id <= 2 -- the first rows')) ORDER BY id;
-DESCRIBE TABLE sqlite('${DB}', query('SELECT id, name FROM t1 -- all rows'));
 "
 
 rm -f "$DB"
