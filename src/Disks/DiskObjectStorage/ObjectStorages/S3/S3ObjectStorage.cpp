@@ -579,7 +579,8 @@ void S3ObjectStorage::removeObjectsImpl(const StoredObjects & objects, bool if_e
 
     Strings successful_keys;
 
-    SCOPE_EXIT({
+    auto collect_results = [&]()
+    {
         if (successful_objects)
         {
             UnorderedSetWithMemoryTracking<std::string_view> successful_keys_set(successful_keys.begin(), successful_keys.end());
@@ -590,42 +591,52 @@ void S3ObjectStorage::removeObjectsImpl(const StoredObjects & objects, bool if_e
                     successful_objects->emplace_back(object);
             }
         }
-    });
+    };
 
-    for (const auto & [bucket, objects_in_bucket] : groupByBucket(objects))
+    try
     {
-        Strings keys = collectRemotePaths(objects_in_bucket);
-
-        /// The objects that name a generation are deleted pinned to it, see `removeObjectImpl`.
-        Strings etags_to_match;
-        if (std::ranges::any_of(objects_in_bucket, [](const StoredObject & object) { return !object.etag.empty(); }))
+        for (const auto & [bucket, objects_in_bucket] : groupByBucket(objects))
         {
-            etags_to_match.reserve(objects_in_bucket.size());
-            for (const auto & object : objects_in_bucket)
-                etags_to_match.push_back(object.etag);
-        }
+            Strings keys = collectRemotePaths(objects_in_bucket);
 
-        auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
-        Strings local_paths_for_blob_storage_log;
-        VectorWithMemoryTracking<size_t> file_sizes_for_blob_storage_log;
-        if (blob_storage_log)
-        {
-            local_paths_for_blob_storage_log.reserve(objects_in_bucket.size());
-            file_sizes_for_blob_storage_log.reserve(objects_in_bucket.size());
-            for (const auto & object : objects_in_bucket)
+            /// The objects that name a generation are deleted pinned to it, see `removeObjectImpl`.
+            Strings etags_to_match;
+            if (std::ranges::any_of(objects_in_bucket, [](const StoredObject & object) { return !object.etag.empty(); }))
             {
-                local_paths_for_blob_storage_log.push_back(object.local_path);
-                file_sizes_for_blob_storage_log.push_back(object.bytes_size);
+                etags_to_match.reserve(objects_in_bucket.size());
+                for (const auto & object : objects_in_bucket)
+                    etags_to_match.push_back(object.etag);
             }
-        }
 
-        deleteFilesFromS3(client.get(), bucket, keys, if_exists,
-                          s3_capabilities, settings_ptr->request_settings, settings_ptr->request_settings[S3RequestSetting::objects_chunk_size_to_delete],
-                          blob_storage_log, local_paths_for_blob_storage_log, file_sizes_for_blob_storage_log,
-                          ProfileEvents::DiskS3DeleteObjects,
-                          &successful_keys,
-                          etags_to_match);
+            auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
+            Strings local_paths_for_blob_storage_log;
+            VectorWithMemoryTracking<size_t> file_sizes_for_blob_storage_log;
+            if (blob_storage_log)
+            {
+                local_paths_for_blob_storage_log.reserve(objects_in_bucket.size());
+                file_sizes_for_blob_storage_log.reserve(objects_in_bucket.size());
+                for (const auto & object : objects_in_bucket)
+                {
+                    local_paths_for_blob_storage_log.push_back(object.local_path);
+                    file_sizes_for_blob_storage_log.push_back(object.bytes_size);
+                }
+            }
+
+            deleteFilesFromS3(client.get(), bucket, keys, if_exists,
+                              s3_capabilities, settings_ptr->request_settings, settings_ptr->request_settings[S3RequestSetting::objects_chunk_size_to_delete],
+                              blob_storage_log, local_paths_for_blob_storage_log, file_sizes_for_blob_storage_log,
+                              ProfileEvents::DiskS3DeleteObjects,
+                              &successful_keys,
+                              etags_to_match);
+        }
     }
+    catch (...)
+    {
+        collect_results();
+        throw;
+    }
+
+    collect_results();
 }
 
 void S3ObjectStorage::removeObjectIfExists(const StoredObject & object)

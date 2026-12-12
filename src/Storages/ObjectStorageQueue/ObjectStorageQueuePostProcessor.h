@@ -106,6 +106,8 @@ private:
         std::exception_ptr exception;
     };
 
+    /// Apply the `after_processing` action to the objects, appending the objects it completed to `successful_objects`.
+    void applyAfterProcessingAction(const StoredObjects & objects, StoredObjects & successful_objects) const;
 
     void doWithRetries(std::function<void()> action) const;
     MoveResult copyAndRemoveObject(const StoredObject & object, const std::function<CopyResult()> & copy_object) const;
