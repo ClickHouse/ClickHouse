@@ -39,6 +39,7 @@
 #include <Core/Defines.h>
 #include <Core/SortDescription.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Processors/QueryPlan/FilterStep.h>
 
 #include <algorithm>
 #include <stack>
@@ -394,6 +395,34 @@ std::unordered_set<const ActionsDAG::Node *> findReachableNodes(
     }
 
     return visited;
+}
+
+static size_t expandedSizeCapped(const ActionsDAG::NodeRawConstPtrs & roots, size_t above)
+{
+    std::unordered_map<const ActionsDAG::Node *, size_t> sizes;
+    auto add = [above](size_t & size, size_t part) { size = part >= above - size ? above : size + part; };
+    computeForNodes(roots, sizes, [&](const ActionsDAG::Node * current)
+    {
+        size_t size = 1;
+        for (const auto * child : current->children)
+            add(size, sizes.at(child));
+        if (current->type == ActionsDAG::ActionType::FUNCTION)
+            if (const auto * index_hint = FunctionIndexHint::tryGet(current->function_base))
+                add(size, expandedSizeCapped(index_hint->getActions().getOutputs(), above));
+        return size;
+    });
+    size_t total = 0;
+    for (const auto * root : roots)
+        add(total, sizes.at(root));
+    return total;
+}
+
+bool isExpandedSizeAbove(const ActionsDAG::Node * node, size_t limit)
+{
+    /// No DAG in memory has `SIZE_MAX` nodes, and `limit + 1` below must not wrap.
+    if (limit == 0 || limit == std::numeric_limits<size_t>::max())
+        return false;
+    return expandedSizeCapped({node}, limit + 1) == limit + 1;
 }
 
 ActionsDAG::ActionsDAG() = default;
@@ -4130,7 +4159,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
     bool keep_runtime_filters_out_of_left_stream,
     bool keep_runtime_filters_out_of_right_stream,
-    bool filter_is_always_false)
+    bool filter_is_always_false,
+    size_t max_expanded_conjunct_size)
 {
     Node * predicate = const_cast<Node *>(tryFindInOutputs(filter_name));
     if (!predicate)
@@ -4174,6 +4204,39 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     auto left_stream_push_down_conjunctions = getConjunctionNodes(predicate, inputs, left_stream_allowed_nodes, false);
     auto right_stream_push_down_conjunctions = getConjunctionNodes(predicate, inputs, right_stream_allowed_nodes, false);
     auto both_streams_push_down_conjunctions = getConjunctionNodes(predicate, inputs, both_streams_allowed_nodes, false);
+
+    auto conjunction_atoms = extractConjunctionAtomsInWrittenOrder(predicate);
+
+    /// Pushing a conjunct rebuilds it with names spelled out per path, so one too big to write out stays above the join.
+    /// `and` evaluates a later conjunct only on the rows the big one passes, so the later ones that cannot be evaluated first stay too.
+    std::unordered_set<const Node *> kept_above_join;
+    for (const auto * conjunctions :
+         {&left_stream_push_down_conjunctions, &right_stream_push_down_conjunctions, &both_streams_push_down_conjunctions})
+        for (const auto * conjunct : conjunctions->allowed)
+            if (!kept_above_join.contains(conjunct) && isExpandedSizeAbove(conjunct, max_expanded_conjunct_size))
+                kept_above_join.insert(conjunct);
+
+    if (!kept_above_join.empty())
+    {
+        auto it = std::ranges::find_if(conjunction_atoms, [&](const Node * atom) { return kept_above_join.contains(atom); });
+        for (; it != conjunction_atoms.end(); ++it)
+            if (!canBeMovedToTheFrontOfAndChain(*it))
+                kept_above_join.insert(*it);
+    }
+
+    auto keep_above_join = [&](ConjunctionNodes & conjunctions)
+    {
+        std::erase_if(conjunctions.allowed, [&](const Node * conjunct)
+        {
+            if (!kept_above_join.contains(conjunct))
+                return false;
+            conjunctions.rejected.push_back(conjunct);
+            return true;
+        });
+    };
+    keep_above_join(left_stream_push_down_conjunctions);
+    keep_above_join(right_stream_push_down_conjunctions);
+    keep_above_join(both_streams_push_down_conjunctions);
 
     /// A cross-type equivalent input is replaced below by a cast of the opposite side's key rather than
     /// renamed to an equal-typed column, so it can be constant where the input is not and is computed a
@@ -4261,8 +4324,6 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         if (!left_stream_push_down_enabled || !right_stream_push_down_enabled)
             keep_conjuncts_depending_on_allowed_input(both_streams_push_down_conjunctions, both_streams_allowed_nodes);
     }
-
-    auto conjunction_atoms = extractConjunctionAtomsInWrittenOrder(predicate);
 
     /// Two copies of a runtime filter may pass different rows, and a match removed from the side an OUTER or ANTI
     /// join only matches against makes that join emit a row it would not, so no equivalent copy is pushed there.
