@@ -1211,7 +1211,9 @@ static bool castToStringMatchesIndexText(const IDataType & path_type, const Cont
     if (anyInTypeTree(path_type, [](const IDataType & type) { return isFixedString(type) || isObject(type); }))
         return false;
 
-    return getFormatSettings(context).hasDefaultValueTextOutput();
+    const auto format_settings = getFormatSettings(context);
+    /// The cast unescapes the dots in the keys of an object, which `JSONAllValues` keeps escaped.
+    return format_settings.hasDefaultValueTextOutput() && !format_settings.json.json_type_escape_dots_in_keys;
 }
 
 /// With a string needle, these functions accept only a string haystack.

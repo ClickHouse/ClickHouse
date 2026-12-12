@@ -110,7 +110,7 @@ SELECT count() FROM t_string WHERE j.b::String = 'true' SETTINGS bool_true_repre
 SELECT count() FROM t_string WHERE j.fa::String = '[1.23]' SETTINGS output_format_float_precision = 2;
 SELECT count() FROM t_string WHERE j.fa::String = '[1.23]' SETTINGS output_format_float_precision = 2, use_skip_indexes = 0;
 -- Settings that do not change the text of a value keep the index for a cast to `String`.
-SELECT count() FROM t_string WHERE j.b::String = 'true' SETTINGS format_csv_delimiter = ';', output_format_json_quote_64bit_integers = 1, output_format_json_quote_denormals = 1, force_data_skipping_indices = 'idx';
+SELECT count() FROM t_string WHERE j.b::String = 'true' SETTINGS format_csv_delimiter = ';', output_format_json_quote_denormals = 1, force_data_skipping_indices = 'idx';
 SELECT count() FROM t_string WHERE j.s::String IN ('hello', 'zzz') SETTINGS format_csv_delimiter = ';', output_format_pretty_max_rows = 5, force_data_skipping_indices = 'idx';
 
 CREATE TABLE t_zero (id UInt64, j JSON(v Variant(Float64, String), w Variant(FixedString(4), Int64)),
@@ -123,6 +123,8 @@ INSERT INTO t_zero VALUES (1, '{"v": -0.0}'), (2, '{"v": "zzz"}'), (3, '{"w": "a
 SELECT count() FROM t_zero WHERE j.v = '0';
 SELECT count() FROM t_zero WHERE j.v = '0' SETTINGS use_skip_indexes = 0;
 SELECT count() FROM t_zero WHERE j.v = 'zzz' SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM t_zero WHERE j.v::String = 'zzz' SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM t_zero WHERE j.v::String IN ('zzz', 'yyy') SETTINGS force_data_skipping_indices = 'idx';
 
 -- The index holds `ab` padded with zero bytes, which a cast to `String` drops.
 SELECT count() FROM t_zero WHERE j.w::String = 'ab';
@@ -142,6 +144,19 @@ INSERT INTO t_object SELECT 2, '{"o": 5}';
 -- The index holds `{"a":"inf"}`, while a cast to `String` writes `{"a":null}`.
 SELECT count() FROM t_object WHERE j.o::String = '{"a":null}';
 SELECT count() FROM t_object WHERE j.o::String = '{"a":null}' SETTINGS use_skip_indexes = 0;
+
+-- A `Dynamic` value can be an array of objects, which a cast to `String` writes with the JSON output settings.
+INSERT INTO t_object VALUES (3, '{"a": [{"n": 42}]}'), (4, '{"a": [{"f": 1.5}]}'), (5, '{"a": [{"s": "x/y"}]}');
+INSERT INTO t_object SETTINGS json_type_escape_dots_in_keys = 1 VALUES (6, '{"a": [{"x.y": 1}]}');
+SELECT count() FROM t_object WHERE j.a::String = '[''{"n":42}'']' SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM t_object WHERE j.a::String = '[''{"n":"42"}'']' SETTINGS output_format_json_quote_64bit_integers = 1;
+SELECT count() FROM t_object WHERE j.a::String = '[''{"n":"42"}'']' SETTINGS output_format_json_quote_64bit_integers = 1, use_skip_indexes = 0;
+SELECT count() FROM t_object WHERE j.a::String = '[''{"f":"1.5"}'']' SETTINGS output_format_json_quote_64bit_floats = 1;
+SELECT count() FROM t_object WHERE j.a::String = '[''{"f":"1.5"}'']' SETTINGS output_format_json_quote_64bit_floats = 1, use_skip_indexes = 0;
+SELECT count() FROM t_object WHERE j.a::String = '[''{"s":"x/y"}'']' SETTINGS output_format_json_escape_forward_slashes = 0;
+SELECT count() FROM t_object WHERE j.a::String = '[''{"s":"x/y"}'']' SETTINGS output_format_json_escape_forward_slashes = 0, use_skip_indexes = 0;
+SELECT count() FROM t_object WHERE j.a::String = '[''{"x.y":1}'']' SETTINGS json_type_escape_dots_in_keys = 1;
+SELECT count() FROM t_object WHERE j.a::String = '[''{"x.y":1}'']' SETTINGS json_type_escape_dots_in_keys = 1, use_skip_indexes = 0;
 
 DROP TABLE t_dynamic;
 DROP TABLE t_typed;

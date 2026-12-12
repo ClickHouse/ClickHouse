@@ -1330,7 +1330,7 @@ Function `equals` converts a string constant to the type of each value, so `data
 On such paths, and on paths with a `Variant` type hint, the index is used:
 
 - for `equals` with a string constant, unless the constant converts to a value whose text does not have its tokens, such as `'01'` for `1` or `'1'` for `true`,
-- for a cast to `String`, if the settings that change the text of a value, such as `bool_true_representation`, `output_format_float_precision` or `date_time_output_format`, have their default values and the path type has no `FixedString` or `JSON`,
+- for a cast to `String`, if the path type has no `FixedString` or `JSON` and the settings that change the text of a value have their default values. These include `bool_true_representation`, `output_format_float_precision`, `date_time_output_format`, `json_type_escape_dots_in_keys` and the `output_format_json_*` settings that change how an object is written, such as `output_format_json_quote_64bit_integers`, because a value can be an array of objects,
 - for the functions that take only a string haystack: `LIKE`, `ILIKE` (also as the [`position` comparisons](#functions-example-position)), `match`, `fullMatch`, `startsWith`, `endsWith`, `hasToken` and `hasTokenOrNull`.
 
 Other comparisons on such paths, such as with a number or after a cast to another type, do not use the index.
