@@ -843,10 +843,10 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
 
     /// Second upper bound: at most `set_size` of the column's distinct values can match, and the
     /// estimator assumes every distinct value carries the same share of rows, so at most
-    /// `set_size / cardinality` of them do. Only when the cardinality is measured - without a uniq
-    /// sketch `estimateCardinality` returns a fixed fraction of the row count, and dividing by that
-    /// guess would make the condition look arbitrarily selective and promote it into PREWHERE on no
-    /// evidence.
+    /// `set_size / cardinality` of them do. Only when the cardinality is known (`hasCardinality`) -
+    /// without a uniq sketch or the span of the bounds `estimateCardinality` returns a fixed fraction
+    /// of the row count, and dividing by that guess would make the condition look arbitrarily selective
+    /// and promote it into PREWHERE on no evidence.
     const UInt64 cardinality = it->second.estimateCardinality();
     if (cardinality && it->second.stats->hasCardinality())
         selectivity.true_sel

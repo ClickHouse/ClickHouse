@@ -69,6 +69,9 @@ public:
     /// without a NULL count for rows that may be NULL counts none of them, so the count merged with it is only a lower
     /// bound.
     [[nodiscard]] bool nullCountCoversAllRows() const { return null_count_covers_all_rows; }
+    /// Whether the statistics include a summary of data that was not read. Its source decides the number of distinct
+    /// values from its own metadata (see `ManifestColumnStatistics`), so it is not derived from the bounds here.
+    [[nodiscard]] bool includesSummary() const { return includes_summary; }
     [[nodiscard]] bool hasSum() const { return sum != nullptr; }
 
     [[nodiscard]] const Field & getMin() const { return min; }
@@ -96,10 +99,11 @@ private:
     bool tracks_string = false;
     bool is_nullable = false;    /// column's type default is NULL (Nullable, LowCardinality(Nullable), Variant, Dynamic, ...)
     bool has_default_count = true; /// true unless deserialized from older code that did not write a default-value count
-    /// See `minMaxCoversAllValues` and `nullCountCoversAllRows`. Not serialized: only a summary clears them, and summaries
-    /// are never written.
+    /// See `minMaxCoversAllValues`, `nullCountCoversAllRows` and `includesSummary`. Not serialized: only a summary changes
+    /// them, and summaries are never written.
     bool min_max_covers_all_values = true;
     bool null_count_covers_all_rows = true;
+    bool includes_summary = false;
 
     /// The state of `sum` over the values, allocated only for the types of `canStatisticsTrackSum`, because the parts
     /// keep the statistics of every column in memory. Null also when deserialized from older code that did not write

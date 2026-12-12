@@ -271,6 +271,7 @@ void StatisticsBasic::merge(const StatisticsPtr & other_stats)
     }
     /// The merged NULL count misses whatever the NULL count of either side misses.
     null_count_covers_all_rows = null_count_covers_all_rows && other->null_count_covers_all_rows;
+    includes_summary = includes_summary || other->includes_summary;
 
     if (sum && other->sum)
         sum->function.function->merge(sum->state, other->sum->state, nullptr);
@@ -283,6 +284,7 @@ void StatisticsBasic::merge(const StatisticsPtr & other_stats)
 void StatisticsBasic::build(UInt64 rows, const Field & min_value, const Field & max_value, std::optional<UInt64> null_count)
 {
     row_count = rows;
+    includes_summary = true;
     if (tracks_numeric)
     {
         min = min_value;

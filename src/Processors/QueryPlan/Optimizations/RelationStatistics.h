@@ -72,7 +72,7 @@ void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapp
 ColumnStats makeGroupingKeyStats(const ColumnStats & input, const RelationStats & input_relation);
 
 /// Tighten equi-join key NDVs to their minimum, respecting which side each join kind preserves.
-/// Anti joins and full joins leave both inputs unchanged.
+/// Anti joins and full joins leave both inputs unchanged. A guessed NDV (`SyntheticFallback`) does not lower the other key.
 void updateJoinKeyDistinctCounts(
     ColumnStats & left_stats,
     ColumnStats & right_stats,
