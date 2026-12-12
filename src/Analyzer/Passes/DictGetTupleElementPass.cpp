@@ -3,8 +3,6 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
-#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
-#include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
@@ -103,16 +101,11 @@ class DictGetTupleElementVisitor : public InDepthQueryTreeVisitorWithContext<Dic
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<DictGetTupleElementVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (const auto * query_node = node->as<QueryNode>())
-        {
-            group_by_keys_stack.push_back(getGroupByKeys(*query_node));
-            return;
-        }
-
         if (!getSettings()[Setting::optimize_dictget_tuple_element])
             return;
 
@@ -135,15 +128,14 @@ public:
         if (!is_dict_get && !is_dict_get_or_default)
             return;
 
-        /// A `GROUP BY` key is read from the aggregation result, so it is not rewritten into its arguments.
-        if (isGroupByKeyAfterAggregation(tuple_element_args[0], group_by_keys_stack.back()))
-            return;
-
         auto & dict_get_args = dict_get_function->getArguments().getNodes();
 
         /// dictGet has at least 3 args: dict_name, attr_names, key_expr [, ...]
         /// dictGetOrDefault has at least 4: dict_name, attr_names, key_expr, default_value [, ...]
         if (dict_get_args.size() < 3)
+            return;
+
+        if (readsGroupByKey(node))
             return;
 
         /// Extract attribute names from the second argument
@@ -268,16 +260,6 @@ public:
 
         node = std::move(new_dict_get_node);
     }
-
-    void leaveImpl(QueryTreeNodePtr & node)
-    {
-        if (node->getNodeType() == QueryTreeNodeType::QUERY)
-            group_by_keys_stack.pop_back();
-    }
-
-private:
-    /// The `GROUP BY` keys of each enclosing query; the first entry is for an expression outside of any query.
-    std::vector<QueryTreeNodes> group_by_keys_stack{1};
 };
 
 }

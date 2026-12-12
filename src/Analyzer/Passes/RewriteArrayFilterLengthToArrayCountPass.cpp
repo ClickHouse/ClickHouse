@@ -2,8 +2,6 @@
 
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
-#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
-#include <Analyzer/QueryNode.h>
 
 #include <Core/Settings.h>
 #include <DataTypes/IDataType.h>
@@ -23,16 +21,11 @@ class RewriteArrayFilterLengthToArrayCountVisitor : public InDepthQueryTreeVisit
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<RewriteArrayFilterLengthToArrayCountVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (const auto * query_node = node->as<QueryNode>())
-        {
-            group_by_keys_stack.push_back(getGroupByKeys(*query_node));
-            return;
-        }
-
         if (!getSettings()[Setting::optimize_rewrite_array_filter_length_to_array_count])
             return;
 
@@ -53,8 +46,7 @@ public:
         if (array_filter_arguments_nodes.size() < 2)
             return;
 
-        /// A `GROUP BY` key is read from the aggregation result, so it is not rewritten into its arguments.
-        if (isGroupByKeyAfterAggregation(length_arguments_nodes[0], group_by_keys_stack.back()))
+        if (readsGroupByKey(node))
             return;
 
         /// Build a new node instead of rewriting the old one in place: the `arrayFilter` node can be
@@ -82,16 +74,6 @@ public:
         array_count_function_node->setAlias(original_column_name);
         node = std::move(array_count_function_node);
     }
-
-    void leaveImpl(QueryTreeNodePtr & node)
-    {
-        if (node->getNodeType() == QueryTreeNodeType::QUERY)
-            group_by_keys_stack.pop_back();
-    }
-
-private:
-    /// The `GROUP BY` keys of each enclosing query; the first entry is for an expression outside of any query.
-    std::vector<QueryTreeNodes> group_by_keys_stack{1};
 };
 
 }

@@ -258,12 +258,12 @@ public:
         {
             const auto * ref_array = checkAndGetDataType<DataTypeArray>(ref_vec_type.get());
             if (ref_array && WhichDataType(ref_array->getNestedType()).isInt8())
-                expected_ref_vec_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt8>());
+                expected_ref_vec_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt8>());
             else
-                expected_ref_vec_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
+                expected_ref_vec_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>());
         }
         else
-            expected_ref_vec_type = std::make_shared<DataTypeArray>(qbit->getElementType());
+            expected_ref_vec_type = make_intrusive<DataTypeArray>(qbit->getElementType());
 
         if (ref_vec_node->getResultType()->equals(*expected_ref_vec_type))
         {

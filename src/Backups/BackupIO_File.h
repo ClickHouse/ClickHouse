@@ -15,12 +15,13 @@ namespace DB
 class BackupReaderFile : public BackupReaderDefault
 {
 public:
-    explicit BackupReaderFile(const String & root_path_, const ReadSettings & read_settings_, const WriteSettings & write_settings_);
+    explicit BackupReaderFile(const std::filesystem::path & root_path_, const ReadSettings & read_settings_, const WriteSettings & write_settings_);
 
     bool fileExists(const String & file_name) override;
     UInt64 getFileSize(const String & file_name) override;
 
     std::unique_ptr<ReadBufferFromFileBase> readFile(const String & file_name) override;
+    std::unique_ptr<ReadBufferFromFileBase> readFileForPackedMember(const String & file_name) override;
 
     void copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
                         DiskPtr destination_disk, const String & destination_path, WriteMode write_mode) override;
@@ -34,8 +35,8 @@ class BackupWriterFile : public BackupWriterDefault
 {
 public:
     BackupWriterFile(
-        const String & root_path_,
-        const String & allowed_path_,
+        const std::filesystem::path & root_path_,
+        const std::filesystem::path & allowed_path_,
         const ReadSettings & read_settings_,
         const WriteSettings & write_settings_);
 
@@ -44,11 +45,12 @@ public:
     std::unique_ptr<WriteBuffer> writeFile(const String & file_name) override;
     std::unique_ptr<WriteBuffer> writeFileIfNotExists(const String & file_name) override;
     /// `writeFileIfNotExists` opens the file with `O_EXCL`, so it cannot replace an existing file.
-    bool supportsAtomicCreateIfNotExists() const override { return true; }
+    [[nodiscard]] bool supportsAtomicCreateIfNotExists() const override { return true; }
     /// The `O_EXCL` open creates the file before anything is written to it.
-    bool createsFileOnOpenIfNotExists() const override { return true; }
+    [[nodiscard]] bool createsFileOnOpenIfNotExists() const override { return true; }
+    bool isCaseInsensitive() override { return probeCaseInsensitivity(); }
 
-    void copyFileFromDisk(
+    bool copyFileFromDiskNatively(
         const String & path_in_backup, DiskPtr src_disk, const String & src_path, bool copy_encrypted, UInt64 start_pos, UInt64 length)
         override;
 
@@ -56,6 +58,7 @@ public:
 
     void removeFile(const String & file_name) override;
     void removeEmptyDirectories() override;
+    void removeEmptyRootDirectory() override;
 
     void syncFileToDisk(const String & file_name) override;
     void syncDirectoriesToDisk() override;

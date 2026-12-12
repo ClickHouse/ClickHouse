@@ -38,6 +38,8 @@ def _pool_user_data() -> str:
 
 _POOL_USER_DATA = _pool_user_data()
 MAC_OS_TAHOE_ARM_IMAGE_AMI = "ami-0cbd6d494543c15b3"
+# Public `amzn-ec2-macos-26.7-20260918-025529-arm64`.
+MAC_OS_26_ARM_US_EAST_1_AMI = "ami-0d2a9e55f71bda474"
 
 
 def _image_builders():
@@ -98,6 +100,20 @@ _GH_TOKEN_MINTER = Components.GitHubTokenMinter(
     },
     repositories=[PROJECT_NAME],
 )
+
+_GH_TOKEN_MINTER_MIN = Components.GitHubTokenMinter(
+    name="gh-token-min",
+    role_name="gh-token-min-role",
+    permissions={
+        "checks": "write",
+        "contents": "read",
+        "issues": "write",
+        "metadata": "read",
+        "pull_requests": "write",
+        "statuses": "write",
+    },
+    repositories=[PROJECT_NAME],
+)
 _IMAGE_BUILDERS = _image_builders()
 _IMAGE_BUILDERS_BY_NAME = {builder.name: builder for builder in _IMAGE_BUILDERS}
 
@@ -150,7 +166,6 @@ _RUNNER_SSM_PARAMETERS = [
     "clickhouse-dockerhub-registry",
     "clickhouse-test-stat-connection",
     "arn:aws:ssm:*:*:parameter/azure_connection_string",
-    "arn:aws:ssm:*:*:parameter/chcache_password",
     # CI logs cluster credentials (host/password/etc.).
     "arn:aws:ssm:*:*:parameter/clickhouse_ci_logs*",
 ]
@@ -207,7 +222,7 @@ def _mac_runner_pool(
         runner_type=["pr-macos-m2"],
         key_name="awswork",
         user_data_file="./ci/infra/scripts/user_data_macos.txt",
-        root_volume_size_gb=100,
+        root_volume_size_gb=150,
         root_volume_type="gp3",
         root_volume_encrypted=True,
         # The generated instance role gets the same project S3/SSM the Linux
@@ -288,6 +303,13 @@ PROJECTS = [
                     VPC.Subnet(availability_zone="ap-southeast-2b"),
                 ],
             ),
+            VPC.Config(
+                name="macos-us-east-1",
+                region="us-east-1",
+                subnets=[
+                    VPC.Subnet(availability_zone="us-east-1c"),
+                ],
+            ),
         ],
         storages=[
             # Storage.Config(
@@ -297,41 +319,7 @@ PROJECTS = [
             # ),
         ],
         report_pages=[Components.report_page_config],
-        # TODO: migrate from tf configs
-        # image_builders=_IMAGE_BUILDERS,
-        # github_token_minters=[_GH_TOKEN_MINTER],
-        # orchestrator_pool=Components.OrchestratorPool(
-        #     instance_type="t4g.large",
-        #     scaling=Components.OrchestratorPool.Scaling.Auto,
-        #     size=0,
-        #     max_size=50,
-        #     volume_size_gb=40,
-        #     capacity_reserve=0,
-        #     image_builder=_IMAGE_BUILDERS_BY_NAME["ci-arm64-image"],
-        #     ext={
-        #         'allowed_users': ['maxknv'],
-        #         'iam_statements': [_ORCHESTRATOR_BEDROCK_IAM_STATEMENT],
-        #     },
-        #     user_data=_POOL_USER_DATA,
-        # ),
-        # runner_pools=[
-        #     _runner_pool("pr-amd-tiny", "t3.large", 40, 60),
-        #     _runner_pool("pr-amd-small", "m7i.2xlarge", 300, 150),
-        #     _runner_pool("pr-amd-small-cpu", "c7i.4xlarge", 200, 150),
-        #     _runner_pool("pr-amd-small-mem", "r7i.2xlarge", 200, 150),
-        #     _runner_pool("pr-amd-medium", "m7i.4xlarge", 1200, 200),
-        #     _runner_pool("pr-amd-medium-cpu", "c7i.8xlarge", 200, 200),
-        #     _runner_pool("pr-amd-medium-mem", "r7i.4xlarge", 200, 200),
-        #     _runner_pool("pr-amd-large", "m7i.8xlarge", 200, 150),
-        #     _runner_pool("pr-arm-tiny", "t4g.large", 20, 60),
-        #     _runner_pool("pr-arm-small", "m8g.2xlarge", 200, 150),
-        #     _runner_pool("pr-arm-small-cpu", "c8g.4xlarge", 200, 150),
-        #     _runner_pool("pr-arm-small-mem", "r8g.2xlarge", 200, 150),
-        #     _runner_pool("pr-arm-medium", "m8g.4xlarge", 800, 200),
-        #     _runner_pool("pr-arm-medium-cpu", "c8g.8xlarge", 200, 200),
-        #     _runner_pool("pr-arm-medium-mem", "r8g.4xlarge", 200, 200),
-        #     _runner_pool("pr-arm-large", "m8g.8xlarge", 200, 200),
-        # ],
+        github_token_minters=[_GH_TOKEN_MINTER, _GH_TOKEN_MINTER_MIN],
         # macOS runners: fixed-capacity dedicated-host pools (no autoscaling).
         dedicated_runner_pools=[
             _mac_runner_pool(
@@ -339,11 +327,26 @@ PROJECTS = [
                 availability_zones=["ap-southeast-2b"],
                 instance_type="mac2-m2pro.metal",
                 image_id=MAC_OS_TAHOE_ARM_IMAGE_AMI,
-                quantity_per_az=10,
+                quantity_per_az=11,
                 vpc_name="macos-ap-southeast-2",
             ),
+            _mac_runner_pool(
+                name="pr-macos-m4",
+                availability_zones=["ap-southeast-2b"],
+                instance_type="mac-m4.metal",
+                image_id=MAC_OS_TAHOE_ARM_IMAGE_AMI,
+                quantity_per_az=5,
+                vpc_name="macos-ap-southeast-2",
+            ),
+            _mac_runner_pool(
+                name="pr-macos-m4pro-use1",
+                # Zone ID `use1-az2`.
+                availability_zones=["us-east-1c"],
+                instance_type="mac-m4pro.metal",
+                image_id=MAC_OS_26_ARM_US_EAST_1_AMI,
+                quantity_per_az=5,
+                vpc_name="macos-us-east-1",
+            ),
         ],
-        # TODO: make self-contained component SlackApp
-        # lambda_functions=[*CloudInfrastructure.SLACK_APP_LAMBDAS],
     )
 ]

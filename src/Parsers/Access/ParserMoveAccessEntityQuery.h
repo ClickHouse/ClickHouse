@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -11,10 +12,10 @@ namespace DB
 class ParserMoveAccessEntityQuery : public IParserBase
 {
 public:
-    std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
-    const char * getName() const override { return "MOVE access entity query"; }
+    [[nodiscard]] const char * getName() const override { return "MOVE access entity query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 }

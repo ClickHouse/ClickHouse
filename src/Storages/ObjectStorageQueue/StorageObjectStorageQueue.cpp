@@ -48,6 +48,7 @@
 #include <Common/Macros.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ZooKeeper/IKeeper.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
@@ -55,12 +56,9 @@
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 
-#include <filesystem>
 #include <Poco/Event.h>
 
 #include <fmt/ranges.h>
-
-namespace fs = std::filesystem;
 
 namespace ProfileEvents
 {
@@ -76,6 +74,7 @@ namespace ProfileEvents
 namespace DimensionalMetrics
 {
     extern MetricFamily & ObjectStorageQueueFailures;
+    extern MetricFamily & ObjectStorageQueueLastPollTimestamp;
 }
 
 
@@ -102,6 +101,7 @@ namespace FailPoints
     extern const char object_storage_queue_fail_after_insert[];
     extern const char object_storage_queue_fail_startup[];
     extern const char object_storage_queue_pause_after_commit[];
+    extern const char object_storage_queue_pause_in_direct_select[];
 }
 
 namespace ServerSetting
@@ -150,7 +150,7 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsString after_processing_move_prefix;
     extern const ObjectStorageQueueSettingsBool after_processing_move_preserve_path;
     extern const ObjectStorageQueueSettingsString after_processing_move_access_key_id;
-    extern const ObjectStorageQueueSettingsString after_processing_move_secret_access_key;
+    extern const ObjectStorageQueueSettingsSecretString after_processing_move_secret_access_key;
     extern const ObjectStorageQueueSettingsString after_processing_move_connection_string;
     extern const ObjectStorageQueueSettingsString after_processing_move_container;
     extern const ObjectStorageQueueSettingsString after_processing_tag_key;
@@ -223,7 +223,7 @@ namespace
         {
             bool move_uri = !queue_settings[ObjectStorageQueueSetting::after_processing_move_uri].toString().empty();
             bool move_access_key_id = !queue_settings[ObjectStorageQueueSetting::after_processing_move_access_key_id].toString().empty();
-            bool move_secret_access_key = !queue_settings[ObjectStorageQueueSetting::after_processing_move_secret_access_key].toString().empty();
+            bool move_secret_access_key = !queue_settings[ObjectStorageQueueSetting::after_processing_move_secret_access_key].value.empty();
             bool move_connection_string = !queue_settings[ObjectStorageQueueSetting::after_processing_move_connection_string].toString().empty();
             bool move_container = !queue_settings[ObjectStorageQueueSetting::after_processing_move_container].toString().empty();
             bool move_prefix = !queue_settings[ObjectStorageQueueSetting::after_processing_move_prefix].toString().empty();
@@ -336,12 +336,15 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     std::optional<FormatSettings> format_settings_,
     ASTStorage * engine_args,
     LoadingStrictnessLevel mode,
+    ObjectStorageQueueTableMetadata::Source source,
+    bool strict_metadata_check,
     bool keep_data_in_keeper_)
     : IStreamingStorage(table_id_)
     , WithContext(context_)
     , type(configuration_->getType())
     , engine_name(engine_args->engine->name)
     , enable_logging_to_queue_log((*queue_settings_)[ObjectStorageQueueSetting::enable_logging_to_queue_log])
+    , parallel_inserts((*queue_settings_)[ObjectStorageQueueSetting::parallel_inserts])
     , polling_min_timeout_ms((*queue_settings_)[ObjectStorageQueueSetting::polling_min_timeout_ms])
     , polling_max_timeout_ms((*queue_settings_)[ObjectStorageQueueSetting::polling_max_timeout_ms])
     , polling_backoff_ms((*queue_settings_)[ObjectStorageQueueSetting::polling_backoff_ms])
@@ -371,7 +374,6 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     , min_insert_block_size_bytes_for_materialized_views((*queue_settings_)[ObjectStorageQueueSetting::min_insert_block_size_bytes_for_materialized_views])
     , configuration{configuration_}
     , format_settings(format_settings_)
-    , reschedule_processing_interval_ms((*queue_settings_)[ObjectStorageQueueSetting::polling_min_timeout_ms])
     , log(getLogger(fmt::format("Storage{}Queue ({})", configuration->getEngineName(), table_id_.getFullTableName())))
     , can_be_moved_between_databases((*queue_settings_)[ObjectStorageQueueSetting::keeper_path].changed)
     , keep_data_in_keeper(keep_data_in_keeper_)
@@ -392,7 +394,8 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         throw Exception(ErrorCodes::BAD_QUERY_PARAMETER, "ObjectStorageQueue url must either end with '/' or contain globs");
     }
 
-    const bool is_attach = mode > LoadingStrictnessLevel::CREATE;
+    /// A stored definition is not validated again.
+    const bool is_attach = !isFreshDefinition(mode);
     validateSettings(*queue_settings_, type, context_->getRemoteHostFilter(), is_attach, isLoadingFromExistingMetadata(mode));
 
     /// The object storage S3 client is built once here and reused by background threads, so the effective
@@ -467,7 +470,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
     if (engine_args->settings)
-        storage_metadata.settings_changes = engine_args->settings->ptr();
+        storage_metadata.setSettingsChanges(engine_args->settings->ptr());
     storage_metadata.setVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(storage_metadata.columns, context_));
     setInMemoryMetadata(storage_metadata);
 
@@ -482,7 +485,12 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         &macro_info);
     if (macro_info.expanded_database)
         keeper_path_database_name = table_id_.database_name;
-    LOG_INFO(log, "Using zookeeper path: {}", zk_path.string());
+    LOG_INFO(log, "Using zookeeper path: {}", zk_path);
+
+    if (strict_metadata_check && source.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot identify the source of the queue: the Azure endpoint is not an `http://` or `https://` URL");
 
     auto table_metadata = ObjectStorageQueueMetadata::syncWithKeeper(
         zookeeper_name,
@@ -491,7 +499,8 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         storage_metadata.getColumns(),
         configuration_->format,
         context_,
-        is_attach,
+        source,
+        strict_metadata_check,
         log);
 
     if (table_metadata.getMode() == ObjectStorageQueueMode::EXCLUSIVE)
@@ -501,6 +510,8 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     }
 
     ObjectStorageType storage_type = engine_name == "S3Queue" ? ObjectStorageType::S3 : ObjectStorageType::Azure;
+
+    const size_t task_count = parallel_inserts ? table_metadata.processing_threads_num.load() : 1;
 
     temp_metadata = std::make_unique<ObjectStorageQueueMetadata>(
         storage_type,
@@ -516,14 +527,53 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_bytes],
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_elements]);
 
-    size_t task_count = (*queue_settings_)[ObjectStorageQueueSetting::parallel_inserts] ? (*queue_settings_)[ObjectStorageQueueSetting::processing_threads_num] : 1;
-    for (size_t i = 0; i < task_count; ++i)
+    setStreamingTasks(createStreamingTasks(task_count));
+    max_files_override.reset();
+}
+
+StorageObjectStorageQueue::~StorageObjectStorageQueue()
+{
+    /// Normally `shutdown` has already deactivated the streaming tasks. But a storage can be destroyed
+    /// without `shutdown` (e.g. when `CREATE TABLE` fails after `startup`), and the holders in
+    /// `streaming_tasks` would deactivate the tasks only after the members used by `threadFunc`
+    /// (declared after them) are destroyed. Deactivate them first, waiting for a running task to finish.
+    std::lock_guard lock(streaming_tasks_mutex);
+    for (auto & task : streaming_tasks)
+        task->holder->deactivate();
+}
+
+StorageObjectStorageQueue::StreamingTasks StorageObjectStorageQueue::createStreamingTasks(size_t count)
+{
+    StreamingTasks tasks;
+    tasks.reserve(count);
+    for (size_t i = 0; i < count; ++i)
     {
-        auto task = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, i]{ threadFunc(i); });
-        streaming_tasks.emplace_back(std::move(task));
+        auto * task = tasks.emplace_back(std::make_unique<StreamingTask>()).get();
+        task->holder = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, task, i]{ threadFunc(*task, i); });
+        /// Otherwise `SYSTEM START`/`SYSTEM REFRESH` can schedule the task before the caller is ready.
+        task->holder->deactivate();
     }
-    streaming_task_refresh_epochs.resize(task_count, 0);
-    max_files_override = 0;
+    return tasks;
+}
+
+void StorageObjectStorageQueue::setStreamingTasks(StreamingTasks tasks)
+{
+    UInt64 initial_reschedule_interval_ms = 0;
+    {
+        std::lock_guard lock(mutex);
+        initial_reschedule_interval_ms = polling_min_timeout_ms;
+    }
+    for (auto & task : tasks)
+        task->reschedule_interval_ms = initial_reschedule_interval_ms;
+
+    std::lock_guard lock(streaming_tasks_mutex);
+    /// New tasks should not replay REFRESH that had been already handled.
+    if (!streaming_tasks.empty())
+    {
+        for (auto & task : tasks)
+            task->refresh_epoch = streaming_tasks.front()->refresh_epoch;
+    }
+    streaming_tasks = std::move(tasks);
 }
 
 void StorageObjectStorageQueue::startup()
@@ -586,8 +636,20 @@ void StorageObjectStorageQueue::startup()
 
     /// Start background tasks.
     metadata->startup();
-    for (auto & task : streaming_tasks)
-        task->activateAndSchedule();
+
+    /// The value 0 means "not polled yet". It is set before the tasks start, because they set the real time.
+    DimensionalMetrics::set(
+        DimensionalMetrics::ObjectStorageQueueLastPollTimestamp, {getStorageID().getDatabaseName(), getStorageID().getTableName()}, 0);
+    SCOPE_EXIT_SAFE({
+        if (!startup_finished)
+            removeGaugeMetrics(getStorageID(), nullptr);
+    });
+
+    {
+        std::lock_guard lock(streaming_tasks_mutex);
+        for (auto & task : streaming_tasks)
+            task->holder->activateAndSchedule();
+    }
 
     startup_finished = true;
 }
@@ -611,8 +673,9 @@ void StorageObjectStorageQueue::shutdown(bool is_drop)
         Stopwatch watch;
         LOG_DEBUG(log, "Waiting for streaming to finish...");
 
+        std::lock_guard lock(streaming_tasks_mutex);
         for (auto & task : streaming_tasks)
-            task->deactivate();
+            task->holder->deactivate();
 
         LOG_DEBUG(
             log, "Finished {} streaming tasks (took: {} ms)",
@@ -649,13 +712,38 @@ void StorageObjectStorageQueue::shutdown(bool is_drop)
 
         ObjectStorageQueueMetadataFactory::instance().remove(zookeeper_name, zk_path, getStorageID(), is_drop, keep_data_in_keeper);
     }
+
+    /// The table does not consume anymore: remove its gauges, so they do not show stale values.
+    /// After a detach and attach the first poll sets them again.
+    removeGaugeMetrics(getStorageID(), metadata.get());
+
     LOG_TRACE(log, "Shut down storage");
+}
+
+void StorageObjectStorageQueue::removeGaugeMetrics(const StorageID & storage_id, ObjectStorageQueueMetadata * metadata)
+{
+    /// The metadata can be shared with other tables and can outlive this one, so the watermarks of this table
+    /// are removed from it together with their gauges.
+    if (metadata)
+        metadata->removePipelineLagMetrics(storage_id);
+
+    DimensionalMetrics::remove(
+        DimensionalMetrics::ObjectStorageQueueLastPollTimestamp, {storage_id.getDatabaseName(), storage_id.getTableName()});
+}
+
+void StorageObjectStorageQueue::setLastPollTimestamp(const StorageID & storage_id)
+{
+    DimensionalMetrics::set(
+        DimensionalMetrics::ObjectStorageQueueLastPollTimestamp,
+        {storage_id.getDatabaseName(), storage_id.getTableName()},
+        static_cast<DimensionalMetrics::Value>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now())));
 }
 
 void StorageObjectStorageQueue::scheduleStreamingTasksImpl()
 {
+    std::lock_guard lock(streaming_tasks_mutex);
     for (auto & task : streaming_tasks)
-        task->schedule();
+        task->holder->schedule();
 }
 
 void StorageObjectStorageQueue::rebuildObjectStorageClient(ContextPtr rebuild_context)
@@ -673,6 +761,8 @@ void StorageObjectStorageQueue::renameInMemory(const StorageID & new_table_id)
     const auto prev_storage_id = getStorageID();
     IStorage::renameInMemory(new_table_id);
     StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
+    /// The gauges of the old name are not removed here on purpose: they stay until the server restarts.
+    /// A running cycle still uses the old name, so a removal here would not be complete.
 }
 
 bool StorageObjectStorageQueue::supportsSubsetOfColumns(const ContextPtr & context_) const
@@ -771,9 +861,17 @@ void StorageObjectStorageQueue::read(
                         "Cannot read from {} with attached materialized views and commit_on_select=1", getName());
     }
 
+    FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_in_direct_select);
+
     auto this_ptr = std::static_pointer_cast<StorageObjectStorageQueue>(shared_from_this());
 
-    auto read_from_format_info = prepareReadingFromFormat(column_names, storage_snapshot, local_context, supportsSubsetOfColumns(local_context));
+    auto read_from_format_info = prepareReadingFromFormat(
+        column_names,
+        storage_snapshot,
+        local_context,
+        supportsSubsetOfColumns(local_context),
+        /*supports_tuple_elements*/ false,
+        PrepareReadingFromFormatHiveParams{file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
 
     auto reading = std::make_unique<ReadFromObjectStorageQueue>(
         column_names,
@@ -847,7 +945,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         std::lock_guard lock(mutex);
         commit_settings_copy = commit_settings;
         after_processing_settings_copy = after_processing_settings;
-        add_deduplication_info = deduplication_v2;
+        add_deduplication_info = deduplication_v2 && !is_direct_select;
     }
     if (max_processed_files_override)
         commit_settings_copy.max_processed_files_before_commit = max_processed_files_override;
@@ -886,12 +984,14 @@ size_t StorageObjectStorageQueue::getDependencies() const
     return DatabaseCatalog::instance().getReadyDependentViews(getStorageID(), getContext()).size();
 }
 
-void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
+void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streaming_tasks_index)
 {
-    chassert(streaming_tasks_index < streaming_tasks.size());
-    auto & task = streaming_tasks[streaming_tasks_index];
-
     if (shutdown_called)
+        return;
+
+    /// `ALTER` is about to replace this task, and it will schedule the new ones.
+    /// Return before `claimCycle`, otherwise a pending REFRESH would be consumed by a cycle which does nothing.
+    if (restarting_streaming_tasks)
         return;
 
     auto component_guard = Coordination::setCurrentComponent("StorageObjectStorageQueue::threadFunc");
@@ -911,7 +1011,9 @@ void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
     /// for them; a viewless table still claims, draining a pending permit so it cannot fire later.
     const bool deps_ready = num_views == 0 || dependencies_count > 0;
 
-    if (deps_ready && !stream_control.claimCycle(streaming_task_refresh_epochs.at(streaming_tasks_index)))
+    UInt64 & reschedule_processing_interval_ms = task.reschedule_interval_ms;
+
+    if (deps_ready && !stream_control.claimCycle(task.refresh_epoch))
     {
         /// SYSTEM STOP/PAUSE blocks polling: skip processing. SYSTEM START wakes the task promptly
         /// via `onActionLockRemove`; meanwhile reschedule with a moderate period to avoid busy-looping.
@@ -928,7 +1030,6 @@ void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
             tryLogCurrentException(log);
         }
 
-        std::lock_guard lock(mutex);
         reschedule_processing_interval_ms = paused_reschedule_period;
     }
     else if (getContext()->getS3QueueDisableStreaming())
@@ -937,7 +1038,6 @@ void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
 
         LOG_TRACE(log, "Streaming is disabled, rescheduling next check in {} ms", disabled_streaming_reschedule_period);
 
-        std::lock_guard lock(mutex);
         reschedule_processing_interval_ms = disabled_streaming_reschedule_period;
     }
     else
@@ -949,6 +1049,9 @@ void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
                 LOG_DEBUG(log, "Started streaming to {} attached views", dependencies_count);
 
                 metadata->registerActive(storage_id);
+
+                /// Set before the cycle, so that it advances also when the cycle finds no files or fails.
+                setLastPollTimestamp(storage_id);
 
                 if (streamToViews(streaming_tasks_index, cycle_epoch))
                 {
@@ -980,14 +1083,10 @@ void StorageObjectStorageQueue::threadFunc(size_t streaming_tasks_index)
 
     if (!shutdown_called)
     {
-        UInt64 reschedule_interval_ms = 0;
-        {
-            std::lock_guard lock(mutex);
-            reschedule_interval_ms = reschedule_processing_interval_ms;
-        }
+        const UInt64 reschedule_interval_ms = reschedule_processing_interval_ms;
 
         LOG_TRACE(log, "Reschedule processing thread in {} ms", reschedule_interval_ms);
-        task->scheduleAfter(reschedule_interval_ms);
+        task.holder->scheduleAfter(reschedule_interval_ms);
 
         if (reschedule_interval_ms > 5000) /// TODO: Add a setting
         {
@@ -1068,17 +1167,21 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     const auto & table_metadata = metadata->getTableMetadata();
     const size_t processing_threads_num = table_metadata.processing_threads_num;
-    const bool parallel_inserts = table_metadata.parallel_inserts;
-    const size_t threads = parallel_inserts ? 1 : processing_threads_num;
+    const bool use_parallel_inserts = parallel_inserts;
+    const size_t threads = use_parallel_inserts ? 1 : processing_threads_num;
 
-    LOG_TEST(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {}, async deduplicate: {})",
-        threads, processing_threads_num, parallel_inserts, is_deduplication_v2);
+    LOG_TRACE(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {}, async deduplicate: {})",
+        threads, processing_threads_num, use_parallel_inserts, is_deduplication_v2);
 
-    while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch))
+    while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch) && !restarting_streaming_tasks)
     {
+        /// Set for every batch, so that it advances during a long backlog.
+        setLastPollTimestamp(table_id);
+
         /// All tasks share a single batch size override so that the halving
         /// converges regardless of which task encounters the bad file.
-        auto effective_max_files = max_files_override.load();
+        const auto batch_size_override = max_files_override.get();
+        const size_t effective_max_files = batch_size_override.max_files;
 
         /// FIXME:
         /// it is possible that MV is dropped just before we start the insert,
@@ -1112,9 +1215,12 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             = std::make_shared<FormatParserSharedResources>(queue_context->getSettingsRef(), /*num_streams_=*/threads);
 
         auto processing_progress = std::make_shared<ProcessingProgress>();
+        std::vector<size_t> processor_ids;
+        processor_ids.reserve(threads);
         for (size_t i = 0; i < threads; ++i)
         {
-            size_t processor_id = i * (streaming_tasks_index + 1);
+            size_t processor_id = streaming_tasks_index * threads + i;
+            processor_ids.push_back(processor_id);
             auto source = createSource(
                 processor_id,
                 read_from_format_info,
@@ -1183,7 +1289,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                     message,
                     error_code);
 
-                file_iterator->releaseFinishedBuckets();
+                file_iterator->releaseFinishedBuckets(processor_ids);
                 file_iterator->refreshExpiringBucketLocks();
 
                 if (interrupted)
@@ -1197,15 +1303,12 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                 /// and only then its retry count will be reduced.
                 /// The override is shared across all tasks so that the halving converges
                 /// regardless of which task encounters the bad file.
-                size_t current_max = max_files_override.load();
-                if (!current_max)
+                size_t configured_max_files = 0;
                 {
                     std::lock_guard lock(mutex);
-                    current_max = commit_settings.max_processed_files_before_commit;
+                    configured_max_files = commit_settings.max_processed_files_before_commit;
                 }
-                if (!current_max)
-                    current_max = processing_progress->processed_files.load();
-                max_files_override = std::max<size_t>(current_max / 2, 1);
+                max_files_override.halveAfterFailure(configured_max_files, processing_progress->acquired_files.load());
             }
             catch (Exception & e)
             {
@@ -1221,9 +1324,17 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         });
 
         commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time);
-        file_iterator->releaseFinishedBuckets();
+        file_iterator->releaseFinishedBuckets(processor_ids);
         file_iterator->refreshExpiringBucketLocks();
-        max_files_override = 0;
+
+        /// Restore the full batch size only after a batch which actually committed files,
+        /// and only if no insert failed since this iteration started.
+        /// Otherwise idle tasks (with `parallel_inserts` there is one task per processing thread)
+        /// would keep resetting the halving after committing empty batches,
+        /// and the bad file would never end up alone in a batch.
+        if (processing_progress->acquired_files.load() > 0)
+            max_files_override.resetAfterSuccess(batch_size_override);
+
         total_rows += rows;
 
         /// Park after the durable boundary and before the blocked check below, so a test can
@@ -1235,6 +1346,12 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_after_commit);
 
         if (stream_control.isBlocked())
+            break;
+
+        /// This task acquired no files, although the iterator is not finished: e.g. in ordered mode
+        /// the remaining files belong to buckets held by other tasks. End the cycle, so that the task
+        /// backs off instead of building empty insert pipelines in a loop until the others are done.
+        if (processing_progress->acquired_files.load() == 0)
             break;
     }
 
@@ -1257,6 +1374,7 @@ void StorageObjectStorageQueue::postProcess(
             type,
             object_storage,
             getName(),
+            getStorageID(),
             metadata.getTableMetadata(),
             after_processing_settings);
     }
@@ -1461,10 +1579,9 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
     return rng();
 }
 
-static const std::unordered_set<std::string_view> changeable_settings_unordered_mode{
+[[clang::no_destroy]] static const std::unordered_set<std::string_view> changeable_settings_unordered_mode{
     "processing_threads_num",
-    /// Is not allowed to change on fly:
-    /// "parallel_inserts",
+    "parallel_inserts",
     "loading_retries",
     "after_processing",
     "tracked_files_limit",
@@ -1501,7 +1618,8 @@ static const std::unordered_set<std::string_view> changeable_settings_unordered_
     "metadata_cache_size_elements",
 };
 
-static const std::unordered_set<std::string_view> changeable_settings_ordered_mode{
+[[clang::no_destroy]] static const std::unordered_set<std::string_view> changeable_settings_ordered_mode{
+    "parallel_inserts",
     "loading_retries",
     "after_processing",
     "polling_min_timeout_ms",
@@ -1536,10 +1654,9 @@ static const std::unordered_set<std::string_view> changeable_settings_ordered_mo
     "metadata_cache_size_elements",
 };
 
-static const std::unordered_set<std::string_view> changeable_settings_exclusive_mode{
+[[clang::no_destroy]] static const std::unordered_set<std::string_view> changeable_settings_exclusive_mode{
     "processing_threads_num",
-    /// Is not allowed to change on fly:
-    /// "parallel_inserts",
+    "parallel_inserts",
     "loading_retries",
     "after_processing",
     "polling_min_timeout_ms",
@@ -1632,12 +1749,14 @@ void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & comma
 
     auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
     StorageInMemoryMetadata old_metadata(*metadata_snapshot); /// NOLINT
+    const auto old_settings_ast = old_metadata.getSettingsChanges();
     SettingsChanges * old_settings = nullptr;
-    if (old_metadata.settings_changes)
+    if (old_settings_ast)
     {
-        old_settings = &old_metadata.settings_changes->as<ASTSetQuery &>().changes;
+        old_settings = &old_settings_ast->as<ASTSetQuery &>().changes;
         for (auto & setting : *old_settings)
             setting.name = normalizeSetting(setting.name);
+        old_metadata.setSettingsChanges(old_settings_ast);
     }
 
     StorageInMemoryMetadata new_metadata(old_metadata);
@@ -1653,7 +1772,8 @@ void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & comma
         throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {} is dropped or detached", getStorageID());
 
     const auto mode = metadata->getTableMetadata().getMode();
-    const auto & new_settings = new_metadata.settings_changes->as<ASTSetQuery &>().changes;
+    const auto new_settings_ast = new_metadata.getSettingsChanges();
+    const auto & new_settings = new_settings_ast->as<ASTSetQuery &>().changes;
 
     for (const auto & setting : new_settings)
     {
@@ -1744,19 +1864,22 @@ void StorageObjectStorageQueue::alter(
 
         auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
         StorageInMemoryMetadata old_metadata(*metadata_snapshot); /// NOLINT
+        const auto old_settings_ast = old_metadata.getSettingsChanges();
         SettingsChanges * old_settings = nullptr;
-        if (old_metadata.settings_changes)
+        if (old_settings_ast)
         {
-            old_settings = &old_metadata.settings_changes->as<ASTSetQuery &>().changes;
+            old_settings = &old_settings_ast->as<ASTSetQuery &>().changes;
             for (auto & setting : *old_settings)
                 setting.name = normalizeSetting(setting.name);
+            old_metadata.setSettingsChanges(old_settings_ast);
         }
 
         /// settings_changes will be cloned.
         StorageInMemoryMetadata new_metadata(old_metadata);
         alter_commands.apply(new_metadata, local_context);
 
-        auto & new_settings = new_metadata.settings_changes->as<ASTSetQuery &>().changes;
+        const auto new_settings_ast = new_metadata.getSettingsChanges();
+        auto & new_settings = new_settings_ast->as<ASTSetQuery &>().changes;
 
         if (old_settings)
         {
@@ -1791,6 +1914,7 @@ void StorageObjectStorageQueue::alter(
                 ObjectStorageQueueSettings default_settings;
                 for (const auto & name : reset_settings)
                     new_settings.push_back(SettingChange(name, default_settings.get(name)));
+                new_metadata.setSettingsChanges(new_settings_ast);
             }
         }
 
@@ -1802,6 +1926,14 @@ void StorageObjectStorageQueue::alter(
         SettingsChanges changed_settings;
         std::set<std::string> new_settings_set;
 
+        std::set<std::string> settings_in_query;
+        for (const auto & command : alter_commands)
+        {
+            for (const auto & change : command.settings_changes)
+                settings_in_query.insert(change.name);
+            settings_in_query.insert(command.settings_resets.begin(), command.settings_resets.end());
+        }
+
         auto metadata = tryGetFilesMetadata();
         if (!metadata)
             throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {} is dropped or detached", getStorageID());
@@ -1809,6 +1941,32 @@ void StorageObjectStorageQueue::alter(
         const auto mode = metadata->getTableMetadata().getMode();
         const size_t dependencies_count = getDependencies();
         bool requires_detached_mv = false;
+        bool new_parallel_inserts = parallel_inserts;
+        bool parallel_inserts_changed = false;
+        bool processing_threads_num_changed = false;
+        UInt64 new_processing_threads_num = 0;
+
+        auto read_settings_in_keeper = [this]()
+        {
+            String metadata_in_keeper;
+            ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop(
+                [&] { metadata_in_keeper = getZooKeeper()->get(zkutil::joinZooKeeperPath(zk_path, "metadata")); });
+            const auto table_metadata_in_keeper = ObjectStorageQueueTableMetadata::parse(metadata_in_keeper);
+            return getSettings(&table_metadata_in_keeper);
+        };
+        /// Shared by all tables with this `keeper_path` on this server, can differ from this table's `old_settings`.
+        auto local_shared_metadata_settings = getSettings(&metadata->getTableMetadata());
+        std::optional<ObjectStorageQueueSettings> settings_in_keeper;
+        auto differs_from_queue = [&](const SettingChange & setting)
+        {
+            if (!ObjectStorageQueueTableMetadata::isStoredInKeeper(setting.name) || !isSettingChangeable(setting.name, mode))
+                return false;
+            if (local_shared_metadata_settings.get(setting.name) != setting.value)
+                return true;
+            if (!settings_in_keeper)
+                settings_in_keeper.emplace(read_settings_in_keeper());
+            return settings_in_keeper->get(setting.name) != setting.value;
+        };
 
         for (auto & setting : new_settings)
         {
@@ -1825,7 +1983,8 @@ void StorageObjectStorageQueue::alter(
                     old_settings->begin(), old_settings->end(),
                     [&](const SettingChange & change) { return change.name == setting.name; });
 
-                setting_changed = it == old_settings->end() || it->value != setting.value;
+                setting_changed = it == old_settings->end() || it->value != setting.value
+                    || (settings_in_query.contains(setting.name) && differs_from_queue(setting));
             }
             if (!setting_changed)
                 continue;
@@ -1851,31 +2010,75 @@ void StorageObjectStorageQueue::alter(
                 requires_detached_mv = true;
             }
 
+            if (setting.name == "parallel_inserts")
+            {
+                new_parallel_inserts = SettingFieldBool(setting.value).value;
+                parallel_inserts_changed = true;
+            }
+            else if (setting.name == "processing_threads_num")
+            {
+                if (!SettingFieldUInt64(setting.value).value)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `processing_threads_num` cannot be set to zero");
+                processing_threads_num_changed = true;
+                new_processing_threads_num = SettingFieldUInt64(setting.value).value;
+            }
+
             changed_settings.push_back(setting);
         }
-        if (requires_detached_mv)
+        /// The number of streaming tasks changes, so they are re-created once the running ones finish.
+        const bool recreate_streaming_tasks = parallel_inserts_changed || (processing_threads_num_changed && new_parallel_inserts);
+        const bool restart_streaming = requires_detached_mv || recreate_streaming_tasks;
+
+        /// Deactivation waits for the running insert, so do it without `streaming_tasks_mutex`,
+        /// which is needed by `SYSTEM START`/`SYSTEM REFRESH`. The tasks are replaced only by `ALTER`.
+        VectorWithMemoryTracking<StreamingTask *> tasks_to_deactivate;
+        if (restart_streaming)
         {
-            LOG_TRACE(log, "Deactivating {} streaming tasks", streaming_tasks.size());
-
+            std::lock_guard lock(streaming_tasks_mutex);
+            tasks_to_deactivate.reserve(streaming_tasks.size());
             for (auto & task : streaming_tasks)
-                task->deactivate();
-
-            LOG_TRACE(log, "Deactivated streaming tasks");
+                tasks_to_deactivate.push_back(task.get());
         }
+        /// Declared before `restarting_streaming_tasks` is set: a task which returned early because of it
+        /// is not rescheduled, so it must be scheduled here whatever fails afterwards.
         SCOPE_EXIT({
-            if (requires_detached_mv)
+            if (restart_streaming)
             {
+                std::lock_guard lock(streaming_tasks_mutex);
                 for (auto & task : streaming_tasks)
-                    task->activateAndSchedule();
+                    task->holder->activateAndSchedule();
 
                 LOG_TRACE(log, "Re-activated streaming tasks");
             }
         });
+        if (restart_streaming)
+        {
+            /// Let each task commit its current insert, but do not start another batch from the backlog.
+            /// Cancelling mid-insert could replay rows already written to a non-deduplicating target.
+            restarting_streaming_tasks = recreate_streaming_tasks;
+            SCOPE_EXIT({ restarting_streaming_tasks = false; });
+
+            LOG_TRACE(log, "Deactivating {} streaming tasks", tasks_to_deactivate.size());
+
+            for (auto * task : tasks_to_deactivate)
+                task->holder->deactivate();
+
+            LOG_TRACE(log, "Deactivated streaming tasks");
+        }
 
         LOG_TRACE(
             log, "New settings changes: {} (requires_detached_mv: {}, changed settings ({}): {})",
-            new_metadata.settings_changes->formatForLogging(),
+            new_settings_ast->formatForLogging(),
             requires_detached_mv, changed_settings.size(), changed_settings.namesToString());
+
+        /// Created before any setting is changed, so that a failure here leaves the table as is.
+        StreamingTasks new_streaming_tasks;
+        if (recreate_streaming_tasks)
+        {
+            if (!processing_threads_num_changed)
+                new_processing_threads_num = metadata->getTableMetadata().processing_threads_num;
+            new_streaming_tasks = createStreamingTasks(new_parallel_inserts ? new_processing_threads_num : 1);
+        }
 
         /// Alter settings which are stored in keeper.
         ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
@@ -1934,11 +2137,16 @@ void StorageObjectStorageQueue::alter(
                 commit_on_select = change.value.safeGet<UInt64>();
             else if (change.name == "deduplication_v2")
                 deduplication_v2 = change.value.safeGet<UInt64>();
+            else if (change.name == "parallel_inserts")
+                parallel_inserts = new_parallel_inserts;
         }
+
+        if (recreate_streaming_tasks)
+            setStreamingTasks(std::move(new_streaming_tasks));
 
         metadata->updateSettings(changed_settings);
         /// Reset streaming_iterator as it can hold state which we could have just altered.
-        if (requires_detached_mv)
+        if (restart_streaming)
             streaming_file_iterator.reset();
 
         DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
@@ -1995,7 +2203,7 @@ StorageObjectStorageQueue::createFileIterator(ContextPtr local_context, const Ac
         shutdown_called);
 }
 
-ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings() const
+ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectStorageQueueTableMetadata * table_metadata_) const
 {
     /// We do not store queue settings
     /// (because of the inconvenience of keeping them in sync with ObjectStorageQueueTableMetadata),
@@ -2003,23 +2211,23 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings() const
     ObjectStorageQueueSettings settings;
     /// If startup() for a table was not called, just use the default queue settings.
     /// The same holds after shutdown(), which drops the metadata handle while `startup_finished` stays set.
-    if (!startup_finished)
+    if (!startup_finished && !table_metadata_)
         return settings;
 
     auto metadata = tryGetFilesMetadata();
     if (!metadata)
         return settings;
 
-    const auto & table_metadata = metadata->getTableMetadata();
+    const auto & table_metadata = table_metadata_ ? *table_metadata_ : metadata->getTableMetadata();
     settings[ObjectStorageQueueSetting::mode] = table_metadata.mode;
     settings[ObjectStorageQueueSetting::after_processing] = table_metadata.after_processing;
     if (zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME)
-        settings[ObjectStorageQueueSetting::keeper_path] = zk_path.string();
+        settings[ObjectStorageQueueSetting::keeper_path] = zk_path;
     else
-        settings[ObjectStorageQueueSetting::keeper_path] = fmt::format("{}:{}", zookeeper_name, zk_path.string());
+        settings[ObjectStorageQueueSetting::keeper_path] = fmt::format("{}:{}", zookeeper_name, zk_path);
     settings[ObjectStorageQueueSetting::loading_retries] = table_metadata.loading_retries;
     settings[ObjectStorageQueueSetting::processing_threads_num] = table_metadata.processing_threads_num;
-    settings[ObjectStorageQueueSetting::parallel_inserts] = table_metadata.parallel_inserts;
+    settings[ObjectStorageQueueSetting::parallel_inserts] = parallel_inserts.load();
     settings[ObjectStorageQueueSetting::enable_logging_to_queue_log] = enable_logging_to_queue_log;
     settings[ObjectStorageQueueSetting::last_processed_path] = table_metadata.last_processed_path;
     settings[ObjectStorageQueueSetting::bucketing_mode] = table_metadata.bucketing_mode;
@@ -2138,7 +2346,7 @@ String StorageObjectStorageQueue::chooseZooKeeperPath(
             result_zk_path = configured_path;
         else
         {
-            const auto prefixed_path = (fs::path(zk_path_prefix) / keeper_path).string();
+            const auto prefixed_path = zkutil::joinZooKeeperPath(zk_path_prefix, keeper_path);
             if (has_keeper_prefix)
                 result_zk_path = keeper_name + ":" + prefixed_path;
             else
@@ -2150,7 +2358,7 @@ String StorageObjectStorageQueue::chooseZooKeeperPath(
         if (database_uuid == UUIDHelpers::Nil)
             database_uuid = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getUUID();
 
-        result_zk_path = fs::path(zk_path_prefix) / toString(database_uuid) / toString(table_id.uuid);
+        result_zk_path = zkutil::joinZooKeeperPath(zk_path_prefix, toString(database_uuid), toString(table_id.uuid));
     }
 
     if (context_ && result_zk_path.contains('{'))
@@ -2221,7 +2429,12 @@ void StorageObjectStorageQueue::waitForPathToBeProcessed(
                 "Table {} is being dropped or server is shutting down",
                 getStorageID().getNameForLogs());
 
-        if (!startup_finished || streaming_tasks.empty())
+        bool has_streaming_tasks = false;
+        {
+            std::lock_guard lock(streaming_tasks_mutex);
+            has_streaming_tasks = !streaming_tasks.empty();
+        }
+        if (!startup_finished || !has_streaming_tasks)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot wait for path to be processed: background streaming for {} "
                 "has not started yet",

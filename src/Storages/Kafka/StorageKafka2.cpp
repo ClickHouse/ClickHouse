@@ -1,9 +1,11 @@
 #include <Storages/Kafka/StorageKafka2.h>
 
+#include <Access/DefinerDependencies.h>
 #include <Columns/IColumn.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerUUID.h>
 #include <Core/Settings.h>
+#include <Databases/IDatabase.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/EmptyReadBuffer.h>
@@ -19,6 +21,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -26,6 +29,7 @@
 #include <Processors/Sources/BlocksListSource.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/Kafka/Kafka2Source.h>
@@ -41,6 +45,7 @@
 #include <base/scope_guard.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/Macros.h>
@@ -64,7 +69,6 @@
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
-#include <librdkafka/rdkafka.h>
 #include <pcg-random/pcg_random.hpp>
 
 namespace CurrentMetrics
@@ -126,7 +130,6 @@ namespace KafkaSetting
     extern const KafkaSettingsString kafka_topic_list;
 }
 
-namespace fs = std::filesystem;
 
 namespace FailPoints
 {
@@ -158,8 +161,10 @@ StorageKafka2::StorageKafka2(
     ContextPtr context_,
     const ColumnsDescription & columns_,
     const String & comment,
+    const ASTPtr & sql_security_,
     std::unique_ptr<KafkaSettings> kafka_settings_,
-    const String & collection_name_)
+    const String & collection_name_,
+    bool schema_from_named_collection_)
     : IStreamingStorage(table_id_)
     , WithContext(context_->getGlobalContext())
     , keeper(getContext()->getZooKeeper())
@@ -184,6 +189,7 @@ StorageKafka2::StorageKafka2(
     , settings_adjustments(StorageKafkaUtils::createSettingsAdjustments(*kafka_settings, schema_name))
     , thread_per_consumer((*kafka_settings)[KafkaSetting::kafka_thread_per_consumer].value)
     , collection_name(collection_name_)
+    , schema_from_named_collection(schema_from_named_collection_)
     , active_node_identifier(toString(ServerUUID::get()))
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKafka2::StorageKafka2");
@@ -203,6 +209,8 @@ StorageKafka2::StorageKafka2(
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(StorageKafkaUtils::createVirtuals(getHandleKafkaErrorMode()));
+    if (sql_security_)
+        storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
     setInMemoryMetadata(storage_metadata);
 
     auto task_count = thread_per_consumer ? num_consumers : 1;
@@ -223,12 +231,15 @@ StorageKafka2::StorageKafka2(
 
     activating_task = getContext()->getSchedulePool()->createTask(getStorageID(), log->name() + " (activating task)", [this]() { activateAndReschedule(); });
     activating_task->deactivate();
+
+    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
 }
 
 StorageKafka2::~StorageKafka2()
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKafka2::~StorageKafka2");
-    /// The `librdkafka` callbacks dereference `this`, so the consumers must go first. Same as `StorageKafka`.
+    /// The consumers reference the storage's tasks (`stream_cancelled`), so they must go first.
     if (!shutdown_called)
         shutdown(false);
     replica_is_active_node.reset();
@@ -237,10 +248,20 @@ StorageKafka2::~StorageKafka2()
 void StorageKafka2::partialShutdown()
 {
     // This is called in a background task within a catch block, thus this function shouldn't throw
+    std::lock_guard shutdown_lock(partial_shutdown_mutex);
     LOG_TRACE(log, "Cancelling streams");
     for (auto & task : tasks)
     {
         task->stream_cancelled = true;
+    }
+
+    /// A stream can be waiting for a broker inside a fetch or a request for the offsets, longer than the
+    /// timeout of a poll. It ends the wait when it sees the flag, see `KafkaConsumer2::consume`.
+    {
+        std::lock_guard lock(consumers_mutex);
+        for (const auto & consumer : consumers)
+            if (consumer)
+                consumer->notifyStopped();
     }
 
     LOG_TRACE(log, "Waiting for cleanup");
@@ -300,7 +321,7 @@ bool StorageKafka2::activate()
         {
             auto zookeeper = getZooKeeper();
 
-            String is_active_path = fs::path(replica_path) / "is_active";
+            String is_active_path = zkutil::joinZooKeeperPath(replica_path, "is_active");
             zookeeper->deleteEphemeralNodeIfContentMatches(is_active_path, active_node_identifier);
 
             try
@@ -426,7 +447,7 @@ public:
     {
     }
 
-    String getName() const override { return "ReadFromStorageKafka2"; }
+    [[nodiscard]] String getName() const override { return "ReadFromStorageKafka2"; }
 
 private:
     Pipe makePipe() final
@@ -550,7 +571,9 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
     if (topics.size() > 1)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't write to Kafka table with multiple topics");
 
-    cppkafka::Configuration conf = getProducerConfiguration();
+    KafkaConfigLoader::ProducerConfigParams config_params{
+        {getContext()->getConfigRef(), collection_name, topics, log, getContext()}, brokers, client_id};
+    auto producer_configuration = KafkaConfigLoader::getProducerConfiguration(*this, config_params);
 
     const Settings & settings = getContext()->getSettingsRef();
     size_t poll_timeout = settings[Setting::stream_poll_timeout_ms].totalMilliseconds();
@@ -559,8 +582,15 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
     const bool map_virtual_columns_on_write = (*kafka_settings)[KafkaSetting::kafka_map_virtual_columns_on_write];
     auto payload_split = StorageKafkaUtils::splitPayloadColumns(header, map_virtual_columns_on_write);
 
+    auto producer_options = KafkaProducer::makeOptions(producer_configuration, std::chrono::milliseconds(poll_timeout));
+
     auto producer = std::make_unique<KafkaProducer>(
-        std::make_shared<cppkafka::Producer>(conf), topics[0], std::chrono::milliseconds(poll_timeout), shutdown_called, header, map_virtual_columns_on_write);
+        std::move(producer_configuration.client),
+        std::move(producer_options),
+        topics[0],
+        shutdown_called,
+        header,
+        map_virtual_columns_on_write);
 
     LOG_TRACE(log, "Kafka producer created");
 
@@ -601,10 +631,10 @@ void StorageKafka2::startup()
             try
             {
                 consumers[i] = std::make_shared<KeeperHandlingConsumer>(
-                    createKafkaConsumer(i), getZooKeeper(), fs_keeper_path, replica_name, i, log, num_consumers, partition_shard_num, shard_count);
+                    createKafkaConsumer(i), getZooKeeper(), fs_keeper_path, replica_name, i, log, num_consumers, replica_holds_tmp_lock, partition_shard_num, shard_count);
                 ++num_created_consumers;
             }
-            catch (const cppkafka::Exception &)
+            catch (...)
             {
                 tryLogCurrentException(log);
             }
@@ -629,13 +659,39 @@ void StorageKafka2::shutdown(bool)
     activating_task->deactivate();
     partialShutdown();
     LOG_TRACE(log, "Closing consumers");
-    cleanConsumers();
+    closeConsumers();
     LOG_TRACE(log, "Consumers closed");
+}
+
+void StorageKafka2::stopBackgroundWrites()
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageKafka2::stopBackgroundWrites");
+    activating_task->deactivate();
+    partialShutdown();
 }
 
 void StorageKafka2::drop()
 {
     dropReplica();
+    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().removeDependencies(getStorageID());
+}
+
+void StorageKafka2::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
+{
+    StorageKafkaUtils::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
+}
+
+void StorageKafka2::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
+{
+    auto table_id = getStorageID();
+    auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+    StorageInMemoryMetadata new_metadata = *metadata_snapshot;
+    params.apply(new_metadata, local_context);
+    DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
+    StorageKafkaUtils::updateDefinerDependency(new_metadata, table_id);
+    setInMemoryMetadata(new_metadata);
 }
 
 void StorageKafka2::parsePartitionAffinitySettings()
@@ -687,10 +743,11 @@ KafkaConsumer2Ptr StorageKafka2::createKafkaConsumer(size_t consumer_number)
     /// NOTE: we pass |stream_cancelled| by reference here, so the buffers should not outlive the storage.
     chassert((thread_per_consumer || num_consumers == 1) && "StorageKafka2 cannot handle multiple consumers on a single thread");
     auto & stream_cancelled = tasks[consumer_number]->stream_cancelled;
-    return std::make_shared<KafkaConsumer2>(log, getPollMaxBatchSize(), getPollTimeoutMillisecond(), stream_cancelled, topics, getSchemaRegistrySkipBytes());
+    return std::make_shared<KafkaConsumer2>(
+        log, getPollMaxBatchSize(), getPollTimeoutMillisecond(), stream_cancelled, topics, getSchemaRegistrySkipBytes());
 }
 
-cppkafka::Configuration StorageKafka2::getConsumerConfiguration(size_t consumer_number, IKafkaExceptionInfoSinkPtr exception_sink)
+KafkaConsumer2::Configuration StorageKafka2::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
         {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
@@ -700,21 +757,21 @@ cppkafka::Configuration StorageKafka2::getConsumerConfiguration(size_t consumer_
         consumer_number,
         client_id,
         getMaxBlockSize()};
-    auto kafka_config = KafkaConfigLoader::getConsumerConfiguration(*this, params, std::move(exception_sink));
-    // It is disabled, because in case of no materialized views are attached, it can cause live memory leak. To enable it, a similar cleanup mechanism must be introduced as for StorageKafka.
-    kafka_config.set("statistics.interval.ms", "0");
-    // Making more frequent updates, now 1 min
-    kafka_config.set("topic.metadata.refresh.interval.ms", "60000");
-    return kafka_config;
-}
-
-cppkafka::Configuration StorageKafka2::getProducerConfiguration()
-{
-    KafkaConfigLoader::ProducerConfigParams params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
-        brokers,
-        client_id};
-    return KafkaConfigLoader::getProducerConfiguration(*this, params);
+    auto configuration = KafkaConfigLoader::getConsumerConfiguration(*this, params);
+    /// The consumer is not a member of the consumer group: it only reads and writes the offsets of the group.
+    /// So the name of the group is used (the configuration can set another one with `group.id`), and the rest
+    /// of the configuration of the group (the session, the heartbeats, the assignment strategy) has nothing to apply to.
+    return {
+        .client = std::move(configuration.client),
+        .group_id = std::move(configuration.group.group_id),
+        /// A fetch of this consumer is for one partition, and a broker returns the smaller of the size for
+        /// a partition (`fetch.message.max.bytes`) and the size of a fetch (`fetch.max.bytes`).
+        .fetch_max_bytes = std::min(configuration.group.max_partition_fetch_bytes, configuration.group.fetch_max_bytes),
+        .fetch_min_bytes = configuration.group.fetch_min_bytes,
+        .fetch_max_wait = configuration.group.fetch_max_wait,
+        .poll_max_bytes = static_cast<size_t>(configuration.queued_max_bytes),
+        .offset_reset_policy = configuration.group.auto_offset_reset,
+    };
 }
 
 size_t StorageKafka2::getMaxBlockSize() const
@@ -1014,7 +1071,8 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     KeeperHandlingConsumer & consumer,
     const Stopwatch & watch,
     const ContextPtr & modified_context,
-    size_t poll_max_block_size)
+    size_t poll_max_block_size,
+    const std::optional<FormatSettings> & format_settings)
 {
     if (poll_max_block_size == 0)
         poll_max_block_size = getMaxBlockSize();
@@ -1031,14 +1089,18 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
 
     EmptyReadBuffer empty_buf;
-    auto input_format = FormatFactory::instance().getInput(
-        getFormatName(),
-        empty_buf,
-        non_virtual_header,
-        modified_context,
-        poll_max_block_size,
-        std::nullopt,
-        FormatParserSharedResources::singleThreaded(modified_context->getSettingsRef()));
+    auto parser_shared_resources = FormatParserSharedResources::singleThreaded(modified_context->getSettingsRef());
+    auto create_format = [&]
+    {
+        return FormatFactory::instance().getInput(
+            getFormatName(),
+            empty_buf,
+            non_virtual_header,
+            modified_context,
+            poll_max_block_size,
+            format_settings,
+            parser_shared_resources);
+    };
 
     std::optional<std::string> exception_message;
     size_t total_rows = 0;
@@ -1050,12 +1112,20 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     // `on_error` in case of an exception happens. Doing the same through a member variable would be worse, because then
     // we would need to think about multiple threads.
     const KeeperHandlingConsumer::MessageInfo * current_msg_info = nullptr;
+    bool retry_batch = false;
 
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
     {
-        ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);
+        const auto mode = getHandleKafkaErrorMode();
+        /// A memory limit is a state of the server, not a property of the message: only a retry hands it to the error mode.
+        const bool memory_limit_of_the_server = mode != StreamingHandleErrorMode::DEFAULT && !retry_batch
+            && isMemoryAllocationError(e);
+        if (memory_limit_of_the_server)
+            consumer.markCurrentPartitionForRetry();
+        else
+            ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);
 
-        switch (getHandleKafkaErrorMode())
+        switch (memory_limit_of_the_server ? StreamingHandleErrorMode::DEFAULT : mode)
         {
             case StreamingHandleErrorMode::STREAM:
             {
@@ -1066,7 +1136,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                     result_columns[i]->rollback(*checkpoints[i]);
 
                     // all data columns will get default value in case of error
-                    result_columns[i]->insertDefault();
+                    non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
                 }
                 return 1;
             }
@@ -1094,8 +1164,10 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         }
     };
 
-    StreamingFormatExecutor executor(non_virtual_header, input_format, std::move(on_error));
+    StreamingFormatExecutor executor(non_virtual_header, std::move(create_format), std::move(on_error));
 
+    const auto storage_id = getStorageID();
+    const Field table_name = storage_id.getTableName();
 
     Poco::Timespan max_execution_time = (*kafka_settings)[KafkaSetting::kafka_flush_interval_ms].changed
         ? (*kafka_settings)[KafkaSetting::kafka_flush_interval_ms]
@@ -1115,7 +1187,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         return true;
     };
 
-    KeeperHandlingConsumer::MessageSinkFunction msg_sink = [&](ReadBufferPtr buf, const KeeperHandlingConsumer::MessageInfo & msg_info, bool has_more_polled_messages, bool stalled) mutable
+    KeeperHandlingConsumer::MessageSinkFunction msg_sink = [&](ReadBufferPtr buf, const KeeperHandlingConsumer::MessageInfo & msg_info, bool has_more_polled_messages, bool stalled, bool replaying_intent, bool retry) mutable
     {
         size_t new_rows = 0;
         exception_message.reset();
@@ -1124,6 +1196,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         if (buf)
         {
             current_msg_info = &msg_info;
+            retry_batch = retry;
             ProfileEvents::increment(ProfileEvents::KafkaMessagesRead);
             new_rows = executor.execute(*buf);
         }
@@ -1143,26 +1216,24 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                 headers_values.reserve(header_list.size());
                 for (const auto & header : header_list)
                 {
-                    headers_names.emplace_back(header.get_name());
-                    headers_values.emplace_back(static_cast<std::string>(header.get_value()));
+                    headers_names.emplace_back(std::string_view(header.key));
+                    headers_values.emplace_back(header.value ? std::string_view(*header.value) : std::string_view());
                 }
             }
 
+            const auto key = msg_info.currentKey();
             for (size_t i = 0; i < new_rows; ++i)
             {
                 virtual_columns[0]->insert(msg_info.currentTopic());
-                virtual_columns[1]->insert(msg_info.currentKey());
+                virtual_columns[1]->insertData(key.data(), key.size());
                 virtual_columns[2]->insert(msg_info.currentOffset());
                 virtual_columns[3]->insert(msg_info.currentPartition());
 
 
-                auto timestamp_raw = msg_info.currentTimestamp();
-                if (timestamp_raw)
+                if (const auto timestamp_ms = msg_info.currentTimestampMs())
                 {
-                    auto ts = timestamp_raw->get_timestamp();
-                    virtual_columns[4]->insert(std::chrono::duration_cast<std::chrono::seconds>(ts).count());
-                    virtual_columns[5]->insert(
-                        DecimalField<Decimal64>(std::chrono::duration_cast<std::chrono::milliseconds>(ts).count(), 3));
+                    virtual_columns[4]->insert(*timestamp_ms / 1000);
+                    virtual_columns[5]->insert(DecimalField<Decimal64>(*timestamp_ms, 3));
                 }
                 else
                 {
@@ -1171,13 +1242,14 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                 }
                 virtual_columns[6]->insert(headers_names);
                 virtual_columns[7]->insert(headers_values);
-                virtual_columns[8]->insert(getStorageID().getTableName());
+                virtual_columns[8]->insert(table_name);
 
                 if (getHandleKafkaErrorMode() == StreamingHandleErrorMode::STREAM)
                 {
                     if (exception_message)
                     {
-                        virtual_columns[9]->insert(msg_info.currentPayload());
+                        const auto payload = msg_info.currentPayload();
+                        virtual_columns[9]->insertData(payload.data(), payload.size());
                         virtual_columns[10]->insert(*exception_message);
                     }
                     else
@@ -1192,7 +1264,6 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
             {
                 chassert(exception_message);
                 const auto time_now = std::chrono::system_clock::now();
-                auto storage_id = getStorageID();
 
                 auto dead_letter_queue = getContext()->getDeadLetterQueue();
                 if (!dead_letter_queue)
@@ -1205,13 +1276,13 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                             .event_time_microseconds = timeInMicroseconds(time_now),
                             .database = storage_id.database_name,
                             .table = storage_id.table_name,
-                            .raw_message = msg_info.currentPayload(),
+                            .raw_message = String(msg_info.currentPayload()),
                             .error = exception_message.value(),
                             .details = DeadLetterQueueElement::KafkaDetails{
                                 .topic_name = msg_info.currentTopic(),
                                 .partition = msg_info.currentPartition(),
                                 .offset = msg_info.currentOffset(),
-                                .key = msg_info.currentKey()}}; });
+                                .key = String(msg_info.currentKey())}}; });
             }
 
             total_rows = total_rows + new_rows;
@@ -1234,8 +1305,14 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                 msg_info.currentOffset());
         }
 
+        /// A replayed batch is bounded by its intent instead of the row limit: the intent may
+        /// legitimately contain more than `poll_max_block_size` rows (e.g. when messages contain
+        /// multiple rows), and the broker may deliver the intended messages in several smaller
+        /// pulls. Closing a replay at the row limit would cut it short of the intent and discard
+        /// it, over and over again. The flush interval and the failed poll limit still bound it.
+        const bool batch_is_full = !replaying_intent && total_rows >= poll_max_block_size;
         if (!has_more_polled_messages
-            && (total_rows >= poll_max_block_size || !check_time_limit() || failed_poll_attempts >= MAX_FAILED_POLL_ATTEMPTS))
+            && (batch_is_full || !check_time_limit() || failed_poll_attempts >= MAX_FAILED_POLL_ATTEMPTS))
         {
             LOG_TRACE(
                 log,
@@ -1479,8 +1556,7 @@ StorageKafka2::KeeperHandlingConsumerPtr StorageKafka2::acquireConsumer(size_t i
             idx);
 
     auto consumer = consumers[idx];
-    const auto created_consumer = consumer->startUsing([&](IKafkaExceptionInfoSinkPtr exception_sink)
-                                                       { return getConsumerConfiguration(idx, std::move(exception_sink)); });
+    const auto created_consumer = consumer->startUsing([&] { return getConsumerConfiguration(idx); });
 
     if (created_consumer)
         LOG_TRACE(log, "Created #{} consumer", idx);
@@ -1499,50 +1575,27 @@ void StorageKafka2::releaseConsumer(KeeperHandlingConsumerPtr && consumer_ptr)
     CurrentMetrics::sub(CurrentMetrics::KafkaConsumersInUse);
 }
 
-void StorageKafka2::cleanConsumers()
+void StorageKafka2::closeConsumers()
 {
-    /// We need to clear the cppkafka::Consumer separately from KafkaConsumer2, since cppkafka::Consumer holds a
-    /// weak_ptr to the KafkaConsumer2 (for logging and stat callback). So if we destroy cppkafka::Consumer in
-    /// KafkaConsumer2 destructor, then due to librdkafka will call the logging again from destructor, it will lead to a
-    /// deadlock. Maybe we could do this in the destructor of KeeperHandlingConsumer, thus avoid this not obvious logic
-    /// here, but this version is "battle tested" by our CI as we have the very similar, if not the same approach in the
-    /// old StorageKafka. Let's go with this now, later on we can improve it.
-    std::vector<CppKafkaConsumerPtr> cpp_consumers_to_close;
+    UniqueLock lock(consumers_mutex);
+    /// Wait until all consumers will be released, with a timeout to avoid hanging forever.
+    /// Clang Thread Safety Analysis doesn't understand std::condition_variable::wait and std::unique_lock
+    if (!cv.wait_for(
+        lock.getUnderlyingLock(),
+        std::chrono::seconds(KAFKA_CONSUMER_CLOSE_TIMEOUT_S),
+        [&, this]() TSA_NO_THREAD_SAFETY_ANALYSIS
+        {
+            auto it = std::find_if(consumers.begin(), consumers.end(), [](const auto & ptr) { return ptr && ptr->isInUse(); });
+            return it == consumers.end();
+        }))
     {
-        UniqueLock lock(consumers_mutex);
-        /// Wait until all consumers will be released, with a timeout to avoid hanging forever.
-        /// Clang Thread Safety Analysis doesn't understand std::condition_variable::wait and std::unique_lock
-        if (!cv.wait_for(
-            lock.getUnderlyingLock(),
-            std::chrono::seconds(KAFKA_CONSUMER_CLOSE_TIMEOUT_S),
-            [&, this]() TSA_NO_THREAD_SAFETY_ANALYSIS
-            {
-                auto it = std::find_if(consumers.begin(), consumers.end(), [](const auto & ptr) { return ptr && ptr->isInUse(); });
-                return it == consumers.end();
-            }))
-        {
-            LOG_WARNING(log, "Timed out waiting for consumer(s) to be released, proceeding with shutdown");
-        }
-
-        size_t skipped = 0;
-        for (const auto & consumer : consumers)
-        {
-            if (!consumer || !consumer->hasConsumer())
-                continue;
-            if (consumer->isInUse())
-            {
-                ++skipped;
-                continue;
-            }
-            cpp_consumers_to_close.push_back(consumer->moveConsumer());
-        }
-        if (skipped)
-            LOG_WARNING(log, "Skipped closing {} consumer(s) that are still in use", skipped);
+        LOG_WARNING(log, "Timed out waiting for consumer(s) to be released, proceeding with shutdown");
     }
 
-    cpp_consumers_to_close.clear();
-
-    std::lock_guard lock(consumers_mutex);
+    /// The Kafka client owns no threads and runs no callbacks, so dropping the
+    /// consumers here is a plain synchronous teardown. Consumers that are
+    /// still in use (the wait above timed out) stay alive through the
+    /// shared_ptr of their current user and die when it releases them.
     consumers.clear();
 }
 
@@ -1567,10 +1620,20 @@ std::optional<size_t> StorageKafka2::streamFromConsumer(KeeperHandlingConsumer &
         /* async_insert */ false);
     auto block_io = interpreter.execute();
 
-    auto maybe_blocks_and_guard = pollConsumer(consumer, watch, modified_context);
+    const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    const auto format_settings
+        = StorageKafkaUtils::getBackgroundConsumerFormatSettings(*metadata_snapshot, modified_context, schema_from_named_collection);
+    auto maybe_blocks_and_guard = pollConsumer(consumer, watch, modified_context, /*poll_max_block_size=*/0, format_settings);
 
     if (isConsumeCancelRequested(cycle_epoch))
     {
+        /// The batch (if there is one) is abandoned before the insert started. If it is a fresh
+        /// batch, nobody tried to insert its messages, so there is nothing to deduplicate and its
+        /// intent is discarded; otherwise the next batch would needlessly replay exactly the same
+        /// messages. If the batch replays an existing intent, the intent is preserved, because the
+        /// insert of an earlier attempt may have committed the rows.
+        if (maybe_blocks_and_guard.has_value())
+            maybe_blocks_and_guard->guard.rollbackBeforeInsert();
         block_io.onCancelOrConnectionLoss();
         return std::nullopt;
     }

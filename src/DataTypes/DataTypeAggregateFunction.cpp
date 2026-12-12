@@ -160,15 +160,12 @@ Field DataTypeAggregateFunction::getDefault() const
     return field;
 }
 
-bool DataTypeAggregateFunction::strictEquals(const DataTypePtr & lhs_state_type, const DataTypePtr & rhs_state_type, bool ignore_variant)
+bool DataTypeAggregateFunction::strictEquals(const DataTypePtr & lhs_state_type, const DataTypePtr & rhs_state_type)
 {
     const auto * lhs_state = typeid_cast<const DataTypeAggregateFunction *>(lhs_state_type.get());
     const auto * rhs_state = typeid_cast<const DataTypeAggregateFunction *>(rhs_state_type.get());
 
     if (!lhs_state || !rhs_state)
-        return false;
-
-    if (!ignore_variant && lhs_state->function->getStateVariant() != rhs_state->function->getStateVariant())
         return false;
 
     if (lhs_state->function->getName() != rhs_state->function->getName())
@@ -209,14 +206,6 @@ bool DataTypeAggregateFunction::nameMatchesState(const String & state_type_name,
     return strictEquals(aggregate_state_type->function->getNormalizedStateType(), function->getNormalizedStateType());
 }
 
-void DataTypeAggregateFunction::checkSupportedFunctions(const AggregateFunctionPtr & function)
-{
-    if (function->isOnlyWindowFunction())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "The function '{}' can only be used as a window function, not as an aggregate function, "
-                        "so its state cannot be used as a data type", function->getName());
-}
-
 void DataTypeAggregateFunction::updateHashImpl(SipHash & hash) const
 {
     hash.update(getFunctionName());
@@ -228,23 +217,11 @@ void DataTypeAggregateFunction::updateHashImpl(SipHash & hash) const
         arg_type->updateHash(hash);
     if (version)
         hash.update(*version);
-    hash.update(static_cast<UInt8>(function->getStateVariant()));
-}
-
-bool DataTypeAggregateFunction::equalsIgnoringVariant(const IDataType & rhs) const
-{
-    if (typeid(rhs) != typeid(*this))
-        return false;
-
-    auto lhs_state_type = function->getNormalizedStateType();
-    auto rhs_state_type = typeid_cast<const DataTypeAggregateFunction &>(rhs).function->getNormalizedStateType();
-
-    return strictEquals(lhs_state_type, rhs_state_type, /*ignore_variant=*/ true);
 }
 
 bool DataTypeAggregateFunction::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     auto lhs_state_type = function->getNormalizedStateType();
@@ -349,9 +326,8 @@ static DataTypePtr create(const ASTPtr & arguments)
 
     AggregateFunctionProperties properties;
     AggregateFunctionPtr function = AggregateFunctionFactory::instance().get(function_name, action, argument_types, params_row, properties);
-    DataTypeAggregateFunction::checkSupportedFunctions(function);
 
-    return std::make_shared<DataTypeAggregateFunction>(function, argument_types, params_row, version);
+    return make_intrusive<DataTypeAggregateFunction>(function, argument_types, params_row, version);
 }
 
 /// `choose_version` returns the version to pin on a versioned aggregate function type, or nothing
@@ -377,7 +353,7 @@ static void setVersionToAggregateFunctionsImpl(
         if (aggregate_function_type->hasExplicitVersion() && aggregate_function_type->getVersion() == new_version)
             return column_type;
 
-        auto new_type = std::make_shared<DataTypeAggregateFunction>(
+        auto new_type = make_intrusive<DataTypeAggregateFunction>(
             function, aggregate_function_type->getArgumentsDataTypes(), aggregate_function_type->getParameters(), new_version);
 
         /// A custom name is part of the observable type and must survive the replacement. The only
@@ -443,7 +419,7 @@ void registerDataTypeAggregateFunction(DataTypeFactory & factory)
             .description = R"DOCS_MD(
 ## Description {#description}
 
-All [Aggregate functions](/reference/functions/aggregate-functions) in ClickHouse have
+All [Aggregate functions](/reference/functions/aggregate-functions/index) in ClickHouse have
 an implementation-specific intermediate state that can be serialized to an
 `AggregateFunction` data type and stored in a table. This is usually done by
 means of a [materialized view](/reference/statements/create/view).
@@ -533,6 +509,18 @@ For example, the following two queries return the same result:
 SELECT uniq(UserID) FROM table
 
 SELECT uniqMerge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+```
+
+The name of the aggregate function does not have to be repeated with the `-Merge` combinator.
+The aggregate function [`merge`](/reference/functions/aggregate-functions/merge) takes the function and its parameters from the type of the state.
+An aggregate function also merges the states of itself if a state is passed as its only argument
+(see the [`implicit_merge_of_aggregate_function_states`](/reference/settings/session-settings#implicit_merge_of_aggregate_function_states) setting).
+So the following two queries return the same result as well:
+
+```sql
+SELECT merge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+
+SELECT uniq(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
 ```
 
 ## Usage Example {#usage-example}

@@ -7,14 +7,18 @@
 #include <IO/WithFileSize.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Port.h>
 #include <Storages/IStorage.h>
 #include <Common/assert_cast.h>
+#include <Common/logger_useful.h>
 #include <base/scope_guard.h>
 
 #include <cstring>
 #include <stdexcept>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -25,6 +29,7 @@ namespace Setting
     extern const SettingsSchemaInferenceMode schema_inference_mode;
     extern const SettingsUInt64 input_format_allow_errors_num;
     extern const SettingsFloat input_format_allow_errors_ratio;
+    extern const SettingsString schema_inference_hints;
 }
 
 namespace ErrorCodes
@@ -43,7 +48,7 @@ static std::optional<NamesAndTypesList> getOrderedColumnsList(const NamesAndType
     if (columns_list.size() != columns_order_hint.size())
         return {};
 
-    std::unordered_map<String, DataTypePtr> available_columns;
+    UnorderedMapWithMemoryTracking<String, DataTypePtr> available_columns;
     for (const auto & [name, type] : columns_list)
         available_columns.emplace(name, type);
 
@@ -59,6 +64,63 @@ static std::optional<NamesAndTypesList> getOrderedColumnsList(const NamesAndType
     return res;
 }
 
+/// Some formats like CSVWithNames can contain empty column names. We don't support empty column names and further processing can fail with an exception. Let's just remove columns with empty names from the structure.
+static void removeColumnsWithEmptyNames(NamesAndTypesList & names_and_types)
+{
+    names_and_types.erase(
+        std::remove_if(names_and_types.begin(), names_and_types.end(), [](const NameAndTypePair & pair) { return pair.name.empty(); }),
+        names_and_types.end());
+}
+
+/// Returns the hints from `schema_inference_hints` that must be applied to the schema read in this format, see
+/// `ISchemaReader::needSchemaInferenceHintsApplied`. Returns nothing if there are no hints, or if the format doesn't need them.
+static std::optional<ColumnsDescription> getSchemaInferenceHintsToApply(
+    const String & format_name,
+    const std::optional<FormatSettings> & format_settings,
+    const ContextPtr & context)
+{
+    String hints_str;
+    if (format_settings)
+        hints_str = format_settings->schema_inference_hints;
+    else
+        hints_str = context->getSettingsRef()[Setting::schema_inference_hints];
+
+    if (hints_str.empty())
+        return {};
+
+    /// The schema can come from the schema cache, without a schema reader. Create a schema reader without data,
+    /// like for its other stateless methods at the end of `readSchemaFromFormatImpl`.
+    const auto & format_factory = FormatFactory::instance();
+    if (!format_factory.checkIfFormatHasSchemaReader(format_name))
+        return {};
+
+    EmptyReadBuffer empty;
+    if (!format_factory.getSchemaReader(format_name, empty, context, format_settings)->needSchemaInferenceHintsApplied())
+        return {};
+
+    ColumnsDescription hints;
+    String hints_parsing_error;
+    if (!tryParseColumnsListFromString(hints_str, hints, context, hints_parsing_error))
+    {
+        LOG_WARNING(
+            getLogger("SchemaInference"), "Couldn't parse schema inference hints: {}. This setting will be ignored", hints_parsing_error);
+        return {};
+    }
+
+    return hints;
+}
+
+/// The schema is put into the schema cache before the hints are applied, so the cache keeps the types from the data.
+/// Like in the schema readers that apply the hints themselves, hints for columns that are not in the data are ignored.
+static void applySchemaInferenceHints(NamesAndTypesList & names_and_types, const ColumnsDescription & hints)
+{
+    for (auto & column : names_and_types)
+    {
+        if (const auto * hint = hints.tryGet(column.name))
+            column = NameAndTypePair(column.name, hint->type);
+    }
+}
+
 static bool isRetryableSchemaInferenceError(int code)
 {
     return code == ErrorCodes::EMPTY_DATA_PASSED || code == ErrorCodes::ONLY_NULLS_WHILE_READING_SCHEMA;
@@ -66,9 +128,9 @@ static bool isRetryableSchemaInferenceError(int code)
 
 /// Order of formats to try in automatic format detection.
 /// If we can successfully detect some format, we won't try next ones.
-static const std::vector<String> & getFormatsOrderForDetection()
+static const VectorWithMemoryTracking<String> & getFormatsOrderForDetection()
 {
-    static const std::vector<String> formats_order =
+    static const VectorWithMemoryTracking<String> formats_order =
     {
         "Parquet",
         "ORC",
@@ -94,9 +156,9 @@ static const std::vector<String> & getFormatsOrderForDetection()
 /// The set of similar formats to try in automatic format detection.
 /// We will try all formats from this set and then choose the best one
 /// according to inferred schema.
-static const std::vector<String> & getSimilarFormatsSetForDetection()
+static const VectorWithMemoryTracking<String> & getSimilarFormatsSetForDetection()
 {
-    static const std::vector<String> formats_order =
+    static const VectorWithMemoryTracking<String> formats_order =
     {
         "TSV",
         "CSV",
@@ -144,7 +206,7 @@ try
     if (!format_name || format_factory.checkIfFormatHasSchemaReader(*format_name))
     {
         IReadBufferIterator::Data iterator_data;
-        std::vector<std::pair<NamesAndTypesList, String>> schemas_for_union_mode;
+        VectorWithMemoryTracking<std::pair<NamesAndTypesList, String>> schemas_for_union_mode;
         std::string exception_messages;
         size_t max_rows_to_read = format_settings ? format_settings->max_rows_to_read_for_schema_inference
                                                   : context->getSettingsRef()[Setting::input_format_max_rows_to_read_for_schema_inference];
@@ -175,7 +237,19 @@ try
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Schema from cache was returned, but format name is unknown");
 
                     if (mode == SchemaInferenceMode::DEFAULT)
-                        return {*iterator_data.cached_columns, *format_name};
+                    {
+                        /// The schema is cached before the columns with empty names are removed from it
+                        /// and before the schema inference hints are applied to it.
+                        auto hints = getSchemaInferenceHintsToApply(*format_name, format_settings, context);
+                        if (!hints && !iterator_data.cached_columns->has(""))
+                            return {*iterator_data.cached_columns, *format_name};
+
+                        auto cached_names_and_types = iterator_data.cached_columns->getAll();
+                        removeColumnsWithEmptyNames(cached_names_and_types);
+                        if (hints)
+                            applySchemaInferenceHints(cached_names_and_types, *hints);
+                        return {ColumnsDescription(cached_names_and_types), *format_name};
+                    }
 
                     schemas_for_union_mode.emplace_back(iterator_data.cached_columns->getAll(), read_buffer_iterator.getLastFilePath());
                     continue;
@@ -387,8 +461,8 @@ try
                     bool has_zero_byte = !detection_buf.eof()
                         && memchr(detection_buf.position(), 0, std::min(detection_buf.available(), max_bytes_to_check_for_zero_byte)) != nullptr;
 
-                    static const std::vector<String> no_formats;
-                    std::unordered_map<String, NamesAndTypesList> format_to_schema;
+                    static const VectorWithMemoryTracking<String> no_formats;
+                    UnorderedMapWithMemoryTracking<String, NamesAndTypesList> format_to_schema;
                     const auto & formats_set_to_detect = has_zero_byte ? no_formats : getSimilarFormatsSetForDetection();
                     for (size_t i = 0; i != formats_set_to_detect.size(); ++i)
                     {
@@ -473,13 +547,21 @@ try
         EmptyReadBuffer empty;
         SchemaReaderPtr stateless_schema_reader = format_factory.getSchemaReader(*format_name, empty, context, format_settings);
 
+        auto hints = getSchemaInferenceHintsToApply(*format_name, format_settings, context);
+
         if (mode == SchemaInferenceMode::UNION)
         {
             Names names_order; /// Try to save original columns order;
-            std::unordered_map<String, DataTypePtr> names_to_types;
+            UnorderedMapWithMemoryTracking<String, DataTypePtr> names_to_types;
 
-            for (const auto & [schema, file_name] : schemas_for_union_mode)
+            for (const auto & [file_schema, file_name] : schemas_for_union_mode)
             {
+                /// Apply the hints to the schema of each file, so that a hinted column gets the same type
+                /// from all files, even if they store different types for it.
+                NamesAndTypesList schema = file_schema;
+                if (hints)
+                    applySchemaInferenceHints(schema, *hints);
+
                 for (const auto & [name, type] : schema)
                 {
                     auto it = names_to_types.find(name);
@@ -553,10 +635,11 @@ try
                 names_and_types = *ordered_list;
         }
 
-        /// Some formats like CSVWithNames can contain empty column names. We don't support empty column names and further processing can fail with an exception. Let's just remove columns with empty names from the structure.
-        names_and_types.erase(
-            std::remove_if(names_and_types.begin(), names_and_types.end(), [](const NameAndTypePair & pair) { return pair.name.empty(); }),
-            names_and_types.end());
+        removeColumnsWithEmptyNames(names_and_types);
+
+        /// In the UNION mode the hints are already applied to the schema of each file.
+        if (hints && mode == SchemaInferenceMode::DEFAULT)
+            applySchemaInferenceHints(names_and_types, *hints);
 
         return {ColumnsDescription(names_and_types), *format_name};
     }

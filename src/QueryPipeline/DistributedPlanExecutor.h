@@ -53,9 +53,9 @@ public:
     /// Out-of-line so the `worker_allocation` deleter is instantiated where `StatelessWorkerAllocation` is complete.
     ~TaskToHostMap();
 
-    const VectorWithMemoryTracking<WorkerAddress> & getWorkerAddresses() const { return worker_addresses; }
-    const UnorderedMapWithMemoryTracking<String, WorkerAddress> & getTaskHosts() const { return task_hosts; }
-    const UnorderedMapWithMemoryTracking<String, StreamSourceAddress> & getExchangeStreamSourceHosts() const { return exchange_stream_source_hosts; }
+    [[nodiscard]] const VectorWithMemoryTracking<WorkerAddress> & getWorkerAddresses() const { return worker_addresses; }
+    [[nodiscard]] const UnorderedMapWithMemoryTracking<String, WorkerAddress> & getTaskHosts() const { return task_hosts; }
+    [[nodiscard]] const UnorderedMapWithMemoryTracking<String, StreamSourceAddress> & getExchangeStreamSourceHosts() const { return exchange_stream_source_hosts; }
 
 private:
     void fillWorkerAddresses(ContextPtr context);
@@ -174,7 +174,7 @@ protected:
     virtual void startStage(const String & stage_name, const DistributedQueryStage & stage) = 0;
     virtual bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) = 0;
 
-    virtual bool waitsForFilterOnlyStages() const { return false; }
+    [[nodiscard]] virtual bool waitsForFilterOnlyStages() const { return false; }
 
     void checkCancelled() const;
 
@@ -235,8 +235,13 @@ void doExecuteTask(const DistributedQueryTaskDescription & task, ObjectStoragePt
     bool execute_locally, std::function<bool()> is_cancelled = nullptr, ProgressCallback progress_callback = nullptr,
     std::function<void()> on_failure = nullptr);
 
-/// Returns object storage and path for temporary files
+/// Returns object storage and path for temporary files. The storage is created on the first call and belongs to
+/// the global context: see `Context::getOrCreateDistributedQueryTemporaryFilesStorage`.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context);
+
+/// The query context of a task of a distributed plan that runs in the process of the query, made from the
+/// context of the query's in-process executor.
+ContextMutablePtr makeLocalTaskContext(const ContextPtr & context);
 
 struct ITemporaryFileLookup;
 using TemporaryFileLookupPtr = std::shared_ptr<ITemporaryFileLookup>;
