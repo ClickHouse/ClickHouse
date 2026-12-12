@@ -178,10 +178,16 @@ public:
     [[nodiscard]] virtual bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
 
     using FilteredGranules = std::vector<size_t>;
-    [[nodiscard]] virtual FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr &) const
+    using CreateUpdatePartialDisjunctionResultFn = std::function<UpdatePartialDisjunctionResultFn(size_t granule_num)>;
+    /// If `create_update_partial_disjunction_result_fn` is set, the partial disjunction results are recorded per granule.
+    [[nodiscard]] virtual FilteredGranules getPossibleGranules(
+        const MergeTreeIndexBulkGranulesPtr &, const CreateUpdatePartialDisjunctionResultFn & /*create_update_partial_disjunction_result_fn*/) const
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Index does not support filtering in bulk");
     }
+
+    /// Whether `getPossibleGranules` returns the same granules and partial disjunction results as `mayBeTrueOnGranule`.
+    [[nodiscard]] virtual bool bulkFilteringPreservesPartialDisjunctions() const { return false; }
 
     /// Special method for vector similarity indexes:
     /// Returns the N nearest neighbors of a reference vector in the index granule.

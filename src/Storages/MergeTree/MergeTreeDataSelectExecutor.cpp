@@ -3582,7 +3582,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     }
 
     /// Whether we should use a more optimal filtering.
-    bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering && index_helper->supportsBulkFiltering() && !use_skip_indexes_for_disjunctions;
+    bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering && index_helper->supportsBulkFiltering()
+        && (!use_skip_indexes_for_disjunctions || condition->bulkFilteringPreservesPartialDisjunctions());
 
     auto skip_index_granularity = index_helper->index.granularity;
     const auto & index_granularity = part_info->getIndexGranularity();
@@ -3734,11 +3735,20 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     }
     else if (bulk_filtering)
     {
-        IMergeTreeIndexCondition::FilteredGranules filtered_granules;
+        VectorWithMemoryTracking<size_t> filtered_granules;
         MergeTreeIndexBulkGranulesPtr granules;
+        /// The first data mark of each granule read, the position of its partial disjunction results.
+        VectorWithMemoryTracking<size_t> granule_range_begins;
+        IMergeTreeIndexCondition::CreateUpdatePartialDisjunctionResultFn create_update_partial_disjunction_result_fn_for_granule;
+        if (use_skip_indexes_for_disjunctions)
+            create_update_partial_disjunction_result_fn_for_granule = [&](size_t granule_num)
+            {
+                return create_update_partial_disjunction_result_fn(granule_range_begins[granule_num]);
+            };
+
         auto filter_granules = [&]
         {
-            auto batch = condition->getPossibleGranules(granules);
+            auto batch = condition->getPossibleGranules(granules, create_update_partial_disjunction_result_fn_for_granule);
             filtered_granules.append_range(batch);
             granules.reset();
         };
@@ -3753,6 +3763,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 if (query_status)
                     query_status->throwIfKilled();
                 reader.read(index_mark, current_granule_num, granules);
+                if (use_skip_indexes_for_disjunctions)
+                    granule_range_begins.push_back(std::max(ranges[i].begin, index_mark * skip_index_granularity));
                 ++current_granule_num;
                 /// Evaluate the condition once at least DEFAULT_BLOCK_SIZE values are read, so a killed query stops between batches.
                 if (granules->numValues() >= DEFAULT_BLOCK_SIZE)
