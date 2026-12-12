@@ -434,17 +434,22 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
         if (dag.hasStatefulFunctions())
             return {};
 
-        /// Keep functions that observe the input block or advance a generator across its rows together with the filter.
+        /// Filtering earlier rows changes the block these functions observe.
         static constexpr std::string_view BLOCK_DEPENDENT_FUNCTIONS[] =
         {
             "blockSize", "blockSerializedSize", "dumpColumnStructure",
             "lowCardinalityKeys", "lowCardinalityIndices",
-            "arrayShuffle", "arrayPartialShuffle", "arrayRandomSample",
-            "nowInBlock", "nowInBlock64", "getQueryProfileEvent",
         };
         const std::function<bool(const IFunctionBase &)> depends_on_block = [](const IFunctionBase & function)
         {
-            return !function.isDeterministicInScopeOfQuery() && std::ranges::contains(BLOCK_DEPENDENT_FUNCTIONS, function.getName());
+            if (function.isDeterministicInScopeOfQuery())
+                return false;
+
+            /// With an explicit seed, earlier rows advance the same random generator.
+            const auto name = function.getName();
+            return std::ranges::contains(BLOCK_DEPENDENT_FUNCTIONS, name)
+                || (name == "arrayShuffle" && function.getArgumentTypes().size() == 2)
+                || (name == "arrayPartialShuffle" && function.getArgumentTypes().size() == 3);
         };
         if (std::ranges::any_of(dag.getNodes(), [&](const ActionsDAG::Node & node)
         {
