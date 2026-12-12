@@ -78,34 +78,19 @@ StoragePtr getForwardedStorage(const StoragePtr & table)
 /// `ActionLocksManager` keeps a lock under the storage it was requested for, but the lock may block the actions
 /// of another storage: `SYSTEM STOP MERGES mv` stops merges of the inner table of `mv`.
 /// So collect the storages with action locks together with all storages they forward to.
-/// The owner of a lock may be in another database (e.g. an `Alias` of a table of the current database),
-/// so look at the tables of all local databases.
-std::unordered_set<const IStorage *> getStoragesWithActionLocks(const ContextPtr & context)
+std::unordered_set<const IStorage *> getStoragesWithActionLocks(const ActionLocksManager & action_locks_manager)
 {
     std::unordered_set<const IStorage *> result;
-    const auto action_locks_manager = context->getActionLocksManager();
 
-    /// Usually there are no action locks at all, then there is no need to look at all tables.
-    if (!action_locks_manager->hasAny())
-        return result;
-
-    const auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false});
-    for (const auto & [_, database] : databases)
+    for (const auto & table : action_locks_manager.getStoragesWithLocks())
     {
-        for (auto it = database->getTablesIterator(context, {}, /* skip_not_loaded= */ true); it->isValid(); it->next())
+        /// The set also protects from cycles of aliases.
+        for (StoragePtr storage = table; storage && result.insert(storage.get()).second; storage = getForwardedStorage(storage))
         {
-            const auto & table = it->table();
-            if (!table || !action_locks_manager->hasAny(table))
-                continue;
-
-            /// The set also protects from cycles of aliases.
-            for (StoragePtr storage = table; storage && result.insert(storage.get()).second; storage = getForwardedStorage(storage))
-            {
-                /// The catalog may hold the target as a lazily loaded table.
-                if (auto * proxy = dynamic_cast<StorageProxy *>(storage.get()))
-                    if (auto nested = proxy->tryGetNested())
-                        result.insert(nested.get());
-            }
+            /// The catalog may hold the target as a lazily loaded table.
+            if (auto * proxy = dynamic_cast<StorageProxy *>(storage.get()))
+                if (auto nested = proxy->tryGetNested())
+                    result.insert(nested.get());
         }
     }
 
@@ -113,9 +98,10 @@ std::unordered_set<const IStorage *> getStoragesWithActionLocks(const ContextPtr
 }
 
 /// Reattaching these tables would change what the queries see, which is not a bug.
-bool canBeReattached(const StoragePtr & table, const std::unordered_set<const IStorage *> & storages_with_action_locks)
+bool canBeReattached(const StoragePtr & table, const std::unordered_set<const IStorage *> & storages_with_action_locks, const ActionLocksManager & action_locks_manager)
 {
-    if (storages_with_action_locks.contains(table.get()))
+    /// `hasAny` also finds the lock of a lazily loaded table or an `Alias`, held under the storage behind it.
+    if (storages_with_action_locks.contains(table.get()) || action_locks_manager.hasAny(table))
         return false;
 
     /// A table of a database with `lazy_load_tables` is a proxy, look at the storage behind it.
@@ -317,7 +303,7 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
             /// Collected for each table separately, right before its `DETACH`, so that it does not miss the action locks
             /// added while the previous tables were reattached. `SYSTEM STOP ...` does not take the DDL guard.
             if (!isGrantedToReattach(database, table_name, context, query_context)
-                || !canBeReattached(table, getStoragesWithActionLocks(context))
+                || !canBeReattached(table, getStoragesWithActionLocks(*action_locks_manager), *action_locks_manager)
                 || !isIdle(table, context))
                 continue;
         }
