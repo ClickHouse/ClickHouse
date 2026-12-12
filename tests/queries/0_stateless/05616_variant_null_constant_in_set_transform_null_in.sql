@@ -53,5 +53,32 @@ SELECT 'D literal_lc', CAST((NULL, NULL), 'Nullable(Tuple(LowCardinality(Nullabl
 SELECT 'D ctl_literal_nullable', CAST((NULL, NULL), 'Nullable(Tuple(Nullable(UInt64), Nullable(UInt64)))') IN (NULL, NULL);
 SELECT 'D ctl_outer_null', CAST(NULL, 'Nullable(Tuple(Variant(UInt64, String), Variant(UInt64, String)))') IN (NULL, NULL);
 
+-- With transform_null_in = 0 a Variant keeps its NULL member as well, as the set built from a subquery does.
+SET transform_null_in = 0;
+
+SELECT 'E tuple', (CAST(NULL, 'Variant(UInt64, String)'), 1) IN ((NULL, 1), (2, 2));
+SELECT 'E array', (CAST(NULL, 'Variant(UInt64, String)'), 1) IN [(NULL, 1), (2, 2)];
+SELECT 'E not_in', (CAST(NULL, 'Variant(UInt64, String)'), 1) NOT IN ((NULL, 1), (2, 2));
+SELECT 'E other_key', (CAST(NULL, 'Variant(UInt64, String)'), 2) IN ((NULL, 1), (2, 2));
+SELECT 'E subquery', (CAST(NULL, 'Variant(UInt64, String)'), 1) IN (SELECT CAST(NULL, 'Variant(UInt64, String)'), 1);
+SELECT 'E table', groupArray(id) FROM (SELECT id FROM t_mem WHERE (v, id) IN ((NULL, 1), (1, 2)) ORDER BY id);
+SELECT 'E table_not_in', groupArray(id) FROM (SELECT id FROM t_mem WHERE (v, id) NOT IN ((NULL, 1), (1, 2)) ORDER BY id);
+SELECT 'E table_subquery', groupArray(id) FROM (SELECT id FROM t_mem WHERE (v, id) IN (SELECT v, id FROM t_mem WHERE id <= 2) ORDER BY id);
+SELECT 'E mt', groupArray(id) FROM (SELECT id FROM t_mt WHERE (v, id) IN ((NULL, 1), (1, 2)) ORDER BY id);
+SELECT 'E mt_no_skip_index', groupArray(id) FROM (SELECT id FROM t_mt WHERE (v, id) IN ((NULL, 1), (1, 2)) ORDER BY id) SETTINGS use_skip_indexes = 0;
+SELECT 'E mt_subquery', groupArray(id) FROM (SELECT id FROM t_mt WHERE (v, id) IN (SELECT v, id FROM t_mem WHERE id <= 2) ORDER BY id);
+SELECT 'E nullIn', nullIn(CAST(NULL, 'Variant(UInt64, String)'), (NULL, 1));
+SELECT 'E notNullIn', notNullIn(CAST(NULL, 'Variant(UInt64, String)'), (NULL, 1));
+SELECT 'E nullIn_subquery', nullIn(CAST(NULL, 'Variant(UInt64, String)'), (SELECT CAST(NULL, 'Variant(UInt64, String)')));
+SELECT 'E mem_nullIn', groupArray(id) FROM (SELECT id FROM t_mem WHERE nullIn(v, (NULL, 1)) ORDER BY id);
+SELECT 'E in_null', CAST(NULL, 'Variant(UInt64, String)') IN (NULL, 1);
+SELECT 'E mem_in', groupArray(id) FROM (SELECT id FROM t_mem WHERE v IN (NULL, 1) ORDER BY id);
+SELECT 'E mem_not_in', groupArray(id) FROM (SELECT id FROM t_mem WHERE v NOT IN (NULL, 1) ORDER BY id);
+SELECT 'E ctl_nullable', (CAST(NULL, 'Nullable(UInt64)'), 1) IN ((NULL, 1), (2, 2));
+SELECT 'E ctl_nullable_subquery', (CAST(NULL, 'Nullable(UInt64)'), 1) IN (SELECT CAST(NULL, 'Nullable(UInt64)'), 1);
+SELECT 'E ctl_lc_nullable', (CAST(NULL, 'LowCardinality(Nullable(String))'), 1) IN ((NULL, 1), ('a', 2));
+SELECT 'E ctl_nullable_nullIn', nullIn(CAST(NULL, 'Nullable(UInt64)'), (NULL, 1));
+SELECT 'E ctl_1', (CAST(1::UInt64, 'Variant(UInt64, String)'), 2) IN ((NULL, 1), (1, 2));
+
 DROP TABLE t_mem;
 DROP TABLE t_mt;
