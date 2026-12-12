@@ -13,8 +13,10 @@
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/IDatabase.h>
 #include <Disks/IDisk.h>
+#include <IO/MMappedFileCache.h>
 #include <IO/ReadHelpers.h>
 #include <IO/SharedThreadPools.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/TableNameHints.h>
@@ -1279,6 +1281,19 @@ void DatabaseCatalog::removeUUIDMappingFinally(const UUID & uuid)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mapping for table with UUID={} doesn't exist", uuid);
 }
 
+void DatabaseCatalog::removeCacheEntriesOfTable(const UUID & uuid)
+{
+    if (auto query_condition_cache = getContext()->getQueryConditionCache())
+        query_condition_cache->removeTable(uuid);
+    if (auto mmap_cache = getContext()->getMMappedFileCache())
+    {
+        Strings paths;
+        for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+            paths.push_back(fs::path(disk->getPath()) / getStoreDirPath(uuid));
+        mmap_cache->removeEntriesUnderPaths(paths);
+    }
+}
+
 void DatabaseCatalog::updateUUIDMapping(const UUID & uuid, DatabasePtr database, StoragePtr table)
 {
     chassert(uuid != UUIDHelpers::Nil && getFirstLevelIdx(uuid) < uuid_map.size());
@@ -2122,6 +2137,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     LOG_INFO(log, "Removing metadata {} of dropped table {}", table.metadata_path, table.table_id.getNameForLogs());
     db_disk->removeFileIfExists(pathToGenericString(fs::path(table.metadata_path)));
 
+    removeCacheEntriesOfTable(table.table_id.uuid);
     removeUUIDMappingFinally(table.table_id.uuid);
     CurrentMetrics::sub(CurrentMetrics::TablesToDropQueueSize, 1);
 }

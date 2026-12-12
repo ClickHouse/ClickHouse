@@ -69,11 +69,13 @@
 #include <Disks/TemporaryFileOnDisk.h>
 #include <Disks/createVolume.h>
 #include <Disks/supportWritingWithAppend.h>
+#include <IO/MMappedFileCache.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/S3Common.h>
 #include <IO/SharedThreadPools.h>
+#include <IO/UncompressedCache.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Aggregator.h>
@@ -6119,6 +6121,10 @@ void MergeTreeData::rename(const String & new_table_path, const StorageID & new_
             throw Exception(ErrorCodes::DIRECTORY_ALREADY_EXISTS, "Target path already exists: {}", fullPath(disk, new_table_path));
     }
 
+    /// The table gives its UUID up, so a new table can get the paths and part names it had.
+    if (getStorageID().hasUUID() && !new_table_id.hasUUID())
+        clearCachesOfTable();
+
     for (const auto & disk : disks)
     {
         auto new_table_path_parent = parentPath(new_table_path);
@@ -6138,6 +6144,34 @@ void MergeTreeData::rename(const String & new_table_path, const StorageID & new_
 
     relative_data_path = new_table_path;
     renameInMemory(new_table_id);
+}
+
+void MergeTreeData::clearCachesOfTable() const
+{
+    for (const auto & part : data_parts_by_info)
+    {
+        part->removeFromCaches();
+        for (const auto & [_, projection_part] : part->getProjectionParts())
+            projection_part->removeFromCaches();
+    }
+
+    auto context = getContext();
+    if (getStorageID().hasUUID())
+        if (auto cache = context->getColumnsCache())
+            cache->removeTable(getStorageID().uuid);
+
+    /// An empty path (`table_disk` on a disk without a root) stays empty and matches every entry,
+    /// because such a table caches its files under paths relative to the disk.
+    Strings paths = getDataPaths();
+    for (auto & path : paths)
+        if (!path.empty() && !path.ends_with('/'))
+            path += '/';
+    if (auto cache = context->getUncompressedCache())
+        cache->removeEntriesUnderPaths(paths);
+    if (auto cache = context->getIndexUncompressedCache())
+        cache->removeEntriesUnderPaths(paths);
+    if (auto cache = context->getMMappedFileCache())
+        cache->removeEntriesUnderPaths(paths);
 }
 
 void MergeTreeData::renameInMemory(const StorageID & new_table_id)
@@ -6164,6 +6198,8 @@ void MergeTreeData::dropAllData()
     if (isStaticStorage())
     {
         LOG_INFO(log, "dropAllData: Skip cleanup due to all disks are either read-only or write-once");
+        /// The parts stay, but a table created again with this UUID must not find their cache entries.
+        clearCachesOfTable();
         return;
     }
 
@@ -6193,8 +6229,7 @@ void MergeTreeData::dropAllData()
     if (skipped_parts > 0)
         LOG_WARNING(log, "dropAllData: {} parts had been skipped", skipped_parts);
 
-    /// Tables in atomic databases have UUID and stored in persistent locations.
-    /// No need to clear caches (that are keyed by filesystem path) because collision is not possible.
+    /// The path of a table without UUID can be taken by another table at once.
     if (!getStorageID().hasUUID())
         getContext()->clearCaches();
 
@@ -6213,10 +6248,7 @@ void MergeTreeData::dropAllData()
         /// done only after all part removal has succeeded: on failure the
         /// table remains usable and the per-part invalidations must stay.
         if (getStorageID().hasUUID())
-        {
-            if (auto columns_cache = getContext()->getColumnsCache())
-                columns_cache->removeTable(getStorageID().uuid);
-        }
+            clearCachesOfTable();
 
         all_data_dropped = true;
     }
