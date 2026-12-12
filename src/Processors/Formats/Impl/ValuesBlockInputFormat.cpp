@@ -18,6 +18,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/LiteralTokenInfo.h>
@@ -474,7 +475,7 @@ namespace
     /// they share one source type. If one of them is NULL, all of them are converted to `destination_type` and NULLs
     /// become its default, so the returned source type matches every field.
     DataTypePtr replaceNullFieldsWithDefaultValues(
-        const std::vector<Field *> & values, const DataTypePtr & source_type, const DataTypePtr & destination_type, const FormatSettings & format_settings)
+        const VectorWithMemoryTracking<Field *> & values, const DataTypePtr & source_type, const DataTypePtr & destination_type, const FormatSettings & format_settings)
     {
         checkStackSize();
 
@@ -495,7 +496,7 @@ namespace
             DataTypes elements;
             for (size_t i = 0; i < size; ++i)
             {
-                std::vector<Field *> element_values;
+                VectorWithMemoryTracking<Field *> element_values;
                 for (Field * value : values)
                     if (value->getType() == Field::Types::Tuple && value->safeGet<Tuple>().size() == size)
                         element_values.push_back(&value->safeGet<Tuple>()[i]);
@@ -510,7 +511,7 @@ namespace
         }
         else if (source_array && destination_array)
         {
-            std::vector<Field *> element_values;
+            VectorWithMemoryTracking<Field *> element_values;
             for (Field * value : values)
                 if (value->getType() == Field::Types::Array)
                     for (auto & element : value->safeGet<Array>())
@@ -521,8 +522,8 @@ namespace
         }
         else if (source_map && destination_map)
         {
-            std::vector<Field *> keys;
-            std::vector<Field *> map_values;
+            VectorWithMemoryTracking<Field *> keys;
+            VectorWithMemoryTracking<Field *> map_values;
             for (Field * value : values)
             {
                 if (value->getType() != Field::Types::Map)
@@ -531,7 +532,7 @@ namespace
                 for (auto & entry : value->safeGet<Map>())
                 {
                     auto & entry_tuple = entry.safeGet<Tuple>();
-                    keys.push_back(&entry_tuple[0]);
+                    keys.push_back(entry_tuple.data());
                     map_values.push_back(&entry_tuple[1]);
                 }
             }
