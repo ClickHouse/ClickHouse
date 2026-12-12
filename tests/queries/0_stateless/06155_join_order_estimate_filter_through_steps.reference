@@ -8,3 +8,6 @@
 1
 -- a filter above an expression that computes the filtered column is estimated as the filter the expression is merged into
 1
+-- the filtered input builds the hash table: stacked filters, and a filter above an expression
+1
+1

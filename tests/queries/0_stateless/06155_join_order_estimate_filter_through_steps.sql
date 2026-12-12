@@ -2,7 +2,7 @@
 -- The row estimate of a join input accounts for a filter stacked on another filter and for a filter above an
 -- expression, as when the steps are merged. https://github.com/ClickHouse/ClickHouse/issues/140497
 
-SET enable_parallel_replicas = 0;
+SET enable_parallel_replicas = 0, join_algorithm = 'hash', query_plan_join_swap_table = 'auto';
 
 DROP TABLE IF EXISTS t1;
 DROP TABLE IF EXISTS t2;
@@ -60,6 +60,14 @@ WITH
         SELECT count() FROM (SELECT k FROM (SELECT k, toFloat64(b) AS a FROM t1) WHERE a > 0) AS s INNER JOIN t2 ON s.k = t2.k
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
 SELECT merged != '' AND merged = over_expression;
+
+SELECT '-- the filtered input builds the hash table: stacked filters, and a filter above an expression';
+SELECT countIf(explain LIKE '%⋈ s[%') FROM (EXPLAIN PLAN
+    SELECT count() FROM (SELECT k FROM (SELECT k, b FROM t1 WHERE rowNumberInAllBlocks() >= 0) WHERE b = 1 AND rowNumberInAllBlocks() >= 0) AS s
+    INNER JOIN t2 ON s.k = t2.k);
+SELECT countIf(explain LIKE '%⋈ s[%') FROM (EXPLAIN PLAN
+    SELECT count() FROM (SELECT k FROM (SELECT k, b AS a FROM t1) WHERE a = 1) AS s INNER JOIN t2 ON s.k = t2.k
+    SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0);
 
 DROP TABLE t1;
 DROP TABLE t2;
