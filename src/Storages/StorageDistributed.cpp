@@ -85,6 +85,7 @@
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Interpreters/TreeOptimizer.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -433,7 +434,17 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     /// table is loaded at server startup, so the sets of `IN (subquery)` are not built here: executing
     /// a subquery there would break the startup if its source is unavailable. Such a set stays unbuilt,
     /// and the constructor detects it (`sharding_key_has_unbuilt_set`).
-    return analyzeExpressionToActions(query, columns, context, project, CompileExpressions::no, /*build_subquery_sets=*/ false);
+    ///
+    /// An `if` with a constant condition is replaced with its branch before the analysis, as `TreeRewriter`
+    /// always did. A table that is already stored must keep loading: e.g. `if(toInt8(1), a, b)` is `a` here,
+    /// while the analyzer rejects the condition of type `Int8`. The name of the result may change, and the
+    /// constructor resolves it by structure (`tryFindShardingKeyOutput`).
+    ASTPtr folded_query = query->clone();
+    {
+        Aliases aliases;
+        TreeOptimizer::optimizeIf(folded_query, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
+    }
+    return analyzeExpressionToActions(folded_query, columns, context, project, CompileExpressions::no, /*build_subquery_sets=*/ false);
 }
 
 void checkShardingKeyExistsAndIsNumeric(const ASTPtr & sharding_key_ast, ContextPtr context, const NamesAndTypesList & columns)

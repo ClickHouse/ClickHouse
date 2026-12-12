@@ -315,18 +315,35 @@ static bool hasSubqueryOrInOverTable(const IAST & ast)
 class RenameColumnsCollidingWithActionNames
 {
 public:
-    explicit RenameColumnsCollidingWithActionNames(const PlannerContext & planner_context_)
+    RenameColumnsCollidingWithActionNames(const PlannerContext & planner_context_, const NamesAndTypesList & available_columns_)
         : planner_context(planner_context_)
+        , available_columns(available_columns_)
     {}
 
     void rename(QueryTreeNodePtr & expression_list)
     {
         collect(expression_list);
 
+        /// A unique name must not be the name of another column or of an action either, otherwise the
+        /// renamed column would be merged with that one.
+        NameSet taken_names = action_names;
+        taken_names.insert(column_names.begin(), column_names.end());
+        for (const auto & column : available_columns)
+            taken_names.insert(column.name);
+
+        size_t next_unique_name_index = 0;
         for (const auto & column_name : column_names)
         {
-            if (action_names.contains(column_name))
-                renamed_columns.emplace(column_name, fmt::format("__analyze_expression_column_{}", renamed_columns.size()));
+            if (!action_names.contains(column_name))
+                continue;
+
+            String unique_name;
+            do
+                unique_name = fmt::format("__analyze_expression_column_{}", next_unique_name_index++);
+            while (taken_names.contains(unique_name));
+
+            taken_names.insert(unique_name);
+            renamed_columns.emplace(column_name, std::move(unique_name));
         }
 
         if (!renamed_columns.empty())
@@ -424,6 +441,7 @@ private:
     }
 
     const PlannerContext & planner_context;
+    const NamesAndTypesList & available_columns;
     QueryTreeNodeToName node_to_name;
     NameSet action_names;
     NameSet column_names;
@@ -617,7 +635,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
 
     RebuildFunctionsWithContextVisitor(context).visit(expression_list);
 
-    RenameColumnsCollidingWithActionNames rename_colliding_columns(*planner_context);
+    RenameColumnsCollidingWithActionNames rename_colliding_columns(*planner_context, available_columns);
     rename_colliding_columns.rename(expression_list);
 
     collectSourceColumns(expression_list, planner_context, false);

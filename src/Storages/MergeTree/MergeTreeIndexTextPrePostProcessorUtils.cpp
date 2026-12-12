@@ -80,11 +80,22 @@ Names getIndexExpressionNames(const IndexDescription & index_description)
 ActionsDAG buildActionsDAGFromAST(ASTPtr expression_ast, const NamesAndTypesList & source_columns)
 {
     auto context = Context::getGlobalContextInstance();
+
+    /// An `if` with a constant condition is replaced with its branch before the analysis, as `TreeRewriter`
+    /// always did. An index that is already stored must keep loading: e.g. `if(toInt8(1), lower(s), upper(s))`
+    /// is `lower(s)` here, while the analyzer rejects the condition of type `Int8`.
+    ASTPtr folded_ast = expression_ast->clone();
+    {
+        Aliases aliases;
+        TreeOptimizer::optimizeIf(folded_ast, aliases, /*if_chain_to_multiif=*/ false, /*multiif_to_if=*/ false);
+    }
+
     /// The expression is analyzed with the global context, also when a table is loaded, so the sets of `IN (subquery)` are not built here.
     auto actions_dag = analyzeExpressionToActionsDAG(
-        expression_ast, source_columns, context, /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false);
+        folded_ast, source_columns, context, /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false);
 
-    auto expression_name = expression_ast->getColumnName();
+    /// The output has the name of the folded expression, as with `TreeRewriter`, which folded the AST in place.
+    auto expression_name = folded_ast->getColumnName();
     actions_dag.project({{expression_name, expression_name}});
     actions_dag.removeUnusedActions();
 
