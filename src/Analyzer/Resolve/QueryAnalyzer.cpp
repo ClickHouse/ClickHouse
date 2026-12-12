@@ -1825,11 +1825,13 @@ std::optional<DataTypePtr> QueryAnalyzer::tryGetTypeOfOuterExpressionAlias(
         probe_analyzer.cte_copy_to_original_map = cte_copy_to_original_map;
         probe_analyzer.replaced_table_storages = replaced_table_storages;
         probe_analyzer.table_expression_to_inlined_view_name = table_expression_to_inlined_view_name;
-        /// A query-stable function such as `randConstant` must have one value in the whole query, so the probe uses the
-        /// built functions of the query and leaves the ones it builds to it: e.g. the type of
-        /// `CAST(..., if(randConstant() % 2, 'Tuple(a UInt64)', 'Tuple(b UInt64)'))` must be the same in both.
+        /** A query-stable function such as `randConstant` must have one value in the whole query, so the probe shares
+          * the built functions with the query: e.g. the type of
+          * `CAST(..., if(randConstant() % 2, 'Tuple(a UInt64)', 'Tuple(b UInt64)'))` must be the same in both. A copy is
+          * not enough: the probe can call back into this analyzer, e.g. to resolve a storage `ALIAS` column, and the
+          * function that this analyzer builds then must be the one the probe sees.
+          */
         probe_analyzer.functions_cache = functions_cache;
-        SCOPE_EXIT({ functions_cache.merge(probe_analyzer.functions_cache); });
 
         /// As in `tryResolveIdentifierInParentScopes`.
         IdentifierResolveContext identifier_resolve_context;

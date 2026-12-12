@@ -441,7 +441,10 @@ private:
     /// by tree hash, so syntactically-identical calls fold to the same constant. For server constants
     /// the key also holds `Context::isDistributed` of the scope, because their bases capture it.
     /// See `resolveFunction`.
-    std::map<std::pair<IQueryTreeNode::Hash, bool>, FunctionBasePtr> functions_cache;
+    /// It is shared with the analyzers that `tryGetTypeOfOuterExpressionAlias` creates, so that a function is built once
+    /// for the whole query, whichever analyzer builds it first.
+    using FunctionsCache = std::map<std::pair<IQueryTreeNode::Hash, bool>, FunctionBasePtr>;
+    std::shared_ptr<FunctionsCache> functions_cache = std::make_shared<FunctionsCache>();
 
     const bool only_analyze;
 
