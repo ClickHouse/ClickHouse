@@ -1,6 +1,7 @@
 #include <Interpreters/HashJoin/HashJoinTable.h>
 
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/HashJoin/JoinKeySketch.h>
@@ -14,6 +15,9 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+
+#include <city.h>
+#include <xxhash.h>
 
 namespace DB
 {
@@ -48,6 +52,69 @@ HashJoin::Type toTwoLevelType(HashJoin::Type type)
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Hash join map type {} has no two-level variant", type);
     }
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wused-but-marked-unused"
+UInt64 xxh3(std::string_view value)
+{
+    return XXH_INLINE_XXH3_64bits(value.data(), value.size());
+}
+#pragma clang diagnostic pop
+
+/// Inserts a hash of the key of each row that `selector` selects and `skip` does not skip into `sketch`. It combines XXH3 of
+/// each `String` column with the weak hash of each other column.
+void sketchKeyColumns(
+    std::span<const IColumn * const> key_columns, const ScatteredBlock::Selector & selector, const UInt8 * skip, JoinKeySketch & sketch)
+{
+    chassert(!key_columns.empty());
+    static constexpr size_t chunk_rows = 256;
+    UInt32 weak_hashes[chunk_rows];
+    UInt64 key_hashes[chunk_rows];
+    const auto hash_range = [&](size_t begin, size_t end, UInt64 * out)
+    {
+        for (size_t i = 0; i < key_columns.size(); ++i)
+        {
+            const auto combine = [&](size_t row, UInt64 hash)
+            { out[row - begin] = i == 0 ? hash : CityHash_v1_0_2::Hash128to64({out[row - begin], hash}); };
+            if (const auto * string_column = typeid_cast<const ColumnString *>(key_columns[i]))
+            {
+                for (size_t row = begin; row < end; ++row)
+                    combine(row, xxh3(string_column->getDataAt(row)));
+            }
+            else
+            {
+                key_columns[i]->computeHashInto(begin, end, weak_hashes, /*initial=*/true);
+                for (size_t row = begin; row < end; ++row)
+                    combine(row, weak_hashes[row - begin]);
+            }
+        }
+    };
+
+    if (selector.isContinuousRange())
+    {
+        const auto [first, last] = selector.getRange();
+        for (size_t begin = first; begin < last; begin += chunk_rows)
+        {
+            const size_t end = std::min(last, begin + chunk_rows);
+            hash_range(begin, end, key_hashes);
+            for (size_t row = begin; row < end; ++row)
+                if (!skip || !skip[row])
+                    sketch.insert(joinKeySketchHash(key_hashes[row - begin]));
+        }
+    }
+    else
+    {
+        for (const size_t row : selector)
+        {
+            if (skip && skip[row])
+                continue;
+            UInt64 key_hash = 0;
+            hash_range(row, row + 1, &key_hash);
+            sketch.insert(joinKeySketchHash(key_hash));
+        }
+    }
+    sketch.markChanged();
 }
 
 }
@@ -296,10 +363,19 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
     if (!num_rows)
         return;
 
-    [[maybe_unused]] const Map & map = typedMap<TYPE, Maps>(*this);
-    KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
     IColumn::Filter skip_buffer;
     const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer);
+    /// The key of a `hashed` map, and a packed `String` of 16 bytes or more, is a `SipHash`, which the insert computes again.
+    if constexpr (
+        TYPE == Type::hashed || TYPE == Type::two_level_hashed || TYPE == Type::key_packed_string
+        || TYPE == Type::two_level_key_packed_string)
+    {
+        sketchKeyColumns({rows.key_columns.data(), rows.key_columns.size() - is_asof_join}, selector, skip, sketch);
+        return;
+    }
+
+    [[maybe_unused]] const Map & map = typedMap<TYPE, Maps>(*this);
+    KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
     /// Within its range, `selector` leaves out only the rows with a `NULL` in the `ASOF` column, whose keys are built but not read.
     if constexpr (PreparedKeyGetter<KeyGetter>)
         key_getter.prepareRange({selector[0], selector[num_rows - 1] + 1}, key_getter.skipOrAllSelected(skip));
@@ -320,11 +396,7 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
     {
         auto key_holder = key_getter.getKeyHolder(row, scratch_pool);
         const auto & key = keyHolderGetKey(key_holder);
-        /// A packed `String` of 16 bytes or more is already its SipHash, so it needs no `map.hash`.
-        if constexpr (TYPE == Type::key_packed_string || TYPE == Type::two_level_key_packed_string)
-            return joinKeySketchHash(
-                (key.items[1] & PackedStringJoinKey::hashed_flag) ? key.items[0] : static_cast<UInt64>(map.hash(key)));
-        else if constexpr (std::unsigned_integral<std::decay_t<decltype(key)>>)
+        if constexpr (std::unsigned_integral<std::decay_t<decltype(key)>>)
             return joinKeySketchHash(key);
         else
             return joinKeySketchHash(map.hash(key));
