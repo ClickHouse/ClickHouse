@@ -20,6 +20,8 @@ using MergeTreeDataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
+struct MergeTreeDataPartTTLInfos;
+
 struct PartProperties
 {
     const std::string name;
@@ -45,7 +47,8 @@ struct PartProperties
         const bool has_any_non_finished_row_ttls;
         const bool has_any_non_finished_column_ttls;
         const time_t part_min_ttl;
-        const time_t part_max_ttl;
+        /// See `getPartDropTTL`.
+        const time_t drop_ttl;
         /// The earliest due time among the unfinished column TTLs, as opposed to `part_min_ttl`,
         /// which is the minimum across the row TTLs as well.
         const time_t column_min_ttl;
@@ -64,6 +67,10 @@ struct PartProperties
 using PartsRange = std::vector<PartProperties>;
 using PartsRanges = std::vector<PartsRange>;
 using PartsRangeView = std::span<const PartProperties>;
+
+/// The time after which a merge drops the whole part: every TTL of the part has expired, and the DELETE TTL
+/// has expired for every row. Zero if the DELETE TTL never removes all rows of the part.
+time_t getPartDropTTL(const StorageInMemoryMetadata & metadata_snapshot, const MergeTreeDataPartTTLInfos & ttl_infos);
 
 PartProperties buildPartProperties(
     const MergeTreeDataPartPtr & part,

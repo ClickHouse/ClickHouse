@@ -241,7 +241,7 @@ TTLPartDropMergeSelector::TTLPartDropMergeSelector(
 
 time_t TTLPartDropMergeSelector::getTTLForPart(const PartProperties & part) const
 {
-    return part.general_ttl_info->part_max_ttl;
+    return part.general_ttl_info->drop_ttl;
 }
 
 bool TTLPartDropMergeSelector::canConsiderPart(const PartProperties & part) const

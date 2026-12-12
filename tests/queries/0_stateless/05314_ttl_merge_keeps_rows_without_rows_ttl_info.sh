@@ -11,10 +11,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 function wait_for_merge()
 {
-    local table=$1 count
+    local table=$1 parts=${2:-1} count
     for _ in $(seq 1 300); do
         count=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = '$table' AND active") || return
-        [ "$count" -le 1 ] && break
+        [ "$count" -le "$parts" ] && break
         sleep 0.2
     done
     for _ in $(seq 1 50); do
@@ -28,8 +28,8 @@ function wait_for_merge()
 # Rows and parts left, and the reasons of the merges that ran.
 function report()
 {
-    local arm=$1 table=$2
-    wait_for_merge "$table"
+    local arm=$1 table=$2 parts=${3:-1}
+    wait_for_merge "$table" "$parts"
     $CLICKHOUSE_CLIENT -q "
         SELECT '$arm', count(), uniqExact(_part) FROM $table;
         SELECT '$arm', arraySort(groupUniqArray(merge_reason)) FROM system.part_log
@@ -73,8 +73,8 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 # B, W, G: a column, DELETE WHERE or GROUP BY TTL replaced by a rows TTL without materializing it.
-# B and its ReplicatedMergeTree twin R also hold 10 rows that the new rows TTL does remove. R is a single part,
-# because a replicated table assigns merges while its merges are stopped.
+# B and its ReplicatedMergeTree twin R also hold 10 rows that the new rows TTL does remove. A replicated table
+# assigns merges while its merges are stopped, so R is a single part and its TTL merges are stopped too.
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_b (d DateTime, x UInt64, s String TTL d + INTERVAL 1 HOUR)
     ENGINE = MergeTree ORDER BY x PARTITION BY tuple() SETTINGS $SETTINGS;
@@ -89,6 +89,7 @@ $CLICKHOUSE_CLIENT -q "
 
     SYSTEM STOP MERGES t_b;
     SYSTEM STOP MERGES t_r;
+    SYSTEM STOP TTL MERGES t_r;
     SYSTEM STOP MERGES t_w;
     SYSTEM STOP MERGES t_g;
 "
@@ -110,9 +111,14 @@ done
 for t in t_a t_m t_b t_r t_w t_g; do
     $CLICKHOUSE_CLIENT -q "SYSTEM START MERGES $t"
 done
+$CLICKHOUSE_CLIENT -q "SYSTEM START TTL MERGES t_r"
+
+# Only a DELETE TTL that has expired for every row drops a part, so no TTL merge takes the parts of A, B and R,
+# and the TTL drop of M takes only its native part.
+$CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE t_a FINAL; OPTIMIZE TABLE t_b FINAL; OPTIMIZE TABLE t_r FINAL;"
 
 report A t_a
-report M t_m
+report M t_m 2
 report B t_b
 report R t_r
 report W t_w

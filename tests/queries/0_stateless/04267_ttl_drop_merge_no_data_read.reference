@@ -9,7 +9,7 @@ TTLDropMerge	0	0
 TTLDropMerge	0	0
 0
 -- Case 4: WHERE-clause TTL is not short-circuited
-TTLDropMerge	0	200
+TTLDeleteMerge	0	200
 0
 -- Case 5: Table works after TTLDrop
 50
@@ -18,5 +18,5 @@ TTLDropMerge	0	200
 TTLDropMerge	0	1
 0
 -- Case 7: Rows TTL + GROUP BY TTL is not short-circuited
-TTLDropMerge	100	200
+TTLDeleteMerge	100	200
 100

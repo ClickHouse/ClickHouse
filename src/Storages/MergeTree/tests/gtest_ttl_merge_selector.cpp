@@ -31,7 +31,7 @@ PartProperties makeExpiredPart(const std::string & name)
             .has_any_non_finished_row_ttls = true,
             .has_any_non_finished_column_ttls = false,
             .part_min_ttl = now - 10,
-            .part_max_ttl = now - 10,
+            .drop_ttl = now - 10,
             .column_min_ttl = 0,
         },
         .recompression_ttl_info = PartProperties::RecompressTTLInfo{.will_change_codec = true, .next_recompress_ttl = now - 10},
