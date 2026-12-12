@@ -118,6 +118,9 @@ void DeltaLakeSink::consume(Chunk & chunk)
         || data_files.back().written_bytes >= data_file_max_bytes
         || data_files.back().written_rows >= data_file_max_rows)
     {
+        /// Finalize the full data file now to release its writer and buffers.
+        if (!data_files.empty())
+            data_files.back().sink->onFinish();
         data_files.emplace_back(createStorageSink());
     }
 
