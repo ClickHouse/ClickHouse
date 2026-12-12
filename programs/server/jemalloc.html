@@ -2292,6 +2292,7 @@
                     let settings = `jemalloc_profile_text_output_format = '${outputFormatLower}'`;
                     if (outputFormat === 'Symbolized' || outputFormat === 'Collapsed') {
                         settings += `, jemalloc_profile_text_symbolize_with_inline = ${symbolizeWithInline ? 1 : 0}`;
+                        settings += `, allow_introspection_functions = 1`;
                     }
                     if (outputFormat === 'Collapsed') {
                         settings += `, jemalloc_profile_text_collapsed_use_count = ${useCount ? 1 : 0}`;
@@ -2302,7 +2303,7 @@
                         ...fetchOptions,
                         signal: profileAbortController.signal
                     });
-                    if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                    if (!response.ok) throw new Error(`HTTP ${response.status}: ${(await response.text()).trim() || response.statusText}`);
                     result = await response.text();
                     label = `Profile Output (${outputFormat}${(outputFormat === 'Symbolized' || outputFormat === 'Collapsed') ? (symbolizeWithInline ? ' - with inline' : ' - no inline') : ''}${outputFormat === 'Collapsed' && useCount ? ' - count' : ''})`;
                     flameGraphOnclick = outputFormat === 'Collapsed'
