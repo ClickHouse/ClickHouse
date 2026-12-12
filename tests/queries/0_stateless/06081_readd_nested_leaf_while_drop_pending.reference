@@ -23,3 +23,5 @@ size first	2	['a','b']
 size last	['a','b']	2
 converted sibling, while the mutations are pending	[]
 converted sibling, after they materialized	[]
+sibling converted to an array, while the mutations are pending	[]	[]
+sibling converted to an array, after they materialized	[]	[]

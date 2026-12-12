@@ -298,7 +298,11 @@ bool IMergeTreeReader::isOnlyNestedLeafDroppedByPendingMutation(size_t pos) cons
         if (split.second.empty() || split.first != column.getNameInStorage() || alter_conversions->isColumnDropped(part_column.name, share_nested))
             continue;
 
-        /// A pending conversion changes the type of the member: the current type decides whether it keeps the sizes.
+        /// A member owns the stored sizes only if it is an array in the part, and keeps them only if it stays an array
+        /// after a pending conversion.
+        if (!isArray(part_column.type))
+            continue;
+
         const auto current_name = alter_conversions->columnHasNewName(part_column.name)
             ? alter_conversions->getColumnNewName(part_column.name)
             : part_column.name;

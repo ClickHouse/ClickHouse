@@ -152,3 +152,24 @@ ALTER TABLE t_readd_nested_converted DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT 'converted sibling, after they materialized', `n.d` FROM t_readd_nested_converted;
 
 DROP TABLE t_readd_nested_converted;
+
+-- The other member is a scalar in the part with a pending conversion to an array: it never owned the sizes.
+DROP TABLE IF EXISTS t_readd_nested_to_array;
+CREATE TABLE t_readd_nested_to_array (id UInt64, `n.a` String, `n.d` Array(String))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_readd_nested_to_array VALUES (1, '[]', ['old1', 'old2']);
+
+SYSTEM STOP MERGES t_readd_nested_to_array;
+ALTER TABLE t_readd_nested_to_array MODIFY COLUMN `n.a` Array(String) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_readd_nested_to_array DROP COLUMN `n.d` SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_readd_nested_to_array ADD COLUMN `n.d` Array(String);
+
+SELECT 'sibling converted to an array, while the mutations are pending', `n.a`, `n.d` FROM t_readd_nested_to_array;
+
+SYSTEM START MERGES t_readd_nested_to_array;
+ALTER TABLE t_readd_nested_to_array DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'sibling converted to an array, after they materialized', `n.a`, `n.d` FROM t_readd_nested_to_array;
+
+DROP TABLE t_readd_nested_to_array;
