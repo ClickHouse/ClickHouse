@@ -1451,15 +1451,8 @@ Pipes readByLayers(
         if (borders.empty())
             continue;
 
-        auto description = in_reverse_order ? fmt::format(
-                                                  "filter values in [{}, {})",
-                                                  i < borders.size() ? ::toString(borders[i]) : "-inf",
-                                                  i ? ::toString(borders[i - 1]) : "+inf")
-                                            : fmt::format(
-                                                  "filter values in ({}, {}]",
-                                                  i ? ::toString(borders[i - 1]) : "-inf",
-                                                  i < borders.size() ? ::toString(borders[i]) : "+inf");
-        applyRangeFilterFromAST(merging_pipes[i], filters[i], description, primary_key, context);
+        /// EXPLAIN shows the description to users who may not read the key columns, so it has no key values.
+        applyRangeFilterFromAST(merging_pipes[i], filters[i], "filter values in the primary key range of the layer", primary_key, context);
     }
 
     return merging_pipes;
