@@ -7,6 +7,7 @@ distributed_cache_connect_timeout_ms	UInt64	50
 external_storage_connect_timeout_sec	UInt64	10
 parallel_replicas_connect_timeout_ms	Milliseconds	300
 s3_connect_timeout_ms	UInt64	1000
+sftp_connect_timeout_ms	Milliseconds	10000
 filesystem_prefetch_max_memory_usage	NonZeroUInt64	1073741824
 max_memory_usage	UInt64	5000000000
 max_memory_usage_for_user	UInt64	32000000000

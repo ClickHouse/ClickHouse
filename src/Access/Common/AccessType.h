@@ -46,6 +46,7 @@ enum class Source : uint8_t
     M(ARROW_FLIGHT, "ArrowFlight") \
     M(BIGQUERY, "BigQuery") \
     M(ELASTICSEARCH, "Elasticsearch") \
+    M(SFTP, "") \
     M(DISK, "Disk") \
     M(MSSQL, "") \
     M(ORACLE, "Oracle") \
@@ -463,6 +464,7 @@ enum class AccessType : uint16_t
     M(ARROW_FLIGHT, "", GLOBAL, ALL) \
     M(BIGQUERY, "", GLOBAL, ALL) \
     M(ELASTICSEARCH, "", GLOBAL, ALL) \
+    M(SFTP, "", GLOBAL, ALL) \
     M(DISK, "", GLOBAL, ALL) \
     M(MSSQL, "", GLOBAL, ALL) \
     M(ORACLE, "", GLOBAL, ALL) \

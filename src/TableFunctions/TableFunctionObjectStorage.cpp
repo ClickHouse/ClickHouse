@@ -24,6 +24,7 @@
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
 #include <Storages/ObjectStorage/GCS/Configuration.h>
@@ -68,6 +69,7 @@ ObjectStoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_l
     /// is created only while a client is built, so a cached writable client can also serve a read-only request.
     if (!object_storage || (object_storage_is_readonly && !create_readonly))
     {
+        configuration->belongs_to_table = creates_table;
         object_storage = configuration->createObjectStorage(context, create_readonly, std::nullopt);
         object_storage_is_readonly = create_readonly;
     }
@@ -1532,6 +1534,172 @@ SELECT * FROM HDFS('hdfs://hdfs1:9000/data/path/date=*/country=*/code=*/*.parque
         {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
+#if USE_SSH
+    factory.registerFunction<TableFunctionObjectStorage<SFTPDefinition, StorageSFTPConfiguration>>(
+        {.description = R"DOCS_MD(
+Reads files from a server over SFTP, the file transfer protocol that works on top of SSH. This table function is similar to the [url](/reference/functions/table-functions/url) and [file](/reference/functions/table-functions/file) table functions. The files can be read, but not written.
+
+## Syntax {#syntax}
+
+```sql
+sftp(url [, format [, structure [, compression_method]]] [, user = '...'] [, password = '...'] [, private_key = '...'] [, private_key_passphrase = '...'] [, host_key = '...'])
+sftp(named_collection [, option = value [, ...]])
+```
+
+## Arguments {#arguments}
+
+| Argument                 | Description |
+|--------------------------|-------------|
+| `url`                    | The address of the files: `sftp://[user[:password]@]host[:port]/path`. The default port is 22. The path is absolute. A path that starts with `/~/` is relative to the home directory of the user: `sftp://host/~/data.csv` is the file `data.csv` in the home directory. The path can contain globs: `*`, `?`, `{abc,def}`, `{N..M}` where `N` and `M` are numbers, and `**`. Repeated `/` in the path mean the same as one `/`. Starting with the component of the first glob, the path cannot have `.`, `..` or empty components, also as alternatives in `{abc,def}`: this part is compared with the listings of directories, which have none of them. A path whose only glob is one `{abc,def}` is not limited this way. Special characters in the user name and in the password have to be percent-encoded, and the characters `?`, `#` and `\|` are not allowed there otherwise. |
+| `format`                 | The [format](/reference/formats/index) of the files. By default, it is determined by the file name. |
+| `structure`              | The structure of the table: `'column1_name column1_type, column2_name column2_type, ...'`. By default, it is inferred from the data. |
+| `compression_method`     | The compression of the files. By default, it is determined by the file name. |
+| `user`                   | The user name, if it is not in the URL. |
+| `password`               | The password, if it is not in the URL. It is used for the `password` and the `keyboard-interactive` authentication methods. |
+| `private_key`            | The private key for the `publickey` authentication method: the content of a key file in the OpenSSH or the PEM format, not a path to the file. |
+| `private_key_passphrase` | The passphrase of the private key, if the key is encrypted. |
+| `host_key`               | The host key that the server must have: either its fingerprint as `ssh` and `ssh-keygen -l` print it (`SHA256:...`), or the public key as it is written in the `known_hosts` file (`ssh-ed25519 AAAA...`). |
+
+Arguments can also be passed using [named collections](/concepts/features/configuration/server-config/named-collections) with the keys `url`, `filename`, `format`, `structure`, `compression_method`, `user`, `password`, `private_key`, `private_key_passphrase` and `host_key`.
+
+## Returned value {#returned-value}
+
+A table with the specified structure for reading the data of the specified files.
+
+## Host key verification {#host-key-verification}
+
+The host key tells the server from an impostor, and it is checked before the credentials are sent:
+
+- If the `host_key` argument is specified, the server must have this key.
+- Otherwise the server is looked up in the known hosts file, which is specified by the `sftp_known_hosts_file` server setting and has the format of the `known_hosts` file of OpenSSH. In `clickhouse-local`, if the setting is not specified, the files `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` are used, the same as `ssh` does, or the ones that the [configuration files of `ssh`](#ssh-configuration-files) tell.
+- If the key of the server is not known, the query fails. The error message has the fingerprint of the key that the server has presented, to compare it with the one obtained from the administrator of the server and to put it into the `host_key` argument.
+
+The setting `sftp_strict_host_key_checking = 0` lets the query connect to a server whose key is not known. Then anyone in the network path can read and replace the data and get the password. It is the choice of a query for itself, so it works for the table functions that the query calls. A table, whether it has the `SFTP` engine or is created with `CREATE TABLE ... AS sftp(...)`, is read by other sessions, and it always verifies the host key. If a table is read on a cluster, the other servers of the cluster verify the host key as well, whatever the settings of the query that reads the table are.
+
+A server usually has several host keys of different types and presents one of them. If `host_key` is a public key, the server is asked for the key of this type. A fingerprint does not tell the type, so it has to be the fingerprint of the key that the server presents to ClickHouse, the one from the error message.
+
+An old server (OpenSSH before 7.2 and other servers of that age) can sign with its RSA key only by the `ssh-rsa` algorithm, which uses SHA-1 and which the current servers and clients have turned off. ClickHouse accepts such a signature only if `host_key` is the RSA public key of the server (`ssh-rsa AAAA...`). The algorithms with SHA-2 go first, so it is used only with a server that has no other. With a fingerprint or with the known hosts file, such a server is refused, and the error message tells the algorithms that the server has.
+
+## Authentication {#authentication}
+
+- If `private_key` is specified, it is used for the `publickey` method.
+- If the password is specified, it is used for the `password` method, and then for the `keyboard-interactive` method, which is how the servers that authenticate with PAM ask for the password. A server that requires both a key and a password gets both, in the order it asks for them.
+- In `clickhouse-local`, if `private_key` is not specified, the keys of `ssh-agent`, the key files of the `~/.ssh` directory and the ones that the [configuration files of `ssh`](#ssh-configuration-files) tell are tried, and the default user name is the name of the current user, the same as with `ssh`. If there is a password, these keys are tried only where the server does not take the password: when it requires a key before the password or after it, or when it has refused the password.
+
+A server never uses the keys of its own OS account for a query, and the user name is required there.
+
+An RSA key signs with SHA-2 for a server that announces that it accepts such signatures, as the current servers do, and by the `ssh-rsa` algorithm with SHA-1 for an old server that accepts nothing else.
+
+## Configuration files of ssh {#ssh-configuration-files}
+
+`clickhouse-local` reads the configuration files of `ssh`, which are `~/.ssh/config` and `/etc/ssh/ssh_config`, so it connects to a server the same way as `ssh`, `scp` and `sftp` do, and the server can be addressed by the name it has in these files:
+
+```text
+Host warehouse
+    HostName sftp.example.com
+    Port 2222
+    User reader
+    IdentityFile ~/.ssh/warehouse_ed25519
+```
+
+```bash
+clickhouse-local --query "SELECT count() FROM 'sftp://warehouse/exports/events.parquet'"
+```
+
+The files tell the host name, the port and the user name (`HostName`, `Port`, `User`), the keys (`IdentityFile`, `CertificateFile`, `IdentityAgent`, `IdentitiesOnly`), the known hosts files (`UserKnownHostsFile`, `GlobalKnownHostsFile`) and the algorithms. What the query specifies takes precedence: the user name and the port of the URL, and the `user`, `private_key` and `host_key` arguments.
+
+- `StrictHostKeyChecking` is not taken from the files: a server whose key is not known is accepted only with the `sftp_strict_host_key_checking` setting.
+- `ProxyJump` and `ProxyCommand` are not supported: if the files tell to connect to the server through another host or through a program, the query fails.
+- No programs are run, so `Match exec` never matches.
+- Unlike `ssh`, once `HostName` is read, the `Host` sections that follow it are compared with that host name, not with the name from the URL. So keep what is told about a server in one section, or put `HostName` into the last of them.
+
+A server does not read these files: they belong to its own OS account, not to the users of its queries.
+
+## Examples {#examples}
+
+```sql
+SELECT *
+FROM sftp(
+    'sftp://reader@sftp.example.com/exports/2026/*.csv.gz',
+    'CSVWithNames',
+    password = 'secret',
+    host_key = 'SHA256:mVPwvezndPv/ARoIadVY98vAC0g+P/5633yTC4d/wXE')
+LIMIT 10;
+```
+
+With a named collection:
+
+```sql
+CREATE NAMED COLLECTION exports AS
+    url = 'sftp://reader@sftp.example.com/exports/',
+    private_key = '-----BEGIN OPENSSH PRIVATE KEY-----
+...
+-----END OPENSSH PRIVATE KEY-----',
+    host_key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMrkXMjHckwIMZ0Zcd0kuFL7UT6Ys6TdhoYEB3wqTNeT';
+
+SELECT count() FROM sftp(exports, filename = 'events.parquet');
+```
+
+The [url](/reference/functions/table-functions/url) table function reads `sftp://` URLs as well, and so does `clickhouse-local` when a URL is used in place of a table. The `url` table function has no arguments for the keys, so the password is a part of the URL, and the host key of the server has to be in the known hosts file:
+
+```sql
+SELECT * FROM url('sftp://reader:secret@sftp.example.com/exports/events.parquet');
+```
+
+```bash
+clickhouse-local --query "SELECT count() FROM 'sftp://sftp.example.com/~/events.parquet'"
+```
+
+## Globs in path {#globs-in-path}
+
+Files are listed by directories. Only the directories that can have matching files are listed: `sftp://host/data/2026-*/part-*.parquet` lists the directory `/data/` and its subdirectories whose names start with `2026-`. A path with `**`, or with alternatives in braces that have `/` inside, lists the whole tree below the directory where the first wildcard is.
+
+A symbolic link to a file is read as the file it points to. A symbolic link to a directory is followed where the path names it or a wildcard matches it, and the files under it have the link in their paths: with a file `/data/real/a.csv` and a link `/data/link` to `real`, the path `/data/*/*.csv` gives `/data/real/a.csv` and `/data/link/a.csv`. Where the whole tree is listed (see above), symbolic links to directories are not followed: a link to a directory above itself would make the tree endless, and a link to a directory of the same tree would give its files twice. A link can always be a part of the path before the first wildcard.
+
+The directories are listed one after another, not at one moment. A directory that has been removed since its parent directory was listed has no files: it is passed over, and the query goes on with the other directories.
+
+## Files that change while they are read {#files-that-change-while-they-are-read}
+
+A file is read through several connections at once, and every connection opens the file on its own. SFTP has no means to tell the versions of a file apart, so if a file is replaced on the server while a query reads it, the query can get a mix of the old and the new content. A file that only grows is read up to the size it had when the query has found it, and a file that has become shorter makes the query fail.
+
+## Servers that tell less about files {#servers-that-tell-less-about-files}
+
+Every attribute of a file is optional in the SFTP protocol, and what a server has not told is not taken for a zero:
+
+- A file whose size the server does not tell is read until the server tells that it has ended. The formats that need the size of the file, such as Parquet, cannot be read from such a server. There is no size to bound such a file by, so what is said above about the files that change while they are read does not hold for it: the data appended while the query reads it are read as well, and if it becomes shorter, the query reads it up to its new end without an error.
+- For a file whose modification time the server does not tell, the caches of the inferred schema and of the number of rows are not used.
+- If the server does not tell whether a name in a directory is a file or a directory, neither in the listing nor when it is asked about this name, a path with wildcards makes the query fail, because the matching files cannot be found. A file can still be read by its full path.
+
+## Virtual columns {#virtual-columns}
+
+- `_path` — Path to the file. Type: `LowCardinality(String)`.
+- `_file` — Name of the file. Type: `LowCardinality(String)`.
+- `_size` — Size of the file in bytes. Type: `Nullable(UInt64)`. If the size is unknown, the value is `NULL`.
+- `_time` — Last modified time of the file. Type: `Nullable(DateTime)`. If the time is unknown, the value is `NULL`.
+- `_etag` — SFTP has no ETag, so the value is made of the modification time of the file in seconds and its size: `<mtime>_<size>`. It is empty if one of them is unknown. Type: `LowCardinality(String)`.
+
+## Settings {#settings}
+
+- `sftp_strict_host_key_checking` — refuse to connect to a server whose host key is not known. Enabled by default. A table always refuses.
+- `sftp_max_connections` — the maximum number of simultaneous connections to a server that a table or a table function opens. The default is 8.
+- `sftp_connect_timeout_ms` — the timeout of connecting and of every step of the handshake. The default is 10 seconds.
+- `sftp_request_timeout_ms` — how long to wait for the data from the server. The default is 30 seconds.
+- `sftp_skip_empty_files` — skip empty files. Disabled by default.
+- `sftp_ignore_file_doesnt_exist` — return no rows instead of an error if the file does not exist. Disabled by default.
+- `sftp_throw_on_zero_files_match` — throw an error if a glob matches no files. Disabled by default.
+- `schema_inference_use_cache_for_sftp` — use the cache of inferred schemas. Enabled by default.
+
+The servers that queries can connect to are restricted with [remote_url_allow_hosts](/reference/settings/server-settings/settings/network#remote_url_allow_hosts), and the function requires the `READ ON SFTP` privilege.
+
+## Related {#related}
+
+- [SFTP table engine](/reference/engines/table-engines/integrations/sftp)
+- [sftpCluster table function](/reference/functions/table-functions/sftpCluster)
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
+        sftpSecretArguments(0),
+        {.allow_readonly = false, .named_collection_argument = 0}
+    );
+#endif
 }
 
 #if USE_AZURE_BLOB_STORAGE
@@ -1550,6 +1718,11 @@ template class TableFunctionObjectStorage<OSSDefinition, StorageS3Configuration>
 #if USE_HDFS
 template class TableFunctionObjectStorage<HDFSDefinition, StorageHDFSConfiguration>;
 template class TableFunctionObjectStorage<HDFSClusterDefinition, StorageHDFSConfiguration>;
+#endif
+
+#if USE_SSH
+template class TableFunctionObjectStorage<SFTPDefinition, StorageSFTPConfiguration>;
+template class TableFunctionObjectStorage<SFTPClusterDefinition, StorageSFTPConfiguration>;
 #endif
 
 #if USE_AVRO

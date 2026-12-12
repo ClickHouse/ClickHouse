@@ -22,6 +22,7 @@
 #include <Storages/ObjectStorage/GCS/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageProxy.h>
@@ -546,7 +547,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     {
         std::unordered_set<String> caches_to_drop;
         if (query.schema_cache_storage.empty())
-            caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE", "GCS"};
+            caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE", "GCS", "SFTP"};
         else
             caches_to_drop = {query.schema_cache_storage};
 
@@ -569,6 +570,10 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
         if (caches_to_drop.contains("GCS"))
             StorageObjectStorage::getSchemaCache(context.getContext(), StorageGCSConfiguration::type_name).clear();
+#endif
+#if USE_SSH
+        if (caches_to_drop.contains("SFTP"))
+            StorageObjectStorage::getSchemaCache(context.getContext(), StorageSFTPConfiguration::type_name).clear();
 #endif
     });
 
