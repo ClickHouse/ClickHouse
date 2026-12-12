@@ -1,0 +1,8 @@
+optimize_trivial_count_query = 1
+2 5 5
+2 5 5
+2 5 5
+optimize_trivial_count_query = 0
+2 5 5
+2 5 5
+2 5 5

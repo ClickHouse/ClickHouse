@@ -9,6 +9,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MaterializedView/RefreshTask.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 
@@ -99,7 +100,32 @@ void ViewCommands::controlBackgroundActivity(const ASTSystemQuery & query)
     const bool can_views = access->isGranted(AccessType::SYSTEM_VIEWS, table_id.database_name, table_id.table_name);
     const bool can_streaming = access->isGranted(AccessType::SYSTEM_STREAMING_ENGINES, table_id.database_name, table_id.table_name);
 
-    auto storage = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
+    auto throw_not_authorized = [&]
+    {
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges. To execute this query, it's necessary to have the grant "
+            "SYSTEM VIEWS (for refreshable materialized views) or SYSTEM STREAMING ENGINES (for "
+            "streaming engines) on {}", table_id.getNameForLogs());
+    };
+
+    auto storage = DatabaseCatalog::instance().tryGetTable(table_id, getContext());
+    /// Loading a lazily loaded table constructs and starts it, so it is not done for a user who does not hold
+    /// the grant the table requires. A table that is not loaded yet is never a view, and its engine, known
+    /// from the `CREATE` query, tells whether it is a streaming one, so this is the same decision as below.
+    if (storage && !isStorageLoaded(storage))
+    {
+        const auto * features = StorageFactory::instance().tryGetStorageFeatures(storage->getName());
+        const bool is_streaming_engine = features && features->is_streaming;
+        if (!(is_streaming_engine ? can_streaming : (can_views || can_streaming)))
+            throw_not_authorized();
+        /// Nothing to control, and this is known without loading the table. Loading it only to reject the query
+        /// would start it, which may connect to an external system or throw an exception of the engine instead.
+        if (!is_streaming_engine)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Table {} has no controllable background activity", table_id.getNameForLogs());
+        storage = resolveStorageProxyLoading(storage);
+        chassert(storage->isStreamingStorage());
+    }
     const bool is_streaming = storage && storage->isStreamingStorage();
     const auto * mv = storage ? dynamic_cast<const StorageMaterializedView *>(storage.get()) : nullptr;
     const bool is_refreshable_view = mv && mv->isRefreshable();
@@ -109,10 +135,7 @@ void ViewCommands::controlBackgroundActivity(const ASTSystemQuery & query)
         : storage ? (can_views || can_streaming)
         : (can_views && can_streaming);
     if (!authorized)
-        throw Exception(ErrorCodes::ACCESS_DENIED,
-            "Not enough privileges. To execute this query, it's necessary to have the grant "
-            "SYSTEM VIEWS (for refreshable materialized views) or SYSTEM STREAMING ENGINES (for "
-            "streaming engines) on {}", table_id.getNameForLogs());
+        throw_not_authorized();
 
     if (!storage)
         storage = DatabaseCatalog::instance().getTable(table_id, getContext()); /// throws UNKNOWN_TABLE

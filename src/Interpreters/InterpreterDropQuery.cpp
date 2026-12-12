@@ -2,6 +2,7 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Storages/StorageAlias.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/InterpreterFactory.h>
@@ -10,6 +11,7 @@
 #include <Interpreters/QueryLog.h>
 #include <IO/SharedThreadPools.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/ContextAccess.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/IStorage.h>
@@ -188,11 +190,6 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     if (database && table)
     {
         const auto & settings = getContext()->getSettingsRef();
-        if (query.if_empty)
-        {
-            if (auto rows = table->totalRows(getContext()); rows > 0)
-                throw Exception(ErrorCodes::TABLE_NOT_EMPTY, "Table {} is not empty", backQuoteIfNeed(table_id.table_name));
-        }
 
         AccessFlags drop_storage;
 
@@ -202,6 +199,93 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             drop_storage = AccessType::DROP_DICTIONARY;
         else
             drop_storage = AccessType::DROP_TABLE;
+
+        /// `TRUNCATE` of an `Alias` goes on to its target, and the alias answers the questions asked below
+        /// (whether it supports transactions, whether it is a `MergeTree`) from the target, which loads a target
+        /// that a database with `lazy_load_tables` has not loaded yet. The right to truncate the target is checked
+        /// only by `StorageAlias::truncate`, after that, so it is required here before the target is loaded.
+        if (query.kind == ASTDropQuery::Kind::Truncate && table->as<StorageAlias>())
+        {
+            context_->checkAccess(AccessType::TRUNCATE, table_id);
+            checkAccessBeforeLoadingLazyTable(table, table_id, context_, {AccessType::TRUNCATE});
+        }
+
+        if (query.if_empty)
+        {
+            /// The stand-in of a lazily loaded table (see the `lazy_load_tables` database setting) does not know
+            /// its row count, so the table is loaded to check it. Authorize first: a user without the right
+            /// to drop the table must not be able to load it.
+            const auto check_access_before_loading = [&]
+            {
+                if (query.kind == ASTDropQuery::Kind::Truncate)
+                    context_->checkAccess(AccessType::TRUNCATE, table_id);
+                else if (query.kind != ASTDropQuery::Kind::Drop || !query.no_access_check)
+                    context_->checkAccess(drop_storage, table_id);
+            };
+            const StoragePtr storage_to_count = [&]
+            {
+                const auto * proxy = dynamic_cast<const StorageProxy *>(table.get());
+                if (!proxy || !proxy->isLazyStandIn())
+                    return table;
+                check_access_before_loading();
+                return proxy->getNested();
+            }();
+            /// A materialized view reports the row count of the inner table it owns, which can be
+            /// such a stand-in as well, so it is loaded too. The operation removes or truncates
+            /// the data of that inner table, so the right to do it on the view is required to load it.
+            const auto load_inner_table_of_view = [](const StoragePtr & storage, const std::function<bool()> & may_load)
+            {
+                const auto * view = dynamic_cast<const StorageMaterializedView *>(storage.get());
+                if (!view || !view->hasInnerTable())
+                    return;
+                const auto target = view->tryGetTargetTable();
+                const auto * target_proxy = dynamic_cast<const StorageProxy *>(target.get());
+                if (target_proxy && target_proxy->isLazyStandIn() && !target_proxy->tryGetNested() && may_load())
+                    target_proxy->getNested();
+            };
+            load_inner_table_of_view(storage_to_count, [&]
+            {
+                check_access_before_loading();
+                return true;
+            });
+            /// An `Alias` reports the row count of its target, which can be such a stand-in as well.
+            /// `TRUNCATE` goes on to the target, so the right to truncate it is required to load it,
+            /// which was checked above. `DROP` and `DETACH` remove only the alias, so the target is loaded
+            /// for a user who can see it, which is what the alias requires to report the count of a loaded target.
+            if (const auto * alias = table->as<StorageAlias>())
+            {
+                const bool is_truncate = query.kind == ASTDropQuery::Kind::Truncate;
+                loadTableIfLazy(table_id, context_, is_truncate ? AccessType::TRUNCATE : AccessType::SHOW_TABLES);
+
+                /// The target can be a materialized view, which reports the row count of its inner table,
+                /// so that inner table is loaded as well. `TRUNCATE` truncates the inner table, which requires
+                /// the right to truncate the view. For `DROP` and `DETACH` the alias reports the count only to a user
+                /// who may see every table of its chain, so the inner table is loaded only for such a user.
+                const auto chain = alias->getTargetChain();
+                if (!chain.empty())
+                {
+                    const StorageID last_id(chain.back().first, chain.back().second);
+                    if (auto last = DatabaseCatalog::instance().tryGetTable(last_id, context_))
+                    {
+                        load_inner_table_of_view(last, [&]
+                        {
+                            if (is_truncate)
+                            {
+                                context_->checkAccess(AccessType::TRUNCATE, last_id);
+                                return true;
+                            }
+                            const auto access = context_->getAccess();
+                            return std::ranges::all_of(chain, [&](const auto & hop)
+                            {
+                                return access->isGranted(AccessType::SHOW_TABLES, hop.first, hop.second);
+                            });
+                        });
+                    }
+                }
+            }
+            if (auto rows = storage_to_count->totalRows(getContext()); rows > 0)
+                throw Exception(ErrorCodes::TABLE_NOT_EMPTY, "Table {} is not empty", backQuoteIfNeed(table_id.table_name));
+        }
 
         /// Authorize before asking whether the table supports transactions: for a lazily loaded table
         /// (see the `lazy_load_tables` database setting) that loads the table and reveals its engine.
@@ -246,6 +330,11 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             && settings[Setting::ignore_drop_queries_probability] != 0 && ast_drop_query.kind == ASTDropQuery::Kind::Drop
             && std::uniform_real_distribution<>(0.0, 1.0)(thread_local_rng) <= static_cast<double>(settings[Setting::ignore_drop_queries_probability]))
         {
+            /// Authorize before classifying the table below: for a lazily loaded table that loads it, which must not be
+            /// possible for a user without the right to drop it.
+            if (!query.no_access_check)
+                context_->checkAccess(drop_storage, table_id);
+
             ast_drop_query.sync = false;
             /// A real DROP of an object storage, table function or non-truncatable table does not delete its data, so do not TRUNCATE it.
             /// The proxy is checked first: its `supportsTruncate` resolves the table function.
@@ -257,8 +346,14 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             StoragePtr inner_table;
             if (materialized_view && materialized_view->hasInnerTable())
                 inner_table = materialized_view->tryGetTargetTable();
+            if (inner_table)
+                inner_table = resolveStorageProxyLoading(inner_table);
 
-            if (table->storesDataOnDisk() || keeps_data_on_drop(*table) || (inner_table && keeps_data_on_drop(*inner_table)))
+            /// The stand-in of a deferred table answers `storesDataOnDisk` and `isObjectStorage` without loading it,
+            /// e.g. both are false for an `S3` table, so the decision is made on the real storage.
+            const StoragePtr storage_to_classify = resolveStorageProxyLoading(table);
+            if (storage_to_classify->storesDataOnDisk() || keeps_data_on_drop(*storage_to_classify)
+                || (inner_table && keeps_data_on_drop(*inner_table)))
             {
                 LOG_TEST(getLogger("InterpreterDropQuery"), "Ignore DROP TABLE query for table {}.{}", table_id.database_name, table_id.table_name);
                 return {};

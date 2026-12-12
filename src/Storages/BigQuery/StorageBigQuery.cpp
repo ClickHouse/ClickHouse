@@ -871,6 +871,7 @@ void registerStorageBigQuery(StorageFactory & factory)
         bigQuerySecretArguments(),
         {
             .supports_schema_inference = true,
+            .supports_deferred_load = true,
             .source_access_type = AccessTypeObjects::Source::BIGQUERY,
             .named_collection_argument = true,
         },
