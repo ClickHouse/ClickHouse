@@ -305,7 +305,9 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
     if (server_protocol_revision >= DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS)
     {
         writeVarUInt(static_cast<UInt64>(collaborate_with_initiator), out);
-        writeVarUInt(obsolete_count_participating_replicas, out);
+        writeVarUInt(
+            server_protocol_revision >= DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS_COORDINATOR_IN_CLIENT_INFO ? count_participating_replicas : 0,
+            out);
         writeVarUInt(number_of_current_replica, out);
     }
 
@@ -474,8 +476,10 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
     if (client_protocol_revision >= DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS)
     {
         readVarUInt(collaborate_with_initiator, in);
-        readVarUInt(obsolete_count_participating_replicas, in);
+        readVarUInt(count_participating_replicas, in);
         readVarUInt(number_of_current_replica, in);
+        if (client_protocol_revision < DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS_COORDINATOR_IN_CLIENT_INFO)
+            count_participating_replicas = 0;
     }
 
     if (client_protocol_revision >= DBMS_MIN_REVISION_WITH_QUERY_AND_LINE_NUMBERS)

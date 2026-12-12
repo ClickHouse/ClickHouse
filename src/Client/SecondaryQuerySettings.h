@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string_view>
+#include <vector>
+
 
 namespace DB
 {
@@ -55,5 +58,11 @@ bool aggregationMethodSettingsDifferFromInitiator(const Settings & initiator_set
 /// or the profile of the remote user enables `optimize_trivial_group_by_limit_query`. A value that the
 /// constraints changed is not restored.
 bool explicitGroupByOverflowModeIsLost(const Settings & initiator_settings, const Settings & settings);
+
+/// Marks the parallel replicas follower settings as changed, so that `Connection::sendQuery` passes them even when they are defaults.
+void markParallelReplicasFollowerSettingsChanged(Settings & settings);
+
+/// The follower settings that the initiator passed and that differ in `settings`, the query's settings after the constraints.
+std::vector<std::string_view> lostParallelReplicasFollowerSettings(const Settings & initiator_settings, const Settings & settings);
 
 }
