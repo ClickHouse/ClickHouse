@@ -36,6 +36,12 @@ function check()
                 min_chunk_bytes_for_parallel_parsing = ${chunk}, max_block_size = ${block} ${extra};"
         done
     done
+    # A small read buffer, so that segments span several buffers.
+    for chunk_and_block in "66 3" "1000 7" "1000 65409"; do
+        read -r chunk block <<< "${chunk_and_block}"
+        queries+="${query} SETTINGS input_format_parallel_parsing = 1, max_threads = 4, storage_file_read_method = 'pread',
+            max_read_buffer_size = 200, min_chunk_bytes_for_parallel_parsing = ${chunk}, max_block_size = ${block} ${extra};"
+    done
     echo "${format} ${file}: $(${CLICKHOUSE_LOCAL} --query "${queries}" 2>&1 | sort | uniq -c | sed 's/^ *//')"
 }
 
