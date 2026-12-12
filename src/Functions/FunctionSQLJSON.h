@@ -453,12 +453,12 @@ public:
             for (const auto & elem : tuple_type->getElements())
                 element_types.push_back(buildReturnType(elem, leaf_type));
             if (tuple_type->hasExplicitNames())
-                return std::make_shared<DataTypeTuple>(element_types, tuple_type->getElementNames());
-            return std::make_shared<DataTypeTuple>(element_types);
+                return make_intrusive<DataTypeTuple>(element_types, tuple_type->getElementNames());
+            return make_intrusive<DataTypeTuple>(element_types);
         }
 
         if (const auto * array_type = checkAndGetDataType<DataTypeArray>(path_type.get()))
-            return std::make_shared<DataTypeArray>(buildReturnType(array_type->getNestedType(), leaf_type));
+            return make_intrusive<DataTypeArray>(buildReturnType(array_type->getNestedType(), leaf_type));
 
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "JSONPath structure must contain only String, Tuple, or Array elements, got {}",
@@ -603,9 +603,9 @@ public:
             throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Function JSON_EXISTS requires at least 2 arguments");
 
         if (FunctionSQLJSONHelpers::isMultiPathType(arguments[1].type))
-            return FunctionSQLJSONHelpers::buildReturnType(arguments[1].type, std::make_shared<DataTypeUInt8>());
+            return FunctionSQLJSONHelpers::buildReturnType(arguments[1].type, make_intrusive<DataTypeUInt8>());
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     static DataTypePtr getReturnTypeForDynamic(const DataTypes & arguments, bool)
@@ -614,10 +614,10 @@ public:
         {
             auto path = FunctionSQLJSONHelpers::normalizeDynamicPathArgument(arguments[1]);
             if (FunctionSQLJSONHelpers::isMultiPathType(path))
-                return FunctionSQLJSONHelpers::buildReturnType(path, std::make_shared<DataTypeUInt8>());
+                return FunctionSQLJSONHelpers::buildReturnType(path, make_intrusive<DataTypeUInt8>());
         }
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -679,7 +679,7 @@ public:
 
         if (FunctionSQLJSONHelpers::isMultiPathType(arguments[1].type))
         {
-            DataTypePtr leaf_type = std::make_shared<DataTypeString>();
+            DataTypePtr leaf_type = make_intrusive<DataTypeString>();
             if (function_json_value_return_type_allow_nullable)
                 leaf_type = makeNullable(leaf_type);
             return FunctionSQLJSONHelpers::buildReturnType(arguments[1].type, leaf_type);
@@ -687,11 +687,11 @@ public:
 
         if (function_json_value_return_type_allow_nullable)
         {
-            DataTypePtr string_type = std::make_shared<DataTypeString>();
-            return std::make_shared<DataTypeNullable>(string_type);
+            DataTypePtr string_type = make_intrusive<DataTypeString>();
+            return make_intrusive<DataTypeNullable>(string_type);
         }
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static DataTypePtr getReturnTypeForDynamic(const DataTypes & arguments, bool function_json_value_return_type_allow_nullable)
@@ -701,14 +701,14 @@ public:
             auto path = FunctionSQLJSONHelpers::normalizeDynamicPathArgument(arguments[1]);
             if (FunctionSQLJSONHelpers::isMultiPathType(path))
             {
-                DataTypePtr leaf_type = std::make_shared<DataTypeString>();
+                DataTypePtr leaf_type = make_intrusive<DataTypeString>();
                 if (function_json_value_return_type_allow_nullable)
                     leaf_type = makeNullable(leaf_type);
                 return FunctionSQLJSONHelpers::buildReturnType(path, leaf_type);
             }
         }
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -797,9 +797,9 @@ public:
             throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Function JSON_QUERY requires at least 2 arguments");
 
         if (FunctionSQLJSONHelpers::isMultiPathType(arguments[1].type))
-            return FunctionSQLJSONHelpers::buildReturnType(arguments[1].type, std::make_shared<DataTypeString>());
+            return FunctionSQLJSONHelpers::buildReturnType(arguments[1].type, make_intrusive<DataTypeString>());
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static DataTypePtr getReturnTypeForDynamic(const DataTypes & arguments, bool)
@@ -808,10 +808,10 @@ public:
         {
             auto path = FunctionSQLJSONHelpers::normalizeDynamicPathArgument(arguments[1]);
             if (FunctionSQLJSONHelpers::isMultiPathType(path))
-                return FunctionSQLJSONHelpers::buildReturnType(path, std::make_shared<DataTypeString>());
+                return FunctionSQLJSONHelpers::buildReturnType(path, make_intrusive<DataTypeString>());
         }
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
