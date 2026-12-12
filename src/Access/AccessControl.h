@@ -186,6 +186,13 @@ public:
     void setBcryptWorkfactor(int workfactor_);
     int getBcryptWorkfactor() const;
 
+    /// The maximum work factor of bcrypt hashes in `CREATE USER` and `ALTER USER`, given as `bcrypt_hash` or computed from
+    /// `bcrypt_password` with `bcrypt_workfactor`. Checking a password costs `2^workfactor` iterations, so it bounds the cost
+    /// of an authentication attempt. Users that are already stored are not checked, so they still load.
+    void setMaxBcryptWorkfactor(int max_workfactor_);
+    int getMaxBcryptWorkfactor() const;
+    void checkBcryptWorkfactor(int workfactor_) const;
+
     /// Compatibility setting
     void setEnableUserNameAccessType(bool enable_user_name_access_type_);
     bool isEnabledUserNameAccessType() const;
@@ -379,6 +386,7 @@ private:
     std::atomic_bool forbid_sql_access_entities_targeting_users_config = false;
     std::atomic_bool dictionaries_without_credentials_use_sql_security = false;
     std::atomic_int bcrypt_workfactor = 12;
+    std::atomic_int max_bcrypt_workfactor = 16;
     std::atomic<AuthenticationType> default_password_type = AuthenticationType::SHA256_PASSWORD;
     std::atomic_bool allow_experimental_tier_settings = true;
     std::atomic_bool allow_private_preview_tier_settings = true;

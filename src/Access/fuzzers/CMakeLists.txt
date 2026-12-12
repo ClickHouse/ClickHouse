@@ -1,0 +1,2 @@
+clickhouse_add_executable (password_check_fuzzer password_check_fuzzer.cpp)
+target_link_libraries (password_check_fuzzer PRIVATE dbms)

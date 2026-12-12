@@ -363,6 +363,7 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
     setPasswordComplexityRulesFromConfig(config_);
 
     setBcryptWorkfactor(config_.getInt("bcrypt_workfactor", 12));
+    setMaxBcryptWorkfactor(config_.getInt("max_bcrypt_workfactor", 16));
 
     /// Optional improvements in access control system.
     setEnabledUsersWithoutRowPoliciesCanReadRows(config_.getBool("access_control_improvements.users_without_row_policies_can_read_rows", true));
@@ -1178,6 +1179,30 @@ void AccessControl::setBcryptWorkfactor(int workfactor_)
 int AccessControl::getBcryptWorkfactor() const
 {
     return bcrypt_workfactor;
+}
+
+void AccessControl::setMaxBcryptWorkfactor(int max_workfactor_)
+{
+    if (max_workfactor_ < 4 || max_workfactor_ > 31)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid value of `max_bcrypt_workfactor` {}, it must be from 4 to 31", max_workfactor_);
+    max_bcrypt_workfactor = max_workfactor_;
+}
+
+int AccessControl::getMaxBcryptWorkfactor() const
+{
+    return max_bcrypt_workfactor;
+}
+
+void AccessControl::checkBcryptWorkfactor(int workfactor_) const
+{
+    const int max_workfactor = max_bcrypt_workfactor;
+    if (workfactor_ > max_workfactor)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The bcrypt work factor {} is greater than the maximum {}. Checking a password costs 2^workfactor iterations; "
+            "the maximum is set by the server setting `max_bcrypt_workfactor`",
+            workfactor_,
+            max_workfactor);
 }
 
 void AccessControl::setEnableUserNameAccessType(bool enable_user_name_access_type_)
