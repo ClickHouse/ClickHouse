@@ -122,6 +122,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
+#include <Interpreters/ExpandedASTBudget.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -2840,6 +2841,20 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
         visitor.visit(*create.columns_list);
+    }
+
+    /// The table TTL is analyzed without the session database when the table is created, loaded and merged,
+    /// so a table name in its expressions and `WHERE`, e.g. `DELETE WHERE v IN t`, is stored qualified, as in
+    /// the columns. A replayed definition is left as stored: a bare name in it was resolved against the server
+    /// default database, not against the database of whoever replays it.
+    if (create.storage && create.storage->ttl_table && isFreshTableDefinition(mode, create.attach_short_syntax))
+    {
+        ASTPtr ttl_table = create.storage->ttl_table->ptr();
+        /// Expand CTEs before filling the default database, otherwise a CTE name is qualified as if it were a table.
+        ExpandedASTBudget expansion_budget(getContext()->getSettingsRef()[Setting::max_expanded_ast_elements], *ttl_table);
+        ApplyWithSubqueryVisitor::visit(ttl_table, getContext(), expansion_budget);
+        AddDefaultDatabaseVisitor visitor(getContext(), current_database);
+        visitor.visit(ttl_table);
     }
 
     // substitute possible UDFs with their definitions
