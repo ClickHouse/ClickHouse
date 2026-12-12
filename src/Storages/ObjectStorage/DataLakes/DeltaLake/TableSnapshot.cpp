@@ -236,10 +236,7 @@ public:
         if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR)
             return false;
         const auto & msg = e.message();
-        const bool stale_credentials_error =
-            msg.contains("ExpiredToken")
-            || msg.contains("InvalidToken")
-            || msg.contains("TokenRefreshRequired");
+        const bool stale_credentials_error = KernelUtils::isStaleCredentialsError(msg);
         if (!stale_credentials_error)
             return false;
 
@@ -737,10 +734,9 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStats() const
     {
         if (!tryRefreshAfterStaleTokenError(e, pre_fingerprint, "stats scan"))
             throw;
-        /// Invalidate the cached engine so `initOrUpdateSnapshot` rebuilds with the
-        /// freshened credentials, then re-run the stats scan against the new engine.
-        kernel_snapshot_state.reset();
-        initOrUpdateSnapshot();
+        /// Rebuild the cached engine with the freshened credentials at the already resolved version,
+        /// then re-run the stats scan against the new engine.
+        initOrUpdateSnapshot(/* force_rebuild */ true);
         snapshot_stats = getSnapshotStatsImpl();
     }
     LOG_TEST(
@@ -889,10 +885,7 @@ bool TableSnapshot::tryRefreshAfterStaleTokenError(
     if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR)
         return false;
     const auto & msg = e.message();
-    const bool stale_credentials_error =
-        msg.contains("ExpiredToken")
-        || msg.contains("InvalidToken")
-        || msg.contains("TokenRefreshRequired");
+    const bool stale_credentials_error = KernelUtils::isStaleCredentialsError(msg);
     if (!stale_credentials_error)
         return false;
 
@@ -910,11 +903,11 @@ bool TableSnapshot::tryRefreshAfterStaleTokenError(
     return true;
 }
 
-void TableSnapshot::initOrUpdateSnapshot() const
+void TableSnapshot::initOrUpdateSnapshot(bool force_rebuild) const
 {
     /// Rebuild when credentials rotate so the engine never outlives its embedded STS token.
     const auto current_credentials_fingerprint = helper->getCredentialsFingerprint();
-    if (kernel_snapshot_state && current_credentials_fingerprint == kernel_state_credentials_fingerprint)
+    if (!force_rebuild && kernel_snapshot_state && current_credentials_fingerprint == kernel_state_credentials_fingerprint)
         return;
 
     /// Pin rebuilds to the already-resolved version so cached latest snapshots don't drift.
@@ -928,6 +921,8 @@ void TableSnapshot::initOrUpdateSnapshot() const
         log, "{}",
         kernel_snapshot_state ? "Rebuilding kernel snapshot state (credentials rotated)" : "Initializing snapshot");
 
+    /// Taken before each build, so credentials published while the engine is built cause another rebuild.
+    auto build_credentials_fingerprint = current_credentials_fingerprint;
     try
     {
         kernel_snapshot_state = std::make_shared<KernelSnapshotState>(*helper, version_to_build);
@@ -936,9 +931,10 @@ void TableSnapshot::initOrUpdateSnapshot() const
     {
         if (!tryRefreshAfterStaleTokenError(e, current_credentials_fingerprint, "snapshot init"))
             throw;
+        build_credentials_fingerprint = helper->getCredentialsFingerprint();
         kernel_snapshot_state = std::make_shared<KernelSnapshotState>(*helper, version_to_build);
     }
-    kernel_state_credentials_fingerprint = helper->getCredentialsFingerprint();
+    kernel_state_credentials_fingerprint = build_credentials_fingerprint;
 
     LOG_TRACE(
         log, "Initialized snapshot. Snapshot version: {}",

@@ -48,7 +48,8 @@ public:
         const AzureBlobStorage::ConnectionParams & connection_params_,
         const String & object_namespace_,
         const String & description_,
-        const String & common_key_prefix_);
+        const String & common_key_prefix_,
+        AzureBlobStorage::ConnectionParamsRefreshCallback credentials_refresh_callback_ = {});
 
     void listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const override;
 
@@ -75,7 +76,7 @@ public:
     bool exists(const StoredObject & object) const override;
 
     /// Callers obtain tokens from it directly, bypassing the client, so a restricted server identity is never handed out.
-    AzureBlobStorage::AuthMethod getAzureBlobStorageAuthMethod() const override { return connection_params.get()->getPermittedAuthMethod(); }
+    AzureBlobStorage::AuthMethod getAzureBlobStorageAuthMethod() const override { return connection_params->get()->getPermittedAuthMethod(); }
 
     std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
         const StoredObject & object,
@@ -152,11 +153,14 @@ public:
 
     std::shared_ptr<const AzureBlobStorage::RequestSettings> getSettings() const  { return settings.get(); }
     std::shared_ptr<const AzureBlobStorage::ContainerClient> getAzureBlobStorageClient() const override { return client.get(); }
-    std::shared_ptr<const AzureBlobStorage::ConnectionParams> getAzureBlobStorageConnectionParams() const override { return connection_params.get(); }
+    std::shared_ptr<const AzureBlobStorage::ConnectionParams> getAzureBlobStorageConnectionParams() const override { return connection_params->get(); }
 
     bool isReadOnly() const override { return settings.get()->read_only; }
 
     bool supportParallelWrite() const override { return true; }
+
+    bool tryRefreshCredentialsViaCallback() override;
+    bool hasCredentialsRefreshCallback() const override { return static_cast<bool>(credentials_refresh_callback); }
 
     /// A block blob becomes visible only on the commit of its block list. The `ADLS Gen2` (OneLake) path creates
     /// the destination file first and then appends to it, which is not atomic.
@@ -164,7 +168,7 @@ public:
 
     AzureBlobStorage::ConnectionParams getConnectionParameters() const
     {
-        return *connection_params.get();
+        return *connection_params->get();
     }
 
     ObjectStoragePtr cloneImpl() const override;
@@ -183,17 +187,23 @@ private:
         BlobStorageLogWriterPtr blob_storage_log,
         StoredObjects * successful_objects = nullptr);
 
+    /// Advances `rest_objects` past each fully-deleted batch, so a caller can resume after refreshing credentials.
     void removeObjectsBatchIfExists(
-        const StoredObjects & objects,
+        StoredObjectsSpan & rest_objects,
         const std::shared_ptr<const AzureBlobStorage::ContainerClient> & client_ptr,
         BlobStorageLogWriterPtr blob_storage_log,
         StoredObjects * successful_objects = nullptr);
 
     std::unique_ptr<Azure::Storage::Files::DataLake::DataLakeFileClient> buildDataLakeFileClient(const String & blob_path) const;
 
+    bool tryRefreshClient(const Azure::Core::RequestFailedException & e) const;
+
+    std::optional<Azure::Storage::Files::DataLake::DataLakeFileClient>
+    tryRefreshDataLakeFileClient(const Azure::Core::RequestFailedException & e, const String & blob_path) const;
+
     const String name;
     /// client used to access the files in the Blob Storage cloud
-    MultiVersion<AzureBlobStorage::ContainerClient> client;
+    mutable MultiVersion<AzureBlobStorage::ContainerClient> client;
     MultiVersion<AzureBlobStorage::RequestSettings> settings;
     /// Republished with the client when `applyNewSettings` rebuilds it from the configuration. `cloneImpl` and
     /// `getClientAndNamespace` read both under `client_inputs_mutex`; other readers can pair the new location with the
@@ -206,7 +216,8 @@ private:
     /// The parameters the current `client` was built from (the auth method included). Swapped
     /// together with the client by `applyNewSettings`, so the ADLS paths, which build a client
     /// per request from these parameters, never diverge from the rebuilt blob client.
-    MultiVersion<AzureBlobStorage::ConnectionParams> connection_params;
+    /// Shared with the credentials refreshers of the buffers, which publish the refreshed parameters here.
+    const std::shared_ptr<MultiVersion<AzureBlobStorage::ConnectionParams>> connection_params;
 
     /// What the container client was built from by `applyNewSettings`: the endpoint, the credentials and the
     /// SDK retry options. Compared on the next `applyNewSettings` to skip a needless client rebuild. Empty until
@@ -223,6 +234,8 @@ private:
     };
     mutable std::mutex client_inputs_mutex;
     std::optional<ClientInputs> client_inputs TSA_GUARDED_BY(client_inputs_mutex);
+
+    const AzureBlobStorage::ConnectionParamsRefreshCallback credentials_refresh_callback;
 
     LoggerPtr log;
 };
