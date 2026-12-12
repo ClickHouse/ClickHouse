@@ -881,7 +881,8 @@ public:
             columns.reserve(arguments.size());
             for (const auto & type : arguments)
                 columns.emplace_back(nullptr, type, String{});
-            return Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(columns));
+            return Impl<DummyJSONParser>::getReturnType(
+                Name::name, createBlockWithNestedColumns(removeLowCardinalityFromArguments(columns)));
         }
     }
 

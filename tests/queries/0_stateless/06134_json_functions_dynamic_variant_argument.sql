@@ -239,5 +239,12 @@ SELECT
     JSONExtractKeysAndValues('{"a":1}'::Variant(String, UInt64), 'Int64'::LowCardinality(String));
 SELECT JSONExtract(CAST(NULL, 'Dynamic'), 'a', 'NoSuchType'::LowCardinality(String)); -- { serverError UNKNOWN_TYPE }
 
+-- So are `LowCardinality(Nullable(String))` options of the leaf functions.
+SELECT
+    JSONExtractLeafValues('{"a":1,"b":2}'::Dynamic, 'b'::LowCardinality(Nullable(String))) AS d, toTypeName(d),
+    JSONExtractLeafValues('{"a":1,"b":2}'::Variant(String, UInt64), 'b'::LowCardinality(Nullable(String))),
+    JSONExtractLeafPathsAndValues('{"a":[1,2]}'::Dynamic, ''::LowCardinality(Nullable(String)), 'string'::LowCardinality(Nullable(String))),
+    JSONExtractLeafPathsAndValues('{"a":[1,2]}', ''::LowCardinality(Nullable(String)), 'string'::LowCardinality(Nullable(String)));
+
 -- Only the document goes through the adaptors: a `Dynamic` key is rejected as before.
 SELECT JSONExtractInt('{"a":1}'::Variant(String, UInt64), 'a'::Dynamic); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
