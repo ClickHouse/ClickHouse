@@ -5571,37 +5571,50 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
     }
 }
 
-/// The chunks of the column of the row group in the cache, empty unless all of them are there.
-/// `dictionary_size`, if asked for, is the number of values in the largest of the dictionaries that the chunks are
-/// encoded with in the file, or 0 if a chunk is encoded without one, see `ColumnsCacheEntry::dictionary_size`.
-static VectorWithMemoryTracking<ColumnPtr> getCachedColumnChunks(
-    ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group, size_t * dictionary_size = nullptr)
+/// The entries of the chunks of the column of the row group in the cache, empty unless all of them are there.
+/// `without_access` is for a caller that looks at the entries to decide whether to take them: their priorities in
+/// the cache are not touched, see `ColumnsCache::getManyWithoutAccess`.
+static std::vector<ColumnsCache::MappedPtr> getCachedColumnChunkEntries( // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ColumnsCache::getMany` returns std::vector
+    ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group, bool without_access)
 {
     const size_t num_rows = size_t(row_group.meta->num_rows);
     const size_t num_chunks = (num_rows + Reader::COLUMNS_CACHE_CHUNK_ROWS - 1) / Reader::COLUMNS_CACHE_CHUNK_ROWS;
+    if (num_chunks > Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP)
+        return {};
     const size_t first_stripe = row_group.row_group_idx * Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP;
-    auto entries = num_chunks <= Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP
-        ? cache.getMany(identity, first_stripe, first_stripe + num_chunks)
-        : std::vector<ColumnsCache::MappedPtr>{}; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ColumnsCache::getMany` returns std::vector
-    bool all_chunks = !entries.empty();
-    for (size_t chunk = 0; chunk < entries.size() && all_chunks; ++chunk)
-        all_chunks = entries[chunk] && entries[chunk]->rows == std::min(Reader::COLUMNS_CACHE_CHUNK_ROWS, num_rows - chunk * Reader::COLUMNS_CACHE_CHUNK_ROWS);
+    auto entries = without_access
+        ? cache.getManyWithoutAccess(identity, first_stripe, first_stripe + num_chunks)
+        : cache.getMany(identity, first_stripe, first_stripe + num_chunks);
+    for (size_t chunk = 0; chunk < entries.size(); ++chunk)
+        if (!entries[chunk] || entries[chunk]->rows != std::min(Reader::COLUMNS_CACHE_CHUNK_ROWS, num_rows - chunk * Reader::COLUMNS_CACHE_CHUNK_ROWS))
+            return {};
+    return entries;
+}
 
+/// The chunks of the column of the row group in the cache, empty unless all of them are there.
+static VectorWithMemoryTracking<ColumnPtr> getCachedColumnChunks(ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group)
+{
+    const auto entries = getCachedColumnChunkEntries(cache, identity, row_group, /*without_access=*/ false);
     VectorWithMemoryTracking<ColumnPtr> chunks;
-    if (!all_chunks)
-        return chunks;
     chunks.reserve(entries.size());
-    size_t max_dictionary_size = 0;
-    bool all_chunks_have_dictionary = true;
     for (const auto & entry : entries)
-    {
         chunks.push_back(entry->column);
-        all_chunks_have_dictionary = all_chunks_have_dictionary && entry->dictionary_size != 0;
+    return chunks;
+}
+
+/// The number of values in the largest of the dictionaries that the chunks of the column of the row group in the
+/// cache are encoded with in the file, see `ColumnsCacheEntry::dictionary_size`. It is 0 if the chunks are not all
+/// in the cache, or if one of them is encoded without a dictionary. The entries are not touched.
+static size_t getCachedColumnDictionarySize(ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group)
+{
+    size_t max_dictionary_size = 0;
+    for (const auto & entry : getCachedColumnChunkEntries(cache, identity, row_group, /*without_access=*/ true))
+    {
+        if (entry->dictionary_size == 0)
+            return 0;
         max_dictionary_size = std::max(max_dictionary_size, entry->dictionary_size);
     }
-    if (dictionary_size)
-        *dictionary_size = all_chunks_have_dictionary ? max_dictionary_size : 0;
-    return chunks;
+    return max_dictionary_size;
 }
 
 void Reader::serveFromColumnsCache(RowGroup & row_group, size_t idx_in_output_block, VectorWithMemoryTracking<ColumnPtr> chunks)
@@ -5718,9 +5731,6 @@ void Reader::initColumnsCache()
             /// from the file anyway.
             if (cache_options.enable_reads)
             {
-                size_t dictionary_size = 0;
-                auto chunks = getCachedColumnChunks(cache, identity, row_group, &dictionary_size);
-
                 /// The last step of PREWHERE runs once per value of the dictionary on a chunk decoded from the file as
                 /// the dictionary and the indexes into it, and once per row on an entry of the cache, which holds the
                 /// value of every row. With a small dictionary the former costs less: by times for a step that is not
@@ -5729,13 +5739,20 @@ void Reader::initColumnsCache()
                 /// without the cache, and it is neither a hit nor a miss. With a larger dictionary a cheap step is
                 /// faster over the entries (2 times with 16384 values), and they are taken.
                 /// The step is not run in a row group that its condition passes as a whole.
-                if (!chunks.empty() && dictionary_size != 0 && idx == dictionary_step_column_idx
+                /// The entries are looked at without an access: a query that leaves them in the cache unread must
+                /// neither keep them from eviction nor make them look used.
+                if (idx == dictionary_step_column_idx
                     && !(row_group.filter_passes_all_rows && steps.back().is_query_filter)
-                    && !row_group.columns[info.primitive_start].need_null_map
-                    && dictionary_size * COLUMNS_CACHE_MIN_ROWS_PER_DICTIONARY_VALUE
-                        <= std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(row_group.meta->num_rows)))
-                    continue;
+                    && !row_group.columns[info.primitive_start].need_null_map)
+                {
+                    const size_t dictionary_size = getCachedColumnDictionarySize(cache, identity, row_group);
+                    if (dictionary_size != 0
+                        && dictionary_size * COLUMNS_CACHE_MIN_ROWS_PER_DICTIONARY_VALUE
+                            <= std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(row_group.meta->num_rows)))
+                        continue;
+                }
 
+                auto chunks = getCachedColumnChunks(cache, identity, row_group);
                 if (!chunks.empty())
                 {
                     serveFromColumnsCache(row_group, idx, std::move(chunks));

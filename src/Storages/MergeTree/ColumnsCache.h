@@ -235,6 +235,11 @@ public:
     /// Does not update hit/miss profile events; the reader counts them per granule it reads.
     std::vector<MappedPtr> getMany(const UInt128 & column_identity, size_t first_stripe, size_t end_stripe);
 
+    /// `getMany` that neither touches the priorities of the entries nor marks them as used: for a reader that
+    /// looks at the entries to decide whether to read the column from the cache, and calls `getMany` if it does.
+    /// An entry that such a reader leaves alone must not stay in the cache because of it.
+    std::vector<MappedPtr> getManyWithoutAccess(const UInt128 & column_identity, size_t first_stripe, size_t end_stripe) const;
+
     /// Insert the entries of several stripes. The key of every entry is `entry->key`.
     ///
     /// An entry that holds a part of a stripe is merged with the entry the cache holds for the

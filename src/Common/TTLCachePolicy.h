@@ -219,6 +219,12 @@ public:
         return cache.count(key) != 0;
     }
 
+    [[nodiscard]] MappedPtr getWithoutAccess(const Key & key) const override
+    {
+        auto it = cache.find(key);
+        return it == cache.end() ? MappedPtr{} : it->second.mapped;
+    }
+
     std::optional<KeyMapped> getWithKey(const Key & key) override
     {
         auto it = cache.find(key);
