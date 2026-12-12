@@ -24,6 +24,10 @@ struct RelationStatsOptions
     /// The output columns whose statistics are used, null for all of them. A `MergeTree` read loads the statistics only of
     /// these and of the columns of its conditions, and the estimated rows are the same. Other reads ignore it.
     const NameSet * required_columns = nullptr;
+    /// Only `ColumnStats::avg_bytes` of `required_columns` is used, of a relation estimated before for the same plan. A `MergeTree`
+    /// read then loads the statistics of these columns only, without those of its conditions, and under a throwing read limit
+    /// takes the analysis of that estimate instead of analyzing again; the estimated rows are not meaningful.
+    bool only_avg_bytes = false;
 };
 
 /// Estimate the number of rows and per-column statistics of the relation produced by the subtree

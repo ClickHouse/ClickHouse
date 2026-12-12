@@ -622,9 +622,15 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                 /// At this stage, however, later planning may make the executed read exempt from those
                 /// limits. In that case use an estimation-only analysis; execution will analyze again
                 /// after its final read mode is known.
-                analyzed_result = reading->hasThrowingReadRowLimit()
-                    ? reading->selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true)
-                    : reading->selectRangesToRead();
+                if (reading->hasThrowingReadRowLimit())
+                {
+                    if (options.only_avg_bytes)
+                        analyzed_result = reading->getAnalyzedResultForEstimation();
+                    if (!analyzed_result)
+                        analyzed_result = reading->selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true);
+                }
+                else
+                    analyzed_result = reading->selectRangesToRead();
             }
         }
 
@@ -695,19 +701,31 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
             if (options.required_columns)
             {
                 NameSet condition_columns;
-                collectNodeNames(plan_time_filter, condition_columns);
-                collectNodeNames(prewhere_node, condition_columns);
+                if (!options.only_avg_bytes)
+                {
+                    collectNodeNames(plan_time_filter, condition_columns);
+                    collectNodeNames(prewhere_node, condition_columns);
+                }
                 for (const auto & column : read_columns)
                     if (options.required_columns->contains(column) || condition_columns.contains(column))
                         statistics_columns.push_back(column);
             }
 
+            ConditionSelectivityEstimatorPtr estimator;
             /// An empty list would load the statistics of every column of a part.
-            auto estimator
-                = reading->getConditionSelectivityEstimator(statistics_columns.empty() ? read_columns : statistics_columns, analyzed_result);
-            /// Without statistics of these columns, those of the other read columns still give the estimate of the rows.
-            if (!estimator && !statistics_columns.empty() && statistics_columns.size() < read_columns.size())
+            if (!statistics_columns.empty())
+                estimator = reading->getConditionSelectivityEstimator(statistics_columns, analyzed_result);
+            else if (!options.only_avg_bytes)
                 estimator = reading->getConditionSelectivityEstimator(read_columns, analyzed_result);
+            /// Without statistics of these columns, those of the other read columns still give the estimate of the rows.
+            if (!estimator && !options.only_avg_bytes && !statistics_columns.empty() && statistics_columns.size() < read_columns.size())
+                estimator = reading->getConditionSelectivityEstimator(read_columns, analyzed_result);
+            if (!estimator && options.only_avg_bytes)
+                return RelationStats{
+                    .estimated_rows = {},
+                    .table_name = table_display_name,
+                    .imprecise_estimate = true,
+                    .source = RowEstimateSource::NoStatistics};
 
             if (estimator)
             {

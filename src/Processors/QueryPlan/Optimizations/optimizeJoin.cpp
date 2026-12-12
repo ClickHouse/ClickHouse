@@ -1381,7 +1381,9 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                     string_column_stats->second = estimateReadRowsCount(
                         *input_nodes[relation],
                         RelationStatsOptions{
-                            .find_single_node_read = &optimization_settings.find_single_node_read, .required_columns = &missing_columns})
+                            .find_single_node_read = &optimization_settings.find_single_node_read,
+                            .required_columns = &missing_columns,
+                            .only_avg_bytes = true})
                         .column_stats;
             }
             for (const auto & [name, stats] : string_column_stats->second)

@@ -11,3 +11,7 @@ build_side_no_row_store	2
 not_reordered	8
 renamed_key	10
 keys_without_statistics	2
+build_side_filter	11
+read_limit	10
+read_limit_no_row_store	2
+1	1

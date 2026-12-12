@@ -90,12 +90,32 @@ FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join
 SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETTINGS log_comment = 'used_columns_warmup';
 SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETTINGS log_comment = 'used_columns_keys_without_statistics';
 
+-- A filtered right side: 1 part of `big` x `k` + 1 part of `wide_small` x (`k`, `n1` of the filter) + its 8 `String` columns.
+SELECT * FROM big JOIN wide_small ON big.k = wide_small.k WHERE wide_small.n1 > 5 FORMAT Null SETTINGS optimize_move_to_prewhere = 0, log_comment = 'used_columns_warmup';
+SELECT * FROM big JOIN wide_small ON big.k = wide_small.k WHERE wide_small.n1 > 5 FORMAT Null SETTINGS optimize_move_to_prewhere = 0, log_comment = 'used_columns_build_side_filter';
+
+-- Under a throwing read limit, the same as without it: 10 with the row store, 2 without.
+SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', log_comment = 'used_columns_warmup';
+SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', log_comment = 'used_columns_read_limit';
+SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', enable_hash_join_row_store = 0, log_comment = 'used_columns_warmup';
+SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', enable_hash_join_row_store = 0, log_comment = 'used_columns_read_limit_no_row_store';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT replaceOne(log_comment, 'used_columns_', ''), ProfileEvents['StatisticsCacheHits'] + ProfileEvents['StatisticsCacheMisses']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'used_columns_%' AND log_comment != 'used_columns_warmup'
 ORDER BY event_time_microseconds;
+
+-- The widths of the right side reuse the analysis of its first estimate under a throwing read limit.
+SELECT
+    sumIf(ProfileEvents['IndexAnalysisRounds'], log_comment = 'used_columns_read_limit')
+        = sumIf(ProfileEvents['IndexAnalysisRounds'], log_comment = 'used_columns_read_limit_no_row_store'),
+    sumIf(ProfileEvents['StatisticsCacheHits'] + ProfileEvents['StatisticsCacheMisses'], log_comment = 'used_columns_read_limit')
+        > sumIf(ProfileEvents['StatisticsCacheHits'] + ProfileEvents['StatisticsCacheMisses'], log_comment = 'used_columns_read_limit_no_row_store')
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+    AND log_comment IN ('used_columns_read_limit', 'used_columns_read_limit_no_row_store');
 
 DROP TABLE wide;
 DROP TABLE wide_small;
