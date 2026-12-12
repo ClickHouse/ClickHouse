@@ -287,6 +287,8 @@ struct JoinAlgorithmParams
     bool sender_estimated_small_right_side = false;
     /// This host added a runtime filter that passes mostly the left rows which match. See `tryAddJoinRuntimeFilter`.
     bool runtime_filter_keeps_matching_rows = false;
+    /// See `HashJoinStatsCollectingParams::query_build`.
+    UInt64 query_hash_table_key_hash = 0;
 
     explicit JoinAlgorithmParams(const Context & context);
 

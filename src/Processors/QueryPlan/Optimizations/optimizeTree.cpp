@@ -11,6 +11,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Optimizer.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -405,10 +406,22 @@ void optimizeTreeSecondPass(
     /// Join runtime filters are registered and found in the lookup of the thread's query context, so they need a query.
     const bool add_join_runtime_filters = optimization_settings.enable_join_runtime_filters && CurrentThread::tryGetQueryContext();
     bool join_runtime_filters_were_added = false;
+    /// Taken before reordering, from the topmost join: its tree builds every runtime filter that can reach the inputs of its joins.
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> join_tree_query_keys;
+    const auto join_tree_query_key = [&](const QueryPlan::Node & node) -> UInt64
+    {
+        const auto * join_step = typeid_cast<const JoinStepLogical *>(node.step.get());
+        if (!join_step || !optimization_settings.collect_hash_table_stats_during_joins)
+            return 0;
+        for (size_t i = stack.size() - 1; i > 0; --i)
+            if (auto it = join_tree_query_keys.find(stack[i - 1].node); it != join_tree_query_keys.end())
+                return join_tree_query_keys[&node] = it->second;
+        return join_tree_query_keys[&node] = join_step->isOptimized() ? 0 : calculateJoinTreeQueryKey(node);
+    };
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
-            optimizeJoinLogical(frame_node, nodes, optimization_settings);
+            optimizeJoinLogical(frame_node, nodes, optimization_settings, join_tree_query_key(frame_node));
             optimizeJoinLegacy(frame_node, nodes, optimization_settings);
             useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
             markJoinInputsSortedByKey(frame_node);

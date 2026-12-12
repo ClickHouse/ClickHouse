@@ -1018,6 +1018,8 @@ Block HashJoin::prepareRightBlock(const Block & block) const
 
 bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */, JoinBuildContext context)
 {
+    markBuildStarted();
+
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Join data was released");
 
@@ -1603,6 +1605,20 @@ void HashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
 
 HashJoin::~HashJoin()
 {
+    /// Before the check below: a wrapper that switches to another algorithm releases `data` first.
+    if (stats_collecting_params.query_build.isCollectionAndUseEnabled()
+        && (build_started.load(std::memory_order_relaxed) || build_phase_finished))
+    {
+        try
+        {
+            getHashTablesStatistics<HashJoinEntry>().remove(stats_collecting_params.query_build);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
+    }
+
     if (!data)
     {
         LOG_TEST(log, "{}Join data has been already released", instance_log_id);
