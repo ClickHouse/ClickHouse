@@ -86,13 +86,17 @@ template <> struct FunctionUnaryArithmeticMonotonicity<NameBitCount>
 
 REGISTER_FUNCTION(BitCount)
 {
-    FunctionDocumentation::Description description = "Calculates the number of bits set to one in the binary representation of a number.";
+    FunctionDocumentation::Description description = "Calculates the number of bits set to one in the binary representation of a number, or in all bytes of a `String` or `FixedString` value.";
     FunctionDocumentation::Syntax syntax = "bitCount(x)";
     FunctionDocumentation::Arguments arguments = {
-        {"x", "An integer or float value.", {"(U)Int*", "Float*"}},
+        {"x", "An integer, float, `String` or `FixedString` value.", {"(U)Int*", "Float*", "String", "FixedString"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {R"(
-Returns the number of bits set to one in `x`. [`UInt8`](/reference/data-types/int-uint).
+Returns the number of bits set to one in `x`:
+- [`UInt8`](/reference/data-types/int-uint) for a float or an integer of up to 128 bits.
+- [`UInt16`](/reference/data-types/int-uint) for a 256-bit or 512-bit integer.
+- [`UInt64`](/reference/data-types/int-uint) for a `String`.
+- [`UInt16`](/reference/data-types/int-uint) for a `FixedString(N)` with `N` up to 8191, and [`UInt32`](/reference/data-types/int-uint) for a larger `N` (since version 26.12; earlier versions return `UInt16` for every `N`).
 
 <Note>
 The function does not convert the input value to a larger type ([sign extension](https://en.wikipedia.org/wiki/Sign_extension)).
