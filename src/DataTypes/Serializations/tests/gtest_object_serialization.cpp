@@ -55,6 +55,13 @@ namespace DB::ErrorCodes
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int QUERY_WAS_CANCELLED;
     extern const int NETWORK_ERROR;
+    extern const int TIMEOUT_EXCEEDED;
+}
+
+namespace DB::Setting
+{
+    extern const SettingsSeconds max_execution_time;
+    extern const SettingsOverflowMode timeout_overflow_mode;
 }
 
 TEST(ObjectSerialization, FieldBinarySerialization)
@@ -452,12 +459,11 @@ struct CancellableQueryFixture
     QueryStatusPtr query_status;
     ThreadGroupPtr thread_group;
 
-    CancellableQueryFixture()
+    explicit CancellableQueryFixture(const Settings & settings = {})
     {
         query_context = Context::createCopy(getContext().context);
         ClientInfo client_info;
         client_info.current_query_id = "gtest_prefix_read_cancellation";
-        Settings settings;
         query_status = std::make_shared<QueryStatus>(
             query_context,
             "SELECT 1",
@@ -1901,4 +1907,31 @@ TEST(ObjectSerialization, PrefixFanOutPrefersReadFailureOverCancellation)
         ASSERT_TRUE(result.threw) << "the stream that fails with a plain query cancellation was read successfully";
         ASSERT_EQ(result.code, ErrorCodes::QUERY_WAS_CANCELLED) << "unexpected failure code " << result.code;
     });
+}
+
+/// Past `max_execution_time` with `timeout_overflow_mode = 'break'` a query is neither killed nor throws
+/// for its limit, so a `TIMEOUT_EXCEEDED` raised inside it, e.g. by a lock wait, is not a cancellation.
+TEST(ObjectSerialization, TimeoutIsQueryCancellationOnlyWhenTheQueryThrowsForItsLimit)
+{
+    const auto timeout = std::make_exception_ptr(Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded"));
+    for (const auto mode : {OverflowMode::THROW, OverflowMode::BREAK})
+    {
+        runInFreshThread([&]
+        {
+            ThreadStatus thread_status;
+            Settings settings;
+            settings[Setting::max_execution_time] = Poco::Timespan(0, 1000);
+            settings[Setting::timeout_overflow_mode] = mode;
+            CancellableQueryFixture query(settings);
+
+            while (query.query_status->checkTimeLimitSoft())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+            ASSERT_EQ(isQueryCancellation(timeout), mode == OverflowMode::THROW)
+                << "timeout_overflow_mode = " << (mode == OverflowMode::THROW ? "throw" : "break");
+
+            query.cancel();
+            ASSERT_TRUE(isQueryCancellation(timeout)) << "a killed query's timeout is not a cancellation";
+        });
+    }
 }

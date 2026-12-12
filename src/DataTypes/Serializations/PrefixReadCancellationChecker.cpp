@@ -60,7 +60,8 @@ bool isPrefixReadCancelled(std::exception_ptr exception_ptr)
 }
 
 /// True when the current query has been killed (including by the watchdog for `max_execution_time`)
-/// or has run past `max_execution_time`.
+/// or has run past `max_execution_time` with `timeout_overflow_mode = 'throw'`. With `'break'` such a
+/// query is neither killed nor throws for its limit.
 static bool isCurrentQueryKilledOrTimedOut()
 {
     if (!CurrentThread::isInitialized())
@@ -71,7 +72,8 @@ static bool isCurrentQueryKilledOrTimedOut()
 
     if (auto query_context = CurrentThread::tryGetQueryContext())
         if (auto query_status = query_context->getProcessListElementSafe())
-            return !query_status->checkTimeLimitSoft();
+            return query_status->isKilled()
+                || (query_status->getTimeoutOverflowMode() == OverflowMode::THROW && !query_status->checkTimeLimitSoft());
 
     return false;
 }
@@ -84,7 +86,7 @@ static bool isCurrentQueryKilledOrTimedOut()
 ///
 /// `TIMEOUT_EXCEEDED` is not specific to the query's own limit: e.g. `ReadWriteBufferFromHTTP` throws it
 /// when a single request misses its deadline, and lock and coordination waits throw it as well. So it
-/// counts as a cancellation only while the current query is actually killed or past its time limit.
+/// counts as a cancellation only while `isCurrentQueryKilledOrTimedOut` holds.
 bool isQueryCancellation(std::exception_ptr exception_ptr)
 {
     try
