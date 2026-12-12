@@ -40,6 +40,10 @@
 #include <Parsers/ExpressionOperatorPrettyLookup.h>
 
 #include <fmt/core.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 using namespace std::literals;
 
@@ -1013,7 +1017,7 @@ protected:
         return false;
     }
 
-    std::vector<Operator> operators;
+    VectorWithMemoryTracking<Operator> operators;
     ASTs operands;
     ASTs elements;
     bool finished = false;
@@ -1100,8 +1104,8 @@ static void highlightRegexps(const ASTPtr & node, Expected & expected, size_t de
 
 struct ParserExpressionImpl
 {
-    static const std::vector<std::pair<std::string_view, Operator>> operators_table;
-    static const std::vector<std::pair<std::string_view, Operator>> unary_operators_table;
+    static const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> operators_table;
+    static const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> unary_operators_table;
 
     static const Operator finish_between_operator;
 
@@ -1127,7 +1131,7 @@ struct ParserExpressionImpl
 
     bool parse(std::unique_ptr<Layer> start, IParser::Pos & pos, ASTPtr & node, Expected & expected);
 
-    using Layers = std::vector<std::unique_ptr<Layer>>;
+    using Layers = VectorWithMemoryTracking<std::unique_ptr<Layer>>;
 
     Action tryParseOperand(Layers & layers, IParser::Pos & pos, Expected & expected);
     Action tryParseOperator(Layers & layers, IParser::Pos & pos, Expected & expected);
@@ -2774,7 +2778,7 @@ protected:
 /// combinations. Returns nullopt on failure.
 struct ParsedCompoundInterval
 {
-    std::vector<std::pair<UInt64, IntervalKind>> parts;
+    VectorWithMemoryTracking<std::pair<UInt64, IntervalKind>> parts;
     /// Sign of the whole compound expression (from an optional leading +/- sign).
     bool is_negative = false;
 };
@@ -2794,12 +2798,12 @@ static std::optional<ParsedCompoundInterval> parseCompoundIntervalString(
         char separator_before;
     };
 
-    static const std::vector<KindWithSeparator> year_month_group = {
+    static const VectorWithMemoryTracking<KindWithSeparator> year_month_group = {
         {Kind::Year, 0},
         {Kind::Month, '-'},
     };
 
-    static const std::vector<KindWithSeparator> day_time_group = {
+    static const VectorWithMemoryTracking<KindWithSeparator> day_time_group = {
         {Kind::Day, 0},
         {Kind::Hour, ' '},
         {Kind::Minute, ':'},
@@ -2807,8 +2811,8 @@ static std::optional<ParsedCompoundInterval> parseCompoundIntervalString(
     };
 
     /// Extract the sub-range [from_kind .. to_kind] from a group.
-    auto extract_range = [](const std::vector<KindWithSeparator> & group, Kind from, Kind to)
-        -> std::vector<KindWithSeparator>
+    auto extract_range = [](const VectorWithMemoryTracking<KindWithSeparator> & group, Kind from, Kind to)
+        -> VectorWithMemoryTracking<KindWithSeparator>
     {
         size_t from_idx = group.size();
         size_t to_idx = group.size();
@@ -3622,7 +3626,7 @@ bool ParserExpressionWithOptionalArguments::parseImpl(Pos & pos, ASTPtr & node, 
     return false;
 }
 
-[[clang::no_destroy]] const std::vector<std::pair<std::string_view, Operator>> ParserExpressionImpl::operators_table
+[[clang::no_destroy]] const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> ParserExpressionImpl::operators_table
 {
     {"->",            Operator("lambda",          1,  2, OperatorType::Lambda)},
     {"?",             Operator("",                2,  0, OperatorType::StartIf)},
@@ -3685,7 +3689,7 @@ bool ParserExpressionWithOptionalArguments::parseImpl(Pos & pos, ASTPtr & node, 
     {"::",            Operator(toString(toStringView(Keyword::CAST)),            14, 2, OperatorType::Cast)},
 };
 
-[[clang::no_destroy]] const std::vector<std::pair<std::string_view, Operator>> ParserExpressionImpl::unary_operators_table
+[[clang::no_destroy]] const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> ParserExpressionImpl::unary_operators_table
 {
     {toStringView(Keyword::NOT), Operator("not", 5, 1, OperatorType::Not)},
     {"-", Operator("negate", 13, 1)},
@@ -3696,9 +3700,9 @@ const Operator ParserExpressionImpl::finish_between_operator("", 8, 0, OperatorT
 
 std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(std::string_view function_name)
 {
-    static const std::unordered_map<std::string, ExpressionOperatorPrettyInfo> map = []
+    static const UnorderedMapWithMemoryTracking<std::string, ExpressionOperatorPrettyInfo> map = []
     {
-        std::unordered_map<std::string, ExpressionOperatorPrettyInfo> result;
+        UnorderedMapWithMemoryTracking<std::string, ExpressionOperatorPrettyInfo> result;
 
         auto consider = [&](std::string_view lexeme, const Operator & op)
         {
@@ -3753,7 +3757,7 @@ std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(s
 struct FailedKeywordReadings
 {
     /// Indexed by `is_table_function` of the start layer, which changes how the keyword's operands are parsed.
-    std::array<std::unordered_set<const char *>, 2> positions;
+    std::array<UnorderedSetWithMemoryTracking<const char *>, 2> positions;
 };
 
 static void addFailedKeywordReading(Expected & expected, bool is_table_function, const char * position)
@@ -3854,7 +3858,7 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
 /// sync with the operator documentation for the array quantifier.
 static bool isArrayQuantifierPredicate(std::string_view function_name)
 {
-    static const std::unordered_set<std::string_view> predicates
+    static const UnorderedSetWithMemoryTracking<std::string_view> predicates
     {
         "isDistinctFrom", "isNotDistinctFrom",
         "like", "ilike", "notLike", "notILike",
@@ -4074,7 +4078,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     /// `argument` to find a lambda variable name that does not
                     /// collide with any identifier it references (otherwise the
                     /// lambda parameter would shadow that identifier).
-                    std::unordered_set<String> used_identifiers;
+                    UnorderedSetWithMemoryTracking<String> used_identifiers;
                     std::function<void(const IAST *)> collect_identifiers = [&](const IAST * node)
                     {
                         if (!node)
@@ -4178,6 +4182,20 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         return Action::OPERAND;
     }
 
+    const bool is_array_constructor = isArrayConstructorWithKeyword(pos);
+
+    /// A qualified matcher needs a dot after the first identifier, a function name a dot or `(`. A bare word is one
+    /// identifier, so the next token decides, except in `ARRAY[...]`: only the qualified readings highlight its `ARRAY`.
+    bool maybe_qualified = true;
+    bool maybe_function = true;
+    if (pos->type == TokenType::BareWord && !is_array_constructor)
+    {
+        auto next = pos;
+        ++next;
+        maybe_qualified = next->type == TokenType::Dot;
+        maybe_function = maybe_qualified || next->type == TokenType::OpeningRoundBracket;
+    }
+
     if (ParseDateOperatorExpression(pos, tmp, expected) ||
         ParseTimestampOperatorExpression(pos, tmp, expected) ||
         tuple_literal_parser.parse(pos, tmp, expected) ||
@@ -4185,15 +4203,15 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         number_parser.parse(pos, tmp, expected) ||
         literal_parser.parse(pos, tmp, expected) ||
         asterisk_parser.parse(pos, tmp, expected) ||
-        qualified_asterisk_parser.parse(pos, tmp, expected) ||
+        (maybe_qualified && qualified_asterisk_parser.parse(pos, tmp, expected)) ||
         columns_matcher_parser.parse(pos, tmp, expected) ||
-        qualified_columns_matcher_parser.parse(pos, tmp, expected))
+        (maybe_qualified && qualified_columns_matcher_parser.parse(pos, tmp, expected)))
     {
         layers.back()->pushOperand(std::move(tmp));
     }
     else
     {
-        if (isArrayConstructorWithKeyword(pos))
+        if (is_array_constructor)
         {
             ++pos;
             ++pos;
@@ -4203,7 +4221,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         }
 
         old_pos = pos;
-        if (function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
+        if (maybe_function && function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
         {
             ++pos;
             layers.push_back(getFunctionLayer(tmp, layers.front()->is_table_function, isFirstIdentifier(layers)));
@@ -4541,9 +4559,9 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
     return Action::OPERAND;
 }
 
-std::map<String, Documentation> ParserExpression::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserExpression::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["IN"] =
     {

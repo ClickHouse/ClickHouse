@@ -224,7 +224,8 @@
                 "zh/guides/use-cases/data-warehousing/biglake-catalog"
               ]
             },
-            "zh/guides/use-cases/data-warehousing/support-matrix"
+            "zh/guides/use-cases/data-warehousing/support-matrix",
+            "zh/guides/use-cases/data-warehousing/iceberg-feature-support"
           ]
         },
         {
@@ -234,6 +235,7 @@
             "zh/guides/use-cases/ai-ml/vector-search",
             "zh/guides/use-cases/ai-ml/ai-powered-sql-generation",
             "zh/guides/use-cases/ai-ml/import-langfuse-trace-data",
+            "zh/guides/use-cases/ai-ml/loom",
             {
               "group": "Data exploration",
               "pages": [
