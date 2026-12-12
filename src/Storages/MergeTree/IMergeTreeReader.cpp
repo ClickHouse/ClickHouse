@@ -449,7 +449,14 @@ bool IMergeTreeReader::isStoredInPart(const String & name) const
         return false;
 
     if (!columns_in_part.has(name_in_part))
-        return false;
+    {
+        /// A column the part omits with a frozen default (a marker, see `SerializationInfoByName::MissingColumnInfo`)
+        /// is filled by the reader with the value it had when the part was written, not from its current `DEFAULT`,
+        /// the same as in `fillMissingColumns`, so it counts as stored.
+        const auto * missing = data_part_info_for_read->getSerializationInfos().getMissingColumnInfo(name_in_part);
+        if (!missing || missing->type_name.empty())
+            return false;
+    }
 
     /// See `isColumnDroppedByPendingMutation`.
     if (alter_conversions && !data_part_info_for_read->isProjectionPart()
