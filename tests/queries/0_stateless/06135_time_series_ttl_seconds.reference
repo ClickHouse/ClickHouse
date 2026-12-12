@@ -1,0 +1,19 @@
+-- generated TTL and ttl_only_drop_parts on samples and tags
+samples	toDateTime(bucket) + toIntervalSecond(2595600)	1
+tags	toDateTime(bucket) + toIntervalSecond(2678400)	1
+-- ttl_seconds cannot be altered after CREATE and requires version >= 13
+-- expired parts of both samples and tags are dropped
+samples	2
+tags	2
+-- expired series and expired tags buckets are gone
+long_lived	1
+recent_only	1
+long_lived	[20]
+recent_only	[30]
+-- PromQL sees live buckets and returns nothing in expired windows
+{'__name__':'long_lived','job':'test'}	20
+{'__name__':'recent_only','job':'test'}	30
+0
+-- UInt32 timestamps
+new_u32	[2]
+new_u32

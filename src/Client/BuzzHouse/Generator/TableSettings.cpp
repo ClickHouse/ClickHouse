@@ -1273,6 +1273,7 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
          },
          {},
          false)},
+    {"ttl_seconds", timeSeriesSecondsSetting},
     {"version", CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 11)); }, {}, false)}};
 
 static std::unordered_map<String, CHSetting> mergeTreeColumnSettings
