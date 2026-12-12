@@ -375,6 +375,7 @@ private:
     {
         size_t index; /// position in `converted_requested_columns`
         String name_in_storage; /// the current name of the column
+        bool is_subcolumn; /// a subcolumn was requested, not the whole column
         ColumnPtr default_row; /// one row of the default of the requested column or subcolumn
         bool once_per_block; /// the row is the value of a whole block, the other rows stay empty (see `isOncePerBlockSubcolumn`)
     };
