@@ -83,6 +83,9 @@ public:
         size_t max_block_size,
         size_t num_streams) override;
 
+    bool insertsThroughNestedQuery() const override { return true; }
+    StoragePtr tryGetNestedInsertTarget() const override { return tryGetTargetTable(); }
+
     /// Write to target table
     SinkToStoragePtr write(
         const ASTPtr & query,
@@ -134,8 +137,8 @@ public:
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override { getTargetTable()->checkMutationIsPossible(commands, settings); }
 
-    /// `write` checks the grant on the target table. With asynchronous inserts, the sink is created in a background flush,
-    /// so the check is repeated here, before the data is queued.
+    /// The `INSERT` grant on the target is checked here, and not only in `write`, because the sink of an asynchronous
+    /// insert is created in a background flush, after the query has already reported success to the user.
     void checkInsertIsAllowed(ContextPtr local_context) const override
     {
         getTargetTable(TargetAccess{local_context, AccessType::INSERT})->checkInsertIsAllowed(local_context);

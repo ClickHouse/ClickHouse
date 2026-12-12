@@ -70,6 +70,7 @@
 
 #include <Formats/FormatFactory.h>
 #include <Storages/StorageInput.h>
+#include <Storages/StorageMaterializedView.h>
 
 #include <Access/ContextAccess.h>
 #include <Access/EnabledQuota.h>
@@ -332,6 +333,35 @@ namespace FailPoints
     if (data[7] == 42)
         __builtin_trap();
 #endif
+}
+
+/// Whether an insert into `storage` writes into a table that is chosen only by the write itself, see
+/// `IStorage::choosesNestedInsertTargetOnWrite`: directly, through a chain of tables that forward the inserts
+/// (`Merge`, `Alias`), or through the materialized views that the insert triggers and their target tables.
+/// A chain that is too long is not followed: the insert fails on it anyway.
+static bool insertChoosesTargetOnWrite(const StoragePtr & storage, const ContextPtr & context, size_t depth = 0)
+{
+    static constexpr size_t max_forwarding_depth = 16;
+    if (!storage || depth > max_forwarding_depth)
+        return false;
+
+    if (storage->choosesNestedInsertTargetOnWrite())
+        return true;
+
+    /// Only materialized views write into other tables. Those that cannot be resolved make the insert fail anyway.
+    for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
+    {
+        auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
+        if (const auto * materialized_view = view ? dynamic_cast<const StorageMaterializedView *>(view.get()) : nullptr)
+            if (insertChoosesTargetOnWrite(materialized_view->tryGetTargetTable(), context, depth + 1))
+                return true;
+    }
+
+    if (storage->insertsThroughNestedQuery())
+        return insertChoosesTargetOnWrite(storage->tryGetNestedInsertTarget(), context, depth + 1);
+    if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
+        return insertChoosesTargetOnWrite(materialized_view->tryGetTargetTable(), context, depth + 1);
+    return false;
 }
 
 static void checkASTSizeLimits(const IAST & ast, const Settings & settings)
@@ -3491,6 +3521,9 @@ static BlockIO executeQueryImpl(
                 reason = "asynchronous insert queue is not configured";
             else if (insert_query->returning)
                 reason = "the query has RETURNING";
+            /// The background flush would choose the table again, and could write into a table created after the query.
+            else if (insert_table && insertChoosesTargetOnWrite(insert_table, context))
+                reason = "the table to write is chosen by each insert";
             /// `INSERT ... SELECT` (including `FROM input()`) is routed through
             /// `InterpreterInsertQuery::execute` instead, so it must not reach `pushQueryWithInlinedData`.
             else if (!insert_query->select && insert_query->hasInlinedData())

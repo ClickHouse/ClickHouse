@@ -1,0 +1,5 @@
+--- EXPLAIN PIPELINE does not truncate the file of the target table
+42
+--- materialized_views_ignore_errors applies to an error of the nested INSERT
+2
+1
