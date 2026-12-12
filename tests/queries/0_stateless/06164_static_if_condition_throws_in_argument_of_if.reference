@@ -1,0 +1,11 @@
+-- The query that is executed
+1000	UInt64
+1000	UInt64
+1000	UInt64
+1000	UInt64
+-- The structure of a table created from a query
+-- The structure of a view, of the table function
+-- Without a subquery, an argument with `staticIf` whose condition throws is still allowed to be unreachable
+x	UInt8
+y	UInt16
+42	42
