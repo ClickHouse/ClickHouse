@@ -72,10 +72,8 @@ private:
     void consumeTagsAndSamples(const Block & block);
     void consumeMetricFamilies(const Block & block);
 
-    /// Makes the tags block from the time series marked in `filter` (`num_time_series` of them): the `id` column calculated
-    /// by the id generator, the columns `metric_name` and the columns from the `tags_to_columns` setting (unless
-    /// `fill_columns_from_tags_after_deduplication` is set), `tags`, and `min_time`, `max_time` if the tags table stores them
-    /// (tables of earlier versions).
+    /// Makes the tags block (`id`, `tags`, `min_time`/`max_time` of earlier versions, and the columns filled from the tags unless
+    /// `fill_columns_from_tags_after_deduplication`) from the time series marked in `filter`.
     Block makeTagsBlock(
         IColumn::FilterView filter,
         size_t num_time_series,

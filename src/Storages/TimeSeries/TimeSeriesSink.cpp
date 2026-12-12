@@ -1301,9 +1301,7 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         id_generator = TimeSeriesIDGenerator::getDefault(id_type, time_series_storage.getStorageID());
     id_generator_uses_all_tags = TimeSeriesIDGenerator::usesAllTags(id_generator);
 
-    /// The canonical expression hashes all the tags, and the other columns of the tags table are filled from the tags,
-    /// so the id identifies the whole row and the deduplication cache compares the keys only. A 64-bit hash isn't trusted
-    /// with that: two series with the same such id must keep writing their own tags rows.
+    /// A 128-bit id from the canonical expression determines the whole tags row, so the cache compares the keys only.
     auto canonical_id_generator = TimeSeriesIDGenerator::tryGetDefault(id_type);
     id_identifies_tags_row = canonical_id_generator && !settings.hasMinTimeAndMaxTimeInTagsTable()
         && !WhichDataType(removeLowCardinality(id_type)).isUInt64()

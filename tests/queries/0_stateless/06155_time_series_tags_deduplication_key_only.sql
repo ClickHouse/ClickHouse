@@ -1,12 +1,8 @@
 -- Tags: no-parallel-replicas
--- Tag no-parallel-replicas: the replicas execute the `timeSeriesTags` table function without coordinating
--- with the initiator, so every row is returned once per replica, see https://github.com/ClickHouse/ClickHouse/issues/118130.
+-- Tag no-parallel-replicas: each replica returns the rows of `timeSeriesTags` again, see https://github.com/ClickHouse/ClickHouse/issues/118130.
 
--- The rows written to the tags table with different id generators, the deduplication cache of the tags table, and the columns
--- filled from the tags: `metric_name` and the columns of the `tags_to_columns` setting.
--- The default id generator hashes the tags, so an identifier determines the whole row of the tags table. A custom generator
--- can give two different rows the same identifier, then both of them are written.
--- The inner tags tables use MergeTree, so every written row is counted, and the counts don't depend on background merges.
+-- The rows written to the tags table (MergeTree, so every written row is counted) with the deduplication cache and different
+-- id generators: a custom generator can give two different rows the same id, then both of them are written.
 
 SET allow_experimental_time_series_table = 1;
 
