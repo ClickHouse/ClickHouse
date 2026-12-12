@@ -1,8 +1,12 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Storages/StorageDistributed.h>
 
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRolesInfo.h>
+#include <Access/SettingsProfilesInfo.h>
+#include <Access/User.h>
 
 #include <Databases/IDatabase.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -196,6 +200,7 @@ namespace Setting
     extern const SettingsUInt64 parallel_distributed_insert_select;
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool prefer_global_in_and_join;
+    extern const SettingsBool serialize_query_plan;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsMap additional_table_filters;
@@ -817,13 +822,68 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
     /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
     /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
+    /// A local replica that `SelectStreamFactory::createForShardImpl` queries over TCP instead starts in the default database of
+    /// the session's user, or of the server, unless it gets a serialized plan, which names the table in the current database.
+    const auto & settings = local_context->getSettingsRef();
+    const bool serialized_plan = settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge]
+        && !local_context->canUseOffsetParallelReplicas();
+    const auto session_default_database = [&](const Cluster::Address & replica)
+    {
+        if (serialized_plan)
+            return local_context->getCurrentDatabase();
+        const auto & access_control = local_context->getAccessControl();
+        const String & user_name = replica.cluster_secret.empty() ? replica.user : local_context->getClientInfo().initial_user;
+        auto user_id = access_control.find<User>(user_name);
+        if (auto user = user_id ? access_control.tryRead<User>(*user_id) : nullptr)
+        {
+            if (!user->default_database.empty())
+                return user->default_database;
+            /// `executeQuery` applies a `database` setting from the user's profiles when the user has no default database.
+            auto enabled_roles = access_control.getEnabledRolesInfo(user->granted_roles.findGranted(user->default_roles), {});
+            auto enabled_profiles = access_control.getEnabledSettingsInfo(
+                *user_id, user->settings, enabled_roles->enabled_roles, enabled_roles->settings_from_enabled_roles);
+            String profile_database;
+            for (const auto & change : enabled_profiles->settings)
+                if (change.name == "database")
+                    profile_database = change.value.safeGet<String>();
+            if (!profile_database.empty())
+                return profile_database;
+        }
+        return local_context->getGlobalContext()->getCurrentDatabase();
+    };
+
+    const auto & shards_info = cluster->getShardsInfo();
+    const auto & shards_addresses = cluster->getShardsAddresses();
     NameOrderedSet remote_database_names;
-    if (cluster->getLocalShardCount() > 0)
-        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
-    for (const auto & replicas : cluster->getShardsAddresses())
+    for (size_t shard_index = 0; shard_index < shards_info.size(); ++shard_index)
+    {
+        const Cluster::Addresses no_replicas;
+        const auto & replicas = shard_index < shards_addresses.size() ? shards_addresses[shard_index] : no_replicas;
+        const bool parallel_replicas_enabled = replicas.size() > 1 && local_context->canUseTaskBasedParallelReplicas()
+            && !local_context->isSQLSecurityOverriddenBody();
+        const bool use_local_plan = shards_info[shard_index].isLocal() && settings[Setting::prefer_localhost_replica]
+            && !parallel_replicas_enabled;
+        /// Without the table here, `SelectStreamFactory::createForShardImpl` reads the shard over TCP, this server included.
+        bool local_plan_reads_local_replica = use_local_plan;
+        if (use_local_plan)
+        {
+            const StorageID local_table_id{remote_database.empty() ? local_context->getCurrentDatabase() : remote_database, remote_table};
+            remote_database_names.insert(local_table_id.database_name);
+            local_plan_reads_local_replica = !shards_info[shard_index].hasRemoteConnections()
+                || DatabaseCatalog::instance().isTableExist(local_table_id, local_context);
+        }
         for (const auto & replica : replicas)
-            if (replica.is_this_server && !replica.default_database.empty())
-                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
+        {
+            if (!replica.is_this_server || (replica.is_local && local_plan_reads_local_replica))
+                continue;
+            if (!remote_database.empty())
+                remote_database_names.insert(remote_database);
+            else if (!replica.default_database.empty())
+                remote_database_names.insert(replica.default_database);
+            else
+                remote_database_names.insert(session_default_database(replica));
+        }
+    }
 
     /// `ALIAS` columns cross the same cast, so they are compared too.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
