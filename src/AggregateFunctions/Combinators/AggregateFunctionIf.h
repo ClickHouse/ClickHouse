@@ -138,6 +138,13 @@ public:
             nested_func->addManyDefaults(place, columns, length, arena);
     }
 
+    void addWithInputPresence(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
+    {
+        if (!only_null_condition && assert_cast<const ColumnUInt8 &>(*columns[num_arguments - 1]).getData()[row_num])
+            nested_func->addWithInputPresence(place, columns, row_num, arena, has_input);
+    }
+
     void addBatch(
         size_t row_begin,
         size_t row_end,
@@ -205,6 +212,18 @@ public:
             return;
         }
         nested_func->addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, num_arguments - 1);
+    }
+
+    [[nodiscard]] InputPresenceTracking getInputPresenceTracking() const override
+    {
+        return nested_func->getInputPresenceTracking();
+    }
+
+    void mergeWithInputPresence(
+        AggregateDataPtr place, ConstAggregateDataPtr rhs, Arena * arena,
+        UInt8 & has_input, UInt8 rhs_has_input) const override
+    {
+        nested_func->mergeWithInputPresence(place, rhs, arena, has_input, rhs_has_input);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
@@ -303,6 +322,13 @@ public:
         const Array & params, const AggregateFunctionProperties & properties) const override;
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
+
+    VectorWithMemoryTracking<size_t> getIfArgumentPositions() const override
+    {
+        auto positions = nested_func->getIfArgumentPositions();
+        positions.push_back(num_arguments - 1);
+        return positions;
+    }
 
     /// Only the `Subadditive` bound survives the filtering: a group whose rows all fail the
     /// condition has an untouched nested state, whose value is 0 for the subadditive functions
