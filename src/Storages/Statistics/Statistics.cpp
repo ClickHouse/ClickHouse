@@ -1,6 +1,10 @@
 #include <Storages/Statistics/Statistics.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsNumber.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -56,6 +60,141 @@ bool StatisticsUtils::isSame(const IAggregateFunction & a, const IAggregateFunct
         if (!a_types[i]->equals(*b_types[i]))
             return false;
     return true;
+}
+
+namespace
+{
+
+/// Clears `unused[position]` for every position of a `LowCardinality` dictionary that `indexes` reference. `unused` has
+/// the size of the dictionary and is all 1 on entry. The positions up to `default_position` are the special ones: the
+/// NULL of a `Nullable` dictionary, which is not searched for, and the default value.
+///
+/// The stores are branchless, which is faster than checking whether each position is new when many of them are. After
+/// each block of rows, the regular positions that are still unused are counted, which costs O(dictionary), so a block
+/// has at least as many rows as the dictionary. Once there are none, which takes a few rows for a small dictionary, only
+/// the default value is searched for in the rest of the rows.
+template <typename T>
+void clearUsedPositions(const PaddedPODArray<T> & indexes, size_t default_position, PaddedPODArray<UInt8> & unused)
+{
+    const T * data = indexes.data();
+    const size_t rows = indexes.size();
+    const size_t dictionary_size = unused.size();
+    UInt8 * unused_data = unused.data();
+    const size_t block_size = std::max<size_t>(1024, dictionary_size);
+
+    size_t row = 0;
+    while (row < rows)
+    {
+        const size_t block_end = std::min(rows, row + block_size);
+        for (; row < block_end; ++row)
+            unused_data[data[row]] = 0;
+
+        size_t unused_regular = 0;
+        for (size_t position = default_position + 1; position < dictionary_size; ++position)
+            unused_regular += unused_data[position];
+        if (unused_regular == 0)
+            break;
+    }
+
+    if (unused_data[default_position] && std::find(data + row, data + rows, static_cast<T>(default_position)) != data + rows)
+        unused_data[default_position] = 0;
+}
+
+/// Adds to the state the dictionary values that rows of `column` reference, each once, which is much cheaper than adding
+/// the rows. The whole dictionary cannot be added: a block filtered from a `LowCardinality` column keeps the dictionary of
+/// its source (e.g. in `INSERT ... SELECT ... WHERE` or in a materialized view with a `WHERE`), and a dictionary always
+/// has the default value, whether a row has it or not.
+void addUsedDictionaryValues(
+    const IAggregateFunction & function, AggregateDataPtr place, const ColumnLowCardinality & column, Arena * arena)
+{
+    const IColumnUnique & dictionary = column.getDictionary();
+    const size_t rows = column.size();
+
+    if (dictionary.size() > rows)
+    {
+        /// A dictionary shared between blocks can be much larger than the block: find the used values with work
+        /// proportional to the rows.
+        const ColumnPtr used_values = column.getMinimalDictionary(0, rows);
+        const IColumn * values = used_values.get();
+        function.addBatchSinglePlace(0, values->size(), place, &values, arena);
+        return;
+    }
+
+    auto unused = ColumnUInt8::create(dictionary.size(), static_cast<UInt8>(1));
+    const size_t default_position = dictionary.getNestedTypeDefaultValueIndex();
+    const IColumn & indexes = column.getIndexes();
+    switch (column.getSizeOfIndexType())
+    {
+        case sizeof(UInt8):
+            clearUsedPositions(assert_cast<const ColumnUInt8 &>(indexes).getData(), default_position, unused->getData());
+            break;
+        case sizeof(UInt16):
+            clearUsedPositions(assert_cast<const ColumnUInt16 &>(indexes).getData(), default_position, unused->getData());
+            break;
+        case sizeof(UInt32):
+            clearUsedPositions(assert_cast<const ColumnUInt32 &>(indexes).getData(), default_position, unused->getData());
+            break;
+        case sizeof(UInt64):
+            clearUsedPositions(assert_cast<const ColumnUInt64 &>(indexes).getData(), default_position, unused->getData());
+            break;
+        default:
+            throwUnexpectedLowCardinalityIndexType(column.getSizeOfIndexType());
+    }
+
+    /// The position of NULL is never added: `function` is created for the `Nullable` type and skips NULL, and the value at
+    /// that position in `getNestedNotNullableColumn` is only a placeholder.
+    auto & unused_data = unused->getData();
+    if (dictionary.nestedColumnIsNullable())
+        unused_data[dictionary.getNullValueIndex()] = 1;
+
+    /// The used values are usually contiguous: all but the special ones, when the dictionary was built from the rows of
+    /// the block. Add them as a range then, which is faster than skipping the unused values one by one.
+    size_t begin = 0;
+    size_t end = unused_data.size();
+    while (begin < end && unused_data[begin])
+        ++begin;
+    while (end > begin && unused_data[end - 1])
+        --end;
+
+    if (std::find(unused_data.begin() + begin, unused_data.begin() + end, 1) == unused_data.begin() + end)
+    {
+        const IColumn * values = dictionary.getNestedColumn().get();
+        function.addBatchSinglePlace(begin, end, place, &values, arena);
+    }
+    else if (dictionary.nestedColumnIsNullable())
+    {
+        /// Skip the unused values as NULLs, without copying the used ones.
+        const ColumnPtr values = ColumnNullable::create(dictionary.getNestedNotNullableColumn(), std::move(unused));
+        const IColumn * values_ptr = values.get();
+        function.addBatchSinglePlace(0, values->size(), place, &values_ptr, arena);
+    }
+    else
+    {
+        const IColumn * values = dictionary.getNestedColumn().get();
+        function.addBatchSinglePlaceNotNull(0, values->size(), place, &values, unused_data.data(), arena);
+    }
+}
+
+}
+
+void StatisticsUtils::addDistinctValues(const IAggregateFunction & function, AggregateDataPtr place, const IColumn & column, Arena * arena)
+{
+    if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+    {
+        addUsedDictionaryValues(function, place, *column_low_cardinality, arena);
+        return;
+    }
+
+    const IColumn * values = &column;
+    size_t begin = 0;
+    if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(&column))
+    {
+        /// The values of the non-default rows follow the default value, which is at index 0 even if no row has it.
+        values = &column_sparse->getValuesColumn();
+        begin = column_sparse->getNumberOfDefaultRows() == 0 ? 1 : 0;
+    }
+
+    function.addBatchSinglePlace(begin, values->size(), place, &values, arena);
 }
 
 void StatisticsUtils::updateMin(Field & accumulator, const Field & value)
