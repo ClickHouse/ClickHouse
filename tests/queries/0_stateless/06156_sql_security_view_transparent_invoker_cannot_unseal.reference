@@ -1,0 +1,28 @@
+--- the settings of a query
+opaque
+opaque
+opaque
+opaque
+--- the settings of a session
+transparent
+opaque
+transparent
+opaque
+--- the settings of the user
+26.8	transparent
+opaque
+--- a settings profile of the user
+26.8	transparent
+opaque
+--- a query sent to another server
+opaque
+opaque
+--- the reader cannot seal a view of a definer with an older compatibility either
+transparent
+transparent
+transparent
+2
+transparent
+--- a view inside a view keeps the value of its own definer
+transparent	opaque
+opaque	transparent

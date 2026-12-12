@@ -59,4 +59,7 @@ SELECT '--- the rows the view hides stay out of its result';
 SELECT count() FROM $db.v_old WHERE tenant = 't1' AND id = 5;
 EOF
 
-${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS $user, $definer_new, $definer_old, $definer_old_opaque, $definer_transparent"
+# A user cannot be dropped while it is the definer of a view.
+${CLICKHOUSE_CLIENT} --query "
+    DROP VIEW $db.v_new, $db.v_old, $db.v_old_opaque, $db.v_transparent;
+    DROP USER $user, $definer_new, $definer_old, $definer_old_opaque, $definer_transparent"
