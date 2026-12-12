@@ -42,4 +42,11 @@ struct PostingListSegment
 
 using PostingListSegmentPtr = std::shared_ptr<const PostingListSegment>;
 
+class ReadBuffer;
+struct TokenPostingsInfo;
+
+/// Reads the `segment_idx`-th segment of the posting list of `info` from `in`, which must be at the start of the segment,
+/// and checks it against the row range of the segment in the dictionary.
+PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsInfo & info, size_t segment_idx);
+
 }

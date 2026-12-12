@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
+#include <Storages/MergeTree/PostingListBlockCodec.h>
 #include <Columns/ColumnString.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
@@ -52,6 +53,17 @@ std::optional<RowsRange> TextIndexAnalyzer::ReadableRows::clipRowsRange(const Ro
     return clipped;
 }
 
+size_t TextIndexAnalyzer::ReadableRows::countRowsInRange(const RowsRange & rows_range) const
+{
+    size_t num_rows = 0;
+    for (const auto & range : ranges)
+    {
+        if (auto intersection = range.intersectWith(rows_range))
+            num_rows += intersection->end - intersection->begin + 1;
+    }
+    return num_rows;
+}
+
 PostingList TextIndexAnalyzer::ReadableRows::clipPostings(const PostingList & postings)
 {
     if (ranges_bitmap.isEmpty())
@@ -68,6 +80,43 @@ PostingList TextIndexAnalyzer::ReadableRows::clipPostings(const PostingList & po
 size_t TextIndexAnalyzer::ReadableRows::getSizeInBytes() const
 {
     return ranges.capacity() * sizeof(RowsRange) + ranges_bitmap.getSizeInBytes();
+}
+
+TextIndexAnalyzer::PostingsBlockFilter::PostingsBlockFilter(std::span<const RowsRange> ranges_, std::optional<PaddedPODArray<UInt32>> rows_)
+    : ranges(ranges_)
+    , rows(std::move(rows_))
+{
+}
+
+bool TextIndexAnalyzer::PostingsBlockFilter::needBlock(UInt32 first_row_id, UInt32 last_row_id)
+{
+    bool need_block = (ranges.empty() || intersectsRanges(first_row_id, last_row_id))
+        && (!rows || intersectsRows(first_row_id, last_row_id));
+
+    if (need_block)
+        ++num_selected_blocks;
+    else
+        ++num_skipped_blocks;
+
+    return need_block;
+}
+
+bool TextIndexAnalyzer::PostingsBlockFilter::intersectsRanges(UInt32 first_row_id, UInt32 last_row_id)
+{
+    /// Blocks come in increasing order of row ids, so a range that ends before this block cannot hold rows of later blocks.
+    while (next_range < ranges.size() && ranges[next_range].end < first_row_id)
+        ++next_range;
+
+    return next_range < ranges.size() && ranges[next_range].begin <= last_row_id;
+}
+
+bool TextIndexAnalyzer::PostingsBlockFilter::intersectsRows(UInt32 first_row_id, UInt32 last_row_id)
+{
+    /// A cursor instead of a bitmap lookup per block: the lookup costs a third of decoding the block.
+    while (next_row < rows->size() && (*rows)[next_row] < first_row_id)
+        ++next_row;
+
+    return next_row < rows->size() && (*rows)[next_row] <= last_row_id;
 }
 
 void TextIndexAnalyzer::QueryBuilder::markFailed()
@@ -340,6 +389,69 @@ void TextIndexAnalyzer::addPostings(std::string_view token, const PostingList & 
     {
         query_builder.addPostings(*postings_ptr);
     });
+}
+
+std::optional<TextIndexAnalyzer::PostingsBlockFilter> TextIndexAnalyzer::getPostingsBlockFilter(std::string_view token, const TokenPostingsInfo & token_info) const
+{
+    auto it = queries_by_token.find(token);
+    if (it == queries_by_token.end())
+        return std::nullopt;
+
+    /// The rows of a block outside the folded postings of an `All` query are dropped by the intersection,
+    /// so the block can be skipped if every query that takes the postings (see `processTokenOperation`) is such a query.
+    std::vector<const PostingList *> folded_postings;
+    UInt64 num_folded_rows = 0;
+    for (const auto & query_hash : it->second)
+    {
+        const auto & query_builder = query_builders.at(query_hash);
+        if (query_builder.is_failed || query_builder.is_bypassed)
+            continue;
+
+        auto search_mode = query_builder.query->getSearchMode();
+        bool need_all_tokens = search_mode == TextSearchMode::All || search_mode == TextSearchMode::Phrase;
+
+        if (!need_all_tokens || !query_builder.postings)
+        {
+            folded_postings.clear();
+            break;
+        }
+
+        folded_postings.push_back(&*query_builder.postings);
+        num_folded_rows += query_builder.postings->cardinality();
+    }
+
+    /// Decoding a part of the list pays off only if it skips at least half of the blocks: a token read again
+    /// is decoded in whole from the cached segment (see `MergeTreeIndexGranuleText::readPostingsForAnalysis`).
+    const UInt64 num_blocks = (token_info.cardinality + IPostingListBlockCodec::BLOCK_SIZE - 1) / IPostingListBlockCodec::BLOCK_SIZE;
+
+    /// The folded postings are clipped to the readable rows already. A folded row selects at most one block.
+    if (!folded_postings.empty() && num_folded_rows * 2 <= num_blocks)
+    {
+        PostingList united_postings;
+        const PostingList * rows_postings = folded_postings.front();
+        if (folded_postings.size() > 1)
+        {
+            for (const auto * postings : folded_postings)
+                united_postings |= *postings;
+            rows_postings = &united_postings;
+        }
+
+        PaddedPODArray<UInt32> rows(rows_postings->cardinality());
+        rows_postings->toUint32Array(rows.data());
+        return PostingsBlockFilter({}, std::move(rows));
+    }
+
+    if (readable_rows)
+    {
+        chassert(!token_info.ranges.empty());
+        RowsRange token_rows_range(token_info.ranges.front().begin, token_info.ranges.back().end);
+
+        /// The share of the readable rows estimates the share of the blocks to decode.
+        if (readable_rows->countRowsInRange(token_rows_range) * 2 <= token_rows_range.end - token_rows_range.begin + 1)
+            return PostingsBlockFilter(readable_rows->getRanges(), std::nullopt);
+    }
+
+    return std::nullopt;
 }
 
 void TextIndexAnalyzer::setReadableRows(std::vector<RowsRange> readable_ranges)

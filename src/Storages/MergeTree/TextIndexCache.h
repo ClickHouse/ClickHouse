@@ -236,6 +236,17 @@ public:
             ProfileEvents::increment(ProfileEvents::TextIndexPostingsCacheHits);
         return std::move(cache_entry);
     }
+
+    /// Looks up `key` without loading a missing value.
+    MappedPtr get(UInt128 key)
+    {
+        auto cache_entry = CacheBase::get(key);
+        if (cache_entry)
+            ProfileEvents::increment(ProfileEvents::TextIndexPostingsCacheHits);
+        else
+            ProfileEvents::increment(ProfileEvents::TextIndexPostingsCacheMisses);
+        return cache_entry;
+    }
 };
 
 using TextIndexTokensCachePtr = std::shared_ptr<TextIndexTokensCache>;
