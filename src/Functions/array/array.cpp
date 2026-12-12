@@ -526,16 +526,15 @@ REGISTER_FUNCTION(Array)
     FunctionDocumentation::Description description = R"(
 Creates an array from the function arguments.
 
-The arguments should be constants and have types that share a common supertype.
-At least one argument must be passed, because otherwise it isn't clear which type of array to create.
-This means that you can't use this function to create an empty array. To do so, use the `emptyArray*` function.
+The arguments can be constants or columns. If their types have no common supertype, the result is an array of `Variant` when `use_variant_as_common_type` is enabled (the default), and an exception is thrown otherwise.
+Without arguments it returns an empty array of type `Array(Nothing)`. To create an empty array of another type, use the `emptyArray*` functions.
 
 Use the `[ ]` operator for the same functionality.
     )";
-    FunctionDocumentation::Syntax syntax = "array(x1 [, x2, ..., xN])";
+    FunctionDocumentation::Syntax syntax = "array([x1, x2, ..., xN])";
     FunctionDocumentation::Arguments arguments = {
-        {"x1", "Constant value of any type T. If only this argument is provided, the array will be of type T."},
-        {"[, x2, ..., xN]", "Additional N constant values sharing a common supertype with `x1`"},
+        {"x1", "Value of any type T. If only this argument is provided, the array will be of type `Array(T)`."},
+        {"[, x2, ..., xN]", "Additional N values sharing a common supertype with `x1`"},
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns an array, where 'T' is the smallest common type out of the passed arguments.", {"Array(T)"}};
     FunctionDocumentation::Examples examples = {{"Valid usage", R"(
@@ -546,7 +545,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 │ [1,2,3] │ Array(Int32)  │
 └─────────┴───────────────┘
     )"},
-    {"Invalid usage", R"(
+    {"Arguments without a common supertype", R"(
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
     )",
 R"(
