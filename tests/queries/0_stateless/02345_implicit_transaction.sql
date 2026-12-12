@@ -1,6 +1,4 @@
--- Tags: no-ordinary-database, no-fasttest, no-parallel-replicas
--- no-parallel-replicas: over a cluster with a `secret`, a replica cannot start the implicit transaction it inherits,
---     because an interserver connection has no session.
+-- Tags: no-ordinary-database, no-fasttest
 DROP TABLE IF EXISTS landing_to_target;
 DROP TABLE IF EXISTS target;
 DROP TABLE IF EXISTS landing;
