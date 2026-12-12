@@ -3,6 +3,7 @@
 #include <DataTypes/DataTypesCache.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <Columns/ColumnObject.h>
+#include <Columns/ObjectSharedDataPathsStatistics.h>
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnVariant.h>
 #include <IO/Operators.h>
@@ -1947,6 +1948,19 @@ const ColumnObject & getSourceObjectColumn(const IColumn & source, const ColumnO
     return *source_object;
 }
 
+/// The limit of the shared data paths statistics built from `source_columns`: the largest limit of the sources that
+/// have statistics, or the default if none has.
+size_t getMaxSharedDataPathsOfSources(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const ColumnObject & column, std::string_view operation)
+{
+    std::optional<size_t> max_shared_data_paths;
+    for (const auto & source_column : source_columns)
+    {
+        if (const auto & source_statistics = getSourceObjectColumn(*source_column, column, operation).getStatistics())
+            max_shared_data_paths = std::max(max_shared_data_paths.value_or(0), source_statistics->max_shared_data_paths);
+    }
+    return max_shared_data_paths.value_or(ColumnObject::Statistics::DEFAULT_MAX_SHARED_DATA_PATHS);
+}
+
 }
 
 void ColumnObject::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor)
@@ -2120,14 +2134,15 @@ void ColumnObject::chooseDynamicStructureForMerge(const VectorWithMemoryTracking
     /// and insert the rest paths into shared data if we exceed the limit of dynamic paths.
     /// First, collect all dynamic paths from all source columns and calculate total number of non-null values.
     /// We read source statistics to make path selection decisions, but do not update statistics in the result.
+    /// The later loops over `source_columns` rely on the check of the sources in it.
+    size_t max_shared_data_paths = getMaxSharedDataPathsOfSources(source_columns, *this, "merge");
     UnorderedMapWithMemoryTracking<String, size_t> path_to_total_number_of_non_null_values;
     for (const auto & source_column : source_columns)
     {
-        /// The later loops over `source_columns` rely on this check.
-        const auto & source_object = getSourceObjectColumn(*source_column, *this, "merge");
+        const auto & source_object = assert_cast<const ColumnObject &>(*source_column);
         /// During deserialization from MergeTree we will have statistics from the whole
         /// data part with number of non null values for each dynamic path.
-        const auto & source_statistics = source_object.getOrCalculateStatistics();
+        const auto & source_statistics = source_object.getOrCalculateStatistics(max_shared_data_paths);
         for (const auto & [path, column_ptr] : source_object.dynamic_paths_ptrs)
         {
             auto it = path_to_total_number_of_non_null_values.find(path);
@@ -2260,7 +2275,7 @@ void ColumnObject::fixDynamicStructure()
     max_dynamic_paths = dynamic_paths.size();
 }
 
-ColumnObject::StatisticsPtr ColumnObject::getOrCalculateStatistics() const
+ColumnObject::StatisticsPtr ColumnObject::getOrCalculateStatistics(std::optional<size_t> max_shared_data_paths) const
 {
     if (statistics)
         return statistics;
@@ -2269,34 +2284,40 @@ ColumnObject::StatisticsPtr ColumnObject::getOrCalculateStatistics() const
     for (const auto & [path, column] : dynamic_paths)
         calculated_statistics->dynamic_paths_statistics[path] = column->size() - column->getNumberOfDefaultRows();
 
+    calculated_statistics->max_shared_data_paths = max_shared_data_paths.value_or(Statistics::DEFAULT_MAX_SHARED_DATA_PATHS);
+    ObjectSharedDataPathsCounter counter(calculated_statistics->max_shared_data_paths);
     const auto [shared_data_paths, _] = getSharedDataPathsAndValues();
     for (size_t i = 0; i != shared_data_paths->size(); ++i)
-    {
-        auto path = shared_data_paths->getDataAt(i);
-        if (auto it = calculated_statistics->shared_data_paths_statistics.find(path); it != calculated_statistics->shared_data_paths_statistics.end())
-            ++it->second;
-        else if (calculated_statistics->shared_data_paths_statistics.size() < ColumnObject::Statistics::MAX_SHARED_DATA_STATISTICS_SIZE)
-            calculated_statistics->shared_data_paths_statistics.emplace(path, 1);
-    }
+        counter.add(shared_data_paths->getDataAt(i));
+    calculated_statistics->shared_data_paths_statistics = counter.getMostFrequentPaths();
 
     return calculated_statistics;
 }
 
-void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+bool ColumnObject::hasSharedDataPathsStatistics() const
+{
+    if (statistics)
+        return !statistics->shared_data_paths_statistics.empty();
+    return !getSharedDataNestedColumn().getData().empty();
+}
+
+void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     /// Assumes dynamic structure has already been set by `takeExactDynamicStructureFrom` or `chooseDynamicStructureForMerge`.
 
-    /// The loops over `source_columns` below rely on this check.
-    for (const auto & source_column : source_columns)
-        getSourceObjectColumn(*source_column, *this, "statistics");
+    /// The loops over `source_columns` below rely on the check of the sources in it, so it is called even when the
+    /// limit is passed, which takes priority over the limits of the sources.
+    size_t max_shared_data_paths = getMaxSharedDataPathsOfSources(source_columns, *this, "statistics");
+    if (settings.object_shared_data_max_paths)
+        max_shared_data_paths = *settings.object_shared_data_max_paths;
 
     /// The writer of a part takes the statistics from its sample column for every block. When the statistics of the
     /// only source already match our dynamic paths, the code below would build an exact copy of them, so share them.
     if (source_columns.size() == 1)
     {
         const auto & source_object = assert_cast<const ColumnObject &>(*source_columns.front());
-        auto source_statistics = source_object.getOrCalculateStatistics();
-        bool can_share = source_statistics->shared_data_paths_statistics.size() <= Statistics::MAX_SHARED_DATA_STATISTICS_SIZE;
+        auto source_statistics = source_object.getOrCalculateStatistics(max_shared_data_paths);
+        bool can_share = source_statistics->shared_data_paths_statistics.size() <= max_shared_data_paths;
         for (const auto & [path, _] : source_statistics->dynamic_paths_statistics)
             can_share = can_share && dynamic_paths.contains(path);
         for (const auto & [path, _] : dynamic_paths)
@@ -2309,21 +2330,22 @@ void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<
             {
                 auto it = source_object.dynamic_paths.find(path);
                 if (it != source_object.dynamic_paths.end())
-                    column->takeOrCalculateStatisticsFrom({it->second});
+                    column->takeOrCalculateStatisticsFrom({it->second}, settings);
             }
             for (auto & [path, column] : typed_paths)
-                column->takeOrCalculateStatisticsFrom({source_object.typed_paths.at(path)});
+                column->takeOrCalculateStatisticsFrom({source_object.typed_paths.at(path)}, settings);
             return;
         }
     }
 
     Statistics new_statistics;
+    new_statistics.max_shared_data_paths = max_shared_data_paths;
     /// Collect total sizes for paths that are not in our dynamic_paths (candidates for shared data statistics).
-    UnorderedMapWithMemoryTracking<String, size_t> shared_data_candidates;
+    Statistics::SharedDataPathsStatistics shared_data_candidates;
     for (const auto & source_column : source_columns)
     {
         const auto & source_object = assert_cast<const ColumnObject &>(*source_column);
-        const auto & source_statistics = source_object.getOrCalculateStatistics();
+        const auto & source_statistics = source_object.getOrCalculateStatistics(max_shared_data_paths);
 
         /// For dynamic paths in source statistics: if the path is in our dynamic structure, add directly;
         /// otherwise accumulate in shared data candidates.
@@ -2346,22 +2368,8 @@ void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<
         }
     }
 
-    /// Select top MAX_SHARED_DATA_STATISTICS_SIZE paths by total size for shared data statistics.
-    if (shared_data_candidates.size() <= Statistics::MAX_SHARED_DATA_STATISTICS_SIZE)
-    {
-        for (auto & [path, size] : shared_data_candidates)
-            new_statistics.shared_data_paths_statistics.emplace(path, size);
-    }
-    else
-    {
-        VectorWithMemoryTracking<std::pair<size_t, std::string_view>> candidates_with_sizes;
-        candidates_with_sizes.reserve(shared_data_candidates.size());
-        for (const auto & [path, size] : shared_data_candidates)
-            candidates_with_sizes.emplace_back(size, path);
-        sortAndKeepTop(candidates_with_sizes, Statistics::MAX_SHARED_DATA_STATISTICS_SIZE, std::greater<>());
-        for (const auto & [size, path] : candidates_with_sizes)
-            new_statistics.shared_data_paths_statistics.emplace(path, size);
-    }
+    keepMostFrequentSharedDataPaths(shared_data_candidates, max_shared_data_paths);
+    new_statistics.shared_data_paths_statistics = std::move(shared_data_candidates);
 
     statistics = std::make_shared<const Statistics>(std::move(new_statistics));
 
@@ -2377,7 +2385,7 @@ void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<
                 dynamic_path_source_columns.push_back(it->second);
         }
         if (!dynamic_path_source_columns.empty())
-            column->takeOrCalculateStatisticsFrom(dynamic_path_source_columns);
+            column->takeOrCalculateStatisticsFrom(dynamic_path_source_columns, settings);
     }
 
     /// Recursively update statistics for typed paths.
@@ -2387,7 +2395,7 @@ void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<
         typed_path_source_columns.reserve(source_columns.size());
         for (const auto & source_column : source_columns)
             typed_path_source_columns.push_back(assert_cast<const ColumnObject &>(*source_column).typed_paths.at(path));
-        column->takeOrCalculateStatisticsFrom(typed_path_source_columns);
+        column->takeOrCalculateStatisticsFrom(typed_path_source_columns, settings);
     }
 }
 
