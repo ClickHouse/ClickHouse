@@ -33,6 +33,11 @@ ArrowFlightConnection::ArrowFlightConnection(const StorageArrowFlight::Configura
 {
 }
 
+String ArrowFlightConnection::getTarget() const
+{
+    return (host.contains(':') && !host.starts_with('[')) ? fmt::format("[{}]:{}", host, port) : fmt::format("{}:{}", host, port);
+}
+
 void ArrowFlightConnection::setDeadline(grpc::ClientContext & context, UInt64 timeout_sec)
 {
     /// Zero means no deadline.
@@ -137,7 +142,7 @@ void ArrowFlightConnection::connect(UInt64 timeout_sec) const
     }
 
     /// An IPv6 address is enclosed in brackets in a gRPC target.
-    const String target = (host.contains(':') && !host.starts_with('[')) ? fmt::format("[{}]:{}", host, port) : fmt::format("{}:{}", host, port);
+    const String target = getTarget();
 
     grpc::ChannelArguments arguments;
     /// As the Arrow Flight client: a message is not limited in size.

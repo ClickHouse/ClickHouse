@@ -58,3 +58,44 @@ echo '--invalid regexp--'
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP USER IF EXISTS $user1, $user2;
 EOF
+
+# arrowFlight is matched against `host:port`, 8815 when the port is omitted. The ports are closed: a query the grant allows
+# fails to connect instead of with ACCESS_DENIED.
+reader="user03595_reader_${CLICKHOUSE_DATABASE}_$RANDOM"
+default_port="user03595_default_port_${CLICKHOUSE_DATABASE}_$RANDOM"
+writer="user03595_writer_${CLICKHOUSE_DATABASE}_$RANDOM"
+nc="nc03595_${CLICKHOUSE_DATABASE}"
+
+function is_denied()
+{
+    ${CLICKHOUSE_CLIENT} --user "$1" --query "$2" 2>&1 | grep -q "ACCESS_DENIED" && echo "denied" || echo "not denied"
+}
+
+${CLICKHOUSE_CLIENT} <<EOF
+DROP USER IF EXISTS $reader, $default_port, $writer;
+DROP NAMED COLLECTION IF EXISTS $nc;
+CREATE USER $reader;
+CREATE USER $default_port;
+CREATE USER $writer;
+GRANT CREATE TEMPORARY TABLE ON *.* TO $reader, $default_port, $writer;
+GRANT READ ON ARROW_FLIGHT('localhost(:56789)?') TO $reader;
+GRANT READ ON ARROW_FLIGHT('localhost:8815') TO $default_port;
+GRANT WRITE ON ARROW_FLIGHT('localhost(:56789)?') TO $writer;
+GRANT READ ON ARROW_FLIGHT TO $writer;
+CREATE NAMED COLLECTION $nc AS host = 'localhost', port = 56790, dataset = 'ds', use_basic_authentication = false;
+GRANT NAMED COLLECTION ON $nc TO $reader;
+EOF
+
+echo '--arrowFlight endpoint--'
+is_denied "$reader" "SELECT * FROM arrowFlight('localhost:56789', 'ds')"
+is_denied "$reader" "SELECT * FROM arrowFlight('localhost:56790', 'ds')"
+is_denied "$reader" "SELECT * FROM arrowFlight('127.0.0.1:56789', 'ds')"
+is_denied "$reader" "SELECT * FROM arrowFlight($nc)"
+is_denied "$default_port" "SELECT * FROM arrowFlight('localhost', 'ds')"
+is_denied "$writer" "INSERT INTO FUNCTION arrowFlight('localhost:56789', 'ds') SELECT 1"
+is_denied "$writer" "INSERT INTO FUNCTION arrowFlight('localhost:56790', 'ds') SELECT 1"
+
+${CLICKHOUSE_CLIENT} <<EOF
+DROP USER IF EXISTS $reader, $default_port, $writer;
+DROP NAMED COLLECTION IF EXISTS $nc;
+EOF
