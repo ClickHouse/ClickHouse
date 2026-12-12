@@ -14,6 +14,8 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/IStorage.h>
@@ -124,7 +126,9 @@ public:
         const QueryTreeNodes & original_group_by_keys_nodes_,
         const QueryTreeNodePtr & query_node_)
         : group_by_keys_nodes(group_by_keys_nodes_)
+        , group_by_keys(group_by_keys_nodes_.begin(), group_by_keys_nodes_.end())
         , original_group_by_keys_nodes(original_group_by_keys_nodes_)
+        , original_group_by_keys(original_group_by_keys_nodes_.begin(), original_group_by_keys_nodes_.end())
         , query_node(query_node_)
     {}
 
@@ -145,21 +149,12 @@ public:
             auto & grouping_function_arguments_nodes = function_node->getArguments().getNodes();
             for (auto & grouping_function_arguments_node : grouping_function_arguments_nodes)
             {
-                bool found_argument_in_group_by_keys = false;
-
                 /// Arguments of the `grouping` function only identify GROUP BY keys, so they are
                 /// not converted to Nullable when `group_by_use_nulls` is enabled and must be
-                /// compared with the keys in their original form.
-                for (const auto & group_by_key_node : original_group_by_keys_nodes)
-                {
-                    if (compareGroupByKeys(grouping_function_arguments_node, group_by_key_node))
-                    {
-                        found_argument_in_group_by_keys = true;
-                        break;
-                    }
-                }
-
-                if (!found_argument_in_group_by_keys)
+                /// compared with the keys in their original form. Equal constants can hash differently
+                /// (`-0.` and `0.`, `true` and `toUInt8(1)`), so a miss is checked by comparison.
+                if (!original_group_by_keys.contains(grouping_function_arguments_node)
+                    && !std::ranges::any_of(original_group_by_keys_nodes, [&](const auto & key) { return compareGroupByKeys(grouping_function_arguments_node, key); }))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "GROUPING function argument {} is not in GROUP BY keys. In query {}",
                         grouping_function_arguments_node->formatASTForErrorMessage(),
@@ -177,6 +172,9 @@ public:
         if (column_node_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
             return;
         if (column_node_source->getNodeType() == QueryTreeNodeType::INTERPOLATE)
+            return;
+
+        if (isUnderGroupByKeyByComparison(node))
             return;
 
         throw Exception(ErrorCodes::NOT_AN_AGGREGATE,
@@ -203,29 +201,61 @@ public:
             return false;
 
         auto child_node_type = child_node->getNodeType();
-        return !(child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION);
+        if (child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION)
+            return false;
+
+        parent_nodes[child_node.get()] = parent_node;
+        return true;
+    }
+
+    void validate(const QueryTreeNodePtr & node)
+    {
+        /// Only the parents within this expression lead up from its columns.
+        parent_nodes.clear();
+        visit(node);
     }
 
 private:
-
-    [[nodiscard]] bool nodeIsAggregateFunctionOrInGroupByKeys(const QueryTreeNodePtr & node) const
+    /// The lookup misses a key whose equal constants hash differently, so this column and the expressions above it
+    /// are compared with every key before the column is rejected.
+    bool isUnderGroupByKeyByComparison(QueryTreeNodePtr node)
     {
-        if (auto * function_node = node->as<FunctionNode>())
-            if (function_node->isAggregationCall())
+        while (node)
+        {
+            bool & in_group_by_keys = node_is_aggregate_function_or_in_group_by_keys[node.get()];
+            if (!in_group_by_keys)
+                in_group_by_keys = std::ranges::any_of(group_by_keys_nodes, [&](const auto & key) { return compareGroupByKeys(node, key); });
+            if (in_group_by_keys)
                 return true;
 
-        for (const auto & group_by_key_node : group_by_keys_nodes)
-        {
-            if (compareGroupByKeys(node, group_by_key_node))
-                return true;
+            auto it = parent_nodes.find(node.get());
+            node = it == parent_nodes.end() ? nullptr : it->second;
         }
 
         return false;
     }
 
+    [[nodiscard]] bool nodeIsAggregateFunctionOrInGroupByKeys(const QueryTreeNodePtr & node)
+    {
+        /// needChildVisit asks this for the parent of every child.
+        auto it = node_is_aggregate_function_or_in_group_by_keys.find(node.get());
+        if (it != node_is_aggregate_function_or_in_group_by_keys.end())
+            return it->second;
+
+        const auto * function_node = node->as<FunctionNode>();
+        bool result = (function_node && function_node->isAggregationCall())
+            || (!group_by_keys.empty() && group_by_keys.contains(node));
+        node_is_aggregate_function_or_in_group_by_keys.emplace(node.get(), result);
+        return result;
+    }
+
     const QueryTreeNodes & group_by_keys_nodes;
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> group_by_keys;
     const QueryTreeNodes & original_group_by_keys_nodes;
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> original_group_by_keys;
     const QueryTreeNodePtr & query_node;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> node_is_aggregate_function_or_in_group_by_keys;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr> parent_nodes;
 };
 
 }
@@ -343,7 +373,7 @@ void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidatio
 
         if (query_node_typed.hasHaving())
         {
-            validate_group_by_columns_visitor.visit(query_node_typed.getHaving());
+            validate_group_by_columns_visitor.validate(query_node_typed.getHaving());
 
             /// the query computes the totals together with this filter, so the filter cannot multiply rows
             /// a key can appear in both forms, `Nullable` with `group_by_use_nulls` and original inside `grouping`
@@ -356,24 +386,24 @@ void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidatio
         }
 
         if (query_node_typed.hasQualify())
-            validate_group_by_columns_visitor.visit(query_node_typed.getQualify());
+            validate_group_by_columns_visitor.validate(query_node_typed.getQualify());
 
         if (query_node_typed.hasOrderBy())
-            validate_group_by_columns_visitor.visit(query_node_typed.getOrderByNode());
+            validate_group_by_columns_visitor.validate(query_node_typed.getOrderByNode());
 
         if (query_node_typed.hasInterpolate())
-            validate_group_by_columns_visitor.visit(query_node_typed.getInterpolate());
+            validate_group_by_columns_visitor.validate(query_node_typed.getInterpolate());
 
         if (query_node_typed.hasLimitBy())
-            validate_group_by_columns_visitor.visit(query_node_typed.getLimitByNode());
+            validate_group_by_columns_visitor.validate(query_node_typed.getLimitByNode());
 
         if (query_node_typed.hasLimitAfter())
-            validate_group_by_columns_visitor.visit(query_node_typed.getLimitAfter());
+            validate_group_by_columns_visitor.validate(query_node_typed.getLimitAfter());
 
         if (query_node_typed.hasLimitUntil())
-            validate_group_by_columns_visitor.visit(query_node_typed.getLimitUntil());
+            validate_group_by_columns_visitor.validate(query_node_typed.getLimitUntil());
 
-        validate_group_by_columns_visitor.visit(query_node_typed.getProjectionNode());
+        validate_group_by_columns_visitor.validate(query_node_typed.getProjectionNode());
     }
 
     bool aggregation_with_rollup_or_cube_or_grouping_sets = query_node_typed.isGroupByWithRollup() ||
