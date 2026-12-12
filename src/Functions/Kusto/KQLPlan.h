@@ -209,7 +209,7 @@ public:
     {
         if (kind.toAvgNanoseconds() == 1)
             return widenToInt128(slot);
-        const size_t ticks = constant(std::make_shared<DataTypeInt128>(), Field(Int128(kind.toAvgNanoseconds())));
+        const size_t ticks = constant(make_intrusive<DataTypeInt128>(), Field(Int128(kind.toAvgNanoseconds())));
         return step("multiply", {slot, ticks});
     }
 
@@ -220,7 +220,7 @@ public:
         if (WhichDataType(removeNullable(slots[slot].type)).isInt128())
             return slot;
         const String target = slots[slot].type->isNullable() ? "Nullable(Int128)" : "Int128";
-        return step("CAST", {slot, constant(std::make_shared<DataTypeString>(), Field(target))});
+        return step("CAST", {slot, constant(make_intrusive<DataTypeString>(), Field(target))});
     }
 
     /// Appends a step narrowing an integer slot back to the `Int64` an interval stores. A value
@@ -230,7 +230,7 @@ public:
         if (WhichDataType(removeNullable(slots[slot].type)).isInt64())
             return slot;
         const String target = slots[slot].type->isNullable() ? "Nullable(Int64)" : "Int64";
-        return step("accurateCast", {slot, constant(std::make_shared<DataTypeString>(), Field(target))});
+        return step("accurateCast", {slot, constant(make_intrusive<DataTypeString>(), Field(target))});
     }
 
     FunctionBasePtr finish(String name, const ColumnsWithTypeAndName & arguments) &&
