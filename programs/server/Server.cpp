@@ -5068,7 +5068,7 @@ void Server::createServers(
                     port_name,
                     ServerType::Type::GRPC,
                     "gRPC protocol: " + server_address.toString(),
-                    std::make_unique<GRPCServer>(*this, server_address));
+                    std::make_unique<GRPCServer>(*this, server_address, server_pool));
             });
         }
 #endif
