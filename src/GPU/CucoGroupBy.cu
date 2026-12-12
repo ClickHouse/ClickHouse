@@ -621,45 +621,54 @@ struct CucoGroupBy::Impl
         , long_rows(num_lanes)
         , host_long_counts(num_lanes)
     {
-        if (std::ranges::find(key_types, GPUElementType::String) != key_types.end())
-            long_strings = std::make_unique<CudfGroupBy>(key_types_, value_types_, aggregates_, num_lanes, num_buckets);
-        for (const GPUGroupByAggregate & aggregate : aggregates)
+        /// The copies below read `initial_states` and `state_merges` in the order of `stream`, and the destructor does not
+        /// run if the constructor throws: the members go then, so the copies are waited for first.
+        waitOnFailure(stream, [&]
         {
-            if (aggregate.aggregation == GPUAggregationKind::Count || aggregate.aggregation == GPUAggregationKind::Mean)
+            if (std::ranges::find(key_types, GPUElementType::String) != key_types.end())
+                long_strings = std::make_unique<CudfGroupBy>(key_types_, value_types_, aggregates_, num_lanes, num_buckets);
+            for (const GPUGroupByAggregate & aggregate : aggregates)
             {
-                if (count_state == no_state)
+                if (aggregate.aggregation == GPUAggregationKind::Count || aggregate.aggregation == GPUAggregationKind::Mean)
                 {
-                    count_state = static_cast<uint32_t>(initial_states.size());
-                    initial_states.push_back(0);
+                    if (count_state == no_state)
+                    {
+                        count_state = static_cast<uint32_t>(initial_states.size());
+                        initial_states.push_back(0);
+                    }
+                    if (aggregate.aggregation == GPUAggregationKind::Count)
+                    {
+                        aggregate_states.push_back(count_state);
+                        continue;
+                    }
                 }
-                if (aggregate.aggregation == GPUAggregationKind::Count)
-                {
-                    aggregate_states.push_back(count_state);
-                    continue;
-                }
+                aggregate_states.push_back(static_cast<uint32_t>(initial_states.size()));
+                initial_states.push_back(identityOf(aggregate, value_types));
             }
-            aggregate_states.push_back(static_cast<uint32_t>(initial_states.size()));
-            initial_states.push_back(identityOf(aggregate, value_types));
-        }
-        state_merges.resize(initial_states.size());
-        for (size_t a = 0; a < aggregates.size(); ++a)
-        {
-            if (aggregates[a].aggregation != GPUAggregationKind::Count)
-                state_merges[aggregate_states[a]]
-                    = {.kind = aggregates[a].aggregation, .value_type = value_types[aggregates[a].column]};
-        }
-        device_initial_states = cudf::detail::make_device_uvector_async(initial_states, stream, cudf::get_current_device_resource_ref());
-        device_state_merges = cudf::detail::make_device_uvector_async(state_merges, stream, cudf::get_current_device_resource_ref());
-        size.set_value_to_zero_async(stream);
-        empty_key_seen.set_value_to_zero_async(stream);
-        /// So that the table does not grow at the last of the expected groups.
-        const auto expected_capacity = static_cast<size_t>(static_cast<double>(expected_groups) / max_load * 1.1);
-        table = std::make_unique<Table>(std::max(initial_capacity, expected_capacity), max_load, device_initial_states, stream);
-        grown.record(stream);
+            state_merges.resize(initial_states.size());
+            for (size_t a = 0; a < aggregates.size(); ++a)
+            {
+                if (aggregates[a].aggregation != GPUAggregationKind::Count)
+                    state_merges[aggregate_states[a]]
+                        = {.kind = aggregates[a].aggregation, .value_type = value_types[aggregates[a].column]};
+            }
+            device_initial_states
+                = cudf::detail::make_device_uvector_async(initial_states, stream, cudf::get_current_device_resource_ref());
+            device_state_merges
+                = cudf::detail::make_device_uvector_async(state_merges, stream, cudf::get_current_device_resource_ref());
+            size.set_value_to_zero_async(stream);
+            empty_key_seen.set_value_to_zero_async(stream);
+            /// So that the table does not grow at the last of the expected groups.
+            const auto expected_capacity = static_cast<size_t>(static_cast<double>(expected_groups) / max_load * 1.1);
+            table = std::make_unique<Table>(std::max(initial_capacity, expected_capacity), max_load, device_initial_states, stream);
+            grown.record(stream);
+        });
     }
 
     ~Impl()
     {
+        /// The copies of `initial_states` and `state_merges`, recorded before `grown`.
+        cudaEventSynchronize(grown.get());
         /// Of a batch whose `addBatch` threw.
         for (const auto & last_pass : last_passes)
             if (last_pass)
@@ -1080,17 +1089,23 @@ private:
                 .state = aggregate_states[a],
             });
         }
-        const auto device_results = cudf::detail::make_device_uvector_async(host_results, stream, cudf::get_current_device_resource_ref());
-        output.results = device_results.data();
-        output.num_results = static_cast<uint32_t>(host_results.size());
+        unsigned long long gathered = 0;
+        /// The copy of `host_results` may be queued yet when the launch fails.
+        waitOnFailure(stream, [&]
+        {
+            const auto device_results
+                = cudf::detail::make_device_uvector_async(host_results, stream, cudf::get_current_device_resource_ref());
+            output.results = device_results.data();
+            output.num_results = static_cast<uint32_t>(host_results.size());
 
-        rmm::device_scalar<unsigned long long> num_gathered(stream);
-        num_gathered.set_value_to_zero_async(stream);
-        gatherKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
-            table->ref(), table->states(), statesPerSlot(), empty_key != 0, output, num_gathered.data());
-        checkLaunch("Cannot launch the kernel that gathers the groups of a `GROUP BY`");
-        /// The parts are views of `num_groups` rows of the outputs, which the kernel must have filled.
-        const unsigned long long gathered = num_gathered.value(stream);
+            rmm::device_scalar<unsigned long long> num_gathered(stream);
+            num_gathered.set_value_to_zero_async(stream);
+            gatherKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
+                table->ref(), table->states(), statesPerSlot(), empty_key != 0, output, num_gathered.data());
+            checkLaunch("Cannot launch the kernel that gathers the groups of a `GROUP BY`");
+            /// The parts are views of `num_groups` rows of the outputs, which the kernel must have filled.
+            gathered = num_gathered.value(stream);
+        });
         if (gathered != num_groups)
             throwGPUError(
                 ("gathered " + std::to_string(gathered) + " groups of a `GROUP BY` of " + std::to_string(num_groups) + " counted").c_str());
