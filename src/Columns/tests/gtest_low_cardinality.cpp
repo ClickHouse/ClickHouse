@@ -201,9 +201,9 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsDoNotAdoptDictionary)
     {
         SCOPED_TRACE(is_nullable ? "nullable" : "nonnullable");
 
-        DataTypePtr data_type = std::make_shared<DataTypeUInt64>();
+        DataTypePtr data_type = DB::make_intrusive<DataTypeUInt64>();
         if (is_nullable)
-            data_type = std::make_shared<DataTypeNullable>(data_type);
+            data_type = DB::make_intrusive<DataTypeNullable>(data_type);
 
         auto dictionary_keys = ColumnUInt64::create();
         dictionary_keys->insertDefault();
@@ -305,9 +305,9 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsRespectDictionaryCompatibility
             auto source = ColumnLowCardinality::create(
                 dictionary, std::move(source_indexes), test_case.source_is_shared, test_case.source_has_proof);
 
-            DataTypePtr data_type = std::make_shared<DataTypeFloat64>();
+            DataTypePtr data_type = DB::make_intrusive<DataTypeFloat64>();
             if (test_case.destination_is_nullable)
-                data_type = std::make_shared<DataTypeNullable>(data_type);
+                data_type = DB::make_intrusive<DataTypeNullable>(data_type);
             auto destination = DataTypeLowCardinality(data_type).createColumn();
             if (test_case.destination_value == 0)
                 destination->insertDefault();
@@ -523,9 +523,9 @@ TEST(ColumnLowCardinality, CompactPreservingEncodings)
 {
     auto check = []<typename Float, typename Bits>(bool nullable)
     {
-        DataTypePtr dictionary_type = std::make_shared<DataTypeNumber<Float>>();
+        DataTypePtr dictionary_type = DB::make_intrusive<DataTypeNumber<Float>>();
         if (nullable)
-            dictionary_type = std::make_shared<DataTypeNullable>(dictionary_type);
+            dictionary_type = DB::make_intrusive<DataTypeNullable>(dictionary_type);
         SCOPED_TRACE(dictionary_type->getName());
 
         /// Construct the dictionary directly: ordinary insertion canonicalizes `NaN` values.
@@ -574,9 +574,9 @@ TEST(ColumnLowCardinality, ReplaceNegativeZerosPreservesNaNEncodings)
 {
     auto check = []<typename Float, typename Bits>(bool nullable)
     {
-        DataTypePtr dictionary_type = std::make_shared<DataTypeNumber<Float>>();
+        DataTypePtr dictionary_type = DB::make_intrusive<DataTypeNumber<Float>>();
         if (nullable)
-            dictionary_type = std::make_shared<DataTypeNullable>(dictionary_type);
+            dictionary_type = DB::make_intrusive<DataTypeNullable>(dictionary_type);
         SCOPED_TRACE(dictionary_type->getName());
 
         /// Construct the dictionary directly: ordinary insertion canonicalizes `NaN` values.

@@ -22,7 +22,7 @@ using Backpressure = ManyAggregatedData::DictionaryAggregationBackpressure;
 
 ColumnPtr makePrivateArgument()
 {
-    auto column = DataTypeLowCardinality(std::make_shared<DataTypeString>()).createColumn();
+    auto column = DataTypeLowCardinality(DB::make_intrusive<DataTypeString>()).createColumn();
     for (size_t row = 0; row < 16; ++row)
         column->insert(String(1024, static_cast<char>('a' + row % 4)));
     return column;
@@ -91,7 +91,7 @@ TEST(DictionaryAggregationBackpressure, DictionaryBytesDoNotMultiplyWithShards)
 
 TEST(DictionaryAggregationBackpressure, RetainsRebuiltNestedDictionaries)
 {
-    auto values = DataTypeLowCardinality(std::make_shared<DataTypeString>()).createColumn();
+    auto values = DataTypeLowCardinality(DB::make_intrusive<DataTypeString>()).createColumn();
     values->insertDefault();
     auto offsets = ColumnUInt64::create();
     for (size_t row = 0; row < 4; ++row)

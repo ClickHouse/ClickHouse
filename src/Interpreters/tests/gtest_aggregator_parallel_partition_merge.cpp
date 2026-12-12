@@ -438,7 +438,7 @@ TEST_F(AggregatorParallelPartitionMerge, LowCardinalityStringKey)
 
 TEST_F(AggregatorParallelPartitionMerge, LowCardinalityNormalizationSplitDistinctArenas)
 {
-    const DataTypePtr lc_type = std::make_shared<DataTypeLowCardinality>(uint64_type);
+    const DataTypePtr lc_type = DB::make_intrusive<DataTypeLowCardinality>(uint64_type);
     auto params = makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})});
     params.max_threads = 4;
     params.group_by_two_level_threshold = 1;
@@ -492,10 +492,10 @@ TEST_F(AggregatorParallelPartitionMerge, LowCardinalityNormalizationPreservesFlo
 {
     auto check = []<typename Float, typename Bits>(bool nullable, bool two_level, size_t batch_size)
     {
-        DataTypePtr dictionary_type = std::make_shared<DataTypeNumber<Float>>();
+        DataTypePtr dictionary_type = DB::make_intrusive<DataTypeNumber<Float>>();
         if (nullable)
-            dictionary_type = std::make_shared<DataTypeNullable>(dictionary_type);
-        const DataTypePtr lc_type = std::make_shared<DataTypeLowCardinality>(dictionary_type);
+            dictionary_type = DB::make_intrusive<DataTypeNullable>(dictionary_type);
+        const DataTypePtr lc_type = DB::make_intrusive<DataTypeLowCardinality>(dictionary_type);
         SCOPED_TRACE(::testing::Message() << lc_type->getName() << ", two_level=" << two_level << ", batch_size=" << batch_size);
 
         auto params = makeParams({"k"}, {makeAggregate("groupArray", {"v"}, {uint64_type})});
@@ -590,10 +590,10 @@ TEST_F(AggregatorParallelPartitionMerge, LowCardinalityDictionaryWithNegativeZer
 {
     auto check = []<typename Float>(bool nullable)
     {
-        DataTypePtr dictionary_type = std::make_shared<DataTypeNumber<Float>>();
+        DataTypePtr dictionary_type = DB::make_intrusive<DataTypeNumber<Float>>();
         if (nullable)
-            dictionary_type = std::make_shared<DataTypeNullable>(dictionary_type);
-        const DataTypePtr lc_type = std::make_shared<DataTypeLowCardinality>(dictionary_type);
+            dictionary_type = DB::make_intrusive<DataTypeNullable>(dictionary_type);
+        const DataTypePtr lc_type = DB::make_intrusive<DataTypeLowCardinality>(dictionary_type);
         SCOPED_TRACE(lc_type->getName());
 
         Scenario scenario(makeHeader(lc_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
@@ -629,10 +629,10 @@ TEST_F(AggregatorParallelPartitionMerge, LowCardinalityRetirementPreservesFloatE
 {
     auto check = []<typename Float, typename Bits>(bool nullable, bool two_level)
     {
-        DataTypePtr dictionary_type = std::make_shared<DataTypeNumber<Float>>();
+        DataTypePtr dictionary_type = DB::make_intrusive<DataTypeNumber<Float>>();
         if (nullable)
-            dictionary_type = std::make_shared<DataTypeNullable>(dictionary_type);
-        const DataTypePtr lc_type = std::make_shared<DataTypeLowCardinality>(dictionary_type);
+            dictionary_type = DB::make_intrusive<DataTypeNullable>(dictionary_type);
+        const DataTypePtr lc_type = DB::make_intrusive<DataTypeLowCardinality>(dictionary_type);
         SCOPED_TRACE(::testing::Message() << lc_type->getName() << ", two_level=" << two_level);
 
         auto header = std::make_shared<const Block>(makeHeader(lc_type));
@@ -866,7 +866,7 @@ TEST_F(AggregatorParallelPartitionMerge, EmptySourceAmongTables)
 /// methods to value keys whose bucket numbers are stable outside this aggregation step.
 TEST_F(AggregatorParallelPartitionMerge, InitializedEmptyTwoLevelSingleDictionarySource)
 {
-    const DataTypePtr lc_type = std::make_shared<DataTypeLowCardinality>(string_type);
+    const DataTypePtr lc_type = DB::make_intrusive<DataTypeLowCardinality>(string_type);
     Scenario scenario(makeHeader(lc_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     auto key_column = lc_type->createColumn();
