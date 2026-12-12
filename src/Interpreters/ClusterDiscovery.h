@@ -9,7 +9,9 @@
 
 #include <base/defines.h>
 
+#include <chrono>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace DB
 {
@@ -172,6 +174,8 @@ private:
         mutable Stopwatch watch;
         mutable std::shared_ptr<std::atomic_bool> need_update;
         Coordination::WatchCallbackPtr watch_callback;
+        std::chrono::steady_clock::time_point retry_at = std::chrono::steady_clock::time_point::max();
+        std::unordered_set<String> failed_clusters;
 
         MulticlusterDiscovery(const String & zk_name_,
                               const String & zk_path_,
