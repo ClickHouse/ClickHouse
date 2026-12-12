@@ -507,9 +507,10 @@ ReadCoverage analyzeReadCoverage(const ReadFromMergeTree & reading, const Ranges
 }
 
 /// Statistics of a node that is estimated without first estimating a child: a read step or an
-/// already optimized logical join. Returns `std::nullopt` for every other step.
-std::optional<RelationStats>
-estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * filter, RelationStatsOptions options)
+/// already optimized logical join. Returns `std::nullopt` for every other step. For `filter_over_expressions`,
+/// see `estimateRelationStatsUnderFilter`.
+std::optional<RelationStats> estimateDirectRelationStats(
+    QueryPlan::Node & node, const ActionsDAG::Node * filter, bool filter_over_expressions, RelationStatsOptions options)
 {
     IQueryPlanStep * step = node.step.get();
 
@@ -784,8 +785,22 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         /// A plan-time filter above the join is not accounted for, so like a storage read with a filter
         /// it cannot use, the row count is then unknown. A runtime filter prunes nothing at plan time.
         const bool has_plan_time_filter = filter && !prunesNothingAtPlanTime(filter);
+        /// The exception is a filter that is one more condition of the join: a filter directly above an inner `ALL`
+        /// join, with at most expression steps in between. With the condition in `JOIN ON` the query returns the same
+        /// rows, and there the join graph counts a condition it cannot estimate (anything but an equality between the
+        /// sides) as keeping every row. So the join keeps its own estimate under such a filter, not reduced and marked
+        /// imprecise. Without an estimate, the parent join cannot choose its build side by size.
+        const auto & join_operator = join_step->getJoinOperator();
+        const bool filter_is_join_condition = filter_over_expressions && join_operator.kind == JoinKind::Inner
+            && join_operator.strictness == JoinStrictness::All && join_operator.set_operation == JoinSetOperation::None;
+        /// The estimate is kept only if it is not already imprecise. Without column statistics an equi-join is
+        /// estimated at its larger input, which can be far below the size of a many-to-many join, and the parent would
+        /// then build its hash table from that join. Runtime-filter transport takes the estimate as a hard row cap, so
+        /// it gets none under a filter.
+        const bool keep_estimate = !has_plan_time_filter
+            || (filter_is_join_condition && !join_step->hasImpreciseEstimate() && !options.for_runtime_filter_transport);
         auto stats = RelationStats{
-            .estimated_rows = has_plan_time_filter ? std::nullopt : join_step->getResultRowsEstimation(),
+            .estimated_rows = keep_estimate ? join_step->getResultRowsEstimation() : std::nullopt,
             .column_stats = join_step->getResultColumnStats(),
             .table_name = join_step->getReadableRelationName(),
             .imprecise_estimate = has_plan_time_filter || join_step->hasImpreciseEstimate(),
@@ -801,13 +816,17 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
 /// The statistics of the subtree rooted at `node` under `filter`, the predicate of a `FilterStep` above it, which the
 /// estimate of a read or of a sub-join accounts for. The row estimate ignores a predicate that prunes nothing at plan
 /// time (see `prunesNothingAtPlanTime`). The `FilterStep` itself records the row subset in the column statistics.
-RelationStats estimateRelationStatsUnderFilter(QueryPlan::Node & node, const ActionsDAG::Node * filter, RelationStatsOptions options)
+/// `filter_over_expressions` tells whether a sub-join at `node` can take `filter` as one of its own conditions. For
+/// that, only expression steps may lie between `node` and the `FilterStep` of `filter`. For stacked filters, see below.
+RelationStats estimateRelationStatsUnderFilter(
+    QueryPlan::Node & node, const ActionsDAG::Node * filter, bool filter_over_expressions, RelationStatsOptions options)
 {
-    if (auto direct_stats = estimateDirectRelationStats(node, filter, options))
+    if (auto direct_stats = estimateDirectRelationStats(node, filter, filter_over_expressions, options))
         return std::move(*direct_stats);
 
     if (const auto * reference = typeid_cast<const CommonSubplanReferenceStep *>(node.step.get()))
-        return estimateRelationStatsUnderFilter(*reference->getSubplanReferenceRoot(), filter, options);
+        return estimateRelationStatsUnderFilter(
+            *reference->getSubplanReferenceRoot(), filter, /*filter_over_expressions=*/false, options);
 
     const auto kind = classifyUnaryStepStats(*node.step);
     /// Unsupported steps must stop before their children are visited: the result is unknown anyway.
@@ -816,13 +835,18 @@ RelationStats estimateRelationStatsUnderFilter(QueryPlan::Node & node, const Act
 
     /// A filter above an array join can read its output, which the statistics of the input do not describe.
     const ActionsDAG::Node * child_filter = kind == UnaryStepStatsKind::ArrayJoin ? nullptr : filter;
+    bool child_filter_over_expressions = filter_over_expressions && kind == UnaryStepStatsKind::Expression;
     if (const auto * filter_step = typeid_cast<const FilterStep *>(node.step.get()))
     {
         const auto & dag = filter_step->getExpression();
         child_filter = static_cast<const ActionsDAG::Node *>(dag.tryFindInOutputs(filter_step->getFilterColumnName()));
+        /// From here down, this filter takes the place of `filter`. It does not count as a condition of a join below
+        /// if the filter above it prunes rows at plan time and is not over expressions only: the join is then filtered
+        /// by both, as by a `HAVING` above an aggregation and by this `WHERE`.
+        child_filter_over_expressions = !filter || prunesNothingAtPlanTime(filter) || filter_over_expressions;
     }
 
-    auto input_stats = estimateRelationStatsUnderFilter(*node.children.front(), child_filter, options);
+    auto input_stats = estimateRelationStatsUnderFilter(*node.children.front(), child_filter, child_filter_over_expressions, options);
     auto stats = estimateUnaryStepStats(*node.step, std::move(input_stats));
     if (stats && kind == UnaryStepStatsKind::ArrayJoin && filter)
         forgetFilteredArrayJoinRows(*stats);
@@ -833,7 +857,7 @@ RelationStats estimateRelationStatsUnderFilter(QueryPlan::Node & node, const Act
 
 RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions options)
 {
-    return estimateRelationStatsUnderFilter(node, /*filter=*/nullptr, options);
+    return estimateRelationStatsUnderFilter(node, /*filter=*/nullptr, /*filter_over_expressions=*/false, options);
 }
 }
 }

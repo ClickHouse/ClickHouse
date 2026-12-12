@@ -1,0 +1,8 @@
+0	1	returns_06070
+840000	41995800000
+no statistics	r ⋈ (p)
+HAVING	r ⋈ p
+window	r ⋈ (p)
+LEFT JOIN	r ⋈ (p)
+ANY JOIN	r ⋈ (p)
+cross join	r ⋈ (p)
