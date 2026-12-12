@@ -184,6 +184,10 @@ El [servicio de endpoint de VPC](https://docs.aws.amazon.com/vpc/latest/privatel
 Requiere configurar un NLB (Network Load Balancer) delante de la fuente de datos
 y configurar el servicio de endpoint de VPC para que use el NLB.
 
+<Note>
+  Algunos servicios gestionados crean el servicio de endpoint de VPC por ti, así que no necesitas configurar un NLB ni un servicio de endpoint por tu cuenta. Para MongoDB Atlas, sigue la [guía de configuración de AWS PrivateLink para ClickPipes de MongoDB](/es/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
+</Note>
+
 El servicio de endpoint de VPC puede [configurarse con DNS privado](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), que será accesible desde una VPC de ClickPipes.
 El DNS privado administrado por AWS PrivateLink no siempre es una opción viable:
 
@@ -198,7 +202,7 @@ Es la opción recomendada para:
 * [Conectividad entre regiones para Postgres CDC](/es/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
 * [Conectividad entre regiones para clústeres de MSK](/es/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 
-Consulta la guía de [primeros pasos](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) para obtener más información.
+Consulta la guía de [Primeros pasos](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) para obtener más información.
 
 <Info>
   Agrega el ID de cuenta de ClickPipes `072088201116` a los principales permitidos de tu servicio de endpoint de VPC.
@@ -211,7 +215,7 @@ Consulta la guía de [primeros pasos](https://docs.aws.amazon.com/vpc/latest/pri
 </Info>
 
 Para los clústeres de MSK, consulta [servicio de endpoint de VPC de AWS PrivateLink para un clúster de MSK](/es/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
-para obtener una configuración de un broker por servicio de endpoint que utiliza nombres de DNS privados personalizados.
+para obtener una configuración de un bróker por servicio de endpoint que utiliza nombres DNS privados personalizados.
 
 ## DNS privado personalizado {#custom-private-dns}
 

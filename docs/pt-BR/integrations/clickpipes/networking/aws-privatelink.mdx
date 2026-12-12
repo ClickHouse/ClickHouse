@@ -184,6 +184,10 @@ O [serviço de endpoint da VPC](https://docs.aws.amazon.com/vpc/latest/privateli
 Ele requer a configuração de um NLB (Network Load Balancer) em frente à sua fonte de dados
 e do serviço de endpoint da VPC para usar o NLB.
 
+<Note>
+  Alguns serviços gerenciados criam o serviço de endpoint da VPC para você, de modo que não é necessário configurar um NLB nem um serviço de endpoint por conta própria. Para o MongoDB Atlas, siga o [guia de configuração do AWS PrivateLink para MongoDB ClickPipes](/pt-BR/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
+</Note>
+
 O serviço de endpoint da VPC pode ser [configurado com DNS privado](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), que ficará acessível em uma VPC do ClickPipes.
 O DNS privado gerenciado pelo AWS PrivateLink nem sempre é uma opção viável:
 

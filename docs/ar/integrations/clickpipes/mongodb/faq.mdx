@@ -88,17 +88,9 @@ SELECT sum(doc.shipping.cost::Float32) AS total_shipping_cost FROM t1;
 
 نعم، يدعم MongoDB ClickPipe ‏Amazon DocumentDB 5.0. راجع [دليل إعداد المصدر لـ Amazon DocumentDB](/ar/integrations/clickpipes/mongodb/source/documentdb) لمزيد من التفاصيل.
 
-### هل يدعم MongoDB ClickPipe ‏PrivateLink؟ {#privatelink-support}
+### هل يدعم MongoDB ClickPipe خدمة PrivateLink؟ {#privatelink-support}
 
-ندعم PrivateLink لعناقيد MongoDB (وDocumentDB) في AWS فقط.
-
-لاحظ أنه بخلاف قاعدة البيانات العلائقية ذات العقدة الواحدة، يحتاج عميل MongoDB إلى نجاح اكتشاف Replica Set حتى يتمكن من الالتزام بإعداد `ReadPreference` المحدد. ويتطلب ذلك إعداد PrivateLink مع جميع العقد في العنقود حتى يتمكن عميل MongoDB من إنشاء اتصال Replica Set بنجاح، وكذلك إعادة التوجيه إلى عقدة أخرى عند تعطل العقدة المتصل بها.
-
-إذا كنت تفضل الاتصال بعقدة واحدة في عنقودك، فيمكنك تجاوز اكتشاف Replica Set بتحديد `/?directConnection=true` في سلسلة الاتصال أثناء إعداد ClickPipes. وفي هذه الحالة، سيكون إعداد PrivateLink مشابهًا لإعداد قاعدة بيانات علائقية ذات عقدة واحدة، وهو الخيار الأبسط لدعم PrivateLink.
-
-بالنسبة إلى اتصال Replica Set، يمكنك إعداد PrivateLink لـ MongoDB باستخدام VPC Resource أو VPC Endpoint Service. وإذا اخترت VPC Resource، فستحتاج إلى إنشاء تهيئة مورد `GROUP`، بالإضافة إلى تهيئة مورد `CHILD` لكل عقدة في العنقود. أما إذا اخترت VPC Endpoint Service، فستحتاج إلى إنشاء Endpoint Service منفصلة (وموازن تحميل شبكة NLB منفصل) لكل عقدة في العنقود.
-
-راجع وثائق [AWS PrivateLink](/ar/integrations/clickpipes/networking/aws-privatelink) لمزيد من التفاصيل. يُرجى التواصل مع دعم ClickHouse للحصول على المساعدة.
+نعم، وذلك لعناقيد MongoDB المستضافة على AWS (MongoDB Atlas وAmazon DocumentDB وMongoDB المستضاف ذاتيًا على AWS). للاطلاع على التعليمات، اتبع [دليل إعداد AWS PrivateLink لـ MongoDB ClickPipes](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes).
 
 ### لماذا يكون حجم جدول `_peerdb_raw_mirror_*` كبيرًا جدًا، وكيف يمكنني الحدّ منه؟ {#raw-mirror-table-retention}
 

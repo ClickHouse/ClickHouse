@@ -184,6 +184,10 @@ integration:
 ويتطلب ذلك إعداد NLB ‏(Network Load Balancer) أمام مصدر بياناتك،
 وتهيئة خدمة نقطة نهاية VPC لاستخدام NLB.
 
+<Note>
+  تُنشئ بعض الخدمات المُدارة خدمة نقطة نهاية VPC نيابةً عنك، فلا تحتاج إلى إعداد NLB أو خدمة نقطة نهاية بنفسك. بالنسبة إلى MongoDB Atlas، اتبع [دليل إعداد AWS PrivateLink لـ MongoDB ClickPipes](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
+</Note>
+
 يمكن [تهيئة خدمة نقطة نهاية VPC باستخدام DNS خاص](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html) يمكن الوصول إليه من خلال VPC الخاص بـ ClickPipes.
 ولا يُعد DNS الخاص المُدار بواسطة AWS PrivateLink خيارًا مناسبًا دائمًا:
 
@@ -196,7 +200,7 @@ integration:
 * أي إعداد Kafka محلي يتطلب دعم DNS خاص
 * [الاتصال الخاص بـ Confluent Cloud](/ar/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes)
 * [الاتصال عبر المناطق لـ Postgres CDC](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
-* [الاتصال عبر المناطق لمجموعات MSK](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
+* [الاتصال عبر المناطق لعناقيد MSK](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 
 راجع دليل [البدء](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) لمزيد من التفاصيل.
 
@@ -210,7 +214,7 @@ integration:
   لـ ClickPipes. أضف [منطقة ClickPipe الخاصة بك](#aws-privatelink-regions) إلى المناطق المسموح بها في خدمة نقطة نهاية VPC الخاصة بك.
 </Info>
 
-بالنسبة إلى مجموعات MSK، راجع [خدمة نقطة نهاية AWS PrivateLink VPC لمجموعة MSK](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
+بالنسبة إلى عناقيد MSK، راجع [خدمة نقطة نهاية AWS PrivateLink VPC لعنقود MSK](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 لإعداد وسيط لكل خدمة نقطة نهاية يستخدم أسماء DNS خاصة مخصصة.
 
 ## DNS خاص مخصص {#custom-private-dns}

@@ -119,6 +119,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
+      "title": "Configuração do AWS PrivateLink para MongoDB ClickPipes",
+      "description": "Como conectar o ClickPipes ao MongoDB Atlas, ao Amazon DocumentDB ou ao MongoDB auto-hospedado na AWS por meio de uma conexão privada usando o AWS PrivateLink.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
+      "category": "Cloud",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "cloud-services/aws-privatelink-setup-for-msk-clickpipes",
       "title": "AWS PrivateLink setup to expose MSK for ClickPipes",
       "description": "Setup steps to expose a private MSK via MSK multi-VPC connectivity to ClickPipes.",

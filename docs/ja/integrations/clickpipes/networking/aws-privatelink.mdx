@@ -183,6 +183,10 @@ ClickPipes for MSK では、このオプションを推奨します。
 データソースの前段に NLB (Network Load Balancer) を設定し、
 VPC エンドポイントサービスがその NLB を使用するように構成する必要があります。
 
+<Note>
+  一部のマネージドサービスでは VPC エンドポイントサービスが自動的に作成されるため、NLB やエンドポイントサービスを自分で設定する必要はありません。MongoDB Atlas の場合は、[MongoDB ClickPipes 向け AWS PrivateLink セットアップガイド](/ja/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas)に従ってください。
+</Note>
+
 VPC エンドポイントサービスは、ClickPipes VPC からアクセスできる[プライベート DNS](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html)を使用して構成できます。
 ただし、AWS PrivateLink が管理するプライベート DNS が常に利用可能な選択肢とは限りません。
 
@@ -198,7 +202,7 @@ VPC エンドポイントサービスは、ClickPipes VPC からアクセスで�
 * [Postgres CDC (変更データキャプチャ) のクロスリージョン接続](/ja/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
 * [MSK クラスターのクロスリージョン接続](/ja/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 
-詳細については、[Getting Started](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html)ガイドを参照してください。
+詳細については、[はじめに](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html)ガイドを参照してください。
 
 <Info>
   ClickPipes アカウント ID `072088201116` を、VPC エンドポイントサービスの許可されたプリンシパルに追加してください。

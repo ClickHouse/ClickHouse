@@ -88,17 +88,9 @@ ClickPipe 需要使用一个游标来读取变更流。如果实例上的其他�
 
 是的，MongoDB ClickPipe 支持 Amazon DocumentDB 5.0。详情请参阅 [Amazon DocumentDB 源端设置指南](/zh/integrations/clickpipes/mongodb/source/documentdb)。
 
-### MongoDB ClickPipe 支持 PrivateLink 吗？ {#privatelink-support}
+### MongoDB ClickPipe 是否支持 PrivateLink？ {#privatelink-support}
 
-我们目前仅支持在 AWS 中为 MongoDB (以及 DocumentDB) 集群提供 PrivateLink。
-
-请注意，与单节点关系型数据库不同，MongoDB 客户端需要成功完成副本集发现，才能遵循已配置的 `ReadPreference`。这要求为集群中的所有节点设置 PrivateLink，以便 MongoDB 客户端能够成功建立副本集连接，并在当前连接的节点发生故障时切换到其他节点。
-
-如果你希望连接到集群中的单个节点，可以在 ClickPipes 设置期间通过在连接字符串中指定 `/?directConnection=true` 来跳过副本集发现。在这种情况下，PrivateLink 的设置方式将类似于单节点关系型数据库，也是支持 PrivateLink 的最简单选项。
-
-对于副本集连接，你可以通过 VPC 资源或 VPC endpoint service 为 MongoDB 设置 PrivateLink。如果你选择 VPC 资源，则需要创建一个 `GROUP` 资源配置，以及为集群中的每个节点分别创建一个 `CHILD` 资源配置。如果你选择 VPC endpoint service，则需要为集群中的每个节点创建单独的 Endpoint Service (以及单独的 NLB) 。
-
-更多详细信息，请参阅 [AWS PrivateLink](/zh/integrations/clickpipes/networking/aws-privatelink) 文档。如需帮助，请联系 ClickHouse 支持团队。
+支持，适用于托管在 AWS 上的 MongoDB 集群 (包括 MongoDB Atlas、亚马逊 DocumentDB，以及在 AWS 上自托管的 MongoDB) 。具体操作请参阅 [MongoDB ClickPipes 的 AWS PrivateLink 设置指南](/zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes)。
 
 ### 为什么 `_peerdb_raw_mirror_*` 表如此之大？如何限制其大小？ {#raw-mirror-table-retention}
 

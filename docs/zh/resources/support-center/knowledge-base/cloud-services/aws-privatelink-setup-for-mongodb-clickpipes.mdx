@@ -1,0 +1,165 @@
+---
+title: '为 MongoDB ClickPipes 设置 AWS PrivateLink'
+sidebarTitle: '适用于 MongoDB ClickPipes 的 AWS PrivateLink'
+slug: /resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes
+description: '如何使用 AWS PrivateLink 将 ClickPipes 通过私网连接到 AWS 上的 MongoDB Atlas、亚马逊 DocumentDB 或自托管 MongoDB。'
+doc_type: 'guide'
+date: 2026-12-09
+tags: ['Security and Authentication', 'Managing Cloud']
+keywords: ['ClickPipes', 'MongoDB', 'MongoDB Atlas', 'DocumentDB', 'AWS PrivateLink', 'reverse private endpoint']
+---
+
+对于托管在 AWS 上的 MongoDB 部署，ClickPipes 支持通过 [AWS PrivateLink](/zh/integrations/clickpipes/networking/aws-privatelink) 进行连接，确保复制流量不经过公共互联网。
+
+具体设置方式取决于集群的运行位置：
+
+* [MongoDB Atlas](#mongodb-atlas)：Atlas 会为您创建并管理 VPC endpoint service，只需一个反向私有端点即可访问单区域集群的所有节点。
+* [亚马逊 DocumentDB 和 AWS 上的自托管 MongoDB](#documentdb-and-self-hosted)：集群运行在您自己的 AWS VPC 中，因此需要由您创建供 ClickPipes 连接的 VPC 资源或 VPC endpoint service。
+
+## MongoDB Atlas {#mongodb-atlas}
+
+### 设置原理 {#how-atlas-privatelink-works}
+
+ClickPipes 与 MongoDB Atlas 之间的 AWS PrivateLink 连接由两部分组成：Atlas VPC 中的 VPC endpoint service，以及 ClickPipes VPC 中的接口型 VPC 端点。
+
+* Atlas 集群运行在由 MongoDB 管理的 VPC 中，因此 Atlas 会自动为您创建网络负载均衡器和 VPC endpoint service。
+* ClickPipes 会在 ClickPipes VPC 中创建接口型 VPC 端点。
+
+要打通两者之间的连接，您需要先将 Atlas 端点服务名称提供给 ClickHouse Cloud，以便 ClickPipes 创建反向私有端点；然后在 Atlas 中注册生成的 VPC 端点 ID，以便 Atlas 接受该连接。
+
+### 设置连接 {#atlas-setup}
+
+<Steps>
+  <Step title="在 MongoDB Atlas 中创建端点服务" id="create-atlas-endpoint-service">
+    1. 在 MongoDB Atlas 控制台中打开您的项目，进入 `Security` 下的 `Database & Network Access`。
+    2. 选择 `Private Endpoint`，然后选择 `Dedicated Cluster`。
+    3. 点击 `Create Endpoint Service`，选择 `AWS`，然后选择 Atlas 集群所在的 AWS 区域。如果您的 ClickPipes 区域与 Atlas 集群区域不同 (ClickPipes 区域通常与 ClickHouse Cloud 服务区域相同，例外情况请参阅 [ClickPipes 区域](/zh/integrations/clickpipes/networking/static-ips)) ，还需在 `Accepted Endpoint Regions` 下选择您的 ClickPipes 区域。建议采用同区域部署，以避免 cross-region 延迟和数据传输费用。
+    4. 点击 `Create Endpoint Service`，等待 `Atlas Endpoint Service Status` 显示为 `Available`。
+    5. 复制新创建的端点服务名称，例如 `com.amazonaws.vpce.us-east-2.vpce-svc-065xxxxx`。
+  </Step>
+
+  <Step title="在 ClickHouse Cloud 中创建反向私有端点" id="create-clickpipes-rpe">
+    1. 在 ClickHouse Cloud 中打开您的服务，开始[创建 MongoDB ClickPipe](/zh/integrations/clickpipes/mongodb/index)，启用 `Use secure connection`，选择 `Reverse private endpoint`，然后点击 `+ Reverse private endpoint`。您也可以通过 [OpenAPI](/zh/products/cloud/api-reference/clickpipes/create-reverse-private-endpoint) 或 Terraform 创建该端点。
+    2. 填写 `Create a new reverse private endpoint` 表单：
+
+       * 输入 `Description`。
+       * 将 `VPC endpoint type` 设置为 `VPC Endpoint Service`。
+       * 将上一步获取的 Atlas 端点服务名称粘贴到 `Service name` 中。
+       * 将 `Custom private DNS names (optional)` 留空 (Atlas 会自动将其私有端点主机名映射到 VPC 端点) 。
+       * 点击 `Create`。
+
+       该端点随即进入 `Pending Acceptance` 状态。
+    3. 打开 ClickHouse Cloud 服务的 `Settings` (如需保留 ClickPipe 设置页面，可在新选项卡中打开) ，在 `ClickPipe reverse private endpoints` 部分点击 `Reverse private endpoints`，然后复制新端点的 `Endpoint ID`，例如 `vpce-07cxxxxxx`。
+  </Step>
+
+  <Step title="在 MongoDB Atlas 中接受端点并验证" id="accept-atlas-endpoint">
+    1. 返回 Atlas 控制台，进入 `Database & Network Access` → `Private Endpoint` → `Dedicated Cluster`。
+    2. 点击 `Add Endpoint`，选择 `Connect Existing Endpoint`，将上一步获取的 `Endpoint ID` 粘贴到 `Your VPC Endpoint ID` 中，然后点击 `Add Endpoint`。
+    3. 等待几分钟后，验证两端状态：
+       * 在 Atlas 中，`Atlas Endpoint Service Status` 和 `Endpoint Status` 均显示为 `Available`。
+       * 在 ClickHouse Cloud 中，反向私有端点显示为 `Ready`。
+  </Step>
+
+  <Step title="在 ClickPipes 中使用私有端点连接字符串" id="use-atlas-private-connection-string">
+    在 Atlas 中打开您的集群，点击 `Connect`，选择 `Private Endpoint` 并选中您的端点，然后复制私有端点连接字符串。该字符串的主机名中包含 `-pl-`，例如 `mongodb+srv://cluster0-pl-0.k45tp.mongodb.net`。配置 MongoDB ClickPipe 时，请使用此连接字符串，而非标准的公共连接字符串。
+  </Step>
+</Steps>
+
+<Note>
+  一个反向私有端点即可访问单区域集群的所有节点，以及同一 Atlas 项目和区域内的所有专用集群。在同一个 ClickHouse Cloud 服务中，多个 ClickPipes 可以复用同一个端点。
+</Note>
+
+<Note>
+  如果未在 1 天内于 Atlas 中注册 `Endpoint ID`，ClickPipes 将[自动删除该端点](/zh/integrations/clickpipes/networking/aws-privatelink#automatic-cleanup)。此时，请重新创建反向私有端点，并在 Atlas 中重新执行接受步骤。
+</Note>
+
+## 亚马逊 DocumentDB 和 AWS 上的自托管 MongoDB {#documentdb-and-self-hosted}
+
+由于亚马逊 DocumentDB 和自托管 MongoDB 集群运行在您自己的 AWS VPC 中，您可以通过以下任一方式将其开放给 ClickPipes 访问：
+
+* [VPC 资源](#documentdb-vpc-resource)：推荐用于同区域部署 (无需网络负载均衡器；不支持 cross-region) 。
+* [VPC endpoint service](#documentdb-vpc-endpoint-service)：适用于同区域或 cross-region 部署 (基于网络负载均衡器实现) 。
+
+### 单节点与副本集 {#single-node-vs-replica-set}
+
+在设置 AWS PrivateLink 之前，请先确定让 ClickPipes 连接到单个节点还是整个副本集：
+
+* **单节点 (最简单)&#x20;**：仅暴露一个节点，并在连接字符串末尾追加 `/?directConnection=true`，使 MongoDB 驱动程序跳过副本集自动发现。采用此选项时，如果该节点宕机，ClickPipe 无法进行故障转移。
+* **副本集 (推荐用于生产环境)&#x20;**：暴露集群中的所有节点，使 MongoDB 驱动程序能够发现全部成员，并在某个节点宕机时自动进行故障转移。
+
+### 设置 VPC 资源 {#documentdb-vpc-resource}
+
+请按照 [VPC 资源设置指南](/zh/integrations/clickpipes/networking/aws-privatelink#vpc-resource)进行操作，并针对 MongoDB 和 DocumentDB 做以下调整：
+
+* 对于**单节点**，为该节点创建一个 `SINGLE` 资源配置 (通过域名或私网 IP 指定) 。
+* 对于**副本集**，创建一个附加到资源网关的 `GROUP` 资源配置，并为每个节点各创建一个 `CHILD` 资源配置：
+  * 每个 `CHILD` 的目标可以是可公开解析的域名 (例如 DocumentDB 实例端点) ，也可以是该节点在您 VPC 中的私网 IP，端口为 MongoDB 端口 (通常为 `27017`) 。
+  * 在 AWS RAM 资源共享中共享 `GROUP` 资源配置的 ARN，并在创建 ClickPipes 反向私有端点时传入 `GROUP` 资源配置 ID。
+  * 若要将每个节点通告的主机名路由到其对应的 `CHILD` 资源配置 (用于副本集自动发现和 TLS 主机名验证) ，请使用 [OpenAPI](/zh/products/cloud/api-reference/clickpipes/create-reverse-private-endpoint) 创建或更新反向私有端点，并在 `customPrivateDnsMappings` 中将 `targetId` 设置为各节点对应的 `CHILD` 资源配置 ID。如果省略 `targetId` (包括通过控制台表单创建的情况) ，所有主机名都会被路由到默认目标，而不是各个 `CHILD` 资源：
+
+    ```json
+    {
+      "description": "MongoDB replica set",
+      "type": "VPC_RESOURCE",
+      "vpcResourceConfigurationId": "rcfg-<group-id>",
+      "vpcResourceShareArn": "arn:aws:ram:<region>:<account-id>:resource-share/<share-id>",
+      "customPrivateDnsMappings": [
+        { "privateDnsName": "node-0.example.com", "targetId": "rcfg-<child-0-id>" },
+        { "privateDnsName": "node-1.example.com", "targetId": "rcfg-<child-1-id>" },
+        { "privateDnsName": "node-2.example.com", "targetId": "rcfg-<child-2-id>" }
+      ]
+    }
+    ```
+
+    有关自定义私有 DNS 的命名规则，请参阅[自定义私有 DNS](/zh/integrations/clickpipes/networking/aws-privatelink#custom-private-dns)。
+
+### 设置 VPC endpoint service {#documentdb-vpc-endpoint-service}
+
+按照以下步骤暴露一个节点；如果连接的是副本集，请对集群中的每个节点重复步骤 1 至 3。
+
+<Steps>
+  <Step title="创建内部 NLB、目标组和 TCP 监听器" id="documentdb-create-nlb">
+    1. 在您的 AWS VPC 中，于私有子网内创建一个内部 [网络负载均衡器 (NLB)](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/create-network-load-balancer.html)。如果为 NLB 关联了安全组，请关闭[对 PrivateLink 流量强制执行入站规则](/zh/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules)。
+    2. 为该节点创建目标组：
+       * 目标类型：`IP` (DocumentDB 必须使用) 或 `Instance` (适用于自托管 EC2 实例)
+       * 协议：`TCP`
+       * 端口：MongoDB 端口 (通常为 `27017`)
+       * 目标：该节点的私网 IP 或实例，并在流量端口上配置 TCP 健康检查
+    3. 在 NLB 上添加一个 `TCP` 监听器，使用相同端口，并将流量转发到该目标组。请使用 TCP 直通而非 TLS 终止，以便 MongoDB 驱动程序直接与节点完成 TLS 握手和证书验证。确保节点的安全组允许来自 NLB 的流量通过该端口入站。
+
+    <Note>
+      NLB 目标组不支持将域名作为目标，而亚马逊 DocumentDB 实例的私网 IP 地址可能会在重启、维护或故障转移期间发生变化。如果 IP 发生变化，请更新 NLB 目标组 (例如借助 AWS Lambda 实现自动更新) ，或使用同区域的 [VPC 资源](#documentdb-vpc-resource)，从而按域名而非 IP 配置目标。
+    </Note>
+  </Step>
+
+  <Step title="创建 VPC endpoint service" id="documentdb-create-endpoint-service">
+    1. 在 AWS VPC 控制台中，基于该 NLB 创建 VPC endpoint service，并将端点连接设置为需要接受。
+
+    2. 将 ClickPipes AWS 主体添加到允许的主体列表中：
+
+       ```text
+       arn:aws:iam::072088201116:root
+       ```
+
+    3. 如果您的 ClickPipes 区域与集群所在的 AWS 区域不同 (ClickPipes 区域通常与您的 ClickHouse Cloud 服务区域相同；例外情况请参见 [ClickPipes 区域](/zh/integrations/clickpipes/networking/static-ips)) ，请在支持的区域中添加您的 ClickPipes 区域，以启用跨区域访问。
+
+    4. 复制端点服务名称，例如 `com.amazonaws.vpce.us-east-2.vpce-svc-0123456789abcdef0`。
+  </Step>
+
+  <Step title="创建并接受 ClickPipes 反向私有端点" id="documentdb-create-rpe">
+    1. 在 ClickHouse Cloud 中创建反向私有端点，将 `VPC endpoint type` 设置为 `VPC Endpoint Service`，并将端点服务名称粘贴到 `Service name` 中。
+    2. 对于副本集，请在 `Custom private DNS names (optional)` 中输入该节点对外公布的主机名 (副本集自动发现和 TLS 主机名验证均需要此项；参见[自定义私有 DNS](/zh/integrations/clickpipes/networking/aws-privatelink#custom-private-dns)) 。对于单节点部署，此项可留空。
+    3. 点击 `Create`。
+    4. 在 AWS VPC 控制台的 `Endpoint services` → `Endpoint connections` 下，接受待处理的连接请求，然后等待反向私有端点在 ClickHouse Cloud 中显示为 `Ready`。
+  </Step>
+
+  <Step title="创建 MongoDB ClickPipe" id="documentdb-create-clickpipe">
+    创建 MongoDB ClickPipe 时：
+
+    * 启用 `Use secure connection`，并选择 `Reverse private endpoint`。
+    * 对于副本集，请使用与反向私有端点上所配置的自定义私有 DNS 名称相匹配的节点主机名。
+    * 对于单节点部署，请使用端点的 DNS name 进行连接，在连接字符串末尾追加 `/?directConnection=true`，并在 [TLS 设置](/zh/integrations/clickpipes/mongodb/index#optional-changing-tls-settings)中将 `TLS Host` 设置为数据库证书中的主机名。
+  </Step>
+</Steps>
+
+如需帮助，请联系 ClickHouse 技术支持。

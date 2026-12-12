@@ -88,17 +88,9 @@ Oui, le ClickPipe pour MongoDB prend en charge à la fois les Replica Sets et le
 
 Oui, MongoDB ClickPipe prend en charge Amazon DocumentDB 5.0. Consultez le [guide de configuration de la source pour Amazon DocumentDB](/fr/integrations/clickpipes/mongodb/source/documentdb) pour en savoir plus.
 
-### MongoDB ClickPipe prend-il en charge PrivateLink ? {#privatelink-support}
+### Le MongoDB ClickPipe prend-il en charge PrivateLink ? {#privatelink-support}
 
-Nous prenons en charge PrivateLink pour les clusters MongoDB (et DocumentDB) sur AWS uniquement.
-
-Notez que, contrairement à une base de données relationnelle à nœud unique, le client MongoDB doit effectuer correctement la découverte du Replica Set pour pouvoir respecter le `ReadPreference` configuré. Cela implique de configurer PrivateLink avec tous les nœuds du cluster afin que le client MongoDB puisse établir correctement une connexion au Replica Set, ainsi que basculer vers un autre nœud si le nœud auquel il est connecté devient indisponible.
-
-Si vous préférez vous connecter à un seul nœud de votre cluster, vous pouvez contourner la découverte du Replica Set en spécifiant `/?directConnection=true` dans la chaîne de connexion lors de la configuration de ClickPipes. Dans ce cas, la configuration de PrivateLink sera similaire à celle d&#39;une base de données relationnelle à nœud unique, et constitue l&#39;option la plus simple pour bénéficier de PrivateLink.
-
-Pour une connexion au Replica Set, vous pouvez configurer PrivateLink pour MongoDB avec soit VPC Resource, soit VPC Endpoint Service. Si vous choisissez VPC Resource, vous devrez créer une configuration de ressource `GROUP`, ainsi qu&#39;une configuration de ressource `CHILD` pour chaque nœud du cluster. Si vous choisissez VPC Endpoint Service, vous devrez créer un endpoint service distinct (et un NLB distinct) pour chaque nœud du cluster.
-
-Consultez la documentation [AWS PrivateLink](/fr/integrations/clickpipes/networking/aws-privatelink) pour plus de détails. Veuillez contacter ClickHouse Support pour obtenir de l&#39;aide.
+Oui, pour les clusters MongoDB hébergés sur AWS (MongoDB Atlas, Amazon DocumentDB et MongoDB auto-hébergé sur AWS). Pour la marche à suivre, consultez le [guide de configuration d&#39;AWS PrivateLink pour les MongoDB ClickPipes](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes).
 
 ### Pourquoi la table `_peerdb_raw_mirror_*` est-elle si volumineuse, et comment en limiter la taille ? {#raw-mirror-table-retention}
 

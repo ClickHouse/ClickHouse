@@ -182,11 +182,15 @@ ClickPipes for MSK에 권장되는 옵션입니다.
 데이터 소스 앞에 NLB(Network Load Balancer)를 설정하고
 VPC 엔드포인트 서비스에서 NLB를 사용하도록 구성해야 합니다.
 
+<Note>
+  일부 관리형 서비스는 VPC 엔드포인트 서비스를 자동으로 생성하므로 NLB나 엔드포인트 서비스를 직접 설정할 필요가 없습니다. MongoDB Atlas는 [MongoDB ClickPipes용 AWS PrivateLink 설정 가이드](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas)를 따르십시오.
+</Note>
+
 VPC 엔드포인트 서비스는 [Private DNS로 구성](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html)할 수 있으며, ClickPipes VPC에서 이를 사용할 수 있습니다.
 AWS PrivateLink 관리형 Private DNS가 항상 적합한 옵션은 아닙니다.
 
 * 데이터 소스의 도메인 이름을 소유하지 않아 AWS에서 검증할 수 없는 경우
-* Confluent Cloud처럼 공급자가 소비자에게 DNS 해석 관리를 요구하는 경우
+* Confluent Cloud처럼 공급자가 컨슈머에게 DNS 해석 관리를 요구하는 경우
 
 이러한 경우 [Custom private DNS](#custom-private-dns)를 참조하십시오.
 
@@ -194,8 +198,8 @@ AWS PrivateLink 관리형 Private DNS가 항상 적합한 옵션은 아닙니다
 
 * Private DNS 지원이 필요한 온프레미스 Kafka 설정
 * [Confluent Cloud 프라이빗 연결](/ko/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes)
-* [Postgres CDC를 위한 교차 리전 연결](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
-* [MSK 클러스터를 위한 교차 리전 연결](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
+* [Postgres CDC를 위한 cross-region 연결](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
+* [MSK 클러스터를 위한 cross-region 연결](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 
 자세한 내용은 [시작하기](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) 가이드를 참조하십시오.
 
@@ -205,7 +209,7 @@ AWS PrivateLink 관리형 Private DNS가 항상 적합한 옵션은 아닙니다
 </Info>
 
 <Info>
-  ClickPipes용 [교차 리전 액세스](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html#endpoint-service-cross-region)를
+  ClickPipes용 [cross-region 액세스](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html#endpoint-service-cross-region)를
   구성할 수 있습니다. VPC 엔드포인트 서비스의 허용된 리전에 [ClickPipe 리전](#aws-privatelink-regions)을 추가하십시오.
 </Info>
 

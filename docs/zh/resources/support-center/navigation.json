@@ -31,6 +31,7 @@
           "group": "Cloud",
           "pages": [
             "zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes",
+            "zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
             "zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-msk-clickpipes",
             "zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster",
             "zh/resources/support-center/knowledge-base/cloud-services/change-billing-email",

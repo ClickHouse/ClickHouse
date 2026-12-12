@@ -184,21 +184,25 @@ integration:
 Для этого необходимо развернуть NLB (Network Load Balancer) перед источником данных
 и настроить сервис конечных точек VPC для использования NLB.
 
-Сервис конечных точек VPC можно [настроить с private DNS](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), доступным в VPC ClickPipes.
-Управляемый private DNS AWS PrivateLink не всегда подходит:
+<Note>
+  Некоторые управляемые сервисы создают сервис конечных точек VPC за вас, поэтому самостоятельно настраивать NLB или сервис конечных точек не требуется. Для MongoDB Atlas воспользуйтесь [руководством по настройке AWS PrivateLink для MongoDB ClickPipes](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
+</Note>
+
+Сервис конечных точек VPC можно [настроить с частным DNS](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), доступным в VPC ClickPipes.
+Управляемый частный DNS AWS PrivateLink не всегда подходит:
 
 * вы не владеете доменным именем источника данных и поэтому не можете подтвердить его в AWS;
 * поставщик требует, чтобы потребители самостоятельно настраивали разрешение DNS, как в Confluent Cloud.
-  В таких случаях см. [Пользовательский private DNS](#custom-private-dns).
+  В таких случаях см. [Пользовательский частный DNS](#custom-private-dns).
 
 Это предпочтительный вариант для:
 
-* любых развертываний Kafka в собственной инфраструктуре, требующих поддержки private DNS;
+* любых развертываний Kafka в собственной инфраструктуре, требующих поддержки частного DNS;
 * [частного подключения Confluent Cloud](/ru/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes);
 * [межрегионального подключения для Postgres CDC](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes);
 * [межрегионального подключения для кластеров MSK](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster).
 
-Подробнее см. в руководстве [Getting Started](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html).
+Подробнее см. в руководстве [Начало работы](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html).
 
 <Info>
   Добавьте ID аккаунта ClickPipes `072088201116` в список разрешённых субъектов вашего сервиса конечных точек VPC.
@@ -211,7 +215,7 @@ integration:
 </Info>
 
 Для кластеров MSK см. [сервис конечных точек AWS PrivateLink VPC для кластера MSK](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
-с конфигурацией «один брокер на сервис конечных точек», использующей пользовательские имена private DNS.
+с конфигурацией «один брокер на сервис конечных точек», использующей пользовательские имена частного DNS.
 
 ## Пользовательский частный DNS {#custom-private-dns}
 

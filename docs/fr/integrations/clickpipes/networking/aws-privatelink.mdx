@@ -184,21 +184,25 @@ Le [service de point de terminaison VPC](https://docs.aws.amazon.com/vpc/latest/
 Il nécessite de configurer un NLB (Network Load Balancer) devant votre source de données
 et de configurer le service de point de terminaison VPC pour qu&#39;il utilise ce NLB.
 
-Un service de point de terminaison VPC peut être [configuré avec un DNS privé](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), accessible depuis un VPC ClickPipes.
-Le DNS privé géré par AWS PrivateLink n&#39;est pas toujours une solution viable :
+<Note>
+  Certains services managés créent le service de point de terminaison VPC pour vous : vous n&#39;avez donc pas besoin de configurer vous-même un NLB ni un service de point de terminaison. Pour MongoDB Atlas, suivez le [guide de configuration d&#39;AWS PrivateLink pour MongoDB ClickPipes](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
+</Note>
 
-* vous ne possédez pas le nom de domaine de votre source de données et ne pouvez donc pas le vérifier auprès d&#39;AWS ;
+Un service de point de terminaison VPC peut être [configuré avec un DNS privé](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), accessible depuis un VPC ClickPipes.
+Le DNS privé géré par AWS PrivateLink n&#39;est pas toujours une solution viable :
+
+* vous ne possédez pas le nom de domaine de votre source de données et ne pouvez donc pas le vérifier auprès d&#39;AWS ;
 * le fournisseur exige que les consommateurs gèrent la résolution DNS, comme Confluent Cloud.
   Dans ces cas, consultez [DNS privé personnalisé](#custom-private-dns).
 
-Cette solution est à privilégier pour :
+Cette solution est à privilégier pour :
 
-* toute configuration Kafka sur site nécessitant la prise en charge du DNS privé ;
-* la [connectivité privée de Confluent Cloud](/fr/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes) ;
-* la [connectivité inter-régions pour Postgres CDC](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes) ;
-* la [connectivité inter-régions pour les clusters MSK](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster).
+* toute configuration Kafka sur site nécessitant la prise en charge du DNS privé ;
+* la [connectivité privée de Confluent Cloud](/fr/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes) ;
+* la [connectivité interrégionale pour Postgres CDC](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes) ;
+* la [connectivité interrégionale pour les clusters MSK](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster).
 
-Consultez le guide de [mise en route](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) pour plus de détails.
+Consultez le guide de [Premiers pas](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) pour plus de détails.
 
 <Info>
   Ajoutez l&#39;ID de compte ClickPipes `072088201116` aux principaux autorisés de votre service de point de terminaison VPC.

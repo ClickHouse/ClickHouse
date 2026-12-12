@@ -183,6 +183,10 @@ ClickPipes 反向专用终结点可配置为使用以下任一种 AWS PrivateLin
 这种方式需要在数据源前部署 NLB (Network Load Balancer) ，
 并将 VPC endpoint service 配置为使用该 NLB。
 
+<Note>
+  部分 managed service 会自动为您创建 VPC endpoint service，因此您无需自行设置 NLB 或端点服务。如使用 MongoDB Atlas，请参阅 [MongoDB ClickPipes 的 AWS PrivateLink 设置指南](/zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas)进行操作。
+</Note>
+
 VPC endpoint service 可以[配置私有 DNS](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html)，使其能够在 ClickPipes VPC 中访问。
 AWS PrivateLink 托管的私有 DNS 并不总是可行：
 
@@ -194,7 +198,7 @@ AWS PrivateLink 托管的私有 DNS 并不总是可行：
 
 * 任何需要私有 DNS 支持的本地部署 Kafka 环境
 * [Confluent Cloud 私有连接](/zh/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes)
-* [Postgres CDC 的跨区域连接](/zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
+* [Postgres 变更数据捕获的跨区域连接](/zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
 * [MSK 集群的跨区域连接](/zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 
 有关详细信息，请参阅[入门](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html)指南。

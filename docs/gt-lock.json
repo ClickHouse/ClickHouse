@@ -7,44 +7,44 @@
       "versionId": "c33c082ec2260c6f4f3b7a67780dabde513078879bf6c10f878a75a00b604e2d",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-12T05:04:32.086Z",
+          "updatedAt": "2026-12-12T05:08:37.999Z",
           "fileName": "docs.json",
-          "postProcessHash": "5905d0c12ffa7183fe56c42a247612b477b818852401af3cc4520b0730418cc5"
+          "postProcessHash": "342e306e5c9f52c982efce392eb1807318792265e0a0e692acfa2162728f3290"
         },
         "ar": {
-          "updatedAt": "2026-12-12T05:04:33.070Z",
+          "updatedAt": "2026-12-12T05:08:38.968Z",
           "fileName": "docs.json",
-          "postProcessHash": "5905d0c12ffa7183fe56c42a247612b477b818852401af3cc4520b0730418cc5"
+          "postProcessHash": "342e306e5c9f52c982efce392eb1807318792265e0a0e692acfa2162728f3290"
         },
         "zh": {
-          "updatedAt": "2026-12-12T05:04:32.908Z",
+          "updatedAt": "2026-12-12T05:08:38.814Z",
           "fileName": "docs.json",
-          "postProcessHash": "5905d0c12ffa7183fe56c42a247612b477b818852401af3cc4520b0730418cc5"
+          "postProcessHash": "342e306e5c9f52c982efce392eb1807318792265e0a0e692acfa2162728f3290"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-12T05:04:32.587Z",
+          "updatedAt": "2026-12-12T05:08:38.494Z",
           "fileName": "docs.json",
-          "postProcessHash": "5905d0c12ffa7183fe56c42a247612b477b818852401af3cc4520b0730418cc5"
+          "postProcessHash": "342e306e5c9f52c982efce392eb1807318792265e0a0e692acfa2162728f3290"
         },
         "ru": {
-          "updatedAt": "2026-12-12T05:04:32.749Z",
+          "updatedAt": "2026-12-12T05:08:38.651Z",
           "fileName": "docs.json",
-          "postProcessHash": "5905d0c12ffa7183fe56c42a247612b477b818852401af3cc4520b0730418cc5"
+          "postProcessHash": "342e306e5c9f52c982efce392eb1807318792265e0a0e692acfa2162728f3290"
         },
         "fr": {
-          "updatedAt": "2026-12-12T05:04:33.230Z",
+          "updatedAt": "2026-12-12T05:08:39.120Z",
           "fileName": "docs.json",
-          "postProcessHash": "5905d0c12ffa7183fe56c42a247612b477b818852401af3cc4520b0730418cc5"
+          "postProcessHash": "342e306e5c9f52c982efce392eb1807318792265e0a0e692acfa2162728f3290"
         },
         "ja": {
-          "updatedAt": "2026-12-12T05:04:32.268Z",
+          "updatedAt": "2026-12-12T05:08:38.173Z",
           "fileName": "docs.json",
-          "postProcessHash": "5905d0c12ffa7183fe56c42a247612b477b818852401af3cc4520b0730418cc5"
+          "postProcessHash": "342e306e5c9f52c982efce392eb1807318792265e0a0e692acfa2162728f3290"
         },
         "ko": {
-          "updatedAt": "2026-12-12T05:04:32.427Z",
+          "updatedAt": "2026-12-12T05:08:38.331Z",
           "fileName": "docs.json",
-          "postProcessHash": "5905d0c12ffa7183fe56c42a247612b477b818852401af3cc4520b0730418cc5"
+          "postProcessHash": "342e306e5c9f52c982efce392eb1807318792265e0a0e692acfa2162728f3290"
         }
       },
       "fileName": "docs.json"
@@ -36858,94 +36858,94 @@
     },
     {
       "fileId": "881b6a92a07f1a7b1e5cbd5c4a183913b5f10f349c7b42990c80b142eac48349",
-      "versionId": "997d43f247e4a53d2f67ef77a2843b7455d72badf306deed8c34444afbeb61a9",
+      "versionId": "30708277b6336314908a091b88b697a09d8092ebca503cd13aec6db089c1780a",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.915Z",
-          "fileName": "es/integrations/clickpipes/mongodb/faq.mdx",
-          "postProcessHash": "485e0b08ccb88ba6088c19068e19dde8b69ff87419218f1c563980bb96757428"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.915Z",
-          "fileName": "ja/integrations/clickpipes/mongodb/faq.mdx",
-          "postProcessHash": "729f28ce7389e8e2057fc8afeda90812f835dc915c84b66252037718510def62"
+        "ar": {
+          "updatedAt": "2026-12-12T05:08:42.625Z",
+          "fileName": "ar/integrations/clickpipes/mongodb/faq.mdx",
+          "postProcessHash": "f197735f69d7a2f064ee4c87a5b58fd4e412076e7664e96737afda1921e35dd5"
         },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:07.916Z",
+          "updatedAt": "2026-12-12T05:08:42.627Z",
           "fileName": "ko/integrations/clickpipes/mongodb/faq.mdx",
-          "postProcessHash": "0e397e71857ca0fb05ae6d4576ea372974607b07866f55190f0114d7553e92a3"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.916Z",
-          "fileName": "pt-BR/integrations/clickpipes/mongodb/faq.mdx",
-          "postProcessHash": "1341fa6a3d55acb6894faee762324cf5bfa691e621e0bfce9d815ec863fb0229"
+          "postProcessHash": "f03d28bbd0e29b28a0f2e3da2ae2504f4d312d1ae48701e73ee804b295591815"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:07.916Z",
+          "updatedAt": "2026-12-12T05:08:42.631Z",
           "fileName": "ru/integrations/clickpipes/mongodb/faq.mdx",
-          "postProcessHash": "3501136e1204f301b225dabb98bcf9a206a0e2bc34c5d46a65da97209ebb0a5f"
+          "postProcessHash": "2d96bc207e9eee880c36fa26b7a55cca789d0b9f4d8c6c026d053ab60215e0ee"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-12T05:08:42.635Z",
+          "fileName": "pt-BR/integrations/clickpipes/mongodb/faq.mdx",
+          "postProcessHash": "8ba16c2bb7cf3a7e6be93a076e0773892e4f4a1a03d34687ee555944cd390e12"
+        },
+        "ja": {
+          "updatedAt": "2026-12-12T05:08:42.635Z",
+          "fileName": "ja/integrations/clickpipes/mongodb/faq.mdx",
+          "postProcessHash": "7d9f623414fa2d2fa8bd51a1ddc700ef7bd1821b40f4ed5d854f508ca133a376"
+        },
+        "es": {
+          "updatedAt": "2026-12-12T05:08:42.637Z",
+          "fileName": "es/integrations/clickpipes/mongodb/faq.mdx",
+          "postProcessHash": "e4f15419aba20a9709a67edaf0210b800fd7ad18b979abf21eb2a10bb8717a64"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:07.916Z",
+          "updatedAt": "2026-12-12T05:08:42.645Z",
           "fileName": "zh/integrations/clickpipes/mongodb/faq.mdx",
-          "postProcessHash": "50241f9ef93111f8fbc00b0d4483c58e98f14d2d1a804df09aafe49289aab00b"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:07.916Z",
-          "fileName": "ar/integrations/clickpipes/mongodb/faq.mdx",
-          "postProcessHash": "a491e4dc03803bb013c05d166fe99c8c33e628b9cae37352c8e5378a4d9c82ab"
+          "postProcessHash": "8191789f3ba164442972b19f02767d86ff3e05497b5ee6fa77f75486beeb13bc"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.917Z",
+          "updatedAt": "2026-12-12T05:08:42.697Z",
           "fileName": "fr/integrations/clickpipes/mongodb/faq.mdx",
-          "postProcessHash": "032d9c4e746d10d044f55a946fb6f8ca151b4c27c8b532a07633946eeb07e3ca"
+          "postProcessHash": "a446b2ac4ce65923c41f54e4a875bc7f3bba03439e37f405a3a4b04897e6b346"
         }
       },
       "fileName": "integrations/clickpipes/mongodb/faq.mdx"
     },
     {
       "fileId": "c3319fa14b2c95534db438bf784e1259c7ab999ff1430b79f5f8f4fba1abfcb9",
-      "versionId": "cffbc2ca332c0923aa0c136e84901bde8bf1a29695e7855c40045c15becc5e1a",
+      "versionId": "84219f225f5a17281f11d63b0946e0b4aa91bbe3a1775af21bd33f3f1986c70e",
       "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-12T05:08:42.626Z",
+          "fileName": "pt-BR/integrations/clickpipes/mongodb/index.mdx",
+          "postProcessHash": "c725985ed87cbbac880697bb19d227f2f43a847804778cc739f62a9f20e8762c"
+        },
         "zh": {
-          "updatedAt": "2026-12-07T17:11:33.914Z",
+          "updatedAt": "2026-12-12T05:08:42.628Z",
           "fileName": "zh/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "5282e8ed74d1ba1620086339d4eaf7dc78fff0fd36c54c275baef42f48645cef"
-        },
-        "ru": {
-          "updatedAt": "2026-12-07T17:11:33.914Z",
-          "fileName": "ru/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "3aa1c1f8e71dcda8d3046ae246dba50216a0c51b9f50683a1647cfba55794017"
-        },
-        "es": {
-          "updatedAt": "2026-12-07T17:11:33.915Z",
-          "fileName": "es/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "a4bce58a3234fc3ceb4434e0b91fc26eb39d15097627e77d770e6dfeaa68fc40"
-        },
-        "fr": {
-          "updatedAt": "2026-12-07T17:11:33.915Z",
-          "fileName": "fr/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "db10b9e727a2c3a52436451e019989b05c3d489baf8353a56dd950207aab6b98"
+          "postProcessHash": "0a7a1ca1ffa335d905aa577638a2a8a7bd44ba82ffaeee00fc7f6d212120a384"
         },
         "ja": {
-          "updatedAt": "2026-12-07T17:11:33.918Z",
+          "updatedAt": "2026-12-12T05:08:42.632Z",
           "fileName": "ja/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "8840049c65c004a769ee24fbd51c3a8f3dbe5623f18a353cc794bb1da95f4467"
+          "postProcessHash": "1368f84805ceb36b62c6c284d8a9974bc6e3478a8e102e50e6a08760af3f8301"
+        },
+        "fr": {
+          "updatedAt": "2026-12-12T05:08:42.632Z",
+          "fileName": "fr/integrations/clickpipes/mongodb/index.mdx",
+          "postProcessHash": "552e000d813ef13442f9b9da9348283562ba8acae2c7ca45d795fa9ac3af3675"
+        },
+        "ru": {
+          "updatedAt": "2026-12-12T05:08:42.633Z",
+          "fileName": "ru/integrations/clickpipes/mongodb/index.mdx",
+          "postProcessHash": "5dbb65d19bb1e6055f6fed68f8f394db94383c7b30e7d68e2fed3bf45836bfdc"
+        },
+        "es": {
+          "updatedAt": "2026-12-12T05:08:42.634Z",
+          "fileName": "es/integrations/clickpipes/mongodb/index.mdx",
+          "postProcessHash": "49167addd8339426d3f485d2f86b3cf6b52fc7273af867432f3c6a61dbbe5a0c"
         },
         "ko": {
-          "updatedAt": "2026-12-07T17:11:33.920Z",
+          "updatedAt": "2026-12-12T05:08:42.636Z",
           "fileName": "ko/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "c0e47f774a7af25edfce5ffdd25965c88b029d42dce1b6e3cfcfb3edc31d46bb"
+          "postProcessHash": "3e10b0b9b8cd35d70abe21c6e4f6b5c0bc7678adf950eb52c6bb22398027b1b3"
         },
         "ar": {
-          "updatedAt": "2026-12-07T17:11:33.921Z",
+          "updatedAt": "2026-12-12T05:08:42.640Z",
           "fileName": "ar/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "c484abb2e180bb2d40f0128e6137b354ecea3a7e35b63dc413ce98c29fd21549"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-07T17:11:33.922Z",
-          "fileName": "pt-BR/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "555ce4bf65a8751c85da4f6e26ccf20879fb61d06a8bd06fe3c0e79bfbe1b419"
+          "postProcessHash": "4bfe09f41044beacb1f17d51b0cb1dc8426c69bf11a962e56e5cfba6d5966f7b"
         }
       },
       "fileName": "integrations/clickpipes/mongodb/index.mdx"
@@ -77183,145 +77183,144 @@
     },
     {
       "fileId": "2589ecd1b8ae9dda0a76384f9d6ce08f15b8589a0bf32fb2891ce3e2c1f8cca5",
-      "versionId": "beb462f3cbc1f151c0892381eff59f698ac27b5f47c1f1f68c262396cc8d9991",
+      "versionId": "0be09860caed51c581339cbe327b688b9432353e1ab7029655be9dc7d0f8d60a",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.378Z",
-          "fileName": "es/integrations/clickpipes/mongodb/source/atlas.mdx",
-          "postProcessHash": "dcad22f11f92f9b4aa675a61af553b1181ee15675ab896ec14005dc581c79639"
+        "ru": {
+          "updatedAt": "2026-12-12T05:08:42.625Z",
+          "fileName": "ru/integrations/clickpipes/mongodb/source/atlas.mdx",
+          "postProcessHash": "b9c486d84fc718c4474953c03b263a0a0fddcea40edf22063e88dcc538e580e5"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:09.378Z",
+          "updatedAt": "2026-12-12T05:08:42.627Z",
           "fileName": "ja/integrations/clickpipes/mongodb/source/atlas.mdx",
-          "postProcessHash": "ffb0311215a7780552a90fef67e17f7345bdce02bb4b034e8c2172b01c54f984"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.378Z",
-          "fileName": "ko/integrations/clickpipes/mongodb/source/atlas.mdx",
-          "postProcessHash": "e8f2e07e87e78abda406ba650721d47063c13b7547a9d7cf580c2f174df70013"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.378Z",
-          "fileName": "pt-BR/integrations/clickpipes/mongodb/source/atlas.mdx",
-          "postProcessHash": "dbeba97d625f5739ae9961e768a2dc9ddfd333b81beabc1735fd75e714d7f639"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:09.379Z",
-          "fileName": "ru/integrations/clickpipes/mongodb/source/atlas.mdx",
-          "postProcessHash": "c83dc9b0994ffa2ee4212b829f4c3a24e1c4472945761bf2073e8bddfbca6bb3"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:09.379Z",
-          "fileName": "zh/integrations/clickpipes/mongodb/source/atlas.mdx",
-          "postProcessHash": "8425a70285627dcb2a2f4a2607f9813184e621d276610e8f4afcbf85d0fd2fda"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.379Z",
-          "fileName": "ar/integrations/clickpipes/mongodb/source/atlas.mdx",
-          "postProcessHash": "762ccc74fe37afe2684d1eb91314048ea6a402956f3e20834ab81b99d19c971c"
+          "postProcessHash": "a4c4ad5c00074d173772c7d2eabf92f92510aa2e6bb6ce45b4c80bf6c753fa52"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.379Z",
+          "updatedAt": "2026-12-12T05:08:42.629Z",
           "fileName": "fr/integrations/clickpipes/mongodb/source/atlas.mdx",
-          "postProcessHash": "7d32b50ff7ed09782d2d73bb8843b9069580c0e5bcb86dbd9a6cbe1bff9a2b0b"
+          "postProcessHash": "cbc659d511bfdd1f7302f635759a7c27d968a2267cae15538a4d2d01bddd8532"
+        },
+        "ar": {
+          "updatedAt": "2026-12-12T05:08:42.630Z",
+          "fileName": "ar/integrations/clickpipes/mongodb/source/atlas.mdx",
+          "postProcessHash": "6b0e0d062ce3564f7acffde0f0cd53cb4d1700b1f48986daff9105533bacf5e4"
+        },
+        "zh": {
+          "updatedAt": "2026-12-12T05:08:42.633Z",
+          "fileName": "zh/integrations/clickpipes/mongodb/source/atlas.mdx",
+          "postProcessHash": "35a85845466244df9a623b1406e2d12a5f42f33c7cb269df4dc65d39fb88939e"
+        },
+        "es": {
+          "updatedAt": "2026-12-12T05:08:42.638Z",
+          "fileName": "es/integrations/clickpipes/mongodb/source/atlas.mdx",
+          "postProcessHash": "1fe34c32900a63892a82842d4bf8807acb6dfa5ddd6880ac4cffa2dc8490073c"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-12T05:08:42.643Z",
+          "fileName": "pt-BR/integrations/clickpipes/mongodb/source/atlas.mdx",
+          "postProcessHash": "e3b91c2b32334b2801205b95460e9c9f337a1cb47bd6f4ebd1859c0bf804fb66"
+        },
+        "ko": {
+          "updatedAt": "2026-12-12T05:08:42.697Z",
+          "fileName": "ko/integrations/clickpipes/mongodb/source/atlas.mdx",
+          "postProcessHash": "4d45aaf1acce0d40fa2864e1b64ed4adb7aa9504b9eed3393994544b75ec0261"
         }
       },
       "fileName": "integrations/clickpipes/mongodb/source/atlas.mdx"
     },
     {
       "fileId": "20537b33ffb0d01debc87a5ce41004567b62f50069e0864a8f78650de868c9e7",
-      "versionId": "007d5bd7ff735b627f8eb4ebff7c0ea82c6c03f4cbcd1bbc180e48c5a58a819f",
+      "versionId": "c21f7dc6ea01e6e9c8d1464ddccd81d288fb1b448636f99a3f62b4bb98b25522",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.379Z",
-          "fileName": "es/integrations/clickpipes/mongodb/source/documentdb.mdx",
-          "postProcessHash": "45a1b1bd6dce32a2c11a8049cde07be074afce841579a333cd71072154fb4098"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.379Z",
-          "fileName": "ja/integrations/clickpipes/mongodb/source/documentdb.mdx",
-          "postProcessHash": "9a30c4ea11130b69a1babcc5b801e750ad1f4ca95684e2260990d2e9524660b1"
-        },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:09.380Z",
+          "updatedAt": "2026-12-12T05:08:42.629Z",
           "fileName": "ko/integrations/clickpipes/mongodb/source/documentdb.mdx",
-          "postProcessHash": "8bdbe4416088d395c95cd2af69e49ccf7eef1a4363f0498527dca2f756453a63"
+          "postProcessHash": "d56c600705595265c23e177e505f3df7557076a63c09ba6effce22f29cecae0c"
+        },
+        "es": {
+          "updatedAt": "2026-12-12T05:08:42.630Z",
+          "fileName": "es/integrations/clickpipes/mongodb/source/documentdb.mdx",
+          "postProcessHash": "785fe049859414a40cd8f8f906f80581b8723703c5bdd4a48667c9bd3bcc275a"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.380Z",
+          "updatedAt": "2026-12-12T05:08:42.631Z",
           "fileName": "pt-BR/integrations/clickpipes/mongodb/source/documentdb.mdx",
-          "postProcessHash": "c7ba0cfc047fb1b9c9ea12c48a1381190e747d890e0ecd3ccfbb2e1e53122346"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:09.380Z",
-          "fileName": "ru/integrations/clickpipes/mongodb/source/documentdb.mdx",
-          "postProcessHash": "14151e83758e45fcd2c34eb8b86b58a1df154c053a811a3da4d1172ec673bf82"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:09.380Z",
-          "fileName": "zh/integrations/clickpipes/mongodb/source/documentdb.mdx",
-          "postProcessHash": "09ea604727a90c4518ccbdff1b541d7a287ac5ce98f35667b383ce80fbacc0da"
+          "postProcessHash": "2da0975f4423edb2b89b4f12fc2e9f41046df21e7fd46832b0b31e40dfdd1898"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:09.380Z",
+          "updatedAt": "2026-12-12T05:08:42.633Z",
           "fileName": "ar/integrations/clickpipes/mongodb/source/documentdb.mdx",
-          "postProcessHash": "c3269743adc6c15fe4f757da77f5bf38c86e0cee391b958ef49fa907d55c6118"
+          "postProcessHash": "d8bb076791b6e96f85318941e9bfdb88bf9274ce706a9e74b088900a4c2d5a02"
+        },
+        "ru": {
+          "updatedAt": "2026-12-12T05:08:42.634Z",
+          "fileName": "ru/integrations/clickpipes/mongodb/source/documentdb.mdx",
+          "postProcessHash": "9edbd71a29214251e1cfdf55d4cd49b6f1bc2153c73279c41d528a99beb295bc"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.380Z",
+          "updatedAt": "2026-12-12T05:08:42.637Z",
           "fileName": "fr/integrations/clickpipes/mongodb/source/documentdb.mdx",
-          "postProcessHash": "6b6d6912b1ed2f75b993d1b7ed6e3faa44c21034bd7bab55676e76266112934a"
+          "postProcessHash": "8a5828aa1848f78cc9f751ac6fd1094ca3cd7810b170a867990f56baa28083b1"
+        },
+        "zh": {
+          "updatedAt": "2026-12-12T05:08:42.639Z",
+          "fileName": "zh/integrations/clickpipes/mongodb/source/documentdb.mdx",
+          "postProcessHash": "94ec94da63c8068baa9426dfddb5f33cbef818aca219bd76d57cf92d5eba5f5e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-12T05:08:42.696Z",
+          "fileName": "ja/integrations/clickpipes/mongodb/source/documentdb.mdx",
+          "postProcessHash": "e02341746a9de47d71bc128865f378dcede096540736de3778e8fc865f5a7db8"
         }
       },
       "fileName": "integrations/clickpipes/mongodb/source/documentdb.mdx"
     },
     {
       "fileId": "0cd51eded5c23db701b84778a0eb3ca0d2dd438ffb0baa1390437e86caa47fc8",
-      "versionId": "66fdc1121dc9502ac5996853dad76386100575bee22b4108fb131bdb3a1545ab",
+      "versionId": "1c7ddc53bcd7b204413c0c1b614518597c2bb109db5b2efa4cbbdd04a82414cf",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:07.986Z",
-          "fileName": "es/integrations/clickpipes/mongodb/source/generic.mdx",
-          "postProcessHash": "7c2fd1e9d70592fc1d054b8d5f8b4dbbb657023c327f8b36f5c392901e09c988"
+        "ko": {
+          "updatedAt": "2026-12-12T05:08:42.624Z",
+          "fileName": "ko/integrations/clickpipes/mongodb/source/generic.mdx",
+          "postProcessHash": "3ae60a63da2e7ab7a5c9c41e33dbaed44160327c2f5b65c8ea03cbcbb575ecdc"
         },
         "ja": {
-          "updatedAt": "2026-08-14T10:41:07.986Z",
+          "updatedAt": "2026-12-12T05:08:42.626Z",
           "fileName": "ja/integrations/clickpipes/mongodb/source/generic.mdx",
-          "postProcessHash": "e965af688b6a75ba7cf96ff5a3e06fa9523c442acae055b347b24f123f9ae515"
-        },
-        "ko": {
-          "updatedAt": "2026-08-14T10:41:07.986Z",
-          "fileName": "ko/integrations/clickpipes/mongodb/source/generic.mdx",
-          "postProcessHash": "1501b86bbbacb7fcdcaf6e89a8d1ff2fda95461f1bd11deb21f409073bc8b372"
+          "postProcessHash": "e6ea8c000d2827d80716c2982a229415335d914093c620e9dabe35e4490e63b2"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:07.986Z",
+          "updatedAt": "2026-12-12T05:08:42.631Z",
           "fileName": "pt-BR/integrations/clickpipes/mongodb/source/generic.mdx",
-          "postProcessHash": "ae76574116ff4feb4e87408434c54b948ac73d3fa99063bd39ff0074e2f31857"
-        },
-        "ru": {
-          "updatedAt": "2026-08-14T10:41:07.987Z",
-          "fileName": "ru/integrations/clickpipes/mongodb/source/generic.mdx",
-          "postProcessHash": "ebd16d7b337548ea9a6250e7f0fb5dd716431c9dcb8c084c0c45d39afe1831dd"
+          "postProcessHash": "6af88383c7b65d19596296baaa3d5304e3c156cbcf50645cce787c0cf63ce496"
         },
         "zh": {
-          "updatedAt": "2026-08-14T10:41:07.987Z",
+          "updatedAt": "2026-12-12T05:08:42.636Z",
           "fileName": "zh/integrations/clickpipes/mongodb/source/generic.mdx",
-          "postProcessHash": "428ac2e4c7ce9f5f7196ced8c84afb87bd3df6a99727a54217b32d8a49293906"
-        },
-        "ar": {
-          "updatedAt": "2026-08-14T10:41:07.987Z",
-          "fileName": "ar/integrations/clickpipes/mongodb/source/generic.mdx",
-          "postProcessHash": "15daf94cb58c0282566de589f44fd6b222ea5bdfaa28fc611257c57fe925c2d5"
+          "postProcessHash": "71fbdef84ff7b2a30f7617803832134926600492bebe511b8e47c2a2ca664489"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:07.987Z",
+          "updatedAt": "2026-12-12T05:08:42.637Z",
           "fileName": "fr/integrations/clickpipes/mongodb/source/generic.mdx",
-          "postProcessHash": "5fa77a94b7c9866358ce44ce5132ff07a2b708541f88f77a5380d5b337c7669f"
+          "postProcessHash": "dd15d761ee46f2de8a56e3beeff98696fe2c3dcdc42d3cf61c3f40b101285815"
+        },
+        "es": {
+          "updatedAt": "2026-12-12T05:08:42.638Z",
+          "fileName": "es/integrations/clickpipes/mongodb/source/generic.mdx",
+          "postProcessHash": "1b588edfa5aeba9d298bd88242d72de45561a6985e3c6c4b4635192db679cced"
+        },
+        "ru": {
+          "updatedAt": "2026-12-12T05:08:42.696Z",
+          "fileName": "ru/integrations/clickpipes/mongodb/source/generic.mdx",
+          "postProcessHash": "80e92b793bf6e66289550ab9b91c4c39d13a7c23b58185a0f47fdf942646bf7c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-12T05:08:42.697Z",
+          "fileName": "ar/integrations/clickpipes/mongodb/source/generic.mdx",
+          "postProcessHash": "ed56a2fb703bec2f192064116dcf72e8d45d2c801495e51aca69691779242286"
         }
       },
-      "fileName": "integrations/clickpipes/mongodb/source/generic.mdx",
-      "staged": false
+      "fileName": "integrations/clickpipes/mongodb/source/generic.mdx"
     },
     {
       "fileId": "f07d435318f2756f1007dd52c5a0afcaa20999133b31f47ede63d1b581c45376",
@@ -102991,47 +102990,47 @@
     },
     {
       "fileId": "b749ae4e6faf6838df2b0bba323bc2b926a113c16aa280174a4d057aba9d3a62",
-      "versionId": "2541ec734b0f2422dce873600ffb8e492b840fdf6b0f46cfea59bca5eb19e9cb",
+      "versionId": "801a4319db3bebe61a2bde49e452ba8dba002c994cc881406fadacb454fb38be",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-12-11T17:13:26.951Z",
-          "fileName": "snippets/fr/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "c283b8c19c693dc1348edc4e221665ed1826e20285261446dba6a0061cf6b3e7"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-11T17:13:26.953Z",
-          "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "174167baef439e8638e0fc1073785ecef1f481f0a0b12abf5c1f42a48bdf633e"
+        "es": {
+          "updatedAt": "2026-12-12T05:08:42.641Z",
+          "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "b6130041608d13d18813ce5cfee86e69f9a0fdbb8917d3ce53c77a6f2f2bd339"
         },
         "ja": {
-          "updatedAt": "2026-12-11T17:13:27.163Z",
+          "updatedAt": "2026-12-12T05:08:42.642Z",
           "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "ab72d841457257964d4956875bb36f86bba9303ecc59e97fdf675b0c0d427e51"
-        },
-        "es": {
-          "updatedAt": "2026-12-11T17:13:27.165Z",
-          "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "77c4f0d9f52fe7338aa936bdff2dc625caf9808fc0ac596ff83ac8935bda9f17"
-        },
-        "ru": {
-          "updatedAt": "2026-12-11T17:13:27.166Z",
-          "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "c2f068293e3c9272bace0de3f337277715f873031ec25643c0650bd3c0f1b531"
-        },
-        "zh": {
-          "updatedAt": "2026-12-11T17:13:27.167Z",
-          "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "ae52410ac51ce91e9b7e0ced3c4f5032068375f1fb97db3850aa3c1465959a6e"
-        },
-        "ar": {
-          "updatedAt": "2026-12-11T17:13:27.170Z",
-          "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "67eb4a0f257dd346a2e7d9f1dc1832db5d6ad323fcdb057ea0134d25519ce36e"
+          "postProcessHash": "fb2d673b250b2c206fd188c5cf514aa1fd2503410f6de952a69979764b3b9d66"
         },
         "ko": {
-          "updatedAt": "2026-12-11T17:13:27.177Z",
+          "updatedAt": "2026-12-12T05:08:42.643Z",
           "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "5ced6306a919de939b3149ebb8d8e5623e2f724df8829d0f0922d0713cc918a7"
+          "postProcessHash": "3d3a753c4192699ec7dac0f9372995d3f8f79184daef2432c874787a4f9d9829"
+        },
+        "zh": {
+          "updatedAt": "2026-12-12T05:08:42.644Z",
+          "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "50f2898e12c2398691bf182ec2da10d87b3a4450a9da40232cff3ba1a79b7af6"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-12T05:08:42.645Z",
+          "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "a4078fc8d7191298ee35f45fa8406bdd4bf9b82fcb0308f9ea316b89d11d6fdf"
+        },
+        "ar": {
+          "updatedAt": "2026-12-12T05:08:42.647Z",
+          "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "9b8c9f8ba68e9737c3795e725d32ace58954e0e60cd7a15ac7a994a2a0a43a9d"
+        },
+        "fr": {
+          "updatedAt": "2026-12-12T05:08:42.648Z",
+          "fileName": "snippets/fr/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "0c736ed5329ba706b29f2b0104dd7ddb1a6bed1dac60fb97dc4748d9bda91ab5"
+        },
+        "ru": {
+          "updatedAt": "2026-12-12T05:08:42.695Z",
+          "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "be059e8eaf9cbd9a7e2f18130c389d029507f6eb61a66b32e9d0fb16714dd50c"
         }
       },
       "fileName": "snippets/components/KBExplorer/kb-data.jsx"
@@ -132355,47 +132354,47 @@
     },
     {
       "fileId": "be65d164b57999adeef6bd2d813d6f90e231a8bba4a7f7751208755b14f5e700",
-      "versionId": "540d1656eeee9688b4fc6044c45fbac7ce46e9a955fd746e5459d8ab2e9904bc",
+      "versionId": "e824dc46c3c5320604013b5f8ea81940cb540055bce6950afb66dbdc06297db1",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-12-11T17:13:26.953Z",
-          "fileName": "fr/integrations/clickpipes/networking/aws-privatelink.mdx",
-          "postProcessHash": "3b701e6a52670c0666b68d1f577f3be2bce09b430a3085b40e0ae6d15a85a6f0"
-        },
-        "ar": {
-          "updatedAt": "2026-12-11T17:13:27.351Z",
-          "fileName": "ar/integrations/clickpipes/networking/aws-privatelink.mdx",
-          "postProcessHash": "b0c088954760230064d62755b8ad8671a53ce45f4a876c089bba8cae5e30dd0a"
+        "pt-BR": {
+          "updatedAt": "2026-12-12T05:08:42.647Z",
+          "fileName": "pt-BR/integrations/clickpipes/networking/aws-privatelink.mdx",
+          "postProcessHash": "c6e3f6b0162d98186cfd9119724a72c007651a548e94b9e01e9b4dfc9236e794"
         },
         "zh": {
-          "updatedAt": "2026-12-11T17:13:27.510Z",
+          "updatedAt": "2026-12-12T05:08:42.698Z",
           "fileName": "zh/integrations/clickpipes/networking/aws-privatelink.mdx",
-          "postProcessHash": "209bce53d807c72e472551b2a9ffa977d638c23a7a460b76baaa4fbca9feeabc"
+          "postProcessHash": "75d008ef048adf6edc08b3723f0335387ff1aa3400d59bc3d0f9317bf9898601"
         },
         "ru": {
-          "updatedAt": "2026-12-11T17:13:27.516Z",
+          "updatedAt": "2026-12-12T05:08:42.698Z",
           "fileName": "ru/integrations/clickpipes/networking/aws-privatelink.mdx",
-          "postProcessHash": "74548f39df0eebd0a05442434c0ff5e8d0546436ff72ae60c89a16cabf7a75b5"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-11T17:13:27.519Z",
-          "fileName": "pt-BR/integrations/clickpipes/networking/aws-privatelink.mdx",
-          "postProcessHash": "e71ad43b60d8d42545f55ee2f672ae9f16a48394ff590699d1e9f8da7ed1ffdc"
-        },
-        "es": {
-          "updatedAt": "2026-12-11T17:13:27.679Z",
-          "fileName": "es/integrations/clickpipes/networking/aws-privatelink.mdx",
-          "postProcessHash": "d07b6d46d4b63447a1bdfe544821784db7af17e0e56c7dffb661dbf54ebe41b6"
+          "postProcessHash": "cb1c7535da92f84c5c8475f7fb01cf7eeb46bdd0a9cf44c602854c67848f5a6e"
         },
         "ja": {
-          "updatedAt": "2026-12-11T17:13:27.684Z",
+          "updatedAt": "2026-12-12T05:08:42.699Z",
           "fileName": "ja/integrations/clickpipes/networking/aws-privatelink.mdx",
-          "postProcessHash": "24e47365cc0142c111e80495ded8a5c5c3a845b5df1a6acc17f5c9f4b7294e9f"
+          "postProcessHash": "283cae8dfe3e399abd5e5752393cf4c5fe4685c83cc4a52207ad0f05f947e6e3"
         },
         "ko": {
-          "updatedAt": "2026-12-11T17:13:27.992Z",
+          "updatedAt": "2026-12-12T05:08:42.699Z",
           "fileName": "ko/integrations/clickpipes/networking/aws-privatelink.mdx",
-          "postProcessHash": "8b8fa2c431a33a2502098db37edb3f1d88f697be4670f61cc9d57f66cd4cc22e"
+          "postProcessHash": "aba240887d13f4351dcc8f2ed975bb477a37e2bcf15101ca9282cc49efcd3447"
+        },
+        "es": {
+          "updatedAt": "2026-12-12T05:08:42.699Z",
+          "fileName": "es/integrations/clickpipes/networking/aws-privatelink.mdx",
+          "postProcessHash": "8af8478f6b47e4328a28eea6840ec233e6d602e479feddfea47fd2a66e7a8a09"
+        },
+        "fr": {
+          "updatedAt": "2026-12-12T05:08:42.700Z",
+          "fileName": "fr/integrations/clickpipes/networking/aws-privatelink.mdx",
+          "postProcessHash": "6906b924057a422c768561b1e96924bafd1102b22c7ea16d2032178cf934b20d"
+        },
+        "ar": {
+          "updatedAt": "2026-12-12T05:08:42.701Z",
+          "fileName": "ar/integrations/clickpipes/networking/aws-privatelink.mdx",
+          "postProcessHash": "9520e5d994c373e8e279bc202e1394cb67e60fb9dd429bdbdbb1cd43e8400a2d"
         }
       },
       "fileName": "integrations/clickpipes/networking/aws-privatelink.mdx"
@@ -159388,6 +159387,53 @@
         }
       },
       "fileName": "resources/changelogs/cloud/release-notes/26_10.mdx"
+    },
+    {
+      "fileId": "990fe6d84ed8b595665eb736f1cc2a2dcc2fd91797bb9a9fce5283bedc60967f",
+      "versionId": "99c993b7bf66b385e4ee20077e48715b55e830433bca0671f8f2ccedd9730eb7",
+      "translations": {
+        "fr": {
+          "updatedAt": "2026-12-12T05:08:42.700Z",
+          "fileName": "fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes.mdx",
+          "postProcessHash": "e71e1d7b0951ffa0f5852d13b2b545870981148e835a1c0b8b99f424db68bb82"
+        },
+        "ru": {
+          "updatedAt": "2026-12-12T05:08:42.701Z",
+          "fileName": "ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes.mdx",
+          "postProcessHash": "624e09963e5a61b703192d41d055e305590393b1aa456af1a4efbf3cd0e66bd8"
+        },
+        "zh": {
+          "updatedAt": "2026-12-12T05:08:42.701Z",
+          "fileName": "zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes.mdx",
+          "postProcessHash": "0e2bd76e8ee94b82b221985ab9b5eac13ad447ef75038334a7f1be6860ecadcc"
+        },
+        "ar": {
+          "updatedAt": "2026-12-12T05:08:42.702Z",
+          "fileName": "ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes.mdx",
+          "postProcessHash": "846bf39e970c36a53a5ac5f4c21897b82919baad985fdc382b98b22ad0e46b7e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-12T05:08:42.702Z",
+          "fileName": "ja/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes.mdx",
+          "postProcessHash": "613f928e8701b10d455582baa2db1cd5248c6af0e2eb18cbb3e1d208c05f4c0b"
+        },
+        "es": {
+          "updatedAt": "2026-12-12T05:08:42.703Z",
+          "fileName": "es/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes.mdx",
+          "postProcessHash": "caa462e0b7d3cd7a3e18b5d8ab63d328971c6c11cf222f4a683ad709f213bee3"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-12T05:08:42.703Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes.mdx",
+          "postProcessHash": "40a322b6d514d650d34bf57568352e2c81493c9a4234ece14ed6e701d3d37b23"
+        },
+        "ko": {
+          "updatedAt": "2026-12-12T05:08:42.703Z",
+          "fileName": "ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes.mdx",
+          "postProcessHash": "71a2b16535289a7dd092299fa5e749c5932326e1a0740287f707d32a201fb83c"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes.mdx"
     }
   ]
 }
