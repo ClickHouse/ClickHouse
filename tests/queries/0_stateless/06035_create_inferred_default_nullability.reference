@@ -1,0 +1,4 @@
+UInt64	Nullable(UInt64)	UInt64	UInt64
+1	2	3	4
+UInt64	Nullable(UInt64)	Nullable(UInt64)	UInt64
+1	2	3	4
