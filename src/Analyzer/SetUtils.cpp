@@ -346,7 +346,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
         {
             auto converted = convertColumnToTypeCheckEnum(*member.column, member.type, lhs_type, params.forbid_unknown_enum_values);
 
-            bool need_insert_null = params.transform_null_in && canContainNull(*lhs_type);
+            bool need_insert_null = params.transform_null_in ? canContainNull(*lhs_type) : inKeyKeepsNullAsValue(lhs_type);
             if (converted && (!(*converted)->isNullAt(0) || need_insert_null))
                 column->insertRangeFrom(**converted, 0, 1);
         }
@@ -394,7 +394,8 @@ ColumnsWithTypeAndName createBlockFromCollection(
             if (!converted)
                 break;
 
-            bool need_insert_null = params.transform_null_in && canContainNull(*lhs_unpacked_types[i]);
+            bool need_insert_null
+                = params.transform_null_in ? canContainNull(*lhs_unpacked_types[i]) : inKeyKeepsNullAsValue(lhs_unpacked_types[i]);
             if ((*converted)->isNullAt(0) && !need_insert_null)
                 break;
 
@@ -688,6 +689,11 @@ DataTypes getInKeyColumnTypes(const DataTypePtr & lhs_type)
     return {lhs_type};
 }
 
+bool inKeyKeepsNullAsValue(const DataTypePtr & key_type)
+{
+    return canContainNull(*key_type) && !isNullableOrLowCardinalityNullable(key_type);
+}
+
 bool nullableTupleKeyCanHoldAllNullTuple(const DataTypeTuple & key_tuple_type, size_t rhs_tuple_size)
 {
     const auto & elements = key_tuple_type.getElements();
@@ -702,6 +708,7 @@ bool nullableTupleKeyCanHoldAllNullTuple(const DataTypeTuple & key_tuple_type, s
 /// or a NULL element of a member of a multi-column key (a plain `Tuple` lhs with several elements is
 /// unpacked into one key column per element). A NULL field of a `Nullable(Tuple)` or single-element tuple
 /// key is part of the key value.
+/// A `Variant` or `Dynamic` key holds NULL as a value, so its NULL member stays in either mode, as in `Set`.
 /// If `transform_null_in` is false, then `SELECT NULL IN (NULL, 1)` returns NULL, otherwise it returns true.
 
 ColumnsWithTypeAndName getSetElementsForConstantValue(
