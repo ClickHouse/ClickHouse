@@ -5994,20 +5994,9 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
-/// Match exact byte-prefix equalities on an input string.
 static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
     const RPNBuilderFunctionTreeNode & func, const RPNBuilderTreeNode & rhs)
 {
-    const auto name = func.getFunctionName();
-    const bool substring = name == "substring";
-    const bool position = name == "position";
-    if ((!substring && !position && name != "left") || func.getArgumentsSize() != (substring ? 3 : 2))
-        return {};
-
-    const auto * input = func.getArgumentAt(0).getDAGNode()->getWithoutAlias();
-    if (input->type != ActionsDAG::ActionType::INPUT || !isString(removeLowCardinalityAndNullable(input->result_type)))
-        return {};
-
     const auto matches_integer = [](const RPNBuilderTreeNode & arg, UInt64 expected)
     {
         Field value;
@@ -6015,17 +6004,27 @@ static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
         return arg.tryGetConstant(value, type) && isNativeInteger(type) && accurateEquals(value, expected);
     };
 
-    const auto prefix = position ? func.getArgumentAt(1) : rhs;
+    const auto name = func.getFunctionName();
+    const auto num_args = func.getArgumentsSize();
+    const bool is_position = name == "position" && num_args == 2 && matches_integer(rhs, 1);
+    const bool is_slice = (name == "left" && num_args == 2)
+        || (name == "substring" && num_args == 3 && matches_integer(func.getArgumentAt(1), 1));
+    if (!is_position && !is_slice)
+        return {};
+
+    const auto * input = func.getArgumentAt(0).getDAGNode()->getWithoutAlias();
+    if (input->type != ActionsDAG::ActionType::INPUT || !isString(removeLowCardinalityAndNullable(input->result_type)))
+        return {};
+
+    const auto prefix = is_position ? func.getArgumentAt(1) : rhs;
     Field value;
     DataTypePtr type;
     /// `FixedString` equality can match a shorter string through zero padding.
     if (!prefix.tryGetConstant(value, type) || !isString(type) || value.safeGet<String>().empty())
         return {};
 
-    if (substring && !matches_integer(func.getArgumentAt(1), 1))
-        return {};
-    const auto number = position ? rhs : func.getArgumentAt(func.getArgumentsSize() - 1);
-    if (!matches_integer(number, position ? 1 : value.safeGet<String>().size()))
+    /// A longer slice can reject a matching prefix, e.g. `left('ab', 2) = 'a'` is false.
+    if (is_slice && !matches_integer(func.getArgumentAt(num_args - 1), value.safeGet<String>().size()))
         return {};
     return prefix.getConstantColumn();
 }
@@ -6138,7 +6137,7 @@ void KeyCondition::extractBinaryComparisonAtoms(
 
     extractComparisonAtomsForKeyArgument(key_arg, info, normalized_func_name, constant, allow_relaxed_pruning, group);
 
-    /// Prefer the original equality when the key already contains the function expression.
+    /// Prefer a key on the full expression. Otherwise use the `startsWith` range for pruning only.
     if (group.atoms.empty() && normalized_func_name == "equals" && key_arg.isFunction())
     {
         const auto inner = key_arg.toFunctionNode();
