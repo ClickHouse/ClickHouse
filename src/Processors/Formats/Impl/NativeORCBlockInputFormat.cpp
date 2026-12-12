@@ -1775,7 +1775,8 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns,
     const ColumnMapper * column_mapper,
     bool ignore_case,
-    ORCFieldIdsCache & field_ids_cache);
+    ORCFieldIdsCache & field_ids_cache,
+    const FormatSettings & format_settings);
 
 /// The ORC type of the column `path` of the data lake schema, matching each struct on its way from the root as the reader
 /// selects it: by Iceberg field id if all the fields of the struct have one, else by name. nullptr if it is absent from the
@@ -1932,7 +1933,8 @@ void NativeORCBlockInputFormat::prepareFileReader()
                             std::move(subcolumns),
                             column_mapper,
                             ignore_case,
-                            field_ids_cache);
+                            field_ids_cache,
+                            format_settings);
                         updateIncludeTypeIds(
                             nested_table_type,
                             nested_table_orc_type,
@@ -3885,7 +3887,8 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns,
     const ColumnMapper * column_mapper,
     bool ignore_case,
-    ORCFieldIdsCache & field_ids_cache)
+    ORCFieldIdsCache & field_ids_cache,
+    const FormatSettings & format_settings)
 {
     /// A subcolumn below a list is an array of the subcolumn of its element.
     const String element_path = path + ".element";
@@ -3894,7 +3897,11 @@ static DataTypePtr makeTypeHintFromSubcolumns(
         is_list = orc_type->getKind() == ORC::LIST;
     else if (column_mapper)
         is_list = column_mapper->getStorageColumnEncoding().contains(element_path) && !column_mapper->getIcebergStructPath(element_path);
-    if (is_list && std::ranges::all_of(subcolumns, [](const auto & subcolumn) { return isArray(subcolumn.second); }))
+    auto is_element = [](const auto & subcolumn) { return isArray(subcolumn.second); };
+    /// Without the data lake schema, the sizes of the list are left out of the hint.
+    if (is_list && !column_mapper && std::ranges::any_of(subcolumns, is_element))
+        std::erase_if(subcolumns, std::not_fn(is_element));
+    if (is_list && std::ranges::all_of(subcolumns, is_element))
     {
         for (auto & [_, type] : subcolumns)
             type = typeid_cast<const DataTypeArray &>(*type).getNestedType();
@@ -3904,18 +3911,23 @@ static DataTypePtr makeTypeHintFromSubcolumns(
             std::move(subcolumns),
             column_mapper,
             ignore_case,
-            field_ids_cache));
+            field_ids_cache,
+            format_settings));
     }
 
     Names names;
     UnorderedMapWithMemoryTracking<String, DataTypePtr> whole_types;
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<String, DataTypePtr>>> nested_subcolumns;
+    bool has_other_subcolumns = false;
     for (const auto & [subpath, type] : subcolumns)
     {
         auto [name, rest] = splitStructElementName(path, subpath, column_mapper);
         /// Without the data lake schema, a name that is not a field of the struct (e.g. its null map) is left out of the hint.
         if (!column_mapper && !findStructElementORCType(path, name, orc_type, column_mapper, ignore_case, field_ids_cache))
+        {
+            has_other_subcolumns = true;
             continue;
+        }
         if (!whole_types.contains(name) && !nested_subcolumns.contains(name))
             names.push_back(name);
         if (rest.empty())
@@ -3935,9 +3947,26 @@ static DataTypePtr makeTypeHintFromSubcolumns(
         }
         const auto * element_orc_type = findStructElementORCType(path, name, orc_type, column_mapper, ignore_case, field_ids_cache);
         types.push_back(makeTypeHintFromSubcolumns(
-            path + "." + name, element_orc_type, nested_subcolumns.at(name), column_mapper, ignore_case, field_ids_cache));
+            path + "." + name,
+            element_orc_type,
+            nested_subcolumns.at(name),
+            column_mapper,
+            ignore_case,
+            field_ids_cache,
+            format_settings));
     }
-    return make_intrusive<DataTypeTuple>(types, names);
+    DataTypePtr hint = make_intrusive<DataTypeTuple>(types, names);
+    if (has_other_subcolumns && orc_type)
+    {
+        auto inferred_type = inferORCType(*orc_type, format_settings);
+        /// No request is a field: read as the inferred type, which has every subcolumn.
+        if (inferred_type && names.empty())
+            return inferred_type;
+        /// Else the other request is the null map of the struct, which a `Nullable` hint always reads.
+        if (inferred_type && inferred_type->isNullable())
+            return makeNullable(hint);
+    }
+    return hint;
 }
 
 void ORCColumnToCHColumn::orcColumnsToCHChunk(
@@ -3993,29 +4022,33 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             nested_columns.push_back(name_and_type);
                     }
                     DataTypePtr nested_table_type;
-                    bool read_as_inferred = false;
 
                     const auto & orc_column_with_type = orc_nested_column_it->second;
                     /// Under the data lake schema the fields of a struct are matched by field id and get their defaults, which
                     /// needs the type of the column itself, not of a requested element of it.
                     const auto orc_kind = orc_column_with_type.second->getKind();
+                    /// Whether a request is a field or another subcolumn, without the data lake schema. A map keeps its positional hint.
+                    bool has_field_request = false;
+                    bool has_other_request = false;
+                    for (const auto & request : nested_columns)
+                    {
+                        if (column_mapper || orc_kind == ORC::MAP || find_orc_column(request.name) != name_to_column_ptr.end())
+                            continue;
+                        auto request_type = request.type;
+                        if (traverseDownORCTypeByName(request.name, &file_schema, request_type, case_insensitive_matching))
+                            has_field_request = true;
+                        else
+                            has_other_request = true;
+                    }
                     /// The read type of the file lacks the unselected fields, so the hint is the one the fields were selected with.
                     if (auto it = nested_table_type_hints.find(nested_table_name); column_mapper && it != nested_table_type_hints.end())
                         nested_table_type = it->second;
-                    /// No request is a struct field: read as the inferred type, which has every subcolumn. A map keeps its positional hint.
-                    else if (!column_mapper && orc_kind != ORC::MAP && std::ranges::none_of(nested_columns, [&](const NameAndTypePair & request)
-                             {
-                                 auto request_type = request.type;
-                                 return find_orc_column(request.name) == name_to_column_ptr.end()
-                                     && traverseDownORCTypeByName(request.name, &file_schema, request_type, case_insensitive_matching);
-                             }))
-                    {
+                    /// No request is a struct field: read as the inferred type, which has every subcolumn.
+                    else if (has_other_request && !has_field_request)
                         nested_table_type = inferORCType(*orc_column_with_type.second, format_settings);
-                        read_as_inferred = true;
-                    }
                     /// Without it, an element of a struct is requested by name: the hint carries its requested type down to the
                     /// field, e.g. for an Iceberg `uuid` field, which is read as `UUID` or as raw bytes depending on the hint.
-                    else if (orc_kind == ORC::STRUCT || (column_mapper && orc_kind == ORC::LIST))
+                    else if (orc_kind == ORC::STRUCT || (orc_kind == ORC::LIST && (column_mapper || has_other_request)))
                     {
                         VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns;
                         for (const auto & name_and_type : nested_columns)
@@ -4027,7 +4060,8 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             std::move(subcolumns),
                             column_mapper,
                             case_insensitive_matching,
-                            field_ids_cache);
+                            field_ids_cache,
+                            format_settings);
                     }
                     else
                         nested_table_type = Nested::collect(nested_columns).front().type;
@@ -4039,7 +4073,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                         nested_table_type,
                         column_mapper ? nested_table_name : String{});
                     /// A dictionary-encoded string is decoded as `LowCardinality`, which has no subcolumns such as `size` or `null`.
-                    if (read_as_inferred)
+                    if (has_other_request)
                     {
                         nested_table_column.column = recursiveRemoveLowCardinality(nested_table_column.column);
                         nested_table_column.type = recursiveRemoveLowCardinality(nested_table_column.type);

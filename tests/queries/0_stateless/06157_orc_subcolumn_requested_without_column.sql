@@ -83,3 +83,15 @@ FROM numbers(4) SETTINGS output_format_orc_dictionary_key_size_threshold = 1;
 DESCRIBE file(currentDatabase() || '_dict.orc') SETTINGS input_format_orc_dictionary_as_low_cardinality = 1;
 SELECT * FROM file(currentDatabase() || '_dict.orc', ORC, 'id UInt64, `p.size` UInt64, `p.null` UInt8, `ls.null` Array(UInt8), `s.p.size` UInt64')
 ORDER BY id SETTINGS input_format_orc_dictionary_as_low_cardinality = 1;
+
+-- Next to a field of the same column, which keeps its requested type.
+INSERT INTO FUNCTION file(currentDatabase() || '_f.orc', ORC)
+SELECT [tuple(toIPv6('2001:db8::1')), NULL]::Array(Nullable(Tuple(i IPv6))) AS a,
+    [tuple(toIPv6('2001:db8::2'))]::Array(Nullable(Tuple(i IPv6))) AS b,
+    tuple(7, [toNullable(1), toNullable(2)], ['xyz', 'q', 'xyz'][number + 1], map('k', toNullable(1)))
+        ::Tuple(n Int32, l Array(Nullable(Int32)), p String, m Map(String, Nullable(Int32))) AS s
+FROM numbers(3) SETTINGS output_format_orc_dictionary_key_size_threshold = 1;
+SELECT * FROM file(currentDatabase() || '_f.orc', ORC, '`a.i` Array(Nullable(IPv6)), `a.null` Array(UInt8), `a.size0` UInt64');
+-- Without NULLs.
+SELECT * FROM file(currentDatabase() || '_f.orc', ORC, '`b.i` Array(IPv6), `b.null` Array(UInt8), `s.n` Int32, `s.null` UInt8, `s.l.null` Array(UInt8), `s.p.size` UInt64, `s.m.values.null` Array(UInt8)')
+SETTINGS input_format_orc_allow_missing_columns = 0, input_format_orc_dictionary_as_low_cardinality = 1;
