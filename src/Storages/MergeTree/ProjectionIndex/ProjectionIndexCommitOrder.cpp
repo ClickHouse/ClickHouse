@@ -18,7 +18,8 @@ void ProjectionIndexCommitOrder::fillProjectionDescription(
     const ColumnsDescription & columns,
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
-    const MergeTreeSettings & projection_settings) const
+    const MergeTreeSettings & projection_settings,
+    bool check_row_policies) const
 {
     auto select_query = make_intrusive<ASTProjectionSelectQuery>();
 
@@ -38,7 +39,9 @@ void ProjectionIndexCommitOrder::fillProjectionDescription(
     order_expr_list->children.push_back(order_expr_list->arguments);
     select_query->setExpression(ASTProjectionSelectQuery::Expression::ORDER_BY, std::move(order_expr_list));
 
-    ProjectionDescription::fillProjectionDescriptionByQuery(result, *select_query, columns, partition_key, query_context, projection_settings);
+    ProjectionDescription::fillProjectionDescriptionByQuery(
+        result, *select_query, columns, partition_key, query_context, projection_settings,
+        /*check_settings_of_query=*/false, check_row_policies);
 }
 
 Block ProjectionIndexCommitOrder::calculate(

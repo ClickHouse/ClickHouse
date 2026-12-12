@@ -29,6 +29,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/checkProjectionRowPolicies.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDictionary.h>
 #include <Parsers/ASTFunction.h>
@@ -544,6 +545,8 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
                          && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION);
                 required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
+                if (hosts_run_without_user)
+                    rejectTableReadingProjectionsWithoutInitiatorUser(create, context);
             }
 
             /// A skipped database creates none of its tables, so their targets are never written to.

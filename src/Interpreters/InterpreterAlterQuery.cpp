@@ -30,6 +30,7 @@
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Interpreters/checkProjectionRowPolicies.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -766,6 +767,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 /// The hosts would validate an added `CHECK` constraint with full access, revealing whether
                 /// a table the user cannot see exists and is a `Set` table, so it is validated here as the user.
                 checkAddedConstraintPermissions(captured_alter, default_database, context);
+
+                rejectProjectionChangesWithoutInitiatorUser(captured_alter, default_database, context);
             }
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
@@ -793,6 +796,11 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
             && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
                 || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
+            run_as_submitting_user = true;
+        /// The subqueries of a projection, also through an `ALIAS` it expands, are checked against the user's row policies.
+        else if (command.type == ASTAlterCommand::ADD_PROJECTION
+            || ((command.type == ASTAlterCommand::ADD_COLUMN || command.type == ASTAlterCommand::MODIFY_COLUMN) && command.col_decl
+                && command.col_decl->as<const ASTColumnDeclaration &>().default_specifier == ColumnDefaultSpecifier::Alias))
             run_as_submitting_user = true;
     }
 

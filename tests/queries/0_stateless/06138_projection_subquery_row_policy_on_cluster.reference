@@ -1,0 +1,20 @@
+1. ALTER ADD PROJECTION over a table with a policy
+distributed_ddl_use_initial_user_and_roles
+2. ALTER ADD PROJECTION over a table without a policy
+distributed_ddl_use_initial_user_and_roles
+3. ALTER ADD PROJECTION that reads no table
+distributed_ddl_use_initial_user_and_roles
+4. an ALIAS change that makes an existing projection read a table
+distributed_ddl_use_initial_user_and_roles
+5. an ALIAS change of a table with a projection
+distributed_ddl_use_initial_user_and_roles
+6. an ALIAS that reads no table, of a table without projections, is accepted
+1
+7. CREATE with a projection over a table with a policy
+ACCESS_DENIED
+8. CREATE with a projection over a table without a policy
+distributed_ddl_use_initial_user_and_roles
+9. CREATE with a projection over an ALIAS that reads a table
+distributed_ddl_use_initial_user_and_roles
+10. CREATE with a projection that reads no table is accepted
+1

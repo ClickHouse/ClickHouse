@@ -11,6 +11,7 @@
 #include <Common/PODArray_fwd.h>
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace DB
@@ -96,13 +97,16 @@ struct ProjectionDescription
     /// The optimizer will use a projection only if the query's WHERE implies this condition.
     ASTPtr where_clause_ast;
 
-    /// Parse projection from definition AST
+    /// Parse projection from definition AST.
+    /// `check_row_policies`: whether the query is new user input, checked against the row policies of the user;
+    /// unset means a fresh definition is new.
     static ProjectionDescription getProjectionFromAST(
         const ASTPtr & definition_ast,
         const ColumnsDescription & columns,
         const KeyDescription * partition_key,
         const ContextPtr & query_context,
-        LoadingStrictnessLevel mode = LoadingStrictnessLevel::ATTACH);
+        LoadingStrictnessLevel mode = LoadingStrictnessLevel::ATTACH,
+        std::optional<bool> check_row_policies = {});
 
     static void fillProjectionDescriptionByQuery(
         ProjectionDescription & result,
@@ -111,7 +115,8 @@ struct ProjectionDescription
         const KeyDescription * partition_key,
         const ContextPtr & query_context,
         const MergeTreeSettings & projection_settings,
-        bool check_settings_of_query = false);
+        bool check_settings_of_query = false,
+        bool check_row_policies = false);
 
     static ProjectionDescription getMinMaxCountProjection(
         const ColumnsDescription & columns,

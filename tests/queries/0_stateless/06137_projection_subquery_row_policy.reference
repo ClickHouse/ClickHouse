@@ -1,0 +1,41 @@
+1. the policy applies to the user
+VISIBLE_ROW
+2. aggregate key
+ACCESS_DENIED
+3. normal key
+ACCESS_DENIED
+4. IN subquery
+ACCESS_DENIED
+5. INVOKER view
+ACCESS_DENIED
+6. SQL UDF
+ACCESS_DENIED
+7. ALTER ADD PROJECTION
+ACCESS_DENIED
+8. CREATE AS a table with such a projection
+ACCESS_DENIED
+9. a Merge table is refused even when its tables have no policy
+ACCESS_DENIED
+10. a table without a policy is accepted
+1
+11. a subquery without FROM is accepted
+1
+12. ALTER ADD PROJECTION over a table without a policy is accepted
+1
+13. an ALIAS column that reads a table with a policy
+ACCESS_DENIED
+14. projection index basic
+ACCESS_DENIED
+15. projection index commit_order
+ACCESS_DENIED
+16. a WITH alias of a subquery
+ACCESS_DENIED
+17. MODIFY PROJECTION changes only the settings and is accepted
+1
+18. an ALIAS change that makes an existing projection read a table with a policy
+ACCESS_DENIED
+19. an ALIAS change that reads no table is accepted
+20. the tables a projection reads need SELECT, not only SHOW COLUMNS
+ACCESS_DENIED
+21. the same over a table with SELECT is accepted
+1

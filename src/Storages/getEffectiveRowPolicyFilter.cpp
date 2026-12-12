@@ -1,10 +1,12 @@
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <Access/Common/RowPolicyDefs.h>
+#include <Access/ContextAccess.h>
 #include <Core/Names.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/StorageID.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageProxy.h>
 
 namespace DB
 {
@@ -49,6 +51,22 @@ RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const C
     if (!filter || filter->isAlwaysTrue())
         return nullptr;
     return filter;
+}
+
+bool mayExposeRowsHiddenByRowPolicy(const StoragePtr & storage, const ContextPtr & context)
+{
+    auto resolved = resolveStorageProxyLoading(storage);
+    if (resolved->isSyntheticDataSource())
+        return false;
+
+    const auto engine = resolved->getName();
+    const bool returns_own_rows = !resolved->readsFromOtherTables() && !resolved->isView() && !resolved->isRemote()
+        && (resolved->isMergeTree() || engine == "Memory" || engine == "Log" || engine == "TinyLog" || engine == "StripeLog"
+            || engine == "SystemOne");
+    if (returns_own_rows)
+        return getEffectiveRowPolicyFilter(*resolved, context) != nullptr;
+
+    return context->getAccess()->hasRowPoliciesFilteringAnyTable();
 }
 
 }

@@ -89,6 +89,7 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
+#include <Interpreters/checkProjectionRowPolicies.h>
 
 #include <Access/Common/AccessRightsElement.h>
 
@@ -4596,19 +4597,19 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check = [captured_query_ptr = query_ptr, context = getContext()](const String &, bool throw_if_unresolved)
     {
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
         const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
-        if (!captured_create.columns_list || !captured_create.columns_list->indices)
-            return;
+        if (captured_create.columns_list && captured_create.columns_list->indices)
+            for (const auto & index : captured_create.columns_list->indices->children)
+                if (const auto * declaration = index->as<ASTIndexDeclaration>())
+                    rejectTextIndexTransformWithoutInitiatorUser(*declaration);
 
-        for (const auto & index : captured_create.columns_list->indices->children)
-            if (const auto * declaration = index->as<ASTIndexDeclaration>())
-                rejectTextIndexTransformWithoutInitiatorUser(*declaration);
+        rejectTableReadingProjectionsWithoutInitiatorUser(captured_create, context);
     };
     return executeDDLQueryOnCluster(query_ptr, getContext(), params);
 }

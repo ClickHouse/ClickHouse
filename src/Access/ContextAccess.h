@@ -59,6 +59,9 @@ public:
     /// The function returns nullptr if there is no filter to apply.
     RowPolicyFilterPtr getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const;
 
+    /// Whether a SELECT row policy filters rows of some table for the user.
+    bool hasRowPoliciesFilteringAnyTable() const;
+
 #if CLICKHOUSE_CLOUD
     std::shared_ptr<const EnabledMaskingPolicies> getEnabledMaskingPolicies() const;
 #endif
@@ -288,6 +291,7 @@ public:
     /// Returns the row policy filter for a specified table.
     /// The function returns nullptr if there is no filter to apply.
     ALWAYS_INLINE RowPolicyFilterPtr getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const { return access->getRowPolicyFilter(database, table_name, filter_type); }
+    ALWAYS_INLINE bool hasRowPoliciesFilteringAnyTable() const { return access->hasRowPoliciesFilteringAnyTable(); }
 
 #if CLICKHOUSE_CLOUD
     ALWAYS_INLINE std::shared_ptr<const EnabledMaskingPolicies> getEnabledMaskingPolicies() const { return access->getEnabledMaskingPolicies(); }

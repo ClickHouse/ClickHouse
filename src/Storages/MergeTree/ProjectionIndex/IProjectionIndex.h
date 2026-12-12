@@ -35,7 +35,8 @@ public:
         const ColumnsDescription & columns,
         const KeyDescription * partition_key,
         const ContextPtr & query_context,
-        const MergeTreeSettings & projection_settings) const
+        const MergeTreeSettings & projection_settings,
+        bool check_row_policies) const
         = 0;
 
     virtual Block calculate(

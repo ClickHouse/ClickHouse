@@ -696,6 +696,21 @@ RowPolicyFilterPtr ContextAccess::getRowPolicyFilter(const String & database, co
     return filter;
 }
 
+bool ContextAccess::hasRowPoliciesFilteringAnyTable() const
+{
+    std::lock_guard lock{mutex};
+
+    /// Reading tables is denied then, see `getRowPolicyFilter`.
+    if (failed_to_find_row_policies_of_initial_user || !unknown_current_roles_of_initial_user.empty())
+        return true;
+
+    const bool unmatched_policies_hide_rows = access_control && access_control->shouldThrowOnUnmatchedRowPolicies();
+    for (const auto & row_policies : {enabled_row_policies, row_policies_of_initial_user})
+        if (row_policies && row_policies->hasFilterHidingRows(RowPolicyFilterType::SELECT_FILTER, unmatched_policies_hide_rows))
+            return true;
+    return false;
+}
+
 std::shared_ptr<const EnabledQuota> ContextAccess::getQuota() const
 {
     std::lock_guard lock{mutex};

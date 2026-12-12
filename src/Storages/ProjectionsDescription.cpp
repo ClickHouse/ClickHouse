@@ -22,6 +22,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Interpreters/checkProjectionRowPolicies.h>
 #include <Planner/PlannerProjection.h>
 #include <Planner/PlannerProjectionAnalysis.h>
 #include <Parsers/ASTFunction.h>
@@ -239,12 +240,23 @@ void sortByPositionInTable(NamesAndTypes & source_columns, const ColumnsDescript
 
 /// prepares the stored query and its source; returns the planner and the table columns it reads
 std::pair<ProjectionPlanner, NamesAndTypes> planProjectionQuery(
-    ProjectionDescription & result, const ColumnsDescription & columns, const KeyDescription * partition_key, const ContextPtr & context)
+    ProjectionDescription & result,
+    const ColumnsDescription & columns,
+    const KeyDescription * partition_key,
+    const ContextPtr & context,
+    bool check_row_policies = false)
 {
     auto table = createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key));
-    storeValuesOfScalarSubqueries(result.query_ast, table, context);
+    auto query_tree_with_scalar_subqueries = storeValuesOfScalarSubqueries(result.query_ast, table, context);
 
     ProjectionPlanner planner(result.query_ast, table, context);
+
+    if (check_row_policies)
+    {
+        if (query_tree_with_scalar_subqueries)
+            checkTablesReadByProjectionQuery(query_tree_with_scalar_subqueries, context, result.name);
+        checkTablesReadByProjectionQuery(planner.getQueryTree(), context, result.name);
+    }
 
     auto source_columns = planner.getSourceColumns();
     sortByPositionInTable(source_columns, columns);
@@ -288,7 +300,8 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     const ColumnsDescription & columns,
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
-    LoadingStrictnessLevel mode)
+    LoadingStrictnessLevel mode,
+    std::optional<bool> check_row_policies)
 {
     const auto * projection_definition = definition_ast->as<ASTProjectionDeclaration>();
 
@@ -370,9 +383,11 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
         }
     }
 
+    const bool check_row_policies_of_query = check_row_policies.value_or(isFreshDefinition(mode));
     if (result.index)
     {
-        result.index->fillProjectionDescription(result, projection_definition->index, columns, partition_key, query_context, *merge_tree_settings);
+        result.index->fillProjectionDescription(
+            result, projection_definition->index, columns, partition_key, query_context, *merge_tree_settings, check_row_policies_of_query);
     }
     else
     {
@@ -383,7 +398,8 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
             partition_key,
             query_context,
             *merge_tree_settings,
-            /*check_settings_of_query=*/isFreshDefinition(mode));
+            /*check_settings_of_query=*/isFreshDefinition(mode),
+            check_row_policies_of_query);
     }
 
     /// `WITH SETTINGS` is part of the table definition, so it is checked whenever that is
@@ -434,7 +450,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
     const MergeTreeSettings & projection_settings,
-    bool check_settings_of_query)
+    bool check_settings_of_query,
+    bool check_row_policies)
 {
     auto projection_order_by = query.orderBy();
     result.query_ast = query.cloneToASTSelect();
@@ -471,7 +488,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     storeSettingsOfProjectionQuery(result.query_ast, query_context);
 
-    auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
+    auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context, check_row_policies);
     const auto & query_tree = planner.getQueryTree();
     const auto & query_node = query_tree->as<QueryNode &>();
 

@@ -4,6 +4,7 @@
 #include <boost/range/adaptor/map.hpp>
 #include <boost/range/algorithm/copy.hpp>
 
+#include <algorithm>
 #include <utility>
 
 
@@ -65,6 +66,20 @@ RowPolicyFilterPtr EnabledRowPolicies::getFilter(const String & database, const 
 RowPolicyFilterPtr EnabledRowPolicies::getFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type, RowPolicyFilterPtr combine_with_filter) const
 {
     return combineRowPolicyFilters(getFilter(database, table_name, filter_type), std::move(combine_with_filter));
+}
+
+bool EnabledRowPolicies::hasFilterHidingRows(RowPolicyFilterType filter_type, bool unmatched_policies_hide_rows) const
+{
+    auto loaded = mixed_filters.load();
+    if (!loaded)
+        return false;
+
+    return std::ranges::any_of(*loaded, [&](const auto & key_and_filter)
+    {
+        const auto & [key, filter] = key_and_filter;
+        return key.filter_type == filter_type && filter
+            && (!filter->isAlwaysTrue() || (unmatched_policies_hide_rows && filter->policies.empty()));
+    });
 }
 
 RowPolicyFilterPtr combineRowPolicyFilters(RowPolicyFilterPtr filter, RowPolicyFilterPtr combine_with_filter)
