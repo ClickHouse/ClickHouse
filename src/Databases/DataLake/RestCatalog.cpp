@@ -1974,7 +1974,8 @@ String RestCatalog::sendRequest(const CatalogState & catalog_state, const String
 
     DB::HTTPHeaderEntries headers = getAuthHeaders(catalog_state, /* update_token = */ true);
     headers.emplace_back("Content-Type", "application/json");
-    headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
+    if (vended_credentials)
+        headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
 
     const auto & context = getContext();
     context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers);
