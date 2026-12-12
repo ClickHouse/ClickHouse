@@ -29,7 +29,6 @@
 #include <Storages/RabbitMQ/StorageRabbitMQ.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
-#include <Storages/StreamingStorageRegistry.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <Common/Exception.h>
@@ -783,7 +782,6 @@ void StorageRabbitMQ::startup()
 
     if (getContext()->getMessageQueueDisableInsertion())
     {
-        StreamingStorageRegistry::instance().registerTable(getStorageID());
         LOG_INFO(log, "Streaming to views is disabled");
         return;
     }
@@ -797,7 +795,6 @@ void StorageRabbitMQ::startup()
         streaming_task->activate();
         init_task->activateAndSchedule();
     }
-    StreamingStorageRegistry::instance().registerTable(getStorageID());
 }
 
 void StorageRabbitMQ::publisherCleanupFunc()
@@ -822,12 +819,8 @@ void StorageRabbitMQ::scheduleStreamingTasksImpl()
 }
 
 
-void StorageRabbitMQ::shutdown(bool is_drop)
+void StorageRabbitMQ::stopConsumption()
 {
-    /// Needed to make this method idempotent
-    if (shutdown_called.exchange(true))
-        return;
-
     LOG_TRACE(log, "Deactivating init task");
     deactivateTask(init_task, true);
 
@@ -848,6 +841,22 @@ void StorageRabbitMQ::shutdown(bool is_drop)
 
     LOG_TRACE(log, "Deactivating streaming task");
     deactivateTask(streaming_task, true);
+}
+
+void StorageRabbitMQ::stopBackgroundWrites()
+{
+    /// Without it the in-flight cycle would keep streaming from the stopped consumers until the time limit.
+    auto lock = stream_control.block();
+    stopConsumption();
+}
+
+void StorageRabbitMQ::shutdown(bool is_drop)
+{
+    /// Needed to make this method idempotent
+    if (shutdown_called.exchange(true))
+        return;
+
+    stopConsumption();
 
     /// Inserts are possible even if streaming to views is disabled, so close their idle connections in any case.
     publisher_cleanup_task->deactivate();
@@ -855,7 +864,6 @@ void StorageRabbitMQ::shutdown(bool is_drop)
 
     if (getContext()->getMessageQueueDisableInsertion())
     {
-        StreamingStorageRegistry::instance().unregisterTable(getStorageID(), /* if_exists */ true);
         LOG_TRACE(log, "Shutdown finished");
         return;
     }
@@ -891,15 +899,7 @@ void StorageRabbitMQ::shutdown(bool is_drop)
         tryLogCurrentException(log);
     }
 
-    StreamingStorageRegistry::instance().unregisterTable(getStorageID(), /* if_exists */ true);
     LOG_TRACE(log, "Shutdown finished");
-}
-
-void StorageRabbitMQ::renameInMemory(const StorageID & new_table_id)
-{
-    const auto prev_storage_id = getStorageID();
-    IStorage::renameInMemory(new_table_id);
-    StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
 }
 
 

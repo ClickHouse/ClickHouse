@@ -1511,6 +1511,30 @@ def test_kafka_insert(kafka_cluster, create_query_generator):
         k.kafka_check_result(result, True)
 
 
+def test_kafka_buffer_flush_on_shutdown(kafka_cluster):
+    suffix = k.random_string(6)
+    topic_name = f"buffer_shutdown_{suffix}"
+    with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        instance.query(
+            f"""
+            CREATE TABLE test.kafka_{suffix} (key UInt64, value UInt64)
+                ENGINE = Kafka
+                SETTINGS kafka_broker_list = 'kafka1:19092',
+                         kafka_topic_list = '{topic_name}',
+                         kafka_group_name = '{topic_name}',
+                         kafka_format = 'JSONEachRow';
+            CREATE TABLE test.buffer_{suffix} (key UInt64, value UInt64)
+                ENGINE = Buffer(test, kafka_{suffix}, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+            """
+        )
+        instance.query(f"INSERT INTO test.buffer_{suffix} VALUES (1, 1), (2, 2), (3, 3)")
+        # No threshold is reached, so the rows wait in the buffer until the shutdown flushes them.
+        assert instance.query(f"SELECT total_rows FROM system.tables WHERE database = 'test' AND name = 'buffer_{suffix}'") == "3\n"
+        instance.restart_clickhouse()
+        messages = k.kafka_consume_with_retry(kafka_cluster, topic_name, 3)
+        assert sorted(json.loads(message)["key"] for message in messages) == [1, 2, 3]
+
+
 @pytest.mark.parametrize(
     "create_query_generator",
     [k.generate_old_create_table_query, k.generate_new_create_table_query],
