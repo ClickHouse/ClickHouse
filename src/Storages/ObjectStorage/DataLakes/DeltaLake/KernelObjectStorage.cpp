@@ -23,8 +23,10 @@
 
 #include <boost/algorithm/string/replace.hpp>
 
+#include <algorithm>
 #include <limits>
 #include <memory>
+#include <ranges>
 
 
 namespace DB::Setting
@@ -51,6 +53,8 @@ struct ObjectStorageContext
     DB::ObjectStoragePtr object_storage;
     std::string table_path;
     std::string table_key;
+    std::string root_path;
+    std::string root_key;
     DB::ReadSettings read_settings;
     DB::FileCachePtr cache;
     std::shared_ptr<DB::FilesystemCacheLog> cache_log;
@@ -78,8 +82,17 @@ struct ObjectStorageContext
             return table_key + std::string(path.substr(table_path.size()));
         if (path.size() + 1 == table_path.size() && table_path.starts_with(path))
             return table_key.empty() ? table_key : table_key.substr(0, table_key.size() - 1);
-        throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED,
-            "The object `{}` read by the Delta Lake kernel is not in the directory `{}` of the table", path, table_path);
+
+        const std::string_view relative = path.starts_with(root_path) ? path.substr(root_path.size()) : std::string_view{};
+        const bool has_unsafe_segment = std::ranges::any_of(std::views::split(relative, '/'), [](const auto & segment)
+        {
+            const std::string_view name(segment.begin(), segment.end());
+            return name.empty() || name == "." || name == "..";
+        });
+        if (relative.empty() || has_unsafe_segment)
+            throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED,
+                "The object `{}` read by the Delta Lake kernel is not in the storage `{}` of the table", path, root_path);
+        return root_key + std::string(relative);
     }
 
     [[nodiscard]] std::string toPath(const std::string & key) const
@@ -111,6 +124,17 @@ std::string tablePathOfLocation(const std::string & table_location)
     while (path.starts_with('/'))
         path.erase(0, 1);
     return withTrailingSlash(std::move(path));
+}
+
+size_t commonSuffixOfSegments(std::string_view path, std::string_view key)
+{
+    size_t common = 0;
+    while (common < path.size() && common < key.size() && path[path.size() - common - 1] == key[key.size() - common - 1])
+        ++common;
+    auto starts_segment = [&](std::string_view s) { return common == s.size() || s[s.size() - common - 1] == '/'; };
+    while (common != 0 && !(starts_segment(path) && starts_segment(key)))
+        --common;
+    return common;
 }
 
 int64_t toMilliseconds(const DB::ObjectMetadata & metadata)
@@ -289,10 +313,15 @@ void freeContext(void * context)
         .object_storage = std::move(object_storage),
         .table_path = tablePathOfLocation(table_location),
         .table_key = withTrailingSlash(table_directory_key),
+        .root_path = {},
+        .root_key = {},
         .read_settings = std::move(read_settings),
         .cache = {},
         .cache_log = {},
     });
+    const size_t common_suffix = commonSuffixOfSegments(context->table_path, context->table_key);
+    context->root_path = context->table_path.substr(0, context->table_path.size() - common_suffix);
+    context->root_key = context->table_key.substr(0, context->table_key.size() - common_suffix);
 
     const auto & cache_name = settings_context->getSettingsRef()[DB::Setting::filesystem_cache_name].value;
     const auto type = context->object_storage->getType();
