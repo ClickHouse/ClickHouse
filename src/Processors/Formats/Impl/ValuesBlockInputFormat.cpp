@@ -542,6 +542,12 @@ namespace
                 replaceNullFieldsWithDefaultValues(map_values, source_map->getValueType(), destination_map->getValueType(), format_settings));
         }
 
+        else if (WhichDataType(source_nested).isDynamic() || WhichDataType(source_nested).isVariant())
+        {
+            for (Field * value : values)
+                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(*value, *destination_type);
+        }
+
         if (result_type != source_type && source_nullable)
             result_type = makeNullable(result_type);
 
