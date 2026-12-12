@@ -3,6 +3,7 @@
 #include <Interpreters/Squashing.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <Core/Block.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Common/CurrentThread.h>
 #include <Common/Logger.h>
@@ -334,6 +335,10 @@ Chunk Squashing::squash(ChunksWithOffsetsAndLengths && input_data)
             columns = sliced_chunk.detachColumns();
         }
 
+        /// Replicated columns of different chunks can share one large nested column.
+        if (input_data.size() > 1)
+            compactReplicatedColumns(columns);
+
         for (auto & column : columns)
             mutable_columns.push_back(IColumn::mutate(std::move(column)));
     }
@@ -348,8 +353,12 @@ Chunk Squashing::squash(ChunksWithOffsetsAndLengths && input_data)
 
     for (size_t chunk_ind = 1; chunk_ind < input_data.size(); ++chunk_ind) // We've already processed the first chunk above
     {
-        auto & chunk = input_data[chunk_ind].chunk;
-        Columns columns = chunk.detachColumns();
+        auto & data = input_data[chunk_ind];
+        const bool whole_chunk = data.offset == 0 && data.length == data.chunk.getNumRows();
+        Columns columns = data.chunk.detachColumns();
+        /// A ranged insert of a replicated column copies only the rows it takes.
+        if (whole_chunk)
+            compactReplicatedColumns(columns);
         for (size_t col_ind = 0; col_ind != num_columns; ++col_ind)
         {
             /// Need to check if there are any sparse columns in subcolumns,
