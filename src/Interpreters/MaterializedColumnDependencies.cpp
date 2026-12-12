@@ -1,6 +1,6 @@
 #include <Interpreters/MaterializedColumnDependencies.h>
 
-#include <Interpreters/TreeRewriter.h>
+#include <Interpreters/expressionSourceColumns.h>
 #include <Interpreters/replaceSubcolumnsToGetSubcolumnFunctionInQuery.h>
 #include <Parsers/IAST.h>
 #include <Storages/ColumnsDescription.h>
@@ -55,8 +55,10 @@ MaterializedColumnDependencies::findNode(const String & column_name) const
 
     const auto & source_columns_ = getSourceColumns();
 
+    const auto & stored_expression = columns.get(column_name).default_desc.expression;
+
     MaterializedDependencyNode materialized;
-    materialized.expression = columns.get(column_name).default_desc.expression->clone();
+    materialized.expression = stored_expression->clone();
 
     /// An ALIAS is computed on read and never stored, so a reference to one has to be replaced by what
     /// it stands for, cast to its declared type — resolving the name alone would leave the recompute
@@ -64,13 +66,12 @@ MaterializedColumnDependencies::findNode(const String & column_name) const
     /// differs from the inserted one. Before the subcolumn rewrite, so an alias to one is normalized too.
     replaceAliasColumnsInQuery(materialized.expression, columns, {}, context);
 
-    /// Both the read set and the recompute stage are keyed on top-level columns, so a default over a
-    /// subcolumn must be reported as depending on `t`, not on `t.a`.
+    /// The recompute stage is keyed on top-level columns, so a default over a subcolumn reads `t`, not `t.a`.
     replaceSubcolumnsToGetSubcolumnFunctionInQuery(materialized.expression, source_columns_);
 
-    /// `analyze` rewrites in place, so keep `materialized.expression` pristine for callers.
-    auto query = materialized.expression->clone();
-    materialized.dependencies = TreeRewriter(context).analyze(query, source_columns_)->requiredSourceColumns();
+    /// From the stored expression: the analyzer expands ALIAS columns in their own scope, while the inlined
+    /// expression can put an alias of the ALIAS inside a lambda with an argument of the same name.
+    materialized.dependencies = expressionSourceColumnsInStorage(stored_expression, columns, context);
     materialized.reads_ephemeral = std::ranges::any_of(
         materialized.dependencies, [&](const auto & dependency) { return ephemeral_columns.contains(dependency); });
 
@@ -125,6 +126,33 @@ bool MaterializedColumnDependencies::willBeRecalculated(const String & column_na
     /// Not through `it`: the recursion above can rehash the map, which invalidates iterators.
     will_be_recalculated[column_name] = result;
     return result;
+}
+
+bool MaterializedColumnDependencies::dependsOn(const String & column_name, const String & source_column) const
+{
+    const auto * source = columns.tryGet(source_column);
+    const bool source_is_alias = source && source->default_desc.kind == ColumnDefaultKind::Alias;
+
+    NameSet visited;
+    auto walk = [&](const String & name, auto && self) -> bool
+    {
+        if (!visited.insert(name).second)
+            return false;
+
+        const auto * materialized = findNode(name);
+        if (!materialized)
+            return false;
+
+        /// The dependencies have aliases expanded, so an alias is looked for in the original expression.
+        if (source_is_alias && expressionReadsColumn(columns.get(name).default_desc.expression, columns, source_column, context))
+            return true;
+
+        return std::ranges::any_of(materialized->dependencies, [&](const auto & dependency)
+        {
+            return dependency == source_column || self(dependency, self);
+        });
+    };
+    return walk(column_name, walk);
 }
 
 }
