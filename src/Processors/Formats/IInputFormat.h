@@ -124,6 +124,7 @@ protected:
 public:
     /// ReadBuffer can be nullptr for random-access formats.
     IInputFormat(SharedHeader header, ReadBuffer * in_);
+    ~IInputFormat() override;
 
     Chunk generate() override;
 
@@ -169,6 +170,7 @@ public:
     /// `FormatFilterInfo::column_mapper`, for a format whose creator does not receive the `FormatFilterInfo`.
     virtual void setColumnMapper(const ColumnMapperPtr & /*column_mapper*/) {}
 
+    /// Add a wrapper before the buffer it references. Buffers are released in insertion order.
     /// Not by value: if the insertion throws, `buffer` must stay with the caller, since this format still reads it.
     template <typename Buffer>
     void addBuffer(std::unique_ptr<Buffer> && buffer) { owned_buffers.emplace_back(std::move(buffer)); }

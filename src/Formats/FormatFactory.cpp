@@ -13,6 +13,7 @@
 #include <IO/BufferWithOwnMemory.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/IRowOutputFormat.h>
+#include <Processors/Formats/Impl/JSONRowInputFormat.h>
 #include <Processors/Formats/Impl/MySQLOutputFormat.h>
 #include <Processors/Formats/Impl/ParallelFormattingOutputFormat.h>
 #include <Processors/Formats/Impl/ParallelParsingInputFormat.h>
@@ -25,6 +26,7 @@
 #include <Common/SipHash.h>
 #include <Common/KnownObjectNames.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/StringUtils.h>
 #include <Common/tryGetFileNameByFileDescriptor.h>
 #include <Core/Defines.h>
 #include <Core/FormatFactorySettings.h>
@@ -666,7 +668,6 @@ InputFormatPtr FormatFactory::getInputImpl(
     // Add ParallelReadBuffer and decompression if needed.
 
     auto owned_buf = wrapReadBufferIfNeeded(_buf, compression, creators, format_settings, settings, is_remote_fs, parser_shared_resources);
-    auto & buf = owned_buf ? *owned_buf : _buf;
 
     /// With `aggregate_function_input_format` = 'value' or 'array', the format parses the values the aggregate functions take
     /// instead of their states, and a wrapper on top of it builds the states. See AggregateFunctionStatesFromValuesInputFormat.
@@ -676,9 +677,10 @@ InputFormatPtr FormatFactory::getInputImpl(
 
     // Decide whether to use ParallelParsingInputFormat.
 
+    const bool is_json = equalsCaseInsensitive(name, "JSON");
     size_t max_parsing_threads = parser_shared_resources->getParsingThreadsPerReader();
     bool parallel_parsing = max_parsing_threads > 1 && settings[Setting::input_format_parallel_parsing]
-        && creators.file_segmentation_engine_creator && !(creators.random_access_input_creator || creators.random_access_input_creator_with_metadata)
+        && (is_json || creators.file_segmentation_engine_creator) && !(creators.random_access_input_creator || creators.random_access_input_creator_with_metadata)
         && !need_only_count;
 
     /// Whether `min_chunk_bytes_for_parallel_parsing * max_parsing_threads * 2` exceeds the memory limit, without overflowing.
@@ -696,7 +698,12 @@ InputFormatPtr FormatFactory::getInputImpl(
     if (format_settings.connection_handling)
         parallel_parsing = false;
 
-    if (parallel_parsing)
+    if (parallel_parsing && is_json)
+        parallel_parsing = JSONRowInputFormat::prepareParallelParsing(_buf, owned_buf, format_settings);
+
+    auto & buf = owned_buf ? *owned_buf : _buf;
+
+    if (parallel_parsing && !is_json)
     {
         const auto & non_trivial_prefix_and_suffix_checker = creators.non_trivial_prefix_and_suffix_checker;
         /// Disable parallel parsing for input formats with non-trivial readPrefix() and readSuffix().
@@ -710,7 +717,8 @@ InputFormatPtr FormatFactory::getInputImpl(
     // 1. Try parallel processing first
     if (parallel_parsing)
     {
-        const auto & input_getter = creators.input_creator;
+        const auto & parallel_creators = is_json ? getCreators("JSONEachRow") : creators;
+        const auto & input_getter = parallel_creators.input_creator;
 
         /// Const reference is copied to lambda.
         auto parser_creator = [input_getter, format_sample, row_input_format_params, format_settings]
@@ -723,7 +731,7 @@ InputFormatPtr FormatFactory::getInputImpl(
             buf,
             format_sample,
             parser_creator,
-            creators.file_segmentation_engine_creator,
+            parallel_creators.file_segmentation_engine_creator,
             name,
             format_settings,
             max_parsing_threads,
