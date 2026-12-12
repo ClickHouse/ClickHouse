@@ -129,6 +129,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Formats/IInputFormat.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/QueryIdHolder.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -2331,6 +2332,67 @@ NamesAndTypesList MergeTreeData::getMinMaxColumns(const StorageInMemoryMetadata 
 NamesAndTypesList MergeTreeData::getMinMaxColumns(const StorageInMemoryMetadata & metadata, const MergeTreeSettingsPtr & data_settings)
 {
     return getMinMaxColumns(metadata, data_settings, MergeTreePartMinMaxIndexColumns::WITH_BLOCK_NUMBER_OFFSET);
+}
+
+NameSet MergeTreeData::getColumnsWithValuesUnderNullReadByKeys(const StorageInMemoryMetadata & metadata)
+{
+    NameSet names;
+    auto add_inputs = [&](const ExpressionActionsPtr & expression)
+    {
+        if (!expression)
+            return;
+
+        VectorWithMemoryTracking<const ActionsDAG::Node *> stack;
+        for (const auto * output : expression->getActionsDAG().getOutputs())
+            if (QueryPlanOptimizations::nodeReadsUnspecifiedValueUnderNull(output))
+                stack.push_back(output);
+
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+        while (!stack.empty())
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            if (!visited.insert(node).second)
+                continue;
+            if (node->type != ActionsDAG::ActionType::INPUT)
+            {
+                stack.insert(stack.end(), node->children.begin(), node->children.end());
+                continue;
+            }
+            if (!anyInTypeTree(*node->result_type, [](const IDataType & type) { return canContainNull(type); }))
+                continue;
+            if (auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, node->result_name))
+                names.insert(column->getNameInStorage());
+        }
+    };
+
+    add_inputs(metadata.getSortingKey().expression);
+    if (metadata.hasPartitionKey())
+        add_inputs(metadata.getPartitionKey().expression);
+    for (const auto & index : metadata.getSecondaryIndices())
+        add_inputs(index.expression);
+    /// A projection is computed from the parent's rows.
+    for (const auto & projection : metadata.getProjections())
+        if (projection.metadata)
+            add_inputs(projection.metadata->getSortingKey().expression);
+
+    return names;
+}
+
+void MergeTreeData::keepSerializationNonSparse(SerializationInfoByName & infos, const NamesAndTypesList & columns, const NameSet & names)
+{
+    if (names.empty() || infos.getSettings().isAlwaysDefault())
+        return;
+
+    auto settings = infos.getSettings();
+    settings.choose_kind = false;
+    for (const auto & [name, type] : columns)
+    {
+        if (!names.contains(name))
+            continue;
+        if (auto it = infos.find(name); it != infos.end())
+            it->second = type->createSerializationInfo(settings);
+    }
 }
 
 ExpressionActionsPtr
