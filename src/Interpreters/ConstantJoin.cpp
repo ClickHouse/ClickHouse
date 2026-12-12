@@ -534,6 +534,12 @@ protected:
             || (join.max_joined_block_bytes && bytes_added > join.max_joined_block_bytes);
     }
 
+    /// A non-empty output block takes no more rows than fit under the row cap, like `HashJoin`.
+    [[nodiscard]] bool rowsDoNotFit(size_t rows) const
+    {
+        return join.max_joined_block_rows && rows_added != 0 && rows_added + rows > join.max_joined_block_rows;
+    }
+
     /// Joins the probe row at `left_row` with the given right rows.
     void appendRightRowsForCurrentLeftRow(const StoredBlock & right_rows, size_t rows_right)
     {
@@ -722,10 +728,10 @@ public:
 
             for (; *right_block_it != join.right_blocks.end(); ++*right_block_it)
             {
-                if (outputBlockIsFull())
+                const auto & stored_block = **right_block_it;
+                if (outputBlockIsFull() || rowsDoNotFit(storedBlockRows(stored_block)))
                     break;
 
-                const auto & stored_block = **right_block_it;
                 if (!join.have_compressed)
                     appendRightRowsForCurrentLeftRow(stored_block, storedBlockRows(stored_block));
                 else
