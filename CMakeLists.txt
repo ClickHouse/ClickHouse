@@ -501,6 +501,12 @@ if (NOT OS_DARWIN AND NOT OS_SUNOS AND NOT OS_WINDOWS AND (ARCH_AMD64 OR ARCH_AA
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -fstack-clash-protection")
 endif ()
 
+# LLVM before 24 sinks copies into exception landing pads after register allocation, which can overwrite the
+# exception pointer, so `_Unwind_Resume` crashes (https://github.com/llvm/llvm-project/issues/224802).
+if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS 24)
+    set (COMPILER_FLAGS "${COMPILER_FLAGS} -mllvm -disable-postra-machine-sink")
+endif ()
+
 # Trap when a value-returning C++ function reaches its end without a `return`. Not in sanitizer and fuzzer builds (the
 # UBSan ones report it), nor with Emscripten, which links its UBSan runtime for any UBSan check.
 if (NOT SANITIZE AND NOT ENABLE_FUZZING AND NOT OS_WASM)
@@ -726,6 +732,10 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set(THINLTO_TRAP_UNREACHABLE_FLAGS "-Wl,-mllvm,-trap-unreachable -Wl,-mllvm,-no-trap-after-noreturn")
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${THINLTO_TRAP_UNREACHABLE_FLAGS}")
         set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO} ${THINLTO_TRAP_UNREACHABLE_FLAGS}")
+        # ThinLTO generates code in the linker, which does not see -mllvm -disable-postra-machine-sink either.
+        if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS 24)
+            set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-disable-postra-machine-sink")
+        endif ()
         # Merge the functions that are identical after the optimization: the `MergeFunctions` pass of LLVM at the end
         # of the ThinLTO backend of every module. These are mostly the instances of a template for types of the same
         # representation. The linker folds identical code as well (`--icf=all` above), but lld never folds a function
