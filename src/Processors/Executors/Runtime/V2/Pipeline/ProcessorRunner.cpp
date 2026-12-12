@@ -4,7 +4,6 @@
 #include <Common/Wyrd/Facade/Invariants.h>
 #include <base/scope_guard.h>
 
-#include <type_traits>
 #include <utility>
 
 namespace DB
@@ -52,11 +51,11 @@ void ProcessorRunner::runPrepare(ExecutingProcessor & picked)
     pending_inputs.clear();
     pending_outputs.clear();
 
+    bool picked_continues = false;
     {
         auto round_lock = picked.lockRound();
         picked.status.store(ExecutingProcessor::Status::Idle);
-        if (prepareRound(picked, std::move(round_lock)))
-            strategy_order.addRunnable(picked, ExecutionStrategy::Origin::Picked);
+        picked_continues = prepareRound(picked, std::move(round_lock));
     }
 
     while (!pending_outputs.empty() || !pending_inputs.empty())
@@ -75,6 +74,9 @@ void ProcessorRunner::runPrepare(ExecutingProcessor & picked)
             visitNeighbour(*downstream);
         }
     }
+
+    if (picked_continues)
+        runnable.push_back(&picked);
 }
 
 void ProcessorRunner::runWork(ExecutingProcessor & picked)
@@ -160,7 +162,7 @@ void ProcessorRunner::visitNeighbour(PortT & neighbour)
     {
         case ExecutingProcessor::Status::Idle:
             if (prepareRound(owner, std::move(round_lock)))
-                strategy_order.addRunnable(owner, std::is_same_v<PortT, InputPort> ? ExecutionStrategy::Origin::Downstream : ExecutionStrategy::Origin::Upstream);
+                runnable.push_back(&owner);
             return;
         case ExecutingProcessor::Status::Prepare:
         case ExecutingProcessor::Status::Work:
@@ -182,7 +184,7 @@ void ProcessorRunner::notifyOwner(ExecutingProcessor & owner)
     {
         case ExecutingProcessor::Status::Idle:
             owner.status.store(ExecutingProcessor::Status::Prepare);
-            strategy_order.addRunnable(owner, ExecutionStrategy::Origin::Upstream);
+            runnable.push_back(&owner);
             return;
         case ExecutingProcessor::Status::Prepare:
         case ExecutingProcessor::Status::Work:
@@ -261,7 +263,7 @@ ProcessorRunner::ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfil
 
 void ProcessorRunner::run(ExecutingProcessor & picked)
 {
-    strategy_order.startRun(picked);
+    runnable.clear();
     poll_requests.clear();
     finished_processors.clear();
 
@@ -294,8 +296,6 @@ void ProcessorRunner::run(ExecutingProcessor & picked)
     }
 
     /// TODO: On external spilling request we need to trigger spilling for idle processors.
-
-    strategy_order.chooseRunOrder(runnable);
 }
 
 const VectorWithMemoryTracking<ExecutingProcessor *> & ProcessorRunner::getRunnable() const

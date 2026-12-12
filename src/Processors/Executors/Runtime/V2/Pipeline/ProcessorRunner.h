@@ -3,7 +3,6 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/PollRequest.h>
 #include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingPipeline.h>
-#include <Processors/Executors/Runtime/V2/Pipeline/ExecutionStrategy.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsProfiler.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsSpiller.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -48,7 +47,6 @@ private:
     const size_t worker_id;
 
     /// Graph prepare temporary data.
-    ExecutionStrategy strategy_order;
     VectorWithMemoryTracking<ExecutingProcessor *> runnable;
     VectorWithMemoryTracking<PollRequest> poll_requests;
     VectorWithMemoryTracking<IProcessor *> finished_processors;
