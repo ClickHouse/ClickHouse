@@ -114,9 +114,10 @@ Cela garantit que toutes les données en mémoire tampon sont écrites dans le s
   ### Comparaison avec les tables Buffer {#comparison-with-buffer-tables}
 </div>
 
-Les insertions asynchrones constituent le remplaçant moderne des [tables Buffer](/fr/reference/engines/table-engines/special/buffer). Principales différences :
+Les insertions asynchrones constituent le remplaçant moderne des [tables Buffer](/fr/reference/engines/table-engines/special/buffer). Principales différences :
 
-* **Aucune modification DDL n’est requise.** Les insertions asynchrones sont transparentes : vous activez un paramètre, sans créer de tables supplémentaires.
-* **Mise en tampon par forme de requête.** Les insertions asynchrones conservent des tampons distincts pour chaque combinaison unique de forme de requête et de paramètres, ce qui permet des politiques de flush granulaires. Les tables Buffer utilisent un seul tampon par table cible.
-* **Durabilité.** Dans le mode par défaut (`wait_for_async_insert=1`), les données sont confirmées sur disque avant que le client ne reçoive la confirmation. Les tables Buffer fonctionnent en mode fire-and-forget : les données mises en tampon sont perdues en cas de crash.
+* **Aucune modification DDL n’est requise.** Les insertions asynchrones sont transparentes : vous activez un paramètre, sans créer de tables supplémentaires.
+* **Mise en tampon par structure de requête.** Les insertions asynchrones conservent des tampons distincts pour chaque combinaison unique de structure de requête et de paramètres, ce qui permet des politiques de vidage granulaires. Les tables Buffer utilisent un seul tampon par table cible.
+* **Durabilité.** Dans le mode par défaut (`wait_for_async_insert=1`), les données sont confirmées sur disque avant que le client ne reçoive la confirmation. Les tables Buffer fonctionnent en mode fire-and-forget : les données mises en tampon sont perdues en cas de crash.
+* **Autorisation.** Dans les deux cas, l’accès est revérifié lors du vidage des données, en fonction de l’état de l’access-control en vigueur à ce moment-là. Si un privilège lui est refusé lors du vidage, une table Buffer supprime les données et consigne une erreur dans le journal.
 * **Comportement du cluster.** Dans les clusters, les tampons d’insertion asynchrone sont maintenus par nœud. Les tables Buffer nécessitent une création explicite sur chaque nœud.

@@ -42,14 +42,14 @@ o `clickhousectl` já está instalado. Pule para
     ```
 
     <Accordion title="Outros métodos de instalação">
-      | Ferramenta                                     | Comando                         |
-      | ---------------------------------------------- | ------------------------------- |
-      | npm                                            | `npm install -g clickhousectl`  |
-      | uv                                             | `uv tool install clickhousectl` |
-      | pipx                                           | `pipx install clickhousectl`    |
-      | pip                                            | `pip install clickhousectl`     |
-      | cargo-binstall                                 | `cargo binstall clickhousectl`  |
-      | Cargo, a partir do código-fonte (Rust 1.94.1+) | `cargo install clickhousectl`   |
+      | Ferramenta                                     | Comando                                               |
+      | ---------------------------------------------- | ----------------------------------------------------- |
+      | npm                                            | `npm install -g clickhousectl` ou `npx clickhousectl` |
+      | uv                                             | `uv tool install clickhousectl`                       |
+      | pipx                                           | `pipx install clickhousectl`                          |
+      | pip                                            | `pip install clickhousectl`                           |
+      | cargo-binstall                                 | `cargo binstall clickhousectl`                        |
+      | Cargo, a partir do código-fonte (Rust 1.94.1+) | `cargo install clickhousectl`                         |
 
       Somente o script de instalação e o npm criam o alias `chctl`.
     </Accordion>
@@ -61,8 +61,9 @@ o `clickhousectl` já está instalado. Pule para
     clickhousectl update
     ```
 
-    O `update` substitui instalações feitas pelo script, por download ou pelo Cargo. Em instalações via npm, uv,
-    pipx e pip, ele exibe, em vez disso, o comando do gerenciador de pacotes a ser executado.
+    O `update` substitui instalações feitas pelo script, por download ou pelo Cargo, verificando o
+    arquivo baixado com base no `SHA256SUMS` do lançamento. Em instalações via npm, uv, pipx e pip,
+    ele exibe, em vez disso, o comando do gerenciador de pacotes a ser executado.
   </Step>
 
   <Step title="Instale o ClickHouse" id="cli-install-clickhouse">
@@ -209,12 +210,17 @@ o `clickhousectl` já está instalado. Pule para
   ```
 
 * **Conecte-se ao ClickHouse Cloud.** Crie uma conta ou faça login em uma conta
-  existente. O login pelo navegador é read-only; para criar ou alterar recursos do Cloud, é necessária uma
-  chave de API, solicitada pelo comando `clickhousectl cloud auth login --interactive`.
+  existente e, em seguida, selecione uma organização (todo comando do Cloud exige `--org` ou uma
+  organização fixada). O login pelo navegador é read-only; para operações de gravação ou comandos que aceitam apenas
+  chave de API (como `cloud clickstack`), solicite uma chave de curta duração e com escopo restrito usando
+  `clickhousectl cloud access request --purpose "..."` ou salve uma chave de API
+  existente com `clickhousectl cloud auth login --interactive`.
 
   ```bash
   clickhousectl cloud auth signup
   clickhousectl cloud auth login
+  clickhousectl cloud org list
+  clickhousectl cloud use --org <ID_OR_NAME>
   ```
 
 * **Conheça o restante da CLI.** Consulte a [referência do clickhousectl](/pt-BR/concepts/features/interfaces/cli)

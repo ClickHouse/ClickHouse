@@ -29,7 +29,7 @@ spec:
 ```
 
 扩容时，operator 会为每个新增副本创建对应的 StatefulSets，将 schema 同步到这些新副本 (参见 [自动 schema 同步](#automatic-schema-sync)) ，然后才让每个新 pod (容器组) 就绪并接收客户端流量。
-缩容时，它会移除多余的 StatefulSets，并清理已删除副本遗留的过期 replicated-database 副本注册信息，但[缩容至零](#scaling-to-zero)时除外。
+缩容时，它会移除多余的 StatefulSets，并删除已移除副本在 Keeper 中的注册信息 (即 `Replicated` 数据库的条目，以及这些数据库中 `ReplicatedMergeTree` 表的条目) ，以便后续扩容时能够复用相同的副本名称，但[缩容至零](#scaling-to-zero)时除外。对于已移除的分片，仅删除其数据库条目。
 
 ## 分片扩缩容 {#scaling-shards}
 
@@ -60,7 +60,10 @@ spec:
 
 * **扩容时** — Operator 会将已在处理客户端流量的副本上的数据库定义复制到新创建的副本，使新副本加入时拥有与集群中其他副本相同的 `Replicated` 数据库和集成数据库。在任何副本开始处理流量之前 (例如创建集群时) ，Operator 会合并所有可访问副本的定义。已在处理流量的副本不会被更改，因此请使用 `ON CLUSTER` 创建数据库，确保每个副本上都有这些数据库。
   如果存在曾处理过流量的副本，但其中没有任何一个可访问，新副本将保持等待。
-* **缩容时** — 副本移除后，Operator 会通过 `SYSTEM DROP DATABASE REPLICA` 从每个 `Replicated` 数据库中删除该副本的注册信息，避免缩减后的集群等待一个已不存在的 `Replicated` 数据库副本。[缩容至零](#scaling-to-zero)会保留这些注册信息，以便恢复时使用。
+  正在加入的副本在追上副本形式的 schema 之前不会接收客户端流量；此后表数据会继续复制。使用原有卷重新加入的副本会通过 `SYSTEM RESTORE DATABASE REPLICA` 和 `SYSTEM RESTORE REPLICA` 重新注册，并复用其已有的数据，除非该数据库或表在此期间已从集群中删除。此类残留对象在该副本上保持只读状态，该副本仍会处理客户端流量，同时 Operator 会记录一条警告日志并列出这些对象的名称；请在该副本上删除它们，因为它们会导致缩容前的分片同步失败。
+  该副本上那些其他副本已不再拥有的本地 parts (例如已合并、已删除或从未采用副本形式的 parts) 会保留在表的 `detached` 目录中。Operator 绝不会删除它们，因为其中可能保存着某些从未采用副本形式的行的唯一副本；请通过 `system.detached_parts` 检查它们，并在不再需要时使用 `ALTER TABLE ... DROP DETACHED PART` 将其移除。
+* **缩容时** — 副本移除后，Operator 会通过 `SYSTEM DROP DATABASE REPLICA ... WITH TABLES` 从每个 `Replicated` 数据库及其中的 `ReplicatedMergeTree` 表中删除该副本的注册信息，避免缩减后的集群等待一个已不存在的副本，同时确保不会有过期信息阻碍该名称再次注册。[缩容至零](#scaling-to-zero)会保留这些注册信息，以便恢复时使用。
+  其他数据库 (例如 `Atomic` 数据库) 中的 `ReplicatedMergeTree` 表会保留已移除副本的 Keeper 条目；如有需要，请使用 `SYSTEM DROP REPLICA` 删除它们。
 
 此机制适用于 `Replicated` 数据库和集成数据库引擎，但不会移动表数据 — 行数据存储在 `ReplicatedMergeTree` 表中，并通过 Keeper 复制，与此 schema 同步机制相互独立。只有单个副本时，无需任何复制。
 
@@ -74,19 +77,20 @@ spec:
 kubectl get clickhousecluster sample -o yaml | sed -n '/conditions:/,/^[^ ]/p'
 ```
 
-| Condition            | 原因                 | Meaning                        |
-| -------------------- | ---------------------- | ------------------------------ |
-| `ClusterSizeAligned` | `UpToDate`             | 正在运行的副本数量与请求的拓扑一致              |
-| `ClusterSizeAligned` | `ScalingUp`            | Operator 正在添加副本                |
-| `ClusterSizeAligned` | `ScalingDown`          | Operator 正在移除副本                |
-| `SchemaInSync`       | `ReplicasInSync`       | 所有副本上都已存在数据库，且过期元数据已清理         |
-| `SchemaInSync`       | `DatabasesNotCreated`  | Operator 尚未在新副本上完成数据库创建        |
-| `SchemaInSync`       | `ReplicasNotCleanedUp` | 缩容后遗留的过期副本元数据尚未移除              |
-| `SchemaInSync`       | `SchemaSyncDisabled`   | `enableDatabaseSync` 为 `false` |
-| `Ready`              | `AllShardsReady`       | 每个分片都有一个就绪的副本                  |
-| `Ready`              | `SomeShardsNotReady`   | 至少有一个分片没有就绪的副本                 |
-| `Ready`              | `ScalingDown`          | 集群已缩容至零，但副本仍在停止中               |
-| `Ready`              | `ScaledToZero`         | 集群已缩容至零，且已没有任何副本 Pod (容器组)     |
+| Condition            | 原因                      | Meaning                                                  |
+| -------------------- | ----------------------- | -------------------------------------------------------- |
+| `ClusterSizeAligned` | `UpToDate`              | 正在运行的副本数量与请求的拓扑一致                                        |
+| `ClusterSizeAligned` | `ScalingUp`             | Operator 正在添加副本                                          |
+| `ClusterSizeAligned` | `ScalingDown`           | Operator 正在移除副本                                          |
+| `SchemaInSync`       | `ReplicasInSync`        | 所有副本上都已存在数据库，且过期元数据已清理                                   |
+| `SchemaInSync`       | `DatabasesNotCreated`   | Operator 尚未在新副本上完成数据库创建                                  |
+| `SchemaInSync`       | `ReplicasNotCleanedUp`  | 缩容后遗留的过期副本元数据尚未移除                                        |
+| `SchemaInSync`       | `ReplicaRestorePending` | 新加入的副本正在 Keeper 中重新注册，或正在追平副本形式的 schema；若恢复失败，消息中会注明具体错误 |
+| `SchemaInSync`       | `SchemaSyncDisabled`    | `enableDatabaseSync` 为 `false`                           |
+| `Ready`              | `AllShardsReady`        | 每个分片都有一个就绪的副本                                            |
+| `Ready`              | `SomeShardsNotReady`    | 至少有一个分片没有就绪的副本                                           |
+| `Ready`              | `ScalingDown`           | 集群已缩容至零，但副本仍在停止中                                         |
+| `Ready`              | `ScaledToZero`          | 集群已缩容至零，且已没有任何副本 Pod (容器组)                               |
 
 当 `ClusterSizeAligned` 报告 `UpToDate`、`SchemaInSync` 报告 `ReplicasInSync`，且 `Ready` 报告 `AllShardsReady` (或在缩容至零后报告 `ScaledToZero`) 时，一次扩缩容操作即完成。
 

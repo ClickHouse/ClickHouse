@@ -19,9 +19,7 @@ SELECT library_name, license_type, license_path FROM system.licenses ORDER BY li
 
 [예시](https://sql.clickhouse.com?query_id=478GCPU7LRTSZJBNY3EJT3)
 
-<div id="adding-and-maintaining-third-party-libraries">
-  ## 서드파티 라이브러리 추가 및 유지 관리
-</div>
+## 서드파티 라이브러리 추가 및 유지 관리 {#adding-and-maintaining-third-party-libraries}
 
 각 서드파티 라이브러리는 ClickHouse 리포지토리의 `contrib/` 디렉터리 아래에 있는 전용 디렉터리에 있어야 합니다.
 라이브러리 디렉터리에 외부 코드 사본을 그대로 넣지 마십시오.
@@ -50,3 +48,8 @@ ClickHouse에서 사용하는 모든 서브모듈은 `.gitmodule` 파일에 나�
 
 서드파티 라이브러리용 패치는 공식 리포지토리를 염두에 두고 작성하고, 해당 패치를 업스트림 리포지토리에 다시 기여하는 것도 고려하십시오.
 이렇게 하면 다른 사용자도 패치의 혜택을 받을 수 있고, ClickHouse 팀의 유지 관리 부담도 줄일 수 있습니다.
+
+서드파티 라이브러리는 환경 변수를 읽을 수 없습니다. ClickHouse가 Linux에서 링크하는 libc(`contrib/musl`)에서는 `getenv`와 `secure_getenv`가 설정된 변수가 없다고 응답하기 때문입니다.
+ClickHouse의 기능이 라이브러리가 읽는 변수(예: jemalloc의 `MALLOC_CONF`, 클라우드 SDK가 환경에서 가져오는 자격 증명)에 의존한다면, ClickHouse 코드에서 `clickhouseGetEnv`로 해당 변수를 읽은 뒤 그 값을 라이브러리에 전달하는 방식을 우선 사용하십시오.
+이 방식이 불가능하다면 라이브러리의 CMake 파일에 있는 `clickhouse_allow_getenv`에 환경 변수를 읽는 라이브러리 소스 파일을 지정하고, 어떤 변수를 왜 읽는지 설명하는 주석을 함께 남기십시오. 이렇게 지정된 파일 안에서는 `getenv`가 정상적으로 동작합니다.
+범위는 가능한 한 좁게 지정하십시오. 일반적으로 라이브러리가 모든 변수를 읽을 때 거치는 단일 함수가 이에 해당합니다.

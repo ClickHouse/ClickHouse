@@ -166,24 +166,24 @@ doc_type: 'reference'
 
 ### Sauvegardes et reprise après sinistre {#backups-and-disaster-recovery}
 
-<Accordion title="Où les sauvegardes sont-elles stockées ?">
-  Dans le stockage d’objets de votre propre compte cloud : les sauvegardes ne quittent jamais votre environnement. La planification et la rétention des sauvegardes sont configurables ; contactez le support pour les modifier.
+<Accordion title="Où les sauvegardes sont-elles stockées ?">
+  Dans le stockage d’objets de votre propre compte cloud : les sauvegardes ne quittent jamais votre environnement. La planification et la rétention des sauvegardes sont configurables ; contactez l’Assistance pour les modifier.
 </Accordion>
 
-<Accordion title="Que comprend une sauvegarde ? Les tables système sont-elles sauvegardées ?">
+<Accordion title="Que comprend une sauvegarde ? Les tables système sont-elles sauvegardées ?">
   Toutes les bases de données, tables et objets créés par les utilisateurs, ainsi que les entités d’accès (utilisateurs, rôles, profils de paramètres, politiques de lignes, quotas) et les fonctions définies par l’utilisateur. Les tables de journaux système telles que `system.query_log` ne sont pas incluses.
 </Accordion>
 
-<Accordion title="Pourquoi les sauvegardes antérieures à ma période de rétention me sont-elles facturées ?">
-  Les sauvegardes forment des chaînes : une sauvegarde complète suivie de sauvegardes incrémentielles qui en dépendent. La sauvegarde complète de base est nécessaire pour restaurer toute sauvegarde incrémentielle de sa chaîne ; elle est donc conservée (et stockée) jusqu’à ce que chaque sauvegarde incrémentielle dépendante ait dépassé sa période de rétention.
+<Accordion title="Pourquoi les sauvegardes antérieures à ma période de rétention me sont-elles facturées ?">
+  Les sauvegardes forment des chaînes : une sauvegarde complète suivie de sauvegardes incrémentielles qui en dépendent. La sauvegarde complète de base est nécessaire pour restaurer toute sauvegarde incrémentielle de sa chaîne ; elle est donc conservée (et stockée) jusqu’à ce que chaque sauvegarde incrémentielle dépendante ait dépassé sa période de rétention.
 </Accordion>
 
-<Accordion title="Comment surveiller nous-mêmes l’état des sauvegardes ?">
-  Deux options : les endpoints de sauvegarde de l’API ClickHouse Cloud et les métriques de sauvegarde (compteurs de démarrage, de fin et d’échec) exposées par la pile de monitoring du cluster. Nous vous recommandons de configurer des alertes sur les échecs dans votre propre système de monitoring. Consultez [l’observabilité](/fr/products/bring-your-own-cloud/reference/observability-aws).
+<Accordion title="Comment surveiller nous-mêmes l’état des sauvegardes ?">
+  Deux options : les endpoints de sauvegarde de l’API ClickHouse Cloud et les métriques de sauvegarde (compteurs de démarrage, de fin et d’échec) exposées par la pile de supervision du cluster. Nous vous recommandons de configurer des alertes sur les échecs dans votre propre système de monitoring. Consultez [l’observabilité](/fr/products/bring-your-own-cloud/reference/observability-aws).
 </Accordion>
 
-<Accordion title="Comment répondre aux exigences de reprise après sinistre (RPO/RTO) ?">
-  BYOC est déployé sur trois zones de disponibilité et les écritures ne sont confirmées qu’une fois validées par le stockage d’objets. La réplication inter-régions n’est pas disponible actuellement ; la reprise après sinistre à l’échelle régionale repose donc sur les sauvegardes, et le RPO atteignable est limité par leur fréquence. La fréquence et la destination des sauvegardes peuvent être configurées pour répondre à vos objectifs, notamment en effectuant les sauvegardes dans un bucket situé dans une autre région : contactez le support pour mettre cela en place.
+<Accordion title="Comment répondre aux exigences de reprise après sinistre (RPO/RTO) ?">
+  BYOC est déployé sur trois zones de disponibilité et les écritures ne sont confirmées qu’une fois validées par le stockage d’objets. La réplication interrégionale n’est pas disponible actuellement pour BYOC ; la reprise après sinistre à l’échelle régionale repose donc sur les sauvegardes, et le RPO atteignable est limité par leur fréquence. La fréquence et la destination des sauvegardes peuvent être configurées pour répondre à vos objectifs, notamment en effectuant les sauvegardes dans un bucket situé dans une autre région : contactez l’Assistance pour mettre cela en place.
 </Accordion>
 
 ### Observabilité {#observability}

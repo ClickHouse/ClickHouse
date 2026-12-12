@@ -57,6 +57,7 @@ ClickHouse を使い始めたばかりであれば、次の手順を検討して
 * テーブルが削除されても、そのテーブルに対応するすべての権限は取り消されません。つまり、後で同じ名前の新しいテーブルを作成した場合でも、すべての権限は引き続き有効です。削除されたテーブルに対応する権限を取り消すには、たとえば `REVOKE ALL PRIVILEGES ON db.table FROM ALL` クエリを実行する必要があります。
 * 権限に有効期限の設定はありません。
 * 権限の取り消しや行ポリシーの追加・変更といったアクセス権の変更は、[query cache](/ja/concepts/features/performance/caches/query-cache#changes-of-access-rights) にすでに保存されているクエリ結果には適用されません。そのため、クエリの実行に必要な権限が取り消された後でも、キャッシュエントリが期限切れになるか削除されるまでは、ユーザーがそのクエリのキャッシュされた結果を受け取れる場合があります。
+* [Buffer](/ja/reference/engines/table-engines/special/buffer) テーブルの flush や [非同期挿入](/ja/concepts/features/operations/insert/asyncinserts) のように ClickHouse が後から適用する書き込みは、実際に適用される時点で、その時点の権限に基づいて再度チェックされます。その時点でデータを挿入したユーザーが必要な権限を失っている場合、そのデータは書き込まれません。
 
 <div id="user-account-management">
   ### ユーザーアカウント {#user-account-management}

@@ -85,6 +85,38 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 نعم، الجداول المُقسَّمة مدعومة تلقائيًا، ما دامت تحتوي على PRIMARY KEY أو REPLICA IDENTITY مُعرَّفَين. ويجب أن يكون كلٌّ من PRIMARY KEY وREPLICA IDENTITY موجودًا في كلٍّ من الجدول الأب وأقسامه. يمكنك قراءة المزيد حول ذلك [هنا](https://blog.peerdb.io/real-time-change-data-capture-for-postgres-partitioned-tables).
 
+### هل يمكن لـ ClickPipes تحديث البيانات من عرض Postgres وفق جدول زمني؟ {#refresh-from-postgres-view}
+
+لا. يتولى Postgres ClickPipe إما دفق التغييرات (CDC)، أو نسخ الجداول المحددة مرة واحدة (`Initial Load Only`)، أو كليهما معًا. ولا يعيد قراءة المصدر وفق جدول زمني.
+
+كذلك لا يستطيع CDC التقاط التغييرات من عرض. فالنسخ المتماثل المنطقي في Postgres لا ينشر إلا التغييرات التي تطرأ على الجداول، ولا يمكن أن يتضمن [المنشور](https://www.postgresql.org/docs/current/sql-createpublication.html) عروضًا عادية أو عروضًا مُجسَّدة.
+
+بدلًا من ذلك، يمكنك:
+
+* نسخ الجداول التي يقرأ منها العرض نسخًا متماثلًا، ثم إعادة بناء العرض في ClickHouse استنادًا إلى جداول الوجهة.
+* إعادة قراءة العرض وفق جدول زمني باستخدام [عرض مُجسَّد قابل للتحديث](/ar/concepts/features/materialized-views/refreshable-materialized-view) يستعلم عنه عبر [دالة الجدول `postgresql`](/ar/reference/functions/table-functions/postgresql). وفي هذه الحالة تتصل خدمة ClickHouse مباشرةً بـ Postgres، لذا يجب أن يقبل Postgres الاتصالات الواردة منها.
+
+على سبيل المثال، لإعادة تحميل العرض `public.orders_summary` كل ساعة:
+
+```sql
+CREATE MATERIALIZED VIEW orders_summary
+REFRESH EVERY 1 HOUR
+ENGINE = MergeTree ORDER BY tuple()
+AS SELECT *
+FROM postgresql('postgres-host:5432', 'mydb', 'orders_summary', 'clickhouse_user', 'password', 'public');
+```
+
+### هل يمكن لـ ClickPipe نسخ الجداول نسخًا متماثلًا من أكثر من مخطط واحد؟ {#multiple-schemas}
+
+نعم. يمكن أن يتضمن ClickPipe جداول من أي مخطط في قاعدة البيانات المصدر. وعند استخدام [OpenAPI](/ar/integrations/clickpipes/programmatic-access/openapi)، تحدد كل مطابقة جدول قيمة `sourceSchemaName` الخاصة بها.
+
+ضع في اعتبارك ما يلي:
+
+* يحتاج مستخدم ClickPipes إلى صلاحية `USAGE` على كل مخطط تنسخ منه البيانات، وصلاحية `SELECT` على جداوله. كرر خطوات منح الصلاحيات الواردة في [دليل إعداد المصدر](/ar/integrations/clickpipes/postgres#prerequisites) لكل مخطط.
+* إذا أنشأت المنشور بنفسك، فأضف إليه الجداول من جميع المخططات، على سبيل المثال: `CREATE PUBLICATION clickpipes_publication FOR TABLE sales.orders, billing.invoices;`.
+* تُكتب جميع جداول ClickPipe في قاعدة البيانات الهدف الخاصة به، لذا خصّص أسماء مختلفة لجداول الوجهة للجداول التي تحمل الاسم نفسه في مخططات مختلفة.
+* يقرأ ClickPipe من قاعدة بيانات Postgres واحدة فقط. لنسخ عدة قواعد بيانات نسخًا متماثلًا، أنشئ ClickPipe منفصلًا لكل قاعدة بيانات.
+
 <div id="can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks">
   ### هل يمكنني الاتصال بقواعد بيانات Postgres التي لا تحتوي على عنوان IP عام أو الموجودة ضمن شبكات خاصة؟ {#can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks}
 </div>
@@ -370,6 +402,14 @@ SELECT pg_xlog_location_diff(pg_current_xlog_insert_location(), '0/0') / 1024 / 
 ```sql
 max_slot_wal_keep_size = 200GB
 ```
+
+### هل أحتاج إلى ضبط `wal_sender_timeout` على `0`؟ {#wal-sender-timeout}
+
+لا. تضبط ClickPipes قيمة [`wal_sender_timeout`](https://www.postgresql.org/docs/current/runtime-config-replication.html#GUC-WAL-SENDER-TIMEOUT) على 120 ثانية في اتصال replication الخاص بها، وهذه القيمة تتجاوز القيمة المضبوطة على خادم Postgres لديك، لذا يمكنك ترك إعداد الخادم كما هو.
+
+يرسل ClickPipe قيد التشغيل تحديثات الحالة إلى Postgres على فترات تقل عن 120 ثانية، لذا لا تؤثر هذه المهلة في مسار استيعاب البيانات السليم.
+
+تبرز أهمية المهلة بعد انقطاع الشبكة، إذ يُنهي Postgres عندئذٍ الاتصال المعطوب الذي لا يزال يحتجز فتحة النسخ المتماثل، فيتمكن ClickPipe من إعادة الاتصال. أما لو كانت المهلة `0`، فقد يُبقي الاتصال المعطوب الفتحة مشغولة لعدة دقائق، ولن يتمكن ClickPipe من الاستئناف حتى يحررها Postgres.
 
 <div id="im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean">
   ### أرى خطأ ReceiveMessage EOF في السجلات. ماذا يعني ذلك؟ {#im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean}

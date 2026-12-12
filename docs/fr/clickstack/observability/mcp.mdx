@@ -35,7 +35,7 @@ Par défaut, l’authentification repose sur OAuth 2.0. Lors de la première con
 
 ### Connexion d’un client MCP {#managed-connecting-a-client}
 
-Ouvrez **Paramètres de l’équipe → API &amp; Agents** dans votre service ClickHouse Observability pour copier une configuration prête à l’emploi pour votre client MCP. La configuration générée inclut l’identifiant du service, de sorte que les requêtes ciblent ce service.
+Ouvrez **Paramètres de l’équipe → Agents d’IA** dans votre service ClickHouse Observability pour copier une configuration prête à l’emploi pour votre client MCP. La configuration générée inclut l’identifiant du service, de sorte que les requêtes ciblent ce service.
 
 Vous pouvez également utiliser l’un des exemples ci-dessous. Lors de la connexion, votre client vous invite à vous authentifier via OAuth.
 
@@ -112,11 +112,9 @@ Vous pouvez également utiliser l’un des exemples ci-dessous. Lors de la conne
 
 ### S’authentifier avec une API key {#managed-api-key-authentication}
 
-<Warning>
-  L’authentification par API key n’est pas encore prise en charge pour les services ClickHouse Observability entièrement gérés. Sa prise en charge est prévue. D’ici là, connectez-vous aux services entièrement gérés avec [OAuth](#managed-connecting-a-client).
-</Warning>
-
 Si votre client MCP s’exécute sur un hôte distant ou sans interface graphique, où un flux OAuth via navigateur n’est pas envisageable, authentifiez-vous plutôt avec une [clé API ClickHouse Cloud](/fr/cloud/manage/openapi). Le fonctionnement est identique à celui de l’[authentification par API key pour le serveur MCP ClickHouse Cloud](/fr/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication).
+
+Lorsque le serveur MCP distant est activé, la page **Paramètres de l’équipe → Agents d’IA** de votre service affiche une section **Connect with an API key** qui détaille ces étapes et renvoie vers les pages nécessaires.
 
 <Steps>
   <Step title="Créer une API key" id="api-key-create">
@@ -130,25 +128,39 @@ Si votre client MCP s’exécute sur un hôte distant ou sans interface graphiqu
       Les listes d’autorisation limitées à des adresses IP spécifiques ne sont pas prises en charge pour les clés API MCP de ClickStack. Définissez l’accès IP de la clé sur **Allow access from anywhere** (`0.0.0.0/0`).
     </Warning>
 
-    Pour créer la clé avec [`clickhousectl`](/fr/concepts/features/interfaces/cli), recherchez un ID de rôle, puis créez la clé avec un accès depuis n’importe quelle adresse. `clickhousectl` nécessite une API key existante disposant de la permission de créer des clés :
+    Pour créer la clé avec [`clickhousectl`](/fr/concepts/features/interfaces/cli), recherchez un ID de rôle, puis créez la clé avec un accès depuis n’importe quelle adresse. `clickhousectl` nécessite une API key disposant de la permission de créer des clés (soit une clé existante, soit une clé à portée limitée obtenue via `clickhousectl cloud access request --purpose "Create ClickStack MCP API key"`) :
 
     ```bash
-    clickhousectl cloud org role list
-    clickhousectl cloud key create --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
+    clickhousectl cloud org role list --org <org_id_or_name>
+    clickhousectl cloud key create --org <org_id_or_name> --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
     ```
 
-    La commande n’affiche qu’une seule fois l’ID et le secret de la nouvelle clé : stockez-les donc dans votre gestionnaire de secrets. Sans `--ip-allow`, la liste d’autorisation IP de la clé est vide et tout accès est refusé.
+    Si vous avez déjà épinglé une organisation pour le projet avec `clickhousectl cloud use --org <org_id_or_name>`, vous pouvez omettre `--org`. La commande n’affiche qu’une seule fois l’ID et le secret de la nouvelle clé : stockez-les donc dans votre gestionnaire de secrets. Sans `--ip-allow`, la liste d’autorisation IP de la clé est vide et tout accès est refusé.
   </Step>
 
   <Step title="Activer le point de terminaison générique de l’API de requêtes" id="api-key-query-endpoint">
-    Le serveur MCP exécute les requêtes associées à une API key via le point de terminaison générique de l’API de requêtes du service. Configurez-le une seule fois sur le service ciblé par le client MCP :
+    Le serveur MCP exécute les requêtes associées à une API key via le point de terminaison générique de l’API de requêtes du service. Configurez-le une seule fois sur le service ciblé par le client MCP. L’emplacement de cette configuration dépend de votre déploiement.
 
-    1. Assurez-vous que le service est actif, puis ouvrez **Settings** &gt; **Query API Endpoints**.
-    2. Activez **Allow use of Query API Endpoints**.
-    3. S’il n’existe aucun endpoint générique, sélectionnez **Enable generic query API Endpoint**. Choisissez l’API key créée à l’étape précédente, sélectionnez un rôle de base de données disposant d’un accès en lecture à vos données d’observability, puis créez l’endpoint.
-    4. Si un endpoint générique existe déjà, modifiez-le pour ajouter l’API key à ses clés autorisées.
+    <Tabs>
+      <Tab title="Entièrement géré" id="api-key-query-endpoint-fully-managed">
+        La console ClickHouse Cloud n’affiche pas les paramètres de service pour les services ClickHouse Observability entièrement gérés ; vous gérez donc l’endpoint depuis ClickStack :
 
-    Les rôles de base de données de l’endpoint déterminent ce que l’API key peut interroger. Les permissions au niveau de l’organisation et du service ne suffisent pas à remplacer l’association de l’API key à l’endpoint.
+        1. Ouvrez **Team Settings → AI agents** dans votre service et accédez à **Connect with an API key**.
+        2. Activez **Query API endpoint**.
+        3. Sélectionnez l’API key créée à l’étape précédente, puis enregistrez.
+
+        Seules les clés API disposant de la permission **View and Manage ClickStack API** pour le service apparaissent dans la liste. ClickStack crée toujours l’endpoint en lecture seule ; il n’y a donc aucun rôle de base de données à choisir. L’endpoint nécessite au moins une API key. Pour supprimer l’endpoint, désactivez **Query API endpoint** et confirmez.
+      </Tab>
+
+      <Tab title="Autogéré" id="api-key-query-endpoint-self-managed">
+        1. Assurez-vous que le service est actif, puis ouvrez **Settings** &gt; **Query API Endpoints** dans la console ClickHouse Cloud.
+        2. Activez **Allow use of Query API Endpoints**.
+        3. S’il n’existe aucun endpoint générique, sélectionnez **Enable generic query API Endpoint**. Choisissez l’API key créée à l’étape précédente, sélectionnez un rôle de base de données disposant d’un accès en lecture à vos données d’observability, puis créez l’endpoint.
+        4. Si un endpoint générique existe déjà, modifiez-le pour ajouter l’API key à ses clés autorisées.
+
+        Les rôles de base de données de l’endpoint déterminent ce que l’API key peut interroger. Les permissions au niveau de l’organisation et du service ne suffisent pas à remplacer l’association de l’API key à l’endpoint.
+      </Tab>
+    </Tabs>
   </Step>
 
   <Step title="Créer la valeur de l’en-tête d’autorisation" id="api-key-header">
@@ -174,7 +186,7 @@ Si votre client MCP s’exécute sur un hôte distant ou sans interface graphiqu
     * **En-tête :** `Authorization: Basic <BASE64_KEY_ID_AND_SECRET>` (la valeur de `CH_AUTH`)
     * **OAuth :** désactivé, si votre client tente d’utiliser OAuth par défaut
 
-    L’identifiant de service est obligatoire avec l’authentification par API key. Contrairement à OAuth, il n’existe aucun repli sur un service par défaut : les requêtes sans identifiant de service échouent donc. Vous pouvez transmettre l’en-tête `x-service-id: <YOUR_SERVICE_ID>` à la place du paramètre de requête `serviceId`. Copiez l’identifiant de service depuis **Paramètres de l’équipe → API &amp; Agents** dans votre service, ou depuis l’URL du service dans la console ClickHouse Cloud.
+    L’identifiant de service est obligatoire avec l’authentification par API key. Contrairement à OAuth, il n’existe aucun repli sur un service par défaut : les requêtes sans identifiant de service échouent donc. Vous pouvez transmettre l’en-tête `x-service-id: <YOUR_SERVICE_ID>` à la place du paramètre de requête `serviceId`. Pour copier l’URL avec l’identifiant de service déjà renseigné, ouvrez **Paramètres de l’équipe → Agents d’IA** dans votre service, puis accédez à **Se connecter avec une API key**. Vous pouvez également copier l’identifiant de service depuis l’URL du service dans la console ClickHouse Cloud.
   </Step>
 </Steps>
 
@@ -227,13 +239,12 @@ Les outils fournissent des indications sur leur comportement, que les clients MC
   * Vérifiez que le rôle de la clé inclut la permission **View and Manage ClickStack API** pour le service.
   * Vérifiez que l&#39;accès IP de la clé est défini sur **Allow access from anywhere** (`0.0.0.0/0`). Les clés limitées à des adresses IP spécifiques ne sont pas prises en charge.
   * Vérifiez que la clé a accès à l&#39;organisation et au service.
-  * Vérifiez qu&#39;il s&#39;agit bien d&#39;un service ClickHouse Cloud, et non d&#39;un service ClickHouse Observability entièrement géré, qui ne prend pas encore en charge les clés API.
 </Accordion>
 
 <Accordion title="Le client se connecte avec une API key, mais les requêtes échouent">
   * Transmettez l&#39;identifiant de service via le paramètre de requête `serviceId` ou l&#39;en-tête `x-service-id`. Il est obligatoire lorsque vous utilisez des clés API.
-  * Vérifiez que l&#39;option **Allow use of Query API Endpoints** est activée pour le service et que le point de terminaison générique de l&#39;API de requêtes inclut la même API key.
-  * Vérifiez que le rôle de base de données de l&#39;endpoint dispose d&#39;un accès en lecture à vos données d&#39;observability.
+  * Sur ClickHouse Observability entièrement géré, vérifiez que l&#39;option **Query API endpoint** est activée dans **Paramètres de l’équipe → Agents d’IA**, sous **Connect with an API key**, et que la même API key est sélectionnée. Si la clé n&#39;apparaît pas dans la liste, ajoutez à son rôle la permission **View and Manage ClickStack API** pour le service.
+  * Sur Self-managed ClickHouse Observability, vérifiez que l&#39;option **Allow use of Query API Endpoints** est activée pour le service et que le point de terminaison générique de l&#39;API de requêtes inclut la même API key. Vérifiez que le rôle de base de données de l&#39;endpoint dispose d&#39;un accès en lecture à vos données d&#39;observability.
 </Accordion>
 
 <Accordion title="MCP est activé, mais le client ne parvient pas à se connecter">

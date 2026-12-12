@@ -1058,7 +1058,7 @@ spec:
 
 Lorsqu’il est activé, l’opérateur synchronise les tables Replicated ainsi que les tables d’intégration sur les nouvelles répliques.
 
-Chaque pod de réplique comporte la barrière de disponibilité `clickhouse.com/ReplicaInitialized`. Une nouvelle réplique n’est donc publiée via le Service headless public qu’une fois son initialisation terminée par l’opérateur : la base de données `default` est convertie au moteur Replicated et le schéma est synchronisé. Jusque-là, l’opérateur et les autres répliques y accèdent via son Service interne. Avec `enableDatabaseSync: false`, l’opérateur marque immédiatement les répliques comme initialisées, de sorte que leur disponibilité ne dépend que des sondes de conteneur.
+Chaque pod de réplique comporte la barrière de disponibilité `clickhouse.com/ReplicaInitialized`. Une nouvelle réplique n’est donc publiée via le Service headless public qu’une fois son initialisation terminée par l’opérateur : la base de données `default` est convertie au moteur Replicated, une réplique qui rejoint le cluster avec son volume précédent est réenregistrée dans Keeper, et le schéma est synchronisé. Jusque-là, l’opérateur et les autres répliques y accèdent via son Service interne. Avec `enableDatabaseSync: false`, l’opérateur marque immédiatement les répliques comme initialisées, de sorte que leur disponibilité ne dépend que des sondes de conteneur.
 
 L’opérateur ne supprime jamais une base de données `default` non-Replicated contenant des données. Une telle réplique commence tout de même à servir le trafic client après la préparation du schéma, mais le cluster signale `SchemaInSync=False` avec la raison `DefaultDatabaseNotReplicated` jusqu’à ce que vous résolviez vous-même ce problème de base de données.
 

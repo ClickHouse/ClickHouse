@@ -524,6 +524,7 @@ Las siguientes funcionalidades están disponibles:
 | `persistent_watches`   | Compatibilidad con `addWatch` de ZooKeeper con watches `PERSISTENT`, así como con `removeWatches` y `removeAllWatches`                                    | `1`                  |
 | `create_with_stats`    | Compatibilidad con `create` de ZooKeeper que devuelve el `Stat` del nodo creado (la solicitud `Create2`)                                                  | `0`                  |
 | `create_ttl`           | Compatibilidad con `create` de ZooKeeper con nodos `PERSISTENT_WITH_TTL`. Los nodos con TTL no pueden tener nodos hijo.                                   | `0`                  |
+| `pipelined_requests`   | Compatibilidad con la solicitud `EnablePipelinedRequests`, que permite al cliente enviar varias solicitudes en cola con una sola escritura en el socket   | `1`                  |
 
 <Note>
   Algunas de las banderas de funcionalidad están habilitadas de forma predeterminada a partir de la versión 25.7.

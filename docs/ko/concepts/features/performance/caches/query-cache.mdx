@@ -114,7 +114,7 @@ AST에서 제거됩니다.
 </query_cache>
 ```
 
-개별 사용자의 캐시 사용량도 [SETTINGS PROFILE](/ko/concepts/features/configuration/settings/settings-profiles) 및 [설정
+개별 사용자의 캐시 사용량도 [설정 프로파일(Settings Profile)](/ko/concepts/features/configuration/settings/settings-profiles) 및 [설정
 제약 조건](/ko/concepts/features/configuration/settings/constraints-on-settings)을 사용해 제한할 수 있습니다. 구체적으로는 사용자가
 인메모리 쿼리 캐시에서 할당할 수 있는 최대 메모리 양(바이트)과 저장할 수 있는 쿼리 결과의 최대 개수를 제한할 수 있습니다(이러한 제한은 [디스크 기반
 쿼리 캐시](#query-cache-on-disk)에는 적용되지 않습니다). 이를 위해 먼저
@@ -156,12 +156,24 @@ SETTINGS use_query_cache = true, query_cache_min_query_duration = 5000;
 엔트리는 일정 시간이 지나면 오래된 상태가 됩니다(time-to-live). 기본적으로 이 기간은 60초이지만, [query&#95;cache&#95;ttl](/ko/reference/settings/session-settings/query-cache#query_cache_ttl) 설정을 사용하여 세션, 프로필 또는 쿼리 수준에서 다른
 값을 지정할 수 있습니다. 쿼리 캐시는 엔트리를 &quot;지연 방식으로&quot; 제거합니다. 즉, 엔트리가 오래된 상태가 되어도 캐시에서 즉시 제거되지는 않습니다. 대신 새 엔트리를
 쿼리 캐시에 삽입하려고 할 때 데이터베이스는 새 엔트리를 위한 충분한 여유 공간이 캐시에 있는지 확인합니다. 여유 공간이 충분하지 않은
-경우 데이터베이스는 오래된 엔트리를 모두 제거하려고 시도합니다. 그래도 캐시에 여유 공간이 충분하지 않으면 새 엔트리는 삽입되지 않습니다.
+경우 데이터베이스는 오래된 엔트리를 모두 제거합니다. 그래도 캐시에 여유 공간이 충분하지 않으면 데이터베이스는 새 엔트리가 들어갈 수 있을 때까지
+아직 오래되지 않은 엔트리를 사용된 지 가장 오래된 엔트리(가장 오랫동안 쓰기나 읽기가 없었던 엔트리)부터 축출합니다. 즉, time-to-live는
+엔트리가 유효하지 않게 되는 시점을 정의하고, 최근 사용 시점은 캐시가 가득 찼을 때 유효한 엔트리 중 어떤 엔트리를 삭제할지 결정합니다.
+따라서 time-to-live가 긴 캐시는 실제로 반복되는 쿼리의 결과를 유지하고, 다시 실행되지 않는 쿼리의 결과는 결국 축출됩니다.
 
-쿼리가 HTTP를 통해 실행되면 ClickHouse는 캐시된 엔트리의 경과 시간(초 단위)과 만료 timestamp를 나타내는 `Age` 및 `Expires` 헤더를 설정합니다.
+사용자별 제한인 [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/ko/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) 및
+[query&#95;cache&#95;max&#95;entries](/ko/reference/settings/session-settings/query-cache#query_cache_max_entries)도 동일한 방식으로 동작합니다. 새 엔트리로 인해
+해당 사용자의 제한을 초과하게 되면, 데이터베이스는 오래된 엔트리를 모두 제거한 다음 해당 사용자의 엔트리 중 가장 오랫동안 사용되지 않은 엔트리를 축출합니다.
+다른 사용자의 엔트리는 쿼리 캐시 전체가 가득 찬 경우에만 축출됩니다.
 
-엔트리는 기본적으로 압축됩니다. 이렇게 하면 쿼리 캐시에 대한 쓰기/읽기 속도는 느려지지만 전체 메모리 사용량은 줄어듭니다.
-압축을 비활성화하려면 [query&#95;cache&#95;compress&#95;entries](/ko/reference/settings/session-settings/query-cache#query_cache_compress_entries) 설정을 사용하십시오.
+절대 저장될 수 없는 쿼리 결과(query result), 즉 쿼리 캐시 크기(`max_size_in_bytes`)보다 크거나 사용자 제한
+(`query_cache_max_size_in_bytes`)보다 큰 쿼리 결과는 캐시되지 않으며, 이를 위해 다른 엔트리가 축출되지도 않습니다.
+
+쿼리가 HTTP를 통해 실행되면 ClickHouse는 캐시된 엔트리의 경과 시간(초 단위)과 만료 타임스탬프를 `Age` 및 `Expires` 헤더에
+설정합니다.
+
+쿼리 캐시의 엔트리는 기본적으로 압축됩니다. 따라서 전체 메모리 사용량은 줄어들지만, 쿼리 캐시에 대한 쓰기 및 읽기
+속도는 느려집니다. 압축을 비활성화하려면 [query&#95;cache&#95;compress&#95;entries](/ko/reference/settings/session-settings/query-cache#query_cache_compress_entries) 설정을 사용하십시오.
 
 때로는 동일한 쿼리에 대해 여러 결과를 캐시된 상태로 유지하는 것이 유용합니다. 이는 엔트리의 레이블(또는 네임스페이스) 역할을 하는
 [query&#95;cache&#95;tag](/ko/reference/settings/session-settings/query-cache#query_cache_tag) 설정을 사용해 구현할 수 있습니다. 쿼리 캐시는 서로 다른 태그가 있는 동일한 쿼리의 결과를 서로 다른 것으로
@@ -175,7 +187,7 @@ SELECT 1 SETTINGS use_query_cache = true, query_cache_tag = 'tag 1';
 SELECT 1 SETTINGS use_query_cache = true, query_cache_tag = 'tag 2';
 ```
 
-쿼리 캐시에서 태그 `tag`가 있는 엔트리만 제거하려면 `SYSTEM CLEAR QUERY CACHE TAG 'tag'` 문을 사용할 수 있습니다.
+쿼리 캐시에서 태그 `tag`가 있는 엔트리만 제거하려면 `SYSTEM CLEAR QUERY CACHE TAG 'tag'` SQL 문을 사용할 수 있습니다.
 
 ## 서브쿼리 캐싱 {#subquery-caching}
 

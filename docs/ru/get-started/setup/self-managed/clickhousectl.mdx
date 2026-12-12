@@ -42,14 +42,14 @@ ClickHouse и управляет ими, запускает локальные �
     ```
 
     <Accordion title="Другие способы установки">
-      | Инструмент                              | Команда                         |
-      | --------------------------------------- | ------------------------------- |
-      | npm                                     | `npm install -g clickhousectl`  |
-      | uv                                      | `uv tool install clickhousectl` |
-      | pipx                                    | `pipx install clickhousectl`    |
-      | pip                                     | `pip install clickhousectl`     |
-      | cargo-binstall                          | `cargo binstall clickhousectl`  |
-      | Cargo, из исходного кода (Rust 1.94.1+) | `cargo install clickhousectl`   |
+      | Инструмент                              | Команда                                                |
+      | --------------------------------------- | ------------------------------------------------------ |
+      | npm                                     | `npm install -g clickhousectl` или `npx clickhousectl` |
+      | uv                                      | `uv tool install clickhousectl`                        |
+      | pipx                                    | `pipx install clickhousectl`                           |
+      | pip                                     | `pip install clickhousectl`                            |
+      | cargo-binstall                          | `cargo binstall clickhousectl`                         |
+      | Cargo, из исходного кода (Rust 1.94.1+) | `cargo install clickhousectl`                          |
 
       Псевдоним `chctl` создают только скрипт установки и npm.
     </Accordion>
@@ -61,8 +61,8 @@ ClickHouse и управляет ими, запускает локальные �
     clickhousectl update
     ```
 
-    `update` заменяет установленную версию, если CLI был установлен скриптом, загрузкой или через Cargo. Для установок через npm, uv,
-    pipx и pip вместо этого выводится команда пакетного менеджера, которую нужно выполнить.
+    `update` заменяет установленную версию, если CLI был установлен скриптом, загрузкой или через Cargo, и проверяет загруженный архив по файлу `SHA256SUMS` релиза. Для установок через npm, uv, pipx и pip
+    вместо этого выводится команда пакетного менеджера, которую нужно выполнить.
   </Step>
 
   <Step title="Установите ClickHouse" id="cli-install-clickhouse">
@@ -207,13 +207,18 @@ ClickHouse и управляет ими, запускает локальные �
   clickhousectl local postgres client
   ```
 
-* **Подключитесь к ClickHouse Cloud.** Создайте аккаунт или войдите в существующий.
-  Вход через браузер дает доступ только для чтения; для создания или изменения ресурсов Cloud
-  нужен ключ API — его запросит команда `clickhousectl cloud auth login --interactive`.
+* **Подключитесь к ClickHouse Cloud.** Создайте аккаунт или войдите в существующий,
+  затем выберите организацию (для каждой команды Cloud требуется `--org` или
+  закреплённая организация). Вход через браузер дает доступ только для чтения; для операций записи или команд,
+  работающих только с ключом API (например, `cloud clickstack`), запросите краткосрочный ключ с ограниченными правами с помощью
+  `clickhousectl cloud access request --purpose "..."` или сохраните существующий ключ API
+  с помощью `clickhousectl cloud auth login --interactive`.
 
   ```bash
   clickhousectl cloud auth signup
   clickhousectl cloud auth login
+  clickhousectl cloud org list
+  clickhousectl cloud use --org <ID_OR_NAME>
   ```
 
 * **Изучите остальные возможности CLI.** См. [справочник по clickhousectl](/ru/concepts/features/interfaces/cli)

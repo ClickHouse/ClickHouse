@@ -185,6 +185,10 @@ Rejeitado com erro de análise, em vez de ser traduzido incorretamente:
   nem ordenar como um datetime.
 * **Os agregados paramétricos do ClickHouse** (`quantileExact(0.5)(x)`) não têm sintaxe em KQL.
   Use uma alternativa nomeada, como `medianExact(x)`.
+* **Nomes de colunas que começam com `__kql_` são reservados.** O tradutor gera esses nomes
+  para suas próprias colunas: `__kql_groupkey_N` para uma chave calculada de `summarize`, e
+  `__kql_join_key_N` para o lado que uma junção semi ou anti descarta. Uma consulta que envolva uma coluna
+  sua com um desses nomes pode falhar ou retornar um resultado sem essa coluna.
 
 ## Como relatar um problema {#reporting-a-problem}
 

@@ -35,7 +35,7 @@ https://mcp.clickhouse.cloud/clickstack
 
 ### MCPクライアントの接続 {#managed-connecting-a-client}
 
-ClickHouse Observability サービスで **チーム設定 → API とエージェント** を開き、MCPクライアント用の設定をコピーします。生成される設定にはサービス ID が含まれているため、リクエストはそのサービスに送信されます。
+ClickHouse オブザーバビリティ サービスで **チーム設定 → AIエージェント** を開き、MCPクライアント用の設定をコピーします。生成される設定にはサービス ID が含まれているため、リクエストはそのサービスに送信されます。
 
 または、以下のいずれかの例を使用することもできます。接続時に、クライアントから OAuth 認証を完了するよう求められます。
 
@@ -112,11 +112,9 @@ ClickHouse Observability サービスで **チーム設定 → API とエージ�
 
 ### APIキーで認証する {#managed-api-key-authentication}
 
-<Warning>
-  完全マネージド型の ClickHouse オブザーバビリティ サービスでは、APIキー認証はまだサポートされていません (今後サポート予定です) 。それまでは、[OAuth](#managed-connecting-a-client) を使用して完全マネージド型サービスに接続してください。
-</Warning>
-
 MCPクライアントがリモートホストやヘッドレスホスト上で動作していて、ブラウザベースの OAuth フローを利用しにくい場合は、代わりに [ClickHouse Cloud APIキー](/ja/cloud/manage/openapi) で認証してください。仕組みは [ClickHouse Cloud MCPサーバーの APIキー認証](/ja/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication) と同じです。
+
+リモートMCPサーバーが有効になっている場合、サービスの **チーム設定 → AIエージェント** に **Connect with an API key** セクションが表示されます。このセクションでは、これらの手順を順を追って案内し、必要なページへのリンクも確認できます。
 
 <Steps>
   <Step title="APIキーを作成する" id="api-key-create">
@@ -130,25 +128,39 @@ MCPクライアントがリモートホストやヘッドレスホスト上で�
       ClickStack MCP 用の APIキーでは、特定アドレスを指定した IP 許可リストはサポートされていません。キーの IP アクセスを **Allow access from anywhere** (`0.0.0.0/0`) に設定してください。
     </Warning>
 
-    [`clickhousectl`](/ja/concepts/features/interfaces/cli) でキーを作成する場合は、ロール ID を確認したうえで、任意の場所からのアクセスを許可したキーを作成します。なお、`clickhousectl` を使うには、キー作成のアクセス許可を持つ既存の APIキーが必要です。
+    [`clickhousectl`](/ja/concepts/features/interfaces/cli) でキーを作成する場合は、ロール ID を確認したうえで、任意の場所からのアクセスを許可したキーを作成します。なお、`clickhousectl` を使うには、キー作成のアクセス許可を持つ APIキー (既存のキー、または `clickhousectl cloud access request --purpose "Create ClickStack MCP API key"` で取得したスコープ付きキー) が必要です。
 
     ```bash
-    clickhousectl cloud org role list
-    clickhousectl cloud key create --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
+    clickhousectl cloud org role list --org <org_id_or_name>
+    clickhousectl cloud key create --org <org_id_or_name> --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
     ```
 
-    新しいキー ID とシークレットはこのコマンドで一度だけ表示されるため、シークレットマネージャーに保存してください。`--ip-allow` を指定しないと、キーの IP 許可リストは空になり、すべてのアクセスが拒否されます。
+    `clickhousectl cloud use --org <org_id_or_name>` でプロジェクトの組織をすでに固定している場合は、`--org` を省略できます。新しいキー ID とシークレットはこのコマンドで一度だけ表示されるため、シークレットマネージャーに保存してください。`--ip-allow` を指定しないと、キーの IP 許可リストは空になり、すべてのアクセスが拒否されます。
   </Step>
 
   <Step title="汎用クエリ API エンドポイントを有効にする" id="api-key-query-endpoint">
-    MCPサーバーは、APIキーによるクエリをサービスの汎用クエリ API エンドポイント経由で実行します。MCPクライアントの接続先サービスで、次の設定を一度行ってください。
+    MCPサーバーは、APIキーによるクエリをサービスの汎用クエリ API エンドポイント経由で実行します。MCPクライアントの接続先サービスで、この設定を一度行ってください。設定場所はデプロイ形態によって異なります。
 
-    1. サービスが起動していることを確認し、**Settings** &gt; **クエリ API エンドポイント** を開きます。
-    2. **Allow use of クエリ API エンドポイント** をオンにします。
-    3. 汎用エンドポイントが存在しない場合は、**Enable generic クエリ API エンドポイント** を選択します。前のステップで作成した APIキーを選び、オブザーバビリティデータへの読み取り権限を持つデータベースロールを選択して、エンドポイントを作成します。
-    4. 汎用エンドポイントがすでに存在する場合は、そのエンドポイントを編集し、許可するキーに APIキーを追加します。
+    <Tabs>
+      <Tab title="完全マネージド型" id="api-key-query-endpoint-fully-managed">
+        完全マネージド型の ClickHouse オブザーバビリティ サービスでは、ClickHouse Cloud コンソールにサービス設定が表示されないため、エンドポイントは ClickStack から管理します。
 
-    APIキーでクエリできる範囲は、エンドポイントのデータベースロールによって決まります。組織やサービスのアクセス許可だけでは、エンドポイントへの APIキーの紐付けの代わりにはなりません。
+        1. サービスで **Team Settings → AI agents** を開き、**Connect with an API key** に移動します。
+        2. **Query API endpoint** をオンにします。
+        3. 前のステップで作成した APIキーを選択し、保存します。
+
+        一覧に表示されるのは、そのサービスに対する **View and Manage ClickStack API** のアクセス許可を持つ APIキーのみです。ClickStack はエンドポイントを常に読み取り専用で作成するため、データベースロールを選択する必要はありません。エンドポイントには少なくとも 1 つの APIキーが必要です。エンドポイントを削除するには、**Query API endpoint** をオフにして確定します。
+      </Tab>
+
+      <Tab title="セルフマネージド" id="api-key-query-endpoint-self-managed">
+        1. サービスが起動していることを確認し、ClickHouse Cloud コンソールで **Settings** &gt; **クエリ API エンドポイント** を開きます。
+        2. **Allow use of クエリ API エンドポイント** をオンにします。
+        3. 汎用エンドポイントが存在しない場合は、**Enable generic クエリ API エンドポイント** を選択します。前のステップで作成した APIキーを選び、オブザーバビリティデータへの読み取り権限を持つデータベースロールを選択して、エンドポイントを作成します。
+        4. 汎用エンドポイントがすでに存在する場合は、そのエンドポイントを編集し、許可するキーに APIキーを追加します。
+
+        APIキーでクエリできる範囲は、エンドポイントのデータベースロールによって決まります。組織やサービスのアクセス許可だけでは、エンドポイントへの APIキーの紐付けの代わりにはなりません。
+      </Tab>
+    </Tabs>
   </Step>
 
   <Step title="Authorization ヘッダー値を作成する" id="api-key-header">
@@ -174,7 +186,7 @@ MCPクライアントがリモートホストやヘッドレスホスト上で�
     * **ヘッダー:** `Authorization: Basic <BASE64_KEY_ID_AND_SECRET>` (`CH_AUTH` の値)
     * **OAuth:** クライアントがデフォルトで OAuth を試みる場合は無効にする
 
-    APIキー認証ではサービス ID が必須です。OAuth と異なりデフォルトのサービスへのフォールバックがないため、サービス ID を指定しないリクエストは失敗します。`serviceId` クエリパラメータの代わりに、`x-service-id: <YOUR_SERVICE_ID>` ヘッダーで渡すこともできます。サービス ID は、サービスの **チーム設定 → API とエージェント**、または ClickHouse Cloud コンソールのサービス URL からコピーしてください。
+    APIキー認証ではサービス ID が必須です。OAuth と異なりデフォルトのサービスへのフォールバックがないため、サービス ID を指定しないリクエストは失敗します。`serviceId` クエリパラメータの代わりに、`x-service-id: <YOUR_SERVICE_ID>` ヘッダーで渡すこともできます。サービス ID が入力済みの URL をコピーするには、サービスの **チーム設定 → AIエージェント** を開き、**APIキーで接続** に移動してください。サービス ID は、ClickHouse Cloud コンソールのサービス URL からコピーすることもできます。
   </Step>
 </Steps>
 
@@ -227,13 +239,12 @@ OAuth を使用する場合、サービス ID を指定しないリクエスト�
   * キーのロールに、対象サービスに対する **View and Manage ClickStack API** アクセス許可が含まれていることを確認してください。
   * キーの IP アクセスが **Allow access from anywhere** (`0.0.0.0/0`) に設定されていることを確認してください。特定の IPアドレスに制限されたキーはサポートされていません。
   * キーが対象の組織とサービスにアクセスできることを確認してください。
-  * サービスが完全マネージド型の ClickHouse オブザーバビリティサービスではなく、ClickHouse Cloud サービスであることを確認してください。ClickHouse オブザーバビリティサービスは、現時点では APIキーをサポートしていません。
 </Accordion>
 
 <Accordion title="APIキーで接続できるがクエリが失敗する">
   * `serviceId` クエリパラメータまたは `x-service-id` ヘッダーでサービス ID を指定してください。APIキーを使用する場合、この指定は必須です。
-  * サービスで **Allow use of クエリ API エンドポイント** が有効になっており、汎用のクエリ API エンドポイントに同じ APIキーが設定されていることを確認してください。
-  * エンドポイントのデータベースロールに、オブザーバビリティデータへの読み取りアクセス権があることを確認してください。
+  * 完全マネージド型の ClickHouse オブザーバビリティでは、**チーム設定 → AIエージェント** の **Connect with an API key** で **クエリ API エンドポイント** が有効になっており、同じ APIキーが選択されていることを確認してください。キーが一覧に表示されない場合は、そのキーのロールに対象サービスの **View and Manage ClickStack API** アクセス許可を追加してください。
+  * セルフマネージドの ClickHouse オブザーバビリティでは、サービスで **Allow use of クエリ API エンドポイント** が有効になっており、汎用のクエリ API エンドポイントに同じ APIキーが設定されていることを確認してください。また、エンドポイントのデータベースロールに、オブザーバビリティデータへの読み取りアクセス権があることを確認してください。
 </Accordion>
 
 <Accordion title="MCP を有効にしたがクライアントが接続できない">

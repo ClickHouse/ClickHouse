@@ -278,6 +278,9 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
 لا يمكن تحديد أي وسيطة من وسيطات `disk` إلا مرة واحدة، باستثناء الوسيطات التي يقرؤها القرص على هيئة قائمة:
 `header` و`access_header` في قرص `s3`، و`key` و`key_hex` في قرص `encrypted`.
 
+تُؤخذ قيم الوسيطات كما هي مكتوبة. ولا تدعم وسيطات `disk` استبدالات ملفات إعدادات الخادم
+(`include` و`from_env` و`from_zk`)، إذ يُرفض أي تعريف يستخدمها.
+
 كما يمكن أيضًا الجمع بين إعدادات تستند إلى config وإعدادات
 مُعرّفة باستخدام SQL:
 
@@ -309,7 +312,7 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
   );
 ```
 
-حيث يأتي `web` من ملف تهيئة الخادم:
+حيث يأتي `web` من ملف إعدادات الخادم:
 
 ```xml
 <storage_configuration>
@@ -612,7 +615,7 @@ SETTINGS disk = disk(
 
 #### المعلمات
 
-هذه هي مَعلمات القرص المُعرَّف في تكوين الخادم. ويقبل تعريف `disk(...)` الديناميكي المُنشأ من استعلامات SQL الخاصة بالمستخدم المَعلمات نفسها، باستثناء مَعلمات بيانات الاعتماد التي قد تجعل الخادم يقرأ ملفًا محليًا أو يعمل بهويته الخاصة: إذ تُرفض `service_account_key_file` مباشرةً (استخدم `service_account_key` لتمرير المفتاح بشكل مضمّن)، وكذلك تُرفض أي مَعلمة لبيانات الاعتماد تُمرَّر عبر `from_env` أو `from_zk`. في المقابل، تُقبل القيم الحرفية لكل من `service_account_key` و`google_adc_client_id` و`google_adc_client_secret` و`google_adc_refresh_token`، إضافةً إلى `no_sign_request` و`use_environment_credentials = 0`. وإذا خلا التعريف من أيٍّ منها، فإنه يلجأ إلى Application Default Credentials كبديل، وقد تستخدم هذه الآلية هوية الخادم، ولذلك يخضع التعريف للإعداد [`s3_allow_server_credentials_in_user_queries`](/ar/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
+هذه هي مَعلمات القرص المُعرَّف في تكوين الخادم. ويقبل تعريف `disk(...)` الديناميكي المُنشأ من استعلامات SQL الخاصة بالمستخدم المَعلمات نفسها، باستثناء مَعلمات بيانات الاعتماد التي قد تجعل الخادم يقرأ ملفًا محليًا أو يعمل بهويته الخاصة: إذ تُرفض `service_account_key_file` مباشرةً (استخدم `service_account_key` لتمرير المفتاح بشكل مضمّن). في المقابل، تُقبل `service_account_key`، والثلاثية المكوّنة من `google_adc_client_id` و`google_adc_client_secret` و`google_adc_refresh_token`، إضافةً إلى `no_sign_request` و`use_environment_credentials = 0`. وإذا خلا التعريف من أيٍّ منها، فإنه يلجأ إلى Application Default Credentials كبديل، وقد تستخدم هذه الآلية هوية الخادم، ولذلك يخضع التعريف للإعداد [`s3_allow_server_credentials_in_user_queries`](/ar/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
 
 | المَعلمة                                                                       | الوصف                                                                                                                                                                                                                                                                  | القيمة الافتراضية                     |
 | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |

@@ -1071,6 +1071,22 @@ Parquet 读取器 输出的平均块字节数
 
 读取 Parquet 文件时验证页校验和。
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "新增设置：`PCAP` 输入格式所生成的单个块中包含的最大数据包数。"}]}]} />
+
+`PCAP` 输入格式所生成的单个块中包含的最大数据包 (行) 数。
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "新增设置：当 `PCAP` 输入格式所存储的数据包字节数（`raw` 以及复制的 `payload`）达到该值时，停止填充当前块。"}]}]} />
+
+当 `PCAP` 输入格式所存储的数据包字节数达到该值时，即使当前块中的行数少于 `input_format_pcap_max_block_size`，也会停止填充该块。读取 `raw` 列时，计数包含每个数据包的捕获字节数；读取 `payload` 列时，计数包含复制到该列中的载荷字节数。因此，对于包含大数据包的捕获数据，该设置可以限制单个块中的字符串数据量。如果仅读取其他列，则不受字节数限制。0 表示不限制字节数。
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

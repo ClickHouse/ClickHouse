@@ -279,6 +279,9 @@ disco de `type=cache`.
 Cada argumento de `disk` pode ser especificado apenas uma vez, exceto aqueles que o disco lê como lista:
 `header` e `access_header` de um disco `s3`, e `key` e `key_hex` de um disco `encrypted`.
 
+Os valores dos argumentos são usados exatamente como foram escritos. As substituições dos arquivos de configuração do servidor
+(`include`, `from_env` e `from_zk`) não são suportadas nos argumentos de `disk`: qualquer definição que as utilize é rejeitada.
+
 Também é possível combinar a configuração baseada em arquivo de configuração com a
 configuração definida em SQL:
 
@@ -614,7 +617,7 @@ SETTINGS disk = disk(
 
 #### Parâmetros
 
-Estes são os parâmetros de um disco definido na configuração do servidor. Uma definição dinâmica `disk(...)` criada a partir de SQL do usuário aceita os mesmos parâmetros, exceto os parâmetros de credencial que fariam o servidor ler um arquivo local ou agir com a própria identidade: `service_account_key_file` é rejeitado de imediato (use `service_account_key` para passar a chave em linha), assim como qualquer parâmetro de credencial fornecido por meio de `from_env` ou `from_zk`. São aceitos um `service_account_key` literal, `google_adc_client_id`, `google_adc_client_secret` e `google_adc_refresh_token` literais, `no_sign_request` e `use_environment_credentials = 0`. Uma definição sem nenhum deles recorre às Application Default Credentials, que podem resolver a identidade do servidor; por isso, ela está sujeita a [`s3_allow_server_credentials_in_user_queries`](/pt-BR/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
+Estes são os parâmetros de um disco definido na configuração do servidor. Uma definição dinâmica `disk(...)` criada a partir de SQL do usuário aceita os mesmos parâmetros, exceto os parâmetros de credencial que fariam o servidor ler um arquivo local ou agir com a própria identidade: `service_account_key_file` é rejeitado de imediato (use `service_account_key` para passar a chave em linha). São aceitos um `service_account_key`, um trio formado por `google_adc_client_id`, `google_adc_client_secret` e `google_adc_refresh_token`, `no_sign_request` e `use_environment_credentials = 0`. Uma definição sem nenhum deles recorre às Application Default Credentials, que podem resolver a identidade do servidor; por isso, ela está sujeita a [`s3_allow_server_credentials_in_user_queries`](/pt-BR/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
 
 | Parâmetro                                                                      | Descrição                                                                                                                                                                                                                                                                                                                    | Valor padrão                          |
 | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |

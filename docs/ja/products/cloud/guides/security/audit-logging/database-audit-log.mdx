@@ -12,57 +12,119 @@ ClickHouse では、デフォルトでデータベース監査ログを利用で
 <Tip>
   **ログ保持**
 
-  情報はシステムテーブルに直接記録され、デフォルトで最大 30 日間保持されます。この保持期間は、システム内でのマージの頻度によって長くも短くもなります。必要に応じて、ログをより長期間保存するための追加対策を講じたり、長期保管のためにログを security information and event management (SIEM) システムにエクスポートしたりできます。詳細は以下を参照してください。
+  情報はシステムテーブルに直接記録され、デフォルトで最大 30 日間保持されます。保持期間を過ぎたデータはサービス内で利用できなくなるため、インシデントを調査している場合は、できるだけ早く[該当する時間ウィンドウをエクスポート](#exporting-logs)してください。必要に応じて、ログをより長期間保存するための追加対策を講じたり、長期保管のためにログを security information and event management (SIEM) システムにエクスポートしたりできます。詳細は以下を参照してください。
 </Tip>
 
-<div id="security-relevant-logs">
-  ## セキュリティ関連のログ
-</div>
+## ログ履歴全体に対するクエリの実行 {#querying-full-log-history}
 
-ClickHouse では、セキュリティ関連のデータベースイベントは主にセッションログとクエリログに記録されます。
+`system.query_log` や `system.session_log` などのシステムログテーブルは、レプリカごとに個別に存在します。また、アップグレードやスキーマ変更が行われると、現在のテーブルは `query_log_1` のように数値の接尾辞付きの名前にリネームされ、新しいテーブルが作成されます。そのため、`system.query_log` に単独でクエリを実行しても、返されるのは接続中のレプリカのデータのうち、直近のリネーム以降に書き込まれたものだけです。場合によっては、わずか 1 日分のデータしか得られないこともあります。
 
-[system.session&#95;log](/ja/reference/system-tables/session_log) には、ログインの成功・失敗の試行に加え、認証試行元の場所も記録されます。この情報は、ClickHouse インスタンスに対するクレデンシャルスタッフィング攻撃やブルートフォース攻撃の特定に役立ちます。
-
-ログイン失敗を示すサンプルクエリ
+保持されている履歴全体を検索するには、[`clusterAllReplicas`](/ja/reference/functions/table-functions/cluster) と [`merge`](/ja/reference/functions/table-functions/merge) テーブル関数を組み合わせます。例えば、クエリログをどこまで遡れるかを確認するには、次のようにします。
 
 ```sql
-select event_time
-    ,type
-    ,user
-    ,auth_type
-    ,client_address 
-FROM clusterAllReplicas('default',system.session_log) 
-WHERE type='LoginFailure' 
+SELECT min(event_time) AS oldest, max(event_time) AS newest
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+```
+
+特定の時間ウィンドウを検索する場合は、他の条件に加えて `event_date` でもフィルタしてください。このフィルタによって ClickHouse はウィンドウ外のデータをスキップできるため、テーブルのバージョンが多数あってもクエリを高速に実行できます。
+
+`default` クラスターには、接続中のサービスのレプリカが含まれます。サービスが [warehouse](/ja/products/cloud/features/infrastructure/warehouses#changes-in-behavior) に属している場合は、代わりに `all_groups.default` を使用すると、warehouse 内のすべてのサービスを対象にできます。詳しくは、[ノードとバージョンをまたいだクエリの実行](/ja/reference/system-tables/overview#querying-across-nodes-and-versions)を参照してください。
+
+## セキュリティ関連のログ {#security-relevant-logs}
+
+ClickHouse は、セキュリティに関連するデータベースイベントを主に session ログとクエリログに記録します。以下のサンプルクエリでは、日付、IP アドレス `203.0.113.10`、ユーザー `compromised_account` にプレースホルダーを使用しています。これらは調査対象の値に置き換えてください。
+
+[system.session&#95;log](/ja/reference/system-tables/session_log) には、成功したログイン試行と失敗したログイン試行に加え、認証試行の発生元も記録されます。この情報を利用すると、ClickHouseインスタンスに対するクレデンシャルスタッフィング攻撃やブルートフォース攻撃を特定できます。
+
+ログイン失敗を表示するサンプルクエリ
+
+```sql
+SELECT event_time, type, user, auth_type, client_address AS ip, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND type = 'LoginFailure'
+ORDER BY event_time DESC
 LIMIT 100
 ```
 
-[system.query&#95;log](/ja/reference/system-tables/query_log) には、ClickHouse インスタンスで実行されたクエリのアクティビティが記録されます。この情報は、脅威アクターがどのようなクエリを実行したかを特定する際に役立ちます。
-
-&quot;compromised&#95;account&quot; ユーザーのアクティビティを検索するためのサンプルクエリ
+特定のIPアドレスからのログイン、ログアウト、ログイン失敗を表示するサンプルクエリ
 
 ```sql
-SELECT event_time
-    ,address
-    ,initial_user
-    ,initial_address
-    ,forwarded_for
-    ,query 
-FROM clusterAllReplicas('default', system.query_log) 
-WHERE user=’compromised_account’
+SELECT event_time, type, user, interface, client_address AS ip,
+       client_port, client_name, auth_type, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND client_address = toIPv6('203.0.113.10')
+ORDER BY event_time
 ```
 
-<div id="reatining-log-data-within-services">
-  ## サービス内でログデータを保持する
-</div>
+[system.query&#95;log](/ja/reference/system-tables/query_log) は、ClickHouseインスタンスで実行されたクエリのアクティビティを記録します。この情報は、脅威アクターがどのクエリを実行し、どのデータベースやテーブルにアクセスし、どれだけのデータを読み取ったかを特定するのに役立ちます。
+
+`compromised_account` ユーザーのアクティビティを検索するクエリの例
+
+```sql
+SELECT event_time, type, address AS ip, client_name, query_kind,
+       databases, tables, read_rows, result_rows, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+ORDER BY event_time
+```
+
+IPアドレスおよびユーザーごとのアクティビティを集計するクエリの例
+
+```sql
+SELECT address AS ip, user,
+       min(event_time) AS first_seen, max(event_time) AS last_seen,
+       count() AS queries,
+       sum(ProfileEvents['NetworkSendBytes']) AS bytes_sent,
+       sum(ProfileEvents['NetworkReceiveBytes']) AS bytes_received,
+       groupUniqArray(http_user_agent) AS user_agents,
+       groupUniqArray(client_name) AS clients
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND is_initial_query
+  AND type != 'QueryStart'
+GROUP BY ip, user
+ORDER BY bytes_sent DESC
+```
+
+結果には、ClickHouse Cloud がサービス運用のために管理している内部ユーザー (監視、メトリクス収集、クラウドコンソールなどに使用) によるアクティビティが含まれる場合があります。これらのユーザーは ClickHouse Cloud の内部ネットワーク経由で接続するため、そのアドレスはパブリック IP アドレスではなく内部アドレスになります。
+
+`compromised_account` ユーザーによる書き込み、スキーマ変更、アクセス権の変更を一覧表示するサンプルクエリ
+
+```sql
+SELECT event_time, type, address AS ip, query_kind, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+  AND query_kind IN ('Insert', 'Create', 'Alter', 'Drop', 'Rename', 'Delete', 'Update', 'Grant', 'Revoke', 'Backup')
+ORDER BY event_time
+```
+
+## サービス内でログデータを保持する {#reatining-log-data-within-services}
 
 より長期間の保持やログの耐久性が必要な場合は、materialized view を使用してこれらの要件を満たすことができます。materialized view の詳細、概要、利点、実装方法については、[materialized view](/ja/concepts/features/materialized-views/index) のビデオとドキュメントをご覧ください。
 
-<div id="exporting-logs">
-  ## ログのエクスポート
-</div>
+## ログのエクスポート {#exporting-logs}
 
 システムログは、SIEM システムと互換性のあるさまざまなフォーマットでストレージに書き込んだり、エクスポートしたりできます。詳細については、[テーブル関数](/ja/reference/functions/table-functions/index) のドキュメントを参照してください。最も一般的な方法は次のとおりです。
 
 * [S3 に書き込む](/ja/reference/functions/table-functions/s3)
 * [GCS に書き込む](/ja/reference/functions/table-functions/gcs)
 * [Azure Blob Storage に書き込む](/ja/reference/functions/table-functions/azureBlobStorage)
+
+たとえば、すべてのレプリカおよびテーブルバージョンから 1 週間分のクエリログデータを Parquet形式で S3バケットにエクスポートするには、次のようにします。
+
+```sql
+INSERT INTO FUNCTION s3(
+    'https://<bucket>.s3.amazonaws.com/audit/query_log_2025-11-01_2025-11-07.parquet',
+    '<aws_access_key_id>', '<aws_secret_access_key>', 'Parquet')
+SELECT *
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+```

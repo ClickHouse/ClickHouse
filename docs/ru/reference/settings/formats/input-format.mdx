@@ -1072,6 +1072,22 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 Проверять контрольные суммы страниц при чтении файлов Parquet.
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Новая настройка: максимальное количество пакетов в одном блоке, формируемом входным форматом `PCAP`."}]}]} />
+
+Максимальное количество пакетов (строк) в одном блоке, формируемом входным форматом `PCAP`.
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "Новая настройка: входной формат `PCAP` прекращает заполнение блока, как только объём хранимых в нём байтов пакетов (`raw` и скопированной `payload`) достигает этого значения."}]}]} />
+
+Входной формат `PCAP` прекращает заполнение блока, как только объём хранимых в нём байтов пакетов достигает этого значения, даже если в блоке меньше строк, чем задано в `input_format_pcap_max_block_size`. В подсчёт входят захваченные байты каждого пакета, если читается столбец `raw`, и байты полезной нагрузки, скопированные в столбец `payload`, если читается он. Таким образом, настройка ограничивает объём строковых данных в одном блоке для захватов с крупными пакетами. При чтении только других столбцов ограничение по байтам не действует. Значение 0 означает отсутствие ограничения по байтам.
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

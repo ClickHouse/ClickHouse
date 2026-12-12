@@ -90,15 +90,7 @@ SELECT sum(doc.shipping.cost::Float32) AS total_shipping_cost FROM t1;
 
 ### Поддерживает ли MongoDB ClickPipe PrivateLink? {#privatelink-support}
 
-Мы поддерживаем PrivateLink для кластеров MongoDB (и DocumentDB) только в AWS.
-
-Обратите внимание: в отличие от одноузловой реляционной базы данных, клиент MongoDB требует успешного обнаружения Replica Set, чтобы учитывать настроенный `ReadPreference`. Для этого необходимо настроить PrivateLink для всех узлов в кластере, чтобы клиент MongoDB мог успешно установить соединение с Replica Set, а также переключиться на другой узел, если текущий подключенный узел станет недоступен.
-
-Если вы предпочитаете подключаться к одному узлу в вашем кластере, можно пропустить обнаружение Replica Set, указав `/?directConnection=true` в строке подключения при настройке ClickPipes. В этом случае настройка PrivateLink будет аналогична настройке для одноузловой реляционной базы данных и является самым простым вариантом поддержки PrivateLink.
-
-Для подключения к Replica Set вы можете настроить PrivateLink для MongoDB либо с помощью ресурса VPC, либо с помощью VPC endpoint service. Если вы выбираете ресурс VPC, потребуется создать конфигурацию ресурса `GROUP`, а также конфигурацию ресурса `CHILD` для каждого узла в кластере. Если вы выбираете VPC endpoint service, потребуется создать отдельный Endpoint Service (и отдельный NLB) для каждого узла в кластере.
-
-Подробности см. в документации [AWS PrivateLink](/ru/integrations/clickpipes/networking/aws-privatelink). Если вам нужна помощь, обратитесь в ClickHouse Support.
+Да, для кластеров MongoDB, размещённых в AWS (MongoDB Atlas, Amazon DocumentDB и самоуправляемые развёртывания MongoDB в AWS). Инструкции приведены в [руководстве по настройке AWS PrivateLink для MongoDB ClickPipes](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes).
 
 ### Почему таблица `_peerdb_raw_mirror_*` такая большая и как ограничить её размер? {#raw-mirror-table-retention}
 

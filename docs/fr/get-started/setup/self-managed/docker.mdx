@@ -48,9 +48,7 @@ docker pull clickhouse/clickhouse-server
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 ```
 
-Par défaut, ClickHouse ne sera accessible que via le réseau Docker. Voir la section sur la mise en réseau ci-dessous.
-
-Par défaut, l&#39;instance du serveur ci-dessus sera exécutée sous l&#39;utilisateur `default`, sans mot de passe.
+Par défaut, l&#39;instance du serveur ci-dessus sera exécutée sous l&#39;utilisateur `default`, sans mot de passe. Sans mot de passe, le serveur n&#39;écoute que sur l&#39;interface de bouclage à l&#39;intérieur du conteneur ; il n&#39;est donc accessible que depuis le conteneur lui-même. Voir la section sur la mise en réseau ci-dessous.
 
 ### Connectez-vous avec un client natif {#connect-to-it-from-native-client}
 
@@ -80,12 +78,12 @@ docker rm some-clickhouse-server
 ### Réseau {#networking}
 
 <Note>
-  l’utilisateur prédéfini `default` n’a pas accès au réseau tant qu’un mot de passe n’est pas défini,
-  voir &quot;Comment créer la base de données par défaut et l’utilisateur au démarrage&quot; et &quot;Gérer l’utilisateur `default`&quot; ci-dessous
+  tant qu’un mot de passe n’est pas défini, le serveur n’écoute que sur l’interface de bouclage à l’intérieur du conteneur, et l’utilisateur prédéfini `default` n’a pas accès au réseau,
+  voir &quot;Comment créer la base de données par défaut et l’utilisateur au démarrage&quot;, &quot;Gérer l’utilisateur `default`&quot; et &quot;Écouter les connexions provenant d’autres hôtes&quot; ci-dessous
 </Note>
 
 Vous pouvez exposer votre instance ClickHouse exécutée dans Docker en [mappant un port spécifique](https://docs.docker.com/config/containers/container-networking/)
-depuis l’intérieur du conteneur à l’aide des ports de l’hôte :
+depuis l’intérieur du conteneur à l’aide des ports de l’hôte :
 
 ```bash
 docker run -d -p 18123:8123 -p19000:9000 -e CLICKHOUSE_PASSWORD=changeme --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
@@ -93,7 +91,7 @@ echo 'SELECT version()' | curl 'http://localhost:18123/?password=changeme' --dat
 ```
 
 Ou en permettant au conteneur d&#39;utiliser [les ports de l&#39;hôte directement](https://docs.docker.com/network/host/) avec `--network=host`
-(ce qui permet aussi d&#39;obtenir de meilleures performances réseau) :
+(ce qui permet aussi d&#39;obtenir de meilleures performances réseau) :
 
 ```bash
 docker run -d --network=host --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
@@ -101,7 +99,7 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
 ```
 
 <Note>
-  L’utilisateur default de l’exemple ci-dessus n’est disponible que pour les requêtes provenant de localhost
+  Aucun mot de passe n’étant défini dans l’exemple ci-dessus, le serveur n’écoute que sur l’interface de bouclage de l’hôte, et l’utilisateur `default` n’est disponible que pour les requêtes provenant de localhost
 </Note>
 
 ### Volumes {#volumes}
@@ -207,11 +205,26 @@ docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLIC
 
 Avec la configuration standard, si vous utilisez l’utilisateur `default` sans mot de passe et que vous laissez `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` non défini ou le définissez sur `0`, l’utilisateur conserve la gestion des accès SQL et ne peut se connecter que depuis localhost.
 
-`CLICKHOUSE_SKIP_USER_SETUP=1` ignore la configuration des utilisateurs, même si vous définissez un nom d’utilisateur, un mot de passe ou une option de gestion des accès. Avec la configuration standard, cela autorise les connexions réseau en tant qu’utilisateur `default` sans mot de passe.
+Dans les autres cas également, un utilisateur sans mot de passe ne peut se connecter que depuis localhost : un utilisateur créé avec `CLICKHOUSE_USER` sans `CLICKHOUSE_PASSWORD`, et l’utilisateur `default` avec `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` sans `CLICKHOUSE_PASSWORD`.
+
+`CLICKHOUSE_SKIP_USER_SETUP=1` ignore la configuration des utilisateurs, même si vous définissez un nom d’utilisateur, un mot de passe ou une option de gestion des accès. Avec la configuration standard, cela autorise les connexions réseau en tant qu’utilisateur `default` sans mot de passe ; n’utilisez donc cette variable que lorsque le conteneur n’est pas joignable depuis des réseaux non fiables, ou lorsque votre propre configuration protège les utilisateurs.
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
+
+#### Écoute des connexions provenant d’autres hôtes {#listening-for-connections-from-other-hosts}
+
+Le serveur n’accepte les connexions provenant d’autres hôtes que si l’accès est protégé :
+
+* Si un mot de passe est défini avec `CLICKHOUSE_PASSWORD` ou `CLICKHOUSE_PASSWORD_FILE`, le serveur écoute sur toutes les interfaces (`::` et `0.0.0.0`), et l’utilisateur peut se connecter depuis n’importe quel hôte.
+* Si aucun mot de passe n’est défini, le serveur écoute uniquement sur l’interface de bouclage à l’intérieur du conteneur (`::1` et `127.0.0.1`), et l’utilisateur (`default`, ou celui défini par `CLICKHOUSE_USER`) ne peut se connecter que depuis localhost. Le serveur est accessible via `docker exec`, depuis les conteneurs qui partagent son namespace réseau (`--network=container:...`, les conteneurs d’un même pod Kubernetes) et, avec `--network=host`, sur l’interface de bouclage de l’hôte. Il est en revanche injoignable via les ports publiés et depuis les autres conteneurs, y compris les autres serveurs d’un cluster.
+* Si un fichier de configuration monté définit le mot de passe de l’utilisateur `default` ou supprime cet utilisateur, le serveur écoute sur toutes les interfaces. Si l’utilisateur `default` n’a pas de mot de passe une fois vos fichiers de configuration fusionnés, c’est-à-dire si le serveur l’autoriserait à se connecter avec un mot de passe vide (`no_password`, un `password` vide ou le hachage d’un mot de passe vide, y compris comme l’une de plusieurs `auth_methods` : chacune d’elles suffit à le laisser se connecter), le serveur écoute uniquement sur l’interface de bouclage, même si `CLICKHOUSE_PASSWORD` est défini : un fichier monté peut en effet redéfinir `default` après la création de l’utilisateur à partir des variables d’environnement. Il en va de même pour l’utilisateur défini par `CLICKHOUSE_USER`. Un utilisateur qui requiert également un mot de passe à usage unique (`time_based_one_time_password`) est considéré comme protégé.
+* Avec `CLICKHOUSE_SKIP_USER_SETUP=1`, vous gérez vous-même les utilisateurs : le serveur écoute sur toutes les interfaces, et il vous incombe de vous assurer qu’aucun utilisateur ne peut se connecter depuis d’autres hôtes sans mot de passe.
+
+Les adresses génériques se trouvent dans `/etc/clickhouse-server/config.d/docker_related_config.xml`, et c’est le point d’entrée de l’image qui les active. Un `listen_host` défini dans vos propres fichiers de configuration est utilisé tel quel, avec ou sans mot de passe. Si le serveur est démarré sans la configuration effectuée par le point d’entrée, il écoute uniquement sur l’interface de bouclage, sauf si votre configuration spécifie `listen_host`. C’est le cas avec un autre point d’entrée (par exemple, une `command` personnalisée dans Kubernetes), ainsi qu’avec une commande qui exécute directement `clickhouse-server` au lieu de transmettre les arguments du serveur commençant par `--`.
+
+Le point d’entrée vérifie les utilisateurs dans la configuration chargée par le serveur. Dans les images portant les suffixes `-ubuntu` et `-alpine`, il ne lit pas les arguments du serveur : si ceux-ci sélectionnent un autre fichier de configuration ou d’autres fichiers d’utilisateurs (`-- --config-file=...`, `-- --users_config=...`, `-- --user_directories...`), ou si la configuration comporte plusieurs fichiers d’utilisateurs, les utilisateurs ne peuvent pas être vérifiés et le serveur écoute uniquement sur l’interface de bouclage. Sélectionnez plutôt un autre fichier de configuration avec la variable d’environnement `CLICKHOUSE_CONFIG`, ou définissez `CLICKHOUSE_SKIP_USER_SETUP=1` si votre configuration protège les utilisateurs. Seuls l’utilisateur `default` et l’utilisateur défini par `CLICKHOUSE_USER` sont vérifiés, et uniquement dans les fichiers de configuration : il vous incombe de protéger les autres utilisateurs, ainsi que ceux définis ailleurs (utilisateurs créés en SQL). Le point d’entrée lit les fichiers de configuration de la même manière que le serveur, en déchiffrant les éléments chiffrés (`encrypted_by`), mais sans ZooKeeper. S’il ne parvient pas à lire l’authentification d’un utilisateur qu’il vérifie, par exemple un hachage de mot de passe ou une clé de chiffrement incluse depuis ZooKeeper avec `from_zk`, le serveur écoute uniquement sur l’interface de bouclage : dans ce cas, définissez `CLICKHOUSE_SKIP_USER_SETUP=1`.
 
 ## Comment étendre cette image {#how-to-extend-image}
 

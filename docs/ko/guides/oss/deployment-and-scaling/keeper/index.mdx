@@ -507,13 +507,14 @@ Keeper 클러스터에서 새 기능을 활성화하려는 경우, 먼저 클러
 | 기능                     | 설명                                                                                           | 기본값 |
 | ---------------------- | -------------------------------------------------------------------------------------------- | --- |
 | `multi_read`           | 다중 읽기 요청을 지원합니다                                                                              | `1` |
-| `filtered_list`        | 노드 유형(일시적 또는 persistent)에 따라 결과를 필터링하는 목록 요청을 지원합니다                                    | `1` |
+| `filtered_list`        | 노드 유형(일시적 또는 persistent)에 따라 결과를 필터링하는 목록 요청을 지원합니다                                          | `1` |
 | `check_not_exists`     | 노드가 존재하지 않음을 확인하는 `CheckNotExists` 요청을 지원합니다                                                 | `1` |
 | `create_if_not_exists` | 노드가 존재하지 않을 경우 생성하는 `CreateIfNotExists` 요청을 지원합니다. 이미 존재하는 경우에는 변경 사항이 적용되지 않으며 `ZOK`가 반환됩니다 | `1` |
 | `remove_recursive`     | 해당 노드와 그 하위 트리를 함께 제거하는 `RemoveRecursive` 요청을 지원합니다                                          | `1` |
 | `persistent_watches`   | `PERSISTENT` watch를 사용하는 ZooKeeper `addWatch`와 `removeWatches`, `removeAllWatches`를 지원합니다    | `1` |
 | `create_with_stats`    | 생성된 노드의 `Stat`을 반환하는 ZooKeeper `create`(`Create2` 요청)를 지원합니다                                 | `0` |
 | `create_ttl`           | `PERSISTENT_WITH_TTL` 노드를 생성하는 ZooKeeper `create`를 지원합니다. TTL 노드는 자식 노드를 가질 수 없습니다.          | `0` |
+| `pipelined_requests`   | 클라이언트가 큐에 쌓인 여러 요청을 한 번의 소켓 쓰기(write)로 전송할 수 있게 하는 `EnablePipelinedRequests` 요청을 지원합니다       | `1` |
 
 <Note>
   일부 기능 플래그는 버전 25.7부터 기본적으로 활성화되어 있습니다.

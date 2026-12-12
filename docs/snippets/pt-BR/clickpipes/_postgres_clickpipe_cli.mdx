@@ -2,7 +2,7 @@
 title: CLI do ClickPipe do Postgres
 ---
 
-Esta página aborda a criação de um ClickPipe de CDC do Postgres, seu monitoramento até que ele esteja replicando e a verificação dos dados no ClickHouse, tudo pela linha de comando com o [clickhousectl](/pt-BR/concepts/features/interfaces/cli). Com exceção do login opcional com `--interactive`, os comandos não são interativos. O `clickhousectl` gera saída em JSON com `--json` e também automaticamente quando detecta um agente de codificação; passe `--format` para `cloud clickhouse query` para obter os valores em texto simples.
+Esta página aborda a criação de um ClickPipe de CDC do Postgres, seu monitoramento até que ele esteja replicando e a verificação dos dados no ClickHouse, tudo pela linha de comando com o [clickhousectl](/pt-BR/concepts/features/interfaces/cli). Com exceção da aprovação pelo navegador (`cloud auth login` / `cloud access request`) e do login opcional com `--interactive`, os comandos não são interativos. O `clickhousectl` gera saída em JSON com `--json` e também automaticamente quando detecta um agente de codificação; passe `--format` para `cloud clickhouse query` para obter os valores em texto simples.
 
 ## Pré-requisitos {#cli-prerequisites}
 
@@ -16,20 +16,33 @@ O script instala `~/.local/bin/clickhousectl` e um alias `chctl`. Certifique-se 
 
 Você também precisa de `jq` e `psql` para a etapa de verificação.
 
-Operações de escrita (criação, exclusão) exigem uma [chave de API](/pt-BR/products/cloud/features/admin-features/api/openapi); o login via OAuth (`clickhousectl cloud auth login` sem flags) é read-only. Faça login com sua chave; `--interactive` solicita a chave e o secret, o que mantém o secret fora do histórico do seu shell:
+Operações de escrita (criação, exclusão) exigem uma [chave de API](/pt-BR/products/cloud/features/admin-features/api/openapi); o login via OAuth (`clickhousectl cloud auth login` sem flags) é read-only. Faça login com uma chave de API usando `--interactive` (que solicita a chave e o secret, mantendo o secret fora do histórico do seu shell):
 
 ```bash
 clickhousectl cloud auth login --interactive
 ```
 
-Ou passe a chave e o secret para `clickhousectl cloud auth login` com `--api-key` e `--api-secret`, ou defina as variáveis de ambiente `CLICKHOUSE_CLOUD_API_KEY` e `CLICKHOUSE_CLOUD_API_SECRET`. O login verifica as credenciais e exibe a identidade; depois, `clickhousectl cloud auth whoami` permite verificá-la novamente. Se você pertencer a mais de uma organização, adicione `--org-id <id>` (ou `--org-name <name>`) a cada comando.
+Ou passe a chave e o secret para `clickhousectl cloud auth login` com `--api-key` e `--api-secret`, ou defina as variáveis de ambiente `CLICKHOUSE_CLOUD_API_KEY` e `CLICKHOUSE_CLOUD_API_SECRET`. O login verifica as credenciais e exibe a identidade; depois, `clickhousectl cloud auth whoami` permite verificá-la novamente.
+
+Os comandos do Cloud nunca detectam automaticamente uma organização, mesmo que suas credenciais tenham acesso a apenas uma. Liste suas organizações e fixe uma para o projeto atual (ou, se preferir, passe `--org <org-id-or-name>` em cada comando):
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
+```
+
+Como alternativa, depois de fazer login via OAuth (`clickhousectl cloud auth login`) e fixar uma organização com `cloud use --org`, você pode solicitar uma chave de API com escopo limitado, de curta duração e aprovada pelo navegador, sem precisar gerenciar um secret de longa duração:
+
+```bash
+clickhousectl cloud access request --purpose "Create Postgres CDC ClickPipe"
+```
 
 Antes disso, seu banco de dados Postgres da fonte de dados precisa estar preparado para CDC: replicação lógica habilitada, um usuário de replicação e os endereços IP do ClickPipes liberados no seu firewall. Siga o guia de configuração do seu provedor — por exemplo, [Amazon RDS](/pt-BR/integrations/clickpipes/postgres/source/rds), [Supabase](/pt-BR/integrations/clickpipes/postgres/source/supabase), [Neon](/pt-BR/integrations/clickpipes/postgres/source/neon-postgres) ou o [guia genérico de fonte de dados Postgres](/pt-BR/integrations/clickpipes/postgres/source/generic) para instalações autogerenciadas e outros provedores. Conecte-se diretamente ao host Postgres real: proxies e poolers como PgBouncer, RDS Proxy e Supabase Pooler não são compatíveis com CDC.
 
 Você também precisa de um serviço ClickHouse Cloud de destino em execução. Obtenha o ID dele com `clickhousectl cloud clickhouse list --json` ou crie um antes seguindo o [início rápido do Cloud](/pt-BR/get-started/setup/cloud):
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-service --json | jq -r .id)
 ```
 
 Reúna em variáveis os detalhes de conexão da fonte de dados obtidos na etapa de pré-requisitos. Este passo a passo replica uma única tabela, `public.orders` — substitua esse nome, e todas as referências posteriores a ele (incluindo os nomes das colunas nas etapas de verificação), pela sua própria tabela:
@@ -47,7 +60,8 @@ PG_PASSWORD='<your-password>'
 Crie o pipe no serviço de destino e salve a resposta:
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -111,7 +125,8 @@ Notas:
 `--table-mapping` apenas renomeia. Para as opções por tabela que definem a estrutura da tabela de destino, passe o mapeamento como um objeto JSON com `--table-mapping-json`, que recebe o objeto de mapeamento de tabelas da API na íntegra. `sourceSchemaName`, `sourceTable` e `targetTable` são obrigatórios; `excludedColumns`, `sortingKeys`, `useCustomSortingKey`, `partitionByExpr`, `partitionKey` e `tableEngine` são opcionais. Ambas as flags podem ser repetidas e combinadas em um único comando:
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -127,7 +142,7 @@ clickhousectl cloud clickpipe create postgres "$CH_ID" \
 Esse mapeamento deixa `ssn` totalmente fora do destino e ordena `customers` por `(created_at, customer_id)` em vez da primary key da fonte de dados:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "SHOW CREATE TABLE customers" --format TSVRaw
 ```
 
@@ -162,7 +177,7 @@ As configurações de replicação são flags definidas no momento da criação:
 Um pipe de CDC do Postgres mantém suas configurações no próprio pipe, portanto consulte-as com `clickpipe get`:
 
 ```bash
-clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json \
+clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json \
   | jq .source.postgres.settings
 ```
 
@@ -207,7 +222,7 @@ Hint: The source certificate chain is not publicly trusted. For a private or sel
 Passe o bundle de CA da fonte de dados em formato PEM com `--ca-certificate`. No caso do ClickHouse Managed Postgres, o `clickhousectl` obtém o bundle de CA para você:
 
 ```bash
-clickhousectl cloud postgres certs get <postgres-service-id> --output pg-ca.pem
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output pg-ca.pem
 ```
 
 Em seguida, execute novamente o comando de criação, adicionando `--ca-certificate pg-ca.pem`.
@@ -216,11 +231,11 @@ Se, por outro lado, o certificado for válido, mas tiver sido emitido para um no
 
 ## Aguarde o pipe atingir o estado Running {#wait-for-running}
 
-O pipe passa pelos estados `Provisioning`, `Setup` e (no caso de tabelas maiores) `Snapshot` antes de chegar a `Running`; para o primeiro pipe de um serviço, espere alguns minutos. `Failed` e `InternalError` são estados terminais:
+O pipe passa pelos estados `Provisioning`, `Setup` e (no caso de tabelas maiores) `Snapshot` antes de chegar a `Running`; para o primeiro pipe de um serviço, espere alguns minutos. `Failed` e `InternalError` são estados terminais. (Ao passar `--wait` para `create`, o comando retorna assim que o pipe entra em `Snapshot`, `Running` ou `Completed`; portanto, consulte `clickpipe get` periodicamente até obter `Running` se quiser que a carga inicial termine antes de consultar as linhas.)
 
 ```bash
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in
     Running) break ;;
     Failed|InternalError) echo "ClickPipe entered terminal state: $STATE" >&2; break ;;
@@ -231,10 +246,10 @@ done
 
 ## Verifique o status do pipe {#check-pipe-status}
 
-`clickpipe list` mostra todos os pipes do service; `clickpipe get` retorna um pipe com sua configuração completa:
+`clickpipe list` mostra todos os pipes do serviço; `clickpipe get` retorna um pipe com sua configuração completa:
 
 ```bash
-clickhousectl cloud clickpipe list "$CH_ID" --json \
+clickhousectl cloud clickpipe list --clickhouse "$CH_ID" --json \
   | jq -r '.[] | [.id, .name, .state] | @tsv'
 ```
 
@@ -249,7 +264,7 @@ Consulte o serviço de destino diretamente pela CLI. Na primeira chamada, o clic
 A tabela de destino é uma `ReplacingMergeTree`, portanto atualizações e exclusões na fonte de dados chegam como novas versões de linha. Leia o estado atual com `FINAL` e desconsidere as linhas excluídas com `WHERE _peerdb_is_deleted = 0`:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT order_id, customer, amount FROM orders FINAL WHERE _peerdb_is_deleted = 0 ORDER BY order_id"
 ```
 
@@ -272,7 +287,7 @@ Passe a senha por meio de `PGPASSWORD` em vez de uma URI de conexão, assim os c
 PGPASSWORD="$PG_PASSWORD" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USERNAME" -d "$PG_DATABASE" \
   -c "INSERT INTO orders (customer, amount) VALUES ('Frank', 12.34);"
 
-while [ "$(clickhousectl cloud clickhouse query "$CH_ID" --format TabSeparated \
+while [ "$(clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format TabSeparated \
   --query "SELECT count() FROM orders FINAL WHERE _peerdb_is_deleted = 0")" != "6" ]; do
   sleep 10
 done
@@ -280,43 +295,40 @@ done
 
 ## Gerenciar o pipe {#manage-the-pipe}
 
-O ciclo de vida do pipe é gerenciado com `clickhousectl cloud clickpipe stop`, `clickhousectl cloud clickpipe start` e `clickhousectl cloud clickpipe resync` (que remove e refaz o snapshot das tabelas de destino), cada um recebendo os mesmos argumentos `"$CH_ID" "$PIPE_ID"`.
+O ciclo de vida do pipe é gerenciado com `clickhousectl cloud clickpipe stop`, `clickhousectl cloud clickpipe start` e `clickhousectl cloud clickpipe resync` (que remove e refaz o snapshot das tabelas de destino), cada um recebendo `--clickhouse "$CH_ID" --clickpipe "$PIPE_ID"`.
 
 Para alterar um pipe, pause-o primeiro: um pipe de CDC do Postgres precisa estar `Paused` antes de um update. O comando `clickpipe update` recebe um arquivo de patch JSON; os campos omitidos permanecem inalterados. Por exemplo, salve `{"name":"orders-sync-v2"}` como `patch.json` e execute:
 
 ```bash
-clickhousectl cloud clickpipe stop "$CH_ID" "$PIPE_ID" &&
-until [ "$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)" = "Paused" ]; do
-  sleep 10
-done
+clickhousectl cloud clickpipe stop --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --wait
 
 STATE=""
-clickhousectl cloud clickpipe update "$CH_ID" "$PIPE_ID" --file patch.json &&
+clickhousectl cloud clickpipe update --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --file patch.json &&
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in Paused|Running|Failed) break ;; esac
   sleep 10
 done
-[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start "$CH_ID" "$PIPE_ID"
+[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 O serviço pode retomar o pipe como parte de um update bem-sucedido, e `start` em um pipe em execução encerra com código 1 e a mensagem `ClickPipe is already running`; portanto, só inicie o pipe se ele ainda estiver `Paused`. Se o update falhar, mantenha o pipe pausado até verificar o erro. Entre as configurações de CDC, apenas `syncIntervalSeconds` e `pullBatchSize` podem ser alteradas após a criação; consulte a [referência de configuração do ClickPipe](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md#update-a-pipe) para ver os campos aceitos por um patch, incluindo a adição e a remoção de tabelas.
 
-A capacidade computacional de CDC é definida por serviço, não por pipe, e é compartilhada por todos os pipes de CDC de banco de dados do serviço. Consulte o valor atual e, em seguida, altere a CPU ou a memória por réplica:
+A capacidade computacional de CDC é definida por serviço, não por pipe, e é compartilhada por todos os pipes de CDC de banco de dados do serviço. Consulte o valor atual e, em seguida, altere a CPU ou a memória por réplica (`--wait` aguarda até que a nova alocação seja aplicada):
 
 ```bash
-clickhousectl cloud clickpipe cdc-scaling get "$CH_ID"
-clickhousectl cloud clickpipe cdc-scaling update "$CH_ID" --cpu-millicores 4000 --memory-gb 16
+clickhousectl cloud clickpipe cdc-scaling get --clickhouse "$CH_ID"
+clickhousectl cloud clickpipe cdc-scaling update --clickhouse "$CH_ID" --cpu-millicores 4000 --memory-gb 16 --wait
 ```
 
-Se a fonte de dados só for acessível por private networking, o comando `clickhousectl cloud clickpipe reverse-private-endpoint` gerencia o endpoint do AWS PrivateLink ou do Google Private Service Connect; informe um dos DNS names por ele reportados em `--host` ao criar o pipe. Fontes de dados Postgres com tunelamento SSH são, atualmente, exclusivas da UI: a CLI oferece suporte a connections direct e a reverse private endpoints, mas não permite configurar tunelamento SSH. Consulte `clickhousectl cloud clickpipe --help` para ver a lista completa de subcomandos.
+Se a fonte de dados só for acessível por private networking, o comando `clickhousectl cloud clickpipe reverse-private-endpoint` gerencia o endpoint do AWS PrivateLink ou do Google Private Service Connect; informe um dos DNS names por ele reportados em `--host` ao criar o pipe. Fontes de dados Postgres com tunelamento SSH são, atualmente, exclusivas da UI: a CLI oferece suporte a conexões diretas e a reverse private endpoints, mas não permite configurar tunelamento SSH. Consulte `clickhousectl cloud clickpipe --help` para ver a lista completa de subcomandos.
 
 ## Limpeza {#cleanup}
 
 Excluir o pipe interrompe a replicação:
 
 ```bash
-clickhousectl cloud clickpipe delete "$CH_ID" "$PIPE_ID"
+clickhousectl cloud clickpipe delete --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 O clickhousectl exibe uma linha `ClickPipe ... deleted` com o nome ou o ID do pipe. No modo JSON (com `--json` ou quando executado por um agente de codificação), ele exibe apenas o ID do pipe:

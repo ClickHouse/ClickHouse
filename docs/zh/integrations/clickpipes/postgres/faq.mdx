@@ -85,6 +85,38 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 是的，支持分区表，开箱即用；前提是已定义 PRIMARY KEY 或 REPLICA IDENTITY。父表及其各个分区都必须包含 PRIMARY KEY 和 REPLICA IDENTITY。你可以在[这里](https://blog.peerdb.io/real-time-change-data-capture-for-postgres-partitioned-tables)了解更多。
 
+### ClickPipes 能否按调度计划从 Postgres 视图刷新数据？ {#refresh-from-postgres-view}
+
+不能。Postgres ClickPipe 可以流式传输变更 (CDC) ，可以对所选表执行一次性复制 (`Initial Load Only`) ，也可以两者兼顾，但不会按调度计划重新读取数据源。
+
+CDC 同样无法捕获视图。Postgres 逻辑复制仅发布表的变更，而且 [publication](https://www.postgresql.org/docs/current/sql-createpublication.html) 中不能包含视图或物化视图。
+
+您可以改用以下方案：
+
+* 复制该视图所依赖的表，然后在 ClickHouse 中基于目标端表重建该视图。
+* 使用[可刷新materialized view](/zh/concepts/features/materialized-views/refreshable-materialized-view)，通过 [`postgresql` 表函数](/zh/reference/functions/table-functions/postgresql)查询该视图，从而按调度计划重新读取数据。这种方式下，ClickHouse 服务会直接连接到 Postgres，因此 Postgres 必须允许来自该服务的连接。
+
+例如，每小时重新加载一次视图 `public.orders_summary`：
+
+```sql
+CREATE MATERIALIZED VIEW orders_summary
+REFRESH EVERY 1 HOUR
+ENGINE = MergeTree ORDER BY tuple()
+AS SELECT *
+FROM postgresql('postgres-host:5432', 'mydb', 'orders_summary', 'clickhouse_user', 'password', 'public');
+```
+
+### ClickPipe 能否复制多个 schema 中的表？ {#multiple-schemas}
+
+可以。ClickPipe 可以包含源数据库中任意 schema 的表。使用 [OpenAPI](/zh/integrations/clickpipes/programmatic-access/openapi) 时，每个表映射都可以单独设置 `sourceSchemaName`。
+
+请注意：
+
+* ClickPipes 用户需要对每个待复制的 schema 拥有 `USAGE` 权限，并对其中的表拥有 `SELECT` 权限。请针对每个 schema 重复执行[数据源配置指南](/zh/integrations/clickpipes/postgres#prerequisites)中的权限配置步骤。
+* 如果您自行创建 publication，请将每个 schema 中的表都添加进去，例如 `CREATE PUBLICATION clickpipes_publication FOR TABLE sales.orders, billing.invoices;`。
+* ClickPipe 中的所有表都会写入其目标数据库。如果不同 schema 中存在同名表，请为它们指定不同的目标表名。
+* 一个 ClickPipe 只能从一个 Postgres 数据库读取数据。如需复制多个数据库，请为每个数据库分别创建一个 ClickPipe。
+
 <div id="can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks">
   ### 我可以连接没有公网 IP 或位于私有网络中的 Postgres 数据库吗？ {#can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks}
 </div>
@@ -368,6 +400,14 @@ SELECT pg_xlog_location_diff(pg_current_xlog_insert_location(), '0/0') / 1024 / 
 ```sql
 max_slot_wal_keep_size = 200GB
 ```
+
+### 是否需要将 `wal_sender_timeout` 设置为 `0`？ {#wal-sender-timeout}
+
+不需要。ClickPipes 会在其自身的复制连接上将 [`wal_sender_timeout`](https://www.postgresql.org/docs/current/runtime-config-replication.html#GUC-WAL-SENDER-TIMEOUT) 设置为 120 秒。该值会覆盖 Postgres 服务器上的配置，因此您无需修改该服务器设置。
+
+运行中的 ClickPipe 向 Postgres 发送状态更新的间隔短于 120 秒，因此该超时不会影响正常运行的管道。
+
+该超时仅在网络中断后才会发挥作用：此时，Postgres 会终止仍占用 replication slot 的已断开连接，使 ClickPipe 能够重新连接。如果超时设置为 `0`，已断开的连接可能会持续占用该 slot 长达数分钟，而 ClickPipe 必须等到 Postgres 释放该 slot 后才能恢复运行。
 
 <div id="im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean">
   ### 我在日志中看到 ReceiveMessage EOF 错误。这是什么意思？ {#im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean}

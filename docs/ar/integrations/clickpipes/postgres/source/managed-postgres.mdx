@@ -26,9 +26,9 @@ integration:
 
 ### تفاصيل الاتصال {#connection-details}
 
-افتح خدمة ClickHouse Managed Postgres وانقر على **Connect** لعرض المضيف والمنفذ وقاعدة البيانات والمستخدم وكلمة المرور. استخدم اتصال Postgres المباشر، وليس خيار **via PgBouncer**، إذ لا يدعم ClickPipes النسخ المتماثل عبر PgBouncer أو أي مجمّع اتصالات آخر. راجع [Connection](/ar/products/managed-postgres/connection) للمزيد من التفاصيل.
+افتح خدمة ClickHouse Managed Postgres وانقر على **Connect** لعرض المضيف والمنفذ وقاعدة البيانات والمستخدم وكلمة المرور. استخدم اتصال Postgres المباشر، وليس خيار **via PgBouncer**، إذ لا يدعم ClickPipes replication عبر PgBouncer أو أي مجمّع اتصالات آخر. راجع [Connection](/ar/products/managed-postgres/connection) للمزيد من التفاصيل.
 
-باستخدام [clickhousectl](/ar/concepts/features/interfaces/cli)، يعرض الأمر `clickhousectl cloud postgres get <postgres-id>` اسم المضيف واسم المستخدم، لكنه لا يُعيد كلمة المرور أبدًا، إذ لا تُعرض إلا مرة واحدة عند تنفيذ الأمر `cloud postgres create`. ولتعيين كلمة مرور جديدة، استخدم الأمر `clickhousectl cloud postgres reset-password <postgres-id> --generate`.
+باستخدام [clickhousectl](/ar/concepts/features/interfaces/cli)، يعرض الأمر `clickhousectl cloud postgres get --postgres <ID_OR_NAME>` اسم المضيف واسم المستخدم، لكنه لا يُعيد كلمة المرور أبدًا، إذ لا تُعرض إلا مرة واحدة عند تنفيذ الأمر `cloud postgres create`. ولتعيين كلمة مرور جديدة، استخدم الأمر `clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate`.
 
 ### إنشاء مستخدم مع الأذونات {#creating-a-user-with-permissions}
 
@@ -82,10 +82,10 @@ SHOW wal_level; -- should be logical
 
 ### الوصول عبر الشبكة {#network-access}
 
-يقبل ClickHouse Managed Postgres الاتصالات من ClickPipes افتراضيًا. أما إذا كنت قد هيّأت [IP filters](/ar/products/managed-postgres/security#ip-whitelisting) على خدمة Postgres الخاصة بك، فأضف [عناوين IP الثابتة الخاصة بـ ClickPipes](/ar/integrations/clickpipes/networking/static-ips) للمنطقة التي يوجد بها **خدمة ClickHouse** إلى قائمة العناوين المسموح بها. وباستخدام clickhousectl، أضف قاعدة واحدة لكل عنوان على منفذ Postgres المباشر، ثم شغّل `clickhousectl cloud postgres get <postgres-id>` للتحقق من النتيجة:
+يقبل ClickHouse Managed Postgres الاتصالات من ClickPipes افتراضيًا. أما إذا كنت قد هيّأت [IP filters](/ar/products/managed-postgres/security#ip-whitelisting) على خدمة Postgres الخاصة بك، فأضف [عناوين IP الثابتة الخاصة بـ ClickPipes](/ar/integrations/clickpipes/networking/static-ips) للمنطقة التي يوجد بها **خدمة ClickHouse** إلى قائمة العناوين المسموح بها. وباستخدام clickhousectl، أضف قاعدة واحدة لكل عنوان على منفذ Postgres المباشر، ثم شغّل `clickhousectl cloud postgres get --postgres <ID_OR_NAME>` للتحقق من النتيجة:
 
 ```bash
-clickhousectl cloud postgres update <postgres-id> \
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> \
   --add-ip-allow '<clickpipes-ip>:5432=clickpipes'
 ```
 
@@ -100,19 +100,20 @@ clickhousectl cloud postgres update <postgres-id> \
 
 ## الخيار 3: إنشاء مسار استيعاب البيانات باستخدام clickhousectl {#clickhousectl}
 
-تُنشئ أداة [clickhousectl](/ar/concepts/features/interfaces/cli) مسار استيعاب البيانات نفسه من سطر الأوامر. أعدّ أولاً المستخدم والمنشور `clickpipes` كما هو موضح في [الخيار 2](#clickpipes-source). أما إذا كنت تستخدم المستخدم الافتراضي `postgres` بدلاً من ذلك، فاحذف الخيار `--publication-name`، وستتولى واجهة سطر الأوامر إنشاء منشور للجداول المُعيَّنة. يتطلب إنشاء مسار استيعاب البيانات [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi)، لأن تسجيل الدخول عبر OAuth يمنح صلاحية القراءة فقط.
+تُنشئ أداة [clickhousectl](/ar/concepts/features/interfaces/cli) مسار استيعاب البيانات نفسه من سطر الأوامر. أعدّ أولاً المستخدم والمنشور `clickpipes` كما هو موضح في [الخيار 2](#clickpipes-source). أما إذا كنت تستخدم المستخدم الافتراضي `postgres` بدلاً من ذلك، فاحذف الخيار `--publication-name`، وستتولى واجهة سطر الأوامر إنشاء منشور للجداول المُعيَّنة. يتطلب إنشاء مسار استيعاب البيانات [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi)، لذا اطلب مفتاحًا قصير الأجل محدود النطاق باستخدام `clickhousectl cloud access request --purpose "Create Postgres ClickPipe"` أو هيّئ مفتاح API، لأن تسجيل الدخول عبر OAuth يمنح صلاحية القراءة فقط. تتطلب أوامر Cloud أيضًا تحديد مؤسسة: ثبّت مؤسسة لمشروعك باستخدام `clickhousectl cloud use --org <org-id-or-name>` (يمكنك معرفة مؤسستك باستخدام `clickhousectl cloud org list`) أو مرّر `--org <org-id-or-name>` مع كل أمر.
 
-ابحث عن اسم المضيف، ثم احفظ حزمة شهادات جهات إصدار الشهادات الخاصة بالمثيل:
+ثبّت مؤسستك، وابحث عن اسم المضيف، ثم احفظ حزمة شهادات جهات إصدار الشهادات الخاصة بالمثيل:
 
 ```bash
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output pg-ca.pem
+clickhousectl cloud use --org <org-id-or-name>
+clickhousectl cloud postgres get --postgres <postgres-id-or-name>
+clickhousectl cloud postgres certs get --postgres <postgres-id-or-name> --output pg-ca.pem
 ```
 
 أنشئ مسار استيعاب البيانات على خدمة ClickHouse الوجهة، مع تمرير حزمة شهادات جهات إصدار الشهادات عبر `--ca-certificate`:
 
 ```bash
-clickhousectl cloud clickpipe create postgres <clickhouse-service-id> \
+clickhousectl cloud clickpipe create postgres --clickhouse <clickhouse-id-or-name> \
   --name events-sync \
   --host <postgres-hostname> \
   --pg-database postgres \

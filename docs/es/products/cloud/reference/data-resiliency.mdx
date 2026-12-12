@@ -76,8 +76,7 @@ Las restauraciones suelen ser más lentas que la copia de seguridad equivalente,
 Dado que la duración depende en gran medida de sus datos, su esquema y la configuración de las copias de seguridad, recomendamos encarecidamente probar una restauración con sus propios datos antes de depender de un tiempo de recuperación objetivo.
 
 <Note>
-  Actualmente NO hay soporte para la conmutación por error automática entre 2 instancias de ClickHouse Cloud, ya sea en la misma región o en regiones diferentes.
-  Actualmente NO existe sincronización automática de datos entre diferentes servicios de ClickHouse Cloud en la misma región o en regiones diferentes; es decir, no hay replicación Active-Active.
+  Los servicios estándar de ClickHouse Cloud no admiten la conmutación por error automática entre dos servicios, ya sea en la misma región o en regiones diferentes, ni la sincronización de datos activo-activo. La [replicación cross-region](/es/products/cloud/features/infrastructure/cross-region-replication) se encuentra en vista previa privada en AWS; replica de forma síncrona un servicio apto a una segunda región y admite la conmutación por error manual.
 </Note>
 
 <div id="recovery-process">
@@ -108,7 +107,7 @@ Para restaurar a partir de una copia de seguridad existente
 </div>
 
 <div id="primary-region-downtime">
-  ### Caída de la región primaria {#primary-region-downtime}
+  ### Tiempo de inactividad de la región primaria {#primary-region-downtime}
 </div>
 
 Puede [exportar copias de seguridad](/es/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account) a un bucket de su propio proveedor de nube.
@@ -117,6 +116,8 @@ Tenga en cuenta que se aplicarán cargos por transferencia de datos entre region
 
 Si la región primaria deja de estar disponible, la copia de seguridad en otra región puede restaurarse en un servicio nuevo de una región distinta.
 
+Para los servicios de AWS elegibles cuyos objetivos de recuperación no puedan cumplirse mediante copia de seguridad y restauración, la [replicación cross-region](/es/products/cloud/features/infrastructure/cross-region-replication) ofrece replicación síncrona activa-pasiva hacia una segunda región y admite conmutación por error manual.
+
 Una vez restaurada la copia de seguridad en otro servicio, deberá asegurarse de actualizar cualquier configuración de DNS, balanceador de carga o cadena de conexión para que apunte al nuevo servicio.
 Esto puede implicar:
 
@@ -124,7 +125,7 @@ Esto puede implicar:
 * Reiniciar los servicios de la aplicación para establecer nuevas conexiones
 
 <Note>
-  Actualmente no se admite Backup / restore en un bucket externo para servicios que utilizan [Cifrado transparente de datos (TDE)](/es/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
+  Actualmente no se admite copia de seguridad / restore en un bucket externo para servicios que utilizan [Cifrado transparente de datos (TDE)](/es/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
 </Note>
 
 <div id="additional-options">
@@ -141,4 +142,5 @@ Esta opción implica un costo más alto, ya que requiere ejecutar varios servici
 2. **Utilizar la replicación del CSP**
 
 Con esta opción, utilizaría la replicación nativa del almacenamiento de objetos del proveedor de servicios en la nube para copiar los datos.
-Por ejemplo, con BYOB puede exportar la copia de seguridad a un bucket de su propiedad en la región primary y replicarlo en otra región mediante [AWS cross region replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html).
+Por ejemplo, con BYOB puede exportar la copia de seguridad a un bucket de su propiedad en la región primaria y replicarlo en otra región mediante [AWS cross region replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html).
+Esto protege los objetos de copia de seguridad exportados, pero no replica el servicio de ClickHouse Cloud en ejecución. Para la replicación síncrona de los datos del servicio en los servicios de AWS que cumplan los requisitos, consulte [replicación cross-region](/es/products/cloud/features/infrastructure/cross-region-replication).

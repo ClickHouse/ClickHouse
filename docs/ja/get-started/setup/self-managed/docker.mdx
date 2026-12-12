@@ -47,9 +47,7 @@ docker pull clickhouse/clickhouse-server
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 ```
 
-デフォルトでは、ClickHouse には Docker ネットワーク経由でのみアクセスできます。詳しくは、以下のネットワーク関連のセクションを参照してください。
-
-デフォルトでは、上記のサーバーインスタンスは、パスワードなしの `default` ユーザーで起動します。
+デフォルトでは、上記のサーバーインスタンスは、パスワードなしの `default` ユーザーで起動します。パスワードが設定されていない場合、サーバーはコンテナ内のループバックインターフェイスでのみリッスンするため、コンテナ自体からしかアクセスできません。詳しくは、以下のネットワーク関連のセクションを参照してください。
 
 ### ネイティブクライアント を使って接続する {#connect-to-it-from-native-client}
 
@@ -79,11 +77,11 @@ docker rm some-clickhouse-server
 ### ネットワーク {#networking}
 
 <Note>
-  事前定義されたユーザー `default` は、パスワードが設定されていない限りネットワークアクセスできません。
-  詳しくは、以下の「起動時に `default` データベースとユーザーを作成する方法」および「`default` ユーザーの管理」を参照してください
+  パスワードが設定されていない限り、サーバーはコンテナ内のループバックインターフェイスでのみリッスンし、事前定義されたユーザー `default` はネットワークアクセスできません。
+  詳しくは、以下の「起動時に `default` データベースとユーザーを作成する方法」、「`default` ユーザーの管理」および「他のホストからの接続を待ち受ける」を参照してください
 </Note>
 
-[特定のポートをマッピング](https://docs.docker.com/config/containers/container-networking/)してコンテナー内部のポートをホストポートに公開することで、
+[特定のポートをマッピング](https://docs.docker.com/config/containers/container-networking/)してコンテナ内部のポートをホストポートに公開することで、
 docker で実行中の ClickHouse を公開できます:
 
 ```bash
@@ -91,7 +89,7 @@ docker run -d -p 18123:8123 -p19000:9000 -e CLICKHOUSE_PASSWORD=changeme --name 
 echo 'SELECT version()' | curl 'http://localhost:18123/?password=changeme' --data-binary @-
 ```
 
-または、`--network=host` を使用してコンテナーが[ホストポートを直接利用](https://docs.docker.com/network/host/)できるようにすることもできます
+または、`--network=host` を使用してコンテナが[ホストポートを直接利用](https://docs.docker.com/network/host/)できるようにすることもできます
 (これにより、ネットワーク性能の向上も期待できます) :
 
 ```bash
@@ -100,7 +98,7 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
 ```
 
 <Note>
-  上記の例のユーザー `default` は、localhost からのリクエストでのみ利用できます
+  上記の例ではパスワードが設定されていないため、サーバーはホストのループバックインターフェイスでのみ待ち受け、ユーザー `default` は localhost からのリクエストでのみ利用できます
 </Note>
 
 ### ボリューム {#volumes}
@@ -206,11 +204,26 @@ docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLIC
 
 標準の設定では、`default` ユーザーをパスワードなしで使用し、`CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` を未設定のままにするか `0` に設定した場合、そのユーザーは SQL によるアクセス管理の権限を保持したまま、localhost からのみ接続できます。
 
-`CLICKHOUSE_SKIP_USER_SETUP=1` を指定すると、ユーザー名、パスワード、アクセス管理フラグのいずれかを設定していても、ユーザー設定はスキップされます。この場合、標準の設定では `default` ユーザーとしてパスワードなしでネットワーク経由の接続が可能になります。
+次のケースでも、パスワードのないユーザーは localhost からのみ接続できます。具体的には、`CLICKHOUSE_PASSWORD` を指定せずに `CLICKHOUSE_USER` で作成したユーザー、および `CLICKHOUSE_PASSWORD` を指定せずに `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` を設定した `default` ユーザーが該当します。
+
+`CLICKHOUSE_SKIP_USER_SETUP=1` を指定すると、ユーザー名、パスワード、アクセス管理フラグのいずれかを設定していても、ユーザー設定はスキップされます。この場合、標準の設定では `default` ユーザーとしてパスワードなしでネットワーク経由の接続が可能になります。そのため、この設定は、信頼できないネットワークからコンテナに接続できない場合、または独自の設定によってユーザーが保護されている場合にのみ使用してください。
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
+
+#### 他のホストからの接続の待ち受け {#listening-for-connections-from-other-hosts}
+
+サーバーは、アクセスが保護されている場合にのみ、他のホストからの接続を受け付けます。
+
+* `CLICKHOUSE_PASSWORD` または `CLICKHOUSE_PASSWORD_FILE` でパスワードが設定されている場合、サーバーはすべてのインターフェイス (`::` および `0.0.0.0`) で待ち受け、ユーザーは任意のホストから接続できます。
+* パスワードが設定されていない場合、サーバーはコンテナ内のループバックインターフェイス (`::1` および `127.0.0.1`) でのみ待ち受け、ユーザー (`default`、または `CLICKHOUSE_USER` で指定したユーザー) は localhost からのみ接続できます。サーバーには、`docker exec`、同じネットワーク名前空間を共有するコンテナ (`--network=container:...`、同じ Kubernetes Pod 内のコンテナ)、および `--network=host` を使用した場合はホストのループバックインターフェイスからアクセスできます。公開ポートや、クラスター内の他のサーバーを含む他のコンテナからはアクセスできません。
+* マウントした設定ファイルで `default` ユーザーのパスワードを設定するか、そのユーザーを削除した場合、サーバーはすべてのインターフェイスで待ち受けます。設定ファイルをマージした結果、`default` ユーザーにパスワードがない場合、つまりサーバーが空のパスワードでのログインを許可する場合 (`no_password`、空の `password`、または空のパスワードのハッシュ。複数の `auth_methods` の 1 つとして指定されている場合も含みます。いずれか 1 つでも該当すればログインできるためです)、`CLICKHOUSE_PASSWORD` が設定されていても、サーバーはループバックインターフェイスでのみ待ち受けます。マウントしたファイルによって、環境変数から作成されたユーザーの後に `default` が再定義される可能性があるためです。`CLICKHOUSE_USER` で指定したユーザーについても同様です。ワンタイムパスワード (`time_based_one_time_password`) も必要とするユーザーは、保護されているとみなされます。
+* `CLICKHOUSE_SKIP_USER_SETUP=1` を指定した場合は、ユーザーを自分で管理することになります。サーバーはすべてのインターフェイスで待ち受けるため、パスワードなしで他のホストから接続できるユーザーが存在しないことを、自身で確認する必要があります。
+
+ワイルドカードアドレスは `/etc/clickhouse-server/config.d/docker_related_config.xml` に記述されており、イメージのエントリーポイントがこれを有効にします。独自の設定ファイルで指定した `listen_host` は、パスワードの有無にかかわらずそのまま使用されます。エントリーポイントによるセットアップを経ずにサーバーが起動された場合、設定で `listen_host` を指定しない限り、サーバーはループバックインターフェイスでのみ待ち受けます。これに該当するのは、別のエントリーポイントを使用する場合 (たとえば Kubernetes でカスタムの `command` を指定する場合) や、`--` で始まるサーバー引数を渡すのではなく、`clickhouse-server` 自体を実行するコマンドを使用する場合です。
+
+エントリーポイントは、サーバーが読み込む設定内のユーザーをチェックします。`-ubuntu` および `-alpine` 接尾辞の付いたイメージでは、エントリーポイントはサーバー引数を読み取りません。そのため、サーバー引数で別の設定ファイルや別のユーザーファイルを指定した場合 (`-- --config-file=...`、`-- --users_config=...`、`-- --user_directories...`)、または設定に複数のユーザーファイルがある場合は、ユーザーをチェックできず、サーバーはループバックインターフェイスでのみ待ち受けます。代わりに `CLICKHOUSE_CONFIG` 環境変数で別の設定ファイルを指定するか、設定でユーザーが保護されている場合は `CLICKHOUSE_SKIP_USER_SETUP=1` を設定してください。チェックされるのは、設定ファイル内の `default` ユーザーと `CLICKHOUSE_USER` で指定したユーザーのみです。その他のユーザーや、別の場所で定義されたユーザー (SQL で作成されたユーザー) は、自身で保護する必要があります。エントリーポイントはサーバーと同じ方法で設定ファイルを読み込み、暗号化された要素 (`encrypted_by`) も復号しますが、ZooKeeper は使用しません。チェック対象のユーザーの認証情報を読み取れない場合 (たとえば、`from_zk` で ZooKeeper からインクルードされたパスワードハッシュや暗号化キーなど)、サーバーはループバックインターフェイスでのみ待ち受けます。この場合は `CLICKHOUSE_SKIP_USER_SETUP=1` を設定してください。
 
 ## このイメージを拡張する方法 {#how-to-extend-image}
 

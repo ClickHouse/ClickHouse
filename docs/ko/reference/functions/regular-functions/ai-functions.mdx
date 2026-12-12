@@ -91,14 +91,15 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 
 ### 명명된 컬렉션 매개변수 {#named-collection-parameters}
 
-| 매개변수          | 유형     | 기본값    | 설명                                                                                                                                                |
-| ------------- | ------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`    | String | —      | 모델 프로바이더입니다. 지원값: `'openai'`, `'anthropic'`. 아래 참고를 확인하십시오.                                                                                       |
-| `endpoint`    | String | —      | API 엔드포인트 URL입니다.                                                                                                                              |
-| `model`       | String | —      | 모델 이름입니다(예: `'gpt-4o-mini'`). 텍스트 함수에서 사용됩니다. 임베딩 함수(`aiEmbed`, `aiSimilarity`)는 위치 인수로 `model`이 필요하며, 명명된 컬렉션에 `model`이 지정된 경우 오류가 발생합니다. |
-| `api_key`     | String | —      | 프로바이더 authentication 키입니다. 선택 사항: 생략하면 auth header가 전송되지 않으므로 authentication이 필요하지 않은 OpenAI 호환 server를 대상으로 지정할 수 있습니다.                          |
-| `max_tokens`  | UInt64 | `1024` | API 호출당 최대 출력 토큰 수입니다.                                                                                                                         |
-| `api_version` | String | —      | API 버전 문자열입니다. Anthropic에서 사용됩니다(`'2023-06-01'`).                                                                                                 |
+| 매개변수                      | 유형     | 기본값    | 설명                                                                                                                                         |
+| ------------------------- | ------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `provider`                | String | —      | 모델 프로바이더입니다. 지원값: `'openai'`, `'anthropic'`. 아래 참고를 확인하십시오.                                                                                |
+| `endpoint`                | String | —      | API 엔드포인트 URL입니다.                                                                                                                          |
+| `model`                   | String | —      | 모델 이름입니다(예: `'gpt-4o-mini'`). 텍스트 함수에서 사용됩니다. 임베딩 함수(`aiEmbed`, `aiSimilarity`)는 위치 인수로 `model`이 필요하며, 명명된 컬렉션에 `model`이 지정된 경우 오류가 발생합니다. |
+| `api_key`                 | String | —      | 프로바이더 인증 키입니다. 선택 사항: 생략하면 auth header가 전송되지 않으므로 인증이 필요하지 않은 OpenAI 호환 서버를 대상으로 지정할 수 있습니다.                   |
+| `max_tokens`              | UInt64 | `1024` | API 호출당 최대 출력 토큰 수입니다.                                                                                                                     |
+| `api_version`             | String | —      | API 버전 문자열입니다. Anthropic에서 사용됩니다(`'2023-06-01'`).                                                                                          |
+| `allow_insecure_endpoint` | Bool   | `0`    | 원격 호스트에서 평문 `http://` `endpoint` 사용을 허용합니다. [전송 보안](#transport-security)을 참조하십시오.                                                          |
 
 <Note>
   `provider = 'openai'`로 설정하고 `endpoint`가 해당 서비스를 가리키도록 지정하면 모든 OpenAI 호환 API(예: vLLM, Ollama, LiteLLM)를 사용할 수 있습니다.
@@ -188,12 +189,12 @@ AI 명명된 컬렉션의 `엔드포인트` URL은 서버가 자체 아이덴티
 
 전송 방식은 전적으로 `endpoint` URL의 스킴에 따라 결정됩니다. 요청 payload에는 애플리케이션 수준의 암호화가 없으므로, 전송 중 데이터 보호는 전적으로 스킴에 달려 있습니다.
 
-* `https://` — 연결에 TLS를 사용합니다. 요청 본문(입력 텍스트, 프롬프트)과 요청 headers의 `api_key`는 전송 중 암호화되며, 프로바이더의 certificate도 검증됩니다. 원격 프로바이더를 사용할 때는 항상 이 방식을 사용하십시오.
+* `https://` — 연결에 TLS를 사용합니다. 요청 본문(입력 텍스트, 프롬프트)과 요청 헤더의 `api_key`는 전송 중 암호화되며, 프로바이더의 certificate도 검증됩니다. 원격 프로바이더를 사용할 때는 항상 이 방식을 사용하십시오.
 * `http://` — 연결이 **암호화되지 않습니다**. 요청 본문과 `api_key`가 평문으로 전송됩니다. 신뢰할 수 있는 프로바이더가 프라이빗 네트워크에 있는 경우(예: 로컬 `vLLM` 또는 `Ollama` instance)에만 사용하십시오.
 
-기본적으로 AI 함수는 원격 host로 데이터를 평문으로 전송하는 `endpoint`를 거부합니다. host가 루프백이 아닌 HTTPS 이외의 모든 엔드포인트는 예외를 발생시킵니다. 루프백 host(`localhost`, `127.0.0.0/8`, `::1`)는 예외이므로 로컬 `http://localhost` 모델 server는 별도 설정 없이 작동합니다. 원격 host에서 평문 `http://` 엔드포인트를 허용하려면 [`ai_function_allow_insecure_endpoint`](/ko/reference/settings/session-settings/ai-function#ai_function_allow_insecure_endpoint)를 `1`로 설정하십시오. 이 검사는 [`remote_url_allow_hosts`](/ko/reference/settings/server-settings/settings/remote#remote_url_allow_hosts)와 독립적입니다. 이 설정은 host allowlist이며 URL 스킴은 검사하지 않으므로, 허용된 host를 가리키는 `http://` 엔드포인트도 이 검사를 통과합니다.
+기본적으로 AI 함수는 원격 호스트로 데이터를 평문으로 전송하는 `endpoint`를 거부합니다. 호스트가 루프백이 아닌 HTTPS 이외의 모든 엔드포인트는 예외를 발생시킵니다. 루프백 호스트(`localhost`, `127.0.0.0/8`, `::1`)는 예외이므로 로컬 `http://localhost` 모델 서버는 별도 설정 없이 작동합니다. 원격 호스트에서 평문 `http://` 엔드포인트를 허용하려면 명명된 컬렉션에서 `allow_insecure_endpoint = 1`을 설정하십시오. 이 검사는 [`remote_url_allow_hosts`](/ko/reference/settings/server-settings/settings/remote#remote_url_allow_hosts)와 독립적입니다. 이 설정은 호스트 allowlist이며 URL 스킴은 검사하지 않으므로, 허용된 호스트를 가리키는 `http://` 엔드포인트도 이 검사를 통과합니다.
 
-어느 경우든 프로바이더는 TLS 종료 이후 입력 데이터를 평문으로 받습니다. TLS는 server와 프로바이더 사이의 네트워크 경로에서만 데이터를 보호합니다.
+어느 경우든 프로바이더는 TLS 종료 이후 입력 데이터를 평문으로 받습니다. TLS는 서버와 프로바이더 사이의 네트워크 경로에서만 데이터를 보호합니다.
 
 ### AI 호출 결과 캐시 {#ai-call-result-cache}
 

@@ -14,23 +14,62 @@ import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
 
 ClickHouse Observability는 역할 기반 접근 제어(RBAC)를 지원하므로 [대시보드](/ko/clickstack/observability/features/dashboards/overview), [저장된 검색](/ko/clickstack/observability/features/search), 소스, [알림](/ko/clickstack/observability/features/alerts), 웹훅, 노트북에 대해 세분화된 권한을 부여하는 사용자 정의 역할을 정의할 수 있습니다. 권한은 두 가지 수준에서 적용됩니다. 첫째는 리소스 수준의 접근(리소스 유형별로 접근 불가, 읽기, 관리 중 하나)이고, 둘째는 이름, 태그 또는 ID를 기준으로 개별 리소스에 대한 접근을 제한하는 선택적 세분화 규칙입니다. 서비스에는 3개의 기본 제공 역할이 포함되어 있으며, 팀의 요구 사항에 맞게 사용자 정의 역할을 생성할 수도 있습니다.
 
-## 사용자 액세스 사전 요구 사항 {#user-access-prerequisites}
+<Info>
+  이 페이지는 ClickHouse Cloud가 ClickStack UI를 호스팅하는 [완전 관리형 및 자가 관리형 ClickHouse Observability](/ko/clickstack/observability/overview#compare-the-offerings)를 모두 다룹니다. 자가 관리형 Observability는 사용자가 수집 및 데이터베이스 구성을 직접 관리하는 방식으로, ClickStack Open Source를 직접 호스팅하는 것과는 다릅니다.
+</Info>
 
-이 서비스는 ClickHouse Cloud를 통해 인증합니다. 사용자는 ClickHouse Cloud 조직에 속해 있어야 하며 Observability 서비스에 대한 액세스 권한이 있어야 합니다. 조직 멤버십에 대한 자세한 내용은 [클라우드 사용자 관리](/ko/products/cloud/guides/security/cloud-access-management/manage-cloud-users)를 참조하십시오.
+## Cloud 액세스 및 Observability 역할 {#cloud-users-and-clickstack-users}
 
-Cloud SQL 콘솔 액세스 수준과 Observability 액세스의 대응 관계는 다음과 같습니다.
+사용자는 ClickHouse Cloud 계정으로 로그인합니다. Cloud 액세스 권한과 Observability 내부 권한은 각기 다른 용도로 사용됩니다.
 
-| Cloud SQL 콘솔 액세스         | Observability 액세스                                                                             |
-| ------------------------ | --------------------------------------------------------------------------------------------- |
-| **SQL 콘솔 관리자** (전체 액세스)  | 서비스에 대한 전체 액세스 권한이 있습니다. [알림](/ko/clickstack/observability/features/alerts)을 활성화하려면 이 권한이 필요합니다. |
-| **SQL 콘솔 읽기 전용** (읽기 전용) | 관측성 데이터를 조회하고 대시보드를 만들 수 있습니다.                                                                |
-| **접근 불가**                | 서비스에 액세스할 수 없습니다.                                                                             |
+|           | ClickHouse 클라우드 콘솔                                   | ClickHouse Observability                                                                                      |
+| --------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| **제어 대상** | 조직 멤버십, 서비스 액세스, 데이터베이스 액세스.                          | 대시보드, 저장된 검색, 소스, 알림, 웹훅, 노트북, 팀 설정에 대한 권한.                                                                   |
+| **관리 위치** | 클라우드 콘솔의 **Users and roles**. 이곳에서 사용자를 초대하거나 제거합니다. | **팀 설정 → 멤버 및 역할**. 이곳에서 Observability 역할을 할당하고 역할별 권한을 구성합니다.                                                |
+| **범위**    | 조직 및 서비스.                                             | 단일 Observability 팀. 완전 관리형 Observability 인스턴스는 여러 서비스가 하나의 팀을 공유하며, 자가 관리형 Observability 서비스는 별도의 자체 팀을 가집니다. |
 
-팀 구성원과 현재 Observability 역할을 확인하려면 **팀 설정 → Members &amp; Roles**를 여십시오. ClickHouse Cloud에서 조직 멤버십을 관리하려면 **Manage in Console**을 선택하십시오.
+### 사용자 액세스 사전 요구 사항 {#user-access-prerequisites}
+
+사용자는 ClickHouse Cloud 조직에 속해 있어야 하며, 해당 서비스 또는 Observability 인스턴스에 대한 액세스 권한이 있어야 합니다. 조직 멤버십에 대한 내용은 [클라우드 사용자 관리](/ko/products/cloud/guides/security/cloud-access-management/manage-cloud-users)를 참조하십시오.
+
+데이터베이스 액세스는 UI를 열 수 있는 권한(permission)과 별개입니다. 서비스 액세스 권한은 있지만 데이터베이스 액세스 권한이 없는 사용자는 Observability 메타데이터를 볼 수는 있으나 기반 데이터를 쿼리할 수는 없습니다. Observability 역할이 있다고 해서 데이터베이스 액세스 권한이 부여되지는 않습니다.
+
+팀 멤버와 각 멤버의 Observability 역할을 확인하려면 **팀 설정 → 멤버 및 역할**을 여십시오. ClickHouse Cloud에서 조직 멤버십을 관리하려면 **콘솔에서 관리**를 선택하십시오.
+
+### 사용자가 표시되는 시점 {#when-users-appear}
+
+팀이 생성되면 Cloud 조직의 사용자 중 해당 서비스 또는 Observability 인스턴스에 대한 액세스 권한이 있는 사용자가 자동으로 추가됩니다. 새로 추가된 조직 멤버도 액세스 권한이 있으면 관련 팀에 추가됩니다. 관리자가 역할을 할당하기 전에 이러한 사용자가 Observability를 미리 열 필요는 없습니다.
+
+멤버십 리컨실리에이션이 순차적으로 적용되는 동안에는 기존 팀에 일부 멤버가 누락되거나 오래된 멤버가 남아 있을 수 있습니다. 자격이 있는 사용자가 누락된 경우 해당 사용자에게 Observability를 열도록 요청한 후 **멤버 및 역할**을 다시 확인하십시오. 그래도 멤버십이 최신 상태로 반영되지 않으면 [ClickHouse 지원팀](https://clickhouse.com/support/program)에 문의하십시오.
+
+### 초기 역할과 Cloud 관리자 {#roles-are-separate}
+
+내장 Observability 역할과 [신규 사용자 기본 역할](#default-new-user-role)을 사용하는 팀에는 다음 사항이 적용됩니다.
+
+* **팀에서 Observability를 처음 여는 사용자가 해당 팀의 관리자가 됩니다.** 완전 관리형 인스턴스에서는 해당 인스턴스에 속한 어느 서비스에서 Observability를 열어도 마찬가지입니다.
+* **이후 사용자에게는 팀의 신규 사용자 기본 역할이 부여되며**, 관리자가 변경하지 않는 한 이 역할은 **멤버**입니다.
+* **Cloud 조직 관리자라고 해서 자동으로 Observability 관리자가 되지는 않습니다.** Observability 관리자가 변경하기 전까지 해당 사용자의 Observability 역할은 멤버로 남아 있을 수 있습니다.
+* **Cloud 역할을 변경해도 기존 Observability 역할은 업데이트되지 않으며**, Observability 역할을 변경해도 Cloud 권한은 변경되지 않습니다.
+
+역할은 팀별로 적용됩니다. 한 팀의 관리자라고 해서 다른 팀에서도 관리자가 되는 것은 아닙니다.
+
+Cloud 관리자가 멤버로 표시된다면 기존 Observability 관리자가 **팀 설정 → 멤버 및 역할**을 열고 각 사용자 옆의 **편집**을 클릭한 다음 **관리자**를 할당해야 합니다. 접근 가능한 관리자가 더 이상 없다면 [ClickHouse 지원팀](https://clickhouse.com/support/program)에 문의하십시오.
+
+### 사용자 제거 {#removing-users}
+
+클라우드 콘솔에서 [Cloud 조직의 사용자를 제거](/ko/products/cloud/guides/security/cloud-access-management/manage-cloud-users#remove-user)하십시오. 제거된 사용자는 더 이상 Observability에 로그인할 수 없습니다. 조직 멤버십이 변경되면 Observability 팀 멤버십에도 반영됩니다.
+
+**멤버 및 역할**에 오래된 엔트리가 남아 있더라도 Cloud 조직에서 제거된 사용자에게 액세스 권한이 부여되지는 않습니다. 제거된 사용자가 목록에 계속 표시되면 지원팀에 문의하세요.
+
+<Warning>
+  **다른 Observability 관리자 유지**
+
+  Cloud 조직에서 Observability 관리자를 제거하기 전에 액세스 가능한 다른 사용자가 해당 팀에서 **관리자** 역할을 보유하고 있는지 확인하십시오. 로컬로 할당된 역할이 있는 팀에서는 Cloud 관리자 권한만으로 Observability 관리자를 대체할 수 없습니다.
+</Warning>
 
 ## 기본 제공 역할 {#built-in-roles}
 
-이 서비스에는 3개의 시스템 역할이 포함되어 있습니다. 이 역할은 편집하거나 삭제할 수 없습니다. 관리자 역할은 기본적으로 팀을 생성한 사용자에게 할당됩니다.
+이 서비스에는 3개의 시스템 역할이 포함되어 있습니다. 이 역할은 편집하거나 삭제할 수 없습니다. 사용자에게 역할이 부여되는 방식은 [초기 역할 및 Cloud 관리자](#roles-are-separate)를 참조하십시오.
 
 | 권한          | 관리자 |  멤버 | 읽기 전용 |
 | ----------- | :-: | :-: | :---: |
@@ -51,7 +90,13 @@ Cloud SQL 콘솔 액세스 수준과 Observability 액세스의 대응 관계는
 
 ### 신규 사용자 기본 역할 {#default-new-user-role}
 
-**팀 설정** → **Members &amp; Roles**에서 역할 목록 아래에 있는 **신규 사용자 기본 역할**을 사용하여 팀에 자동으로 참여하는 사용자에게 할당할 역할을 선택하십시오. 기본 역할이 설정되어 있지 않으면 신규 사용자에게 **멤버** 역할이 할당됩니다.
+**팀 설정** → **멤버 및 역할**에서 역할 목록 아래에 있는 **신규 사용자 기본 역할**을 사용하여 팀에 자동으로 참여하는 사용자에게 할당할 역할을 선택하십시오. 기본 역할이 설정되어 있지 않으면 신규 사용자에게 **멤버** 역할이 할당됩니다. [초기 역할과 Cloud 관리자](#roles-are-separate)에서 설명한 것처럼, 팀을 처음 생성한 사용자에게는 **관리자** 역할이 할당됩니다.
+
+기본 역할은 자동 프로비저닝을 포함하여 사용자가 팀에 참여할 때 적용됩니다. 기본 역할을 변경해도 기존 멤버의 역할은 바뀌지 않습니다. 기존 멤버의 역할은 **멤버 및 역할**에서 개별적으로 편집하십시오.
+
+<Tip>
+  새로 추가할 사용자가 읽기 전용 액세스 권한으로 시작하도록 하려면, 사용자를 추가하기 전에 기본 역할을 **읽기 전용**으로 설정하십시오. 이후 관리자가 사용자별로 권한을 상향할 수 있습니다.
+</Tip>
 
 ## 사용자 정의 역할 생성 {#creating-a-role}
 

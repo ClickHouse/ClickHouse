@@ -44,12 +44,12 @@ clickhousectl skills --detected-only
   description="你的智能体会为你设置 ClickStack OpenTelemetry collector。适用于 Claude Code、Cursor、Codex 及其他编程智能体。"
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "如果尚未安装 clickhousectl，则先进行安装，并检查其是否已使用 API key 完成身份验证（浏览器登录为只读模式，无法创建摄取用户）。如果尚未验证，会请你在单独的终端中、从同一项目目录下自行运行 clickhousectl cloud auth login --interactive（API key 会保存到该目录下的 .clickhouse/credentials.json）。切勿将 API key 密钥粘贴到聊天中。",
-  "询问目标 ClickHouse Cloud 服务的 ID 或名称，然后拉取其 HTTPS 端点。",
-  "在该服务上创建一个 hyperdx_ingest SQL 用户（生成一个高强度密码，或使用你提供的密码）。",
-  "在本地 Docker 中运行 ClickStack OpenTelemetry collector，并将其指向你的服务。",
-  "通过 collector 发送一小批模拟的 日志、traces 和 指标，以验证管道工作正常。",
-  "确认数据已写入 otel 数据库，并将可查看这些数据的 ClickStack UI URL 提供给你。"
+  "Install clickhousectl if missing and check that it's authenticated with an API key (browser login is read-only and can't create the ingestion user). If it isn't, ask you to approve a short-lived scoped key with clickhousectl cloud access request or run clickhousectl cloud auth login --interactive yourself in a separate terminal, from the same project directory (saved to .clickhouse/credentials.json). Never paste the API key secret into the chat.",
+  "Ask you for the target ClickHouse Cloud service ID or name, then fetch its HTTPS endpoint.",
+  "Create a hyperdx_ingest SQL user on the service (generates a strong password, or uses one you provide).",
+  "Run the ClickStack OpenTelemetry collector locally in Docker, pointed at your service.",
+  "Send a short burst of synthetic logs, traces, and metrics through the collector to prove the pipeline works.",
+  "Verify the data has landed in the otel database, and hand you the ClickStack UI URL where you can view it."
   ]}
 />
 

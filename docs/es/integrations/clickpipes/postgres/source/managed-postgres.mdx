@@ -26,9 +26,9 @@ Si prefiere empezar por el lado del destino, abra su servicio de ClickHouse, vay
 
 ### Datos de conexión {#connection-details}
 
-Abra su servicio ClickHouse Managed Postgres y haga clic en **Connect** para ver el host, el puerto, la base de datos, el usuario y la contraseña. Utilice la conexión directa a Postgres, no la opción **via PgBouncer**: ClickPipes no admite la replicación a través de PgBouncer ni de ningún otro pooler de conexiones. Consulte [Connection](/es/products/managed-postgres/connection) para más detalles.
+Abra su servicio ClickHouse Managed Postgres y haga clic en **Connect** para ver el host, el puerto, la base de datos, el usuario y la contraseña. Utilice la conexión directa a Postgres, no la opción **via PgBouncer**: ClickPipes no admite la replicación a través de PgBouncer ni de ningún otro pooler de conexiones. Consulte [Conexión](/es/products/managed-postgres/connection) para más detalles.
 
-Con [clickhousectl](/es/concepts/features/interfaces/cli), `clickhousectl cloud postgres get <postgres-id>` muestra el nombre del host y el nombre de usuario. Nunca devuelve la contraseña: esta solo se muestra una vez, al ejecutar `cloud postgres create`, y para generar una nueva puede usar `clickhousectl cloud postgres reset-password <postgres-id> --generate`.
+Con [clickhousectl](/es/concepts/features/interfaces/cli), `clickhousectl cloud postgres get --postgres <ID_OR_NAME>` muestra el nombre del host y el nombre de usuario. Nunca devuelve la contraseña: esta solo se muestra una vez, al ejecutar `cloud postgres create`, y para generar una nueva puede usar `clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate`.
 
 ### Creación de un usuario con permisos {#creating-a-user-with-permissions}
 
@@ -82,10 +82,10 @@ SHOW wal_level; -- should be logical
 
 ### Acceso de red {#network-access}
 
-ClickHouse Managed Postgres acepta conexiones desde ClickPipes de forma predeterminada. Si ha configurado [filtros de IP](/es/products/managed-postgres/security#ip-whitelisting) en su servicio de Postgres, añada las [direcciones IP estáticas de ClickPipes](/es/integrations/clickpipes/networking/static-ips) correspondientes a la región de su **servicio de ClickHouse** a la lista de direcciones permitidas. Con clickhousectl, añada una regla por cada dirección en el puerto directo de Postgres y ejecute `clickhousectl cloud postgres get <postgres-id>` para comprobar el resultado:
+ClickHouse Managed Postgres acepta conexiones desde ClickPipes de forma predeterminada. Si ha configurado [filtros de IP](/es/products/managed-postgres/security#ip-whitelisting) en su servicio postgres, añada las [direcciones IP estáticas de ClickPipes](/es/integrations/clickpipes/networking/static-ips) correspondientes a la región de su **servicio de ClickHouse** a la lista de direcciones permitidas. Con clickhousectl, añada una regla por cada dirección en el puerto directo de Postgres y ejecute `clickhousectl cloud postgres get --postgres <ID_OR_NAME>` para comprobar el resultado:
 
 ```bash
-clickhousectl cloud postgres update <postgres-id> \
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> \
   --add-ip-allow '<clickpipes-ip>:5432=clickpipes'
 ```
 
@@ -100,19 +100,20 @@ Si creas la canalización con clickhousectl, obtén el conjunto de certificados 
 
 ## Opción 3: Crear la canalización con clickhousectl {#clickhousectl}
 
-[clickhousectl](/es/concepts/features/interfaces/cli) crea la misma canalización desde la línea de comandos. Primero, configure el usuario y la publicación `clickpipes` como se indica en la [opción 2](#clickpipes-source). Si, en su lugar, usa el usuario `postgres` predeterminado, omita `--publication-name` y la CLI creará una publicación para las tablas asignadas. Para crear una canalización se necesita una [clave de API](/es/products/cloud/features/admin-features/api/openapi), ya que el inicio de sesión con OAuth es de solo lectura.
+[clickhousectl](/es/concepts/features/interfaces/cli) crea la misma canalización desde la línea de comandos. Primero, configure el usuario y la publicación `clickpipes` como se indica en la [opción 2](#clickpipes-source). Si, en su lugar, usa el usuario `postgres` predeterminado, omita `--publication-name` y la CLI creará una publicación para las tablas asignadas. Para crear una canalización se necesita una [clave de API](/es/products/cloud/features/admin-features/api/openapi): solicite una clave de corta duración con alcance limitado mediante `clickhousectl cloud access request --purpose "Create Postgres ClickPipe"` o configure una clave de API, ya que el inicio de sesión con OAuth es de solo lectura. Los comandos de Cloud también requieren una organización: fije una para su proyecto con `clickhousectl cloud use --org <org-id-or-name>` (puede encontrar la suya con `clickhousectl cloud org list`) o indique `--org <org-id-or-name>` en cada comando.
 
-Consulte el nombre del host y, a continuación, guarde el conjunto de certificados de CA de la instancia:
+Fije su organización, consulte el nombre del host y guarde el conjunto de certificados de CA de la instancia:
 
 ```bash
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output pg-ca.pem
+clickhousectl cloud use --org <org-id-or-name>
+clickhousectl cloud postgres get --postgres <postgres-id-or-name>
+clickhousectl cloud postgres certs get --postgres <postgres-id-or-name> --output pg-ca.pem
 ```
 
 Cree la canalización en el servicio de ClickHouse de destino y pase el conjunto de certificados de CA con `--ca-certificate`:
 
 ```bash
-clickhousectl cloud clickpipe create postgres <clickhouse-service-id> \
+clickhousectl cloud clickpipe create postgres --clickhouse <clickhouse-id-or-name> \
   --name events-sync \
   --host <postgres-hostname> \
   --pg-database postgres \

@@ -14,9 +14,7 @@ integration:
   Если вы используете MongoDB Atlas, обратитесь к соответствующему руководству [здесь](/ru/integrations/clickpipes/mongodb/source/atlas).
 </Info>
 
-<div id="enable-oplog-retention">
-  ## Настройте время хранения oplog
-</div>
+## Настройте время хранения oplog {#enable-oplog-retention}
 
 Для репликации требуется, чтобы минимальное время хранения oplog составляло 24 часа. Мы рекомендуем установить время хранения oplog на 72 часа или более, чтобы oplog не был усечён до завершения создания начального снимка.
 
@@ -37,9 +35,7 @@ db.adminCommand({
 
 Подробнее о команде `replSetResizeOplog` и времени хранения oplog см. в [документации MongoDB](https://www.mongodb.com/docs/manual/reference/command/replSetResizeOplog/).
 
-<div id="configure-database-user">
-  ## Настройка пользователя базы данных
-</div>
+## Настройка пользователя базы данных {#configure-database-user}
 
 Подключитесь к своему экземпляру MongoDB под пользователем с правами администратора и выполните следующую команду, чтобы создать пользователя для MongoDB CDC ClickPipes:
 
@@ -55,9 +51,11 @@ db.getSiblingDB("admin").createUser({
   Обязательно замените `clickpipes_user` и `some_secure_password` на выбранные вами имя пользователя и пароль.
 </Note>
 
-<div id="whats-next">
-  ## Что дальше?
-</div>
+## (Необязательно) Частный доступ через AWS PrivateLink {#aws-privatelink}
+
+Для подключения к кластеру MongoDB в AWS через частную сеть можно использовать AWS PrivateLink. Чтобы настроить соединение, воспользуйтесь [руководством по настройке AWS PrivateLink для MongoDB ClickPipes](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#documentdb-and-self-hosted).
+
+## Что дальше? {#whats-next}
 
 Теперь вы можете [создать ClickPipe](/ru/integrations/clickpipes/mongodb/index) и начать ингестию данных из вашего экземпляра MongoDB в ClickHouse Cloud.
 Обязательно сохраните сведения о подключении, которые вы использовали при настройке экземпляра MongoDB, так как они понадобятся вам при создании ClickPipe.

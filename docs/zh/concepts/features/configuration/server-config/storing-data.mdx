@@ -272,6 +272,9 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
 `disk` 的每个参数只能指定一次，但磁盘以列表形式读取的参数除外：
 `s3` 磁盘的 `header` 和 `access_header`，以及 `encrypted` 磁盘的 `key` 和 `key_hex`。
 
+参数值会按书写内容原样使用。`disk` 的参数不支持服务器配置文件中的替换机制
+(`include`、`from_env` 和 `from_zk`) ：使用了这些替换的定义会被拒绝。
+
 也可以将基于配置文件的配置与通过 SQL 定义的配置结合使用：
 
 ```sql highlight={20-25}
@@ -302,7 +305,7 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
   );
 ```
 
-其中，`web` 来自服务端配置文件：
+其中，`web` 来自服务器配置文件：
 
 ```xml
 <storage_configuration>
@@ -674,7 +677,7 @@ SETTINGS disk = disk(
 
 #### 参数 {#native-gcs-storage-parameters}
 
-以下是在服务端配置中定义的磁盘参数。由用户 SQL 创建的动态 `disk(...)` 定义同样支持这些参数，但会导致服务端读取本地文件或以自身身份执行操作的凭证参数除外：`service_account_key_file` 会被直接拒绝 (请改用 `service_account_key` 以内联方式传递私钥) ，通过 `from_env` 或 `from_zk` 提供的凭证参数同样会被拒绝。以下参数可以使用：字面量形式的 `service_account_key`，字面量形式的 `google_adc_client_id`、`google_adc_client_secret` 和 `google_adc_refresh_token`，以及 `no_sign_request` 和 `use_environment_credentials = 0`。如果定义中未包含上述任何参数，则会回退到 Application Default Credentials，而它可能解析出服务端的身份，因此该行为受 [`s3_allow_server_credentials_in_user_queries`](/zh/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 设置的约束。
+以下是在服务端配置中定义的磁盘参数。由用户 SQL 创建的动态 `disk(...)` 定义同样支持这些参数，但会导致服务端读取本地文件或以自身身份执行操作的凭证参数除外：`service_account_key_file` 会被直接拒绝 (请改用 `service_account_key` 以内联方式传递私钥) 。以下参数可以使用：`service_account_key`，由 `google_adc_client_id`、`google_adc_client_secret` 和 `google_adc_refresh_token` 组成的三元组，以及 `no_sign_request` 和 `use_environment_credentials = 0`。如果定义中未包含上述任何参数，则会回退到 Application Default Credentials，而它可能解析出服务端的身份，因此该行为受 [`s3_allow_server_credentials_in_user_queries`](/zh/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 设置的约束。
 
 | 参数                                                                             | 描述                                                                                                                 | 默认值                                   |
 | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |

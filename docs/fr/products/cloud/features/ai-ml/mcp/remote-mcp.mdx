@@ -54,16 +54,16 @@ Choisissez votre IDE ou votre outil ci-dessous, puis suivez les instructions de 
 Si votre client MCP s&#39;exécute sur un hôte distant ou sans interface graphique, où un flux OAuth via un navigateur n&#39;est pas envisageable, authentifiez-vous plutôt avec une [API key ClickHouse Cloud](/fr/cloud/manage/openapi).
 
 1. Dans la console ClickHouse Cloud, ouvrez votre organisation et sélectionnez **API Keys**.
-2. Créez une clé dotée des rôles et autorisations minimaux nécessaires pour les organisations et les services auxquels le client MCP doit accéder, puis téléchargez l&#39;ID et le secret de la clé.
+2. Créez une clé dotée des rôles et permissions minimaux nécessaires pour les organisations et les services auxquels le client MCP doit accéder, puis téléchargez l&#39;ID et le secret de la clé.
 
-   Pour créer plutôt la clé avec [`clickhousectl`](/fr/concepts/features/interfaces/cli), trouvez un ID de rôle, puis créez la clé avec une liste d&#39;autorisation d&#39;adresses IP pour l&#39;hôte MCP. `clickhousectl` nécessite une API key existante disposant de l’autorisation de créer des clés :
+   Pour créer plutôt la clé avec [`clickhousectl`](/fr/concepts/features/interfaces/cli), trouvez un ID de rôle, puis créez la clé avec une liste d&#39;autorisation d&#39;adresses IP pour l&#39;hôte MCP. `clickhousectl` nécessite une API key disposant de la permission de créer des clés (soit une clé existante, soit une clé à portée limitée obtenue via `clickhousectl cloud access request --purpose "Create MCP API key"`) :
 
    ```bash
-   clickhousectl cloud org role list
-   clickhousectl cloud key create --name mcp-headless --role-id <role_id> --ip-allow <host_ip>/32
+   clickhousectl cloud org role list --org <org_id_or_name>
+   clickhousectl cloud key create --org <org_id_or_name> --name mcp-headless --role-id <role_id> --ip-allow <host_ip>/32
    ```
 
-   La commande n&#39;affiche qu&#39;une seule fois l&#39;ID et le secret de la nouvelle clé ; stockez-les dans votre gestionnaire de secrets. Sans `--ip-allow`, la liste d&#39;autorisation d&#39;adresses IP de la clé est vide et refuse tout accès.
+   Si vous avez déjà épinglé une organisation pour le projet avec `clickhousectl cloud use --org <org_id_or_name>`, vous pouvez omettre `--org`. La commande n&#39;affiche qu&#39;une seule fois l&#39;ID et le secret de la nouvelle clé ; stockez-les dans votre gestionnaire de secrets. Sans `--ip-allow`, la liste d&#39;autorisation d&#39;adresses IP de la clé est vide et refuse tout accès.
 3. Pour chaque service ClickHouse que le client MCP doit interroger, configurez un point de terminaison générique de l&#39;API de requêtes :
 
    * Assurez-vous que le service est actif, puis ouvrez **Settings** &gt; **Query API Endpoints**.
@@ -71,7 +71,7 @@ Si votre client MCP s&#39;exécute sur un hôte distant ou sans interface graphi
    * S&#39;il n&#39;existe aucun endpoint générique, sélectionnez **Enable generic query API Endpoint**. Choisissez la même API key que celle que vous utiliserez pour MCP, sélectionnez un rôle de base de données disposant d&#39;un accès en lecture aux données requises, puis créez l&#39;endpoint.
    * Si un endpoint générique existe déjà, modifiez-le pour ajouter l&#39;API key MCP à ses clés autorisées. Les rôles de base de données de l&#39;endpoint déterminent l&#39;accès aux requêtes pour toutes les clés qui lui sont attachées.
 
-   Cette configuration au niveau du service est requise pour les appels à `list_databases`, `list_tables` et `run_select_query` authentifiés par API key. Les autorisations d&#39;organisation et de service ne suffisent pas à elles seules : elles ne remplacent ni l&#39;association de l&#39;API key à l&#39;endpoint, ni les rôles de base de données de celui-ci. Cette configuration ne s&#39;effectue qu&#39;une fois par service ; vous n&#39;avez besoin ni d&#39;une requête enregistrée ni d&#39;un endpoint distinct pour chaque outil MCP.
+   Cette configuration au niveau du service est requise pour les appels à `list_databases`, `list_tables` et `run_select_query` authentifiés par API key. Les permissions d&#39;organisation et de service ne suffisent pas à elles seules : elles ne remplacent ni l&#39;association de l&#39;API key à l&#39;endpoint, ni les rôles de base de données de celui-ci. Cette configuration ne s&#39;effectue qu&#39;une fois par service ; vous n&#39;avez besoin ni d&#39;une requête enregistrée ni d&#39;un endpoint distinct pour chaque outil MCP.
 
    Si `get_services_list` réussit mais que les outils de requête signalent que le service est introuvable ou que vos identifiants n&#39;y donnent pas accès, vérifiez que l&#39;endpoint générique est activé et inclut la même API key. Les clients OAuth s&#39;appuient sur l&#39;accès à la console SQL de l&#39;utilisateur connecté et ne nécessitent pas cette configuration par API key.
 4. Sur l&#39;hôte distant, fournissez les identifiants via votre système de gestion des secrets et générez une valeur d&#39;autorisation HTTP Basic :

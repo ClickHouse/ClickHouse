@@ -16,23 +16,42 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 `jq`도 필요합니다.
 
-쓰기 작업을 하려면 쿼리 API 엔드포인트를 관리할 수 있는 역할(role)이 부여된 [API Key](/ko/products/cloud/features/admin-features/api/openapi)가 필요합니다. 브라우저 로그인(`clickhousectl cloud auth login`)으로는 읽기 전용 권한만 얻을 수 있습니다. 필요한 권한은 `clickhousectl cloud clickhouse query --help`에서 확인할 수 있습니다. 키를 사용해 로그인하십시오. `--interactive` 옵션을 사용하면 키와 시크릿을 입력하라는 프롬프트가 표시되므로 시크릿이 셸 이력에 남지 않습니다:
+쓰기 작업을 하려면 쿼리 API 엔드포인트를 관리할 수 있는 역할(role)이 부여된 [API Key](/ko/products/cloud/features/admin-features/api/openapi)가 필요합니다. 브라우저 로그인(`clickhousectl cloud auth login`)으로는 읽기 전용 권한만 얻을 수 있습니다. 필요한 권한은 `clickhousectl cloud clickhouse query --help`에서 확인할 수 있습니다. 자격 증명은 다음 두 가지 방법 중 하나로 얻을 수 있습니다:
+
+* **유효 기간이 짧은 범위 제한 API 키(OAuth 사용):** `clickhousectl cloud auth login`으로 로그인하고 아래 안내에 따라 조직을 고정한 다음, 다음 명령으로 브라우저 승인을 거치는 쓰기 액세스를 요청하세요:
+
+  ```bash
+  clickhousectl cloud access request --purpose "Upload CSV data"
+  ```
+
+* **기존 API Key:** `clickhousectl cloud auth login --interactive`로 로그인하세요. 키와 시크릿을 입력하라는 프롬프트가 표시되므로 시크릿이 셸 이력에 남지 않습니다:
+
+  ```bash
+  clickhousectl cloud auth login --interactive
+  ```
+
+  또는 `--api-key`와 `--api-secret`을 전달하거나 `CLICKHOUSE_CLOUD_API_KEY` 및 `CLICKHOUSE_CLOUD_API_SECRET` 환경 변수를 설정할 수도 있습니다(코딩 에이전트와 스크립트에는 이 방법을 권장합니다).
+
+로그인하면 자격 증명을 검증한 후 해당 아이덴티티를 출력합니다. 현재 활성화된 자격 증명은 언제든지 `clickhousectl cloud auth whoami`로 확인할 수 있습니다.
+
+모든 Cloud 명령에는 조직이 필요합니다. 자격 증명으로 조회할 수 있는 조직이 하나뿐이더라도 `clickhousectl`은 조직을 자동으로 감지하지 않습니다. 조직 목록을 확인하고 이 프로젝트에 사용할 조직 하나를 고정하세요:
 
 ```bash
-clickhousectl cloud auth login --interactive
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
 ```
 
-또는 `--api-key`와 `--api-secret`을 전달하거나 `CLICKHOUSE_CLOUD_API_KEY` 및 `CLICKHOUSE_CLOUD_API_SECRET` 환경 변수를 설정할 수도 있습니다. 코딩 에이전트나 스크립트에서는 환경 변수를 사용해야 합니다. 로그인하면 키를 검증한 후 해당 키의 아이덴티티를 출력합니다. 현재 활성화된 자격 증명은 언제든지 `clickhousectl cloud auth whoami`로 확인할 수 있습니다. 둘 이상의 조직에 속해 있는 경우 이 가이드의 모든 `cloud clickhouse` 명령에 `--org-id <org-id>`(또는 `--org-name <name>`)를 추가하세요.
+이후 이 디렉터리에서 실행하는 명령은 고정된 조직을 사용합니다(stdout이나 JSON 출력은 그대로 두고 stderr에 간단한 안내 메시지를 출력합니다). 조직을 고정하는 대신 명령마다 `--org <org-id-or-name>`을 전달할 수도 있습니다.
 
 ## 서비스 선택 {#pick-a-service}
 
 이 가이드는 이미 서비스가 있다고 가정합니다. 없다면 CLI로 서비스를 생성하는 방법을 설명하는 [Cloud 빠른 시작](/ko/get-started/setup/cloud)을 참조하십시오. 이름으로 서비스의 ID를 조회합니다:
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-service --json | jq -r .id)
 ```
 
-유휴 상태의 서비스는 첫 번째 쿼리가 들어오면 자동으로 깨어나지만, 중지된 서비스는 그렇지 않습니다. 중지된 서비스는 `clickhousectl cloud clickhouse start "$CH_ID"`로 시작한 다음, `clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state`의 결과가 `running`으로 표시될 때까지 기다리십시오.
+유휴 상태의 서비스는 첫 번째 쿼리가 들어오면 자동으로 깨어나지만, 중지된 서비스는 그렇지 않습니다. 중지된 서비스는 `clickhousectl cloud clickhouse start --clickhouse "$CH_ID" --wait`로 시작하십시오.
 
 ## 파일 준비하기 {#prepare-the-file}
 
@@ -52,7 +71,7 @@ user_id,url,visited_at,duration_ms
 콘솔 마법사가 각 소스 필드의 추론된 유형을 보여주는 것과 같이, CLI에서는 파일 샘플을 인라인으로 포함한 [`format`](/ko/reference/functions/table-functions/format) 테이블 함수에 `DESCRIBE`를 실행하여 동일한 결과를 얻을 수 있습니다:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format PrettyCompact \
   --query "DESCRIBE format(CSVWithNames, '$(head -n 3 data.csv)')"
 ```
 
@@ -75,7 +94,7 @@ Binding the authenticated API key to the Query API endpoint for service 'my-serv
 마법사의 &quot;Configure table&quot; 단계에서 제공하는 모든 기능, 즉 추론된 유형, nullable 여부, 기본값, 제외할 필드, 테이블 엔진, sorting key, 파티셔닝, primary key 표현식 조정은 여기서 단순한 [`CREATE TABLE`](/ko/reference/statements/create/table) 문에 해당합니다. 예를 들어 추론된 유형을 더 엄격하게 지정하고 sorting key를 선택하려면 다음과 같이 작성합니다:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "CREATE TABLE default.website_visits (
     user_id UInt32,
     url String,
@@ -93,7 +112,7 @@ clickhousectl cloud clickhouse query "$CH_ID" \
 
 ```bash
 printf 'INSERT INTO default.website_visits FORMAT CSVWithNames\n' | cat - data.csv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud clickhouse query --clickhouse "$CH_ID"
 ```
 
 이 명령은 `OK`를 출력합니다.
@@ -104,7 +123,7 @@ printf 'INSERT INTO default.website_visits FORMAT CSVWithNames\n' | cat - data.c
   `--query`로 `INSERT`를 전달하면서 파일을 stdin으로 리디렉션하거나 파이프로 넘기는 방식(`--query "INSERT ..." < data.csv`)은 동작하지 않습니다. `--query`는 stdin을 읽지 않으므로 데이터가 어디로도 전달되지 않습니다. CLI는 아무것도 삽입하지 않은 채 조용히 넘어가는 대신 이 조합 자체를 거부합니다. 즉, 종료 코드 `2`로 종료하고, 아무것도 전송하지 않으며, 다음을 출력합니다:
 
   ```text
-  error: --query cannot be combined with SQL or data on stdin. The Query API sends one request body, so redirected data is never read. Pipe the statement and its data together on stdin instead: printf 'INSERT INTO t FORMAT CSV\n' | cat - data.csv | clickhousectl cloud clickhouse query <service-id>. Or read a whole statement from stdin with --queries-file -.
+  error: --query cannot be combined with SQL or data on stdin. The Query API sends one request body, so redirected data is never read. Pipe the statement and its data together on stdin instead: printf 'INSERT INTO t FORMAT CSV\n' | cat - data.csv | clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME>. Or read a whole statement from stdin with --queries-file -.
   ```
 
   위 예시처럼 쿼리와 데이터는 항상 하나의 스트림으로 묶어 stdin을 통해 전송하십시오. 실제로 데이터를 담고 있는 stdin만 `--query`와 충돌하므로, stdin이 터미널이 아닌 스크립트나 파이프라인에서 `--query`를 단독으로 사용하는 것은 여전히 정상 동작합니다.
@@ -113,7 +132,7 @@ printf 'INSERT INTO default.website_visits FORMAT CSVWithNames\n' | cat - data.c
 행이 정상적으로 저장되었는지 확인하십시오:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT count() FROM default.website_visits"
 ```
 
@@ -122,7 +141,7 @@ clickhousectl cloud clickhouse query "$CH_ID" --json \
 ```
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format PrettyCompact \
   --query "SELECT * FROM default.website_visits ORDER BY visited_at"
 ```
 
@@ -142,7 +161,7 @@ clickhousectl cloud clickhouse query "$CH_ID" --format PrettyCompact \
 
 ```bash
 clickhousectl local use latest
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "INSERT INTO default.website_visits FROM INFILE 'data.csv' FORMAT CSVWithNames"
 ```
 
@@ -154,7 +173,7 @@ clickhousectl cloud clickhouse client "$CH_ID" \
 
 ```bash
 printf 'INSERT INTO default.website_visits FORMAT TabSeparatedWithNames\n' | cat - data.tsv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud clickhouse query --clickhouse "$CH_ID"
 ```
 
 ## 정리 {#cleanup}
@@ -162,6 +181,6 @@ printf 'INSERT INTO default.website_visits FORMAT TabSeparatedWithNames\n' | cat
 테스트 목적으로 실행한 것이라면, 테이블을 삭제하여 가져온 데이터를 제거하십시오:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "DROP TABLE default.website_visits"
 ```

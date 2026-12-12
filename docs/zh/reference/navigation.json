@@ -869,6 +869,7 @@
           ]
         },
         "zh/reference/formats/CapnProto",
+        "zh/reference/formats/Chart",
         {
           "expanded": false,
           "group": "CustomSeparated",
@@ -937,6 +938,7 @@
         "zh/reference/formats/ODBCDriver2",
         "zh/reference/formats/ORC",
         "zh/reference/formats/One",
+        "zh/reference/formats/PCAP",
         {
           "expanded": false,
           "group": "Parquet",

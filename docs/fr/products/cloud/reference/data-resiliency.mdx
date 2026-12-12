@@ -69,15 +69,14 @@ Cette section fournit également le statut de réussite ou d&#39;échec de chaqu
 
 La durée des sauvegardes et des restaurations varie considérablement selon la taille des données, la complexité du schéma et le nombre de tables. Les chiffres ci-dessous sont issus de tests internes et ne constituent pas des engagements de performance.
 
-Lors de nos tests, une sauvegarde d’environ 1 To a pris entre 10 et 15 minutes, tandis qu’une sauvegarde de 20 To a pris environ une heure. Les jeux de données plus volumineux nécessitent proportionnellement plus de temps, et les sauvegardes de plusieurs centaines de To ou plus peuvent prendre de nombreuses heures, même si des économies d’échelle permettent de réduire les durées pour les volumes plus importants.
+Lors de nos tests, une sauvegarde d’environ 1 To a pris entre 10 et 15 minutes, tandis qu’une sauvegarde de 20 To a pris environ une heure. Les jeux de données plus volumineux nécessitent proportionnellement plus de temps, et les sauvegardes de plusieurs centaines de To ou plus peuvent prendre de nombreuses heures, même si des économies d’échelle permettent de réduire les durées pour les volumes plus importants.
 
 Les restaurations sont généralement plus lentes que les sauvegardes équivalentes, en particulier lorsqu’elles incluent une longue chaîne de sauvegardes incrémentielles, car la sauvegarde complète et toutes les sauvegardes incrémentielles ultérieures de la chaîne doivent être appliquées. La restauration d’un très grand service peut prendre plus d’une journée.
 
 Comme les durées dépendent fortement de vos données, de votre schéma et de votre configuration de sauvegarde, nous vous recommandons vivement de tester une restauration avec vos propres données avant de vous appuyer sur un objectif de temps de récupération.
 
 <Note>
-  Il n’existe actuellement AUCUNE prise en charge du basculement automatique entre 2 instances ClickHouse Cloud, qu’elles se trouvent dans la même région ou dans des régions différentes.
-  Il n’existe actuellement AUCUNE synchronisation automatique des données entre différents services ClickHouse Cloud dans la même région ou dans des régions différentes, c.-à-d. une réplication active-active.
+  Les services ClickHouse Cloud standard ne prennent pas en charge le basculement automatique entre deux services, qu’ils se trouvent dans la même région ou dans des régions différentes, ni la synchronisation active-active des données. La [réplication interrégionale](/fr/products/cloud/features/infrastructure/cross-region-replication), disponible en aperçu privé sur AWS, réplique de manière synchrone un service éligible vers une seconde région et prend en charge le basculement manuel.
 </Note>
 
 <div id="recovery-process">
@@ -113,12 +112,14 @@ Pour restaurer à partir d’une sauvegarde existante
 
 Vous pouvez [exporter des sauvegardes](/fr/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account) vers un bucket de stockage chez votre propre fournisseur cloud.
 Si vous craignez des défaillances régionales, nous vous recommandons d&#39;exporter les sauvegardes vers une autre région.
-Gardez à l&#39;esprit que des frais de transfert de données inter-régions s&#39;appliqueront.
+Gardez à l&#39;esprit que des frais de transfert de données interrégionaux s&#39;appliqueront.
 
 Si la région principale devient indisponible, la sauvegarde située dans une autre région peut être restaurée sur un nouveau service dans une autre région.
 
+Pour les services AWS éligibles dont les objectifs de récupération ne peuvent pas être atteints au moyen d&#39;une sauvegarde et d&#39;une restauration, la [réplication interrégionale](/fr/products/cloud/features/infrastructure/cross-region-replication) assure une réplication synchrone de type actif-passif vers une seconde région et prend en charge le basculement manuel.
+
 Une fois la sauvegarde restaurée sur un autre service, vous devrez vous assurer que toute configuration DNS, de load balancer ou de chaîne de connexion est mise à jour pour pointer vers le nouveau service.
-Cela peut impliquer :
+Cela peut impliquer :
 
 * La mise à jour des variables d&#39;environnement ou des secrets
 * Le redémarrage des services applicatifs pour établir de nouvelles connexions
@@ -142,3 +143,4 @@ Cette option entraîne naturellement un coût plus élevé, car elle implique l�
 
 Avec cette option, vous utilisez la réplication native du stockage d’objet de votre fournisseur de services cloud pour copier les données.
 Par exemple, avec BYOB, vous pouvez exporter la sauvegarde vers un bucket de stockage dont vous êtes propriétaire dans la région principale, puis la répliquer vers une autre région à l’aide de la [réplication interrégionale AWS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html).
+Cela protège les objets de sauvegarde exportés, mais ne réplique pas le service ClickHouse Cloud en cours d’exécution. Pour les services AWS éligibles, consultez la page [réplication interrégionale](/fr/products/cloud/features/infrastructure/cross-region-replication) afin de répliquer de manière synchrone les données du service.

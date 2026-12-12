@@ -524,6 +524,7 @@ Les fonctionnalités suivantes sont disponibles :
 | `persistent_watches`   | Prise en charge de `addWatch` de ZooKeeper avec des watches `PERSISTENT`, ainsi que de `removeWatches` et `removeAllWatches`                                                                | `1`        |
 | `create_with_stats`    | Prise en charge de `create` de ZooKeeper renvoyant le `Stat` du nœud créé (la requête `Create2`)                                                                                            | `0`        |
 | `create_ttl`           | Prise en charge de `create` de ZooKeeper avec des nœuds `PERSISTENT_WITH_TTL`. Les nœuds TTL ne peuvent pas avoir d&#39;enfants.                                                            | `0`        |
+| `pipelined_requests`   | Prise en charge de la requête `EnablePipelinedRequests`, qui permet au client d&#39;envoyer plusieurs requêtes en file d’attente en une seule écriture sur le socket                        | `1`        |
 
 <Note>
   Certains feature flags sont activés par défaut à partir de la version 25.7.

@@ -90,15 +90,7 @@ ClickPipe は変更ストリームを読み取るためにカーソルを使用�
 
 ### MongoDB ClickPipe は PrivateLink をサポートしていますか？ {#privatelink-support}
 
-AWS 上の MongoDB (および DocumentDB) クラスターに対してのみ、PrivateLink をサポートしています。
-
-単一ノードのリレーショナルデータベースとは異なり、MongoDB クライアントでは、設定された `ReadPreference` に従うために、Replica Set の検出が正常に完了している必要があります。そのため、MongoDB クライアントが Replica Set 接続を正常に確立し、接続先ノードがダウンした場合に別のノードへ切り替えられるよう、クラスター内のすべてのノードに対して PrivateLink を設定する必要があります。
-
-クラスター内の単一ノードに接続したい場合は、ClickPipes の設定時に接続文字列に `/?directConnection=true` を指定することで、Replica Set の検出をスキップできます。この場合の PrivateLink の設定は、単一ノードのリレーショナルデータベースの場合と同様で、PrivateLink を利用する最も簡単な方法です。
-
-Replica Set 接続の場合、MongoDB 向け PrivateLink は VPC リソース または VPC エンドポイントサービス のいずれかで設定できます。VPC リソースを使用する場合は、`GROUP` リソース構成に加えて、クラスター内の各ノードごとに `CHILD` リソース構成を作成する必要があります。VPC エンドポイントサービスを使用する場合は、クラスター内の各ノードごとに個別の Endpoint Service (および個別の NLB) を作成する必要があります。
-
-詳細については、[AWS PrivateLink](/ja/integrations/clickpipes/networking/aws-privatelink) のドキュメントを参照してください。サポートが必要な場合は、ClickHouse Support までお問い合わせください。
+はい、AWS 上でホストされている MongoDB クラスター (MongoDB Atlas、Amazon DocumentDB、AWS 上のセルフホスト MongoDB) であればサポートしています。手順については、[MongoDB ClickPipes 向け AWS PrivateLink セットアップガイド](/ja/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes)を参照してください。
 
 ### `_peerdb_raw_mirror_*` テーブルが肥大化するのはなぜですか？また、そのサイズを抑えるにはどうすればよいですか？ {#raw-mirror-table-retention}
 

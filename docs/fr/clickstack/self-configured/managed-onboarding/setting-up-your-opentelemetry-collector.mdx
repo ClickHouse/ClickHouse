@@ -27,12 +27,20 @@ Installez les ClickHouse agent skills officielles avant d&#39;utiliser l&#39;ass
 npx skills add clickhouse/agent-skills
 ```
 
+Si vous disposez déjà de [`clickhousectl`](/fr/concepts/features/interfaces/cli), vous pouvez plutôt installer ces mêmes compétences dans les agents de code qu&#39;il détecte :
+
+```bash
+clickhousectl skills --detected-only
+```
+
+Pour cibler un seul agent, passez `--agent` (par exemple, `--agent claude`). Ajoutez `--global` pour effectuer l&#39;installation dans votre répertoire personnel plutôt que dans le projet courant.
+
 <AgentPrompt
   prompt="Utilise la compétence clickstack-otel-collector pour connecter un collecteur OpenTelemetry à mon service Self-managed ClickHouse Observability."
   description="Votre agent configurera pour vous le collecteur OpenTelemetry ClickStack. Compatible avec Claude Code, Cursor, Codex et d'autres agents de code."
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "Installer clickhousectl s'il est absent et l'authentifier (une clé API ClickHouse Cloud vous sera demandée : collez-la dans le chat ou exécutez vous-même la commande de connexion).",
+  "Installer clickhousectl s'il est absent et vérifier qu'il est authentifié avec une clé API (la connexion via le navigateur est en lecture seule et ne permet pas de créer l'utilisateur d'ingestion). Si ce n'est pas le cas, vous demander d'approuver une clé à portée limitée et de courte durée avec clickhousectl cloud access request, ou d'exécuter vous-même clickhousectl cloud auth login --interactive dans un terminal séparé, depuis le même répertoire de projet (les identifiants sont enregistrés dans .clickhouse/credentials.json). Ne collez jamais le secret de la clé API dans le chat.",
   "Vous demander l'identifiant ou le nom du service ClickHouse Cloud cible, puis récupérer son point de terminaison HTTPS.",
   "Créer un utilisateur SQL hyperdx_ingest sur le service (avec un mot de passe robuste généré automatiquement ou celui que vous fournissez).",
   "Exécuter localement dans Docker le collecteur OpenTelemetry ClickStack, configuré pour pointer vers votre service.",

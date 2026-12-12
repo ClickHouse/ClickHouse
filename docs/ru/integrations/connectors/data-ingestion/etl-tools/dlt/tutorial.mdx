@@ -185,10 +185,10 @@ import ConnectionDetails from '/snippets/ru/_gather_your_details_http.mdx';
   </Step>
 
   <Step title="Проверьте данные в ClickHouse" id="7-verify-the-data">
-    Проверить загруженные данные можно в веб-интерфейсе или с помощью CLI [`clickhousectl`](/ru/concepts/features/connect-to-clickhouse/native-tools/clickhousectl). Пройдите аутентификацию один раз командой `clickhousectl cloud auth login`, а затем выведите список таблиц:
+    Проверить загруженные данные можно в веб-интерфейсе или с помощью CLI [`clickhousectl`](/ru/concepts/features/connect-to-clickhouse/native-tools/clickhousectl). Пройдите аутентификацию один раз командой `clickhousectl cloud auth login`, выберите свою организацию командой `clickhousectl cloud use --org <org-id-or-name>` (узнать её можно с помощью `clickhousectl cloud org list`), а затем выведите список таблиц:
 
     ```bash
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SHOW TABLES FROM dlt"
     ```
 
     ```response
@@ -208,9 +208,9 @@ import ConnectionDetails from '/snippets/ru/_gather_your_details_http.mdx';
     Проверьте статус загрузок и количество строк:
 
     ```bash
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
     ```
 
     Значение `status`, равное `0`, означает, что загрузка завершилась успешно.

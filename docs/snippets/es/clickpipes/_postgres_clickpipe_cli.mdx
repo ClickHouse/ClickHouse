@@ -2,7 +2,7 @@
 title: CLI de ClickPipes para Postgres
 ---
 
-Esta página explica cómo crear un ClickPipe de CDC de Postgres, monitorizarlo hasta que empiece a replicar y verificar los datos en ClickHouse, todo desde la línea de comandos con [clickhousectl](/es/concepts/features/interfaces/cli). Salvo el inicio de sesión opcional con `--interactive`, los comandos no son interactivos. `clickhousectl` devuelve JSON con `--json`, y también lo hace automáticamente cuando detecta un agente de programación; pase `--format` a `cloud clickhouse query` para obtener los valores sin formato.
+Esta página explica cómo crear un ClickPipe de CDC de Postgres, monitorizarlo hasta que empiece a replicar y verificar los datos en ClickHouse, todo desde la línea de comandos con [clickhousectl](/es/concepts/features/interfaces/cli). Salvo la aprobación en el navegador (`cloud auth login` / `cloud access request`) y el inicio de sesión opcional con `--interactive`, los comandos no son interactivos. `clickhousectl` devuelve JSON con `--json`, y también lo hace automáticamente cuando detecta un agente de programación; pase `--format` a `cloud clickhouse query` para obtener los valores sin formato.
 
 ## Requisitos previos {#cli-prerequisites}
 
@@ -16,20 +16,33 @@ El script instala `~/.local/bin/clickhousectl` y un alias `chctl`. Asegúrate de
 
 También necesitas `jq` y `psql` para el paso de verificación.
 
-Las operaciones de escritura (crear, eliminar) requieren una [clave de API](/es/products/cloud/features/admin-features/api/openapi); el inicio de sesión con OAuth (`clickhousectl cloud auth login` sin indicadores) es de solo lectura. Inicia sesión con tu clave; `--interactive` te pide la clave y el secreto, lo que evita que el secreto quede guardado en el historial de tu shell:
+Las operaciones de escritura (crear, eliminar) requieren una [clave de API](/es/products/cloud/features/admin-features/api/openapi); el inicio de sesión con OAuth (`clickhousectl cloud auth login` sin indicadores) es de solo lectura. Inicia sesión con una clave de API mediante `--interactive` (te pide la clave y el secreto, lo que evita que el secreto quede guardado en el historial de tu shell):
 
 ```bash
 clickhousectl cloud auth login --interactive
 ```
 
-O bien pasa la clave y el secreto a `clickhousectl cloud auth login` con `--api-key` y `--api-secret`, o define las variables de entorno `CLICKHOUSE_CLOUD_API_KEY` y `CLICKHOUSE_CLOUD_API_SECRET`. El inicio de sesión verifica las credenciales y muestra la identidad; `clickhousectl cloud auth whoami` permite volver a comprobarla más adelante. Si perteneces a más de una organización, añade `--org-id <id>` (o `--org-name <name>`) a cada comando.
+O bien pasa la clave y el secreto a `clickhousectl cloud auth login` con `--api-key` y `--api-secret`, o define las variables de entorno `CLICKHOUSE_CLOUD_API_KEY` y `CLICKHOUSE_CLOUD_API_SECRET`. El inicio de sesión verifica las credenciales y muestra la identidad; `clickhousectl cloud auth whoami` permite volver a comprobarla más adelante.
+
+Los comandos de Cloud nunca detectan automáticamente una organización, aunque tus credenciales solo tengan acceso a una. Enumera tus organizaciones y fija una para el proyecto actual (o bien pasa `--org <org-id-or-name>` en cada comando):
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
+```
+
+Como alternativa, después de iniciar sesión con OAuth (`clickhousectl cloud auth login`) y fijar una organización con `cloud use --org`, puedes solicitar una API key con alcance específico de corta duración y aprobada desde el navegador, sin tener que gestionar un secreto de larga duración:
+
+```bash
+clickhousectl cloud access request --purpose "Create Postgres CDC ClickPipe"
+```
 
 Tu base de datos Postgres de origen debe prepararse antes para CDC: replicación lógica habilitada, un usuario de replicación y las direcciones IP de ClickPipes permitidas en tu firewall. Sigue la guía de configuración correspondiente a tu proveedor; por ejemplo, [Amazon RDS](/es/integrations/clickpipes/postgres/source/rds), [Supabase](/es/integrations/clickpipes/postgres/source/supabase), [Neon](/es/integrations/clickpipes/postgres/source/neon-postgres) o la [guía genérica de origen Postgres](/es/integrations/clickpipes/postgres/source/generic) para despliegues autogestionados y otros proveedores. Conéctate directamente al host de Postgres: los proxies y poolers como PgBouncer, RDS Proxy y Supabase Pooler no son compatibles con CDC.
 
 También necesitas un servicio de ClickHouse Cloud de destino en ejecución. Obtén su ID con `clickhousectl cloud clickhouse list --json` o crea uno siguiendo el [inicio rápido de Cloud](/es/get-started/setup/cloud):
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-service --json | jq -r .id)
 ```
 
 Recopile en variables los datos de conexión del origen obtenidos en el paso de requisitos previos. Este tutorial replica una única tabla, `public.orders`; sustituya ese nombre, y todas las referencias posteriores a él (incluidos los nombres de columna en los pasos de verificación), por los de su propia tabla:
@@ -47,7 +60,8 @@ PG_PASSWORD='<your-password>'
 Cree la canalización en el servicio de destino y guarde la respuesta:
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -111,7 +125,8 @@ Notas:
 `--table-mapping` solo cambia el nombre. Para las opciones por tabla que definen la estructura de la tabla de destino, pase la correspondencia como un objeto JSON con `--table-mapping-json`, que toma tal cual el objeto de correspondencia de tablas de la API. `sourceSchemaName`, `sourceTable` y `targetTable` son obligatorios; `excludedColumns`, `sortingKeys`, `useCustomSortingKey`, `partitionByExpr`, `partitionKey` y `tableEngine` son opcionales. Ambos indicadores se pueden repetir y combinar en un mismo comando:
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -127,7 +142,7 @@ clickhousectl cloud clickpipe create postgres "$CH_ID" \
 Esa correspondencia deja `ssn` completamente fuera del destino y ordena `customers` por `(created_at, customer_id)` en lugar de por la primary key del origen:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "SHOW CREATE TABLE customers" --format TSVRaw
 ```
 
@@ -162,7 +177,7 @@ Los ajustes de replicación son indicadores que solo se especifican en el moment
 Una canalización de CDC de Postgres conserva su configuración en la propia canalización, así que puedes consultarla con `clickpipe get`:
 
 ```bash
-clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json \
+clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json \
   | jq .source.postgres.settings
 ```
 
@@ -196,7 +211,7 @@ Un rol personalizado también necesita `READ ON S3`, que ClickPipes usa internam
 
 ### TLS de origen y autoridades de certificación {#source-tls}
 
-TLS y la verificación de certificados están habilitados de forma predeterminada, y un origen cuya cadena de certificados sea de confianza pública no necesita indicadores adicionales. Si el origen presenta un certificado firmado por una CA que no es de confianza pública —lo que incluye [ClickHouse Managed Postgres](/es/products/managed-postgres/overview)—, la comprobación de la conexión falla antes de crear el pipe y el error indica el nombre del indicador que lo soluciona:
+TLS y la verificación de certificados están habilitados de forma predeterminada, y un origen cuya cadena de certificados sea de confianza pública no necesita indicadores adicionales. Si el origen presenta un certificado firmado por una CA que no es de confianza pública —lo que incluye [ClickHouse Managed Postgres](/es/products/managed-postgres/overview)—, la comprobación de la conexión falla antes de crear la canalización y el error indica el nombre del indicador que lo soluciona:
 
 ```text
 Error: BAD_REQUEST: failed to establish connection: failed to connect to `user=postgres database=postgres`: 203.0.113.10:5432 (postgres.example.com): failed to write startup message: write failed: tls: failed to verify certificate: x509: certificate signed by unknown authority
@@ -207,7 +222,7 @@ Hint: The source certificate chain is not publicly trusted. For a private or sel
 Pase el paquete de CA del origen en formato PEM con `--ca-certificate`. En el caso de ClickHouse Managed Postgres, `clickhousectl` obtiene el paquete automáticamente:
 
 ```bash
-clickhousectl cloud postgres certs get <postgres-service-id> --output pg-ca.pem
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output pg-ca.pem
 ```
 
 Después, vuelve a ejecutar el comando de creación añadiendo `--ca-certificate pg-ca.pem`.
@@ -216,11 +231,11 @@ Si, por el contrario, el certificado es válido pero se emitió para un nombre d
 
 ## Espere a que la canalización alcance el estado Running {#wait-for-running}
 
-La canalización pasa por `Provisioning`, `Setup` y (en el caso de tablas grandes) `Snapshot` antes de llegar a `Running`; la primera canalización de un servicio puede tardar varios minutos. `Failed` e `InternalError` son estados terminales:
+La canalización pasa por `Provisioning`, `Setup` y (en el caso de tablas grandes) `Snapshot` antes de llegar a `Running`; la primera canalización de un servicio puede tardar varios minutos. `Failed` e `InternalError` son estados terminales. (Si pasa `--wait` a `create`, el comando termina en cuanto la canalización entra en `Snapshot`, `Running` o `Completed`; por tanto, si desea que la carga inicial finalice antes de consultar las filas, sondee `clickpipe get` hasta que el estado sea `Running`).
 
 ```bash
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in
     Running) break ;;
     Failed|InternalError) echo "ClickPipe entered terminal state: $STATE" >&2; break ;;
@@ -229,12 +244,12 @@ while :; do
 done
 ```
 
-## Comprobar el estado del pipe {#check-pipe-status}
+## Comprobar el estado de la canalización {#check-pipe-status}
 
-`clickpipe list` muestra todos los pipes del servicio; `clickpipe get` devuelve un único pipe con su configuración completa:
+`clickpipe list` muestra todas las canalizaciones del servicio; `clickpipe get` devuelve una única canalización con su configuración completa:
 
 ```bash
-clickhousectl cloud clickpipe list "$CH_ID" --json \
+clickhousectl cloud clickpipe list --clickhouse "$CH_ID" --json \
   | jq -r '.[] | [.id, .name, .state] | @tsv'
 ```
 
@@ -249,7 +264,7 @@ Consulte el servicio de destino directamente desde la CLI. En la primera llamada
 La tabla de destino es una `ReplacingMergeTree`, por lo que las actualizaciones y eliminaciones del origen llegan como nuevas versiones de las filas. Lea el estado actual con `FINAL` y excluya las filas eliminadas con `WHERE _peerdb_is_deleted = 0`:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT order_id, customer, amount FROM orders FINAL WHERE _peerdb_is_deleted = 0 ORDER BY order_id"
 ```
 
@@ -264,7 +279,7 @@ Binding the authenticated API key to the Query API endpoint for service 'my-serv
 {"order_id":5,"customer":"Eve","amount":250}
 ```
 
-Los cambios en el origen se replican de forma continua según el intervalo de sincronización: 60 segundos de forma predeterminada, o el valor que se haya asignado a `--sync-interval-seconds` al crearla. Inserta una fila en el origen y consulta periódicamente hasta que aparezca:
+Los cambios en el origen se replican de forma continua según el intervalo de sincronización: 60 segundos de forma predeterminada, o el valor que se haya asignado a `--sync-interval-seconds` al crearla. Inserta una fila en el origen y sondea hasta que aparezca:
 
 Pasa la contraseña mediante `PGPASSWORD` en lugar de un URI de conexión, así los caracteres especiales que contenga no necesitan escaparse:
 
@@ -272,7 +287,7 @@ Pasa la contraseña mediante `PGPASSWORD` en lugar de un URI de conexión, así 
 PGPASSWORD="$PG_PASSWORD" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USERNAME" -d "$PG_DATABASE" \
   -c "INSERT INTO orders (customer, amount) VALUES ('Frank', 12.34);"
 
-while [ "$(clickhousectl cloud clickhouse query "$CH_ID" --format TabSeparated \
+while [ "$(clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format TabSeparated \
   --query "SELECT count() FROM orders FINAL WHERE _peerdb_is_deleted = 0")" != "6" ]; do
   sleep 10
 done
@@ -280,33 +295,30 @@ done
 
 ## Administrar la canalización {#manage-the-pipe}
 
-El ciclo de vida de la canalización se administra con `clickhousectl cloud clickpipe stop`, `clickhousectl cloud clickpipe start` y `clickhousectl cloud clickpipe resync` (elimina y vuelve a tomar el snapshot de las tablas de destino); cada uno recibe los mismos argumentos `"$CH_ID" "$PIPE_ID"`.
+El ciclo de vida de la canalización se administra con `clickhousectl cloud clickpipe stop`, `clickhousectl cloud clickpipe start` y `clickhousectl cloud clickpipe resync` (elimina y vuelve a tomar el snapshot de las tablas de destino); cada uno recibe `--clickhouse "$CH_ID" --clickpipe "$PIPE_ID"`.
 
 Para modificar una canalización, primero páusala: una canalización de CDC de Postgres debe estar en estado `Paused` antes de actualizarla. `clickpipe update` recibe un archivo de parche JSON; los campos que omitas no se modifican. Por ejemplo, guarda `{"name":"orders-sync-v2"}` como `patch.json` y ejecuta:
 
 ```bash
-clickhousectl cloud clickpipe stop "$CH_ID" "$PIPE_ID" &&
-until [ "$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)" = "Paused" ]; do
-  sleep 10
-done
+clickhousectl cloud clickpipe stop --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --wait
 
 STATE=""
-clickhousectl cloud clickpipe update "$CH_ID" "$PIPE_ID" --file patch.json &&
+clickhousectl cloud clickpipe update --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --file patch.json &&
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in Paused|Running|Failed) break ;; esac
   sleep 10
 done
-[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start "$CH_ID" "$PIPE_ID"
+[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 El servicio puede reanudar la canalización como parte de una actualización correcta, y `start` sobre una canalización en ejecución termina con código 1 y el mensaje `ClickPipe is already running`, así que iníciala solo si sigue en estado `Paused`. Si la actualización falla, deja la canalización pausada hasta que hayas revisado el error. De los ajustes de CDC, solo `syncIntervalSeconds` y `pullBatchSize` pueden modificarse después de la creación; consulta la [referencia de configuración de ClickPipe](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md#update-a-pipe) para ver los campos que admite un parche, incluida la adición y eliminación de tablas.
 
-La capacidad de cómputo de CDC se define por servicio, no por canalización, y la comparten todas las canalizaciones de CDC de bases de datos del servicio. Consúltala y, a continuación, cambia la CPU o la memoria por réplica:
+La capacidad de cómputo de CDC se define por servicio, no por canalización, y la comparten todas las canalizaciones de CDC de bases de datos del servicio. Consúltala y, a continuación, cambia la CPU o la memoria por réplica (`--wait` bloquea la ejecución hasta que se aplique la nueva asignación):
 
 ```bash
-clickhousectl cloud clickpipe cdc-scaling get "$CH_ID"
-clickhousectl cloud clickpipe cdc-scaling update "$CH_ID" --cpu-millicores 4000 --memory-gb 16
+clickhousectl cloud clickpipe cdc-scaling get --clickhouse "$CH_ID"
+clickhousectl cloud clickpipe cdc-scaling update --clickhouse "$CH_ID" --cpu-millicores 4000 --memory-gb 16 --wait
 ```
 
 Si el origen solo es accesible a través de red privada, `clickhousectl cloud clickpipe reverse-private-endpoint` administra el endpoint de AWS PrivateLink o de Google Private Service Connect; indica como `--host` uno de los nombres DNS que devuelve al crear la canalización. Los orígenes Postgres con túnel SSH por ahora solo se admiten desde la UI: la CLI admite conexiones directas y reverse private endpoints, pero no permite configurar SSH tunneling. Consulta `clickhousectl cloud clickpipe --help` para ver la lista completa de subcomandos.
@@ -316,7 +328,7 @@ Si el origen solo es accesible a través de red privada, `clickhousectl cloud cl
 Al eliminar la canalización se detiene la replicación:
 
 ```bash
-clickhousectl cloud clickpipe delete "$CH_ID" "$PIPE_ID"
+clickhousectl cloud clickpipe delete --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 clickhousectl imprime una línea `ClickPipe ... deleted` con el nombre o el ID de la canalización. En modo JSON (con `--json`, o cuando lo ejecuta un agente de programación), muestra en su lugar el ID de la canalización:

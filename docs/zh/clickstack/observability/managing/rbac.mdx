@@ -3,34 +3,73 @@ slug: /clickstack/observability/managing/rbac
 title: '基于角色的访问控制（RBAC）'
 sidebarTitle: '基于角色的访问控制'
 toc_max_heading_level: 2
-description: '在 ClickHouse Observability 中配置基于角色的访问控制，管理团队对仪表盘、保存的搜索、数据源、告警等资源的权限。'
+description: '在 ClickHouse 可观测性 中配置基于角色的访问控制，管理团队对仪表盘、保存的搜索、数据源、告警等资源的权限。'
 doc_type: 'guide'
-keywords: ['ClickHouse Observability', 'rbac', '角色', '权限', '访问控制', '安全']
+keywords: ['ClickHouse 可观测性', 'rbac', '角色', '权限', '访问控制', '安全']
 ---
 
 import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 <BetaBadge label="Beta 版本" />
 
-ClickHouse Observability 提供基于角色的访问控制 (RBAC) ，您可以定义自定义角色，对[仪表盘](/zh/clickstack/observability/features/dashboards/overview)、[保存的搜索](/zh/clickstack/observability/features/search)、数据源、[告警](/zh/clickstack/observability/features/alerts)、Webhook 和笔记本设置细粒度权限。权限分为两个级别：一是资源级访问 (按资源类型设置为无权限、只读或管理) ；二是可选的细粒度规则，可按名称、标签或 ID 限制对单个资源的访问。该服务内置三个角色，您也可以根据团队需求创建自定义角色。
+ClickHouse 可观测性 提供基于角色的访问控制 (RBAC) ，您可以定义自定义角色，对[仪表盘](/zh/clickstack/observability/features/dashboards/overview)、[保存的搜索](/zh/clickstack/observability/features/search)、数据源、[告警](/zh/clickstack/observability/features/alerts)、Webhook 和笔记本设置细粒度权限。权限分为两个级别：一是资源级访问 (按资源类型设置为无权限、只读或管理) ；二是可选的细粒度规则，可按名称、标签或 ID 限制对单个资源的访问。该服务内置三个角色，您也可以根据团队需求创建自定义角色。
 
-## 用户访问权限前置条件 {#user-access-prerequisites}
+<Info>
+  本页同时适用于[全托管和自管理的 ClickHouse 可观测性](/zh/clickstack/observability/overview#compare-the-offerings)，二者均由 ClickHouse Cloud 托管 ClickStack 用户界面。自管理 可观测性 是指由您自行管理摄取和数据库配置，这与自行托管 ClickStack 开源版不同。
+</Info>
 
-该服务通过 ClickHouse Cloud 进行身份验证。用户必须属于您的 ClickHouse Cloud 组织，并拥有 Observability 服务的访问权限。有关组织成员管理，请参阅[管理云用户](/zh/products/cloud/guides/security/cloud-access-management/manage-cloud-users)。
+## Cloud 访问权限与 可观测性 角色 {#cloud-users-and-clickstack-users}
 
-Cloud SQL 控制台访问级别与 Observability 访问权限的对应关系如下：
+用户使用各自的 ClickHouse Cloud 账户登录。Cloud 访问权限与 可观测性 内部权限的用途有所不同：
 
-| Cloud SQL 控制台访问权限      | Observability 访问权限                                                      |
-| ---------------------- | ----------------------------------------------------------------------- |
-| **SQL 控制台管理员** (完全访问)  | 拥有该服务的完全访问权限。启用[告警](/zh/clickstack/observability/features/alerts)时必须具备此权限。 |
-| **SQL 控制台只读** (只读)     | 可查看可观测性数据并创建仪表盘。                                                        |
-| **无权限**                | 无法访问该服务。                                                                |
+|          | ClickHouse Cloud 控制台              | ClickHouse 可观测性                                                           |
+| -------- | --------------------------------- | ---------------------------------------------------------------------------------- |
+| **控制内容** | 组织成员身份、服务访问权限和数据库访问权限。            | 仪表盘、保存的搜索、数据源、告警、Webhook、笔记本和团队设置的权限。                                              |
+| **管理位置** | Cloud 控制台中的 **用户和角色**。可在此邀请和移除用户。 | **团队设置 → 成员与角色**。可在此分配 可观测性 角色并配置相应权限。                                    |
+| **作用范围** | 组织和服务。                            | 单个 可观测性 团队。全托管 可观测性 实例的各个服务共享同一个团队；自管理 可观测性 服务则拥有独立的团队。 |
 
-打开 **团队设置 → 成员与角色**，即可查看团队成员及其当前的 Observability 角色。点击 **Manage in Console** 可在 ClickHouse Cloud 中管理组织成员。
+### 用户访问权限前置条件 {#user-access-prerequisites}
+
+用户必须属于您的 ClickHouse Cloud 组织，并且拥有相关服务或可观测性实例的访问权限。有关组织成员管理，请参阅[管理云用户](/zh/products/cloud/guides/security/cloud-access-management/manage-cloud-users)。
+
+数据库访问权限与打开 UI 的权限相互独立。拥有服务访问权限但没有数据库访问权限的用户可以查看可观测性元数据，但无法查询底层数据。可观测性角色本身不授予数据库访问权限。
+
+打开 **团队设置 → 成员与角色**，即可查看团队成员及其可观测性角色。点击 **在控制台中管理**，即可在 ClickHouse Cloud 中管理组织成员。
+
+### 用户何时出现 {#when-users-appear}
+
+创建团队时，Cloud 组织中有权访问该团队对应服务或 可观测性 实例的用户会被自动添加。新加入的组织成员如果具备访问权限，也会被自动添加到相应的团队中。这些用户无需先打开 可观测性，管理员即可为其分配角色。
+
+在成员协调功能逐步推出期间，现有团队仍可能出现成员缺失或成员信息过时的情况。如果某个符合条件的用户未显示，请让该用户打开 可观测性，然后再次查看 **成员与角色**。如果成员信息仍未同步，请联系 [ClickHouse 支持团队](https://clickhouse.com/support/program)。
+
+### 初始角色与 Cloud 管理员 {#roles-are-separate}
+
+对于使用内置 可观测性 角色和[新用户默认角色](#default-new-user-role)的团队：
+
+* **团队中第一个打开 可观测性 的用户将成为该团队的管理员。** 对于全托管实例，从其任一服务打开 可观测性 均算在内。
+* **后续用户将获得团队的新用户默认角色**，除非管理员另行更改，否则该角色为 **成员**。
+* **Cloud 组织管理员不会自动成为 可观测性 管理员。** 在 可观测性 管理员进行更改之前，其 可观测性 角色可能一直是 成员。
+* **更改 Cloud 角色不会更新已有的 可观测性 角色**，更改 可观测性 角色也不会影响 Cloud 权限。
+
+角色仅在单个团队内生效。用户在某个团队中是管理员，并不意味着其在其他团队中也是管理员。
+
+如果您的 Cloud 管理员显示为 成员，需由现有的 可观测性 管理员打开 **团队设置 → 成员与角色**，点击每个用户旁边的 **编辑**，并为其分配 **管理员** 角色。如果已没有可联系的管理员，请联系 [ClickHouse 支持团队](https://clickhouse.com/support/program)。
+
+### 移除用户 {#removing-users}
+
+通过 Cloud 控制台[从 Cloud 组织中移除用户](/zh/products/cloud/guides/security/cloud-access-management/manage-cloud-users#remove-user)。用户被移除后将无法再登录 可观测性。组织成员的变更也会同步到 可观测性 团队成员中。
+
+对于已从 Cloud 组织中移除的用户，**成员与角色**中残留的过时条目不会授予其访问权限。如果已移除的用户仍出现在列表中，请联系支持团队。
+
+<Warning>
+  **保留另一位 可观测性 管理员**
+
+  从 Cloud 组织中移除 可观测性 管理员之前，请确保该团队中还有另一位可正常访问的用户拥有 **管理员** 角色。对于在本地分配了角色的团队，仅有 Cloud 管理员特权并不能替代 可观测性 管理员。
+</Warning>
 
 ## 内置角色 {#built-in-roles}
 
-该服务包含三个系统内置角色，这些角色不可编辑或删除。默认情况下，管理员角色会分配给团队创建者。
+该服务包含三个系统内置角色，这些角色不可编辑或删除。有关用户如何获得角色，请参阅 [初始角色与 Cloud 管理员](#roles-are-separate)。
 
 | 权限         | 管理员 |  成员 |  只读 |
 | ---------- | :-: | :-: | :-: |
@@ -51,7 +90,13 @@ Cloud SQL 控制台访问级别与 Observability 访问权限的对应关系如�
 
 ### 新用户默认角色 {#default-new-user-role}
 
-在 **团队设置** → **成员与角色** 中，通过角色列表下方的 **新用户默认角色**，选择为自动加入团队的用户分配的角色。如果未设置默认角色，新用户将被分配 **成员** 角色。
+在 **团队设置** → **成员与角色** 中，通过角色列表下方的 **新用户默认角色**，选择为自动加入团队的用户分配的角色。如果未设置默认角色，新用户将被分配 **成员** 角色。创建团队的第一个用户将获得 **管理员** 角色，详见[初始角色与 Cloud 管理员](#roles-are-separate)。
+
+默认角色在用户加入时生效，包括自动预配的情况。更改默认角色不会影响现有成员的角色；如需调整，请在 **成员与角色** 中逐个编辑。
+
+<Tip>
+  如果希望新用户初始仅拥有只读权限，请在添加更多用户之前将默认角色设为 **readonly**。之后，管理员可以再为个别用户提升权限。
+</Tip>
 
 ## 创建自定义角色 {#creating-a-role}
 

@@ -31,6 +31,7 @@
           "group": "Cloud",
           "pages": [
             "fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes",
+            "fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
             "fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-msk-clickpipes",
             "fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster",
             "fr/resources/support-center/knowledge-base/cloud-services/change-billing-email",
@@ -185,7 +186,8 @@
             "fr/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
             "fr/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
             "fr/resources/support-center/knowledge-base/queries-sql/softmax-udf",
-            "fr/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column"
+            "fr/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+            "fr/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator"
           ]
         },
         {

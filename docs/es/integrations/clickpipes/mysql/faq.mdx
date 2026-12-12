@@ -10,23 +10,17 @@ integration:
   - category: 'clickpipes'
 ---
 
-<div id="does-the-clickpipe-support-mariadb">
-  ### ¿El ClickPipe para MySQL es compatible con MariaDB?
-</div>
+### ¿El ClickPipe para MySQL es compatible con MariaDB? {#does-the-clickpipe-support-mariadb}
 
 Sí, el ClickPipe para MySQL es compatible con MariaDB 10.0 y versiones posteriores. Su configuración es muy similar a la de MySQL y utiliza replicación GTID de forma predeterminada.
 
-<div id="mariadb-partial-row-event-unsupported">
-  ### ¿Por qué falló mi pipe debido a un evento de filas parciales no compatible de MariaDB?
-</div>
+### ¿Por qué falló mi pipe debido a un evento de filas parciales no compatible de MariaDB? {#mariadb-partial-row-event-unsupported}
 
 MariaDB 12.3 y versiones posteriores pueden emitir un [evento de filas parciales](https://mariadb.com/docs/server/server-management/server-monitoring-logs/binary-log/row-binlog-events#partial_rows_log_event) en el binlog, que todavía no admitimos.
 
 Para recuperarte, resincroniza el pipe. Para reducir la probabilidad de que vuelva a ocurrir, también puedes aumentar la configuración `binlog_row_event_fragment_threshold` en el origen para que se fragmenten menos cambios de filas; mantenla por debajo de `max_allowed_packet`, ya que un único evento del binlog sin fragmentar que supere `max_allowed_packet` hará que falle el stream de replicación (consulta [¿Por qué falla mi pipe con un error de binlog de max&#95;allowed&#95;packet?](#binlog-event-exceeded-max-allowed-packet)).
 
-<div id="mariadb-compressed-column-unsupported">
-  ### ¿Por qué falló mi pipe con una columna COMPRESSED no admitida de MariaDB?
-</div>
+### ¿Por qué falló mi pipe con una columna COMPRESSED no admitida de MariaDB? {#mariadb-compressed-column-unsupported}
 
 Si tu pipe falla con un error similar a:
 
@@ -45,15 +39,11 @@ Para resolverlo:
   ```
 * vuelva a resincronizar la tabla o el pipe
 
-<div id="does-the-clickpipe-support-planetscale-vitess">
-  ### ¿El ClickPipe para MySQL es compatible con PlanetScale, Vitess o TiDB?
-</div>
+### ¿El ClickPipe para MySQL es compatible con PlanetScale, Vitess o TiDB? {#does-the-clickpipe-support-planetscale-vitess}
 
 No, no son compatibles con la API de binlog de MySQL.
 
-<div id="how-is-replication-managed">
-  ### ¿Cómo se gestiona la replicación?
-</div>
+### ¿Cómo se gestiona la replicación? {#how-is-replication-managed}
 
 Admitimos la replicación tanto con `GTID` como con `FilePos`. A diferencia de Postgres, no hay ningún slot para gestionar el offset. En su lugar, debe configurar su servidor MySQL con un período de retención del binlog suficiente. Si el offset que usamos en el binlog deja de ser válido *(por ejemplo, si el mirror permanece en pausa demasiado tiempo o si se produce una conmutación por error de la base de datos mientras se usa la replicación `FilePos`)*, tendrá que resincronizar el pipe. Asegúrese de optimizar las vistas materializadas que dependan de las tablas de destino, ya que las consultas ineficientes pueden ralentizar la ingestión y hacer que quede rezagada respecto al período de retención.
 
@@ -61,9 +51,7 @@ También es posible que una base de datos inactiva rote el archivo de registro s
 
 Al inicio de una carga inicial, registramos el offset del binlog desde el que debe comenzar. Este offset debe seguir siendo válido cuando termine la carga inicial para que CDC pueda avanzar. Si va a ingestar una gran cantidad de datos, asegúrese de configurar un período de retención del binlog adecuado. Mientras configura las tablas, puede acelerar la carga inicial configurando *Use a custom partitioning key for initial load* para las tablas grandes en la configuración avanzada, de modo que podamos cargar una sola tabla en paralelo.
 
-<div id="binlog-event-exceeded-max-allowed-packet">
-  ### ¿Por qué mi pipe falla con un error de binlog de max_allowed_packet?
-</div>
+### ¿Por qué mi pipe falla con un error de binlog de max_allowed_packet? {#binlog-event-exceeded-max-allowed-packet}
 
 Si tu pipe falla con un error similar a:
 
@@ -83,9 +71,7 @@ Esto suele deberse a filas que contienen valores `BLOB`, `TEXT` o `JSON` grandes
   Establécelo también en la configuración del servidor (por ejemplo, `my.cnf` o el grupo de parámetros de la BD) para que persista tras los reinicios.
 * **Si una sola fila supera 1G:** resincroniza el pipe.
 
-<div id="binlog-partial-json-unsupported">
-  ### ¿Por qué falla mi pipe debido a un error de binlog JSON parcial?
-</div>
+### ¿Por qué falla mi pipe debido a un error de binlog JSON parcial? {#binlog-partial-json-unsupported}
 
 Si tu pipe falla con un error similar a:
 
@@ -104,9 +90,7 @@ Para resolverlo:
   Bórrelo también de la configuración del servidor (por ejemplo, `my.cnf` o el grupo de parámetros de la BD) para que el cambio persista tras los reinicios.
 * **Resincronice el pipe** para que la replicación se reanude desde un offset limpio.
 
-<div id="secure-transport-required">
-  ### ¿Por qué falla mi pipe con un error de require_secure_transport?
-</div>
+### ¿Por qué falla mi pipe con un error de require_secure_transport? {#secure-transport-required}
 
 Si tu pipe falla con un error similar a:
 
@@ -124,43 +108,33 @@ Para resolverlo:
 
 La replicación se reanuda desde el punto en que se detuvo cuando la conexión se establece correctamente. Si el pipe estuvo fallando durante más tiempo que el período de retención del binlog (consulte [¿Cómo se administra la replicación?](#how-is-replication-managed)), deberá resincronizarlo.
 
-<div id="tls-certificate-validation-error">
-  ### ¿Por qué recibo un error de validación del certificado TLS al conectarme a MySQL?
-</div>
+### ¿Por qué recibo un error de validación del certificado TLS al conectarme a MySQL? {#tls-certificate-validation-error}
 
 Al conectarte a MySQL, es posible que encuentres errores de certificado como `x509: certificate is not valid for any names` o `x509: certificate signed by unknown authority`. Esto sucede porque ClickPipes habilita el cifrado TLS de forma predeterminada.
 
 Tienes varias opciones para resolver estos problemas:
 
-1. **Configura el campo TLS Host** - Cuando el hostname de tu conexión no coincide con el del certificado (algo habitual con AWS PrivateLink a través de Endpoint Service). Configura &quot;TLS Host (optional)&quot; para que coincida con el nombre común (CN) o el Subject Alternative Name (SAN) del certificado.
+1. **Configura el campo TLS Host** - Cuando el hostname de tu conexión no coincide con el del certificado (algo habitual con AWS PrivateLink a través de Endpoint Service). Configura &quot;TLS Host (optional)&quot; con un hostname incluido en la lista Subject Alternative Name (SAN) del certificado. El nombre común (CN) no se tiene en cuenta en esta comprobación.
 
 2. **Carga tu CA raíz** - Para servidores MySQL que usan autoridades de certificación internas o Google Cloud SQL con la configuración predeterminada de CA por instancia. Para obtener más información sobre cómo acceder a los certificados de Google Cloud SQL, consulta [esta sección](/es/integrations/clickpipes/mysql/source/gcp#download-root-ca-certificate-gcp-mysql).
 
 3. **Configura el certificado del servidor** - Actualiza el certificado SSL de tu servidor para que incluya todos los hostnames de conexión y use una autoridad de certificación de confianza.
 
-4. **Omite la verificación del certificado** - Para MySQL o MariaDB self-hosted, cuyas configuraciones predeterminadas aprovisionan un certificado autofirmado que no podemos validar ([MySQL](https://dev.mysql.com/doc/refman/8.4/en/creating-ssl-rsa-files-using-mysql.html#creating-ssl-rsa-files-using-mysql-automatic), [MariaDB](https://mariadb.com/kb/en/securing-connections-for-client-and-server/#enabling-tls-for-mariadb-server)). Confiar en este certificado cifra los datos en tránsito, pero conlleva el riesgo de suplantación del servidor. Recomendamos usar certificados correctamente firmados en entornos de producción, pero esta opción resulta útil para hacer pruebas en una instancia aislada o para conectarse a infraestructura heredada.
+4. **Omite la verificación de certificados** - Para MySQL o MariaDB self-hosted, cuyas configuraciones predeterminadas aprovisionan un certificado autofirmado que no podemos validar ([MySQL](https://dev.mysql.com/doc/refman/8.4/en/creating-ssl-rsa-files-using-mysql.html#creating-ssl-rsa-files-using-mysql-automatic), [MariaDB](https://mariadb.com/kb/en/securing-connections-for-client-and-server/#enabling-tls-for-mariadb-server)). Confiar en este certificado cifra los datos en tránsito, pero conlleva el riesgo de suplantación del servidor. Recomendamos usar certificados correctamente firmados en entornos de producción, pero esta opción resulta útil para hacer pruebas en una instancia aislada o para conectarse a infraestructura heredada.
 
-<div id="do-you-support-schema-changes">
-  ### ¿Se admiten cambios de esquema?
-</div>
+### ¿Se admiten cambios de esquema? {#do-you-support-schema-changes}
 
 Consulta la página [ClickPipes for MySQL: Schema Changes Propagation Support](/es/integrations/clickpipes/mysql/schema-changes) para obtener más información.
 
-<div id="support-on-delete-cascade">
-  ### ¿Se admite la replicación de eliminaciones en cascada de claves foráneas de MySQL `ON DELETE CASCADE`?
-</div>
+### ¿Se admite la replicación de eliminaciones en cascada de claves foráneas de MySQL `ON DELETE CASCADE`? {#support-on-delete-cascade}
 
 Debido a cómo MySQL [gestiona las eliminaciones en cascada](https://dev.mysql.com/doc/refman/8.0/en/innodb-and-mysql-replication.html), estas no se escriben en el binlog. Por lo tanto, ClickPipes (ni ninguna herramienta de CDC) no puede replicarlas. Esto puede dar lugar a datos inconsistentes. En su lugar, se recomienda usar triggers para implementar eliminaciones en cascada.
 
-<div id="replicate-table-dot">
-  ### ¿Por qué no puedo replicar mi tabla si su nombre contiene un punto?
-</div>
+### ¿Por qué no puedo replicar mi tabla si su nombre contiene un punto? {#replicate-table-dot}
 
 Actualmente, PeerDB tiene una limitación: no admite puntos en los identificadores de la tabla de origen, es decir, en el nombre del esquema o en el nombre de la tabla, para la replicación. Esto se debe a que PeerDB no puede distinguir qué parte corresponde al esquema y cuál a la tabla, ya que divide el identificador por el punto.
 Se está trabajando para permitir la introducción del esquema y la tabla por separado y así superar esta limitación.
 
-<div id="include-excluded-columns">
-  ### ¿Puedo incluir columnas que inicialmente excluí de la replicación?
-</div>
+### ¿Puedo incluir columnas que inicialmente excluí de la replicación? {#include-excluded-columns}
 
 Esto aún no se admite; una alternativa es [resincronizar la tabla](/es/integrations/clickpipes/mysql/table-resync) de la que quieres incluir columnas.

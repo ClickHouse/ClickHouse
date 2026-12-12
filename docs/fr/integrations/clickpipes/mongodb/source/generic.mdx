@@ -14,9 +14,7 @@ integration:
   Si vous utilisez MongoDB Atlas, consultez le guide dédié [ici](/fr/integrations/clickpipes/mongodb/source/atlas).
 </Info>
 
-<div id="enable-oplog-retention">
-  ## Activer la rétention de l’oplog
-</div>
+## Activer la rétention de l’oplog {#enable-oplog-retention}
 
 Une durée minimale de rétention de l’oplog de 24 heures est requise pour la réplication. Nous recommandons de définir la rétention de l’oplog sur 72 heures ou plus afin de garantir qu’il ne soit pas tronqué avant la fin du snapshot initial.
 
@@ -37,9 +35,7 @@ db.adminCommand({
 
 Pour plus d’informations sur la commande `replSetResizeOplog` et la rétention de l’oplog, consultez la [documentation MongoDB](https://www.mongodb.com/docs/manual/reference/command/replSetResizeOplog/).
 
-<div id="configure-database-user">
-  ## Configurer un utilisateur de base de données
-</div>
+## Configurer un utilisateur de base de données {#configure-database-user}
 
 Connectez-vous à votre instance MongoDB en tant qu’administrateur et exécutez la commande suivante pour créer un utilisateur MongoDB CDC ClickPipes :
 
@@ -55,9 +51,11 @@ db.getSiblingDB("admin").createUser({
   Veillez à remplacer `clickpipes_user` et `some_secure_password` par le username et le password de votre choix.
 </Note>
 
-<div id="whats-next">
-  ## Et ensuite ?
-</div>
+## (Facultatif) Accès privé via AWS PrivateLink {#aws-privatelink}
+
+Pour vous connecter à votre cluster MongoDB sur AWS via un réseau privé, vous pouvez utiliser AWS PrivateLink. Suivez le [guide de configuration d’AWS PrivateLink pour les ClickPipes MongoDB](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#documentdb-and-self-hosted) pour mettre en place la connexion.
+
+## Et ensuite ? {#whats-next}
 
 Vous pouvez maintenant [créer votre ClickPipe](/fr/integrations/clickpipes/mongodb/index) et commencer à ingérer des données depuis votre instance MongoDB vers ClickHouse Cloud.
 Veillez à noter les informations de connexion utilisées lors de la configuration de votre instance MongoDB, car vous en aurez besoin pendant le processus de création du ClickPipe.

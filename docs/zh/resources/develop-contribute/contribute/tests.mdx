@@ -572,6 +572,8 @@ Thread Fuzzer (请勿与 Thread Sanitizer 混淆) 是另一种模糊测试，可
 
 在所有构建中，我们还会使用定制版 libc，以确保不会调用任何“有害”的函数 (如已废弃、不安全或非线程安全的函数) ：一旦调用此类函数，程序就会终止。我们在 Linux 上静态链接的 libc (musl) 则根本不包含这些函数。
 
+借助同一个 libc，第三方库无法看到环境变量：`getenv` 和 `secure_getenv` 一律答复未设置任何变量，这样库就不会受到 ClickHouse 所不知晓的变量 (例如 proxy、配置文件或插件的位置、调试开关) 的左右。ClickHouse 自身的代码通过 `base/base/clickhouseGetEnv.h` 中的 `clickhouseGetEnv` 读取环境变量，代码风格检查则禁止使用 `getenv`。少数确实需要读取环境变量的第三方代码，会在 `contrib` 下的 CMake 文件中以 `clickhouse_allow_getenv` 进行标记。
+
 调试断言被广泛使用。
 
 在调试构建中，如果抛出带有“logical error”代码的异常 (这意味着存在 缺陷) ，程序会立即终止。

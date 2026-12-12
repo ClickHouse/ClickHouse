@@ -277,6 +277,9 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
 `disk`의 각 인수는 한 번만 지정할 수 있습니다. 단, 디스크가 목록으로 읽어 들이는 인수는 예외이며,
 `s3` 디스크의 `header`와 `access_header`, 그리고 `encrypted` 디스크의 `key`와 `key_hex`가 이에 해당합니다.
 
+인수 값은 작성된 그대로 사용됩니다. 서버 설정 파일의 치환(`include`, `from_env`, `from_zk`)은
+`disk`의 인수에서 지원되지 않으며, 이를 사용하는 정의는 거부됩니다.
+
 설정 파일 기반 구성과 SQL로 정의한 구성을 함께 사용하는 것도
 가능합니다:
 
@@ -684,7 +687,7 @@ SETTINGS disk = disk(
 
 #### 매개변수 {#native-gcs-storage-parameters}
 
-다음은 서버 구성에서 정의하는 디스크의 매개변수입니다. 사용자 SQL로 생성한 동적 `disk(...)` 정의에서도 동일한 매개변수를 사용할 수 있지만, 서버가 로컬 파일을 읽거나 서버 자신의 권한으로 동작하게 만드는 인증 정보 매개변수는 예외입니다. `service_account_key_file`은 무조건 거부되며(개인 키를 인라인으로 전달하려면 `service_account_key`를 사용하십시오), `from_env` 또는 `from_zk`를 통해 제공되는 인증 정보 매개변수도 마찬가지로 거부됩니다. 리터럴(Literal)로 지정한 `service_account_key`, 리터럴로 지정한 `google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token`, 그리고 `no_sign_request` 및 `use_environment_credentials = 0`은 허용됩니다. 이 중 어느 것도 포함하지 않는 정의는 Application Default Credentials로 폴백하며, 이 경우 서버의 아이덴티티가 사용될 수 있으므로 [`s3_allow_server_credentials_in_user_queries`](/ko/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 설정의 적용을 받습니다.
+다음은 서버 구성에서 정의하는 디스크의 매개변수입니다. 사용자 SQL로 생성한 동적 `disk(...)` 정의에서도 동일한 매개변수를 사용할 수 있지만, 서버가 로컬 파일을 읽거나 서버 자신의 권한으로 동작하게 만드는 인증 정보 매개변수는 예외입니다. `service_account_key_file`은 무조건 거부됩니다(개인 키를 인라인으로 전달하려면 `service_account_key`를 사용하십시오). `service_account_key`, `google_adc_client_id`·`google_adc_client_secret`·`google_adc_refresh_token` 세 매개변수의 조합, 그리고 `no_sign_request` 및 `use_environment_credentials = 0`은 허용됩니다. 이 중 어느 것도 포함하지 않는 정의는 Application Default Credentials로 폴백하며, 이 경우 서버의 아이덴티티가 사용될 수 있으므로 [`s3_allow_server_credentials_in_user_queries`](/ko/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 설정의 적용을 받습니다.
 
 | 매개변수                                                                           | 설명                                                                                                                                                                                                   | 기본값                                   |
 | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |

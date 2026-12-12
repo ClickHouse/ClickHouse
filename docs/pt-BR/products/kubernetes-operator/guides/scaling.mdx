@@ -29,7 +29,7 @@ spec:
 ```
 
 Ao aumentar a capacidade, o operador cria os novos StatefulSets por réplica, sincroniza o schema com as novas réplicas (consulte [Sincronização automática de schema](#automatic-schema-sync)) e só então permite que cada novo pod do Kubernetes fique pronto para receber tráfego de clientes.
-Ao reduzir a capacidade, ele remove os StatefulSets excedentes e limpa os registros inativos de réplica do banco de dados replicado deixados pelas réplicas removidas, exceto ao [escalonar para zero](#scaling-to-zero).
+Ao reduzir a capacidade, ele remove os StatefulSets excedentes e exclui os registros das réplicas removidas no Keeper — as entradas dos bancos de dados `Replicated` e as entradas das tabelas `ReplicatedMergeTree` nesses bancos de dados —, de modo que um aumento de capacidade posterior possa reutilizar os mesmos nomes de réplica, exceto ao [escalonar para zero](#scaling-to-zero). No caso de um shard removido, apenas as entradas dos bancos de dados são excluídas.
 
 ## Escalonamento de shards {#scaling-shards}
 
@@ -60,7 +60,10 @@ Quando `spec.settings.enableDatabaseSync` é `true` (o padrão), o operador mant
 
 * **Ao aumentar a capacidade** — o operador replica as definições de banco de dados das réplicas que já atendem tráfego de clientes para as réplicas recém-criadas, de modo que uma nova réplica entra no cluster com os mesmos bancos de dados `Replicated` e de integração que as demais. Antes que qualquer réplica atenda tráfego, por exemplo na criação do cluster, as definições de todas as réplicas acessíveis são mescladas. As réplicas que já atendem tráfego nunca são alteradas; portanto, crie bancos de dados com `ON CLUSTER` para que existam em todas as réplicas.
   Enquanto houver réplicas que já atenderam tráfego, mas nenhuma delas estiver acessível, as novas réplicas aguardam.
-* **Ao reduzir a capacidade** — assim que uma réplica é removida, o operador remove o registro dela de cada banco de dados `Replicated` com `SYSTEM DROP DATABASE REPLICA`, para que o cluster redimensionado não fique aguardando uma réplica de banco de dados `Replicated` que não existe mais. O [escalonamento para zero](#scaling-to-zero) preserva os registros para a retomada.
+  Uma réplica que está entrando no cluster é mantida fora do tráfego de clientes até alcançar o schema replicado; os dados das tabelas continuam sendo replicados depois disso. Uma réplica que retorna com seu volume anterior é registrada novamente por meio de `SYSTEM RESTORE DATABASE REPLICA` e `SYSTEM RESTORE REPLICA`, reutilizando os dados que já possui, a menos que o banco de dados ou a tabela tenha sido removido do cluster nesse meio-tempo. Esses resíduos permanecem read-only na réplica, que continua atendendo tráfego de clientes, e o operador registra no log um aviso identificando-os; remova-os nessa réplica com DROP, pois eles causam falha na sincronização de shards que precede uma redução de capacidade.
+  As partes locais da réplica que as outras réplicas não possuem mais, por exemplo partes mescladas, excluídas ou nunca replicadas, permanecem no diretório `detached` da tabela. O operador nunca as exclui, pois elas podem conter a única cópia de linhas que nunca foram replicadas; inspecione-as em `system.detached_parts` e remova-as com `ALTER TABLE ... DROP DETACHED PART` quando não forem mais necessárias.
+* **Ao reduzir a capacidade** — assim que uma réplica é removida, o operador remove o registro dela de cada banco de dados `Replicated` e das tabelas `ReplicatedMergeTree` nele contidas com `SYSTEM DROP DATABASE REPLICA ... WITH TABLES`, para que o cluster redimensionado não fique aguardando uma réplica que não existe mais e nenhum registro inativo impeça que esse nome seja registrado novamente. O [escalonamento para zero](#scaling-to-zero) preserva os registros para a retomada.
+  As tabelas `ReplicatedMergeTree` em outros bancos de dados, como os do tipo `Atomic`, mantêm as entradas do Keeper da réplica removida; remova-as com `SYSTEM DROP REPLICA`, se necessário.
 
 Isso abrange bancos de dados `Replicated` e motores de banco de dados de integração. Os dados das tabelas não são movidos — os dados das linhas ficam em tabelas `ReplicatedMergeTree` e são replicados pelo Keeper, independentemente desta sincronização de schema. Com uma única réplica, não há nada a replicar.
 
@@ -74,19 +77,20 @@ Acompanhe o progresso do recurso personalizado enquanto a operação de escalona
 kubectl get clickhousecluster sample -o yaml | sed -n '/conditions:/,/^[^ ]/p'
 ```
 
-| Condição             | Motivo                 | Significado                                                                                   |
-| -------------------- | ---------------------- | --------------------------------------------------------------------------------------------- |
-| `ClusterSizeAligned` | `UpToDate`             | O número de réplicas em execução corresponde à topologia solicitada                           |
-| `ClusterSizeAligned` | `ScalingUp`            | O operador está adicionando réplicas                                                          |
-| `ClusterSizeAligned` | `ScalingDown`          | O operador está removendo réplicas                                                            |
-| `SchemaInSync`       | `ReplicasInSync`       | Os bancos de dados existem em todas as réplicas e os metadados inativos foram removidos |
-| `SchemaInSync`       | `DatabasesNotCreated`  | O operador ainda não terminou de criar os bancos de dados nas novas réplicas                  |
-| `SchemaInSync`       | `ReplicasNotCleanedUp` | Os metadados inativos das réplicas após uma redução de capacidade ainda não foram removidos |
-| `SchemaInSync`       | `SchemaSyncDisabled`   | `enableDatabaseSync` é `false`                                                                |
-| `Ready`              | `AllShardsReady`       | Todo shard tem uma réplica pronta                                                             |
-| `Ready`              | `SomeShardsNotReady`   | Pelo menos um shard não tem nenhuma réplica pronta                                            |
-| `Ready`              | `ScalingDown`          | O cluster foi escalonado para zero, mas as réplicas ainda estão sendo encerradas              |
-| `Ready`              | `ScaledToZero`         | O cluster foi escalonado para zero e não restam pods de réplica                               |
+| Condição             | Motivo                  | Significado                                                                                                                                                                               |
+| -------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ClusterSizeAligned` | `UpToDate`              | O número de réplicas em execução corresponde à topologia solicitada                                                                                                                       |
+| `ClusterSizeAligned` | `ScalingUp`             | O operador está adicionando réplicas                                                                                                                                                      |
+| `ClusterSizeAligned` | `ScalingDown`           | O operador está removendo réplicas                                                                                                                                                        |
+| `SchemaInSync`       | `ReplicasInSync`        | Os bancos de dados existem em todas as réplicas e os metadados inativos foram removidos                                                                                                   |
+| `SchemaInSync`       | `DatabasesNotCreated`   | O operador ainda não terminou de criar os bancos de dados nas novas réplicas                                                                                                              |
+| `SchemaInSync`       | `ReplicasNotCleanedUp`  | Os metadados inativos das réplicas após uma redução de capacidade ainda não foram removidos                                                                                               |
+| `SchemaInSync`       | `ReplicaRestorePending` | Uma réplica que está entrando no cluster está sendo registrada novamente no Keeper ou ainda está sincronizando o schema replicado; a mensagem indica o erro de uma restauração que falhou |
+| `SchemaInSync`       | `SchemaSyncDisabled`    | `enableDatabaseSync` é `false`                                                                                                                                                            |
+| `Ready`              | `AllShardsReady`        | Todo shard tem uma réplica pronta                                                                                                                                                         |
+| `Ready`              | `SomeShardsNotReady`    | Pelo menos um shard não tem nenhuma réplica pronta                                                                                                                                        |
+| `Ready`              | `ScalingDown`           | O cluster foi escalonado para zero, mas as réplicas ainda estão sendo encerradas                                                                                                          |
+| `Ready`              | `ScaledToZero`          | O cluster foi escalonado para zero e não restam pods de réplica                                                                                                                           |
 
 Uma operação de escalonamento é concluída quando `ClusterSizeAligned` informa `UpToDate`, `SchemaInSync` informa `ReplicasInSync` e `Ready` informa `AllShardsReady`, ou `ScaledToZero` após o escalonamento para zero.
 

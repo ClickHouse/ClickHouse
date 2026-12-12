@@ -2,7 +2,7 @@
 title: "Informations de connexion en CLI"
 ---
 
-Cette page explique comment retrouver les informations de connexion d&#39;un service ClickHouse Cloud existant — hostname, numéros de port, nom d’utilisateur et mot de passe — depuis la ligne de commande, à l&#39;aide de l’[Interface en ligne de commande de ClickHouse](/fr/concepts/features/interfaces/cli) (`clickhousectl`). Hormis l&#39;authentification et la connexion via le navigateur pour `cloud clickhouse client`, les commandes sont non interactives. `clickhousectl` produit du JSON avec `--json`, ou automatiquement lorsqu&#39;il est exécuté par un agent de code.
+Cette page explique comment retrouver les informations de connexion d&#39;un service ClickHouse Cloud existant — hostname, numéros de port, nom d’utilisateur et mot de passe — depuis la ligne de commande, à l&#39;aide de l’[Interface en ligne de commande de ClickHouse](/fr/concepts/features/interfaces/cli) (`clickhousectl`). Hormis l&#39;authentification, l&#39;approbation dans le navigateur pour un accès à portée restreinte et la connexion via le navigateur pour `cloud clickhouse client`, les commandes sont non interactives. `clickhousectl` produit du JSON avec `--json`, ou automatiquement lorsqu&#39;il est exécuté par un agent de code.
 
 ## Prérequis {#prerequisites}
 
@@ -22,9 +22,18 @@ Pour les étapes en lecture seule (`clickhouse list`, `clickhouse get`, `clickho
 clickhousectl cloud auth login
 ```
 
-La connexion via le navigateur est en lecture seule. Les étapes d’écriture ci-dessous nécessitent une [API key](/fr/products/cloud/features/admin-features/api/openapi) : `cloud clickhouse start` ou `cloud clickhouse wake` (uniquement si votre service est à l’état `stopped` ou `idle`) et `reset-password`. Pour vous connecter avec une clé, exécutez `clickhousectl cloud auth login --interactive` : la commande vous invite à saisir la clé et le secret, et évite que le secret n’apparaisse dans l’historique de votre interpréteur de commandes. Vous pouvez aussi passer les options `--api-key` et `--api-secret`, ou définir les variables d’environnement `CLICKHOUSE_CLOUD_API_KEY` et `CLICKHOUSE_CLOUD_API_SECRET` ; un agent de code ou un script doit utiliser les variables d’environnement.
+La connexion via le navigateur est en lecture seule. Les étapes d’écriture ci-dessous nécessitent une [API key](/fr/products/cloud/features/admin-features/api/openapi) : `cloud clickhouse start` ou `cloud clickhouse wake` (uniquement si votre service est à l’état `stopped` ou `idle`), `reset-password` et `stop`. Après vous être connecté via OAuth et avoir épinglé votre organisation ci-dessous, vous pouvez demander une clé API à portée limitée et de courte durée, approuvée via le navigateur, avec `clickhousectl cloud access request --purpose "Manage service connection details"`. Vous pouvez aussi vous connecter avec une API key existante via `clickhousectl cloud auth login --interactive` (qui vous invite à saisir la clé et le secret, et évite que le secret n’apparaisse dans l’historique de votre interpréteur de commandes), passer les options `--api-key` et `--api-secret`, ou définir les variables d’environnement `CLICKHOUSE_CLOUD_API_KEY` et `CLICKHOUSE_CLOUD_API_SECRET` (recommandé pour les agents de code et les scripts).
 
-La connexion vérifie les identifiants et affiche l’identity associée, que vous pouvez consulter à tout moment avec `clickhousectl cloud auth whoami`. Si vous appartenez à plusieurs organisations, ajoutez `--org-id <org-id>` (ou `--org-name <name>`) à chaque commande `cloud clickhouse` de ce guide.
+La connexion vérifie les identifiants et affiche l’identity associée, que vous pouvez consulter à tout moment avec `clickhousectl cloud auth whoami`.
+
+Chaque commande Cloud nécessite une organisation : `clickhousectl` n’en détecte jamais automatiquement, même lorsque vos identifiants ne donnent accès qu’à une seule organisation. Listez vos organisations et épinglez-en une pour ce projet :
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
+```
+
+Les commandes suivantes exécutées dans ce répertoire utilisent l’organisation épinglée (en affichant une brève remarque sur stderr, sans modifier stdout ni la sortie JSON). Vous pouvez également passer `--org <org-id-or-name>` à chaque commande au lieu d’épingler l’organisation.
 
 Vous devez également disposer d’un service ClickHouse Cloud existant dont vous récupérerez les informations de connexion, par exemple un service créé en suivant le [Démarrage rapide Cloud](/fr/get-started/setup/cloud).
 
@@ -40,29 +49,26 @@ clickhousectl cloud clickhouse list --json | jq -r '.[] | [.id, .name, .state] |
 9c2d4e61-7a35-49c8-8f0e-2b5a1d7c3e90	my-first-service	running
 ```
 
-Conservez l&#39;ID du service : toutes les autres commandes de ce guide le prennent en argument. Pour le retrouver par son nom :
+Conservez l&#39;ID du service : toutes les autres commandes de ce guide le transmettent via `--clickhouse` (qui accepte soit un ID de service, soit un nom exact, et fonctionne de manière cohérente même pour `reset-password` et `stop`, qui ignorent le service épinglé via `cloud use`). Pour le retrouver par son nom :
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-first-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-first-service --json | jq -r .id)
 ```
 
-Le service doit être en cours d&#39;exécution pour pouvoir vérifier la connectivité à une étape ultérieure. Si son state est `stopped`, démarrez-le et interrogez-le jusqu&#39;à ce qu&#39;il passe à `running` :
+Le service doit être en cours d&#39;exécution pour pouvoir vérifier la connectivité à une étape ultérieure. Si son state est `stopped`, démarrez-le et attendez qu&#39;il soit prêt (dans la limite de `--wait-timeout`, `600` secondes par défaut) :
 
 ```bash
-clickhousectl cloud clickhouse start "$CH_ID"
-while [ "$(clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state)" != "running" ]; do
-  sleep 15
-done
+clickhousectl cloud clickhouse start --clickhouse "$CH_ID" --wait
 ```
 
-Un service `idle` du fait de l&#39;idle scaling se réveille automatiquement à la première connexion : aucune action n&#39;est donc nécessaire ici. Pour le réveiller à l&#39;avance, exécutez `clickhousectl cloud clickhouse wake "$CH_ID"` et interrogez-le de la même manière.
+Un service `idle` du fait de l&#39;idle scaling se réveille automatiquement à la première connexion : aucune action n&#39;est donc nécessaire ici. Pour le réveiller à l&#39;avance, exécutez `clickhousectl cloud clickhouse wake --clickhouse "$CH_ID" --wait`.
 
 ## Récupérer vos informations de connexion {#get-your-connection-details}
 
 `clickhousectl cloud clickhouse get` renvoie l&#39;ensemble des détails du service, dont un endpoint par protocole exposé. Enregistrez la réponse et extrayez-en les éléments dont vous avez besoin :
 
 ```bash
-clickhousectl cloud clickhouse get "$CH_ID" --json > service.json
+clickhousectl cloud clickhouse get --clickhouse "$CH_ID" --json > service.json
 jq '.endpoints' service.json
 ```
 
@@ -109,7 +115,7 @@ CH_PASSWORD='<your saved password>'
 En cas de perte, générez-en un nouveau :
 
 ```bash
-CH_PASSWORD=$(clickhousectl cloud clickhouse reset-password "$CH_ID" --json | jq -r .password)
+CH_PASSWORD=$(clickhousectl cloud clickhouse reset-password --clickhouse "$CH_ID" --json | jq -r .password)
 ```
 
 <Warning>
@@ -133,7 +139,7 @@ export CLICKHOUSE_PASSWORD=$CH_PASSWORD
 Pour une application qui lit un fichier `.env`, `clickhousectl cloud clickhouse dotenv` écrit les paramètres de connexion dans un fichier `.env` du répertoire courant (`--local` écrit `.env.local`) : `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT` (le port TLS natif), `CLICKHOUSE_HTTP_PORT`, `CLICKHOUSE_USER` (`default`) et `CLICKHOUSE_SECURE=true`. La commande ne peut pas écrire le mot de passe : ajoutez donc `CLICKHOUSE_PASSWORD` vous-même. Un fichier existant est modifié sur place et seules ces clés y sont remplacées, de sorte qu&#39;un mot de passe déjà présent est conservé :
 
 ```bash
-clickhousectl cloud clickhouse dotenv "$CH_ID"
+clickhousectl cloud clickhouse dotenv --clickhouse "$CH_ID"
 ```
 
 ## Vérifier la connectivité {#verify-connectivity}
@@ -154,7 +160,7 @@ Vérifiez le protocole natif (port 9440) avec [**clickhouse client**](/fr/concep
 La vérification la plus rapide ne nécessite aucun mot de passe : `clickhousectl cloud clickhouse client` récupère l&#39;hôte et le port, puis ouvre `clickhouse client` en TLS natif, en vous authentifiant via le navigateur avec votre utilisateur Cloud plutôt qu&#39;avec `default`. Cette méthode nécessite ClickHouse 25.12 ou une version ultérieure, ainsi qu&#39;une personne pour finaliser la connexion dans le navigateur :
 
 ```bash
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "SELECT concat('Connected to ClickHouse ', version())"
 ```
 
@@ -178,10 +184,10 @@ Connected to ClickHouse 26.2.1.558 as default
 
 Ce guide se contente de lire les metadata du service et (éventuellement) de réinitialiser un mot de passe — il ne crée aucune nouvelle cloud resource, il n&#39;y a donc rien à nettoyer.
 
-Une exception : si votre service était `stopped` et que vous l&#39;avez démarré uniquement pour vérifier la connectivité, il reste désormais actif et le compute est facturé. Arrêtez-le de nouveau si vous n&#39;avez pas encore besoin qu&#39;il soit en cours d&#39;exécution :
+Une exception : si votre service était `stopped` et que vous l&#39;avez démarré uniquement pour vérifier la connectivité, il reste désormais actif et le compute est facturé. Arrêtez-le de nouveau si vous n&#39;avez pas encore besoin qu&#39;il soit en cours d&#39;exécution (ajoutez `--wait` pour attendre son arrêt complet) :
 
 ```bash
-clickhousectl cloud clickhouse stop "$CH_ID"
+clickhousectl cloud clickhouse stop --clickhouse "$CH_ID"
 ```
 
 ## Prochaines étapes {#next-steps}
