@@ -44,12 +44,18 @@ struct ColumnDistinctValues
 /// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
 constexpr double DISTINCT_COUNT_SKETCH_ERROR = 0.05;
 
-/// A measured key count within the sketch error of the row count, or above it, is the row count: the key is unique.
+/// A sketch can underestimate the distinct count of a unique key. For a directly measured key, use the row count
+/// when the estimate is within the sketch error of the row count or exceeds it.
 inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UInt64> rows)
 {
     if (stats.ndv_provenance.origin == ColumnStatsOrigin::MeasuredStatistics && rows && *rows > 0
         && static_cast<double>(stats.num_distinct_values) >= (1.0 - DISTINCT_COUNT_SKETCH_ERROR) * static_cast<double>(*rows))
-        return *rows;
+    {
+        /// For `NDVBoundExpression`, keep the smaller of the expression's bound and the row count.
+        /// Even if all 100 unsigned IDs are unique, `id % 96` has only 96 possible values. Rounding up to 100
+        /// would treat the computed key as unique even though some rows must share a key.
+        return stats.ndv_provenance.has(NDVBoundExpression) ? std::min(stats.num_distinct_values, *rows) : *rows;
+    }
     return stats.num_distinct_values;
 }
 
@@ -58,7 +64,8 @@ inline ColumnDistinctValues getColumnStats(
     const QueryGraph & query_graph,
     const PlanMemo & dp_table,
     const BitSet & rels,
-    const String & column_name)
+    const String & column_name,
+    const ActionsDAG::Node * expression = nullptr)
 {
     const auto & relation_stats = query_graph.relation_stats;
     auto rel_id = rels.getSingleBit();
@@ -83,6 +90,12 @@ inline ColumnDistinctValues getColumnStats(
     {
         const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
         return {ndv, ndv};
+    }
+    /// A key written directly in `JOIN ON` has no projection to propagate its statistics.
+    if (expression && expression->type != ActionsDAG::ActionType::INPUT && !relation_stat.column_stats.empty())
+    {
+        if (const auto ndv = QueryPlanOptimizations::estimateExpressionDistinctValues(*expression, relation_stat.column_stats))
+            return {*ndv, *ndv};
     }
     return {{}, relation_stat.estimated_rows.value_or(0)};
 }
@@ -117,8 +130,10 @@ inline SelectivityEstimate computeSelectivity(
     if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
         return estimate;
 
-    auto lhs_ndv = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName());
-    auto rhs_ndv = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName());
+    const auto * left = lhs.getNode();
+    const auto * right = rhs.getNode();
+    const auto lhs_ndv = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), left->result_name, left);
+    const auto rhs_ndv = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), right->result_name, right);
     applyEquiKeyDistinctValues(
         estimate,
         std::max(lhs_ndv.ndv.value_or(0), rhs_ndv.ndv.value_or(0)),

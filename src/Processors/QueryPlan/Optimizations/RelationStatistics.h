@@ -5,14 +5,13 @@
 #include <unordered_map>
 
 #include <Core/Joins.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/RelationEstimateInfo.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <base/types.h>
 
 namespace DB
 {
-
-class ActionsDAG;
 
 struct RelationStats
 {
@@ -60,9 +59,17 @@ namespace QueryPlanOptimizations
 void keepOnlyEnclosingValueRange(ColumnStats & stats);
 void keepOnlyEnclosingValueRanges(UnorderedMapWithMemoryTracking<String, ColumnStats> & column_stats);
 
+/// Returns the estimated number of distinct non-`NULL` results by capping the input's distinct count at the size of
+/// the output range (the divisor for unsigned `modulo`). Returns `std::nullopt` if the count or bound is unknown.
+/// Looks up the input column in `inputs` when `input_stats` is omitted.
+std::optional<UInt64> estimateExpressionDistinctValues(
+    const ActionsDAG::Node & expression,
+    const UnorderedMapWithMemoryTracking<String, ColumnStats> & inputs,
+    const ColumnStats * input_stats = nullptr);
+
 /// Propagate per-column statistics through `actions`, rekeying the map in place by output name.
-/// An output inherits an input's stats when it is that input, an alias of it, or a deterministic
-/// single-argument function of it (which cannot increase the distinct count). A function that may
+/// An output inherits an input's stats through aliases, deterministic unary functions and unsigned
+/// `modulo` by a positive constant. The output range may tighten the distinct count. A function that may
 /// change values records `NDVBoundExpression` and loses the value range, see `keepOnlyEnclosingValueRange`.
 void remapColumnStats(UnorderedMapWithMemoryTracking<String, ColumnStats> & mapped, const ActionsDAG & actions);
 
