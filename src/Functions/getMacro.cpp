@@ -1,5 +1,3 @@
-#include <Access/Common/AccessFlags.h>
-#include <Access/Common/AccessType.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
@@ -50,12 +48,10 @@ public:
         return name;
     }
 
-    /// The function is `SELECT substitution FROM system.macros WHERE macro = ...`, so it requires the
-    /// grant that query needs, down to the columns it reads. It reads the macros directly and cannot apply
-    /// row policies on `system.macros`, so it is rejected if one applies.
+    /// The function reads the macros directly and cannot apply row policies on `system.macros`,
+    /// so it is rejected if one applies.
     void checkAccessOnBuild() const override
     {
-        access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "macros", Strings{"macro", "substitution"});
         access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "macros");
     }
 
@@ -99,7 +95,6 @@ Returns the value of a macro from the server configuration file.
 Macros are defined in the [`<macros>`](/reference/settings/server-settings/settings/other#macros) section of the configuration file and can be used to distinguish servers by convenient names even if they have complicated hostnames.
 If the function is executed in the context of a distributed table, it generates a normal column with values relevant to each shard.
 
-Requires the `SELECT` privilege on `system.macros`, just like reading that table.
 Requires either no row policy on `system.macros` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax = "getMacro(name)";

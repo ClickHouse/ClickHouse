@@ -1,5 +1,3 @@
-#include <Access/Common/AccessFlags.h>
-#include <Access/Common/AccessType.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
@@ -36,12 +34,10 @@ public:
 
     [[nodiscard]] String getName() const override { return name; }
 
-    /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`, so it requires the
-    /// grant that query needs, down to the columns it reads. It reads the settings directly and cannot apply
-    /// row policies on `system.merge_tree_settings`, so it is rejected if one applies.
+    /// The function reads the settings directly and cannot apply row policies on `system.merge_tree_settings`,
+    /// so it is rejected if one applies.
     void checkAccessOnBuild() const override
     {
-        access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings", Strings{"name", "value"});
         access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings");
     }
 
@@ -107,7 +103,6 @@ REGISTER_FUNCTION(GetMergeTreeSetting)
     FunctionDocumentation::Description description = R"(
 Returns the current value of a MergeTree setting.
 
-Requires the `SELECT` privilege on `system.merge_tree_settings`, just like reading that table.
 Requires either no row policy on `system.merge_tree_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax = "getMergeTreeSetting(setting_name)";
