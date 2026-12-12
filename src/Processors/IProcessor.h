@@ -14,7 +14,6 @@
 #include <Processors/QueryPlan/PlanStepIndex.h>
 #include <fmt/format.h>
 
-class EventCounter;
 
 namespace DB
 {
@@ -35,6 +34,11 @@ namespace Runtime::V1
 {
 class ExecutionThreadContext;
 class ExecutingGraph;
+}
+
+namespace Runtime::V2
+{
+class ProcessorsProfiler;
 }
 
 
@@ -430,6 +434,8 @@ private:
     /// - input_wait_elapsed_ns
     /// - output_wait_elapsed_ns
     friend class Runtime::V1::ExecutingGraph;
+    /// For the same profiling fields
+    friend class Runtime::V2::ProcessorsProfiler;
 
     std::string processor_description;
 

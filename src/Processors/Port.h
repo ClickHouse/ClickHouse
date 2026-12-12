@@ -11,6 +11,8 @@
 #include <Core/Block_fwd.h>
 #include <Core/Defines.h>
 #include <Processors/Chunk.h>
+#include <Processors/Executors/Runtime/V2/Pipeline/Updates/RoundUpdatesChannel.h>
+#include <Processors/Executors/Runtime/V2/Pipeline/Updates/UpdateInboxEntry.h>
 #include <Common/Exception.h>
 
 namespace DB
@@ -25,7 +27,7 @@ namespace ErrorCodes
 extern const int LOGICAL_ERROR;
 }
 
-class Port
+class Port : public Runtime::V2::UpdateInboxEntry
 {
     friend void connect(OutputPort &, InputPort &, bool);
     friend void disconnect(OutputPort &, InputPort &);
@@ -288,16 +290,22 @@ class InputPort : public Port
 
 private:
     OutputPort * output_port = nullptr;
+    Runtime::V2::RoundUpdatesChannel<InputPort> round_updates_channel;
 
     mutable bool is_finished = false;
 
 public:
     using Port::Port;
 
+    Runtime::V2::RoundUpdatesChannel<InputPort> & getRoundUpdatesChannel() { return round_updates_channel; }
+
     Data ALWAYS_INLINE pullData(bool set_not_needed = false)
     {
         if (!set_not_needed)
+        {
             updateVersion();
+            round_updates_channel.notifyChanges();
+        }
 
         assumeConnected();
 
@@ -356,7 +364,10 @@ public:
         assumeConnected();
 
         if ((state->setFlags(State::IS_NEEDED, State::IS_NEEDED) & State::IS_NEEDED) == 0)
+        {
             updateVersion();
+            round_updates_channel.notifyChanges();
+        }
     }
 
     void ALWAYS_INLINE setNotNeeded()
@@ -370,7 +381,10 @@ public:
         assumeConnected();
 
         if ((state->setFlags(State::IS_FINISHED, State::IS_FINISHED) & State::IS_FINISHED) == 0)
+        {
             updateVersion();
+            round_updates_channel.notifyChanges();
+        }
 
         is_finished = true;
     }
@@ -412,9 +426,12 @@ class OutputPort : public Port
 
 private:
     InputPort * input_port = nullptr;
+    Runtime::V2::RoundUpdatesChannel<OutputPort> round_updates_channel;
 
 public:
     using Port::Port;
+
+    Runtime::V2::RoundUpdatesChannel<OutputPort> & getRoundUpdatesChannel() { return round_updates_channel; }
 
     void ALWAYS_INLINE push(Chunk chunk)
     {
@@ -442,6 +459,7 @@ public:
         }
 
         updateVersion();
+        round_updates_channel.notifyChanges();
 
         assumeConnected();
 
@@ -461,7 +479,10 @@ public:
         auto flags = state->setFlags(State::IS_FINISHED, State::IS_FINISHED);
 
         if ((flags & State::IS_FINISHED) == 0)
+        {
             updateVersion();
+            round_updates_channel.notifyChanges();
+        }
     }
 
     [[nodiscard]] bool ALWAYS_INLINE isNeeded() const
