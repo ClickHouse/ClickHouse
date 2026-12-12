@@ -2036,7 +2036,6 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
     {
         /// A readonly table over the directory of a live table does not own the entries: the owner removes one at any moment,
         /// also between the listing and this read (on Azure the read throws the SDK's own exception, not an `Exception`).
-        /// Convert the error only when the probe proves that the metadata still lists the entry, but its object is gone.
         if (!disk->isReadOnly())
             throw;
 

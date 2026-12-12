@@ -1343,8 +1343,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             create_query_zk_retries_info);
     }
 
-    /// Constructing a readonly table again reloads the metadata of its disks, so the parts and the mutation entries come from
-    /// a newer state of the table that owns the directory, which can remove a listed entry while this table loads it.
+    /// A new construction reloads the metadata of readonly disks, so it loads a newer state of the table that owns the directory.
     auto all_disks_are_readonly = [&]
     {
         const auto & disk = (*storage_settings)[MergeTreeSetting::disk];
