@@ -700,8 +700,14 @@ struct Reader
         VectorWithMemoryTracking<FileColumnChunksPtr> cached_column_chunks_ = {},
         SharedFileColumnChunksPtr shared_column_chunks_ = nullptr,
         KeptOffsetIndexesPtr kept_offset_indexes_ = nullptr);
-    /// `only_by_statistics` stops after the pruning by footer statistics, without counting the row groups pruned.
+    /// `only_by_statistics` prunes by footer statistics only, without counting the row groups pruned, and does not
+    /// prepare the conditions on bloom filters and dictionaries.
     void prefilterAndInitRowGroups(const RowGroupSelection & row_group_selection, bool only_by_statistics = false);
+    /// Whether the column index (the min/max of the pages) of some row group to read can leave only a part of its
+    /// rows: a condition on a column that has the index can be false within the range of the column in the row group.
+    /// Called after `prefilterAndInitRowGroups`, by a reader that would not read the index, see
+    /// `ParquetFullyCachedInputFormat`.
+    bool columnIndexCanPruneRows() const;
     /// Takes or parses the column chunks of `primitive_columns`; called by prefilterAndInitRowGroups.
     void parseColumnChunks();
     /// Takes from the cache, from `shared_column_chunks`, or parses those of `column_indices` (sorted, unique)

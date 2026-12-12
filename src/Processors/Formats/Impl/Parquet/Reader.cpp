@@ -1674,12 +1674,11 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     if (row_groups.empty())
         return; // all row groups were skipped
 
-    if (only_by_statistics)
-        return;
-
     /// prepareBloomFilterCondition computes the query-constant hashes used by both the bloom filter
     /// and the dictionary filter, so run it if either is enabled.
-    if ((options.format.parquet.bloom_filter_push_down || options.dictionary_filter_limit_bytes != 0)
+    /// Not for a reader that only looks at the statistics: it reads neither of them. It still needs the
+    /// conditions on the column index below, see `columnIndexCanPruneRows`.
+    if (!only_by_statistics && (options.format.parquet.bloom_filter_push_down || options.dictionary_filter_limit_bytes != 0)
         && format_filter_info->key_condition)
         prepareBloomFilterCondition();
 
@@ -1744,10 +1743,49 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         add_column_index_conditions(join_runtime_filter_column_conditions, /*from_join_runtime_filter=*/ true);
     }
 
+    /// A reader that only looks at the statistics does not read the file, see `serveFromColumnsCacheOnly`.
+    if (only_by_statistics)
+        return;
+
     initColumnsCache();
     initializePrefetches();
     cached_column_chunks.clear();
     shared_column_chunks.reset();
+}
+
+bool Reader::columnIndexCanPruneRows() const
+{
+    Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
+    for (const RowGroup & row_group : row_groups)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        for (size_t column_idx = 0; column_idx < primitive_columns.size(); ++column_idx)
+        {
+            const PrimitiveColumnInfo & column_info = primitive_columns[column_idx];
+            const auto & meta = *row_group.columns[column_idx].meta;
+            if (column_info.column_index_conditions.empty()
+                || !meta.__isset.column_index_offset || !meta.__isset.column_index_length
+                || !meta.__isset.offset_index_offset || !meta.__isset.offset_index_length)
+                continue;
+
+            /// The same check as `applyColumnIndex` does for a page, with the range of the whole column chunk
+            /// in place of the range of the page. The range of a page is inside it, so a condition that
+            /// cannot be false for the column chunk is true for every page.
+            Range & range = hyperrectangle[column_info.idx_in_output_block];
+            range = row_group.hyperrectangle[column_info.idx_in_output_block];
+            const bool can_be_false = std::ranges::any_of(
+                column_info.column_index_conditions,
+                [&](const PrimitiveColumnInfo::ColumnIndexCondition & c)
+                {
+                    return c.condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_false;
+                });
+            range = Range::createWholeUniverse();
+            if (can_be_false)
+                return true;
+        }
+    }
+    return false;
 }
 
 static const parq::SchemaElement & getSchemaElement(const parq::FileMetaData & file_metadata, const Reader::PrimitiveColumnInfo & column_info)
