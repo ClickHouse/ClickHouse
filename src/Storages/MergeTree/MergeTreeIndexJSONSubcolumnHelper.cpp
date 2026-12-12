@@ -205,7 +205,7 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
 /// The null map of a type-specific subcolumn (`json.a.:`Int64`.null`) reads `1` where the type is absent.
 static bool isTypeSpecificNullMapSubcolumn(std::string_view column_name)
 {
-    return column_name.find(".:`") != std::string_view::npos && column_name.ends_with("`.null");
+    return column_name.contains(".:`") && column_name.ends_with("`.null");
 }
 
 Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node)
