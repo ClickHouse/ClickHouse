@@ -173,7 +173,9 @@ public:
 
     /** Get tree hash that is consistent with `isEqualLocal`: equal trees have equal hashes.
       *
-      * The column sources are not hashed, so it is cheaper than `getTreeHash`.
+      * The content of the column sources is not hashed, so it is cheaper than `getTreeHash`.
+      * Only the alias of a column source that is outside of the tree is hashed, so the columns with the same name
+      * of different table expressions of a query have different hashes.
       * The hash must be used only together with `isEqualLocal`.
       */
     [[nodiscard]] Hash getTreeHashLocal(CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;

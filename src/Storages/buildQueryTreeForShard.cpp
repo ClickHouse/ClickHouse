@@ -1615,7 +1615,7 @@ std::optional<ActionsDAG> buildShardCollapseFanOut(
     /// Collected locally and published to `duplicate_to_representative` only on the successful return, so that a
     /// declining return always leaves the caller's map empty however many decline paths there are.
     std::unordered_map<String, String> duplicates;
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     for (size_t i = 0; i < expected_header.columns(); ++i)
     {
         const auto & expected_column = expected_header.getByPosition(i);

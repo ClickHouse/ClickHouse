@@ -294,4 +294,63 @@ TEST(QueryTreeNode, LocalComparisonOfColumnSources)
         check_equal_local(first_column, another_first_column);
         check_not_equal_local(first_column, second_column);
     }
+
+    /// The alias of a column source outside of the tree is a part of the local hash,
+    /// so the columns with the same name of different table expressions have different hashes.
+    {
+        IQueryTreeNode::CompareOptions without_aliases{.compare_aliases = false};
+
+        auto make_source = [](const String & alias)
+        {
+            auto source = std::make_shared<SourceNode>();
+            source->setAlias(alias);
+            return source;
+        };
+
+        auto source_l = make_source("l");
+        auto source_r = make_source("r");
+
+        check_equal_local(make_column(source_l), make_column(source_l));
+        check_not_equal_local(make_column(source_l), make_column(source_r));
+        ASSERT_NE(make_column(source_l)->getTreeHashLocal(), make_column(source_r)->getTreeHashLocal());
+        ASSERT_NE(make_column(source_l)->getTreeHashLocal(), make_column(source_a)->getTreeHashLocal());
+
+        /// Also when the aliases are not compared: it is the same column source for equal columns.
+        ASSERT_TRUE(make_column(source_l)->isEqualLocal(*make_column(source_l), without_aliases));
+        ASSERT_EQ(make_column(source_l)->getTreeHashLocal(without_aliases), make_column(source_l)->getTreeHashLocal(without_aliases));
+        ASSERT_FALSE(make_column(source_l)->isEqualLocal(*make_column(source_r), without_aliases));
+        ASSERT_NE(make_column(source_l)->getTreeHashLocal(without_aliases), make_column(source_r)->getTreeHashLocal(without_aliases));
+
+        /// The order of the column sources matters.
+        ASSERT_NE(
+            make_list({make_column(source_l), make_column(source_r)})->getTreeHashLocal(),
+            make_list({make_column(source_r), make_column(source_l)})->getTreeHashLocal());
+
+        /// Column sources inside of the trees are compared as nodes at the same position, with their aliases or without them.
+        /// Their aliases are not hashed for the columns: the trees with different aliases are equal without the comparison of aliases.
+        auto make_tree = [&](const String & alias)
+        {
+            auto source = make_source(alias);
+            return make_list({source, make_column(source)});
+        };
+
+        check_equal_local(make_tree("l"), make_tree("l"));
+        check_not_equal_local(make_tree("l"), make_tree("r"));
+
+        ASSERT_TRUE(make_tree("l")->isEqualLocal(*make_tree("r"), without_aliases));
+        ASSERT_EQ(make_tree("l")->getTreeHashLocal(without_aliases), make_tree("r")->getTreeHashLocal(without_aliases));
+
+        /// The same when the column precedes its column source in the tree.
+        auto make_tree_with_column_first = [&](const String & alias)
+        {
+            auto source = make_source(alias);
+            return make_list({make_column(source), source});
+        };
+
+        check_equal_local(make_tree_with_column_first("l"), make_tree_with_column_first("l"));
+        ASSERT_TRUE(make_tree_with_column_first("l")->isEqualLocal(*make_tree_with_column_first("r"), without_aliases));
+        ASSERT_EQ(
+            make_tree_with_column_first("l")->getTreeHashLocal(without_aliases),
+            make_tree_with_column_first("r")->getTreeHashLocal(without_aliases));
+    }
 }

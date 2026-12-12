@@ -139,9 +139,9 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
     }
 }
 
-ColumnNodePtrWithHashSet QueryNode::getCorrelatedColumnsSet() const
+ColumnNodePtrWithLocalHashSet QueryNode::getCorrelatedColumnsSet() const
 {
-    ColumnNodePtrWithHashSet result;
+    ColumnNodePtrWithLocalHashSet result;
 
     const auto & correlated_columns = getCorrelatedColumns().getNodes();
     result.reserve(correlated_columns.size());
