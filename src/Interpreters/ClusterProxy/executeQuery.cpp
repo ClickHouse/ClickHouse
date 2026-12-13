@@ -1592,10 +1592,13 @@ bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const 
     /// whether the followers - which never run the plan-based implementation - can read this SELECT in a
     /// coordinated way, so `ReadFromParallelReplicasStep` is not the right thing to look for either.
     /// Every replica runs the whole INSERT SELECT on its share of the data, so the result of the SELECT must be the union of
-    /// the results for the shares: on the way from the root to the read with parallel replicas the plan may only compute
-    /// expressions, filter rows, and unite streams (the local plan of the initiator and the read from the other replicas).
-    /// A step that combines rows read by different replicas, e.g. the merge of an aggregation in a view, would be executed
-    /// on each replica separately, and each would insert its own partial result.
+    /// the results for the shares: every path from the root must end in a read with parallel replicas (from the other
+    /// replicas, or the initiator's own share with the local plan) and may only compute expressions, filter rows, and unite
+    /// streams. A step that combines rows read by different replicas, e.g. the merge of an aggregation in a view, even in
+    /// one branch of a `UNION ALL`, would be executed on each replica separately, and each would insert its own result.
+    /// Only one read can be coordinated: with two, e.g. the branches of a `UNION ALL` in a view, every replica would read
+    /// all the data of both.
+    size_t remote_reads = 0;
     std::vector<const QueryPlan::Node *> stack{plan.getRootNode()};
     while (!stack.empty())
     {
@@ -1603,14 +1606,29 @@ bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const 
         stack.pop_back();
 
         const auto * step = node->step.get();
-        if (node->children.empty() && typeid_cast<const ReadFromParallelRemoteReplicasStep *>(step))
-            return true;
+        if (node->children.empty())
+        {
+            if (typeid_cast<const ReadFromParallelRemoteReplicasStep *>(step))
+            {
+                ++remote_reads;
+                continue;
+            }
 
-        if (typeid_cast<const ExpressionStep *>(step) || typeid_cast<const FilterStep *>(step) || typeid_cast<const UnionStep *>(step))
-            stack.insert(stack.end(), node->children.begin(), node->children.end());
+            const auto * read_from_merge_tree = typeid_cast<const ReadFromMergeTree *>(step);
+            const bool reads_local_share = typeid_cast<const ReadFromLocalParallelReplicaStep *>(step)
+                || (read_from_merge_tree && read_from_merge_tree->isParallelReadingFromReplicas());
+            if (!reads_local_share)
+                return false;
+            continue;
+        }
+
+        if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const FilterStep *>(step) && !typeid_cast<const UnionStep *>(step))
+            return false;
+
+        stack.insert(stack.end(), node->children.begin(), node->children.end());
     }
 
-    return false;
+    return remote_reads == 1;
 }
 
 /// find and remove ReadFromParallelRemoteReplicasStep in query plan,

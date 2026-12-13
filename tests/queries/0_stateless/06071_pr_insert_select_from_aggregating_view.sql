@@ -26,6 +26,35 @@ INSERT INTO t_06071_target SELECT * FROM v_06071_parameterized(limit = 100) SETT
 
 SELECT c, s, count() FROM t_06071_target GROUP BY c, s ORDER BY c;
 
+-- An aggregation in one branch of a `UNION ALL` is not distributed either.
+DROP VIEW IF EXISTS v_06071_union;
+DROP TABLE IF EXISTS t_06071_union_target SYNC;
+CREATE VIEW v_06071_union AS
+    SELECT n AS x FROM t_06071_source WHERE n < {limit:UInt64}
+    UNION ALL
+    SELECT count() AS x FROM t_06071_source WHERE n < {limit:UInt64};
+CREATE TABLE t_06071_union_target (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_06071_union_target', '1') ORDER BY x;
+
+INSERT INTO t_06071_union_target SELECT * FROM v_06071_union(limit = 1000) SETTINGS parallel_replicas_local_plan = 0;
+SELECT count() FROM t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT * FROM v_06071_union(limit = 1000) SETTINGS parallel_replicas_local_plan = 1;
+SELECT count() FROM t_06071_union_target;
+
+-- Two reads are not distributed either: only one read is coordinated, so every replica would insert all rows of both.
+DROP VIEW IF EXISTS v_06071_union_plain;
+CREATE VIEW v_06071_union_plain AS
+    SELECT n AS x FROM t_06071_source WHERE n < 500
+    UNION ALL
+    SELECT n AS x FROM t_06071_source WHERE n >= 500;
+TRUNCATE TABLE t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT * FROM v_06071_union_plain SETTINGS parallel_replicas_local_plan = 0;
+SELECT count() FROM t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT * FROM v_06071_union_plain SETTINGS parallel_replicas_local_plan = 1;
+SELECT count() FROM t_06071_union_target;
+
+DROP VIEW v_06071_union_plain;
+DROP TABLE t_06071_union_target SYNC;
+DROP VIEW v_06071_union;
 DROP TABLE t_06071_target SYNC;
 DROP VIEW v_06071_parameterized;
 DROP VIEW v_06071;
