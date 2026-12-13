@@ -46,7 +46,6 @@
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupUtils.h>
 #include <Backups/BackupInfo.h>
-#include <Backups/BackupUtils.h>
 
 #include <Disks/DiskBackup.h>
 #include <Disks/SingleDiskVolume.h>
