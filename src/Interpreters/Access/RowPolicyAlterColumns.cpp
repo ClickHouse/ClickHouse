@@ -219,7 +219,8 @@ struct FilterNames
                     /// a parameterized view binds its name like a table
                     else if (const auto * view = node->as<ASTFunction>(); view && !TableFunctionFactory::instance().isTableFunctionName(view->name))
                     {
-                        bindings.push_back(view->name.substr(view->name.rfind('.') + 1));
+                        const auto dot = view->name.rfind('.');
+                        bindings.push_back(dot == String::npos ? view->name : view->name.substr(dot + 1));
                         /// a quoted dotted name can also be one view of the current database
                         if (!view->isCompoundName())
                             bindings.push_back(view->name);
