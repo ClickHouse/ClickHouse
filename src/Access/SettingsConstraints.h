@@ -234,7 +234,9 @@ private:
     /// Common logic for `check`, `clamp` and `clampRejectingInvalidChanges`. The modes differ in whether violations throw or get clamped
     /// to the nearest bound and whether an invalid change throws or is dropped.
     void
-    checkOrClamp(const Settings & current_settings, SettingsChanges & changes, ReactionOnViolation reaction, SettingSource source) const;
+    checkOrClamp(
+        const Settings & current_settings, SettingsChanges & changes, ReactionOnViolation reaction, SettingSource source,
+        bool keep_explicit_unchanged = true) const;
 
     bool checkImpl(
         const Settings & current_settings,
