@@ -145,7 +145,7 @@ static std::optional<EvaluateConstantExpressionColumnResult> evaluateConstantExp
         collectSourceColumns(expression, planner_context, false /*keep_alias_columns*/);
         collectSets(expression, *planner_context);
 
-        ColumnNodePtrWithHashSet empty_correlated_columns_set;
+        ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
         auto [actions, correlated_subtrees] = buildActionsDAGFromExpressionNode(
             expression,
             /*input_columns=*/{},
