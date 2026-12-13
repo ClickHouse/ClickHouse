@@ -43,6 +43,7 @@
 #include <Common/formatReadable.h>
 #include <Common/ThrottlerArray.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/iota.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <base/insertAtEnd.h>
@@ -242,6 +243,16 @@ namespace
             backup_info.copyS3CredentialsTo(effective_base_backup_info, context);
 
         BackupFactory::instance().checkSourceAccess(effective_base_backup_info, context, IBackup::OpenMode::READ);
+    }
+
+    /// The hosts of `RESTORE ON CLUSTER` open the base backups with no user, so the initiator opens the chain, authorizing each base.
+    void openBaseBackupChain(const BackupPtr & backup, const QueryStatusPtr & process_list_element)
+    {
+        for (auto base_backup = backup->getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+        {
+            if (process_list_element)
+                process_list_element->checkTimeLimit();
+        }
     }
 
     /// We use slightly different read and write settings for backup/restore
@@ -1034,7 +1045,7 @@ void BackupsWorker::writeBackupEntries(
     {
         /// Randomize the order in which we write backup entries to the backup.
         writing_order.resize(backup_entries.size());
-        std::iota(writing_order.begin(), writing_order.end(), 0);
+        iota(writing_order.data(), writing_order.size(), size_t{0});
         std::shuffle(writing_order.begin(), writing_order.end(), thread_local_rng);
     }
 
@@ -1430,6 +1441,8 @@ void BackupsWorker::doRestore(
             RestorerFromBackup dummy_restorer{restore_elements, restore_settings, nullptr, backup, context, getThreadPool(ThreadPoolId::RESTORE), {}};
             dummy_restorer.run(RestorerFromBackup::CHECK_ACCESS_ONLY);
         }
+
+        openBaseBackupChain(backup, context->getProcessListElement());
     }
 
     /// Do RESTORE.

@@ -437,7 +437,7 @@ namespace detail
 /// Returns hierarchy array column for keys
 template <typename KeyType, typename IsKeyValidFunc, typename GetParentKeyFunc>
 ColumnPtr getKeysHierarchyArray(
-    const PaddedPODArray<KeyType> & keys,
+    PaddedSpan<const KeyType> keys,
     IsKeyValidFunc && is_key_valid_func,
     GetParentKeyFunc && get_parent_func)
 {
@@ -452,8 +452,8 @@ ColumnPtr getKeysHierarchyArray(
 /// Returns is in hierarchy column for keys
 template <typename KeyType, typename IsKeyValidFunc, typename GetParentKeyFunc>
 ColumnUInt8::Ptr getKeysIsInHierarchyColumn(
-    const PaddedPODArray<KeyType> & hierarchy_keys,
-    const PaddedPODArray<KeyType> & hierarchy_in_keys,
+    PaddedSpan<const KeyType> hierarchy_keys,
+    PaddedSpan<const KeyType> hierarchy_in_keys,
     IsKeyValidFunc && is_key_valid_func,
     GetParentKeyFunc && get_parent_func)
 {

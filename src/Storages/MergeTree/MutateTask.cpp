@@ -2950,7 +2950,8 @@ static void finalizeMutatedPart(
                 metadata_snapshot,
                 new_data_part->getDataPartStorage(),
                 new_data_part->checksums,
-                new_data_part->storage.getSettings());
+                new_data_part->storage.getSettings(),
+                context->getWriteSettings());
 
             for (auto & file : files)
             {
@@ -3037,7 +3038,7 @@ static void finalizeMutatedPart(
 
     /// It's important to set index after index granularity.
     if (!new_data_part->storage.getPrimaryIndexCache())
-        new_data_part->setIndex(*source_part->getIndex());
+        new_data_part->setIndex(*source_part->getIndex(), /* server_owned */ true);
 
     /// Load rest projections which are hardlinked
     bool noop = false;
@@ -3163,6 +3164,8 @@ struct MutationContext
     /// the freshly recomputed entries and the preserved ones, without hardlinking (and risking
     /// truncating) the source's skp_idx.packed inode.
     NameSet preserved_skip_index_archive_file_names;
+    /// The indexes of `preserved_skip_index_archive_file_names`, whose bytes the new archive writes again.
+    NameSet preserved_skip_index_archive_index_names;
     /// Skip-index files on disk but missing from `checksums.txt`, so no checksums-based resolver
     /// sees them. Merged into `files_to_skip` so the hardlink loop drops them.
     NameSet orphan_skip_index_files;
@@ -3362,12 +3365,12 @@ void PartMergerWriter::prepare()
                 pre_calculate_required_columns.insert(name);
     }
 
-    for (size_t i = 0; i < ctx->projections_to_build.size(); ++i)
+    for (const auto * projection : ctx->projections_to_build)
     {
         /// Post-calculate squash: accumulates calculated projection blocks before
         /// writing temporary projection parts.
         projection_squashes.emplace_back(
-            std::make_shared<const Block>(ctx->updated_header),
+            std::make_shared<const Block>(projection->sample_block.cloneEmpty()),
             settings[Setting::min_insert_block_size_rows],
             settings[Setting::min_insert_block_size_bytes]);
     }
@@ -3590,6 +3593,11 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
         auto squashed_chunk = Squashing::squash(
             projection_squashes[i].flush(),
             projection_squashes[i].getHeader());
+
+        /// No row passed the projection's filter: write an empty projection part, so the mutated part keeps the projection.
+        if (!squashed_chunk && !projection_parts.contains(ctx->projections_to_build[i]->name))
+            squashed_chunk = Chunk(projection_squashes[i].getHeader()->cloneEmptyColumns(), 0);
+
         if (squashed_chunk)
             writeTempProjectionPart(i, std::move(squashed_chunk));
     }
@@ -3632,6 +3640,8 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
     {
         build_text_index_transform->finalize();
         temporary_text_index_storage->commitTransaction();
+        for (const auto & [index_name, stats] : build_text_index_transform->getWriteStats())
+            ctx->new_data_part->addSkipIndexWriteStats(index_name, stats);
         auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(ctx->context->getReadSettings());
         const auto & indexes = build_text_index_transform->getIndexes();
 
@@ -4503,6 +4513,7 @@ private:
                     ctx->context->getReadSettings(),
                     ctx->new_data_part->checksums,
                     ctx->need_sync);
+                addCopiedSkipIndexWriteStats();
             }
         }
         else if (!ctx->packed_skip_index_archive_dirty)
@@ -4625,6 +4636,7 @@ private:
                 {
                     auto out_typed = static_pointer_cast<MergedColumnOnlyOutputStream>(ctx->out);
                     out_typed->preloadPackedSkipIndicesArchive(*source_disk_storage, ctx->preserved_skip_index_archive_file_names);
+                    addCopiedSkipIndexWriteStats();
                 }
             }
 
@@ -4638,6 +4650,13 @@ private:
 
             part_merger_writer_task = std::make_unique<PartMergerWriter>(ctx, ctx->new_data_part->checksums);
         }
+    }
+
+    /// The indexes that the new archive writes again without calculating them.
+    void addCopiedSkipIndexWriteStats() const
+    {
+        for (const auto & index_name : ctx->preserved_skip_index_archive_index_names)
+            ctx->new_data_part->addSkipIndexWriteStats(index_name, DataSkippingIndexWriteStats{.mode = DataSkippingIndexWriteStats::Mode::Copied});
     }
 
     void finalize()
@@ -4683,7 +4702,7 @@ private:
             /// is marked broken on the next consistency-checking load (server startup or `ATTACH`).
             /// An inherited entry is an orphan when both hold:
             ///   1. the directory was not hardlinked into the new part, and
-            ///   2. the rebuild produced no projection part (zero-row rebuild, or drop/throw mode).
+            ///   2. the rebuild produced no projection part (drop/throw mode).
             /// A projection that was rebuilt above is in `getProjectionParts()`, so this loop and the
             /// one above operate on disjoint sets and never fight over the same checksum entry.
             for (const auto & projection : ctx->metadata_snapshot->getProjections())
@@ -5350,10 +5369,16 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
                 {
                     const String data = file_name + sub.suffix + sub.extension;
                     if (source_disk_storage->isFileInPackedSkipIndicesArchive(data))
+                    {
                         ctx->preserved_skip_index_archive_file_names.insert(data);
+                        ctx->preserved_skip_index_archive_index_names.insert(index.name);
+                    }
                     const String mrk = file_name + sub.suffix + ctx->mrk_extension;
                     if (source_disk_storage->isFileInPackedSkipIndicesArchive(mrk))
+                    {
                         ctx->preserved_skip_index_archive_file_names.insert(mrk);
+                        ctx->preserved_skip_index_archive_index_names.insert(index.name);
+                    }
                 }
             }
         }
@@ -5824,6 +5849,7 @@ bool MutateTask::prepare()
     if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE))
     {
         ctx->new_data_part->ttl_infos.delete_ttl_applied_at = 0;
+        ctx->new_data_part->ttl_infos.group_by_ttl_applied_at = 0;
         ctx->new_data_part->ttl_infos.recompression_ttl_applied_at = 0;
     }
 
