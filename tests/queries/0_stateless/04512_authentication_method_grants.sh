@@ -311,7 +311,7 @@ admin "CREATE USER ${user13} IDENTIFIED WITH plaintext_password BY 'full13',
         TABLE ENGINE ON QueryRunner, READ ON DISK),
     plaintext_password BY 'definer13' GRANTS (SELECT ON v13_granted, CREATE VIEW ON ${CLICKHOUSE_DATABASE}.*, SET DEFINER ON ${user13})"
 admin "GRANT SELECT, INSERT, CREATE VIEW, ALTER VIEW, CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO ${user13}"
-admin "GRANT TABLE ENGINE ON QueryRunner, READ ON DISK, SET DEFINER ON ${user13} TO ${user13}"
+admin "GRANT TABLE ENGINE ON QueryRunner, READ ON DISK TO ${user13}"
 
 echo "-- A limited session cannot read the protected table"
 login13_expect_error "token13" "ACCESS_DENIED" "SELECT s FROM secret13"
@@ -344,6 +344,7 @@ admin "BACKUP TABLE v13_full TO Disk('backups', '${backup13}')" > /dev/null
 login13_expect_error "token13" "SET DEFINER" "RESTORE TABLE ${CLICKHOUSE_DATABASE}.v13_full AS ${CLICKHOUSE_DATABASE}.v13_restored FROM Disk('backups', '${backup13}')"
 
 echo "-- With SET DEFINER on its own user granted and listed, a limited session makes its own user the definer"
+admin "GRANT SET DEFINER ON ${user13} TO ${user13}"
 login13 "definer13" "CREATE VIEW v13_granted (s String) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM secret13"
 login13 "definer13" "SELECT s FROM v13_granted"
 

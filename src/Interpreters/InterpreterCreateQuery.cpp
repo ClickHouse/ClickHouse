@@ -2083,6 +2083,14 @@ namespace
         create_query.reset(create_query.sql_security);
     }
 
+    /// Whether `prepareSQLSecurityOfDictionary` writes `DEFINER = CURRENT_USER SQL SECURITY DEFINER` into a dictionary without the clause.
+    bool dictionaryGetsDefaultSQLSecurity(const ASTCreateQuery & create, const ContextPtr & context, const String & database_name)
+    {
+        return isClickHouseDictionarySourceWithoutCredentials(create) && context->getUserID()
+            && context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity()
+            && getClickHouseDictionarySourceEndpoint(create, context, database_name).readsFromThisServerWithoutCredentials();
+    }
+
     /// The SQL security of a dictionary says who runs the queries of its `ClickHouse` source when the source is
     /// this server and names no credentials: then there is no user to authenticate as. It is like a refreshable
     /// materialized view: the data is loaded in the background and is shared by everyone who reads the dictionary.
@@ -2096,19 +2104,12 @@ namespace
         if (!isFreshDefinition(mode))
             return;
 
-        const bool without_credentials = isClickHouseDictionarySourceWithoutCredentials(create);
-
         if (!create.sql_security)
         {
             /// Without a user there is nobody to be the definer (a query of the server itself, or a host of
-            /// an `ON CLUSTER` query that does not run as the initiator's user).
-            if (!without_credentials || !context->getUserID()
-                || !context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
-                return;
-
-            /// A source that is another server, or that takes credentials from its named collection,
-            /// authenticates there as before.
-            if (!getClickHouseDictionarySourceEndpoint(create, context, database_name).readsFromThisServerWithoutCredentials())
+            /// an `ON CLUSTER` query that does not run as the initiator's user). A source that is another server,
+            /// or that takes credentials from its named collection, authenticates there as before.
+            if (!dictionaryGetsDefaultSQLSecurity(create, context, database_name))
                 return;
 
             create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
@@ -2119,6 +2120,7 @@ namespace
         {
             static constexpr auto what_it_does = "it sets the user who runs the queries of the source on this server";
 
+            const bool without_credentials = isClickHouseDictionarySourceWithoutCredentials(create);
             if (!without_credentials)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "SQL SECURITY can be specified only for a dictionary with the ClickHouse source without `user` and `password`: {}",
@@ -4926,13 +4928,18 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
 
     /// The same defaults as `execute` and `processSQLSecurityOption` apply where the view is created.
     const auto * sql_security = create.sql_security ? &create.sql_security->as<const ASTSQLSecurity &>() : nullptr;
-    if (!sql_security
+    /// Where the hosts create it as the user, a dictionary without the clause gets `DEFINER = CURRENT_USER`, which only a session
+    /// limited by `GRANTS` needs `SET DEFINER` for.
+    const bool dictionary_gets_default = !sql_security && create.is_dictionary && !created_without_user
+        && context_->getAuthenticationGrants() && dictionaryGetsDefaultSQLSecurity(create, context_, create.getDatabase());
+    if (!sql_security && !dictionary_gets_default
         && (!create.supportSQLSecurity()
             || (!create.refresh_strategy && context_->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query])))
         return required_access;
 
-    std::optional<SQLSecurityType> type = sql_security ? sql_security->type : std::nullopt;
-    bool definer_is_current_user = sql_security && sql_security->is_definer_current_user;
+    std::optional<SQLSecurityType> type = dictionary_gets_default ? std::optional{SQLSecurityType::DEFINER}
+                                                                  : (sql_security ? sql_security->type : std::nullopt);
+    bool definer_is_current_user = (sql_security && sql_security->is_definer_current_user) || dictionary_gets_default;
     String definer = sql_security && sql_security->definer ? sql_security->definer->toString() : "";
 
     const auto & settings = context_->getSettingsRef();

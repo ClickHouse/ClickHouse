@@ -59,3 +59,6 @@ ${CLICKHOUSE_CURL} -sS "${BASE}/${DB}/hp?param_take=1"
 echo "--- ALTER HANDLER with the limited credential"
 as_user limited "ALTER HANDLER hp_${DB} URL '/${DB}/hp2'"
 as_user full "ALTER HANDLER hp_${DB} URL '/${DB}/hp2'"
+
+echo "--- ALTER HANDLER restating its own user as the definer with the limited credential"
+as_user limited "ALTER HANDLER ha_${DB} DEFINER = CURRENT_USER SQL SECURITY DEFINER"

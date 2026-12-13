@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -23,6 +25,14 @@ node1 = cluster.add_instance(
 node2 = cluster.add_instance(
     "node2",
     main_configs=["configs/config.d/clusters.xml"],
+    user_configs=["configs/users.d/users.xml"],
+    with_zookeeper=True,
+    stay_alive=True,
+)
+
+node3 = cluster.add_instance(
+    "node3",
+    main_configs=["configs/config.d/initiator_user_dictionaries.xml"],
     user_configs=["configs/users.d/users.xml"],
     with_zookeeper=True,
     stay_alive=True,
@@ -108,3 +118,61 @@ def test_interserver_secret_does_not_apply_authentication_method_grants(started_
     ) == "2\n"
 
     node1.query("DROP USER u_interserver ON CLUSTER cluster")
+
+
+def set_dictionaries_use_sql_security(value):
+    flag = "<dictionaries_without_credentials_use_sql_security>{}</dictionaries_without_credentials_use_sql_security>"
+    node3.replace_in_config(
+        "/etc/clickhouse-server/config.d/initiator_user_dictionaries.xml",
+        flag.format(str(not value).lower()),
+        flag.format(str(value).lower()),
+    )
+    node3.restart_clickhouse()
+
+
+def test_restore_on_cluster_dictionary_of_limited_session_needs_set_definer(started_cluster):
+    # `node3` executes `ON CLUSTER` queries as their initiator, so its hosts restore as `u3` but without the `GRANTS`
+    # clause of the credential, and they write `DEFINER = CURRENT_USER` into a dictionary that has no clause.
+    backup = f"Disk('backups', 'd3_dict_{uuid.uuid4().hex}')"
+    restore = "RESTORE DICTIONARY d3.dict AS d3.{} ON CLUSTER node3_cluster FROM " + backup
+    settings = {"distributed_ddl_entry_format_version": 8}
+    try:
+        node3.query("CREATE DATABASE d3")
+        node3.query("CREATE TABLE d3.secret (id UInt64, v String) ENGINE = MergeTree ORDER BY id")
+        node3.query("INSERT INTO d3.secret VALUES (1, 'hidden')")
+        # With the setting disabled, no clause is written into the dictionary.
+        node3.query(
+            "CREATE DICTIONARY d3.dict (id UInt64, v String) PRIMARY KEY id "
+            "SOURCE(CLICKHOUSE(TABLE 'secret' DB 'd3')) LAYOUT(FLAT()) LIFETIME(0)"
+        )
+        assert "SQL SECURITY" not in node3.query("SHOW CREATE DICTIONARY d3.dict")
+        node3.query(f"BACKUP DICTIONARY d3.dict TO {backup}")
+        set_dictionaries_use_sql_security(True)
+
+        node3.query(
+            "CREATE USER u3 IDENTIFIED WITH plaintext_password BY 'full', "
+            "plaintext_password BY 'token' GRANTS (CREATE DICTIONARY ON d3.*, dictGet ON d3.*, CLUSTER ON *.*, READ ON DISK)"
+        )
+        node3.query("GRANT CREATE DICTIONARY, dictGet, SELECT ON d3.* TO u3")
+        node3.query("GRANT CLUSTER ON *.*, READ ON DISK TO u3")
+
+        error = node3.query_and_get_error(
+            restore.format("dict_token"), user="u3", password="token", settings=settings
+        )
+        assert "SET DEFINER" in error
+        assert node3.query("EXISTS DICTIONARY d3.dict_token") == "0\n"
+
+        # The unlimited credential restores it with its own user as the definer, without any grant.
+        node3.query(restore.format("dict_full"), user="u3", password="full", settings=settings)
+        assert "DEFINER = u3 SQL SECURITY DEFINER" in node3.query("SHOW CREATE DICTIONARY d3.dict_full")
+        # An existing definer object runs with the rights of its definer for a limited session too.
+        assert (
+            node3.query("SELECT dictGet('d3.dict_full', 'v', toUInt64(1))", user="u3", password="token")
+            == "hidden\n"
+        )
+    finally:
+        node3.query("DROP DICTIONARY IF EXISTS d3.dict_full SYNC")
+        node3.query("DROP DICTIONARY IF EXISTS d3.dict_token SYNC")
+        node3.query("DROP USER IF EXISTS u3")
+        node3.query("DROP DATABASE IF EXISTS d3 SYNC")
+        set_dictionaries_use_sql_security(False)
