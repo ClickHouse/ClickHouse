@@ -4533,9 +4533,13 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
         }
     }
 
-    has_non_adaptive_index_granularity_parts = have_non_adaptive_parts;
-    has_lightweight_delete_parts = have_lightweight_in_parts;
-    transactions_enabled = have_parts_with_version_metadata;
+    /// Only the new parts were inspected, so the flags of the whole part set can only be set here.
+    if (have_non_adaptive_parts)
+        has_non_adaptive_index_granularity_parts = true;
+    if (have_lightweight_in_parts)
+        has_lightweight_delete_parts.store(true);
+    if (have_parts_with_version_metadata)
+        transactions_enabled.store(true);
 
     /// The rest are covered by a listed part. Forgotten only after it is committed, so their rows stay visible meanwhile.
     forget_unlisted_parts([](const IMergeTreeDataPart &) { return true; });
