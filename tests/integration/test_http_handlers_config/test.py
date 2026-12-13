@@ -389,6 +389,43 @@ def test_predefined_query_handler():
             == "without_password"
         )
 
+        # The request body is the data of an `INSERT` only; it never extends the stored query.
+        for method, url in (
+            ("POST", "test_predefined_handler_body_select"),
+            ("GET", "test_predefined_handler_auth_without_password"),
+        ):
+            for body in (b" UNION ALL SELECT 'extended'", b" this-is-not-sql"):
+                response = cluster.instance.http_request(
+                    url,
+                    method=method,
+                    headers={"Content-Type": "text/plain"},
+                    data=body,
+                )
+                assert response.status_code == 200, (method, url, body, response.content)
+                assert response.content == b"without_password\n", (method, url, body, response.content)
+
+        cluster.instance.query("CREATE TABLE test_table_body (s String) ENGINE = Memory")
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_insert",
+            method="POST",
+            data=b"hello\nworld\n",
+        )
+        assert response.status_code == 200, response.content
+        assert cluster.instance.query("SELECT s FROM test_table_body ORDER BY s") == "hello\nworld\n"
+        cluster.instance.query("DROP TABLE test_table_body")
+
+        # The body of an `INSERT ... SELECT ... FROM input(...)` is only the data of `input`, never SQL.
+        cluster.instance.query("CREATE TABLE test_table_input (x UInt64) ENGINE = Memory")
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_input",
+            method="POST",
+            data=b"UNION ALL SELECT 99 FORMAT TSV\n1\n",
+        )
+        assert response.status_code != 200, response.content
+        assert b"UNKNOWN_FORMAT" in response.content, response.content
+        assert cluster.instance.query("SELECT count() FROM test_table_input") == "0\n"
+        cluster.instance.query("DROP TABLE test_table_input")
+
 
 def test_predefined_handler_absent_header():
     with contextlib.closing(
