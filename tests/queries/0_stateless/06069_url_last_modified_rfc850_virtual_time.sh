@@ -13,8 +13,9 @@
 # The mock below answers every path with the same one-row body and one `Last-Modified` per case:
 # the well-formed header, and then one header per requirement of the format, each breaking that
 # requirement alone and keeping the length that makes the other two formats reject the header. The
-# two-digit year is resolved in the 100-year window around the time of the read, so `94` is 1994
-# until 2044, and the well-formed header is the RFC example: 1994-11-06 08:49:37 UTC, 784111777.
+# two-digit year is resolved in the 100-year window around the time of the read: the result is at
+# most 50 years away from it. So the well-formed header, which is the RFC example, is
+# 1994-11-06 08:49:37 UTC until 2044 and 2094-11-06 08:49:37 UTC after that.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -83,10 +84,16 @@ trap 'kill "$MOCK_PID" 2>/dev/null; rm -f "$PORT_PIPE"' EXIT
 read -r -t 60 PORT < "$PORT_PIPE"
 U="http://127.0.0.1:${PORT}"
 
+# The well-formed header is checked by what does not depend on the date of the run: the fields as
+# they were parsed, without the century, and the century by the rule of the window. A point in time
+# written into the reference would be right only until 2044.
+QUERY="SELECT 'well_formed', x, formatDateTime(_time, '%y-%m-%d %H:%i:%S', 'UTC'),
+    _time > toDateTime64(now(), 0) - INTERVAL 50 YEAR AND _time <= toDateTime64(now(), 0) + INTERVAL 50 YEAR
+    FROM url('${U}/well_formed', TSV, 'x UInt8');"
+
 # `toUnixTimestamp` reports the parsed point in time itself, so the answer does not depend on the
 # timezone of the session. The structure is given, so nothing but the read requests the header.
-QUERY=""
-for case_name in well_formed no_comma no_day_dash no_year_dash no_time_space no_zone_space \
+for case_name in no_comma no_day_dash no_year_dash no_time_space no_zone_space \
                  not_gmt bad_month bad_day bad_year bad_hour
 do
     QUERY+="SELECT '${case_name}', x, toUnixTimestamp(_time) FROM url('${U}/${case_name}', TSV, 'x UInt8');"
