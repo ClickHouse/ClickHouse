@@ -54,6 +54,12 @@ INSERT INTO FUNCTION file(currentDatabase() || '_S.orc', ORC) SELECT map('k', tu
 -- Next to a request of the map that prunes a field of its values, the subcolumns are read from the part of the map it selects.
 SELECT * FROM file(currentDatabase() || '_S.orc', ORC, 'm Map(String, Tuple(x UInt64)), `m.keys` Array(String), `m.values` Array(Tuple(x UInt64)), `m.size0` UInt64');
 SELECT * FROM file(currentDatabase() || '_S.orc', ORC, 'm Map(String, Tuple(x UInt64)), `m.key_k` Tuple(x UInt64)');
+INSERT INTO FUNCTION file(currentDatabase() || '_Y.orc', ORC) SELECT map(tuple(1), tuple(toDateTime64('2300-01-01', 3, 'UTC')))::Map(Tuple(k UInt64), Tuple(t DateTime64(3, 'UTC'))) AS m;
+SELECT * FROM file(currentDatabase() || '_Y.orc', ORC, 'm Map(Tuple(y UInt64), Tuple(y UInt64)), `m.keys` Array(Tuple(y UInt64)), `m.size0` UInt64');
 -- A side decoded with its requested type is also selected with it, so a field that the type prunes is not read.
 SELECT * FROM file(currentDatabase() || '_S.orc', ORC, '`m.keys` Array(String), `m.values` Array(Tuple(x UInt64))');
 SELECT * FROM file(currentDatabase() || '_S.orc', ORC, '`m.values` Array(Tuple(x UInt64, y UInt64)), `m.size0` UInt64');
+-- The keys and sizes of a map do not depend on the type of its values, here a union read as `String` by both branches.
+INSERT INTO FUNCTION file(currentDatabase() || '_U.orc', RawBLOB) SELECT unhex('4f52431100000a061204080150002300000a0f0a0300000012080801500062021800300000e312e762650001213e0e46250e2ec66c21c66c09a60006001b00000a0b0a03000000120408015000240000e312e462650001210e0e4627260e85000600240000e312e462650001210e0e06252609860006000700004000800700004000800300006b050000ff000700004e00100c0000636040018c009a00005dca510a80300c03d0ae6bc79c3f4314821ec72be8fdaf6217fc107ff268d2566ae982b90d1356aa386846a7868d3ad5f82b54690a8d66387b7b7bc3c4db21dcc3c5aaf491fac95fb3e7fb3a1f5e0000e3b2e262e1600c60e0e20091494c120c5c7c1c8c4a1c5c8cd9428cd9124c4019b8bc1313870258258312505d000300ea0000e3601678c128c5c5c12c5022a1a210a0c1a8c4c7c123c4c828c598abc0a0c160c0a0c4c3c12dc4c4c40ce57170b0c3c57985985858e1e21ce82a0c18ad5838180318ac38406412930483151f07a312071763b61063b6041350062eefc4c4a10056c9a0045417c0e030c1cf833189d548cf50cf040008781001188080042202000c2832300682f403034f524317');
+SELECT * FROM file(currentDatabase() || '_U.orc', ORC, '`m.keys` Array(String), `m.size0` UInt64');
+SELECT * FROM file(currentDatabase() || '_U.orc', ORC, 'm Map(String, Variant(IPv6, String)), `m.values` Array(Variant(IPv6, String)), `m.keys` Array(String)');

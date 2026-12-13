@@ -760,9 +760,14 @@ static bool isSameTypeAsInORCFile(const DataTypePtr & column_type, const ORC::Ty
     return nested_type->equals(*expect_nested_type);
 }
 
-/// Whether `subpath` is a subcolumn of the column that `orc_type` is read as without a hint (its inferred type).
+/// Whether `subpath` is a subcolumn of the ORC map `orc_type`: its sizes or a whole side, which do not depend on the types
+/// of the sides, else a subcolumn of the column that the map is read as without a hint (its inferred type).
 static bool isORCSubcolumn(const ORC::Type & orc_type, const String & subpath, const FormatSettings & format_settings)
 {
+    const bool ignore_case = format_settings.orc.case_insensitive_column_matching;
+    for (std::string_view name : {"size0", "keys", "values"})
+        if (ignore_case ? boost::iequals(subpath, name) : subpath == name)
+            return true;
     bool skipped = false;
     auto type = parseORCType(&orc_type, true, false, nullptr, skipped, format_settings.max_parser_depth);
     if (!type || skipped)
@@ -772,7 +777,7 @@ static bool isORCSubcolumn(const ORC::Type & orc_type, const String & subpath, c
         return false;
     if (type->tryGetSubcolumnType(subpath))
         return true;
-    if (!format_settings.orc.case_insensitive_column_matching)
+    if (!ignore_case)
         return false;
     const auto names = type->getSubcolumnNames();
     return std::ranges::any_of(names, [&](const String & name) { return boost::iequals(name, subpath); });
@@ -1895,6 +1900,7 @@ void NativeORCBlockInputFormat::prepareFileReader()
     UnorderedSetWithMemoryTracking<UInt64> include_typeids;
     VectorWithMemoryTracking<const ORC::Type *> requested_structs;
     UnorderedMapWithMemoryTracking<const ORC::Type *, NamesAndTypesList> map_subcolumn_requests;
+    UnorderedSetWithMemoryTracking<const ORC::Type *> requested_maps;
     /// A same-named field of an absent column has another field id: it is not read. The filter push-down resolves the
     /// columns of the filter by name, so it is disabled if that is not the field that the reader reads by field id.
     bool absent_column_has_namesake = false;
@@ -1966,7 +1972,11 @@ void NativeORCBlockInputFormat::prepareFileReader()
             }
         }
         if (orc_type)
+        {
             updateIncludeTypeIds(adjusted_type, orc_type, ignore_case, include_typeids, requested_structs);
+            if (orc_type->getKind() == ORC::MAP)
+                requested_maps.insert(orc_type);
+        }
         else if (!column_mapper)
         {
             const String root_name = Nested::extractTableName(column.name);
@@ -1981,11 +1991,11 @@ void NativeORCBlockInputFormat::prepareFileReader()
         }
     }
 
-    /// A subcolumn of a map (its keys, values or sizes) is read from the map: from the part of it that another request
+    /// A subcolumn of a map (its keys, values or sizes) is read from the map: from the part of it that a request of the map
     /// selects, else from both sides, a side that is decoded with its requested type selected by that type.
     for (const auto & [map, requests] : map_subcolumn_requests)
     {
-        if (isORCTypeRead(file_schema, *map, include_typeids))
+        if (requested_maps.contains(map))
             continue;
         const auto map_requests = getORCMapRequests(requests, ignore_case);
         for (size_t side = 0; side < 2; ++side)
