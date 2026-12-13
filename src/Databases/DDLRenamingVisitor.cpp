@@ -7,6 +7,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/misc.h>
 #include <Common/isLocalAddress.h>
+#include <Common/OptimizedRegularExpression.h>
 #include <Common/quoteString.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -310,6 +311,45 @@ namespace
                 qualified_name->getFullName(), function.name, new_qualified_name.getFullName());
     }
 
+    /// Throws if the `table_to_write` of a `Merge` table is `auto`, its database argument is not a plain database name
+    /// (that is, it is `REGEXP(...)`, which is not renamed), and that argument may match a database which is renamed.
+    /// Keeping it as is would make the renamed table choose a table to write in the source database.
+    void throwIfAutoTableToWriteMayMatchRenamedDatabase(const ASTFunction & function, const DDLRenamingVisitor::Data & data)
+    {
+        if (!function.arguments || function.arguments->children.size() <= 2)
+            return;
+
+        const auto & args = function.arguments->children;
+        const auto * table_to_write = args[2]->as<ASTIdentifier>();
+        if (!table_to_write || table_to_write->full_name != "auto")
+            return;
+
+        auto renamed_databases = data.renaming_map.getRenamedDatabases();
+        if (renamed_databases.empty())
+            return;
+
+        /// An argument other than `REGEXP` with a string literal is not analyzed: assume it may match any database.
+        std::optional<OptimizedRegularExpression> database_regexp;
+        if (const auto * regexp_function = args[0]->as<ASTFunction>();
+            regexp_function && regexp_function->name == "REGEXP" && regexp_function->arguments
+            && regexp_function->arguments->children.size() == 1)
+        {
+            if (const auto * literal = regexp_function->arguments->children[0]->as<ASTLiteral>();
+                literal && literal->value.getType() == Field::Types::String)
+                database_regexp.emplace(literal->value.safeGet<String>());
+        }
+
+        for (const auto & database : renamed_databases)
+        {
+            if (!database_regexp || database_regexp->match(database))
+                throw Exception(
+                    ErrorCodes::WRONG_DDL_RENAMING_SETTINGS,
+                    "Cannot rename database {} for the table engine {} with the table to write `auto`: "
+                    "the database argument of this engine is not a plain database name, so it cannot be renamed consistently",
+                    backQuoteIfNeed(database), function.name);
+        }
+    }
+
     /// Replaces a qualified database name in a specified function's argument.
     void replaceDatabaseNameInArguments(const ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx)
     {
@@ -349,14 +389,18 @@ namespace
             /// It is renamed only together with a plain 'db_name' literal: a 'REGEXP(...)' is not renamed,
             /// so renaming 'table_to_write' would make it stop matching the regular expression,
             /// and keeping it would make the renamed table write into the source database: refuse such a renaming.
-            /// An unqualified name and 'auto' are left as is.
+            /// For the same reason, 'auto' with a 'REGEXP(...)' matching a renamed database is refused.
+            /// An unqualified name and 'auto' are otherwise left as is.
             const auto & engine_args = storage.engine->arguments;
             const auto * db_name_literal = engine_args && !engine_args->children.empty()
                 ? engine_args->children[0]->as<ASTLiteral>() : nullptr;
             bool db_name_is_plain_literal = db_name_literal && db_name_literal->value.getType() == Field::Types::String;
 
             if (!db_name_is_plain_literal)
+            {
                 throwIfTableNameInArgumentIsRenamed(*storage.engine, data, 2);
+                throwIfAutoTableToWriteMayMatchRenamedDatabase(*storage.engine, data);
+            }
 
             replaceDatabaseNameInArguments(*storage.engine, data, 0);
             if (db_name_is_plain_literal)
@@ -463,6 +507,15 @@ String DDLRenamingMap::getNewDatabaseName(const String & old_database_name) cons
     if (it != old_to_new_database_names.end())
         return it->second;
     return old_database_name;
+}
+
+std::vector<String> DDLRenamingMap::getRenamedDatabases() const
+{
+    std::vector<String> res;
+    for (const auto & [old_name, new_name] : old_to_new_database_names)
+        if (old_name != new_name)
+            res.push_back(old_name);
+    return res;
 }
 
 QualifiedTableName DDLRenamingMap::getNewTableName(const QualifiedTableName & old_table_name) const

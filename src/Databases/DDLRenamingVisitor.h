@@ -6,6 +6,7 @@
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 
 namespace DB
@@ -27,6 +28,8 @@ public:
 
     [[nodiscard]] QualifiedTableName getNewTableName(const QualifiedTableName & old_table_name) const;
     [[nodiscard]] String getNewDatabaseName(const String & old_database_name) const;
+    /// The old names of the databases which are renamed to a different name.
+    [[nodiscard]] std::vector<String> getRenamedDatabases() const;
 
 private:
     std::unordered_map<QualifiedTableName, QualifiedTableName> old_to_new_table_names;
