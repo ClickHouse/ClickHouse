@@ -32,6 +32,7 @@
 #include <TableFunctions/TableFunctionFactory.h>
 
 #include <algorithm>
+#include <string_view>
 #include <tuple>
 
 namespace DB
@@ -80,11 +81,15 @@ bool hasQuery(const IAST & ast)
     return ast.as<ASTSelectWithUnionQuery>() || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasQuery(*child); });
 }
 
-/// only a string, an identifier or an expression can name a table
+/// arithmetic over numbers cannot name a table, another function can: toString(1), 1 || 2
 bool isNumber(const ASTPtr & ast)
 {
-    const auto * literal = ast->as<ASTLiteral>();
-    return literal && isInt64OrUInt64FieldType(literal->value.getType());
+    if (const auto * literal = ast->as<ASTLiteral>())
+        return isInt64OrUInt64FieldType(literal->value.getType());
+    static constexpr std::string_view arithmetic[] = {"plus", "minus", "multiply", "divide", "intDiv", "modulo", "negate"};
+    const auto * function = ast->as<ASTFunction>();
+    return function && function->arguments && std::ranges::contains(arithmetic, function->name)
+        && std::ranges::all_of(function->arguments->children, isNumber);
 }
 
 /// the CTEs a `SELECT` level sees, by name, and if each reads a checked table, `c AS (SELECT ... FROM t)`
