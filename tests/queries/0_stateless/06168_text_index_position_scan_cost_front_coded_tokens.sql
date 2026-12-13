@@ -3,6 +3,8 @@
 -- compressed bytes. With the `array` tokenizer a token is a whole value, and long values with a long common prefix are
 -- front coded into a dictionary of few compressed bytes, which still takes many bytes to decode and match. The primary
 -- key keeps a single granule, so the scan is skipped, and the result is the same as without it.
+-- The estimate is taken from the first token of each block, so when a block starts with a short token, the scan starts,
+-- but stops as soon as the decoded tokens exceed the cost of the readable rows.
 
 SET use_query_condition_cache = 0;
 SET optimize_move_to_prewhere = 0;
@@ -32,5 +34,19 @@ SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['TextIndexPatternScanSkippedByCost'] > 0 AS scan_skipped
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'position';
+
+-- The same with one short value, which becomes the first token of the dictionary block.
+INSERT INTO tab VALUES (1000000, 'a');
+OPTIMIZE TABLE tab FINAL;
+
+SELECT count() FROM tab WHERE id < 1 AND position(s, 'needle') > 0 SETTINGS log_comment = 'position short first token';
+SELECT count() FROM tab WHERE id < 1 AND position(s, 'needle') > 0 SETTINGS use_text_index_like_evaluation_by_dictionary_scan = 0;
+SELECT count() FROM tab WHERE position(s, 'needle') > 0;
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT ProfileEvents['TextIndexPatternScanSkippedByCost'] > 0 AS scan_skipped
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'position short first token';
 
 DROP TABLE tab;
