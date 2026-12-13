@@ -637,8 +637,18 @@ StorageDistributed::StorageDistributed(
         /// and builds its functions, some of which check the grants when they are built (`joinGet`, `dictGet`).
         /// So a definition the user supplies now is analyzed with the context of that user, and not with the global
         /// context this storage holds, which is allowed everything. A definition read back from metadata has no user.
-        checkShardingKeyExistsAndIsNumeric(
-            sharding_key_, is_fresh_definition ? context_ : getContext(), storage_metadata.getColumns().getAllPhysical());
+        ///
+        /// The expression that is kept is built below with the global context, which resolves a name without a database
+        /// (the `Join` table of `joinGet`, a table in a scalar subquery) in the default database of the server. The check
+        /// resolves such names the same way, so the grants are checked on the very objects the kept expression uses.
+        ContextPtr analysis_context = getContext();
+        if (is_fresh_definition)
+        {
+            auto user_context = Context::createCopy(context_);
+            user_context->setCurrentDatabaseUnchecked(getContext()->getCurrentDatabase());
+            analysis_context = std::move(user_context);
+        }
+        checkShardingKeyExistsAndIsNumeric(sharding_key_, analysis_context, storage_metadata.getColumns().getAllPhysical());
         /// The expression lives as long as the table, so it is built with the global context.
         sharding_key_expr = buildShardingKeyExpression(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical(), false);
         sharding_key_has_unbuilt_set = expressionActionsContainSet(

@@ -18,7 +18,7 @@ db="${CLICKHOUSE_DATABASE}"
 function result()
 {
     local out
-    if out=$($user_client --send_logs_level=none "$@" 2>&1); then
+    if out=$($user_client "$@" 2>&1); then
         echo "OK"
     else
         echo "$out" | grep -oE '\(([A-Z_]+)\)' | head -n1
@@ -40,6 +40,7 @@ $CLICKHOUSE_CLIENT --multiline -q "
 
     GRANT CREATE TABLE, DROP TABLE, SHOW TABLES ON $db.dist_subquery TO $user;
     GRANT CREATE TABLE, DROP TABLE, SHOW TABLES ON $db.dist_join_get TO $user;
+    GRANT CREATE TABLE, DROP TABLE, SHOW TABLES ON $db.dist_join_get_unqualified TO $user;
     GRANT SELECT, INSERT ON $db.local TO $user;
     GRANT INSERT ON $db.dist_of_admin TO $user;
     GRANT TABLE ENGINE ON Distributed TO $user;
@@ -51,13 +52,17 @@ create_subquery="CREATE TABLE $db.dist_subquery (k UInt32)
     ENGINE = Distributed(test_cluster_two_shards_localhost, $db, local, k + assumeNotNull((SELECT max(value) FROM $db.secret)))"
 create_join_get="CREATE TABLE $db.dist_join_get (k UInt32)
     ENGINE = Distributed(test_cluster_two_shards_localhost, $db, local, joinGet('$db.secret_join', 'value', k))"
+# The table keeps an expression built in the default database of the server, so a name without a database is checked there,
+# and not in the current database of the user, where the user has the grants on a table of the same name.
+create_join_get_unqualified="CREATE TABLE $db.dist_join_get_unqualified (k UInt32)
+    ENGINE = Distributed(test_cluster_two_shards_localhost, $db, local, joinGet('secret_join', 'value', k))"
 insert_remote="INSERT INTO FUNCTION remote('127.0.0.{1,2}', $db, local, k + assumeNotNull((SELECT max(value) FROM $db.secret))) VALUES (100)"
 
 echo "--- the user has no grants on the tables used in the sharding key"
 result -q "$create_subquery"
 result -q "$create_join_get"
 result -q "$insert_remote"
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('dist_subquery', 'dist_join_get')"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('dist_subquery', 'dist_join_get', 'dist_join_get_unqualified')"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM local"
 
 echo "--- the definition of another user is not checked again on INSERT"
@@ -71,8 +76,9 @@ $CLICKHOUSE_CLIENT --multiline -q "
 "
 result -q "$create_subquery"
 result -q "$create_join_get"
+result -q "$create_join_get_unqualified"
 result --distributed_foreground_insert 1 -q "$insert_remote"
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('dist_subquery', 'dist_join_get')"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('dist_subquery', 'dist_join_get', 'dist_join_get_unqualified')"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM local"
 
 $CLICKHOUSE_CLIENT --multiline -q "
