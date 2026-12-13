@@ -2272,6 +2272,56 @@ private:
             return;
         }
 
+        /// Elements compared by `IColumn::compareAt` of their common type are compared in place, at their positions,
+        /// when a side already has the common type: copying them first would copy their whole payload, e.g. all the
+        /// strings of an `Array(String)` whose lengths alone decide. The structure of the column is checked as well,
+        /// because a lazily gathered column can have `LowCardinality` fields that its type does not have.
+        if (DataTypePtr common_type = getCompareAtCommonType(left.type, right.type))
+        {
+            auto prepare = [&](const ColumnWithTypeAndName & argument, const ColumnUInt64 * index, bool & is_const,
+                const ColumnUInt64 *& positions) -> ColumnPtr
+            {
+                ColumnPtr column;
+                positions = nullptr;
+                if (index && argument.type->equals(*common_type) && common_type->createColumn()->structureEquals(*argument.column))
+                {
+                    column = argument.column;
+                    positions = index;
+                }
+                else if (index)
+                    column = castColumn(
+                        {recursiveRemoveLowCardinality(argument.column->index(*index, 0)), argument.type, argument.name}, common_type);
+                else
+                    column = castColumn(argument, common_type);
+                is_const = isColumnConst(*column);
+                if (is_const)
+                    column = assert_cast<const ColumnConst &>(*column).getDataColumnPtr();
+                return column;
+            };
+
+            bool left_is_const = false;
+            bool right_is_const = false;
+            const ColumnUInt64 * left_positions = nullptr;
+            const ColumnUInt64 * right_positions = nullptr;
+            ColumnPtr left_column = prepare(left, left_index, left_is_const, left_positions);
+            ColumnPtr right_column = prepare(right, right_index, right_is_const, right_positions);
+            auto row_position = [&](const ColumnUInt64 * positions, bool is_const, size_t row) -> size_t
+            {
+                return is_const ? 0 : position(positions, row);
+            };
+            verdict.resize(rows);
+            for (size_t row = 0; row < rows; ++row)
+            {
+                int cmp = left_column->compareAt(
+                    row_position(left_positions, left_is_const, row),
+                    row_position(right_positions, right_is_const, row),
+                    *right_column,
+                    /*nan_direction_hint=*/ 1);
+                verdict[row] = cmp == 0 ? 0 : ((order_is_less ? cmp < 0 : cmp > 0) ? 1 : -1);
+            }
+            return;
+        }
+
         /// The elements are taken at their positions. A lazily gathered column can have `LowCardinality` fields.
         auto take = [](const ColumnWithTypeAndName & argument, const ColumnUInt64 * index) -> ColumnWithTypeAndName
         {

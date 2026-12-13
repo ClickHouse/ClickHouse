@@ -28,6 +28,20 @@ SELECT countIf(a > [tuple('a', tuple(toUInt8(0), 'zz'))]) FROM t_array_nested_tu
 
 DROP TABLE t_array_nested_tuple_large;
 
+-- The same for a large nested array of the same type on both sides, which its length alone decides.
+DROP TABLE IF EXISTS t_array_nested_array_large;
+CREATE TABLE t_array_nested_array_large (a Array(Tuple(FixedString(1), Array(String)))) ENGINE = Memory;
+INSERT INTO t_array_nested_array_large
+SELECT [tuple(toFixedString('a', 1), [concat(toString(number), repeat('x', 1000000))])]
+FROM numbers(60)
+SETTINGS max_memory_usage = 1000000000, max_block_size = 60;
+
+SELECT countIf(a = [tuple('a', CAST([], 'Array(String)'))]) FROM t_array_nested_array_large SETTINGS max_memory_usage = 50000000, max_block_size = 60;
+SELECT countIf(a < [tuple('a', CAST([], 'Array(String)'))]) FROM t_array_nested_array_large SETTINGS max_memory_usage = 50000000, max_block_size = 60;
+SELECT countIf(a > [tuple('a', CAST([], 'Array(String)'))]) FROM t_array_nested_array_large SETTINGS max_memory_usage = 50000000, max_block_size = 60;
+
+DROP TABLE t_array_nested_array_large;
+
 SELECT number,
     [tuple(toFixedString(toString(number % 3), 1), toString(number))] < [tuple('1', 'z')],
     [tuple(toFixedString(toString(number % 3), 1), toString(number))] < materialize([tuple('1', 'z')]),
@@ -40,5 +54,14 @@ SELECT number,
     [tuple(toFixedString(toString(number % 3), 1), tuple(toUInt8(number % 2), toString(number)))] < [tuple('1', tuple(toUInt8(1), '3'))],
     [tuple(toFixedString(toString(number % 3), 1), tuple(toUInt8(number % 2), toString(number)))] < materialize([tuple('1', tuple(toUInt8(1), '3'))]),
     [tuple(toFixedString(toString(number % 3), 1), tuple(toUInt8(number % 2), toString(number)))] = materialize([tuple('1', tuple(toUInt8(1), toString(number)))])
+FROM numbers(6)
+ORDER BY number;
+
+SELECT number,
+    [tuple(toFixedString(toString(number % 3), 1), [toString(number)])] < [tuple('1', ['3'])],
+    [tuple(toFixedString(toString(number % 3), 1), [toString(number)])] < materialize([tuple('1', ['3'])]),
+    [tuple(toFixedString(toString(number % 3), 1), [toString(number)])] = materialize([tuple('1', [toString(number)])]),
+    [tuple(toFixedString(toString(number % 3), 1), [toString(number)])] < materialize([tuple('1', [toNullable('3')])]),
+    [tuple(toFixedString(toString(number % 3), 1), [toLowCardinality(toString(number))])] < materialize([tuple('1', ['3'])])
 FROM numbers(6)
 ORDER BY number;
