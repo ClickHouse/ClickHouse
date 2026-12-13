@@ -43,6 +43,7 @@ function on_cluster()
     out=$(${CLICKHOUSE_CLIENT} --user "${USER_NAME}" --distributed_ddl_output_mode throw --query "$1 ON CLUSTER ${CLUSTER}" 2>&1)
     grep -F "There was an error on" <<< "$out" | grep -m1 -o -E "\((UNKNOWN_TABLE|UNKNOWN_DATABASE)\)" | head -1
     grep -q -F "${VAULT}" <<< "$out" && echo "names the hidden database" || echo "does not name the hidden database"
+    grep -q -F "Maybe you meant" <<< "$out" && echo "suggests a name" || echo "suggests no name"
 }
 
 function local_query()
