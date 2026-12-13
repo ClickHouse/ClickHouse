@@ -3,6 +3,7 @@
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <base/defines.h>
 #include <base/types.h>
+#include <base/unaligned.h>
 #include <Common/NaNUtils.h>
 
 #include <algorithm>
@@ -87,9 +88,7 @@ public:
 
     [[nodiscard]] ALWAYS_INLINE T load(size_t row) const
     {
-        T value;
-        memcpy(&value, data + row * sizeof(T), sizeof(T));
-        return value;
+        return unalignedLoad<T>(data + row * sizeof(T));
     }
 
     [[nodiscard]] ALWAYS_INLINE bool notEqual(size_t row) const
@@ -114,9 +113,7 @@ public:
         const char * block_values = data + row * sizeof(T);
         for (size_t offset = 0; offset + 1 < block; ++offset)
         {
-            T value;
-            memcpy(&value, block_values + offset * sizeof(T), sizeof(T));
-            if (notEqualInRun<T, equality>(value, ref))
+            if (notEqualInRun<T, equality>(unalignedLoad<T>(block_values + offset * sizeof(T)), ref))
                 return offset;
         }
         return block - 1;
@@ -132,9 +129,7 @@ public:
             const char * values = data + begin * sizeof(T);
             for (size_t offset = 2; offset < scalar_rows; ++offset)
             {
-                T value;
-                memcpy(&value, values + offset * sizeof(T), sizeof(T));
-                if (notEqualInRun<T, equality>(value, ref))
+                if (notEqualInRun<T, equality>(unalignedLoad<T>(values + offset * sizeof(T)), ref))
                     return begin + offset;
             }
         }
@@ -233,12 +228,7 @@ size_t findEqualRangeEndOfValuesAssumeSorted(const void * data, size_t begin, si
     if (begin >= end)
         return begin;
     const char * bytes = static_cast<const char *>(data);
-    auto load = [&](size_t row)
-    {
-        T value;
-        memcpy(&value, bytes + row * sizeof(T), sizeof(T));
-        return value;
-    };
+    auto load = [&](size_t row) { return unalignedLoad<T>(bytes + row * sizeof(T)); };
     const T ref = load(begin);
     auto equals = [&](size_t i) { return !detail::notEqualInRun<T, equality>(load(i), ref); };
 #if defined(__x86_64__) || defined(__aarch64__)
