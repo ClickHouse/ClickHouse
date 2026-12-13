@@ -31,11 +31,10 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StreamingStorageRegistry.h>
-#include <cppkafka/configuration.h>
-#include <librdkafka/rdkafka.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/Macros.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/Stopwatch.h>
@@ -101,6 +100,11 @@ namespace KafkaSetting
     extern const KafkaSettingsUInt64 kafka_schema_registry_skip_bytes;
     extern const KafkaSettingsBool kafka_thread_per_consumer;
     extern const KafkaSettingsString kafka_topic_list;
+}
+
+namespace FailPoints
+{
+    extern const char storage_kafka_pause_heartbeat_of_first_consumer[];
 }
 
 namespace ErrorCodes
@@ -229,6 +233,20 @@ StorageKafka::StorageKafka(
         tasks.emplace_back(std::make_shared<TaskContext>(std::move(task)));
     }
 
+    /// Not in the pool of the streaming tasks: a streaming task keeps its thread while it collects
+    /// a block, for as long as `kafka_flush_interval_ms`, so when all the threads of that pool are
+    /// taken by streaming tasks, nothing would send the heartbeats, and the consumers would lose
+    /// their membership in the group after the session timeout. A heartbeat is a short request,
+    /// but when the group coordinator does not answer it, it waits for as long as the session
+    /// timeout: so every consumer has a task of its own, and does not wait behind another one.
+    heartbeat_tasks.reserve(num_consumers);
+    for (size_t i = 0; i < num_consumers; ++i)
+    {
+        auto task = getContext()->getSchedulePool()->createTask(getStorageID(), log->name() + " (heartbeats)", [this, i]{ heartbeatFunc(i); });
+        task->deactivate();
+        heartbeat_tasks.emplace_back(std::move(task));
+    }
+
     consumers.resize(num_consumers);
     for (size_t i = 0; i < num_consumers; ++i)
         consumers[i] = createKafkaConsumer(i);
@@ -276,7 +294,7 @@ SinkToStoragePtr StorageKafka::write(const ASTPtr &, const StorageMetadataPtr & 
     if (topics.size() > 1)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't write to Kafka table with multiple topics");
 
-    cppkafka::Configuration conf = getProducerConfiguration();
+    auto producer_configuration = getProducerConfiguration();
 
     const Settings & settings = getContext()->getSettingsRef();
     size_t poll_timeout = settings[Setting::stream_poll_timeout_ms].totalMilliseconds();
@@ -285,8 +303,9 @@ SinkToStoragePtr StorageKafka::write(const ASTPtr &, const StorageMetadataPtr & 
     const bool map_virtual_columns_on_write = (*kafka_settings)[KafkaSetting::kafka_map_virtual_columns_on_write];
     auto payload_split = StorageKafkaUtils::splitPayloadColumns(header, map_virtual_columns_on_write);
 
+    auto producer_options = KafkaProducer::makeOptions(producer_configuration, std::chrono::milliseconds(poll_timeout));
     auto producer = std::make_unique<KafkaProducer>(
-        std::move(conf), topics[0], std::chrono::milliseconds(poll_timeout), shutdown_called, header, map_virtual_columns_on_write);
+        std::move(producer_configuration.client), std::move(producer_options), topics[0], shutdown_called, header, map_virtual_columns_on_write);
 
     LOG_TRACE(log, "Kafka producer created");
 
@@ -309,6 +328,10 @@ SinkToStoragePtr StorageKafka::write(const ASTPtr &, const StorageMetadataPtr & 
 
 void StorageKafka::startup()
 {
+    /// Consumers are also created by direct reads from the table, which do not depend on streaming to views.
+    for (auto & task : heartbeat_tasks)
+        task->activateAndSchedule();
+
     if (getContext()->getMessageQueueDisableInsertion())
     {
         StreamingStorageRegistry::instance().registerTable(getStorageID());
@@ -340,6 +363,11 @@ void StorageKafka::shutdown(bool)
     shutdown_called = true;
     cleanup_cv.notify_one();
 
+    /// A stream can be inside a poll that waits for a broker, for as long as the timeouts of the client
+    /// allow (a broker that takes connections and does not answer is waited for much longer than the timeout
+    /// of the poll). It ends the poll when it sees the flag, see `KafkaConsumer::doPoll`.
+    notifyConsumers();
+
     {
         LOG_TRACE(log, "Waiting for consumers cleanup thread");
         Stopwatch watch;
@@ -368,6 +396,10 @@ void StorageKafka::shutdown(bool)
         cleanConsumers();
         LOG_TRACE(log, "Consumers closed in {} ms.", watch.elapsedMilliseconds());
     }
+
+    /// After the consumers: the sessions stay alive while the ones that are still in use are waited for.
+    for (auto & task : heartbeat_tasks)
+        task->deactivate();
 
     StreamingStorageRegistry::instance().unregisterTable(getStorageID(), /* if_exists */ true);
 }
@@ -404,9 +436,9 @@ void StorageKafka::drop()
 
 void StorageKafka::cleanConsumers()
 {
-    /// We need to clear the cppkafka::Consumer separately from KafkaConsumer, since cppkafka::Consumer holds a weak_ptr to the KafkaConsumer (for logging callback)
-    /// So if we will remove cppkafka::Consumer from KafkaConsumer destructor, then due to librdkafka will call the logging again from destructor, it will lead to a deadlock
-    std::vector<ConsumerPtr> consumers_to_close;
+    /// The consumers leave the consumer group when they are closed, which is a request to a broker:
+    /// it is done without the lock.
+    std::vector<KafkaConsumer::GroupConsumerPtr> consumers_to_close;
 
     {
         std::unique_lock lock(mutex);
@@ -441,13 +473,43 @@ void StorageKafka::cleanConsumers()
             LOG_WARNING(log, "Skipped closing {} consumer(s) that are still in use", skipped);
     }
 
-    /// First close cppkafka::Consumer (it can use KafkaConsumer object via stat callback)
-    consumers_to_close.clear();
+    closeConsumers(consumers_to_close);
 
     {
         std::unique_lock lock(mutex);
         consumers.clear();
     }
+}
+
+void StorageKafka::notifyConsumers()
+{
+    std::lock_guard lock(mutex);
+    for (const auto & consumer : consumers)
+        if (const auto group_consumer = consumer->getGroupConsumer())
+            group_consumer->notify();
+}
+
+void StorageKafka::closeConsumers(std::vector<KafkaConsumer::GroupConsumerPtr> & consumers_to_close)
+{
+    /// One budget for all of them: when the coordinator does not answer, it does not answer to anyone,
+    /// and the group removes the members by itself when their sessions time out.
+    static constexpr std::chrono::milliseconds leave_group_timeout{5000};
+    const auto deadline = std::chrono::steady_clock::now() + leave_group_timeout;
+
+    for (auto & consumer : consumers_to_close)
+    {
+        try
+        {
+            const auto remaining
+                = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+            consumer->close(std::max(remaining, std::chrono::milliseconds::zero()));
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "While closing a Kafka consumer");
+        }
+    }
+    consumers_to_close.clear();
 }
 
 void StorageKafka::pushConsumer(KafkaConsumerPtr consumer)
@@ -496,9 +558,12 @@ KafkaConsumerPtr StorageKafka::popConsumer(std::chrono::milliseconds timeout)
     {
         ret_consumer_ptr = consumers[*closed_consumer_index];
 
-        cppkafka::Configuration consumer_config = getConsumerConfiguration(*closed_consumer_index, ret_consumer_ptr);
+        auto consumer_configuration = getConsumerConfiguration(*closed_consumer_index);
         /// It should be OK to create consumer under lock, since it should be fast (without subscribing).
-        ret_consumer_ptr->createConsumer(consumer_config);
+        ret_consumer_ptr->createConsumer(
+            std::move(consumer_configuration.client),
+            std::move(consumer_configuration.group),
+            consumer_configuration.statistics_interval);
         LOG_TRACE(log, "Created #{} consumer", *closed_consumer_index);
     }
     /// 3. There is no free consumer and num_consumers already created, waiting @timeout.
@@ -548,7 +613,8 @@ KafkaConsumerPtr StorageKafka::createKafkaConsumer(size_t consumer_number)
         getSchemaRegistrySkipBytes());
     return kafka_consumer_ptr;
 }
-cppkafka::Configuration StorageKafka::getConsumerConfiguration(size_t consumer_number, IKafkaExceptionInfoSinkPtr exception_info_sink_ptr)
+
+KafkaConfigLoader::ConsumerConfiguration StorageKafka::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
         {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
@@ -558,10 +624,10 @@ cppkafka::Configuration StorageKafka::getConsumerConfiguration(size_t consumer_n
         consumer_number,
         client_id,
         getMaxBlockSize()};
-    return KafkaConfigLoader::getConsumerConfiguration(*this, params, exception_info_sink_ptr);
+    return KafkaConfigLoader::getConsumerConfiguration(*this, params);
 }
 
-cppkafka::Configuration StorageKafka::getProducerConfiguration()
+KafkaConfigLoader::ProducerConfiguration StorageKafka::getProducerConfiguration()
 {
     KafkaConfigLoader::ProducerConfigParams params{
         {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
@@ -579,7 +645,7 @@ void StorageKafka::cleanConsumersByTTL()
     while (!cleanup_cv.wait_for(lock, timeout, [this]() { return shutdown_called == true; }))
     {
         /// Copy consumers for closing to a new vector to close them without a lock
-        std::vector<ConsumerPtr> consumers_to_close;
+        std::vector<KafkaConsumer::GroupConsumerPtr> consumers_to_close;
 
         UInt64 now_usec = timeInMicroseconds(std::chrono::system_clock::now());
         {
@@ -609,7 +675,7 @@ void StorageKafka::cleanConsumersByTTL()
 
             Stopwatch watch;
             size_t closed = consumers_to_close.size();
-            consumers_to_close.clear();
+            closeConsumers(consumers_to_close);
             LOG_TRACE(log, "{} consumers had been closed (due to {} usec timeout). Took {} ms.",
                 closed, ttl_usec, watch.elapsedMilliseconds());
 
@@ -620,6 +686,40 @@ void StorageKafka::cleanConsumersByTTL()
     }
 
     LOG_TRACE(log, "Consumers cleanup thread finished");
+}
+
+void StorageKafka::heartbeatFunc(size_t consumer_index)
+{
+    /// How soon a consumer that has just joined its group gets its first heartbeat, at the latest.
+    static constexpr std::chrono::milliseconds max_delay{1000};
+    auto delay = max_delay;
+
+    try
+    {
+        KafkaConsumer::GroupConsumerPtr group_consumer;
+        {
+            std::lock_guard lock(mutex);
+            /// There are no consumers anymore when the table is shut down.
+            if (consumer_index < consumers.size())
+                group_consumer = consumers[consumer_index]->getGroupConsumer();
+        }
+
+        if (group_consumer)
+        {
+            /// A heartbeat that the group coordinator does not answer, for the tests.
+            if (consumer_index == 0)
+                FailPointInjection::pauseFailPoint(FailPoints::storage_kafka_pause_heartbeat_of_first_consumer);
+
+            /// Nothing is sent when the heartbeat is not due yet.
+            delay = std::min(delay, group_consumer->heartbeat());
+        }
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "While sending a heartbeat of a Kafka consumer");
+    }
+
+    heartbeat_tasks[consumer_index]->scheduleAfter(std::max<Int64>(1, delay.count()));
 }
 
 size_t StorageKafka::getMaxBlockSize() const

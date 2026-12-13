@@ -359,6 +359,16 @@ static void readHeaderAndGetCodec(const char * compressed_buffer, size_t size_de
         codec->setExternalDataFlag();
 }
 
+std::optional<CompressedReadBufferBase::CompressedBlock> CompressedReadBufferBase::readCompressedBlock()
+{
+    size_t decompressed_bytes = 0;
+    size_t compressed_with_header = 0;
+    if (readCompressedData(decompressed_bytes, compressed_with_header, /*always_copy=*/false) == 0)
+        return {};
+
+    return CompressedBlock{.data = std::string_view(compressed_buffer, compressed_with_header), .decompressed_bytes = decompressed_bytes};
+}
+
 void CompressedReadBufferBase::decompressTo(char * to, size_t size_decompressed, size_t size_compressed_without_checksum)
 {
     readHeaderAndGetCodec(compressed_buffer, size_decompressed, codec, allow_different_codecs, external_data);

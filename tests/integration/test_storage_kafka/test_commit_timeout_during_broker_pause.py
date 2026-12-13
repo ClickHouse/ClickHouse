@@ -1,7 +1,7 @@
 """Pins that StorageKafkaUtils::COMMIT_TIMEOUT_MS is what returns an offset commit from a broker
 that stopped answering, for both consumer implementations. test_batch_slow_6 already covers commit
 failure recovery; what is pinned here is the bound itself — the failure line lands ~30s after the
-broker freezes, ahead of librdkafka's own 60s request timeout and of the stall the deadline replaces.
+broker freezes, ahead of the 60s request timeout librdkafka had and of the stall the deadline replaces.
 """
 
 import json
@@ -114,8 +114,8 @@ def test_kafka_commit_deadline_returns_during_broker_pause(
             view_rows = int(instance.http_query(f"SELECT count() FROM test.{table}_view"))
             if view_rows == 0:
                 # wait_for_log_line raises once 48s pass without the line, so it is the upper bound:
-                # past the 30s+window deadline firing, and short of the 60s at which librdkafka's own
-                # request timeout would surface on an unbounded commit.
+                # past the 30s+window deadline firing, and short of the 60s at which the request timeout
+                # of librdkafka would have surfaced on an unbounded commit.
                 instance.wait_for_log_line(f"{table}.*{commit_failure}", timeout=48)
                 elapsed = time.monotonic() - start_time
         if view_rows == 0:
