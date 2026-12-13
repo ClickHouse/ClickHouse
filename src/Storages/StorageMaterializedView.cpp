@@ -847,6 +847,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
     ClientInfo client_info = table_context->getClientInfo();
     auto view_metadata = getInMemoryMetadataPtr(getContext(), false);
     auto refresh_context = view_metadata->getSQLSecurityOverriddenContext(table_context, &client_info);
+    /// The rows of a refresh are kept for the readers of the view, as those of a push.
+    refresh_context->setRunsForAnotherUser(true);
     /// The view query is stored SQL: read table names in it as written.
     refresh_context->setAllowCompoundTableIdentifierQualification(false);
     /// For `SQL SECURITY DEFINER`, `getSQLSecurityOverriddenContext` fills the empty user names in

@@ -1568,7 +1568,7 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     const auto & metadata = metadata_snapshots.at(current);
     auto parent_select_context = select_contexts.at(path.parent(2));
     auto select_context = metadata->getSQLSecurityOverriddenContext(parent_select_context);
-    /// The query of a materialized view runs as the user who inserts, and its rows are kept for the readers of the view.
+    /// The rows of a materialized view are kept for its readers, whoever runs its query.
     select_context->setRunsForAnotherUser(true);
     /// The view query is stored SQL: read table names in it as written.
     select_context->setAllowCompoundTableIdentifierQualification(false);

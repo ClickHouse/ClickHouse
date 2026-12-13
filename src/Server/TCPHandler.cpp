@@ -116,6 +116,7 @@ namespace Setting
     extern const SettingsBool low_cardinality_allow_in_native_format;
     extern const SettingsBool partial_result_on_first_cancel;
     extern const SettingsUInt64 poll_interval;
+    extern const SettingsBool query_runs_for_another_user;
     extern const SettingsSeconds receive_timeout;
     extern const SettingsBool run_query_in_background;
     extern const SettingsLogsLevel send_logs_level;
@@ -3034,6 +3035,10 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         state->query_context->clampToSettingsConstraints(settings_changes, SettingSource::QUERY);
     }
     state->query_context->applySettingsChanges(settings_changes);
+
+    /// From the passed settings, so that neither the constraints nor a `SETTINGS` clause of the query can clear the mark.
+    if (passed_settings[Setting::query_runs_for_another_user])
+        state->query_context->setRunsForAnotherUser(true);
 
     /// The clamp above may drop or change a value that the initiator passed for a setting that chooses the
     /// method of an aggregation key (see `markAggregationMethodSettingsChanged`). This server would then

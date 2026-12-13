@@ -1,0 +1,5 @@
+--- a shard refuses viewIfPermitted in its view that the query of a materialized view reads ---
+cannot be used in the query of a materialized view
+0
+--- control: an ordinary query over the same cluster still reads the view ---
+2

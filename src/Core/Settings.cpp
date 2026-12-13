@@ -10229,6 +10229,10 @@ Allows to set default `DEFINER` option while creating a view. [More about SQL se
 The default value is `CURRENT_USER`.
 )", 0, \
         {"24.2", "CURRENT_USER", "CURRENT_USER", "Allows to set default `DEFINER` option while creating a view"}) \
+    DECLARE(Bool, query_runs_for_another_user, false, R"(
+This is internal setting that should not be used directly. The initiator server sets it for the queries that it sends to other servers on behalf of a query that runs for another user than the one who gets its result: the query of a materialized view, or of a view or a handler with `SQL SECURITY DEFINER` or `NONE`. Such a query cannot use `viewIfPermitted`, whose result depends on the grants of the user who runs it, also in a view on the other server.
+)", 0, \
+        {"26.12", false, false, "New internal setting: the initiator marks the queries that it sends to other servers on behalf of a query that runs for another user, so that they refuse `viewIfPermitted` too."}) \
     DECLARE(UInt64, cache_warmer_threads, 4, R"(
 Only has an effect in ClickHouse Cloud. Number of background threads for speculatively downloading new data parts into the filesystem cache, when [cache_populated_by_fetch](/reference/settings/merge-tree-settings/cache-populated-by-fetch#cache_populated_by_fetch) is enabled. Zero to disable.
 )", 0) \
