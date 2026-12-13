@@ -163,8 +163,12 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     {
         queue_settings->loadFromQuery(*args.storage_def, is_attach, args.table_id);
 
+        /// `Settings` cannot check the valueless form of a queue setting it does not have.
+        SettingsChanges format_changes = args.storage_def->settings->changes;
+        std::erase_if(format_changes, [](const SettingChange & change)
+            { return ObjectStorageQueueSettings::hasBuiltin(change.name) && !Settings::hasBuiltin(change.name); });
         Settings settings = args.getContext()->getSettingsCopy();
-        settings.applyChanges(args.storage_def->settings->changes);
+        settings.applyChanges(format_changes);
         format_settings = getFormatSettings(args.getContext(), settings);
     }
     else

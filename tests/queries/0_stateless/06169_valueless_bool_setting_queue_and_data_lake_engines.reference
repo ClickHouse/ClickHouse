@@ -1,0 +1,10 @@
+enable_hash_ring_filtering	true	1
+parallel_inserts	true	1
+mode = \'unordered\', enable_hash_ring_filtering, s3queue_parallel_inserts
+true	1
+true	1
+1
+2
+3
+SETTINGS iceberg_use_version_hint
+SETTINGS iceberg_use_version_hint

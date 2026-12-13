@@ -97,10 +97,16 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     std::optional<FormatSettings> format_settings;
     if (args.storage_def->settings)
     {
+        SettingsChanges format_changes = args.storage_def->settings->changes;
+        // `Settings` cannot check the valueless form of a data lake setting it does not have.
+        if (configuration->isDataLakeConfiguration())
+            std::erase_if(format_changes, [](const SettingChange & change)
+                { return DataLakeStorageSettings::hasBuiltin(change.name) && !Settings::hasBuiltin(change.name); });
+
         Settings settings = global_context->getSettingsCopy();
 
         // Applying the changes validates the values, not the names.
-        settings.applyChanges(args.storage_def->settings->changes);
+        settings.applyChanges(format_changes);
 
         format_settings = getFormatSettings(global_context, settings);
     }
