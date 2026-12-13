@@ -46,8 +46,18 @@ namespace ErrorCodes
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
 }
 
-static_assert(DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version >= StreamingExchangeProtocol::MIN_SUPPORTED_PROTOCOL_VERSION
-    && DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version <= StreamingExchangeProtocol::PROTOCOL_VERSION);
+/// Every formats version stays reachable, so the exchange protocol of each must be one this server speaks.
+static consteval bool exchangeProtocolVersionsAreSupported()
+{
+    for (size_t version = 1; version < std::size(DISTRIBUTED_PLAN_FORMATS_BY_VERSION); ++version)
+    {
+        const UInt64 protocol_version = DISTRIBUTED_PLAN_FORMATS_BY_VERSION[version].exchange_protocol_version;
+        if (protocol_version < StreamingExchangeProtocol::MIN_SUPPORTED_PROTOCOL_VERSION || protocol_version > StreamingExchangeProtocol::PROTOCOL_VERSION)
+            return false;
+    }
+    return true;
+}
+static_assert(exchangeProtocolVersionsAreSupported());
 
 namespace StreamingExchangeProtocol
 {
