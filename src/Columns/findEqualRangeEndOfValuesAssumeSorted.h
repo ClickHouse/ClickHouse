@@ -141,8 +141,10 @@ public:
         else
         {
             for (size_t row = begin + 2; row < end; ++row)
+            {
                 if (notEqual(row))
                     return row;
+            }
             return end;
         }
 
@@ -151,8 +153,10 @@ public:
         if (end - begin < block)
         {
             for (; lo < end; ++lo)
+            {
                 if (notEqual(lo))
                     return lo;
+            }
             return end;
         }
 

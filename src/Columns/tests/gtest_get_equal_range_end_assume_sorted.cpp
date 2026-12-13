@@ -626,9 +626,13 @@ TEST(SortedEqualRuns, ColumnLowCardinality)
 TEST(SortedEqualRuns, ColumnFixedString)
 {
     for (size_t n : {1, 2, 4, 8, 15, 16, 17, 24, 32, 33, 64})
+    {
         for (const auto & p : makePatterns())
+        {
             if (auto col = makeSortedFixedString(p, n))
                 checkAgainstOracle(*col, 1, "ColumnFixedString n=" + std::to_string(n));
+        }
+    }
 }
 
 TEST(SortedEqualRuns, ColumnSparse)

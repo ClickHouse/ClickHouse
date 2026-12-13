@@ -227,6 +227,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
 
         /// Find the first position of new (not current) key in current chunk
         if (key_begin_is_current_key)
+        {
             key_end = key_runs.findRunEnd(
                 key_begin,
                 rows,
@@ -235,8 +236,11 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
                     const auto & elem = group_by_description[i];
                     return key_columns[elem.column_number]->getEqualRangeEndAssumeSorted(from, bound, elem.base.nulls_direction);
                 });
+        }
         else
+        {
             key_end = key_begin;
+        }
 
         /// Add data to aggr. state if interval is not empty. Empty when haven't found current key in new block.
         if (key_begin != key_end)
