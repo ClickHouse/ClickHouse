@@ -12,11 +12,13 @@
 #include <Common/MemoryTracker.h>
 
 #include <barrier>
+#include <chrono>
 #include <cstdlib>
 #include <functional>
 #include <future>
 #include <initializer_list>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -2025,6 +2027,106 @@ TEST(SchedulerSpaceShared, NoKillWhileDecreaseIsPending)
     ASSERT_EQ(b.killCount(), 0u);
     EXPECT_EQ(a.size(), 9000);
     EXPECT_EQ(b.size(), 0);
+}
+
+/// After a decrease, the fair node must re-select its next increase: the freed room goes to the child that now uses the least.
+TEST(SchedulerSpaceShared, DecreaseRefreshesFairAdmission)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * limit = r.addLimit("/", 10000);
+    FairAllocation * fair = r.addFair("/fair", limit);
+    AllocationQueue * qa = r.addQueueUnder("/fair/qa", fair);
+    AllocationQueue * qb = r.addQueueUnder("/fair/qb", fair);
+    r.registerResource();
+
+    std::optional<ManualAllocation> a1(std::in_place, qa, "a1", 4000);
+    std::optional<ManualAllocation> b1(std::in_place, qb, "b1", 6000); // The limit is full
+
+    auto wait_pending = [&](AllocationQueue * queue)
+    {
+        while (true)
+        {
+            bool pending = false;
+            r.execute([&] { pending = queue->increase && queue->increase->kind == IncreaseRequest::Kind::Pending; });
+            if (pending)
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+
+    // Constructors block until admitted, so pending allocations are created in threads
+    std::optional<ManualAllocation> a2;
+    std::optional<ManualAllocation> b2;
+    std::thread a2_thread([&] { a2.emplace(qa, "a2", 3000); });
+    wait_pending(qa); // `qa` is the candidate: 4000 < 6000
+    std::thread b2_thread([&] { b2.emplace(qb, "b2", 3000); });
+    wait_pending(qb);
+
+    b1->decreaseAsync(3000); // `qb` now uses less: 3000 < 4000
+    b1->waitSynced();
+
+    // Wait until one pending allocation takes the freed room
+    ResourceCost qa_allocated = 0;
+    ResourceCost qb_allocated = 0;
+    while (true)
+    {
+        r.execute([&] { qa_allocated = qa->allocated; qb_allocated = qb->allocated; });
+        if (qa_allocated + qb_allocated == 10000)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(qb_allocated, 6000); // `b2` is admitted
+    EXPECT_EQ(qa_allocated, 4000); // `a2` still waits
+    EXPECT_EQ(a1->killCount(), 0u);
+    EXPECT_EQ(b1->killCount(), 0u);
+
+    b1.reset(); // Frees room for the other pending allocation
+    a2_thread.join();
+    b2_thread.join();
+}
+
+/// A decrease that changes the fair candidate must not evict while another decrease is still pending below the limit.
+TEST(SchedulerSpaceShared, NoKillOnFairReselectionWhileDecreaseIsPending)
+{
+    for (bool nested : {false, true})
+    {
+        SCOPED_TRACE(nested ? "nested" : "flat");
+        SpaceSharedTest t;
+        SpaceSharedResourceHolder r(t);
+        AllocationLimit * limit = r.addLimit("/", 10000);
+        FairAllocation * fair = r.addFair("/fair", limit);
+        if (nested)
+            fair = r.addFair("/fair/inner", fair);
+        AllocationQueue * qa = r.addQueueUnder("/fair/qa", fair);
+        AllocationQueue * qb = r.addQueueUnder("/fair/qb", fair);
+        r.registerResource();
+
+        ManualAllocation a(qa, "a", 6000);
+        ManualAllocation b(qb, "b", 4000);
+
+        // Park the scheduler so that all requests below arrive in one activation
+        std::promise<void> entered;
+        std::promise<void> release;
+        t.scheduler.event_queue.enqueue([&] { entered.set_value(); release.get_future().get(); });
+        entered.get_future().get();
+
+        b.decreaseAsync(1000);
+        b.increaseAsync(3500);
+        a.decreaseAsync(4000);
+        a.increaseAsync(1000); // `a` is the candidate: 7000 < 7500
+
+        release.set_value();
+
+        // `b`'s decrease makes `b` the candidate (6500 < 7000) while `a`'s decrease is still pending.
+        // Both decreases free enough room for both increases (9500 <= 10000): nobody is evicted.
+        a.waitSynced();
+        b.waitSynced();
+        EXPECT_EQ(a.killCount(), 0u);
+        EXPECT_EQ(b.killCount(), 0u);
+        EXPECT_EQ(a.size(), 3000);
+        EXPECT_EQ(b.size(), 6500);
+    }
 }
 
 /// Approving a decrease can change which increase is processed next. The update that publishes the new
