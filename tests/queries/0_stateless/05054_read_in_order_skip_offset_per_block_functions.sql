@@ -104,7 +104,7 @@ DROP TABLE t_skip_offset_pending_clear;
 -- A part that stores the column in another type is converted by the reader, which replaces the `NULL`s with the
 -- default. Without applying mutations on the fly, the pending conversion is not in the mutations snapshot.
 DROP TABLE IF EXISTS t_skip_offset_pending_conversion;
-CREATE TABLE t_skip_offset_pending_conversion (k UInt64, n Nullable(UInt64)) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1, index_granularity_bytes = 0;
+CREATE TABLE t_skip_offset_pending_conversion (k UInt64, n Nullable(UInt64)) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
 INSERT INTO t_skip_offset_pending_conversion SELECT number, NULL FROM numbers(10);
 SYSTEM STOP MERGES t_skip_offset_pending_conversion;
 ALTER TABLE t_skip_offset_pending_conversion MODIFY COLUMN n UInt64 DEFAULT rowNumberInBlock() SETTINGS alter_sync = 0, mutations_sync = 0;
