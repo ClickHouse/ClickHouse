@@ -203,6 +203,14 @@ constexpr UInt64 SNAPSHOT_WRITE_RETRY_DELAY_MS = 1000;
 /// The attribute of the snapshot file with the token of the object that wrote it, see `SnapshotBase`.
 constexpr auto SNAPSHOT_WRITER_ATTRIBUTE = "writer";
 
+/// The value of that attribute in a file without the state is the token with this prefix. Such a file is never the state
+/// that a writer confirms after its publication (see `confirmSnapshotBase`): only the presence of the attribute matters.
+constexpr std::string_view SNAPSHOT_WITHOUT_STATE_WRITER_PREFIX = "without_state.";
+
+/// How many times a file without the state is written on the condition of the file that is there, when other servers
+/// keep replacing the file (see `writeSnapshotWithoutState`).
+constexpr size_t SNAPSHOT_WITHOUT_STATE_MAX_ATTEMPTS = 10;
+
 /// After a listing of the whole storage that was needed to publish the snapshot, the next one starts not sooner than
 /// in this many durations of it.
 constexpr int SNAPSHOT_RELIST_PAUSE_FACTOR = 10;
@@ -1553,12 +1561,37 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFro
 
     /// The write was applied, and no other server has replaced the file since then. The ETag alone does not tell that,
     /// the token does. An object storage that does not keep the attributes never confirms the write, and then the
-    /// object storage is listed again before every publication.
+    /// object storage is listed again before every publication. A file without the state that this server has written
+    /// has another value of the attribute (see `getSnapshotWithoutStateAttributes`), so it is not taken for the state.
     const auto writer = metadata->attributes.find(SNAPSHOT_WRITER_ATTRIBUTE);
     if (writer != metadata->attributes.end() && writer->second == snapshot_writer_token)
         return {.known = true, .write_not_confirmed = false, .etag = metadata->etag};
 
     return {};
+}
+
+ObjectAttributes MetadataStorageFromPlainRewritableObjectStorage::getSnapshotWithoutStateAttributes() const
+{
+    return ObjectAttributes{{SNAPSHOT_WRITER_ATTRIBUTE, fmt::format("{}{}", SNAPSHOT_WITHOUT_STATE_WRITER_PREFIX, snapshot_writer_token)}};
+}
+
+bool MetadataStorageFromPlainRewritableObjectStorage::isSnapshotFileWithContent(const std::string & etag, const std::string & content) const
+{
+    if (etag.empty())
+        return false;
+
+    /// The read is pinned to the ETag that was seen. A file without the state is random and never comes back after it is
+    /// replaced, so if it is read now, the ETag is its ETag.
+    auto read_settings = getReadSettings();
+    read_settings.enable_filesystem_cache = false;
+
+    StoredObject object(layout->constructSnapshotObjectKey(), /*local_path*/ "", content.size());
+    object.etag = etag;
+    auto in = object_storage->readObject(object, read_settings, content.size());
+
+    std::string read_content(content.size() + 1, '\0');
+    const size_t read_bytes = in->read(read_content.data(), read_content.size());
+    return read_bytes == content.size() && read_content.compare(0, read_bytes, content) == 0;
 }
 
 MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFromPlainRewritableObjectStorage::replaceSnapshotThatMayComeBack(
@@ -1588,7 +1621,7 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFro
 
             bool refused = false;
             auto out = object_storage->writeObject(
-                StoredObject(key), WriteMode::Rewrite, ObjectAttributes{{SNAPSHOT_WRITER_ATTRIBUTE, snapshot_writer_token}}, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+                StoredObject(key), WriteMode::Rewrite, getSnapshotWithoutStateAttributes(), DBMS_DEFAULT_BUFFER_SIZE, write_settings);
             try
             {
                 out->write(content.data(), content.size());
@@ -1615,23 +1648,10 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFro
                 return current;
             }
 
-            if (!refused && !current.etag.empty())
-            {
-                /// The object storage does not keep the attributes, or a server that does not know has replaced the file
-                /// again. The file that was written is told by its content then. The read is pinned to the ETag that was
-                /// seen, and the file that was written never comes back, so if it is read now, the ETag is its ETag.
-                auto read_settings = getReadSettings();
-                read_settings.enable_filesystem_cache = false;
-
-                StoredObject object(key, /*local_path*/ "", content.size());
-                object.etag = current.etag;
-                auto in = object_storage->readObject(object, read_settings, content.size());
-
-                std::string read_content(content.size() + 1, '\0');
-                const size_t read_bytes = in->read(read_content.data(), read_content.size());
-                if (read_bytes == content.size() && read_content.compare(0, read_bytes, content) == 0)
-                    return current;
-            }
+            /// The object storage does not keep the attributes, or a server that does not know has replaced the file
+            /// again. The file that was written is told by its content then.
+            if (!refused && isSnapshotFileWithContent(current.etag, content))
+                return current;
 
             /// Another file without a token, or no file again: it is replaced in its turn.
             observed = std::move(current);
@@ -1880,25 +1900,61 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotWithoutState(
 
     const auto key = layout->constructSnapshotObjectKey();
 
-    /// The readers may read the file at any moment, as in `writeSnapshotIfDirty`.
-    auto write_settings = getWriteSettings();
-    write_settings.object_storage_write_atomically = true;
-
     /// The file is replaced whatever it is: it lacks the changes of this server. And it is not removed: a server that
     /// saw no file writes on the condition that there is still none, the server that wrote the file writes the next one
     /// on the condition of its ETag, and an object storage may apply such a write to a file that does not exist.
     snapshot_base = {};
-    auto out = object_storage->writeObject(
-        StoredObject(key), WriteMode::Rewrite, ObjectAttributes{{SNAPSHOT_WRITER_ATTRIBUTE, snapshot_writer_token}}, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
-    try
+
+    /// Still, the write is conditional on the file that is there. The object storage may apply a request more than once,
+    /// or late: the client repeats it with the same content after a timeout, and the first one may still be in flight.
+    /// Without the condition, such a request would put this file back after another server has replaced it, and then
+    /// a server that has seen this file before a listing would publish the state of that listing over a newer one on the
+    /// condition of its ETag (see `SnapshotBase`). With the condition, a request is refused once the file it names is gone,
+    /// so this file never comes back, as `replaceSnapshotThatMayComeBack` expects as well. Only when the file has no strong
+    /// ETag, it cannot be named, and the file is replaced without the condition: no server publishes on the condition of
+    /// such a file, and the file that replaces it has no strong ETag either.
+    for (size_t attempt = 0;; ++attempt)
     {
-        writePlainRewritableSnapshotWithoutState(*out);
-        out->finalize();
-    }
-    catch (...)
-    {
-        out->cancel();
-        throw;
+        /// A file without the state is random, so no other file has its ETag (see `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`).
+        WriteBufferFromOwnString content_buffer;
+        writePlainRewritableSnapshotWithoutState(content_buffer);
+        const std::string content = content_buffer.str();
+
+        bool has_token = false;
+        const auto observed = observeSnapshotBase(has_token);
+
+        /// The readers may read the file at any moment, as in `writeSnapshotIfDirty`.
+        auto write_settings = getWriteSettings();
+        write_settings.object_storage_write_atomically = true;
+        if (observed.known && observed.etag.empty())
+            write_settings.object_storage_write_if_none_match = "*";
+        else if (observed.known)
+            write_settings.object_storage_write_if_match = observed.etag;
+
+        auto out = object_storage->writeObject(StoredObject(key), WriteMode::Rewrite, getSnapshotWithoutStateAttributes(), DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+        try
+        {
+            out->write(content.data(), content.size());
+            out->finalize();
+            break;
+        }
+        catch (...)
+        {
+            out->cancel();
+            if (!observed.known || !isCurrentExceptionFailedWriteCondition())
+                throw;
+        }
+
+        /// The request was refused: either another server has replaced the file, or the object storage has applied
+        /// the request and then refused it when it was repeated. The file is this one in the latter case.
+        bool has_token_after_write = false;
+        const auto current = observeSnapshotBase(has_token_after_write);
+        if (current.known && isSnapshotFileWithContent(current.etag, content))
+            break;
+
+        if (attempt + 1 >= SNAPSHOT_WITHOUT_STATE_MAX_ATTEMPTS)
+            throw Exception(ErrorCodes::ABORTED,
+                "Cannot replace the snapshot file '{}' with a file without the state: other servers keep replacing it", key);
     }
 
     snapshot_without_state_generation = generation;

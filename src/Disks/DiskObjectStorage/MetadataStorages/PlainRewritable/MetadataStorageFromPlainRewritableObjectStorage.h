@@ -304,8 +304,13 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     /// when it could not do that, replaces the file with a file without the state.
     void writeSnapshotIfDirty(UInt64 required_generation = 0, bool is_snapshot_task = false);
     /// Replaces the snapshot file with a file without the state, unless that was done after the latest change.
-    /// Must be called under `snapshot_write_mutex`.
+    /// The write is conditional on the file that is there, so that a request that the object storage applies late cannot
+    /// put the file back after it was replaced. Must be called under `snapshot_write_mutex`.
     void writeSnapshotWithoutState(const LoggerPtr & log, UInt64 generation);
+    /// The attributes of a file without the state: the token of the writer, which differs from the one of a state.
+    ObjectAttributes getSnapshotWithoutStateAttributes() const;
+    /// Whether the snapshot file with the given ETag has the given content. False if there is no file.
+    bool isSnapshotFileWithContent(const std::string & etag, const std::string & content) const;
     void snapshotWriteTask();
 
     /// What is known about the snapshot file when other servers write to the storage as well
