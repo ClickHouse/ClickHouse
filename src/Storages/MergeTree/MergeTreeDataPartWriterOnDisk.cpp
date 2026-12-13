@@ -798,7 +798,8 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
     /// A patch or a projection part sorts by the values or applies them to other parts, and its type may differ from
     /// the declared one, so it keeps only the generic and encryption codecs, or its default if there are none.
     /// The system columns of a patch part keep their own codecs.
-    if (settings.only_generic_codecs && !CompressionCodecFactory::isDefaultCodec(declared_codec_desc) && !isPatchPartSystemColumn(column_name))
+    if (settings.only_generic_codecs && !CompressionCodecFactory::isDefaultCodec(declared_codec_desc)
+        && !(settings.is_patch_part && isPatchPartSystemColumn(column_name)))
     {
         auto codec = CompressionCodecFactory::instance().get(
             declared_codec_desc, is_data_substream ? substream_type.get() : nullptr, default_codec, /*only_generic=*/ true);

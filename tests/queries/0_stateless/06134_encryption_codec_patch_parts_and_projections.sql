@@ -13,8 +13,10 @@ SET enable_subcolumn_codecs = 1, enable_sz3_codec = 1;
 DROP TABLE IF EXISTS t_patch SYNC;
 DROP TABLE IF EXISTS t_patch_rename SYNC;
 DROP TABLE IF EXISTS t_patch_type SYNC;
+DROP TABLE IF EXISTS t_patch_default SYNC;
 DROP TABLE IF EXISTS t_proj SYNC;
 DROP TABLE IF EXISTS t_sz3 SYNC;
+DROP TABLE IF EXISTS t_sz3_reserved SYNC;
 
 SELECT 'patch parts, written and merged';
 
@@ -130,6 +132,44 @@ WHERE startsWith(part_name, 'patch-') AND column = 'q';
 SELECT count(), countIf(v >= 2000000), countIf(v >= 1000000 AND v < 2000000), sum(v), sum(w), sum(d.UInt64), countIf(p.y = 'Y'), countIf(q.z LIKE 'UPD2-%')
 FROM t_patch_type SETTINGS apply_patch_parts = 1;
 
+SELECT 'patch parts merged after a type change, encrypted by the default codec';
+
+CREATE TABLE t_patch_default
+(
+    id UInt64,
+    p Tuple(x UInt64, y UInt64),
+    q Tuple(x String, y String),
+    d Tuple(x String, y Dynamic),
+    f Tuple(a String, b String) CODEC(FirstApplicable(Multiple(T64, LZ4), Default))
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4, AES_128_GCM_SIV', enable_adaptive_codec_selection = 0,
+         enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
+         max_bytes_to_merge_at_max_space_in_pool = 1;
+
+INSERT INTO t_patch_default SELECT number, (1, number), ('A', 'SECRET-' || toString(number % 10)), ('A', number), (toString(number), 'SECRET-' || toString(number % 10)) FROM numbers(10000);
+UPDATE t_patch_default SET p = (1, id + 1000000), q = ('A', 'UPD-' || toString(id % 10)), d = ('A', id + 1000000), f = (toString(id + 1000000), 'UPD-' || toString(id % 10)) WHERE id % 2 = 0;
+UPDATE t_patch_default SET p = (1, id + 2000000), q = ('A', 'UPD2-' || toString(id % 10)), d = ('A', id + 2000000), f = (toString(id + 2000000), 'UPD2-' || toString(id % 10)) WHERE id % 3 = 0;
+
+-- The patches keep `p.y`, `q.y` and `d.y`: now `p.bb` with `Default` in its codec, `q.bb` without a codec and `d.bb` whose
+-- `FirstApplicable` encrypts the `UInt64` values. And `f.a` as `String`.
+ALTER TABLE t_patch_default MODIFY COLUMN p Tuple(aa UInt64, bb UInt64);
+ALTER TABLE t_patch_default MODIFY COLUMN q Tuple(aa String, bb String);
+ALTER TABLE t_patch_default MODIFY COLUMN d Tuple(aa String, bb Dynamic);
+ALTER TABLE t_patch_default MODIFY COLUMN f Tuple(a UInt64, b String);
+ALTER TABLE t_patch_default MODIFY COLUMN p.aa CODEC(ZSTD(1)), MODIFY COLUMN p.bb CODEC(Delta, Default), MODIFY COLUMN q.aa CODEC(ZSTD(1)),
+    MODIFY COLUMN d.aa CODEC(ZSTD(1)), MODIFY COLUMN d.bb CODEC(FirstApplicable(Multiple(T64, LZ4, AES_128_GCM_SIV), ZSTD(3)));
+
+OPTIMIZE TABLE t_patch_default PARTITION ID 'patch-bf3f8023b9e59eeb684e813821037d34-all' FINAL SETTINGS optimize_throw_if_noop = 1;
+
+SELECT column, min(notEmpty(codec_block_counts) AND arrayAll(k -> position(k, 'AES') > 0, mapKeys(codec_block_counts))) AS encrypted
+FROM mergeTreeCodecBlockCounts(currentDatabase(), t_patch_default)
+WHERE startsWith(part_name, 'patch-') AND (column IN ('p', 'q', 'f') OR (column = 'd' AND endsWith(substream, '.UInt64')))
+GROUP BY column ORDER BY column;
+
+SELECT count(), sum(p.bb), countIf(q.bb LIKE 'UPD-%'), sum(d.bb.UInt64), sum(f.a)
+FROM t_patch_default SETTINGS apply_patch_parts = 1;
+
 SELECT 'projections';
 
 CREATE TABLE t_proj
@@ -202,8 +242,31 @@ SELECT countIf(c = id / 3) FROM t_sz3 WHERE id % 2 = 0 SETTINGS apply_patch_part
 ALTER TABLE t_sz3 ADD COLUMN x UInt8;
 ALTER TABLE t_sz3 ADD PROJECTION q (SELECT c, id ORDER BY c);
 
+-- A column named like a system column of patch parts keeps no lossy codec in a projection either.
+SET allow_reserved_column_names = 1;
+CREATE TABLE t_sz3_reserved
+(
+    id UInt64,
+    _part Float64 CODEC(SZ3, AES_128_GCM_SIV),
+    PROJECTION p (SELECT _part, id ORDER BY _part)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4', enable_adaptive_codec_selection = 0;
+SET allow_reserved_column_names = 0;
+
+INSERT INTO t_sz3_reserved SELECT number, (number % 1000) / 8 FROM numbers(10000);
+
+SELECT name AS projection, column, min(column_data_compressed_bytes >= column_data_uncompressed_bytes) AS not_compressed
+FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_sz3_reserved' AND active AND column = '_part'
+GROUP BY projection, column;
+
+SELECT count() FROM t_sz3_reserved WHERE _part = 12.5 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
 DROP TABLE t_patch SYNC;
 DROP TABLE t_patch_rename SYNC;
 DROP TABLE t_patch_type SYNC;
+DROP TABLE t_patch_default SYNC;
 DROP TABLE t_proj SYNC;
 DROP TABLE t_sz3 SYNC;
+DROP TABLE t_sz3_reserved SYNC;

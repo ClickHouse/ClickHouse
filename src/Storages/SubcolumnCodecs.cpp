@@ -6,10 +6,15 @@
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/SerializationMap.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
+
+#include <algorithm>
 
 
 namespace DB
@@ -128,6 +133,39 @@ bool isEncrypting(const ASTPtr & codec)
     return CompressionCodecFactory::instance().get(codec, nullptr, nullptr, /*only_generic=*/ true)->isEncryption();
 }
 
+bool hasDefaultCodec(const IAST & ast)
+{
+    const auto * identifier = ast.as<ASTIdentifier>();
+    const auto * function = ast.as<ASTFunction>();
+    if ((identifier && equalsCaseInsensitive(identifier->name(), DEFAULT_CODEC_NAME))
+        || (function && equalsCaseInsensitive(function->name, DEFAULT_CODEC_NAME)))
+        return true;
+    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasDefaultCodec(*child); });
+}
+
+/// 2 if the codec encrypts. 1 if it may: no codec or `Default` is the default codec of the part, unknown here, and the writer
+/// selects a `FirstApplicable` for the type of each stream. 0 otherwise.
+int getEncryptionRank(const ASTPtr & codec)
+{
+    if (!codec)
+        return 1;
+    if (isEncrypting(codec))
+        return 2;
+    return hasDefaultCodec(*codec) || CompressionCodecFirstApplicable::isInChain(codec) ? 1 : 0;
+}
+
+/// True when a stream of the column has no declared codec, so it gets the default codec of the part.
+bool hasStreamWithDefaultCodec(const ColumnDescription & column)
+{
+    bool result = false;
+    ISerialization::StreamCallback callback = [&](const auto & substream_path)
+    {
+        result = result || CompressionCodecFactory::isDefaultCodec(getSubstreamCodecDescription(substream_path, column));
+    };
+    column.type->getDefaultSerialization()->enumerateStreams(callback, column.type);
+    return result;
+}
+
 /// `FirstApplicable` selects an alternative for the type of each stream, so for a part that keeps the values in another
 /// type, the alternatives are selected for the declared type: an encrypting one if any stream of that type gets one.
 /// The streams of `Dynamic` and `JSON` values have the types of the values, so otherwise the writer selects for them.
@@ -142,7 +180,7 @@ ASTPtr selectForDeclaredType(const ASTPtr & codec, const DataTypePtr & declared_
         if (!ISerialization::isSpecialCompressionAllowed(substream_path))
             return;
         ASTPtr resolved = CompressionCodecFirstApplicable::resolveInChain(codec, substream_path.back().data.type.get());
-        if (!selected || (!isEncrypting(selected) && isEncrypting(resolved)))
+        if (!selected || getEncryptionRank(selected) < getEncryptionRank(resolved))
             selected = resolved;
     };
     declared_type->getDefaultSerialization()->enumerateStreams(callback, declared_type);
@@ -289,9 +327,13 @@ void setPartColumnCodecs(ColumnDescription & part_column, const ColumnDescriptio
             subcolumn_codecs.set(subcolumn_name, std::move(part_codec));
         /// A type change can rename a tuple element that the part keeps under its old name: the streams that no
         /// declaration covers get the codec of the renamed element, an encrypting one if several are renamed.
-        else if (!codec || (!isEncrypting(codec) && isEncrypting(part_codec)))
+        else if (!codec || getEncryptionRank(codec) < getEncryptionRank(part_codec))
             codec = std::move(part_codec);
     }
+
+    /// The uncovered streams can also be of an element without a declaration.
+    if (getEncryptionRank(codec) == 0 && hasStreamWithDefaultCodec(table_column))
+        codec = nullptr;
 
     part_column.codec = std::move(codec);
     part_column.subcolumn_codecs = std::move(subcolumn_codecs);

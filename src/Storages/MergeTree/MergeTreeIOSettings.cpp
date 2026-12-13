@@ -145,6 +145,7 @@ MergeTreeWriterSettings::MergeTreeWriterSettings(
     , apply_adaptive_codec(try_adaptive_codec_ && (*storage_settings)[MergeTreeSetting::enable_adaptive_codec_selection])
     , adaptive_codec_selection_period(isCompactPart(data_part) ? 1 : (*storage_settings)[MergeTreeSetting::adaptive_codec_selection_period])
     , only_generic_codecs(data_part->info.isPatch() || data_part->isProjectionPart())
+    , is_patch_part(data_part->info.isPatch())
 {
 }
 

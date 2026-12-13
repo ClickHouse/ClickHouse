@@ -27,6 +27,12 @@ v	1
 w	1
 ['AES_128_GCM_SIV','ZSTD(1)']
 10000	3334	3333	10050995000	10050995000	10050995000	10000	3334
+patch parts merged after a type change, encrypted by the default codec
+d	1
+f	1
+p	1
+q	1
+10000	10050995000	3333	10050995000	10050995000
 projections
 main	plain	0
 main	secret	1
@@ -47,3 +53,5 @@ p	c	1
 0	1	0
 1	1	1
 5000
+p	_part	1
+10
