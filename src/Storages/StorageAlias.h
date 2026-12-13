@@ -32,9 +32,11 @@ public:
     bool isMergeTree() const override;
 
     bool readsFromOtherTables() const override { return true; }
+    /// The row policies of the target are found through this method, so a target that the caller is not allowed
+    /// to resolve is not left out as if there were none: the lookup throws.
     std::vector<StoragePtr> getUnderlyingStorages() const override
     {
-        if (auto target = tryGetTargetTable())
+        if (auto target = tryGetTargetTableOrThrowIfDenied())
             return {target};
         return {};
     }
@@ -50,14 +52,17 @@ public:
     /// Get the target storage this alias points to.
     ///
     /// The target is looked up on behalf of the caller: with the context of `access_check` or with `query_context`,
-    /// and when the method has none to pass, with the query context of the current thread. The server's own context
-    /// is used only outside of a query. A database that creates its tables on demand (`URL`, `Filesystem`, `S3`,
+    /// and when the method has none to pass, with the context of the last such lookup of this alias by the query of
+    /// the current thread, or with the query context of the thread. The server's own context is used only outside
+    /// of a query. A database that creates its tables on demand (`URL`, `Filesystem`, `S3`,
     /// `HDFS`, a data lake catalog, ...) checks the grants on the data source against the context of the lookup,
     /// so the server's own context, which is allowed everything, must not stand in for the caller's.
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
     StoragePtr getTargetTable(const ContextPtr & query_context) const;
     /// Returns no target also when the caller is not allowed to resolve it.
     StoragePtr tryGetTargetTable(const ContextPtr & query_context = nullptr) const;
+    /// Returns no target only if there is none.
+    StoragePtr tryGetTargetTableOrThrowIfDenied(const ContextPtr & query_context = nullptr) const;
 
     /// Returns whether the current user has the specified access to every table this alias resolves
     /// through, i.e. the whole chain when the target is itself an Alias. For callers that read metadata.

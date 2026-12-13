@@ -74,17 +74,46 @@ StorageAlias::StorageAlias(
 {
 }
 
+namespace
+{
+
+/// The last lookup of a target that was made on this thread with a context: the alias and the context.
+/// See `StorageAlias::getLookupContext`.
+thread_local std::weak_ptr<const IStorage> last_lookup_alias;
+thread_local ContextWeakPtr last_lookup_context;
+
+}
+
 ContextPtr StorageAlias::getLookupContext(const ContextPtr & caller_context) const
 {
     if (caller_context)
+    {
+        last_lookup_alias = weak_from_this();
+        last_lookup_context = caller_context;
         return caller_context;
+    }
 
     /// Most of the forwarded methods of `IStorage` receive no context. They are called while a query is analyzed
     /// and planned, on a thread of that query.
-    if (auto query_context = CurrentThread::tryGetQueryContext())
-        return query_context;
+    auto query_context = CurrentThread::tryGetQueryContext();
+    if (!query_context)
+        return getContext();
 
-    return getContext();
+    /// The query context of the thread is not always the one the table is used for: the body of a view with
+    /// `SQL SECURITY DEFINER` or `NONE` is analyzed and planned with a context of its own, for another user.
+    /// Whoever uses the table asks for its metadata with that context first, on the same thread, so a method
+    /// without a context acts for the context of the last lookup of this alias, if it is a part of the same query.
+    if (auto alias = last_lookup_alias.lock(); alias.get() == this)
+    {
+        if (auto context = last_lookup_context.lock())
+        {
+            auto process_list_element = context->getProcessListElement();
+            if (context == query_context || (process_list_element && process_list_element == query_context->getProcessListElement()))
+                return context;
+        }
+    }
+
+    return query_context;
 }
 
 bool StorageAlias::isMergeTree() const
@@ -116,7 +145,7 @@ StoragePtr StorageAlias::getTargetTable(const ContextPtr & query_context) const
     return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getLookupContext(query_context));
 }
 
-StoragePtr StorageAlias::tryGetTargetTable(const ContextPtr & query_context) const
+StoragePtr StorageAlias::tryGetTargetTableOrThrowIfDenied(const ContextPtr & query_context) const
 {
     /// See `getTargetTable`.
     checkStackSize();
@@ -124,9 +153,14 @@ StoragePtr StorageAlias::tryGetTargetTable(const ContextPtr & query_context) con
     if (bound_target)
         return bound_target;
 
+    return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getLookupContext(query_context));
+}
+
+StoragePtr StorageAlias::tryGetTargetTable(const ContextPtr & query_context) const
+{
     try
     {
-        return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getLookupContext(query_context));
+        return tryGetTargetTableOrThrowIfDenied(query_context);
     }
     catch (const Exception & e)
     {

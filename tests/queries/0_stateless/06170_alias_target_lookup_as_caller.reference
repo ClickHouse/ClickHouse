@@ -15,7 +15,18 @@ ACCESS_DENIED
 ACCESS_DENIED
 ACCESS_DENIED
 neither
+views
+canary
+canary
+canary
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
 alias	Alias
+view_definer	View
+view_invoker	View
+view_none	View
 --- with the grant on the data source
 direct
 canary
@@ -33,3 +44,11 @@ canary
 Nullable(String)
 Nullable(String)
 Nullable(String)
+views
+canary
+canary
+canary
+canary
+canary
+canary
+canary

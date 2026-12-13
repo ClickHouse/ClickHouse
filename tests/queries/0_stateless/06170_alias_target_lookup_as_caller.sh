@@ -38,6 +38,9 @@ $CLICKHOUSE_CLIENT -q "
     CREATE DATABASE ${src} ENGINE = URL('file://');
     CREATE DATABASE ${ov} ENGINE = Overlay(${src});
     CREATE TABLE alias ENGINE = Alias('${src}', '${data_file}');
+    CREATE VIEW view_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM alias;
+    CREATE VIEW view_none SQL SECURITY NONE AS SELECT * FROM alias;
+    CREATE VIEW view_invoker SQL SECURITY INVOKER AS SELECT * FROM alias;
     CREATE USER ${user} IDENTIFIED WITH no_password;
     GRANT SELECT ON *.* TO ${user};
 "
@@ -60,12 +63,22 @@ function check()
     run "DESCRIBE TABLE alias"
     run "EXPLAIN QUERY TREE SELECT * FROM alias"
     run "SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'alias' AND name = 'c2'"
+    # The body of a view is read for its definer, or with full access, unless the view is `SQL SECURITY INVOKER`.
+    echo "views"
+    run "SELECT * FROM view_definer"
+    run "SELECT c2 FROM view_definer WHERE c1 = 42"
+    run "SELECT * FROM view_none"
+    run "SELECT * FROM view_invoker"
+    # What a view may read does not extend to the rest of the query.
+    run "SELECT * FROM view_definer AS v, alias AS a"
+    run "SELECT * FROM alias AS a, view_definer AS v"
+    run "SELECT * FROM view_definer UNION ALL SELECT * FROM alias"
 }
 
 echo "--- without the grant on the data source"
 check
 # The alias itself stays visible, and the listing does not fail because of it.
-$CLICKHOUSE_CLIENT --user "${user}" -q "SELECT name, engine FROM system.tables WHERE database = currentDatabase()"
+$CLICKHOUSE_CLIENT --user "${user}" -q "SELECT name, engine FROM system.tables WHERE database = currentDatabase() ORDER BY name"
 
 echo "--- with the grant on the data source"
 $CLICKHOUSE_CLIENT -q "GRANT READ ON FILE TO ${user}"
