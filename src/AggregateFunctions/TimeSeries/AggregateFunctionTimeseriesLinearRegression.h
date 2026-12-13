@@ -153,7 +153,8 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
                 return TimestampType(base);
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        /// Called for each populated bucket in the grid loop of `doInsertResultInto` and inlined there.
+        ALWAYS_INLINE void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
         {
             /// Preaggregate the bucket's samples into centered moments; the accumulation is order-independent, so any iteration order would do.
             Summary summary;
@@ -164,11 +165,11 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
             add(std::move(summary), bucket_end_timestamp);
         }
 
-        void add(Summary summary, GridScaleTimestampType bucket_end_timestamp)
+        ALWAYS_INLINE void add(Summary summary, GridScaleTimestampType bucket_end_timestamp)
         {
             if (summary.count == 0)
                 return;
-            sliding_sum.add(std::move(summary), bucket_end_timestamp);
+            [[clang::always_inline]] sliding_sum.add(std::move(summary), bucket_end_timestamp);
         }
 
         void removeBefore(GridScaleTimestampType cut_off)

@@ -181,9 +181,15 @@ void CDCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client)
 
     auto new_path = client->getAbsolutePath(query->args[0].safeGet<String>());
     if (!client->zookeeper->exists(new_path))
-        client->cerr << "Path " << new_path << " does not exist\n";
+    {
+        /// The quotes match what streaming an `fs::path` printed before the Windows port
+        /// turned these paths into plain strings; the tests pin this output.
+        client->cerr << "Path \"" << new_path << "\" does not exist\n";
+    }
     else
+    {
         client->cwd = new_path;
+    }
 }
 
 bool SetCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -471,14 +477,14 @@ struct TraversalTask : public std::enable_shared_from_this<TraversalTask<UserCtx
     };
 
 private:
-    const fs::path path;
+    const String path;
     const TraversalTaskPtr parent;
 
     Int64 child_tasks = 0;
     Int64 nodes_in_subtree = 1;
 
 public:
-    TraversalTask(const fs::path & path_, TraversalTaskPtr parent_)
+    TraversalTask(const String & path_, TraversalTaskPtr parent_)
         : path(path_)
         , parent(parent_)
     {
@@ -506,7 +512,7 @@ public:
             /// Schedule traversal of each child
             for (const auto & child : response.names)
             {
-                auto task = std::make_shared<TraversalTask>(path / child, this->shared_from_this());
+                auto task = std::make_shared<TraversalTask>(zkutil::joinZooKeeperPath(path, child), this->shared_from_this());
                 ctx.new_tasks.push_back(std::move(task));
             }
             child_tasks = response.names.size();
@@ -548,7 +554,7 @@ private:
 /// Traverses the tree in parallel and calls user callbacks
 /// Parallelization is achieved by sending multiple async getChildren requests to Keeper, but all processing is done in a single thread
 template <class UserCtx>
-void parallelized_traverse(const fs::path & path, KeeperClientBase * client, size_t max_in_flight_requests, UserCtx & ctx_)
+void parallelized_traverse(const String & path, KeeperClientBase * client, size_t max_in_flight_requests, UserCtx & ctx_)
 {
     typename TraversalTask<UserCtx>::Ctx ctx(client, ctx_);
 
@@ -612,18 +618,18 @@ void FindSuperNodes::execute(const ASTKeeperQuery * query, KeeperClientBase * cl
 
     struct
     {
-        bool onListChildren(const fs::path & path, const Strings & children, const KeeperClientBase * client_) const
+        bool onListChildren(const String & path, const Strings & children, const KeeperClientBase * client_) const
         {
             if (children.size() >= threshold)
             {
-                client_->cout << static_cast<String>(path) << "\t" << children.size() << "\n";
+                client_->cout << path << "\t" << children.size() << "\n";
                 /// Do not traverse children of super nodes
                 return false;
             }
             return true;
         }
 
-        void onFinishChildrenTraversal(const fs::path &, Int64) const {}
+        void onFinishChildrenTraversal(const String &, Int64) const {}
 
         size_t threshold;
     } ctx {.threshold = threshold };
@@ -642,16 +648,18 @@ void DeleteStaleBackups::execute(const ASTKeeperQuery * /* query */, KeeperClien
         "You are going to delete all inactive backups in /clickhouse/backups.",
         [client]
         {
-            fs::path backup_root = "/clickhouse/backups";
+            String backup_root = "/clickhouse/backups";
             auto backups = client->zookeeper->getChildren(backup_root);
             std::sort(backups.begin(), backups.end());
 
             for (const auto & child : backups)
             {
-                auto backup_path = backup_root / child;
-                client->cout << "Found backup " << backup_path << ", checking if it's active\n";
+                auto backup_path = zkutil::joinZooKeeperPath(backup_root, child);
+                /// The quotes match what streaming an `fs::path` printed before the Windows port
+                /// turned these paths into plain strings; the tests pin this output.
+                client->cout << "Found backup \"" << backup_path << "\", checking if it's active\n";
 
-                String stage_path = backup_path / "stage";
+                String stage_path = zkutil::joinZooKeeperPath(backup_path, "stage");
                 auto stages = client->zookeeper->getChildren(stage_path);
 
                 bool is_active = false;
@@ -666,11 +674,11 @@ void DeleteStaleBackups::execute(const ASTKeeperQuery * /* query */, KeeperClien
 
                 if (is_active)
                 {
-                    client->cout << "Backup " << backup_path << " is active, not going to delete\n";
+                    client->cout << "Backup \"" << backup_path << "\" is active, not going to delete\n";
                     continue;
                 }
 
-                client->cout << "Backup " << backup_path << " is not active, deleting it\n";
+                client->cout << "Backup \"" << backup_path << "\" is not active, deleting it\n";
                 client->zookeeper->removeRecursive(backup_path);
             }
         });
@@ -706,9 +714,9 @@ void FindBigFamily::execute(const ASTKeeperQuery * query, KeeperClientBase * cli
         std::priority_queue<Family, std::vector<Family>, std::greater<>> biggest;
         size_t limit;
 
-        bool onListChildren(const fs::path &, const Strings &, const KeeperClientBase *) const { return true; }
+        bool onListChildren(const String &, const Strings &, const KeeperClientBase *) const { return true; }
 
-        void onFinishChildrenTraversal(const fs::path & path, Int64 nodes_in_subtree)
+        void onFinishChildrenTraversal(const String & path, Int64 nodes_in_subtree)
         {
             if (limit == 0)
                 return;
@@ -716,12 +724,12 @@ void FindBigFamily::execute(const ASTKeeperQuery * query, KeeperClientBase * cli
             if (biggest.size() == limit)
             {
                 const auto & smallest = biggest.top();
-                if (std::tie(nodes_in_subtree, path.native()) <= std::tie(smallest.first, smallest.second))
+                if (std::tie(nodes_in_subtree, path) <= std::tie(smallest.first, smallest.second))
                     return;
                 biggest.pop();
             }
 
-            biggest.emplace(nodes_in_subtree, path.native());
+            biggest.emplace(nodes_in_subtree, path);
         }
     } ctx {.biggest = {}, .limit = n};
 
@@ -954,13 +962,13 @@ void GetAllChildrenNumberCommand::execute(const ASTKeeperQuery * query, KeeperCl
     {
         UInt64 total_num_children = 0;
 
-        bool onListChildren(const fs::path &, const Strings & children, const KeeperClientBase *)
+        bool onListChildren(const String &, const Strings & children, const KeeperClientBase *)
         {
             total_num_children += children.size();
             return true;
         }
 
-        void onFinishChildrenTraversal(const fs::path &, Int64) const {}
+        void onFinishChildrenTraversal(const String &, Int64) const {}
     } ctx;
 
     parallelized_traverse(path, client, /* max_in_flight_requests */ 50, ctx);
@@ -1056,7 +1064,7 @@ class CPMVROperation
             queue.pop();
 
             for (const auto & child : client->zookeeper->getChildren(next_path))
-                queue.emplace(fs::path(next_path) / child);
+                queue.emplace(zkutil::joinZooKeeperPath(next_path, child));
 
             Coordination::Stat stat;
             std::string data = client->zookeeper->get(next_path, &stat);

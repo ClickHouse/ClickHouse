@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -12,7 +13,7 @@ namespace DB
 class ParserCreateIndexQuery : public IParserBase
 {
 public:
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "CREATE INDEX query"; }

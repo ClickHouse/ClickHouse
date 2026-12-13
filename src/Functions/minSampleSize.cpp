@@ -77,7 +77,7 @@ struct ContinuousImpl
 
     static ColumnPtr execute(const ColumnsWithTypeAndName & arguments, size_t input_rows_count)
     {
-        auto float_64_type = std::make_shared<DataTypeFloat64>();
+        auto float_64_type = make_intrusive<DataTypeFloat64>();
         auto baseline_argument = arguments[0];
         baseline_argument.column = baseline_argument.column->convertToFullColumnIfConst();
         auto baseline_column_untyped = castColumnAccurate(baseline_argument, float_64_type);
@@ -158,7 +158,7 @@ struct ConversionImpl
 
     static ColumnPtr execute(const ColumnsWithTypeAndName & arguments, size_t input_rows_count)
     {
-        auto first_argument_column = castColumnAccurate(arguments[0], std::make_shared<DataTypeFloat64>());
+        auto first_argument_column = castColumnAccurate(arguments[0], make_intrusive<DataTypeFloat64>());
 
         if (const ColumnConst * const col_p1_const = checkAndGetColumnConst<ColumnVector<Float64>>(first_argument_column.get()))
         {

@@ -8,6 +8,7 @@
 #include <Dictionaries/ClickHouseDictionarySource.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExternalLoader.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 
@@ -68,7 +69,7 @@ PolygonDictionaryIndexEach::PolygonDictionaryIndexEach(
         int min_intersections_,
         int max_depth_)
         : IPolygonDictionary(dict_id_, dict_struct_, std::move(source_ptr_), dict_lifetime_, configuration_),
-          grid(min_intersections_, max_depth_, polygons),
+          grid(min_intersections_, max_depth_, polygons, ExternalLoader::getLoadingCancellationCheck()),
           min_intersections(min_intersections_),
           max_depth(max_depth_)
 {
@@ -135,7 +136,7 @@ PolygonDictionaryIndexCell::PolygonDictionaryIndexCell(
     size_t min_intersections_,
     size_t max_depth_)
     : IPolygonDictionary(dict_id_, dict_struct_, std::move(source_ptr_), dict_lifetime_, configuration_),
-      index(min_intersections_, max_depth_, polygons),
+      index(min_intersections_, max_depth_, polygons, ExternalLoader::getLoadingCancellationCheck()),
       min_intersections(min_intersections_),
       max_depth(max_depth_)
 {
@@ -196,12 +197,12 @@ DictionaryPtr createLayout(const std::string & /*name*/,
             "The 'key' should consist of a single attribute for a polygon dictionary");
 
     const auto key_type = (*dict_struct.key)[0].type;
-    const auto f64 = std::make_shared<DataTypeFloat64>();
-    const auto multi_polygon_array = DataTypeArray(std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(f64))));
+    const auto f64 = make_intrusive<DataTypeFloat64>();
+    const auto multi_polygon_array = DataTypeArray(make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(f64))));
     const auto multi_polygon_tuple = DataTypeArray(
-        std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{f64, f64}))));
-    const auto simple_polygon_array = DataTypeArray(std::make_shared<DataTypeArray>(f64));
-    const auto simple_polygon_tuple = DataTypeArray(std::make_shared<DataTypeTuple>(DataTypes{f64, f64}));
+        make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{f64, f64}))));
+    const auto simple_polygon_array = DataTypeArray(make_intrusive<DataTypeArray>(f64));
+    const auto simple_polygon_tuple = DataTypeArray(make_intrusive<DataTypeTuple>(DataTypes{f64, f64}));
 
     IPolygonDictionary::InputType input_type = {};
     IPolygonDictionary::PointType point_type = {};
