@@ -279,6 +279,9 @@ def test_pre_v10_follower_part_identity(start_cluster):
         # The initiator is not a member of that cluster, so a local plan would raise
         # INCONSISTENT_CLUSTER_DEFINITION in `findLocalReplicaIndexAndUpdatePools`.
         "parallel_replicas_local_plan": 0,
+        # The followers predate plan-based parallel replicas and would be disconnected
+        # (`query_plan_serialization_version=0`), so the query would never reach the coordinator.
+        "parallel_replicas_plan_based": 0,
         "merge_tree_min_rows_for_concurrent_read": 0,
         "merge_tree_min_bytes_for_concurrent_read": 0,
         "merge_tree_min_read_task_size": 1,
@@ -329,6 +332,9 @@ def test_pre_v10_follower_part_identity(start_cluster):
         "max_parallel_replicas": 2,
         "parallel_replicas_for_non_replicated_merge_tree": 1,
         "parallel_replicas_local_plan": 0,
+        # The followers predate plan-based parallel replicas and would be disconnected
+        # (`query_plan_serialization_version=0`), so the query would never reach the coordinator.
+        "parallel_replicas_plan_based": 0,
         "merge_tree_min_rows_for_concurrent_read": 0,
         "merge_tree_min_bytes_for_concurrent_read": 0,
         "merge_tree_min_read_task_size": 1,
