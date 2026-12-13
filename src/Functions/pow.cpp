@@ -62,7 +62,7 @@ public:
     /// Matches FunctionMathBinaryFloat64 so that pow(Dynamic, ...) returns Nullable(Float64) instead of Dynamic.
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -71,7 +71,7 @@ public:
         {
             /// Cast the single constant, so the exponent value is exactly what the general path
             /// would see per row after its own cast.
-            ColumnPtr exp_col = castColumn(arguments[1], std::make_shared<DataTypeFloat64>());
+            ColumnPtr exp_col = castColumn(arguments[1], make_intrusive<DataTypeFloat64>());
             const Float64 y = exp_col->getFloat64(0);
             if (y == 2)
                 return executeSquare(arguments[0], input_rows_count);
@@ -82,7 +82,7 @@ public:
 
 private:
     template <typename T>
-    static ColumnPtr executeSquareTyped(const PaddedPODArray<T> & base, size_t rows)
+    static ColumnPtr executeSquareTyped(PaddedSpan<const T> base, size_t rows)
     {
         auto dst = ColumnFloat64::create(rows);
         auto & res = dst->getData();
@@ -103,7 +103,7 @@ private:
         if (const auto * base_f64 = checkAndGetColumn<ColumnFloat64>(base_arg.column.get()))
             return executeSquareTyped(base_f64->getData(), rows);
 
-        ColumnPtr base_col = castColumn(base_arg, std::make_shared<DataTypeFloat64>());
+        ColumnPtr base_col = castColumn(base_arg, make_intrusive<DataTypeFloat64>());
         return executeSquareTyped(assert_cast<const ColumnFloat64 &>(*base_col).getData(), rows);
     }
 
