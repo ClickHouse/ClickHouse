@@ -112,3 +112,10 @@ SELECT number AS id, [toNullable('ab'), NULL][number + 1] AS p, map('a', [toNull
 SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` UInt64, `mv.values.size` Array(UInt64)') ORDER BY id;
 SELECT * FROM file(currentDatabase() || '_wnt.parquet', Parquet, 'id UInt64, `mn.values.t` Array(Int128)') ORDER BY id;
 SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` UInt64') ORDER BY id SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+
+-- The DEFAULT of a subcolumn requested as non-Nullable fills its NULL rows, also with the columns cache.
+SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` UInt64 DEFAULT 42') ORDER BY id;
+SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` UInt64 DEFAULT 42') ORDER BY id
+SETTINGS use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1;
+SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` UInt64 DEFAULT 42') ORDER BY id
+SETTINGS use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1;

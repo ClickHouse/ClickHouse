@@ -4222,6 +4222,12 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
                     has_substituted_defaults = memchr(null_map.data(), 1, null_map.size()) != nullptr;
                 }
             }
+            else if (!output_info.subcolumn.empty())
+            {
+                /// The cast in formOutputColumn replaces a NULL of this subcolumn with the default of the requested type.
+                has_substituted_defaults = isNullableOrLowCardinalityNullable(output_info.input_type)
+                    && !isNullableOrLowCardinalityNullable(output_info.output_type);
+            }
         }
 
         state.column = formOutputColumn(row_subgroup, output_idx.value(), row_subgroup.filter.rows_pass);
@@ -5194,8 +5200,11 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
         else if (!output_info.subcolumn.empty())
         {
             /// A NULL of a subcolumn requested as non-Nullable is the requested type's default, as for any other column.
+            const bool report_defaults = output_info.idx_in_output_block.has_value()
+                && *output_info.idx_in_output_block < row_subgroup.block_missing_values.getNumColumns();
             castColumnToRequestedType(
-                column, output_info.output_type, RequestedTypeCastSettings{.null_as_default = options.format.null_as_default});
+                column, output_info.output_type, RequestedTypeCastSettings{.null_as_default = options.format.null_as_default},
+                report_defaults ? *output_info.idx_in_output_block : 0, report_defaults ? &row_subgroup.block_missing_values : nullptr);
         }
         else
             column.column = castColumn(column, output_info.output_type);
