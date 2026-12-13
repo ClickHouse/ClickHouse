@@ -480,9 +480,10 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
             return lhs.database_name == rhs.database_name && lhs.table_name == rhs.table_name;
         };
 
-        /// Not intersected with the columns of the tables in the chain, which are not read before the grants on them
-        /// are checked, see above.
-        const Names forwarded_columns = metadata_snapshot->getColumns().getNamesOfPhysical();
+        /// The columns forwarded to the next table in the chain. Not intersected with the columns of that table, which
+        /// are not read before the grants on it are checked, see above. A `Merge` table in the chain forwards its own
+        /// columns further (it can add columns with defaults), an `Alias` table forwards the same columns.
+        Names forwarded_columns = metadata_snapshot->getColumns().getNamesOfPhysical();
 
         std::vector<StorageID> chain{getStorageID()};
         StorageID next_id = target_id;
@@ -525,6 +526,9 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
                 if (!next_target_id)
                     break;
                 next_id = *next_target_id;
+                /// The grants on this `Merge` table are checked above, so its columns can be read.
+                auto next_metadata = next_merge->getInMemoryMetadataPtr(local_context, false);
+                forwarded_columns = next_metadata->getColumns().getNamesOfPhysical();
             }
             else if (auto next_target = next->tryGetNestedInsertTarget())
                 next_id = next_target->getStorageID();
