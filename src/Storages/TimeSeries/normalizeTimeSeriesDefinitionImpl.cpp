@@ -2749,7 +2749,8 @@ namespace
                 for (const auto * setting :
                      {&TimeSeriesSetting::id_generator,
                       &TimeSeriesSetting::samples_partition_by,
-                      &TimeSeriesSetting::recent_samples_partition_by})
+                      &TimeSeriesSetting::recent_samples_partition_by,
+                      &TimeSeriesSetting::tags_partition_by})
                     if (const auto & expression = inherited_settings[*setting].value)
                         check_copied_definition(*expression);
             }
