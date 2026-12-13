@@ -52,5 +52,31 @@ for LAMBDA in "x -> x > 1 AND x < 1000, [t.id]" "x -> x > 1 AND x < t.id, [29000
             AND initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query)"
 done
 
+# A filter on `id` only, built by the initiator for its replicas.
+query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_caller_${RANDOM}"
+${CLICKHOUSE_CLIENT} --query_id="${query_id}" --query "
+    SELECT count() FROM ${CLUSTER_FN} AS t, (SELECT number AS k FROM numbers(30000)) AS n WHERE t.id = n.k AND t.id < 3"
+${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+filter=$(${CLICKHOUSE_CLIENT} --query "
+    SELECT any(Settings['cluster_table_function_pushed_down_filter'])
+    FROM system.query_log
+    WHERE initial_query_id = '${query_id}' AND type = 'QueryFinish' AND is_initial_query = 0 AND query LIKE '%${TABLE}%'
+        AND initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query)")
+[ -n "${filter}" ] && echo "the initiator sent a filter" || echo "the initiator sent no filter"
+
+# Written by the caller, it must not filter the rows: the replicas apply only the initiator's filter.
+${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(id) FROM ${CLUSTER_FN} SETTINGS cluster_table_function_pushed_down_filter = '${filter}'"
+
+# The same through `parallel_distributed_insert_select`, which forwards the settings of the query to the nodes.
+# `rand()`: with a deterministic sharding key the INSERT falls back to the ordinary INSERT SELECT.
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TABLE}_dst (id Int64) ENGINE = MergeTree ORDER BY id"
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TABLE}_dist AS ${TABLE}_dst ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), ${TABLE}_dst, rand())"
+${CLICKHOUSE_CLIENT} --query "
+    INSERT INTO ${TABLE}_dist SETTINGS parallel_distributed_insert_select = 2, cluster_table_function_pushed_down_filter = '${filter}'
+    SELECT id FROM ${CLUSTER_FN}"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE}_dst"
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TABLE}_dist"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TABLE}_dst"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TABLE}"
 rm -rf "${TABLE_PATH}"
