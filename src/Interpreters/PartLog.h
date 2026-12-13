@@ -47,6 +47,9 @@ struct PartLogElement
         TTL_RECOMPRESS_MERGE = 4,
         /// Merge assigned to delete parts completely
         TTL_DROP_MERGE = 5,
+        /// 6 is reserved for a feature implemented in the private repository (Iceberg compaction).
+        /// Merge assigned to aggregate rows by a `GROUP BY` TTL
+        TTL_GROUP_BY_MERGE = 7,
     };
 
     String query_id;
