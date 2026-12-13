@@ -74,7 +74,7 @@ static DataTypePtr create(const ASTPtr & arguments)
 
     /// If scale is defined, the data type is DateTime when scale = 0 otherwise the data type is DateTime64
     if (scale && scale.value() != 0)
-        return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale.value()), timezone.value_or(String{}));
+        return make_intrusive<DataTypeDateTime64>(scale.value(), timezone.value_or(String{}));
 
     return make_intrusive<DataTypeDateTime>(timezone.value_or(String{}));
 }
@@ -105,7 +105,7 @@ static DataTypePtr create64(const ASTPtr & arguments)
     const auto scale = getArgument<UInt64, ArgumentKind::Mandatory>(arguments, 0, "scale", "DateTime64");
     const auto timezone = getArgument<String, ArgumentKind::Optional>(arguments, 1, "timezone", "DateTime64");
 
-    return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), timezone.value_or(String{}));
+    return make_intrusive<DataTypeDateTime64>(scale, timezone.value_or(String{}));
 }
 
 void registerDataTypeDateTime(DataTypeFactory & factory)
@@ -469,7 +469,7 @@ static DataTypePtr createTime(const ASTPtr & arguments)
 
     /// If scale is defined, the data type is Time when scale = 0 otherwise the data type is Time64
     if (scale && scale.value() != 0)
-        return make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale.value()));
+        return make_intrusive<DataTypeTime64>(scale.value());
 
     return make_intrusive<DataTypeTime>();
 }
@@ -491,7 +491,7 @@ static DataTypePtr createTime64(const ASTPtr & arguments)
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "Specifying timezone for Time64 type is not allowed");
 
-    return make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale));
+    return make_intrusive<DataTypeTime64>(scale);
 }
 
 void registerDataTypeTime(DataTypeFactory & factory)
