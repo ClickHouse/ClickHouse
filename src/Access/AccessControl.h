@@ -134,9 +134,11 @@ public:
 
     /// Subscribes for changes of a specific entry.
     scope_guard subscribeForChanges(const UUID & id, const OnChangedHandler & handler) const;
-    scope_guard subscribeForChanges(const std::vector<UUID> & ids, const OnChangedHandler & handler) const;
 
     AuthResult authenticate(const Credentials & credentials, const Poco::Net::IPAddress & address, const ClientInfo & client_info) const;
+
+    /// The message of the exception `authenticate` throws for every failure; it never tells the reason.
+    static String getAuthenticationFailedMessage(const String & user_name);
 
     /// Makes a backup of access entities.
     void restoreFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup) override;
