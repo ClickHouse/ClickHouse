@@ -405,7 +405,8 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         manifest_filter_dag,
         table_state_snapshot->schema_id,
         data_snapshot->format_version,
-        data_snapshot ? data_snapshot->legacy_schema_scope : nullptr);
+        data_snapshot ? data_snapshot->legacy_schema_scope : nullptr,
+        data_snapshot->partition_specs);
 }
 
 struct IcebergIterator::PuffinFooterOnce

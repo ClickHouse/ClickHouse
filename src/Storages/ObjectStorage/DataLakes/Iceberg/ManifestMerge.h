@@ -68,12 +68,14 @@ private:
     std::vector<SinglePartitionManifest> manifests;
 };
 
-/// `table_format_version` is the `format-version` of the metadata.json that the manifest is read for.
+/// `table_format_version` and `table_partition_specs` are the `format-version` and the partition specs of the metadata.json
+/// that the manifest is read for.
 std::optional<VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>> readManifestIfMergeable(
     const ManifestFileCacheKey & manifest,
     const Row & partition,
     Int32 schema_id,
     Int32 table_format_version,
+    const Poco::JSON::Array::Ptr & table_partition_specs,
     const String & file_format,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,

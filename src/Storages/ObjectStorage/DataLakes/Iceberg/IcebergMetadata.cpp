@@ -448,7 +448,7 @@ void IcebergMetadata::backgroundMetadataPrefetcherThread()
                 /// second, we fetch, parse and cache each manifest file
                 auto manifest_file_ptr = getManifestFileEntriesHandle(
                     object_storage, persistent_components, ctx, log, entry, actual_table_state_snapshot.schema_id,
-                    actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
+                    actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope, actual_data_snapshot->partition_specs);
             }
         }
 
@@ -830,7 +830,7 @@ void IcebergMetadata::registerManifestSchemaIfUnknown(const ContextPtr & local_c
     for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
         getManifestFileEntriesHandle(
             object_storage, persistent_components, local_context, log, manifest_list_entry, table_state_snapshot.schema_id,
-            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 }
 
 std::shared_ptr<NamesAndTypesList> IcebergMetadata::getInitialSchemaByPath(ContextPtr local_context, ObjectInfoPtr object_info) const
@@ -1755,7 +1755,7 @@ IcebergMetadata::IcebergFiles IcebergMetadata::getFilesForManifest(
     const auto & manifest_list_entry = data_snapshot->manifest_list_entries[manifest_index];
     auto handle = getManifestFileEntriesHandle(
         object_storage, persistent_components, local_context, log, manifest_list_entry, table_state.schema_id,
-        data_snapshot->format_version, data_snapshot->legacy_schema_scope);
+        data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 
     IcebergFiles result;
     for (auto content_type : {FileContentType::DATA, FileContentType::POSITION_DELETE, FileContentType::EQUALITY_DELETE})
@@ -1806,7 +1806,7 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     {
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
-            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 
         if (!files_handle.areAllDataFilesSortedBySortOrderID(sorting_key.sort_order_id.value()))
             return false;
@@ -1871,7 +1871,7 @@ bool IcebergMetadata::supportsLazyMaterialization(StorageMetadataPtr storage_met
     {
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
-            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 
         if (!files_handle.areAllDataFilesEligibleForLazyMaterialization(table_state_snapshot->schema_id))
             return false;
@@ -2086,7 +2086,7 @@ IcebergMetadata::estimateRead(
         const auto & manifest_list_entry = fetch->key();
         const auto files_handle = getManifestFileEntriesHandle(
             fetch->get(), persistent_components, context, manifest_list_entry, table_state_snapshot->schema_id,
-            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 
         const auto & manifest_position_deletes = files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE);
         position_deletes.insert(position_deletes.end(), manifest_position_deletes.begin(), manifest_position_deletes.end());
@@ -2179,7 +2179,7 @@ std::optional<size_t> IcebergMetadata::totalRows(ContextPtr local_context, const
     {
         auto manifest_file_ptr = getManifestFileEntriesHandle(
             fetch->get(), persistent_components, local_context, fetch->key(), schema_id,
-            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
+            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope, actual_data_snapshot->partition_specs);
 
         if (!manifest_file_ptr.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty()
             || !manifest_file_ptr.getFilesWithoutDeleted(FileContentType::POSITION_DELETE).empty())
@@ -2212,7 +2212,7 @@ std::optional<size_t> IcebergMetadata::totalBytes(ContextPtr local_context) cons
     {
         auto manifest_file_ptr = getManifestFileEntriesHandle(
             object_storage, persistent_components, local_context, log, manifest_list_entry, actual_table_state_snapshot.schema_id,
-            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
+            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope, actual_data_snapshot->partition_specs);
         auto count = manifest_file_ptr.getBytesCountInAllDataFilesExcludingDeleted();
         if (!count.has_value())
             return {};
@@ -2425,7 +2425,8 @@ IcebergMetadata::getMinMaxCountStatistics(
 
                         auto manifest_file = getManifestFileEntriesHandle(
                             object_storage, persistent_components, local_context, log, entries[manifest], schema_id,
-                            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
+                            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope,
+                            actual_data_snapshot->partition_specs);
                         auto & manifest_result = workers_state->manifest_results[manifest];
                         manifest_result = getManifestMinMaxCountStatistics(
                             manifest_file, *persistent_components.schema_processor, workers_state->requested_columns);
