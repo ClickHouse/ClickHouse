@@ -566,6 +566,14 @@ std::optional<ActionsDAG> buildKeyConditionForSealedView(const ActionsDAG * oute
     return condition;
 }
 
+/// How the body of a `SQL SECURITY DEFINER` / `NONE` view is read, see `Context::getSQLSecurityViewIsolationOfBody`.
+SQLSecurityViewIsolation getViewIsolation(const Context & view_context)
+{
+    if (auto isolation = view_context.getSQLSecurityViewIsolationOfBody())
+        return *isolation;
+    return view_context.getSettingsRef()[Setting::sql_security_view_isolation];
+}
+
 /// Whether the query runs with the identity the query of the view runs with: its definer, with the definer's default roles
 /// and without a limit from the authentication method. Such a query can read whatever the view reads.
 bool runsAsDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context)
@@ -846,9 +854,9 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
     if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
         return false;
 
-    /// The view's own settings decide, not the invoker's: `getSQLSecurityOverriddenContext` keeps the value of the
-    /// definer (or of the profile of a `NONE` view), which is `transparent` with a `compatibility` before 26.10.
-    if (view_context->getSettingsRef()[Setting::sql_security_view_isolation] == SQLSecurityViewIsolation::TRANSPARENT)
+    /// The definer (or the profile of a `NONE` view) decides, not the invoker: `getSQLSecurityOverriddenContext` records its
+    /// value before applying the invoker's settings. It is `transparent` with a `compatibility` before 26.10.
+    if (getViewIsolation(*view_context) == SQLSecurityViewIsolation::TRANSPARENT)
         return false;
 
     /// A row policy of the invoker on the view itself hides rows too, even though it is applied above the read.
@@ -944,7 +952,7 @@ void StorageView::readImpl(
         query_plan.addInterpreterContext(view_context);
     }
 
-    if (sealed && view_context->getSettingsRef()[Setting::sql_security_view_isolation] == SQLSecurityViewIsolation::KEY_LOOKUP)
+    if (sealed && getViewIsolation(*view_context) == SQLSecurityViewIsolation::KEY_LOOKUP)
     {
         if (auto key_condition = buildKeyConditionForSealedView(query_info.filter_actions_dag.get(), query_plan))
         {
