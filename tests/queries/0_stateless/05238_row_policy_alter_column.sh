@@ -98,6 +98,13 @@ CREATE ROW POLICY plam ON $DB.tlam FOR SELECT USING arrayExists(x -> x = 1, arr)
 ALTER TABLE tlam DROP COLUMN x;
 SELECT 'lambda policy after drop', arraySort(groupArray(id)) FROM tlam;
 ALTER TABLE tlam DROP COLUMN arr; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- a lambda parameter around a SQL function call binds the free names of its body
+CREATE TABLE tcap (id UInt32, tenant UInt32, arr Array(UInt32)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tcap VALUES (1, 9, [1]), (2, 9, [2]);
+CREATE ROW POLICY pcap ON $DB.tcap FOR SELECT USING arrayExists(tenant -> $UDF(1), arr) TO CURRENT_USER;
+ALTER TABLE tcap DROP COLUMN tenant;
+SELECT 'lambda around a function policy after drop', arraySort(groupArray(id)) FROM tcap;
 ALTER TABLE tlam RENAME COLUMN tenant TO tenant_id; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
 -- a name binds as written first, exact column or subcolumn, a table name or an alias is removed first with analyzer_compatibility_prefer_alias_over_subcolumn, both count
@@ -222,6 +229,17 @@ ALTER TABLE tal6 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDD
 ALTER TABLE tal6 DROP COLUMN misc;
 SELECT 'table function policy after drop', arraySort(groupArray(id)) FROM al6 SETTINGS enable_parallel_replicas = 0;
 
+-- or names it in its arguments
+CREATE TABLE tal12 (id UInt32, tenant UInt32, misc UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tal12 VALUES (1, 1, 0), (2, 2, 0);
+CREATE TABLE al12 ENGINE = Alias(tal12);
+CREATE ROW POLICY pal12 ON $DB.al12 FOR SELECT USING id IN (SELECT id FROM loop('$DB', 'tal12') WHERE tenant = 1 LIMIT 1) TO CURRENT_USER;
+ALTER TABLE tal12 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE tal12 RENAME COLUMN tenant TO tenant_id; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE tal12 MODIFY COLUMN tenant String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE tal12 DROP COLUMN misc;
+SELECT 'loop policy after drop', arraySort(groupArray(id)) FROM al12 SETTINGS enable_parallel_replicas = 0;
+
 -- a SQL function can read the target in a subquery inside a subquery over another table
 CREATE TABLE tal9 (id UInt32, tenant UInt32, misc UInt32) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tal9 VALUES (1, 1, 0), (2, 2, 0);
@@ -231,6 +249,18 @@ CREATE ROW POLICY pal9 ON $DB.al9 FOR SELECT USING id IN (SELECT ${UDF}_max() FR
 ALTER TABLE tal9 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE tal9 DROP COLUMN misc;
 SELECT 'function in subquery policy after drop', arraySort(groupArray(id)) FROM al9 SETTINGS enable_parallel_replicas = 0;
+
+-- each branch of a union reads only its own tables, a SQL function holds the union because of issue 125581
+CREATE TABLE tal13 (id UInt32, tenant UInt32, active UInt8) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tal13 VALUES (1, 9, 1), (2, 9, 0), (3, 9, 0);
+CREATE TABLE other13 (tenant UInt32) ENGINE = MergeTree ORDER BY tenant;
+INSERT INTO other13 VALUES (2);
+CREATE TABLE al13 ENGINE = Alias(tal13);
+CREATE FUNCTION ${UDF}_union AS (x) -> x IN (SELECT id FROM $DB.tal13 WHERE active = 1 UNION ALL SELECT tenant FROM $DB.other13);
+CREATE ROW POLICY pal13 ON $DB.al13 FOR SELECT USING ${UDF}_union(id) TO CURRENT_USER;
+ALTER TABLE tal13 DROP COLUMN active; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE tal13 DROP COLUMN tenant;
+SELECT 'union policy after drop', arraySort(groupArray(id)) FROM al13 SETTINGS enable_parallel_replicas = 0;
 
 -- a CTE over another table hides the target of the same name
 CREATE TABLE tal10 (id UInt32, tenant UInt32, flag UInt32) ENGINE = MergeTree ORDER BY id;
@@ -328,8 +358,9 @@ DROP ROW POLICY
     ptt ON $DB.tt, ptl ON $DB.tl, ptl2 ON $DB.tl2, ptr ON $DB.tr, pd ON $DB.td, ps ON $DB.ts,
     psame ON $DB.tsame, ptal ON $DB.tal, pal ON $DB.al, pal2 ON $DB.al2, pal3 ON $DB.al3, pal4 ON $DB.al4,
     pal5 ON $DB.al5, pal6 ON $DB.al6, pal7 ON $DB.al7, pal8 ON $DB.al8, pal9 ON $DB.al9, pal10 ON $DB.al10,
-    pal11 ON $DB.al11, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
+    pal11 ON $DB.al11, pal12 ON $DB.al12, pal13 ON $DB.al13, pcap ON $DB.tcap, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
 DROP FUNCTION $UDF;
 DROP FUNCTION ${UDF}_max;
+DROP FUNCTION ${UDF}_union;
 DROP DATABASE ${DB}_2;
 "
