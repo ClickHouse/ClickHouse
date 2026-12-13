@@ -5,6 +5,8 @@
 #include <Interpreters/SetVariants.h>
 #include <Common/SipHash.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -43,7 +45,7 @@ using DiskSetKey = std::conditional_t<set_method_has_fixed_size_keys<Method>, ty
 /// that keeps the order of the rows, compared as tuples (see above). Skips the rows marked in `null_map`. The
 /// first column is the most significant one.
 template <typename Key>
-ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, ConstNullMapPtr null_map);
+ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, std::optional<NullMapView> null_map);
 
 /// Returns the disk key of the string `value` (see above): its first 4 bytes, big-endian and padded with zero
 /// bytes, above the low 96 bits of its `sipHash128`.
@@ -61,18 +63,18 @@ inline UInt128 getPrefixedHash(std::string_view value)
 
 /// Computes the disk keys of the rows of a `String` or `FixedString` column, RHS keys or LHS values, with
 /// `getPrefixedHash`. Skips the rows marked in `null_map`.
-ColumnPtr computePrefixedHashes(const IColumn & column, size_t rows, ConstNullMapPtr null_map);
+ColumnPtr computePrefixedHashes(const IColumn & column, size_t rows, std::optional<NullMapView> null_map);
 
 /// Computes the 128-bit hashes that the `hashed` method computes for the rows of key columns, so that the
 /// disk keys of LHS values match the hashes of the RHS keys that the table of the `hashed` method keeps.
 /// Skips the rows marked in `null_map`.
-ColumnPtr computeHashedKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, ConstNullMapPtr null_map);
+ColumnPtr computeHashedKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, std::optional<NullMapView> null_map);
 
 /// Computes the disk keys of the rows of key columns, RHS keys or LHS values, for a set with `Method`,
 /// skipping the rows marked in `null_map`. Without a null map, the disk keys retain their input row positions
 /// for batched lookups.
 template <typename Method>
-ColumnPtr computeDiskSetKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, ConstNullMapPtr null_map)
+ColumnPtr computeDiskSetKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, std::optional<NullMapView> null_map)
 {
     if constexpr (set_method_has_fixed_size_keys<Method>)
         return encodeFixedSizeKeys<typename Method::Key>(key_columns, key_sizes, rows, null_map);
@@ -106,7 +108,7 @@ void computeDiskSetKeysOfTable(
             ColumnRawPtrs key_columns;
             for (const auto & column : columns)
                 key_columns.push_back(column.get());
-            consume(computeDiskSetKeys<Method>(key_columns, key_sizes, columns.front()->size(), /*null_map=*/nullptr));
+            consume(computeDiskSetKeys<Method>(key_columns, key_sizes, columns.front()->size(), /*null_map=*/std::nullopt));
         }
     }
     else

@@ -1,0 +1,97 @@
+-- three months of days in 30 characters: no start of a quarter inside, so the starts of the months
+value
+100 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⡄
+    │⠀⠀⠀⠀⠀⠀⢀⣀⣀⣠⠤⠤⠤⠒⠒⠒⠉⠉⠉⠁
+  0 ┤⠔⠒⠒⠊⠉⠉⠉
+    └───────┬───────────────
+         2026-02
+-- the same in 20 characters
+value
+100 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣠
+    │⠀⠀⠀⢀⣀⣠⠤⠔⠒⠋⠉
+  0 ┤⠖⠒⠉⠉
+    └────┬────────
+      2026-02
+-- and in 80 characters, where it was right before
+value
+100 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤
+    │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+  0 ┤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+    └────────────────────────┬──────────────────────┬─────────────────────────
+                          2026-02                2026-03
+-- four weeks inside of a month: no start of a month
+value
+50 ┤
+   │⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⠤⠤⠤⠤⠒
+ 0 ┤⠔⠒⠒⠒⠉⠉⠉⠁
+   └───────┬────────
+       2026-01-15
+-- ten months inside of a year: no start of a year
+value
+50 ┤
+   │⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⠤⠤⠤⠤⠒⠒
+ 0 ┤⠔⠒⠒⠊⠉⠉⠉
+   └───────┬────────
+        2026-07
+-- eight years inside of a decade: no round decade
+value
+50 ┤
+   │⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⠤⠤⠤⠤⠒⠒
+ 0 ┤⠔⠒⠒⠊⠉⠉⠉
+   └───────┬────────
+         2005
+-- forty minutes inside of an hour
+value
+50 ┤
+ 0 ┤⠔⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉
+   └─────────┬──────
+           03:30
+         2026-01-02
+-- eleven hours inside of a day
+value
+50 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⠤⠄
+ 0 ┤⠔⠒⠒⠒⠒⠉⠉⠉⠉⠉
+   └────┬───────────
+      06:00
+   2026-01-02
+-- three days of hours over the end of a month
+value
+100 ┤
+    │⠀⠀⠀⠀⠀⠀⢀⣀⣀⣠⠤⠤⠤⠒⠒⠒⠉⠉
+  0 ┤⠔⠒⠒⠊⠉⠉⠉
+    └───┬───────────┬──
+   2026-01-31 2026-02-02
+-- seven seconds over midnight
+value
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀
+ 0 ┤⠤⠔⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └────────┬───────────
+         00:00:00
+        2026-02-01
+-- bars of three months, with a place for two labels: the first one and the last one, each with its label
+value
+5 ┤
+  │      ▂▂▂▂ ▆▆▆▆
+  │ ▅▅▅▅ ████ ████
+0 └──┬──────────┬──
+  2026-01    2026-03
+-- bars of 89 days
+value
+100 ┤                   ▁▂▂▃▄▅
+    │          ▁▂▃▄▄▅▆▇███████
+    │▁▁▂▃▄▅▆▆▇████████████████
+  0 └────────┬────────────────
+          2026-02
+-- two points in an image of the smallest width: the label of the month is in the image
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="120" viewBox="0 0 100 120" role="img">
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<rect class="bg" width="100%" height="100%"/>
+<path class="grid" d="M25 86H88M25 40H88"/>
+<path class="axis" d="M25 86H88M46.48 86v4"/>
+<circle class="dot s0" cx="25" cy="86" r="5"><title>2026-01-02: 0</title></circle>
+<circle class="dot s0" cx="88" cy="40" r="5"><title>2026-03-31: 1</title></circle>
+<text x="12" y="23.6">value</text>
+<text x="19" y="89.6" text-anchor="end">0</text>
+<text x="19" y="43.6" text-anchor="end">1</text>
+<text x="46.48" y="103.6" text-anchor="middle">2026-02</text>
+</svg>

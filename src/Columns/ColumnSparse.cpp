@@ -216,7 +216,7 @@ void ColumnSparse::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
     size_t end = start + length;
     if (const auto * src_sparse = typeid_cast<const ColumnSparse *>(&src))
     {
-        const auto & src_offsets = src_sparse->getOffsetsData();
+        auto src_offsets = src_sparse->getOffsetsData();
         const auto & src_values = src_sparse->getValuesColumn();
 
         size_t offset_start = std::lower_bound(src_offsets.begin(), src_offsets.end(), start) - src_offsets.begin();
@@ -226,6 +226,8 @@ void ColumnSparse::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
         if (offset_start != offset_end)
         {
             offsets_data.reserve(offsets_data.size() + offset_end - offset_start);
+            /// The source can be this column, and then the reservation has moved its offsets.
+            src_offsets = src_sparse->getOffsetsData();
             insertManyDefaults(src_offsets[offset_start] - start);
             offsets_data.push_back(_size);
             ++_size;
@@ -1055,7 +1057,7 @@ void ColumnSparse::forEachSubcolumnRecursively(RecursiveColumnCallback callback)
     offsets->forEachSubcolumnRecursively(callback);
 }
 
-const IColumn::Offsets & ColumnSparse::getOffsetsData() const
+IColumn::OffsetsView ColumnSparse::getOffsetsData() const
 {
     return assert_cast<const ColumnUInt64 &>(*offsets).getData();
 }

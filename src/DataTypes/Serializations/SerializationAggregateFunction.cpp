@@ -87,7 +87,7 @@ void SerializationAggregateFunction::deserializeBinary(IColumn & column, ReadBuf
 void SerializationAggregateFunction::serializeBinaryBulk(const IColumn & column, WriteBuffer & ostr, size_t offset, size_t limit) const
 {
     const ColumnAggregateFunction & real_column = typeid_cast<const ColumnAggregateFunction &>(column);
-    const ColumnAggregateFunction::Container & vec = real_column.getData();
+    ColumnAggregateFunction::ContainerView vec = real_column.getData();
 
     size_t end = vec.size();
     if (limit)
