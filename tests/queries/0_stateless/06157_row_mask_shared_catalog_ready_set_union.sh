@@ -8,6 +8,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 set -euo pipefail
 CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --enable_parallel_replicas=0 --automatic_parallel_replicas_mode=0"
 
+cleanup()
+{
+    $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS t_shared_mask_0, t_shared_mask_1" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
 for mode in 0 1; do
     tbl="t_shared_mask_${mode}"
     $CLICKHOUSE_CLIENT --multiquery <<SQL
@@ -48,8 +54,9 @@ FROM clusterAllReplicas('test_cluster_shared_catalog', system.part_log)
 WHERE database = currentDatabase() AND table IN ('t_shared_mask_0', 't_shared_mask_1') AND event_type = 'MutatePart' AND error = 0;
 
 SELECT 'shared_parity',
-    (SELECT groupArray((k, sumMerge(s))) FROM (SELECT k, s FROM t_shared_mask_0 GROUP BY k ORDER BY k))
-    = (SELECT groupArray((k, sumMerge(s))) FROM (SELECT k, s FROM t_shared_mask_1 GROUP BY k ORDER BY k));
+    (SELECT groupArray((k, v)) FROM (SELECT k, sumMerge(s) AS v FROM t_shared_mask_0 GROUP BY k ORDER BY k))
+    = (SELECT groupArray((k, v)) FROM (SELECT k, sumMerge(s) AS v FROM t_shared_mask_1 GROUP BY k ORDER BY k))
+    AND (SELECT groupArray((k, v)) FROM (SELECT k, sumMerge(s) AS v FROM t_shared_mask_1 GROUP BY k ORDER BY k)) = [(toUInt64(2), toInt64(20))];
 
 DROP TABLE t_shared_mask_0, t_shared_mask_1;
 SQL

@@ -370,3 +370,44 @@ def test_typed_set_union_respects_background_set_limit():
         "UPDATE _row_exists = 0 WHERE n IN (SELECT toUInt64(3)), UPDATE _row_exists = 0 WHERE n IN (SELECT toUInt64(4)) SETTINGS mutations_sync = 2"
     )
     assert node.query("SELECT n FROM t_typed_union_limit ORDER BY n") == "5\n"
+
+
+def test_typed_set_union_preserves_short_circuit_throwing_guards():
+    for enabled in (0, 1):
+        table = f"t_short_circuit_guard_{enabled}"
+        expanded_ast_node.query(f"DROP TABLE IF EXISTS {table}")
+        expanded_ast_node.query(
+            f"CREATE TABLE {table} (k UInt64, z UInt8, a Decimal64(0)) "
+            "ENGINE = MergeTree ORDER BY k "
+            "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
+            "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
+            f"enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = {enabled}"
+        )
+        expanded_ast_node.query(
+            f"INSERT INTO {table} VALUES (1, 1, 1), (2, 1, 1), (3, 1, 1), (4, 1, 1)"
+        )
+        expanded_ast_node.query(
+            f"ALTER TABLE {table} "
+            "UPDATE _row_exists = 0 WHERE z = 0 AND a = toUInt64(9223372036854775808) AND k IN (SELECT toUInt64(1)), "
+            "UPDATE _row_exists = 0 WHERE z = 0 AND a = toUInt64(9223372036854775808) AND k IN (SELECT toUInt64(2)), "
+            "UPDATE _row_exists = 0 WHERE k IN (SELECT toUInt64(99)) AND a = toUInt64(9223372036854775808), "
+            "UPDATE _row_exists = 0 WHERE k IN (SELECT toUInt64(100)) AND a = toUInt64(9223372036854775808), "
+            "UPDATE _row_exists = 0 WHERE z = 1 AND a = toDecimal64(1, 0) AND k IN (SELECT toUInt64(2)), "
+            "UPDATE _row_exists = 0 WHERE a = toDecimal64(1, 0) AND z = 1 AND k IN (SELECT toUInt64(3)) "
+            "SETTINGS mutations_sync = 2"
+        )
+        assert expanded_ast_node.query(f"SELECT k, z, a FROM {table} ORDER BY k") == "1\t1\t1\n4\t1\t1\n"
+        assert expanded_ast_node.query(
+            "SELECT countIf(NOT is_done), countIf(latest_fail_reason != '') "
+            f"FROM system.mutations WHERE database = currentDatabase() AND table = '{table}'"
+        ) == "0\t0\n"
+
+    expanded_ast_node.query("SYSTEM FLUSH LOGS part_log")
+    assert expanded_ast_node.query(
+        "SELECT "
+        "sumIf(ProfileEvents['RowMaskReadySubquerySetUnionBatches'], table = 't_short_circuit_guard_0') = 0, "
+        "sumIf(ProfileEvents['RowMaskReadySubquerySetUnionBatches'], table = 't_short_circuit_guard_1') >= 1 "
+        "FROM system.part_log "
+        "WHERE database = currentDatabase() AND table IN ('t_short_circuit_guard_0', 't_short_circuit_guard_1') "
+        "AND event_type = 'MutatePart' AND error = 0"
+    ) == "1\t1\n"

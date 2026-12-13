@@ -78,10 +78,12 @@ TEST(SetMemoryLimit, AvailableMemoryAndTightHardLimitSkips)
     {
         auto & ts = CurrentThread::get();
         auto & tracker = ts.memory_tracker;
-        const Int64 saved_untracked = ts.untracked_memory_limit, saved_limit = tracker.getHardLimit();
+        const Int64 saved_untracked = ts.untracked_memory_limit;
+        const Int64 saved_limit = tracker.getHardLimit();
         const UInt64 saved_min_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
         CurrentThread::flushUntrackedMemory();
-        constexpr Int64 pending = 1024 * 1024, remaining = 16 * 1024;
+        constexpr Int64 pending = 1024 * 1024;
+        constexpr Int64 remaining = 16 * 1024;
         tracker.setHardLimit(tracker.get() + pending + remaining);
         ts.untracked_memory.add(pending);
         SCOPE_EXIT_SAFE({
@@ -161,7 +163,8 @@ TEST(SetMemoryLimit, SpillCapableAndTypeSafetyChecks)
     const std::array sub_run{make_spill_set(rows_per_source, 0, 12000), make_spill_set(rows_per_source, rows_per_source, 12000)};
     EXPECT_EQ(Set::tryUniteReadyFixedWidthSets(sub_run, makeKeyHeader(u64), 2 * rows_per_source, 0, 0), nullptr);
 
-    const DataTypePtr bool_type = DataTypeFactory::instance().get("Bool"), u8 = make_intrusive<DataTypeUInt8>();
+    const DataTypePtr bool_type = DataTypeFactory::instance().get("Bool");
+    const DataTypePtr u8 = make_intrusive<DataTypeUInt8>();
     EXPECT_TRUE(Set::isDiscreteFixedWidthKeyType(make_intrusive<DataTypeUUID>()));
     EXPECT_TRUE(Set::isDiscreteFixedWidthKeyType(make_intrusive<DataTypeFixedString>(16)));
     EXPECT_TRUE(Set::isDiscreteFixedWidthKeyType(make_intrusive<DataTypeDecimal<Decimal64>>(18, 2)));

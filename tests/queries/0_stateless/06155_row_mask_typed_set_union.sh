@@ -29,9 +29,9 @@ wait_mutations_done()
 }
 
 for mode in 0 1; do
-    tbl="t_matrix_${mode}" wtbl="t_win_${mode}" atbl="t_agg_${mode}"
+    tbl="t_matrix_${mode}" wtbl="t_win_${mode}" atbl="t_agg_${mode}" gtbl="t_guard_throw_${mode}"
     $CLICKHOUSE_CLIENT --max_bytes_in_set=10000000000 --multiquery <<SQL
-DROP TABLE IF EXISTS ${tbl}, ${wtbl}, ${atbl};
+DROP TABLE IF EXISTS ${tbl}, ${wtbl}, ${atbl}, ${gtbl};
 CREATE TABLE ${tbl} (id UInt64, g1 UInt32, g2 Int16, g3 Enum8('a' = 1, 'b' = 2), g4 Date, u8 UInt8, u16 UInt16, u128 UInt128, u256 UInt256, uu UUID, dt DateTime64(3, 'UTC'), dec Decimal64(2), fs FixedString(16))
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
@@ -100,10 +100,21 @@ ALTER TABLE ${atbl}
     UPDATE _row_exists = 0 WHERE id IN (SELECT arrayJoin([toUInt64(190000), toUInt64(190001), toUInt64(190002)])),
     UPDATE _row_exists = 0 WHERE id IN (SELECT arrayJoin([toUInt64(190002), toUInt64(190003)]))
 SETTINGS mutations_sync = 2;
+CREATE TABLE ${gtbl} (k UInt64, dec Decimal64(0)) ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+    count_affected_rows_in_mutations = 1, enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = ${mode};
+INSERT INTO ${gtbl} SELECT number, toDecimal64(1, 0) FROM numbers(8);
+ALTER TABLE ${gtbl}
+    UPDATE _row_exists = 0 WHERE dec = toUInt64(1) AND k IN (SELECT toUInt64(0)),
+    UPDATE _row_exists = 0 WHERE dec = toUInt64(1) AND k IN (SELECT toUInt64(1)),
+    UPDATE _row_exists = 0 WHERE dec = toDecimal64(1, 2) AND k IN (SELECT toUInt64(2)),
+    UPDATE _row_exists = 0 WHERE dec = toDecimal64(1, 2) AND k IN (SELECT toUInt64(3))
+SETTINGS mutations_sync = 2;
 SQL
     wait_part_log "${tbl}"
     wait_part_log "${wtbl}"
     wait_part_log "${atbl}"
+    wait_part_log "${gtbl}"
 done
 
 $CLICKHOUSE_CLIENT --multiquery <<'SQL'
@@ -150,5 +161,10 @@ SELECT 'agg_multiblock_events',
     (SELECT sum(ProfileEvents['RowMaskReadySubquerySetUnionSkippedBlocks']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_agg_1' AND event_type = 'MutatePart') >= 2,
     (SELECT sum(ProfileEvents['RowMaskReadySubquerySetUnionFallbackBlocks']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_agg_1' AND event_type = 'MutatePart') >= 1;
 
-DROP TABLE t_matrix_0, t_matrix_1, t_win_0, t_win_1, t_agg_0, t_agg_1;
+SELECT 'guard_throw_skipped',
+    (SELECT groupArray((k, _row_exists)) FROM (SELECT k, _row_exists FROM t_guard_throw_0 ORDER BY k SETTINGS apply_deleted_mask = 0))
+    = (SELECT groupArray((k, _row_exists)) FROM (SELECT k, _row_exists FROM t_guard_throw_1 ORDER BY k SETTINGS apply_deleted_mask = 0)),
+    (SELECT sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_guard_throw_1' AND event_type = 'MutatePart') = 0;
+
+DROP TABLE t_matrix_0, t_matrix_1, t_win_0, t_win_1, t_agg_0, t_agg_1, t_guard_throw_0, t_guard_throw_1;
 SQL

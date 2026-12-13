@@ -383,7 +383,8 @@ struct ParsedRowMaskInOperands
 {
     VectorWithMemoryTracking<NameAndTypePair> keys;
     size_t key_bytes = 0;
-    FunctionBasePtr tuple_function, in_function;
+    FunctionBasePtr tuple_function;
+    FunctionBasePtr in_function;
     const ActionsDAG::Node * rhs_node = nullptr;
     FutureSetPtr future_set;
     const FutureSetFromTuple * literal = nullptr;
@@ -442,7 +443,9 @@ bool tryUniteRowMaskPrecheckSets(
     const auto & query_settings = context->getSettingsRef();
     if (max_input_rows < 2 || !max_input_bytes || !source_part || !metadata_snapshot || query_settings[Setting::make_distributed_plan])
         return false;
-    constexpr size_t max_actions = 8192, max_nodes = 65536, max_header_columns = 65536;
+    constexpr size_t max_actions = 8192;
+    constexpr size_t max_nodes = 65536;
+    constexpr size_t max_header_columns = 65536;
     using Node = ActionsDAG::Node;
 
     const auto * query_node = query_tree->as<QueryNode>();
@@ -497,7 +500,8 @@ bool tryUniteRowMaskPrecheckSets(
             && isValidPhysicalRowMaskColumn(source_part, metadata_snapshot, nullptr, *physical_name, key_type);
     };
 
-    size_t input_rows = 0, inspected_edges = 1;
+    size_t input_rows = 0;
+    size_t inspected_edges = 1;
     std::optional<ParsedRowMaskInOperands> first_in;
     VectorWithMemoryTracking<const FutureSetFromTuple *> literal_sets;
     VectorWithMemoryTracking<const Node *> pending{condition};
@@ -516,9 +520,10 @@ bool tryUniteRowMaskPrecheckSets(
         auto parsed_in = parseRowMaskInOperands(node, is_valid_precheck_key);
         if (!parsed_in || !parsed_in->literal)
             return false;
+        const auto * literal = parsed_in->literal;
         if (first_in)
         {
-            if (parsed_in->literal->get()->transformNullIn() != first_in->literal->get()->transformNullIn()
+            if (literal->get()->transformNullIn() != first_in->literal->get()->transformNullIn()
                 || first_in->keys.size() != parsed_in->keys.size() || static_cast<bool>(first_in->tuple_function) != static_cast<bool>(parsed_in->tuple_function))
                 return false;
             for (size_t i = 0; i < first_in->keys.size(); ++i)
@@ -528,7 +533,6 @@ bool tryUniteRowMaskPrecheckSets(
         else
             first_in = std::move(parsed_in);
 
-        const auto * literal = literal_sets.empty() ? first_in->literal : parsed_in->literal;
         const auto rows = literal->getInputRowCount();
         if (rows > max_input_rows - input_rows || input_rows + rows > max_input_bytes / first_in->key_bytes)
             return false;
@@ -3401,7 +3405,8 @@ std::optional<ActionsDAG> buildRowMaskWindowUnionPlan(
         size_t rows = 0;
     };
     VectorWithMemoryTracking<BucketPlan> buckets;
-    size_t remaining_rows = max_rows, remaining_bytes = max_bytes;
+    size_t remaining_rows = max_rows;
+    size_t remaining_bytes = max_bytes;
     bool united_any_multiple = false;
     for (size_t group_idx = 0; group_idx < groups.size(); ++group_idx)
     {
@@ -3540,7 +3545,8 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
     {
         using Node = ActionsDAG::Node;
         using ActionType = ActionsDAG::ActionType;
-        constexpr size_t max_stage_nodes = 4096, max_guards = 4;
+        constexpr size_t max_stage_nodes = 4096;
+        constexpr size_t max_guards = 4;
 
         if (stage.is_readonly || stage.affects_all_columns || !stage.filters.empty() || !stage.filter_column_names.empty()
             || stage.affected_rows_counting.needToCountDeletedRows()
@@ -3665,10 +3671,17 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
                 const auto * const_node = const_on_left ? left : right;
                 const auto * const_col = const_node->type == ActionType::COLUMN ? typeid_cast<const ColumnConst *>(const_node->column.get()) : nullptr;
                 Field field = const_col ? const_col->getField() : Field{};
-                if (!const_col || field.isNull() || col_node->type != ActionType::INPUT
+                if (!const_col || field.isNull() || col_node->type != ActionType::INPUT || !node->function_base
                     || !Set::isDiscreteFixedWidthKeyType(const_node->result_type)
+                    || (WhichDataType(col_node->result_type).isFixedString() != WhichDataType(const_node->result_type).isFixedString())
                     || ((col_node->result_type->getName() == "Bool") != (const_node->result_type->getName() == "Bool"))
                     || !is_valid_col(col_node->result_name, col_node->result_type))
+                    return {};
+                const DataTypesWithConstInfo guard_args{
+                    {left->result_type, const_on_left, const_on_left ? const_col : nullptr},
+                    {right->result_type, !const_on_left, !const_on_left ? const_col : nullptr},
+                };
+                if (node->function_base->canThrow(guard_args))
                     return {};
                 parsed.guards.push_back({col_node->result_name, col_node->result_type, const_node->result_type, ColumnConst::create(const_col->getDataColumnPtr(), 0), std::move(field), node->function_base, const_on_left});
                 continue;
@@ -3745,10 +3758,14 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
     };
 
     const ExpressionActionsSettings actions_settings(context);
-    const size_t max_rows_in_set = query_settings[Setting::max_rows_in_set], max_bytes_in_set = query_settings[Setting::max_bytes_in_set];
-    const size_t max_window_rows = settings.row_mask_set_union_source_rows, max_window_bytes = settings.row_mask_set_union_source_key_bytes;
+    const size_t max_rows_in_set = query_settings[Setting::max_rows_in_set];
+    const size_t max_bytes_in_set = query_settings[Setting::max_bytes_in_set];
+    const size_t max_window_rows = settings.row_mask_set_union_source_rows;
+    const size_t max_window_bytes = settings.row_mask_set_union_source_key_bytes;
     const size_t max_window_groups = settings.row_mask_set_union_groups;
-    constexpr size_t max_window_actions = 4096, max_window_nodes = 65536, max_header_columns = 4096;
+    constexpr size_t max_window_actions = 4096;
+    constexpr size_t max_window_nodes = 65536;
+    constexpr size_t max_header_columns = 4096;
 
     emit_single_stage(prepared_stages[0]);
     for (size_t stage_idx = 1; stage_idx < prepared_stages.size();)
@@ -3771,7 +3788,11 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
         };
 
         VectorWithMemoryTracking<RowMaskReadySetGroup> groups;
-        size_t known_rows = 0, known_bytes = 0, window_actions = 0, window_nodes = 0, end = stage_idx;
+        size_t known_rows = 0;
+        size_t known_bytes = 0;
+        size_t window_actions = 0;
+        size_t window_nodes = 0;
+        size_t end = stage_idx;
         while (end < prepared_stages.size())
         {
             auto parsed = try_parse_row_mask_stage(prepared_stages[end]);
