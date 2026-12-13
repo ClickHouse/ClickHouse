@@ -40,4 +40,11 @@ SELECT 't1000', arraySort(groupArray(id)) FROM (SELECT id FROM quantize_popcount
 WITH (SELECT t1000 FROM quantize_popcount_tail WHERE id = 42) AS ref
 SELECT 't1000_300', sum(id) FROM (SELECT id FROM quantize_popcount_tail ORDER BY cosineDistance(t1000, ref) LIMIT 300 SETTINGS vector_search_index_fetch_multiplier = 1);
 
+WITH (SELECT r136 FROM quantize_popcount_tail WHERE id = 42) AS ref
+SELECT 'r136_300_blocks', sum(id) FROM (SELECT id FROM quantize_popcount_tail ORDER BY cosineDistance(r136, ref) LIMIT 300 SETTINGS vector_search_index_fetch_multiplier = 1, max_block_size = 1001);
+WITH (SELECT r1000 FROM quantize_popcount_tail WHERE id = 42) AS ref
+SELECT 'r1000_300_blocks', sum(id) FROM (SELECT id FROM quantize_popcount_tail ORDER BY cosineDistance(r1000, ref) LIMIT 300 SETTINGS vector_search_index_fetch_multiplier = 1, max_block_size = 1001);
+WITH (SELECT t1000 FROM quantize_popcount_tail WHERE id = 42) AS ref
+SELECT 't1000_300_blocks', sum(id) FROM (SELECT id FROM quantize_popcount_tail ORDER BY cosineDistance(t1000, ref) LIMIT 300 SETTINGS vector_search_index_fetch_multiplier = 1, max_block_size = 1001);
+
 DROP TABLE quantize_popcount_tail;

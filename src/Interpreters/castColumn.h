@@ -2,6 +2,7 @@
 
 #include <Core/ColumnWithTypeAndName.h>
 #include <Functions/CastOverloadResolver.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <mutex>
 #include <tuple>
@@ -11,6 +12,8 @@ namespace DB
 
 class IFunctionBase;
 using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
+class IExecutableFunction;
+using ExecutableFunctionPtr = std::shared_ptr<IExecutableFunction>;
 
 struct InternalCastFunctionCache
 {
@@ -49,5 +52,27 @@ ColumnPtr castColumnAccurateSkipNulls(
 /// rows that do not convert. The skipped rows are not NULL.
 ColumnPtr castColumnAccurateOrNullSkipNulls(
     const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr);
+
+/// Casts columns to `type` like `castColumn`, with one `CAST` built and prepared per source type: for the columns of
+/// one function call. Not thread-safe.
+class CastColumnToType
+{
+public:
+    explicit CastColumnToType(DataTypePtr type_);
+
+    ColumnPtr operator()(const ColumnWithTypeAndName & arg);
+
+private:
+    /// The wrappers of a prepared `CAST` read the `FunctionCast` that created it.
+    struct PreparedCast
+    {
+        FunctionBasePtr function;
+        ExecutableFunctionPtr executable;
+    };
+
+    DataTypePtr type;
+    ColumnWithTypeAndName type_name;
+    UnorderedMapWithMemoryTracking<String, PreparedCast> casts;
+};
 
 }
