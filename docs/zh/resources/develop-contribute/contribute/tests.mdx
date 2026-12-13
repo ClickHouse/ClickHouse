@@ -625,6 +625,8 @@ ClickHouse 提供了诊断功能，可帮助运维工程师定位故障硬件。
 有一项用于检查不稳定测试的自动化机制。
 它会将所有新增测试运行 100 次 (功能测试) 或 10 次 (集成测试) 。
 只要测试有一次失败，就会被视为不稳定。
+对于功能测试，其中一个不稳定测试检查作业 (`amd_debug, ParallelReplicas, s3 storage, flaky check`) 会在启用并行副本和 S3 存储的情况下运行，这样仅在该配置下不稳定的测试会在拉取请求阶段就失败，而不是到了 `master` 上才失败。
+如果某个测试无法在并行副本下运行，请在其查询中禁用并行副本 (`SET enable_parallel_replicas = 0`) ，或为其添加 `no-parallel-replicas` 标签。
 
 ## 测试自动化 {#test-automation}
 

@@ -626,6 +626,8 @@ Ela é realizada diariamente.
 Há uma verificação automatizada para detectar testes instáveis.
 Ela executa todos os novos testes 100 vezes (nos testes funcionais) ou 10 vezes (nos testes de integração).
 Se o teste falhar ao menos uma vez, ele é considerado instável.
+Nos testes funcionais, um dos jobs de verificação de instabilidade (`amd_debug, ParallelReplicas, s3 storage, flaky check`) é executado com Réplicas paralelas e armazenamento S3, de modo que um teste instável apenas nessa configuração falhe no pull request, e não na `master`.
+Se um teste não funcionar com Réplicas paralelas, desative-as nas consultas dele (`SET enable_parallel_replicas = 0`) ou adicione o rótulo `no-parallel-replicas`.
 
 ## Automação de testes {#test-automation}
 

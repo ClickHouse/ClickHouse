@@ -625,7 +625,9 @@ Se lleva a cabo a diario.
 
 Existe una comprobación automatizada para detectar pruebas inestables.
 Ejecuta todas las pruebas nuevas 100 veces (para las pruebas funcionales) o 10 veces (para las pruebas de integración).
-Si la prueba falla хотя sea una sola vez, se considera inestable.
+Si la prueba falla aunque sea una sola vez, se considera inestable.
+Para las pruebas funcionales, uno de los trabajos de comprobación de inestabilidad (`amd_debug, ParallelReplicas, s3 storage, flaky check`) se ejecuta con réplicas paralelas y almacenamiento S3, de modo que una prueba que solo es inestable en esa configuración falle en el pull request y no en `master`.
+Si una prueba no puede funcionar con réplicas paralelas, desactívelas en sus consultas (`SET enable_parallel_replicas = 0`) o agregue la etiqueta `no-parallel-replicas`.
 
 ## Automatización de pruebas {#test-automation}
 
