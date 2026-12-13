@@ -14,10 +14,31 @@ SELECT countIf(a > [tuple('5', '')]) FROM t_array_tuple_large SETTINGS max_memor
 
 DROP TABLE t_array_tuple_large;
 
+-- The same for a large field inside a nested tuple of the same type on both sides.
+DROP TABLE IF EXISTS t_array_nested_tuple_large;
+CREATE TABLE t_array_nested_tuple_large (a Array(Tuple(FixedString(1), Tuple(UInt8, String)))) ENGINE = Memory;
+INSERT INTO t_array_nested_tuple_large
+SELECT [tuple(toFixedString('a', 1), tuple(toUInt8(number % 2), concat(toString(number), repeat('x', 1000000))))]
+FROM numbers(60)
+SETTINGS max_memory_usage = 1000000000, max_block_size = 60;
+
+SELECT countIf(a = [tuple('a', tuple(toUInt8(2), ''))]) FROM t_array_nested_tuple_large SETTINGS max_memory_usage = 50000000, max_block_size = 60;
+SELECT countIf(a < [tuple('a', tuple(toUInt8(1), ''))]) FROM t_array_nested_tuple_large SETTINGS max_memory_usage = 50000000, max_block_size = 60;
+SELECT countIf(a > [tuple('a', tuple(toUInt8(0), 'zz'))]) FROM t_array_nested_tuple_large SETTINGS max_memory_usage = 50000000, max_block_size = 60;
+
+DROP TABLE t_array_nested_tuple_large;
+
 SELECT number,
     [tuple(toFixedString(toString(number % 3), 1), toString(number))] < [tuple('1', 'z')],
     [tuple(toFixedString(toString(number % 3), 1), toString(number))] < materialize([tuple('1', 'z')]),
     [tuple(toLowCardinality(toFixedString(toString(number % 3), 1)), toLowCardinality(toString(number)))] < materialize([tuple('1', 'z')]),
     [tuple(toFixedString(toString(number % 3), 1), toString(number))] = materialize([tuple('1', toString(number))])
+FROM numbers(6)
+ORDER BY number;
+
+SELECT number,
+    [tuple(toFixedString(toString(number % 3), 1), tuple(toUInt8(number % 2), toString(number)))] < [tuple('1', tuple(toUInt8(1), '3'))],
+    [tuple(toFixedString(toString(number % 3), 1), tuple(toUInt8(number % 2), toString(number)))] < materialize([tuple('1', tuple(toUInt8(1), '3'))]),
+    [tuple(toFixedString(toString(number % 3), 1), tuple(toUInt8(number % 2), toString(number)))] = materialize([tuple('1', tuple(toUInt8(1), toString(number)))])
 FROM numbers(6)
 ORDER BY number;

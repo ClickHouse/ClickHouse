@@ -2178,11 +2178,16 @@ private:
         }
 
         auto position = [](const ColumnUInt64 * index, size_t row) -> size_t { return index ? index->getData()[row] : row; };
-        const bool compare_at = getCompareAtCommonType(left.type, right.type) != nullptr;
+
+        /// Tuples are compared field by field even when `compareElementsForOrder` would compare them as a whole by
+        /// `IColumn::compareAt` of their common type, because that would need all their fields at the positions of
+        /// every row. The result is the same: `ColumnTuple::compareAt` and `ColumnNullable::compareAt` (with
+        /// `nan_direction_hint = 1`) compare lexicographically and order a NULL after every non-NULL value, and the
+        /// fields of such tuples are compared by `IColumn::compareAt` of their common types as well.
 
         /// A `Nullable` tuple is compared as the tuple of its non-NULL values, and then the NULLs of the tuple itself
         /// are applied: a NULL is equal only to another NULL and sorts after every non-NULL value.
-        if (!compare_at && (left.type->isNullable() || right.type->isNullable()) && !isAlwaysNullType(left.type)
+        if ((left.type->isNullable() || right.type->isNullable()) && !isAlwaysNullType(left.type)
             && !isAlwaysNullType(right.type) && isTuple(removeNullable(left.type)) && isTuple(removeNullable(right.type)))
         {
             auto remove_nullable = [rows](const ColumnWithTypeAndName & argument) -> ColumnWithTypeAndName
@@ -2213,7 +2218,7 @@ private:
 
         const auto * left_tuple_type = typeid_cast<const DataTypeTuple *>(left.type.get());
         const auto * right_tuple_type = typeid_cast<const DataTypeTuple *>(right.type.get());
-        if (!compare_at && left_tuple_type && right_tuple_type
+        if (left_tuple_type && right_tuple_type
             && left_tuple_type->getElements().size() == right_tuple_type->getElements().size())
         {
             verdict.assign(rows, Int8(0));
