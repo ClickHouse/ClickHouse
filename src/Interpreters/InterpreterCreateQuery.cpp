@@ -3591,7 +3591,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             throwUnreplicatedTableDataNotAllowed();
 
         /// Only for a definition written now, so that an existing table still loads.
-        if (isFreshTableDefinition(mode, create.attach_short_syntax))
+        if (isFreshDefinition(mode))
             throwIfTableColumnsAreMissingFromTableFunction(
                 properties.columns, *table_function, table_function_ast, create.getTable(), getContext());
 
