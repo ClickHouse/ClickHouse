@@ -3,8 +3,10 @@ rewritten ttl.txt with the setting	1
 hardlinked ttl.txt without the setting, before restart	1
 hardlinked ttl.txt without the setting, after restart	1
 rewritten ttl.txt without the setting	2
+ttl.txt rewritten by RENAME COLUMN without the setting	3
 2
 11
 21
 31
 41
+51
