@@ -245,13 +245,13 @@ void HTTPServerRequest::readRequest(ReadBuffer & in)
     if (version.size() > MAX_VERSION_LENGTH)
         throw Poco::Net::MessageException(fmt::format("Invalid HTTP version string: {}", version));
 
-    // since HTTP always use Windows-style EOL '\r\n' we always can safely skip to '\n'
-
-    skipToNextLineOrEOF(in);
+    if (ch != '\r' || !in.read(ch) || ch != '\n')
+        throw Poco::Net::MessageException("No CRLF found");
 
     readHeaders(*this, in, max_fields_number, max_field_name_size, max_field_value_size, max_request_header_size);
 
-    skipToNextLineOrEOF(in);
+    if (!in.read(ch) || ch != '\r' || !in.read(ch) || ch != '\n')
+        throw Poco::Net::MessageException("No CRLF found");
 
     setMethod(method);
     setURI(uri);

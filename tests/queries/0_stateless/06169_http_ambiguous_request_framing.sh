@@ -47,6 +47,9 @@ CASES = [
     ('control-cl-http10', P10 + b'Content-Length: 2\r\n\r\n+1'),
     ('te-obs-fold', P + b'Content-Length: 2\r\n Transfer-Encoding: chunked\r\n\r\n+1'),
     ('te-after-bare-cr', P + b'Content-Length: 2\rTransfer-Encoding: chunked\r\n\r\n+1'),
+    ('te-after-bare-lf-request-line', b'POST /?query=SELECT+40000 HTTP/1.1\nTransfer-Encoding: chunked\r\nHost: localhost\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\n+1'),
+    ('te-after-bare-cr-request-line', b'POST /?query=SELECT+40000 HTTP/1.1\rTransfer-Encoding: chunked\r\nHost: localhost\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\n+1'),
+    ('te-after-bare-cr-empty-line', P + b'Content-Length: 2\r\n\rTransfer-Encoding: chunked\r\n+1'),
 ]
 
 
