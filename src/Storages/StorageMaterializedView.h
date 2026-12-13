@@ -56,6 +56,7 @@ public:
     bool supportsOptimizationToTupleElementSubcolumns() const override { return getTargetTable()->supportsOptimizationToTupleElementSubcolumns(); }
     bool hasBucketedMapSerialization() const override { return getTargetTable()->hasBucketedMapSerialization(); }
     bool supportsColumnsWithDynamicStructure() const override;
+    bool supportsQuantizedCodec() const override;
     bool supportsTransactions() const override { return getTargetTable()->supportsTransactions(); }
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
@@ -101,6 +102,8 @@ public:
 
     void startup() override;
     void flushAndPrepareForShutdown() override;
+    bool hasBackgroundWrites() const override { return isRefreshable(); }
+    void stopBackgroundWrites() override { flushAndPrepareForShutdown(); }
     void shutdown(bool is_drop) override;
 
     QueryProcessingStage::Enum

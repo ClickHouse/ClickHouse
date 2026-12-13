@@ -95,7 +95,7 @@ private:
     typename ColumnVector<IndexType>::Container & getIndexesData();
 
     template <typename IndexType>
-    const typename ColumnVector<IndexType>::Container & getIndexesData() const;
+    typename ColumnVector<IndexType>::ContainerView getIndexesData() const;
 
     /// `indexes` may be shared with the source column when called from
     /// `ColumnLowCardinality::create(const ColumnPtr &, const ColumnPtr &, bool)`,
