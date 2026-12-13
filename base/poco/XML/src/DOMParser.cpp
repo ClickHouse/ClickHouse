@@ -52,24 +52,6 @@ DOMParser::~DOMParser()
 }
 
 
-void DOMParser::setEncoding(const XMLString& encoding)
-{
-	_saxParser.setEncoding(encoding);
-}
-
-
-const XMLString& DOMParser::getEncoding() const
-{
-	return _saxParser.getEncoding();
-}
-
-
-void DOMParser::addEncoding(const XMLString& name, Poco::TextEncoding* pEncoding)
-{
-	_saxParser.addEncoding(name, pEncoding);
-}
-
-
 void DOMParser::setFeature(const XMLString& name, bool state)
 {
 	if (name == FEATURE_FILTER_WHITESPACE)
