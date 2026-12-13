@@ -5,7 +5,9 @@ SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, use_query_condition
 -- With `read_overflow_mode = 'throw'`, a limit on rows to read disables applying skip indexes at data read time.
 SET max_rows_to_read = 0;
 SET use_skip_indexes_for_top_k = 1, use_top_k_dynamic_filtering = 1;
-SET enable_join_runtime_filters = 1, enable_join_runtime_filters_index_analysis = 1, query_plan_join_swap_table = 0;
+-- A runtime filter needs a hash join; randomized join statistics can make the planner choose a sorting merge join.
+SET enable_join_runtime_filters = 1, enable_join_runtime_filters_index_analysis = 1, query_plan_join_swap_table = 0,
+    join_algorithm = 'hash', query_plan_optimize_join_order_randomize = 0;
 
 DROP TABLE IF EXISTS t_per_task_top_k_rf;
 DROP TABLE IF EXISTS t_per_task_top_k_rf_keys;
