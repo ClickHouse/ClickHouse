@@ -1502,6 +1502,23 @@ When enabled, a `default` workload is created implicitly if one is not defined e
 **See Also**
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
+    DECLARE(Bool, query_slot_admission_uses_priority, true, R"(
+Defines which workload setting orders the admission of waiting queries between sibling workloads for the `QUERY` resource.
+
+- If `true` (default), queries are admitted according to the `priority` workload setting. This is the compatibility mode that keeps the behavior of previous versions.
+- If `false`, queries are admitted according to the `precedence` workload setting, the same way as memory reservations. Query slots are never evicted, so `precedence` only affects the order of admission.
+
+The default is going to change to `false` in a future release. The setting is applied on server startup.
+
+**Example**
+
+```xml
+<query_slot_admission_uses_priority>false</query_slot_admission_uses_priority>
+```
+
+**See Also**
+- [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
+)", 0) \
     DECLARE(Bool, cpu_slot_preemption, true, R"(The setting is deprecated and has no effect: workload scheduling of CPU resources is always preemptive.)", SettingsTierType::OBSOLETE) \
     DECLARE(UInt64, cpu_slot_quantum_ns, 10000000, R"(
 It defines how many CPU nanoseconds a thread is allowed to consume after acquired a CPU slot and before it should request another CPU slot. Makes sense only if CPU resource is defined for MASTER THREAD or WORKER THREAD.
@@ -2138,6 +2155,8 @@ Start up as fast as possible by skipping the optional work that the server does 
 The validation of the configuration is not skipped.
 
 The executable code is about 500 MiB, and both the `<mlock>` and the integrity check read all of it. On a cold page cache and a network disk, that takes several seconds, most of the startup time. It is useful where the server is often restarted, such as in tests, benchmarks and short-lived instances. The cost is that the code can be paged out under memory pressure, and a corrupted executable is not detected at startup.
+
+When the server is ready for connections, a background thread asks the kernel to read the code into the page cache (`madvise` with `MADV_WILLNEED`), so that the first queries wait less for the code to be read from the disk.
 
 **Example**
 

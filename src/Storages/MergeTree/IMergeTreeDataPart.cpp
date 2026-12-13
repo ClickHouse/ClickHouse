@@ -4073,6 +4073,20 @@ IndexSize IMergeTreeDataPart::getSecondaryIndexSize(const String & secondary_ind
     return ColumnSize{};
 }
 
+void IMergeTreeDataPart::addSkipIndexWriteStats(const String & index_name, const DataSkippingIndexWriteStats & stats) const
+{
+    std::lock_guard lock(skip_index_write_stats_mutex);
+    skip_index_write_stats[index_name].add(stats);
+}
+
+DataSkippingIndexWriteStatsByName IMergeTreeDataPart::extractSkipIndexWriteStats() const
+{
+    std::lock_guard lock(skip_index_write_stats_mutex);
+    DataSkippingIndexWriteStatsByName result(skip_index_write_stats.begin(), skip_index_write_stats.end());
+    skip_index_write_stats.clear();
+    return result;
+}
+
 IMergeTreeDataPart::IndexSizeByNameConstPtr IMergeTreeDataPart::getSecondaryIndexSizes() const
 {
     UniqueLock lock(columns_and_secondary_indices_sizes_mutex);

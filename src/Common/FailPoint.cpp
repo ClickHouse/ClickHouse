@@ -29,6 +29,7 @@ namespace DB
     REGULAR(insert_schema_mismatch_diagnostic_fail) \
     REGULAR(insert_schema_mismatch_diagnostic_attach_fail) \
     PAUSEABLE_ONCE(polling_queue_before_try_poll) \
+    PAUSEABLE(replicated_queue_pause_before_selecting_entry) \
     PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
     ONCE(transaction_mutation_csn_store_fail_after_write) \
     ONCE(local_directory_sync_fail) \
