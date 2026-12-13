@@ -81,7 +81,7 @@ static void finalizeNode(QueryPlan::Node & node, ReadFromRemotePlanStep & placeh
 
     Scalars scalars = remote_context->hasQueryContext() ? remote_context->getQueryContext()->getScalars() : Scalars{};
     scalars.emplace(
-        "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shard_count), std::make_shared<DataTypeUInt32>(), "_shard_count"}});
+        "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shard_count), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
     auto external_tables = remote_context->getExternalTables();
 
     std::shared_ptr<QueryPlan> shared_plan = placeholder.extractInnerPlan();

@@ -46,9 +46,9 @@ Block makeCandidates(std::initializer_list<std::pair<UInt64, Int64>> values, boo
     }
 
     Block result;
-    result.insert(ColumnWithTypeAndName(std::move(primary), std::make_shared<DataTypeUInt64>(), "primary"));
+    result.insert(ColumnWithTypeAndName(std::move(primary), make_intrusive<DataTypeUInt64>(), "primary"));
     if (include_secondary)
-        result.insert(ColumnWithTypeAndName(std::move(secondary), std::make_shared<DataTypeInt64>(), "secondary"));
+        result.insert(ColumnWithTypeAndName(std::move(secondary), make_intrusive<DataTypeInt64>(), "secondary"));
     return result;
 }
 
@@ -60,7 +60,7 @@ Block makeSequentialCandidates(size_t rows)
     std::iota(data.begin(), data.end(), 0);
 
     Block result;
-    result.insert(ColumnWithTypeAndName(std::move(primary), std::make_shared<DataTypeUInt64>(), "primary"));
+    result.insert(ColumnWithTypeAndName(std::move(primary), make_intrusive<DataTypeUInt64>(), "primary"));
     return result;
 }
 
@@ -89,10 +89,10 @@ DistributedTopKCoordinator::Settings makeSettings(size_t shards, UInt64 limit, S
             continue;
         if (key.column_name == "primary")
             candidate_header.insert(
-                ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), key.column_name));
+                ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), key.column_name));
         else if (key.column_name == "secondary")
             candidate_header.insert(
-                ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), key.column_name));
+                ColumnWithTypeAndName(ColumnInt64::create(), make_intrusive<DataTypeInt64>(), key.column_name));
     }
 
     return DistributedTopKCoordinator::Settings{
@@ -155,7 +155,7 @@ TEST(QueryCoordinationRequest, RoundTripsMoreThanOneMillionRows)
     candidates->getData().resize(rows);
 
     Block payload;
-    payload.insert(ColumnWithTypeAndName(std::move(candidates), std::make_shared<DataTypeUInt8>(), "key"));
+    payload.insert(ColumnWithTypeAndName(std::move(candidates), make_intrusive<DataTypeUInt8>(), "key"));
 
     auto request = makeRequest(8, std::move(payload));
     auto serialized = serializeRequest(request);
@@ -282,7 +282,7 @@ TEST(DistributedTopKCoordinator, MergesSparseAndFullCandidates)
     offsets->insertValue(1);
     Block sparse;
     sparse.insert(ColumnWithTypeAndName(
-        ColumnSparse::create(std::move(values), std::move(offsets), 2), std::make_shared<DataTypeUInt64>(), "primary"));
+        ColumnSparse::create(std::move(values), std::move(offsets), 2), make_intrusive<DataTypeUInt64>(), "primary"));
 
     EXPECT_FALSE(coordinator.submit(0, makeRequest(30, std::move(sparse))));
     EXPECT_TRUE(coordinator.submit(1, makeRequest(31, makeCandidates({{1, 0}, {3, 0}}))));

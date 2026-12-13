@@ -19,8 +19,8 @@ namespace
 SharedHeader makeHeader()
 {
     return std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "key"),
-        ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "payload"),
+        ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "payload"),
     });
 }
 
