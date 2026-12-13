@@ -8,8 +8,8 @@
 namespace DB
 {
 
-class IMergedPartOffsets;
-using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
+class MergedPartOffsets;
+using MergedPartOffsetsPtr = std::shared_ptr<MergedPartOffsets>;
 
 enum MergeTreeSequentialSourceType
 {

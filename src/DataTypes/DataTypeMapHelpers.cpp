@@ -54,7 +54,7 @@ struct KeyMatcherVector
 {
     using T = typename ColumnType::ValueType;
 
-    typename ColumnType::ContainerView data;
+    const typename ColumnType::Container & data;
     T key_value;
 
     [[nodiscard]] bool match(size_t keys_row) const
@@ -70,8 +70,8 @@ struct KeyMatcherVector
 /// using size check + memcmp, avoiding virtual dispatch and assert_cast.
 struct KeyMatcherString
 {
-    ColumnString::CharsView chars;
-    ColumnString::OffsetsView string_offsets;
+    const ColumnString::Chars & chars;
+    const ColumnString::Offsets & string_offsets;
     const char * key_data;
     size_t key_size;
 
@@ -89,7 +89,7 @@ struct KeyMatcherString
 /// directly using memcmpSmallAllowOverflow15.
 struct KeyMatcherFixedString
 {
-    ColumnFixedString::CharsView chars;
+    const ColumnFixedString::Chars & chars;
     size_t n;
     const UInt8 * key_data;
 
@@ -126,7 +126,7 @@ struct KeyMatcherLowCardinality
 /// shortcut to prefer over the scan.
 template <typename Matcher>
 void findKeyPositions(
-    ColumnArray::OffsetsView offsets,
+    const ColumnArray::Offsets & offsets,
     const Matcher & matcher,
     size_t start,
     size_t end,
@@ -171,7 +171,7 @@ std::optional<std::string_view> tryGetStringKey(const IColumn & key)
 /// Returns false if the key column types are not supported, leaving it to the generic matcher.
 bool tryFindKeyPositionsLowCardinality(
     const IColumn & keys_column,
-    ColumnArray::OffsetsView offsets,
+    const ColumnArray::Offsets & offsets,
     const IColumn & key,
     size_t start,
     size_t end,
@@ -210,7 +210,7 @@ bool tryFindKeyPositionsLowCardinality(
 /// then calls findKeyPositions with that matcher.
 void findKeyPositionsDispatch(
     const IColumn & keys_column,
-    ColumnArray::OffsetsView offsets,
+    const ColumnArray::Offsets & offsets,
     const IColumn & key,
     size_t start,
     size_t end,
@@ -303,7 +303,7 @@ void findKeyPositionsDispatch(
 void extractValuesGeneric(
     const IColumn & values_column,
     IColumn & result,
-    PaddedSpan<const size_t> matched_positions)
+    const PaddedPODArray<size_t> & matched_positions)
 {
     result.reserve(result.size() + matched_positions.size());
     for (size_t pos : matched_positions)
@@ -323,8 +323,8 @@ template <typename ColumnType>
 void extractValuesVector(
     const ColumnType & values_column,
     ColumnType & result,
-    PaddedSpan<const size_t> matched_positions,
-    std::optional<NullMapView> src_null_map = std::nullopt,
+    const PaddedPODArray<size_t> & matched_positions,
+    const NullMap * src_null_map = nullptr,
     NullMap * dst_null_map = nullptr)
 {
     using T = typename ColumnType::ValueType;
@@ -361,8 +361,8 @@ void extractValuesVector(
 void extractValuesString(
     const ColumnString & values_column,
     ColumnString & result,
-    PaddedSpan<const size_t> matched_positions,
-    std::optional<NullMapView> src_null_map = std::nullopt,
+    const PaddedPODArray<size_t> & matched_positions,
+    const NullMap * src_null_map = nullptr,
     NullMap * dst_null_map = nullptr)
 {
     const auto & src_chars = values_column.getChars();
@@ -419,8 +419,8 @@ void extractValuesString(
 void extractValuesFixedString(
     const ColumnFixedString & values_column,
     ColumnFixedString & result,
-    PaddedSpan<const size_t> matched_positions,
-    std::optional<NullMapView> src_null_map = std::nullopt,
+    const PaddedPODArray<size_t> & matched_positions,
+    const NullMap * src_null_map = nullptr,
     NullMap * dst_null_map = nullptr)
 {
     size_t n = values_column.getN();
@@ -458,12 +458,12 @@ void extractValuesFixedString(
 void extractValuesDispatch(
     const IColumn & values_column,
     IColumn & result,
-    PaddedSpan<const size_t> matched_positions)
+    const PaddedPODArray<size_t> & matched_positions)
 {
     /// Unwrap Nullable if present to get the underlying data column and null maps.
     const IColumn * data_column = &values_column;
     IColumn * result_data_column = &result;
-    std::optional<NullMapView> src_null_map;
+    const NullMap * src_null_map = nullptr;
     NullMap * dst_null_map = nullptr;
 
     if (const auto * nullable_values = typeid_cast<const ColumnNullable *>(&values_column))
@@ -471,7 +471,7 @@ void extractValuesDispatch(
         auto & nullable_result = assert_cast<ColumnNullable &>(result);
         data_column = &nullable_values->getNestedColumn();
         result_data_column = &nullable_result.getNestedColumn();
-        src_null_map = nullable_values->getNullMapData();
+        src_null_map = &nullable_values->getNullMapData();
         dst_null_map = &nullable_result.getNullMapData();
     }
 

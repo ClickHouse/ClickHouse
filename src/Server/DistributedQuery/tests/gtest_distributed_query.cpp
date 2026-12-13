@@ -244,6 +244,8 @@ static QueryPlan createHashJoinQueryPlan(const String & data_a, const String & d
 {
     const String file_name_a = "/tmp/file_a";
     const String file_name_b = "/tmp/file_b";
+//    const size_t num_shards_a = 3;
+//    const size_t num_shards_b = 2;
     const size_t replicate_input_count = 2; // Replicate the same data many times just for testing
 
     SharedHeader header_a = prepareSourceFileInNativeFormat(file_name_a, data_a, replicate_input_count);
@@ -717,20 +719,20 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
     EXPECT_EQ(plan_nodes("", 5), 0u);
     expect_rejected("stat", DB::ErrorCodes::SUPPORT_IS_DISABLED);
 
-    /// A `default_cluster_name` that also names a cluster under `clusters` selects the default
-    /// cluster (one node here), not the named one (two nodes).
+    /// A `default_cluster_name` that also names a cluster under `clusters` is an ambiguous collision:
+    /// reject it (otherwise the named cluster is unreachable and the query silently uses the default).
     apply_config(R"(
     <stateless_worker_client>
         <enabled>1</enabled>
         <default_cluster_name>blue</default_cluster_name>
         <host>default-host</host>
         <clusters>
-            <blue><cluster>two</cluster></blue>
+            <blue><host>blue-host</host></blue>
         </clusters>
     </stateless_worker_client>
 )");
-    EXPECT_EQ(plan_nodes("", 5), 1u);
-    EXPECT_EQ(plan_nodes("blue", 5), 1u);
+    expect_rejected("blue", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
+    expect_rejected("", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
 
     /// A cluster must name exactly one worker source; multiple sources are an ambiguous config and are
     /// rejected rather than silently resolved by precedence.
@@ -837,8 +839,8 @@ String serializeTaskWithDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiv
 /// The restored task serializes to the same bytes, so no field of a descriptor is lost on the way.
 TEST(DistributedTaskSerialization, RuntimeFilterDescriptorsRoundTrip)
 {
-    auto first = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex1", "1", "0"));
-    auto second = makeDescriptor("key_b", make_intrusive<DataTypeString>(), ExchangeStreamId("ex2", "0", "1"));
+    auto first = makeDescriptor("key_a", std::make_shared<DataTypeUInt64>(), ExchangeStreamId("ex1", "1", "0"));
+    auto second = makeDescriptor("key_b", std::make_shared<DataTypeString>(), ExchangeStreamId("ex2", "0", "1"));
     second.geometry.pass_ratio_threshold_for_disabling = 0.25;
     second.geometry.max_ratio_of_set_bits_in_bloom_filter = 0.15;
     const String bytes = serializeTaskWithDescriptors({first, second});
@@ -855,7 +857,7 @@ TEST(DistributedTaskSerialization, RuntimeFilterDescriptorsRoundTrip)
 /// `deserializeTask` rejects descriptors that a correct initiator never sends.
 TEST(DistributedTaskSerialization, InvalidRuntimeFilterDescriptorsAreRejected)
 {
-    auto valid = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
+    auto valid = makeDescriptor("key_a", std::make_shared<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
     auto without_key = valid;
     without_key.filter_key.clear();
 

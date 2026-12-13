@@ -66,9 +66,8 @@ This page describes the process for enabling deployment of PCI compliant service
 </Step>
 <Step title="Deploy services to PCI compliant regions" id="deploy-pci-regions">
 
-1. Select **New service** in the upper left corner of the home screen in the console.
-2. Select a cloud provider and a region that supports PCI. The region list shows the compliance types each region supports under **Compliance availability**.
-3. Under **Compliance**, select **PCI**.
+1. Select **New service** in the upper left corner of the home screen in the console
+2. Change the **Region type** to **HIPAA compliant**
 
 <br />
 
@@ -84,7 +83,7 @@ This page describes the process for enabling deployment of PCI compliant service
 
 <br />
 
-4. Enter a name for the service and enter the remaining information.
+3. Enter a name for the service and enter the remaining information
 
 For a complete listing of PCI compliant cloud providers and services, review our [Supported cloud regions](/products/cloud/reference/supported-regions) page.
 </Step>
@@ -98,8 +97,8 @@ If migration from standard to PCI compliant regions is required, follow these st
 
 1. Select the service to be migrated.
 2. Click **Backups** on the left.
-3. Click **Restore** next to the backup to be restored.
-4. Under **Compliance**, select **PCI** to restore the backup to a PCI compliant service.
+3. Select the three dots to the left of the backup to be restored.
+4. Select the **Region type** to restore the backup to a PCI compliant region.
 5. Once the restoration is complete, run a few queries to verify the schemas and record counts are as expected.
 6. Delete the old service.
 

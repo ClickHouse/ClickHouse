@@ -55,7 +55,7 @@ String getPromQLResultTimeZone(const DataTypePtr & table_timestamp_type, const D
 
 DataTypePtr getPromQLResultTimestampType(UInt32 time_scale, const String & time_zone)
 {
-    return make_intrusive<DataTypeDateTime64>(time_scale, time_zone);
+    return std::make_shared<DataTypeDateTime64>(time_scale, time_zone);
 }
 
 }

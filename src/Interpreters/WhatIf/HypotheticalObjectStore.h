@@ -40,9 +40,8 @@ struct HypotheticalBinding
     std::vector<std::pair<ASTPtr, Names>> expansions;
     String settings;
 
-    static HypotheticalBinding of(const IndexDescription & index, const StorageInMemoryMetadata & metadata, const ContextPtr & context);
-    static HypotheticalBinding
-    of(const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata, const ContextPtr & context);
+    static HypotheticalBinding of(const IndexDescription & index, const StorageInMemoryMetadata & metadata);
+    static HypotheticalBinding of(const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata);
 
     /// empty when nothing changed, otherwise what changed; a change needs SELECT on the columns it names
     [[nodiscard]] String changeIn(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const StorageID & table_id) const;

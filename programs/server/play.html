@@ -2651,11 +2651,6 @@ function freshResourceState()
         cpu_ns: 0,       /// Cumulative CPU time (user + system), in nanoseconds.
         cpu_at_ns: 0,    /// Elapsed time at which CPU was last sampled, in nanoseconds.
         cpu_sampled_ns: 0, /// Value of `cpu_ns` at the last sample, so packets arriving between samples are not lost.
-        /// Cumulative IO (disk + object storage + network) bytes, sampled like CPU for the live rate.
-        io_bytes: 0,
-        io_at_ns: 0,
-        io_sampled: 0,
-        io: 0, /// Smoothed IO rate, in bytes/second.
         /// Per-host memory/disk gauges, keyed by host name: { memory, peak, disk } in bytes.
         /// The display shows the total across hosts and, for a distributed query (many hosts),
         /// the maximum over hosts as "max/host" - like `clickhouse-client`.
@@ -2683,18 +2678,6 @@ function accumulateResourceEvents(state, events)
             continue;
         }
 
-        /// The same events as in `clickhouse-client`. Streaming exchanges of a distributed plan are not
-        /// counted by the `Network*Bytes` events.
-        if (e.name === 'OSReadBytes' || e.name === 'OSWriteBytes' || e.name === 'ReadBufferFromS3Bytes'
-            || e.name === 'WriteBufferFromS3Bytes' || e.name === 'ReadBufferFromAzureBytes' || e.name === 'WriteBufferFromAzureBytes'
-            || e.name === 'ReadWriteBufferFromHTTPBytes' || e.name === 'WriteBufferFromHTTPBytes'
-            || e.name === 'NetworkSendBytes' || e.name === 'NetworkReceiveBytes'
-            || e.name === 'StreamingExchangeSendBytes' || e.name === 'StreamingExchangeReceiveBytes')
-        {
-            state.io_bytes += value;
-            continue;
-        }
-
         /// Memory/disk gauges are absolute per host; keep the latest value for each host.
         let host = state.hosts[e.host_name];
         if (!host) host = state.hosts[e.host_name] = { memory: 0, peak: 0, disk: 0 };
@@ -2710,19 +2693,6 @@ function accumulateResourceEvents(state, events)
             host.disk = value;
     }
     state.has = true;
-}
-
-/// Sample the IO rate like the CPU one: the bytes since the previous sample over its interval, in
-/// bytes/second. `elapsed_ns` is the query clock: the live elapsed time, or the clock of a replayed
-/// stream (see `renderEventStreamText`).
-function sampleIoRate(state, elapsed_ns)
-{
-    const dt = elapsed_ns - state.io_at_ns;
-    if (dt <= 0) return;
-    const instant = (state.io_bytes - state.io_sampled) / dt * 1e9;
-    state.io = state.io ? (state.io * 0.5 + instant * 0.5) : instant;
-    state.io_at_ns = elapsed_ns;
-    state.io_sampled = state.io_bytes;
 }
 
 class QueryProgressElement extends HTMLElement
@@ -3022,7 +2992,7 @@ class QueryProgressElement extends HTMLElement
         const dt = elapsed_ns - r.cpu_at_ns;
         if (dt > 0)
         {
-            /// Use the cumulative time/bytes consumed since the previous sample, not only the last
+            /// Use the cumulative CPU time consumed since the previous sample, not only the last
             /// packet's increment: a packet can arrive before a newer elapsed timestamp (dt == 0,
             /// no sample is taken), and its increment must still count towards the next sample.
             const instant = (r.cpu_ns - r.cpu_sampled_ns) / dt; /// Cores used during this interval.
@@ -3032,23 +3002,7 @@ class QueryProgressElement extends HTMLElement
             r.cpu_sampled_ns = r.cpu_ns;
         }
 
-        this._sampleIo(r);
         this._renderResources();
-    }
-
-    /// Show a (tab-owned) resource state after a `progress` packet: samples only the IO rate, since
-    /// the CPU time arrives only with `profile_events` batches and sampling it in between would see
-    /// idle intervals.
-    renderPayloadFrom(r)
-    {
-        this._resources_state = r;
-        this._sampleIo(r);
-        this._renderResources();
-    }
-
-    _sampleIo(r)
-    {
-        sampleIoRate(r, this._last_elapsed_ns);
     }
 
     /// Adopt a tab-owned resource state into the shared progress line on tab activation (see
@@ -3096,8 +3050,6 @@ class QueryProgressElement extends HTMLElement
         if (mem_max < mem_total) parts.push(this._padMetric('ram_max', `${formatReadableBytes(mem_max)} max/host`));
         if (disk_total > 0) parts.push(this._padMetric('disk', `${formatReadableBytes(disk_total)} disk`));
         if (disk_max < disk_total) parts.push(this._padMetric('disk_max', `${formatReadableBytes(disk_max)} max/host`));
-        /// Live IO rate. A small rate is mostly the progress packets themselves, so it is not shown.
-        if (r.io >= 1e6) parts.push(this._padMetric('io', `${formatReadableBytes(r.io)}/s IO`));
 
         this._resources_text = parts.join(', ');
         this._renderProgressLine();
@@ -3704,15 +3656,6 @@ class QueryResultElement extends HTMLElement
                     margin-top: 1rem;
                     max-width: 100%;
                     background-color: var(--element-background-color);
-                }
-
-                /* A vector image (the SVG of the Chart format) takes the whole width of the result
-                   and keeps its proportions, so it is resized along with the window.
-                   (No backticks here: this style sheet is inside a template literal.) */
-                #image.vector
-                {
-                    width: 100%;
-                    height: auto;
                 }
 
                 td
@@ -8023,15 +7966,12 @@ class QueryResultElement extends HTMLElement
         this._dataUnparsed.style.display = 'block';
     }
 
-    /// Display an image result (e.g. `FORMAT PNG`, or the SVG of `FORMAT Chart`) instead of a table.
+    /// Display a binary image result (e.g. `FORMAT PNG`) instead of a table.
     /// `blob` is the raw response body; we wrap it in an object URL for the `<img>` element.
-    /// An SVG is shown in the `<img>` as well, not inserted into the page: an image never runs
-    /// scripts and never loads anything, whatever the response contains.
     renderImage(blob)
     {
         this._clearImage();
         this._imageObjectURL = URL.createObjectURL(blob);
-        this._image.classList.toggle('vector', blob.type.startsWith('image/svg+xml'));
         this._image.src = this._imageObjectURL;
         this._image.style.display = 'block';
     }
@@ -8904,30 +8844,6 @@ if (url_elem.value == '') {
 const user_from_url = current_url.searchParams.get('user');
 if (user_from_url) {
     user_elem.value = user_from_url;
-}
-
-/// The name under which the login of an empty `user` field is offered to the browser's password
-/// manager (`storeCredentials`), which needs a non-empty name. An empty `user` field means the user
-/// the server authenticates such a request as (`default_session_user`, not necessarily `default`).
-/// The page does not ask the server for that name, so this is a placeholder and not a user name: it
-/// is assumed that no real user is called like this.
-///
-/// When the password manager fills the placeholder back into the `user` field, the text stays there
-/// as the browser put it, but the field reads as empty: `value` is redefined on the element to
-/// return an empty string for the placeholder. So the requests are sent without a `user` as before,
-/// and no code of the page ever sees the placeholder, whether or not the browser raised an `input`
-/// event when it filled the field.
-const IMPLICIT_USER_LOGIN = '(default)';
-{
-    /// The accessor of the element's class reads and writes the text of the field. Elements without
-    /// one (the stubs of the headless harnesses of the integration tests) are left alone.
-    const text = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(user_elem), 'value');
-    if (text) {
-        Object.defineProperty(user_elem, 'value', {
-            get() { const user = text.get.call(this); return user === IMPLICIT_USER_LOGIN ? '' : user; },
-            set(user) { text.set.call(this, user); },
-        });
-    }
 }
 
 const pass_from_url = current_url.searchParams.get('password');
@@ -10946,30 +10862,6 @@ function imageMimeForFormat(format)
     return formatIs(format, 'PNG') ? 'image/png' : null;
 }
 
-/// The MIME type of the image that a response carries, or null if it is not an image. It is the
-/// content type of the output format, so a format that writes an image or a text depending on the
-/// settings is shown as what it wrote: `FORMAT Chart` is a picture, and with
-/// `chart_output = 'unicode'` it is a text. With a framing format the response `Content-Type` is
-/// `text/event-stream`, and the content type of the output format comes in the
-/// `X-ClickHouse-Format-Content-Type` header. A server that does not send this header (or a
-/// snapshot saved without it) is judged by the name of the format, as before.
-function imageMimeOfResponse(format, format_content_type)
-{
-    const type = (typeof format_content_type === 'string' ? format_content_type : '').split(';')[0].trim().toLowerCase();
-    return type.startsWith('image/') ? type : imageMimeForFormat(format);
-}
-
-/// The width in pixels of the picture to ask the `Chart` format for: the width of the result area.
-/// The limits of the `chart_image_width` setting are wider than the limits here, so a request is
-/// never refused for the size. The height is not asked for: the format chooses it itself, and for
-/// a chart of bars or of rows it follows their number, which the page does not know in advance.
-function chartImageWidth(targetResultEl)
-{
-    let width = targetResultEl.getBoundingClientRect().width;
-    if (!(width > 0)) width = document.documentElement.clientWidth;
-    return Math.min(8192, Math.max(300, Math.round(width)));
-}
-
 /// If the bytes begin with a known image signature, return the corresponding MIME type, else null.
 function imageMimeFromBytes(bytes)
 {
@@ -10984,7 +10876,7 @@ function imageMimeFromBytes(bytes)
 
 /// Render the concatenated bytes of the base64-decoded `data`/`totals`/`extremes` payloads of a
 /// binary `EventStream` response: as an inline image when the output format is an image one
-/// (`imageMime`, see `imageMimeOfResponse`) or the bytes carry an image signature,
+/// (`imageMime`, from the `X-ClickHouse-Format` header) or the bytes carry an image signature,
 /// otherwise as raw text (best effort - true binary shows as its UTF-8 interpretation, like the
 /// non-framed path). Returns true if an image was rendered.
 function renderBinaryPayload(targetResultEl, chunks, imageMime)
@@ -11013,8 +10905,9 @@ function renderBinaryPayload(targetResultEl, chunks, imageMime)
 /// UTF-8 and rendered incrementally as raw text, exactly like the format's plain output would
 /// stream (a true binary format shows as its UTF-8 interpretation, like the non-framed path). The
 /// decoder is a streaming one, so a multi-byte sequence split across packets survives.
-function makeVerbatimPayloadSink(targetResultEl, image_mime)
+function makeVerbatimPayloadSink(targetResultEl, format)
 {
+    const image_mime = imageMimeForFormat(format);
     const chunks = [];
     let mode = null;
     const decoder = new TextDecoder();
@@ -11072,8 +10965,7 @@ function plainOutputDropsTotalsAndExtremes(format)
 
 /// Dispatch a single parsed SSE event (a packet of a framing `EventStream` response) to the result
 /// element. `options.onStop` is called when the result element asks to stop (e.g. a row limit was
-/// reached); `options.resourceMeter` receives profile-event batches for the live meters (on replay,
-/// with the replay clock in nanoseconds as the second argument);
+/// reached); `options.resourceMeter`, if given, receives profile-event batches for the live meters;
 /// `options.onBytes`, if given (a non-default output format under the base64 wire, see
 /// `makeVerbatimPayloadSink`), receives the base64-decoded payload bytes; `options.onException` is
 /// called when an `exception` packet arrives (the query failed even if the HTTP status was already
@@ -11191,15 +11083,7 @@ function makeEventStreamHandler(targetResultEl, options = {})
         }
         else if (name === 'progress')
         {
-            if (dataLines[0])
-            {
-                const progress = JSON.parse(dataLines[0]);
-                const stream_elapsed_ns = +progress.elapsed_ns || 0;
-                targetResultEl.update({ progress });
-                if (options.advanceClock) options.advanceClock(stream_elapsed_ns);
-                /// A missing `elapsed_ns` (omitted when zero by the framing progress packet) reads as 0.
-                if (options.progressMeter) options.progressMeter(+progress.elapsed_ns || 0);
-            }
+            if (dataLines[0]) targetResultEl.update({ progress: JSON.parse(dataLines[0]) });
         }
         else if (name === 'log')
         {
@@ -11225,9 +11109,8 @@ function makeEventStreamHandler(targetResultEl, options = {})
                 /// tab (live, and on replay of a saved stream). A replayed stream is timestamped
                 /// from the packets themselves (`replayTimeSeconds`), so the restored rates and
                 /// sparklines keep the timing of the original run.
-                const replay_time = options.replay ? replayTimeSeconds(events) : undefined;
-                targetResultEl.updateMetrics(events, replay_time);
-                if (options.resourceMeter) options.resourceMeter(events, replay_time === undefined ? undefined : replay_time * 1e9);
+                targetResultEl.updateMetrics(events, options.replay ? replayTimeSeconds(events) : undefined);
+                if (options.resourceMeter) options.resourceMeter(events);
             }
         }
         else if (name === 'exception')
@@ -11279,42 +11162,23 @@ function dispatchEventStreamBlock(block, handleEvent)
 /// packets are accumulated into the CELL-OWNED resource state through the same
 /// `accumulateResourceEvents` path the live `readEventStream` uses, so a framed result reopened
 /// after a reload / Back / Forward - where `clearCell` dropped that state - gets its shared
-/// CPU/RAM/peak-RAM line back. The IO rate is sampled on every replayed batch and on every replayed
-/// `progress` packet, from the later of the replay clock (`replayTimeSeconds`) and the packet's
-/// `elapsed_ns`, offset by the state's last sample time so that the next statement of the run continues the clock
-/// of the previous one. The state is only rebuilt here; the shared progress line is
+/// CPU/RAM/peak-RAM line back. The state is only rebuilt here; the shared progress line is
 /// repainted from it by `syncActiveTabChrome` (which runs after the result is materialized),
 /// exactly as for a cell whose query streamed in the background. As live, it is one aggregate per
 /// run: every replayed statement of the cell accumulates into the same state.
-function renderEventStreamText(text, targetResultEl, rawText, base64, format, cell, truncated, image_mime)
+function renderEventStreamText(text, targetResultEl, rawText, base64, format, cell, truncated)
 {
     /// Under the base64 wire the rendering mode is decided by the format, not the encoding: the
     /// default format replays as a table (the handler decodes the payloads), any other format goes
     /// through the verbatim sink (incremental raw text, or an image collected until the end).
-    /// `image_mime` is the type of the image that the server declared for the stream (see
-    /// `imageMimeOfResponse`). A snapshot keeps it, because the stream itself does not carry it;
-    /// one saved without it is judged by the name of the format.
-    const declared_image_mime = (typeof image_mime === 'string' && image_mime.startsWith('image/')) ? image_mime : imageMimeForFormat(format);
-    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, declared_image_mime) : null;
+    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, format) : null;
     if (cell && !cell.resources) cell.resources = freshResourceState();
-    const io_clock_base_ns = cell ? cell.resources.io_at_ns : 0;
-    let io_clock_ns = 0;
-    const sampleReplayIo = (clock_ns) =>
-    {
-        io_clock_ns = Math.max(io_clock_ns, clock_ns);
-        sampleIoRate(cell.resources, io_clock_base_ns + io_clock_ns);
-    };
     const handleEvent = makeEventStreamHandler(targetResultEl, {
         rawText,
         format,
         base64,
         replay: true,
-        resourceMeter: cell ? (events, replay_ns) =>
-        {
-            accumulateResourceEvents(cell.resources, events);
-            sampleReplayIo(replay_ns);
-        } : undefined,
-        progressMeter: cell ? (elapsed_ns) => sampleReplayIo(elapsed_ns) : undefined,
+        resourceMeter: cell ? (events) => accumulateResourceEvents(cell.resources, events) : undefined,
         onBytes: verbatim ? (bytes) => verbatim.onBytes(bytes) : undefined,
     });
     for (const block of text.split('\n\n'))
@@ -11353,7 +11217,7 @@ function appendCappedSnapshot(reply, chunk)
     return reply + chunk.slice(0, 100001 - reply.length);
 }
 
-async function readEventStream(response, targetResultEl, abortController, cell, posted_request_num, rawText, base64, format, image_mime)
+async function readEventStream(response, targetResultEl, abortController, cell, posted_request_num, rawText, base64, format)
 {
     const tab = cell.tab;
     const reader = response.body.getReader();
@@ -11372,7 +11236,7 @@ async function readEventStream(response, targetResultEl, abortController, cell, 
     /// or the first bytes carry an image signature - are collected and rendered as an image once
     /// the whole stream has been read. The default format is a table; the handler decodes its
     /// payloads itself.
-    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, image_mime) : null;
+    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, format) : null;
 
     /// The realtime resource meters are fed from a CELL-OWNED state: the CPU counters in the
     /// `profile_events` packets are per-packet increments (not cumulative totals), so a batch
@@ -11388,53 +11252,18 @@ async function readEventStream(response, targetResultEl, abortController, cell, 
     /// previous run's state when a new run starts; the run's first stream creates the aggregate
     /// and every stream accumulates into it, so the meter shows the run's combined resources.
     if (!cell.resources) cell.resources = freshResourceState();
-    /// Offset this stream's clock by the run elapsed time at its start (set per group by `postMulti`,
-    /// or taken from the previous statement's last sample), so a shorter statement after a longer
-    /// barrier statement still advances `_last_elapsed_ns` and samples its own IO/CPU rates.
-    const io_clock_base_ns = cell.runElapsedBaseNs ?? Math.max(
-        cell.resources.io_at_ns,
-        cell.resources.cpu_at_ns,
-        cell.progress?.elapsed_ns || 0,
-        cellOwnsChrome(cell) ? progressEl._last_elapsed_ns : 0,
-    );
-    if (io_clock_base_ns > 0)
-    {
-        if (cell.resources.io_bytes > cell.resources.io_sampled)
-            sampleIoRate(cell.resources, io_clock_base_ns);
-        else
-            cell.resources.io_at_ns = Math.max(cell.resources.io_at_ns, io_clock_base_ns);
-        if (cell.resources.cpu_ns === cell.resources.cpu_sampled_ns)
-            cell.resources.cpu_at_ns = Math.max(cell.resources.cpu_at_ns, io_clock_base_ns);
-    }
     if (cellOwnsChrome(cell))
         progressEl.adoptResourceState(cell.resources);
 
-    /// A background cell has no chrome to render into, but its IO rate is still sampled on its own clock.
-    const sampleBackgroundIo = () => {
-        if (!cellOwnsChrome(cell) && cell.progress) sampleIoRate(cell.resources, cell.progress.elapsed_ns);
-    };
     const handleEvent = makeEventStreamHandler(targetResultEl, {
         onStop: () => { stop = true; },
         resourceMeter: (events) => {
             accumulateResourceEvents(cell.resources, events);
             if (cellOwnsChrome(cell)) progressEl.renderResourcesFrom(cell.resources);
-            sampleBackgroundIo();
         },
         rawText,
         format,
         base64,
-        advanceClock: (stream_elapsed_ns) => {
-            const elapsed_ns = io_clock_base_ns + stream_elapsed_ns;
-            if (stream_elapsed_ns && cell.progress && cell.progress.elapsed_ns < elapsed_ns)
-                cell.progress.elapsed_ns = elapsed_ns;
-            if (stream_elapsed_ns && cellOwnsChrome(cell) && progressEl._last_elapsed_ns < elapsed_ns)
-                progressEl._last_elapsed_ns = elapsed_ns;
-        },
-        /// Progress packets advance the IO clock too, so the rate falls once the IO stops.
-        progressMeter: () => {
-            if (cellOwnsChrome(cell)) progressEl.renderPayloadFrom(cell.resources);
-            sampleBackgroundIo();
-        },
         onBytes: verbatim ? (bytes) => verbatim.onBytes(bytes) : undefined,
         onException: () => { saw_exception = true; },
     });
@@ -11919,15 +11748,6 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     const default_format_applies = !explicit_format;
     if (default_format_applies) url += '&extremes=1';
 
-    /// The `Chart` format draws a picture of a fixed size in pixels. Ask for the width of the result
-    /// area, so the picture is drawn for this window, with the text and the lines of their natural
-    /// size; after that it is only scaled along with the window (see `#image.vector`). The
-    /// setting is sent only when the query names the format, so a server that does not have it
-    /// never gets a setting it does not know. A `SETTINGS` clause of the query has priority over
-    /// it, and the text output (`chart_output = 'unicode'`) does not use it.
-    if (explicit_format && explicit_format.toLowerCase() === 'chart')
-        url += '&chart_image_width=' + chartImageWidth(targetResultEl);
-
     /// Always stream progress, server logs, and profile events (metrics), regardless of the output
     /// format, by multiplexing them with the formatted data in a single response stream (the
     /// `EventStream` framing format - server-sent events). This works for any output format; if the
@@ -12018,9 +11838,6 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// 100 KB size cap — otherwise a large failed result would restore as a blank tab (see
     /// `renderFailedSnapshot`).
     let response, reply, format, exception_tag, display_error;
-    /// The type of the image the server declared for the response, or null (see
-    /// `imageMimeOfResponse`). It is recorded on the snapshot: the saved stream does not carry it.
-    let image_mime = null;
     /// Provenance for the one non-OK response shape whose exception object is an error carrier.
     /// Do not infer it from body text during snapshot restore: a transport failure can preserve an
     /// ordinary `JSONEachRow` object with the same exception string as its transport error.
@@ -12100,10 +11917,10 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
 
         format = response.headers.get('X-ClickHouse-Format') ?? default_format;
 
-        /// An image is detected by the content type of the output format: with a framing format the
-        /// `Content-Type` is `text/event-stream`, so it comes in the `X-ClickHouse-Format-Content-Type`
-        /// header, and from a server without this header, by the name of the format (`PNG`).
-        image_mime = imageMimeOfResponse(format, response.headers.get('X-ClickHouse-Format-Content-Type'));
+        /// An image output format (`PNG`) is detected by the `X-ClickHouse-Format` header as well as
+        /// by the `Content-Type`: with a framing format the `Content-Type` is `text/event-stream`, so
+        /// it no longer reveals the output format.
+        const image_mime = imageMimeForFormat(format);
 
         /// The trailing exception marker (if any) that a raw NDJSON stream shown via `updateRaw` (the
         /// `else` branch below, and the non-`200` `application/x-ndjson` branch) can carry to signal
@@ -12213,7 +12030,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             is_base64 = base64;
             /// The stream is not truncated here: `framed_error_stream` was buffered by a completed
             /// `response.text()` (a transport break while reading it lands in the transport catch).
-            renderEventStreamText(framed_error_stream, targetResultEl, !base64 && !isDefaultFormat(format), base64, format, cell, false, image_mime);
+            renderEventStreamText(framed_error_stream, targetResultEl, !base64 && !isDefaultFormat(format), base64, format, cell, false);
             /// `framed_error_stream` was read in full (uncapped), so the carrier is scanned from it
             /// at compaction time; no separate capture is needed here.
             reply = framed_error_stream;
@@ -12221,7 +12038,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             /// `Run all` whose total size exceeds the budget drops the bodies (and the framing kind)
             /// of the failed statements too, and only `display_error` restores them as their error.
             display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
+            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, is_truncated, framing_kind, exception_carrier };
         } else if (!response.ok && content_type.startsWith('application/x-ndjson') && ndjson_exception_prefix !== null) {
             /// A query carrying its own `JSONEachPacket*` framing can also fail before the response
             /// reaches `200 OK` - e.g. `SELECT 1 FORMAT JSONEachRowWithProgress SETTINGS
@@ -12262,7 +12079,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             }
             /// See the `EventStream` branch above: persist the error text for the size-capped save.
             display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
+            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, framing_kind, exception_carrier };
         } else if (!response.ok) {
             is_error = true;
             reply = await response.text();
@@ -12297,7 +12114,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 highlightQueryError(reply, query, queryStart, cell);
             }
 
-            return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
+            return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, framing_kind, exception_carrier };
         } else if ((content_type.startsWith('image/') || image_mime) && !content_type.startsWith('text/event-stream')) {
             /// A non-framed image response: the whole body is the image. (A framed image response is
             /// an event stream and is handled below, where the base64 payload is decoded to bytes.)
@@ -12322,7 +12139,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             const base64 = content_type.includes('payload=base64');
             is_base64 = base64;
             const raw_text = !base64 && !isDefaultFormat(format);
-            const res = await readEventStream(response, targetResultEl, abortController, cell, posted_request_num, raw_text, base64, format, image_mime);
+            const res = await readEventStream(response, targetResultEl, abortController, cell, posted_request_num, raw_text, base64, format);
             if (res.cancelled) { return { cancelled: true }; }
             if (res.is_image) is_image = true;
             else if (isDefaultFormat(format)) is_table = true;
@@ -12347,7 +12164,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 /// See the non-OK `EventStream` branch above: persist the error text, so a failed
                 /// statement whose body the `Run all` size cap drops still restores as its error.
                 display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-                return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
+                return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, is_truncated, framing_kind, exception_carrier };
             }
         } else if (formatIs(format, default_format)) {
             is_table = true;
@@ -12505,7 +12322,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                         /// truncation error.
                         reply = appendCappedSnapshot(reply, (reply === '' || reply.endsWith('\n') ? '' : '\n') + exception_carrier + '\n');
                     }
-                    return { format, exception_tag, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
+                    return { format, exception_tag, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, framing_kind, exception_carrier };
                 }
             } else {
             const reader = response.body.getReader();
@@ -12663,7 +12480,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
         /// now-active tab's shared progress/download/history state for this stale run.
         if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
 
-        return { format, reply, response_ok: true, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind };
+        return { format, reply, response_ok: true, is_table, is_raw, is_chart, is_image, is_error, is_base64, is_truncated, framing_kind };
     } catch (e) {
         if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
 
@@ -12711,7 +12528,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 : JSON.stringify({ exception: display_error });
             reply = appendCappedSnapshot(reply, (reply === '' || reply.endsWith('\n') ? '' : '\n') + exception_carrier + '\n');
         }
-        return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
+        return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true, is_base64, is_truncated, framing_kind, exception_carrier };
     }
 }
 
@@ -12964,8 +12781,6 @@ async function postSingle(cell, posted_request_num, query, history_query_text, p
                 /// summary so a reload restores the error instead of reopening the tab blank.
                 data: result.reply.length > 100000 ? compactFailureSnapshot(result.reply, result.framing_kind ?? '', result.exception_carrier) : result.reply,
                 base64: result.is_base64,
-                /// The declared type of the image of the stream, for the replay (see `renderEventStreamText`).
-                image_mime: result.image_mime ?? null,
                 /// Whether the framed stream was cut off before it completed, so replay keeps the
                 /// live fail-closed behavior for a collected image (see `renderEventStreamText`).
                 truncated: !!result.is_truncated,
@@ -13059,8 +12874,6 @@ async function postSingle(cell, posted_request_num, query, history_query_text, p
         /// is replayable, unlike a plain image blob whose bytes were never collected into `reply`.
         data: ((result.is_image && !result.is_base64) || result.reply.length > 100000) ? null : result.reply,
         base64: result.is_base64,
-        /// The declared type of the image of the stream, for the replay (see `renderEventStreamText`).
-        image_mime: result.image_mime ?? null,
         /// See the failure save above; always false here (a truncated stream is reported failed).
         truncated: !!result.is_truncated,
         framing_kind: result.framing_kind,
@@ -13071,20 +12884,6 @@ async function postSingle(cell, posted_request_num, query, history_query_text, p
         url: query_url,
         user: query_user,
     }, undefined, tab, cell);
-}
-
-/// A `query-result` element sharing `cell`'s per-result view state. Its log/metric packets mark
-/// availability on the cell (see `_markLogsAvailable`).
-function createCellResultElement(cell)
-{
-    const el = document.createElement('query-result');
-    el._colorModes = cell.colorModes;
-    el._pinnedColumns = cell.pinnedColumns;
-    el._sortColumns = cell.sortColumns;
-    el._filters = cell.filters;
-    el._pagination = cell.pagination;
-    el._ownerCell = cell;
-    return el;
 }
 
 /// Execute multiple queries with parallelization of consecutive SELECTs, in the given notebook
@@ -13153,7 +12952,13 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
     /// Create result elements for each query.
     const resultElements = [];
     for (let i = 0; i < parsed.length; ++i) {
-        const el = createCellResultElement(cell);
+        const el = document.createElement('query-result');
+        el._colorModes = cell.colorModes;
+        el._pinnedColumns = cell.pinnedColumns;
+        el._sortColumns = cell.sortColumns;
+        el._filters = cell.filters;
+        el._pagination = cell.pagination;
+        el._ownerCell = cell;
         cell.multiContainer.appendChild(el);
         resultElements.push(el);
     }
@@ -13183,18 +12988,14 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
         if (active()) progressEl.updateProgress(detail);
     }
 
-    /// Listen for progress events from each result element. Each group starts after the previous
-    /// barrier group completed, so offset its statements' elapsed clocks by the run elapsed time at
-    /// the group's start; `_last_elapsed_ns` then advances monotonically across the whole run and
-    /// later shorter statements still sample their live IO/CPU rates.
-    const statementBaseNs = new Array(parsed.length).fill(0);
+    /// Listen for progress events from each result element.
     for (let i = 0; i < resultElements.length; ++i) {
         resultElements[i].addEventListener('query-progress', (e) => {
             progressState.set(i, {
                 read_rows: +e.detail.read_rows,
                 read_bytes: +e.detail.read_bytes,
                 total_rows: +e.detail.total_rows_to_read,
-                elapsed_ns: statementBaseNs[i] + (+e.detail.elapsed_ns || 0),
+                elapsed_ns: +e.detail.elapsed_ns,
             });
             updateAggregatedProgress();
         });
@@ -13222,24 +13023,8 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
     let had_error = false;
     const collected = new Array(parsed.length).fill(null);
     for (const group of groups) {
-        if (posted_request_num != tab.reqNum) { cell.runElapsedBaseNs = null; return; }
+        if (posted_request_num != tab.reqNum) return;
         if (had_error) break;
-
-        let group_base_ns = cell.progress?.elapsed_ns || 0;
-        if (cell.resources) {
-            group_base_ns = Math.max(group_base_ns, cell.resources.io_at_ns || 0, cell.resources.cpu_at_ns || 0);
-        }
-        if (active()) {
-            group_base_ns = Math.max(group_base_ns, progressEl._last_elapsed_ns || 0);
-        }
-        for (let j = 0; j < resultElements.length; ++j) {
-            group_base_ns = Math.max(
-                group_base_ns,
-                progressState.get(j)?.elapsed_ns || 0,
-                statementBaseNs[j] + (resultElements[j].elapsedNs || 0));
-        }
-        cell.runElapsedBaseNs = group_base_ns;
-        for (const i of group.indices) statementBaseNs[i] = group_base_ns;
 
         const promises = group.indices.map(i => {
             const ac = new AbortController();
@@ -13251,14 +13036,13 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
         const results = await Promise.all(promises);
 
         for (const { index, result } of results) {
-            if (result.cancelled) { cell.runElapsedBaseNs = null; return; }
+            if (result.cancelled) return;
             collected[index] = result;
             if (result.is_error || !result.response_ok) {
                 had_error = true;
             }
         }
     }
-    cell.runElapsedBaseNs = null;
 
     if (posted_request_num != tab.reqNum) return;
 
@@ -13340,8 +13124,6 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
             error: r ? !!r.is_error : false,
             data,
             base64: r ? !!r.is_base64 : false,
-            /// See the single-query save: the declared type of the image of the stream.
-            image_mime: r ? (r.image_mime ?? null) : null,
             /// See the single-query save: replay keeps the live image suppression for a statement
             /// whose framed stream was cut off (see `renderEventStreamText`).
             truncated: r ? !!r.is_truncated : false,
@@ -13611,7 +13393,7 @@ async function renderSnapshotIntoElement(el, snap, cell, matToken) {
         const base64 = !!snap.base64;
         const raw_text = !base64 && !isDefaultFormat(format);
         el.enableViews();
-        const rendered_image = renderEventStreamText(snap.data, el, raw_text, base64, format, cell, !!snap.truncated, snap.image_mime);
+        const rendered_image = renderEventStreamText(snap.data, el, raw_text, base64, format, cell, !!snap.truncated);
         /// What was rendered is decided the same way as in the live path (`postImpl`) and the
         /// single-query restore (`materializeResult`): an image is neither a table nor raw text, the
         /// default format is a table, any other format is raw text. `base64` says how the payloads
@@ -13896,7 +13678,13 @@ async function restoreMultiQuery(snapshot, cell, matToken) {
 
     const elements = [];
     for (let i = 0; i < snapshot.multi.length; ++i) {
-        const el = createCellResultElement(cell);
+        const el = document.createElement('query-result');
+        el._colorModes = cell.colorModes;
+        el._pinnedColumns = cell.pinnedColumns;
+        el._sortColumns = cell.sortColumns;
+        el._filters = cell.filters;
+        el._pagination = cell.pagination;
+        el._ownerCell = cell;
         cell.multiContainer.appendChild(el);
         elements.push(el);
     }
@@ -14116,7 +13904,7 @@ async function materializeResult(cell) {
         const base64 = !!result.base64;
         const raw_text = !base64 && !isDefaultFormat(format);
         el.enableViews();
-        const rendered_image = renderEventStreamText(result.data, el, raw_text, base64, format, cell, !!result.truncated, result.image_mime);
+        const rendered_image = renderEventStreamText(result.data, el, raw_text, base64, format, cell, !!result.truncated);
         if (rendered_image) { /* an image, neither a table nor raw text */ }
         else if (isDefaultFormat(format)) is_table = true;
         else is_raw = true;
@@ -14748,7 +14536,14 @@ function getOrCreateCellDom(tab, cell) {
             },
         });
 
-        const result = createCellResultElement(cell);
+        const result = document.createElement('query-result');
+        result._colorModes = cell.colorModes;
+        result._pinnedColumns = cell.pinnedColumns;
+        result._sortColumns = cell.sortColumns;
+        result._filters = cell.filters;
+        result._pagination = cell.pagination;
+        /// The element's log/metric packets mark availability on this cell (see `_markLogsAvailable`).
+        result._ownerCell = cell;
         resultSlot.appendChild(result);
         cell.resultEl = result;
         result.addEventListener('query-progress', (e) => handleResultProgress(cell, e.detail));
@@ -14802,7 +14597,6 @@ function clearCell(cell) {
     /// Drop the cell-owned resource-meter state too, so a stale meter from a previous run is not
     /// re-adopted by `syncActiveTabChrome`; the next framed run creates a fresh one.
     cell.resources = null;
-    cell.runElapsedBaseNs = null;
     if (cellOwnsChrome(cell)) { progressEl.clear(); progressEl.resetViewToggles(); logoEl.style.display = 'block'; elapsed_ns = 0; paintDownloadCopy(cell); }
     updateCellStatus(cell);
 }
@@ -17387,9 +17181,6 @@ function saveHistory(stateData, titleForDoc, tab, cell) {
         /// Whether the `EventStream` `data` snapshot carries base64-encoded payloads (a binary or raw
         /// output format); the replay path decodes them to bytes instead of showing the base64 text.
         base64: stateData.base64 ?? false,
-        /// The type of the image that the server declared for the `data` snapshot, or null. The
-        /// saved stream does not carry it, and the replay shows a picture or a text by it.
-        image_mime: stateData.image_mime ?? null,
         /// Whether the framed stream was cut off before it completed; the replay path then skips an
         /// image collected from the incomplete payload, exactly as the live run did (fail closed).
         truncated: stateData.truncated ?? false,
@@ -17748,7 +17539,6 @@ window.onpopstate = function(event) {
             error: flat.error ?? false,
             data: flat.data ?? null,
             base64: flat.base64 ?? false,
-            image_mime: flat.image_mime ?? null,
             truncated: flat.truncated ?? false,
             framing_kind: flat.framing_kind ?? '',
             multi: flat.multi ?? null,
@@ -18119,18 +17909,12 @@ async function cancel()
     cancelTabRun(getActiveTab());
 }
 
-/// Offer the connection's login to the browser's password manager, so that it is autofilled on the
-/// next visit. `PasswordCredential` rejects an empty `id` with a `TypeError` (as it rejects an empty
-/// password), so the login of an empty `user` field is saved under a placeholder name
-/// (`IMPLICIT_USER_LOGIN`). Firefox does not implement `PasswordCredential`, and the other browsers
-/// provide it only in a secure context: nothing is offered there, instead of an exception out of
-/// every Run.
 function storeCredentials() {
     /// A stale autofilled password must not be re-offered to the browser's store either.
     dropAutofilledStalePassword();
-    if (password_elem.value && typeof PasswordCredential === 'function') {
+    if (password_elem.value) {
         const cred = new PasswordCredential({
-            id: user_elem.value || IMPLICIT_USER_LOGIN,
+            id: user_elem.value,
             password: password_elem.value,
             name: url_elem.value,
         });

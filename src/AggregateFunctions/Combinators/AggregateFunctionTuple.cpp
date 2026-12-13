@@ -38,8 +38,8 @@ DataTypePtr AggregateFunctionTuple::deriveResultType(
         result_types.push_back(nested_function->getResultType());
 
     if (tuple_type.hasExplicitNames())
-        return make_intrusive<DataTypeTuple>(result_types, tuple_type.getElementNames());
-    return make_intrusive<DataTypeTuple>(result_types);
+        return std::make_shared<DataTypeTuple>(result_types, tuple_type.getElementNames());
+    return std::make_shared<DataTypeTuple>(result_types);
 }
 
 AggregateFunctionTuple::AggregateFunctionTuple(
@@ -115,7 +115,7 @@ DataTypePtr AggregateFunctionTuple::getStateType() const
         if (auto nested_version = nested_state->getVersionIfExplicit())
             version = std::max(version.value_or(0), *nested_version);
     }
-    return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters, version);
+    return std::make_shared<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters, version);
 }
 
 void AggregateFunctionTuple::create(AggregateDataPtr __restrict place) const
@@ -455,14 +455,6 @@ void AggregateFunctionTuple::addBatchSinglePlaceNotNull( /// NOLINT
         { nested.addBatchSinglePlaceNotNull(row_begin, row_end, place + state_offset, nested_columns, null_map, arena, -1); });
 }
 
-bool AggregateFunctionTuple::hasAddBatchLookupTable8() const
-{
-    for (const auto & nested_function : nested_functions)
-        if (!nested_function->hasAddBatchLookupTable8())
-            return false;
-    return true;
-}
-
 void AggregateFunctionTuple::addBatchLookupTable8(
     size_t row_begin,
     size_t row_end,
@@ -667,11 +659,8 @@ void AggregateFunctionTuple::insertMergeResultInto(AggregateDataPtr __restrict p
 void AggregateFunctionTuple::rollbackInsertResult(ConstAggregateDataPtr __restrict place, IColumn & to) const noexcept
 {
     auto & tuple_to = assert_cast<ColumnTuple &>(to);
-    for (size_t j = nested_functions.size(); j > 0; --j)
-    {
-        const size_t i = j - 1;
+    for (size_t i = nested_functions.size(); i-- > 0;)
         nested_functions[i]->rollbackInsertResult(place + state_offsets[i], tuple_to.getColumn(i));
-    }
 }
 
 bool AggregateFunctionTuple::allocatesMemoryInArena() const
@@ -737,7 +726,61 @@ DataTypePtr AggregateFunctionTuple::getNormalizedStateType() const
     String normalized_nested_name = normalized_nested_functions.front()->getName();
     auto normalized_function = std::make_shared<AggregateFunctionTuple>(
         normalized_nested_name, std::move(normalized_nested_functions), argument_types, Array{});
-    return make_intrusive<DataTypeAggregateFunction>(std::move(normalized_function), nested_normalized_state_types, Array{});
+    return std::make_shared<DataTypeAggregateFunction>(std::move(normalized_function), nested_normalized_state_types, Array{});
+}
+
+bool AggregateFunctionTuple::isOnlyWindowFunction() const
+{
+    return std::ranges::any_of(nested_functions, [](const auto & nested) { return nested->isOnlyWindowFunction(); });
+}
+
+AggregateFunctionStateVariant AggregateFunctionTuple::getStateVariant() const
+{
+    /// All elements are resolved together under one requested variant, so any element reporting
+    /// Window means the whole state uses the window representation; only elements without a window
+    /// implementation (including `Nothing` placeholders) report Aggregation unconditionally.
+    for (const auto & func : nested_functions)
+        if (func->getStateVariant() == AggregateFunctionStateVariant::Window)
+            return AggregateFunctionStateVariant::Window;
+    return AggregateFunctionStateVariant::Aggregation;
+}
+
+bool AggregateFunctionTuple::canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const
+{
+    const auto * rhs_tuple = typeid_cast<const AggregateFunctionTuple *>(&rhs);
+    if (!rhs_tuple)
+        return false;
+
+    if (nested_functions.size() != rhs_tuple->nested_functions.size())
+        return false;
+
+    for (size_t i = 0; i < nested_functions.size(); ++i)
+    {
+        const auto & lhs_nested = nested_functions[i];
+        const auto & rhs_nested = rhs_tuple->nested_functions[i];
+        if (!lhs_nested->haveSameStateRepresentation(*rhs_nested) && !lhs_nested->canMergeStateFromDifferentVariant(*rhs_nested))
+            return false;
+    }
+    return true;
+}
+
+void AggregateFunctionTuple::mergeStateFromDifferentVariant(
+    AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const
+{
+    chassert(canMergeStateFromDifferentVariant(rhs));
+
+    const auto & rhs_tuple = assert_cast<const AggregateFunctionTuple &>(rhs);
+    for (size_t i = 0; i < nested_functions.size(); ++i)
+    {
+        const auto & lhs_nested = nested_functions[i];
+        const auto & rhs_nested = rhs_tuple.nested_functions[i];
+        AggregateDataPtr lhs_element = place + state_offsets[i];
+        ConstAggregateDataPtr rhs_element = rhs_place + rhs_tuple.state_offsets[i];
+        if (lhs_nested->getStateVariant() == rhs_nested->getStateVariant())
+            lhs_nested->merge(lhs_element, rhs_element, arena);
+        else
+            lhs_nested->mergeStateFromDifferentVariant(lhs_element, *rhs_nested, rhs_element, arena);
+    }
 }
 
 namespace
@@ -768,8 +811,8 @@ public:
                 elements[i] = converted_nested_arguments_list[i][k];
 
             arguments[k] = tuple_type.hasExplicitNames()
-                ? make_intrusive<DataTypeTuple>(elements, tuple_type.getElementNames())
-                : make_intrusive<DataTypeTuple>(elements);
+                ? std::make_shared<DataTypeTuple>(elements, tuple_type.getElementNames())
+                : std::make_shared<DataTypeTuple>(elements);
         }
     }
 

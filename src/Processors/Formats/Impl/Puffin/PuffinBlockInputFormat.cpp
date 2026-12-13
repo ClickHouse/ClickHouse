@@ -4,7 +4,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
-#include <IO/Deflate/Checksums.h>
+#include <zlib.h>
 #include <lz4frame.h>
 #include <roaring/roaring.hh>
 #include <Columns/ColumnArray.h>
@@ -87,7 +87,7 @@ void validatePuffinFooterFlags(const UInt8 flags[4])
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown Puffin footer flags");
 }
 
-String decompressPuffinFooterPayload(const char * data, size_t size, size_t max_payload_size)
+String decompressPuffinFooterPayload(const char * data, size_t size)
 {
     LZ4F_dctx * dctx = nullptr;
     size_t ret = LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION);
@@ -118,15 +118,15 @@ String decompressPuffinFooterPayload(const char * data, size_t size, size_t max_
     if (frame_info.contentSize == 0)
         throw Exception(ErrorCodes::LZ4_DECODER_FAILED, "Puffin footer LZ4 frame must declare content size");
 
-    const size_t max_decompressed_size = std::min(max_by_ratio, max_payload_size);
+    const size_t max_decompressed_size = std::min(max_by_ratio, PUFFIN_FOOTER_MAX_PAYLOAD_SIZE);
     if (frame_info.contentSize > max_decompressed_size)
     {
-        if (max_decompressed_size == max_payload_size)
+        if (max_decompressed_size == PUFFIN_FOOTER_MAX_PAYLOAD_SIZE)
             throw Exception(
                 ErrorCodes::LZ4_DECODER_FAILED,
                 "Puffin footer LZ4 content size {} exceeds absolute decompression limit {}",
                 frame_info.contentSize,
-                max_payload_size);
+                PUFFIN_FOOTER_MAX_PAYLOAD_SIZE);
 
         throw Exception(
             ErrorCodes::LZ4_DECODER_FAILED,
@@ -425,7 +425,7 @@ VectorWithMemoryTracking<PuffinBlob> parseFooterJSON(const String & footer_json,
     return blobs;
 }
 
-VectorWithMemoryTracking<PuffinBlob> readPuffinFooterFromSeekable(SeekableReadBuffer & seekable, size_t file_size, size_t max_payload_size)
+VectorWithMemoryTracking<PuffinBlob> readPuffinFooterFromSeekable(SeekableReadBuffer & seekable, size_t file_size)
 {
     if (file_size < 16)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Puffin file too small");
@@ -465,12 +465,12 @@ VectorWithMemoryTracking<PuffinBlob> readPuffinFooterFromSeekable(SeekableReadBu
     if (payload_start < 2 * sizeof(PUFFIN_MAGIC))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid Puffin footer length: {}", footer_length_signed);
 
-    if (footer_length > max_payload_size)
+    if (footer_length > PUFFIN_FOOTER_MAX_PAYLOAD_SIZE)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Puffin footer payload size {} exceeds absolute limit {}",
             footer_length,
-            max_payload_size);
+            PUFFIN_FOOTER_MAX_PAYLOAD_SIZE);
 
     seekable.seek(static_cast<off_t>(payload_start - sizeof(PUFFIN_MAGIC)), SEEK_SET);
     char leading_magic_buf[4];
@@ -483,7 +483,7 @@ VectorWithMemoryTracking<PuffinBlob> readPuffinFooterFromSeekable(SeekableReadBu
 
     String footer_json;
     if ((flags[0] & PUFFIN_FOOTER_COMPRESSED_FLAG) != 0)
-        footer_json = decompressPuffinFooterPayload(footer_payload.data(), footer_payload.size(), max_payload_size);
+        footer_json = decompressPuffinFooterPayload(footer_payload.data(), footer_payload.size());
     else
         footer_json = std::move(footer_payload);
 
@@ -493,17 +493,16 @@ VectorWithMemoryTracking<PuffinBlob> readPuffinFooterFromSeekable(SeekableReadBu
 
 }
 
-PuffinFooter readPuffinFooter(ReadBuffer & buf, bool seekable_read, bool limit_footer_size)
+PuffinFooter readPuffinFooter(ReadBuffer & buf, bool seekable_read)
 {
     PuffinFooter result;
-    const size_t max_payload_size = limit_footer_size ? PUFFIN_FOOTER_MAX_PAYLOAD_SIZE : std::numeric_limits<size_t>::max();
 
     auto * seekable = dynamic_cast<SeekableReadBuffer *>(&buf);
     auto file_size_opt = tryGetFileSizeFromReadBuffer(buf);
 
     if (seekable_read && seekable && seekable->checkIfActuallySeekable() && file_size_opt)
     {
-        result.blobs = readPuffinFooterFromSeekable(*seekable, *file_size_opt, max_payload_size);
+        result.blobs = readPuffinFooterFromSeekable(*seekable, *file_size_opt);
     }
     else
     {
@@ -521,7 +520,7 @@ PuffinFooter readPuffinFooter(ReadBuffer & buf, bool seekable_read, bool limit_f
         }
 
         ReadBufferFromMemory mem_buf(result.data.data(), result.data.size());
-        result.blobs = readPuffinFooterFromSeekable(mem_buf, result.data.size(), max_payload_size);
+        result.blobs = readPuffinFooterFromSeekable(mem_buf, result.data.size());
     }
 
     return result;
@@ -745,7 +744,7 @@ std::string_view extractDeletionVectorPayload(std::string_view blob)
     mem_buf.ignore(combined_length);
     UInt32 expected_crc = 0;
     readBinaryBigEndian(expected_crc, mem_buf);
-    const UInt32 actual_crc = Deflate::crc32(0, crc_input, crc_input_size);
+    const UInt32 actual_crc = static_cast<UInt32>(crc32_z(0L, reinterpret_cast<const unsigned char *>(crc_input), crc_input_size));
     if (expected_crc != actual_crc)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Deletion vector CRC mismatch");
 
@@ -768,22 +767,22 @@ void deserializeDeletionVectorV1(std::string_view blob, UInt64 expected_cardinal
 NamesAndTypesList getPuffinMetadataSchema()
 {
     return {
-        {"blob_type", make_intrusive<DataTypeString>()},
-        {"snapshot_id", make_intrusive<DataTypeInt64>()},
-        {"sequence_number", make_intrusive<DataTypeInt64>()},
-        {"fields", make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt32>())},
-        {"offset", make_intrusive<DataTypeInt64>()},
-        {"length", make_intrusive<DataTypeInt64>()},
-        {"compression_codec", make_intrusive<DataTypeString>()},
-        {"properties", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>())},
+        {"blob_type", std::make_shared<DataTypeString>()},
+        {"snapshot_id", std::make_shared<DataTypeInt64>()},
+        {"sequence_number", std::make_shared<DataTypeInt64>()},
+        {"fields", std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt32>())},
+        {"offset", std::make_shared<DataTypeInt64>()},
+        {"length", std::make_shared<DataTypeInt64>()},
+        {"compression_codec", std::make_shared<DataTypeString>()},
+        {"properties", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())},
     };
 }
 
 NamesAndTypesList getPuffinSchema()
 {
     return {
-        {"referenced_data_file", make_intrusive<DataTypeString>()},
-        {"deleted_rows", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())},
+        {"referenced_data_file", std::make_shared<DataTypeString>()},
+        {"deleted_rows", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())},
     };
 }
 
