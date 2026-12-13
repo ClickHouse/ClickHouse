@@ -3,7 +3,10 @@
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/SetVariants.h>
+
+#include <mutex>
 
 
 namespace DB
@@ -146,7 +149,7 @@ private:
             String name;
             DataTypePtr type;
         };
-        std::vector<Atom> atoms;
+        VectorWithMemoryTracking<Atom> atoms;
         ExpressionActionsPtr combine;
     };
     mutable std::once_flag atom_actions_once;

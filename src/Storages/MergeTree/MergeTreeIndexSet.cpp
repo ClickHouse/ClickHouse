@@ -2,6 +2,8 @@
 
 #include <Columns/ColumnConst.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -445,20 +447,31 @@ static bool tryExecuteCondition(const ExpressionActions & actions, Block & block
 }
 
 /// The operands of the mask operators that `operatorFromDAG` builds: the atoms, and the constants that replace atoms.
-static void collectAtoms(const ActionsDAG::Node & node, std::vector<const ActionsDAG::Node *> & atoms)
+static VectorWithMemoryTracking<const ActionsDAG::Node *> collectAtoms(const ActionsDAG::Node & output)
 {
-    if (node.type == ActionsDAG::ActionType::FUNCTION)
+    VectorWithMemoryTracking<const ActionsDAG::Node *> atoms;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    VectorWithMemoryTracking<const ActionsDAG::Node *> stack{&output};
+    while (!stack.empty())
     {
-        const auto & name = node.function_base->getName();
-        if (name == "__bitBoolMaskAnd" || name == "__bitBoolMaskOr" || name == "__bitSwapLastTwo")
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (node->type == ActionsDAG::ActionType::FUNCTION)
         {
-            for (const auto * child : node.children)
-                collectAtoms(*child, atoms);
-            return;
+            const auto & name = node->function_base->getName();
+            if (name == "__bitBoolMaskAnd" || name == "__bitBoolMaskOr" || name == "__bitSwapLastTwo")
+            {
+                stack.insert(stack.end(), node->children.rbegin(), node->children.rend());
+                continue;
+            }
         }
+        if (node->type != ActionsDAG::ActionType::COLUMN)
+            atoms.push_back(node);
     }
-    if (node.type != ActionsDAG::ActionType::COLUMN && std::ranges::find(atoms, &node) == atoms.end())
-        atoms.push_back(&node);
+    return atoms;
 }
 
 /// `actions` evaluates all atoms together, so one atom that fails on a stored value would disable the others.
@@ -469,8 +482,7 @@ ColumnPtr MergeTreeIndexConditionSet::tryExecuteConditionByAtoms(const Block & b
     std::call_once(atom_actions_once, [&]
     {
         const auto & dag = actions->getActionsDAG();
-        std::vector<const ActionsDAG::Node *> atom_nodes;
-        collectAtoms(*dag.getOutputs().at(0), atom_nodes);
+        auto atom_nodes = collectAtoms(*dag.getOutputs().at(0));
 
         auto result = std::make_unique<AtomActions>();
         /// With a single atom, reading it as unknown leaves nothing to prune by.
