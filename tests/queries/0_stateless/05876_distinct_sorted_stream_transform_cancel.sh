@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-random-merge-tree-settings, no-random-detach
+# Tags: no-parallel, no-fasttest, no-random-merge-tree-settings, no-parallel-replicas, no-random-detach
 # Tag no-parallel: the test parks a query on a server-global PAUSEABLE failpoint, so a concurrent
 #   instance would consume this one's pause and release the query early.
 # Tag no-fasttest: a fail point is server-global state that fires in every concurrently running
 #   query, so this test must not run in the fast test together with others.
 # Tag no-random-merge-tree-settings: the fixtures pin wide parts on purpose, so that a background
 #   merge cannot change how the data is split into chunks.
+# Tag no-parallel-replicas: a remote replica may run the transform, and its markers are lost
+#   once the initial query is killed.
 # Tag no-random-detach: `SYSTEM WAIT FAILPOINT` runs while the query is parked at the fail point, and reattaching
 #   the table of the query either waits for the parked query or detaches the table before the query starts.
 
