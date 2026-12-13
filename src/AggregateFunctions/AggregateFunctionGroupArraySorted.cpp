@@ -28,7 +28,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <Interpreters/convertFieldToType.h>
@@ -671,20 +670,12 @@ private:
 
         if (const auto * column_object = typeid_cast<const ColumnObject *>(&column))
         {
-            /// The same paths as in `ColumnObject::operator[]`.
-            const auto * object_type = typeid_cast<const DataTypeObject *>(type);
+            /// The same paths as in `ColumnObject::operator[]`. The values of the typed paths are not converted to their
+            /// types, because the `Field` of a `JSON` value has them as they are in their columns (e.g. a `Bool` is a
+            /// number, see `convertFieldToType` of an `Object`), and a `UUID2` value in its column has its own layout.
             Object result;
             for (const auto & [path, path_column] : column_object->getTypedPaths())
-            {
-                const IDataType * path_type = nullptr;
-                if (object_type)
-                {
-                    const auto & typed_path_types = object_type->getTypedPaths();
-                    if (const auto it = typed_path_types.find(path); it != typed_path_types.end())
-                        path_type = it->second.get();
-                }
-                result[path] = getSortKey(*path_column, row, path_type);
-            }
+                result[path] = getSortKey(*path_column, row);
             for (const auto & [path, path_column] : column_object->getDynamicPathsPtrs())
             {
                 if (!path_column->isNullAt(row))
