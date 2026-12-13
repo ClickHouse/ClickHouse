@@ -30,8 +30,8 @@ public:
     /// Without one (nullptr): a `CompressionCodecFirstApplicable` that keeps the description of the combinator.
     /// `Default` stands for `current_default`.
     /// If `only_generic` (a structural substream, e.g. the sizes of an array), the selected codecs are returned without
-    /// the wrapper, for the caller to keep only the generic ones of them; nullptr if no alternative is applicable without
-    /// a data type, as there is no generic codec to keep, the same as for a specialized codec.
+    /// the wrapper, for the caller to keep only the generic ones of them; nullptr if no alternative is applicable to
+    /// `column_type`, as there is no generic codec to keep, the same as for a specialized codec.
     static CompressionCodecPtr create(
         const ASTPtr & element, const IDataType * column_type, const CompressionCodecPtr & current_default, bool only_generic);
 

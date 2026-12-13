@@ -128,9 +128,24 @@ ISerialization::SubstreamPath getSubstreamPathWithoutBuckets(const ISerializatio
     return path_without_buckets;
 }
 
-bool isEncrypting(const ASTPtr & codec)
+CompressionCodecPtr findEncryptionCodecInElement(const ASTPtr & element, const CompressionCodecPtr & default_codec)
 {
-    return CompressionCodecFactory::instance().get(codec, nullptr, nullptr, /*only_generic=*/ true)->isEncryption();
+    const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
+    if (equalsCaseInsensitive(name, DEFAULT_CODEC_NAME))
+        return default_codec ? findEncryptionCodec(default_codec->getFullCodecDescription(), nullptr) : nullptr;
+
+    if (equalsCaseInsensitive(name, FIRST_APPLICABLE_CODEC_NAME) || equalsCaseInsensitive(name, "Multiple"))
+    {
+        if (!arguments)
+            return nullptr;
+        for (const auto & argument : arguments->children)
+            if (auto codec = findEncryptionCodecInElement(argument, default_codec))
+                return codec;
+        return nullptr;
+    }
+
+    auto codec = CompressionCodecFactory::instance().get(makeASTFunction("CODEC", element->clone()), nullptr, nullptr, /*only_generic=*/ true);
+    return codec->isEncryption() ? codec : nullptr;
 }
 
 bool hasDefaultCodec(const IAST & ast)
@@ -143,15 +158,15 @@ bool hasDefaultCodec(const IAST & ast)
     return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasDefaultCodec(*child); });
 }
 
-/// 2 if the codec encrypts. 1 if it may: no codec or `Default` is the default codec of the part, unknown here, and the writer
-/// selects a `FirstApplicable` for the type of each stream. 0 otherwise.
+/// 2 if the codec has an encryption codec, which the writer of a patch part keeps. 1 if it may: no codec or `Default` is
+/// the default codec of the part, unknown here. 0 otherwise.
 int getEncryptionRank(const ASTPtr & codec)
 {
     if (!codec)
         return 1;
-    if (isEncrypting(codec))
+    if (findEncryptionCodec(codec, nullptr))
         return 2;
-    return hasDefaultCodec(*codec) || CompressionCodecFirstApplicable::isInChain(codec) ? 1 : 0;
+    return hasDefaultCodec(*codec) ? 1 : 0;
 }
 
 /// True when a stream of the column has no declared codec, so it gets the default codec of the part.
@@ -164,29 +179,6 @@ bool hasStreamWithDefaultCodec(const ColumnDescription & column)
     };
     column.type->getDefaultSerialization()->enumerateStreams(callback, column.type);
     return result;
-}
-
-/// `FirstApplicable` selects an alternative for the type of each stream, so for a part that keeps the values in another
-/// type, the alternatives are selected for the declared type: an encrypting one if any stream of that type gets one.
-/// The streams of `Dynamic` and `JSON` values have the types of the values, so otherwise the writer selects for them.
-ASTPtr selectForDeclaredType(const ASTPtr & codec, const DataTypePtr & declared_type)
-{
-    if (!declared_type || !CompressionCodecFirstApplicable::isInChain(codec))
-        return codec->clone();
-
-    ASTPtr selected;
-    ISerialization::StreamCallback callback = [&](const auto & substream_path)
-    {
-        if (!ISerialization::isSpecialCompressionAllowed(substream_path))
-            return;
-        ASTPtr resolved = CompressionCodecFirstApplicable::resolveInChain(codec, substream_path.back().data.type.get());
-        if (!selected || getEncryptionRank(selected) < getEncryptionRank(resolved))
-            selected = resolved;
-    };
-    declared_type->getDefaultSerialization()->enumerateStreams(callback, declared_type);
-    if (!selected || (!isEncrypting(selected) && declared_type->hasDynamicStructure()))
-        return codec->clone();
-    return selected;
 }
 
 }
@@ -306,29 +298,17 @@ void setPartColumnCodecs(ColumnDescription & part_column, const ColumnDescriptio
     if (!table_column.codec && table_column.subcolumn_codecs.empty())
         return;
 
-    /// A type change leaves a patch part with the values of the old type.
-    const DataTypePtr part_type = part_column.type;
-
-    ASTPtr codec;
-    if (table_column.codec)
-        codec = part_type->equals(*table_column.type) ? table_column.codec->clone()
-                                                      : selectForDeclaredType(table_column.codec, table_column.type);
+    ASTPtr codec = table_column.codec ? table_column.codec->clone() : nullptr;
 
     SubcolumnCodecsDescription subcolumn_codecs;
     for (const auto & [subcolumn_name, subcolumn_codec] : table_column.subcolumn_codecs)
     {
-        const DataTypePtr declared_type = table_column.type->tryGetSubcolumnType(subcolumn_name);
-        const DataTypePtr part_subcolumn_type = part_type->tryGetSubcolumnType(subcolumn_name);
-        ASTPtr part_codec = part_subcolumn_type && declared_type && part_subcolumn_type->equals(*declared_type)
-            ? subcolumn_codec->clone()
-            : selectForDeclaredType(subcolumn_codec, declared_type);
-
-        if (part_subcolumn_type)
-            subcolumn_codecs.set(subcolumn_name, std::move(part_codec));
-        /// A type change can rename a tuple element that the part keeps under its old name: the streams that no
+        if (part_column.type->tryGetSubcolumnType(subcolumn_name))
+            subcolumn_codecs.set(subcolumn_name, subcolumn_codec->clone());
+        /// A type change can rename a tuple element that a patch part keeps under its old name: the streams that no
         /// declaration covers get the codec of the renamed element, an encrypting one if several are renamed.
-        else if (!codec || getEncryptionRank(codec) < getEncryptionRank(part_codec))
-            codec = std::move(part_codec);
+        else if (!codec || getEncryptionRank(codec) < getEncryptionRank(subcolumn_codec))
+            codec = subcolumn_codec->clone();
     }
 
     /// The uncovered streams can also be of an element without a declaration.
@@ -349,6 +329,18 @@ void setPartColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescrip
     for (const auto & name : names)
         if (const auto * table_column = table_columns.tryGet(name))
             part_columns.modify(name, [&](ColumnDescription & column) { setPartColumnCodecs(column, *table_column); });
+}
+
+CompressionCodecPtr findEncryptionCodec(const ASTPtr & codec, const CompressionCodecPtr & default_codec)
+{
+    const auto * function = codec ? codec->as<ASTFunction>() : nullptr;
+    if (!function || !function->arguments)
+        return nullptr;
+
+    for (const auto & element : function->arguments->children)
+        if (auto encryption = findEncryptionCodecInElement(element, default_codec))
+            return encryption;
+    return nullptr;
 }
 
 }

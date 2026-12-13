@@ -9,6 +9,8 @@ namespace DB
 struct ColumnDescription;
 class ColumnsDescription;
 struct CodecValidationSettings;
+class ICompressionCodec;
+using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;
 
 /// Validates the column codec and the subcolumn codecs of one column against its type and stores their
 /// normalized forms. An ALIAS column has no codecs. A column has either a column codec or subcolumn codecs;
@@ -32,5 +34,9 @@ void setPartColumnCodecs(ColumnDescription & part_column, const ColumnDescriptio
 
 /// The same for every column of `part_columns` that has a table column of the same name.
 void setPartColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns);
+
+/// The first encryption codec of the codec chain `codec`, in any alternative of `FirstApplicable` and in `default_codec`
+/// for `Default`; nullptr if there is none.
+CompressionCodecPtr findEncryptionCodec(const ASTPtr & codec, const CompressionCodecPtr & default_codec);
 
 }

@@ -140,7 +140,7 @@ CompressionCodecFirstApplicable::CompressionCodecFirstApplicable(ASTPtr descript
 CompressionCodecPtr CompressionCodecFirstApplicable::create(
     const ASTPtr & element, const IDataType * column_type, const CompressionCodecPtr & current_default, bool only_generic)
 {
-    if (only_generic && !column_type && !isApplicable(element, nullptr))
+    if (only_generic && !isApplicable(element, column_type))
         return nullptr;
 
     ASTs selected_codecs;

@@ -23,6 +23,7 @@
 #include <Common/logger_useful.h>
 #include <Columns/IColumn.h>
 #include <Compression/Adaptive/CompressionCodecAdaptive.h>
+#include <Compression/CompressionCodecMultiple.h>
 #include <Compression/CompressionFactory.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/NullWriteBuffer.h>
@@ -794,17 +795,35 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
     ASTPtr declared_codec_desc = getSubstreamCodecDescription(substream_path, *column_desc);
     const auto & substream_type = substream_path.back().data.type;
     const bool is_data_substream = ISerialization::isSpecialCompressionAllowed(substream_path);
+    const bool is_patch_system_column = settings.is_patch_part && isPatchPartSystemColumn(column_name);
+
+    /// A patch part can keep the values in another type than the declared one, for which `FirstApplicable`, also in the
+    /// default codec, can select an alternative without the encryption of another one. Then that encryption is added.
+    auto keep_encryption = [&, declared = declared_codec_desc](CompressionCodecPtr codec)
+    {
+        if (!settings.is_patch_part || is_patch_system_column || codec->isEncryption())
+            return codec;
+        auto encryption = findEncryptionCodec(declared ? declared : default_codec_description, default_codec);
+        if (!encryption || codec->isNone())
+            return encryption ? encryption : codec;
+        Codecs codecs;
+        if (const auto * multiple = typeid_cast<const CompressionCodecMultiple *>(codec.get()))
+            codecs.assign(multiple->getCodecs().begin(), multiple->getCodecs().end());
+        else
+            codecs.push_back(codec);
+        codecs.push_back(encryption);
+        return CompressionCodecPtr(std::make_shared<CompressionCodecMultiple>(std::move(codecs)));
+    };
 
     /// A patch or a projection part sorts by the values or applies them to other parts, and its type may differ from
     /// the declared one, so it keeps only the generic and encryption codecs, or its default if there are none.
     /// The system columns of a patch part keep their own codecs.
-    if (settings.only_generic_codecs && !CompressionCodecFactory::isDefaultCodec(declared_codec_desc)
-        && !(settings.is_patch_part && isPatchPartSystemColumn(column_name)))
+    if (settings.only_generic_codecs && !CompressionCodecFactory::isDefaultCodec(declared_codec_desc) && !is_patch_system_column)
     {
         auto codec = CompressionCodecFactory::instance().get(
             declared_codec_desc, is_data_substream ? substream_type.get() : nullptr, default_codec, /*only_generic=*/ true);
         if (!codec->isNone())
-            return codec;
+            return keep_encryption(codec);
         declared_codec_desc = nullptr;
     }
 
@@ -818,8 +837,8 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
 
     /// The declared codec is meant for the values. Structural substreams keep only its generic codecs (`only_generic`).
     /// The type is omitted so the codecs about to be dropped are not validated against it.
-    auto codec = CompressionCodecFactory::instance().get(
-        effective_codec_desc, is_data_substream ? substream_type.get() : nullptr, default_codec, /*only_generic=*/!is_data_substream);
+    auto codec = keep_encryption(CompressionCodecFactory::instance().get(
+        effective_codec_desc, is_data_substream ? substream_type.get() : nullptr, default_codec, /*only_generic=*/!is_data_substream));
 
     /// Adaptive could pick an unencrypted codec for some blocks and drop the encryption. Thus skip adaptivity for an encrypting codec.
     if (settings.apply_adaptive_codec && use_default_codec && !codec->isEncryption())
