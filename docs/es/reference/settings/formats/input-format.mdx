@@ -131,8 +131,8 @@ Define el modo de coincidencia de nombres de columna al ingestar datos mediante 
 Modos compatibles:
 
 * match&#95;case: coincidencia sensible a mayúsculas y minúsculas
-* ignore&#95;case: coincidencia no sensible a mayúsculas y minúsculas
-* auto: primero intenta hacer coincidir de forma sensible a mayúsculas y minúsculas; si falla, intenta hacerlo de forma no sensible a mayúsculas y minúsculas.
+  * ignore&#95;case: coincidencia no sensible a mayúsculas y minúsculas
+  * auto: primero intenta hacer coincidir de forma sensible a mayúsculas y minúsculas; si falla, intenta hacerlo de forma no sensible a mayúsculas y minúsculas.
 
 ## input_format_connection_handling {#input_format_connection_handling}
 
@@ -143,7 +143,7 @@ Modos compatibles:
 Cuando esta opción está habilitada, si la conexión se cierra de forma inesperada, los datos que queden en el búfer se analizarán y procesarán en lugar de tratarse como un error
 
 <Note>
-  Al habilitar esta opción, se desactiva el análisis sintáctico en paralelo y la deduplicación deja de ser posible
+  Al habilitar esta opción, se desactiva el análisis en paralelo y la deduplicación deja de ser posible
 </Note>
 
 ## input_format_csv_allow_cr_end_of_line {#input_format_csv_allow_cr_end_of_line}
@@ -293,34 +293,6 @@ Valores posibles:
 
 * 0 — Deshabilitado.
 * 1 — Habilitado.
-
-## input_format_excel_header {#input_format_excel_header}
-
-<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "Nueva configuración para los formatos de entrada `XLSX` y `XLS`: indica si la primera fila es un encabezado."}]}]} />
-
-Indica si la primera fila del rango en las entradas `XLSX` y `XLS` es un encabezado con los nombres de columnas. Valores posibles: `1`, `0` o `auto` (la primera fila se considera encabezado si todas sus celdas no vacías son cadenas).
-
-## input_format_excel_range {#input_format_excel_range}
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "Nueva configuración para los formatos de entrada `XLSX` y `XLS`: el rango de celdas que se va a leer."}]}]} />
-
-El rango de celdas que se va a leer de la entrada `XLSX` y `XLS`, por ejemplo, `B2:D10`. El rango puede ser abierto: `B2:D` (desde la fila 2 hasta el final de los datos), `A:C` (columnas completas), `3:10` (filas completas) o solo la celda superior izquierda, como `B2`. Si está vacío, se lee el rango utilizado de la hoja. Un rango que especifica la última columna incluye todas sus columnas, aunque las últimas estén vacías.
-
-## input_format_excel_sheet {#input_format_excel_sheet}
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "Nueva configuración para los formatos de entrada `XLSX` y `XLS`: la hoja que se debe leer."}]}]} />
-
-La hoja que se debe leer de una entrada `XLSX` o `XLS`: su nombre o, si ninguna hoja se llama así, su índice basado en 1. Si se deja vacío, se lee la primera hoja de cálculo visible.
-
-## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para los formatos de entrada `XLSX` y `XLS`: omitir filas vacías."}]}]} />
-
-Omite las filas vacías dentro de los datos en la entrada `XLSX` y `XLS`. Si está deshabilitado, las filas vacías se leen como filas con todos los valores vacíos (`NULL` o valores predeterminados). Las filas vacías situadas antes y después de los datos se omiten, salvo que el rango se defina mediante `input_format_excel_range`; en ese caso, también se leen las filas vacías comprendidas entre su primera y su última fila.
 
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
@@ -884,7 +856,7 @@ Valores posibles:
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "1"},{"label": "Una nueva configuración para usar columnas geo en un archivo Parquet"}]}]} />
 
-Al leer archivos Parquet, decodifica las columnas de geometría como tipos geométricos de ClickHouse (`Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` o `Geometry`). Se aplica a las columnas descritas por la metadata `geo` de GeoParquet y a las columnas anotadas con el tipo lógico `GEOMETRY` o `GEOGRAPHY` de Parquet. Si está deshabilitado, dichas columnas se leen como `String` con los bytes WKB (o WKT) sin procesar, salvo que se solicite explícitamente un tipo geográfico. En ese caso, además, las columnas con una codificación nativa (GeoArrow) de GeoParquet 1.1 se leen con los tipos anidados subyacentes `Array` y `Tuple`.
+Usa el analizador de columnas geo para convertir Array(UInt8) en tipos Point/MultiPoint/Linestring/Polygon/MultiLineString/MultiPolygon
 
 ## input_format_parquet_allow_missing_columns {#input_format_parquet_allow_missing_columns}
 
@@ -908,23 +880,13 @@ Al leer archivos Parquet, se omiten grupos de filas completos en función de las
 
 No distinguir entre mayúsculas y minúsculas al hacer coincidir las columnas de Parquet con las columnas de CH.
 
-## input_format_parquet_detect_variant_by_structure {#input_format_parquet_detect_variant_by_structure}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nueva configuración para leer las columnas Variant de Spark, que no tienen el tipo lógico `VARIANT`, como `Dynamic` en lugar de `Tuple`"}]}]} />
-
-Lee como un Variant, es decir, como `Dynamic` en lugar de `Tuple`, un grupo de Parquet que no tiene el tipo lógico `VARIANT` pero que presenta la disposición de un Variant no fragmentado (un campo `metadata` y un campo `value` de tipo `BYTE_ARRAY`). Spark 4.0 escribe así las columnas Variant. Los grupos anotados con el tipo lógico `VARIANT` siempre se leen como Variant.
-
 ## input_format_parquet_dictionary_filter_push_down {#input_format_parquet_dictionary_filter_push_down}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "Nueva configuración que habilita la poda de grupos de filas de Parquet según el contenido de las páginas de diccionario (lector v3). El valor es el tamaño máximo, en bytes, de las páginas de diccionario al que se aplica la optimización; 0 (el comportamiento anterior) la deshabilita."}]}]} />
 
-Al leer archivos Parquet (con el lector v3), omite grupos de filas completos según las expresiones WHERE/PREWHERE y el contenido de las páginas de diccionario cuando todas las páginas de datos de un fragmento de columna están codificadas mediante diccionario. El valor es el tamaño máximo, en bytes, de las páginas de diccionario al que se aplica esta optimización; establézcalo en 0 para deshabilitarla.
-
-A partir de la versión 26.10, cuando también se utilizan filtros de bloom (consulte `input_format_parquet_bloom_filter_push_down`), estos se comprueban primero. A continuación, el filtro de diccionario se ejecuta solo sobre los grupos de filas que los filtros de bloom no hayan descartado.
+Al leer archivos Parquet (con el lector v3), omite grupos de filas completos según las expresiones WHERE/PREWHERE y el contenido de las páginas de diccionario cuando todas las páginas de datos de un fragmento de columna están codificadas mediante diccionario. El valor es el tamaño máximo, en bytes, de las páginas de diccionario al que se aplica esta optimización; establézcalo en 0 para deshabilitarla. Esta opción tiene prioridad sobre el filtro Bloom cuando ambos están disponibles.
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 
@@ -942,22 +904,6 @@ Al leer archivos Parquet, interpretar las columnas JSON como columnas JSON de Cl
 
 Habilita la precarga de grupos de filas durante el análisis de Parquet. Actualmente, solo el análisis en un solo hilo admite la precarga.
 
-## input_format_parquet_filesystem_cache_min_bytes_for_seek {#input_format_parquet_filesystem_cache_min_bytes_for_seek}
-
-<SettingsInfoBlock type="UInt64" default_value="8192" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8192"},{"label": "Nueva configuración: umbral de reposicionamiento para un archivo Parquet cuyos rangos se encuentran todos en la caché del sistema de archivos; con el valor de `remote_read_min_bytes_for_seek` (4 MiB de forma predeterminada), estos archivos se leen como antes."}]}]} />
-
-Número mínimo de bytes necesarios para realizar un reposicionamiento, en lugar de leer y descartar los datos, en el formato de entrada Parquet (lector v3) para un archivo en almacenamiento de objetos, cuando todo lo que el lector leería con este umbral ya se encuentra en la caché del sistema de archivos. Cada lectura desde la caché tiene un coste fijo, por lo que un hueco más corto entre los rangos necesarios se lee desde la caché en lugar de omitirse. Con un valor igual o superior a `remote_read_min_bytes_for_seek`, los huecos de estos archivos se omiten como si no estuvieran almacenados en caché. Los fragmentos de columna se dividen en páginas según `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
-
-## input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read {#input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read}
-
-<SettingsInfoBlock type="UInt64" default_value="4194304" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4194304"},{"label": "Nueva configuración: longitud a partir de la cual un fragmento de columna de un archivo Parquet cuyos rangos están todos en la caché del sistema de archivos se lee página a página; el valor predeterminado, que coincide con el de `remote_read_min_bytes_for_seek`, divide estos archivos igual que antes."}]}]} />
-
-Longitud mínima de un fragmento de columna (o de un filtro de Bloom) que el formato de entrada Parquet (lector v3) lee página a página (bloque a bloque) en lugar de leerlo de una sola vez, para un archivo en almacenamiento de objetos cuyos rangos que se deben leer están todos en la caché del sistema de archivos (consulte `input_format_parquet_filesystem_cache_min_bytes_for_seek`). Cada lectura desde la caché tiene un coste fijo, por lo que un fragmento más corto se lee con una única lectura en lugar de con una lectura por cada subgrupo de filas. Un valor mayor o igual que `remote_read_min_bytes_for_seek` divide estos archivos como si no estuvieran almacenados en caché.
-
 ## input_format_parquet_filter_push_down {#input_format_parquet_filter_push_down}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -968,9 +914,9 @@ Al leer archivos Parquet, se omiten grupos de filas completos según las expresi
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nueva configuración para el tamaño de la lectura inicial del footer de Parquet; 0 lee 64 KiB de un archivo local y adapta el tamaño de la lectura para otras fuentes."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nueva configuración para sobrescribir el tamaño adaptativo de la lectura inicial del footer de Parquet con un número fijo de bytes; 0 mantiene el comportamiento adaptativo."}]}]} />
 
-Tamaño (en bytes) de la lectura inicial del final del archivo con la que se obtiene el footer de Parquet (`FileMetaData`) al abrir un archivo con el lector v3. Con `0` (valor predeterminado), se lee un fragmento final de 64 KiB cuando el archivo se lee directamente del sistema de archivos local o cuando el fragmento final adaptativo ya se encuentra en la caché del sistema de archivos y, en caso contrario (almacenamiento de objetos, URL, HDFS), el tamaño de la lectura se adapta al archivo (el 1 % de su tamaño, limitado a `[128 KiB, 2 MiB]`), por lo que normalmente abarca todo el footer en una sola lectura, incluso en archivos wide con cientos de columnas. Establezca un valor distinto de cero para forzar un tamaño de lectura inicial fijo en lugar del adaptativo; esto resulta útil con almacenamiento de objetos de latencia muy alta, donde leer de entrada un fragmento final más grande evita un segundo viaje de ida y vuelta. El valor se limita al tamaño del archivo.
+Tamaño (en bytes) de la lectura inicial del final del archivo con la que se obtiene el footer de Parquet (`FileMetaData`) al abrir un archivo con el lector v3. Con `0` (valor predeterminado), el tamaño de la lectura se adapta al archivo (el 1 % de su tamaño, limitado a `[128 KiB, 2 MiB]`), por lo que normalmente abarca todo el footer en una sola lectura, incluso en archivos wide con cientos de columnas. Establezca un valor distinto de cero para forzar un tamaño de lectura inicial fijo en lugar del adaptativo; esto resulta útil con almacenamiento de objetos de latencia muy alta, donde leer de entrada un fragmento final más grande evita un segundo viaje de ida y vuelta. El valor se limita al tamaño del archivo.
 
 ## input_format_parquet_local_file_min_bytes_for_seek {#input_format_parquet_local_file_min_bytes_for_seek}
 
@@ -1039,14 +985,6 @@ Evita reordenar las filas al leer archivos Parquet. No se recomienda, ya que el 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 Omitir las columnas con tipos no compatibles durante la inferencia del esquema para el formato Parquet
-
-## input_format_parquet_skip_prewhere_for_matching_row_groups {#input_format_parquet_skip_prewhere_for_matching_row_groups}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nuevo ajuste."}]}]} />
-
-Al leer archivos Parquet, no evalúa PREWHERE en los grupos de filas en los que las estadísticas min/max de la metadata de Parquet indican que todas las filas lo cumplen, ni lee en ellos las columnas que solo utiliza PREWHERE. No se aplica cuando la consulta está sujeta a una política de filas. Requiere `input_format_parquet_filter_push_down`.
 
 ## input_format_parquet_spatial_filter_push_down {#input_format_parquet_spatial_filter_push_down}
 
@@ -1120,23 +1058,6 @@ formatos escapados/de texto completo no se ven afectados: en ellos, los números
 ## input_format_record_errors_file_path {#input_format_record_errors_file_path}
 
 Ruta del archivo que se utiliza para registrar errores al leer formatos de texto (CSV, TSV).
-
-## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para omitir las apariciones repetidas de un campo en una fila de los datos de entrada en lugar de lanzar una excepción."}]}]} />
-
-Activa o desactiva la omisión de las apariciones repetidas de un campo dentro de una misma fila de los datos de entrada.
-
-Cuando está habilitada, un campo que aparece más de una vez en una fila conserva su primer valor y se omiten sus demás apariciones, en lugar de lanzarse la excepción `Duplicate field found`. En ese caso, la inferencia del esquema infiere el tipo de dicho campo a partir de su primer valor.
-
-Formatos compatibles:
-
-* `JSONEachRow` y los formatos que leen objetos JSON de la misma manera (`JSONStringsEachRow`, `JSONObjectEachRow`, las filas de `JSON`), incluidos los campos anidados leídos con `input_format_import_nested_json`
-* `BSONEachRow`
-* `TSKV`
-* `Form`
 
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
@@ -1290,30 +1211,6 @@ Para el formato Values: si el campo no puede analizarse con el analizador de str
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 Para el formato Values: si el campo no puede analizarse con el analizador de streaming, ejecute el analizador de SQL e intente interpretarlo como una expresión SQL.
-
-## input_format_vortex_filter_push_down {#input_format_vortex_filter_push_down}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "Nueva configuración para delegar al escaneo del formato Vortex las partes traducibles de las condiciones WHERE sobre columnas top-level de tipo integer, de coma flotante, cadena\/binary, `Bool`, `Date`, `Date32` y `DateTime64`, lo que puede reducir el número de filas decodificadas; una condición que solo es parcialmente traducible se amplía a otra que conserva, como mínimo, todas las filas coincidentes, y ClickHouse vuelve a aplicar el filtro completo después del escaneo."}]}]} />
-
-Al leer archivos Vortex, delega al escaneo las partes traducibles de las condiciones WHERE sobre columnas top-level de tipo integer, de coma flotante, cadena/binary, `Bool`, `Date`, `Date32` y `DateTime64`, de modo que una consulta selectiva lea y decodifique menos datos. Dentro del escaneo solo se aplica la parte traducida de la condición: una condición que solo es parcialmente traducible se amplía a otra que conserva, como mínimo, todas las filas coincidentes, por lo que es posible que se sigan leyendo y decodificando filas que no coinciden. ClickHouse vuelve a aplicar el filtro completo después del escaneo.
-
-## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
-
-<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Nueva configuración para el número máximo de filas de un bloque que devuelve el lector de Vortex."}]}]} />
-
-Número máximo de filas de un bloque que devuelve el lector de Vortex. El lector convierte cada división del archivo en bloques de, como máximo, este número de filas. Si una columna que lee la consulta es de tipo `IPv6`, `Int128`, `UInt128`, `Int256` o `UInt256`, aunque esté dentro de otro tipo, cada división se convierte en un único bloque, ya que el lector determina a partir de todos los valores de un bloque si las cadenas son los bytes sin procesar de estos tipos o texto.
-
-## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para devolver las filas de un archivo Vortex en el orden en que aparecen en el archivo; de forma predeterminada, el archivo se decodifica en paralelo y no se garantiza el orden de las filas."}]}]} />
-
-Devuelve las filas de un archivo Vortex en el orden en que aparecen en el archivo. De forma predeterminada, las divisiones de filas de un archivo se decodifican en paralelo (consulte `max_parsing_threads`) y se devuelven en cuanto están listas, por lo que no se garantiza el orden de las filas; con este parámetro de configuración, una división lenta retiene las que vienen detrás. No se recomienda, ya que, por lo general, el orden de las filas no está garantizado y otras partes del pipeline de ejecución de consultas pueden alterarlo.
 
 ## input_format_with_names_use_header {#input_format_with_names_use_header}
 

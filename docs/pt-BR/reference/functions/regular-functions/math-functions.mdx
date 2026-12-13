@@ -720,12 +720,12 @@ SELECT intExp2(3);
 
 Introduzido em: v26.5.0
 
-Retorna `1` se o argumento for um número primo; caso contrário, `0`. Números negativos não são primos.
+Retorna `1` se o argumento for um número primo; caso contrário, `0`.
 
 Usa um bitmap de consulta exato para valores pequenos e um [teste de Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) determinístico
 para valores maiores. O resultado é exato para todos os tipos de entrada suportados.
 
-Para tipos de inteiros de maior largura (`Int128`, `UInt128`, `Int256`, `UInt256`), use [`isProbablePrime`](/pt-BR/reference/functions/regular-functions/math-functions#isProbablePrime) no lugar.
+Para tipos de inteiros sem sinal de maior largura (`UInt128`, `UInt256`), use [`isProbablePrime`](/pt-BR/reference/functions/regular-functions/math-functions#isProbablePrime) no lugar.
 
 **Sintaxe**
 
@@ -735,7 +735,7 @@ isPrime(n)
 
 **Argumentos**
 
-* `n` — Inteiro a ser testado quanto à primalidade. [`Int8`](/pt-BR/reference/data-types/int-uint) ou [`Int16`](/pt-BR/reference/data-types/int-uint) ou [`Int32`](/pt-BR/reference/data-types/int-uint) ou [`Int64`](/pt-BR/reference/data-types/int-uint) ou [`UInt8`](/pt-BR/reference/data-types/int-uint) ou [`UInt16`](/pt-BR/reference/data-types/int-uint) ou [`UInt32`](/pt-BR/reference/data-types/int-uint) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `n` — Inteiro sem sinal a ser testado quanto à primalidade. [`UInt8`](/pt-BR/reference/data-types/int-uint) ou [`UInt16`](/pt-BR/reference/data-types/int-uint) ou [`UInt32`](/pt-BR/reference/data-types/int-uint) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Valor retornado**
 
@@ -783,38 +783,18 @@ SELECT isPrime(18446744073709551615)
 0
 ```
 
-**Número negativo**
-
-```sql title=Query
-SELECT isPrime(-7)
-```
-
-```response title=Response
-0
-```
-
-**Resultado de uma subtração (`Int64`)**
-
-```sql title=Query
-SELECT isPrime(toUInt64(10) - toUInt64(3))
-```
-
-```response title=Response
-1
-```
-
 ## isProbablePrime {#isProbablePrime}
 
 Introduzido em: v26.5.0
 
-Retorna `1` se o argumento for provavelmente primo e `0` se for definitivamente composto. Números negativos não são primos.
+Retorna `1` se o argumento for provavelmente primo e `0` se for definitivamente composto.
 
-Para inteiros de 8 a 64 bits, o resultado é exato e corresponde a
+Para `UInt8`, `UInt16`, `UInt32` e `UInt64`, o resultado é exato e corresponde a
 [`isPrime`](/pt-BR/reference/functions/regular-functions/math-functions#isPrime). O argumento `rounds` é ignorado.
 
-Para inteiros de 128 e 256 bits, um valor de retorno `1` é probabilístico. O argumento opcional `rounds` controla
-quantas iterações de [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) são usadas:
-mais iterações reduzem a chance de falso positivo e aumentam o tempo de execução. Com testemunhas aleatórias uniformemente distribuídas,
+Para `UInt128` e `UInt256`, um valor de retorno `1` é probabilístico. O argumento opcional `rounds` controla
+quantas rodadas de [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) são usadas:
+mais rodadas reduzem a chance de falso positivo e aumentam o tempo de execução. Com testemunhas aleatórias uniformemente distribuídas,
 a taxa de falso positivo para um composto fixo é limitada por `4^(-rounds)`; o valor padrão de `25`
 mantém esse limite abaixo de `10^-15`, e o máximo de `256` o mantém abaixo de `10^-154`.
 
@@ -831,8 +811,8 @@ isProbablePrime(n[, rounds])
 
 **Argumentos**
 
-* `n` — Inteiro a ser testado quanto à primalidade. [`Int8`](/pt-BR/reference/data-types/int-uint) ou [`Int16`](/pt-BR/reference/data-types/int-uint) ou [`Int32`](/pt-BR/reference/data-types/int-uint) ou [`Int64`](/pt-BR/reference/data-types/int-uint) ou [`Int128`](/pt-BR/reference/data-types/int-uint) ou [`Int256`](/pt-BR/reference/data-types/int-uint) ou [`UInt8`](/pt-BR/reference/data-types/int-uint) ou [`UInt16`](/pt-BR/reference/data-types/int-uint) ou [`UInt32`](/pt-BR/reference/data-types/int-uint) ou [`UInt64`](/pt-BR/reference/data-types/int-uint) ou [`UInt128`](/pt-BR/reference/data-types/int-uint) ou [`UInt256`](/pt-BR/reference/data-types/int-uint)
-* `rounds` — Constante inteira positiva opcional em `[1, 256]`. Número de iterações de Miller-Rabin para inteiros de 128 e 256 bits (ignorado para tipos menores). O padrão é `25`. [`UInt8`](/pt-BR/reference/data-types/int-uint) ou [`UInt16`](/pt-BR/reference/data-types/int-uint) ou [`UInt32`](/pt-BR/reference/data-types/int-uint) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `n` — Inteiro sem sinal a ser testado quanto à primalidade. [`UInt8`](/pt-BR/reference/data-types/int-uint) ou [`UInt16`](/pt-BR/reference/data-types/int-uint) ou [`UInt32`](/pt-BR/reference/data-types/int-uint) ou [`UInt64`](/pt-BR/reference/data-types/int-uint) ou [`UInt128`](/pt-BR/reference/data-types/int-uint) ou [`UInt256`](/pt-BR/reference/data-types/int-uint)
+* `rounds` — Constante inteira positiva opcional em `[1, 256]`. Número de rodadas de Miller-Rabin para `UInt128`/`UInt256` (ignorado para tipos menores). O padrão é `25`. [`UInt8`](/pt-BR/reference/data-types/int-uint) ou [`UInt16`](/pt-BR/reference/data-types/int-uint) ou [`UInt32`](/pt-BR/reference/data-types/int-uint) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Valor retornado**
 
@@ -890,7 +870,7 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 1
 ```
 
-**Teste mais rápido, com menor confiabilidade: 5 iterações**
+**Teste mais rápido, com menor confiabilidade: 5 rodadas**
 
 ```sql title=Query
 SELECT isProbablePrime(toUInt256('57896044618658097711785492504343953926634992332820282019728792003956564819949'), 5)
@@ -898,16 +878,6 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 
 ```response title=Response
 1
-```
-
-**Número negativo**
-
-```sql title=Query
-SELECT isProbablePrime(-7)
-```
-
-```response title=Response
-0
 ```
 
 ## lgamma {#lgamma}

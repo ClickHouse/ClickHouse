@@ -12,7 +12,9 @@ import SettingsInfoBlock from "/snippets/es/components/SettingsInfoBlock/Setting
 
 Estos ajustes configuran el servidor de ClickHouse y se generan automáticamente a partir del código fuente de ClickHouse.
 
-## dictionaries_config {#dictionaries_config}
+<div id="dictionaries_config">
+  ## dictionaries_config
+</div>
 
 Ruta al archivo de configuración de los diccionarios.
 
@@ -31,17 +33,9 @@ Véase también:
 <dictionaries_config>*_dictionary.xml</dictionaries_config>
 ```
 
-## dictionaries_external_source_queries_select_only {#dictionaries_external_source_queries_select_only}
-
-<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
-
-Comprueba que las consultas que envía a la base de datos una fuente MySQL, PostgreSQL u ODBC de un diccionario creado con `CREATE DICTIONARY` (la consulta de carga, la consulta de actualización y `invalidate_query`) sean consultas `SELECT`.
-
-La base de datos recibe las consultas con las credenciales de la fuente, que pueden provenir de una colección con nombre, y el diccionario se carga con el contexto global. Por lo tanto, sin esta comprobación, el autor del diccionario podría ejecutar cualquier sentencia en la base de datos con dichas credenciales.
-
-Las consultas se comprueban con el analizador sintáctico de ClickHouse, por lo que también se rechazan las consultas válidas que este analizador no acepte o que contengan comentarios, heredocs, comillas tipográficas, barras invertidas en tokens entre comillas, `INTO OUTFILE`, `FORMAT` o `SETTINGS`. Desactive este parámetro de configuración para cargar estos diccionarios como antes, sin la comprobación y, por tanto, sin la protección que ofrece. Los diccionarios definidos en la configuración del servidor no se comprueban.
-
-## dictionaries_lazy_load {#dictionaries_lazy_load}
+<div id="dictionaries_lazy_load">
+  ## dictionaries_lazy_load
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
 
@@ -61,7 +55,9 @@ Carga diferida de los diccionarios.
 <dictionaries_lazy_load>true</dictionaries_lazy_load>
 ```
 
-## dictionaries_lib_path {#dictionaries_lib_path}
+<div id="dictionaries_lib_path">
+  ## dictionaries_lib_path
+</div>
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/dictionaries_lib/" changeable_without_restart="No" />El directorio que contiene las bibliotecas compartidas para el origen de diccionario `library`. La configuración está obsoleta: se eliminó el origen de diccionario `library`.
 

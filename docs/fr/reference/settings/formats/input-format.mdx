@@ -128,11 +128,11 @@ Ignorer les colonnes de types non pris en charge lors de l’inférence du sché
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "auto"},{"label": "Fait d’abord correspondre les noms de colonnes d’entrée en respectant la casse, puis bascule vers une correspondance insensible à la casse, au lieu d’exiger une correspondance exacte de la casse."}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "match_case"},{"label": "Nouveau paramètre."}]}]} />
 
 Définit le mode de correspondance des noms de colonnes lors de l’ingestion de données dans différents formats (notamment JSONEachRow, CSVWithNames, JSONColumns, BSONEachRow et RowBinaryWithNames).
-Modes pris en charge :
+Modes pris en charge :
 
-* match&#95;case : correspondance sensible à la casse
-* ignore&#95;case : correspondance insensible à la casse
-* auto : essaie d’abord une correspondance sensible à la casse ; en cas d’échec, essaie une correspondance insensible à la casse.
+* match&#95;case : correspondance sensible à la casse
+  * ignore&#95;case : correspondance insensible à la casse
+  * auto : essaie d’abord une correspondance sensible à la casse ; en cas d’échec, essaie une correspondance insensible à la casse.
 
 ## input_format_connection_handling {#input_format_connection_handling}
 
@@ -293,34 +293,6 @@ Valeurs possibles :
 
 * 0 — Désactivé.
 * 1 — Activé.
-
-## input_format_excel_header {#input_format_excel_header}
-
-<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "Nouveau paramètre pour les formats d’entrée `XLSX` et `XLS` : indique si la première ligne est un en-tête."}]}]} />
-
-Indique si la première ligne de la plage dans les entrées `XLSX` et `XLS` est un en-tête contenant les noms de colonnes. Valeurs possibles : `1`, `0` ou `auto` (la première ligne est considérée comme un en-tête si toutes ses cellules non vides sont des chaînes de caractères).
-
-## input_format_excel_range {#input_format_excel_range}
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "Nouveau paramètre pour les formats d’entrée `XLSX` et `XLS` : la plage de cellules à lire."}]}]} />
-
-La plage de cellules à lire dans une entrée `XLSX` ou `XLS`, par exemple `B2:D10`. La plage peut être ouverte : `B2:D` (de la ligne 2 jusqu’à la fin des données), `A:C` (colonnes entières), `3:10` (lignes entières) ou simplement la cellule supérieure gauche, comme `B2`. Si ce paramètre est vide, c’est la plage utilisée de la feuille qui est lue. Une plage dont la dernière colonne est spécifiée contient toutes ses colonnes, même si les dernières sont vides.
-
-## input_format_excel_sheet {#input_format_excel_sheet}
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "Nouveau paramètre pour les formats d’entrée `XLSX` et `XLS` : la feuille à lire."}]}]} />
-
-Feuille à lire dans une entrée `XLSX` ou `XLS` : son nom, ou son index (indexé à partir de 1) si aucune feuille ne porte ce nom. Si la valeur est vide, la première feuille de calcul visible est lue.
-
-## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre pour les formats d’entrée `XLSX` et `XLS` : ignorer les lignes vides."}]}]} />
-
-Ignore les lignes vides situées à l’intérieur des données en entrée aux formats `XLSX` et `XLS`. Si ce paramètre est désactivé, les lignes vides sont lues comme des lignes dont toutes les valeurs sont vides (`NULL` ou valeurs par défaut). Les lignes vides situées avant et après les données sont ignorées, sauf si la plage est définie par `input_format_excel_range` : dans ce cas, les lignes vides comprises entre la première et la dernière ligne de cette plage sont également lues.
 
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
@@ -884,7 +856,7 @@ Valeurs possibles :
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "1"},{"label": "Nouveau paramètre permettant d'utiliser des colonnes géo dans un fichier Parquet"}]}]} />
 
-Lors de la lecture de fichiers Parquet, décode les colonnes géométriques en types géométriques ClickHouse (`Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` ou `Geometry`). S&#39;applique aux colonnes décrites par les métadonnées `geo` de GeoParquet, ainsi qu&#39;aux colonnes annotées avec le type logique Parquet `GEOMETRY` ou `GEOGRAPHY`. Lorsque ce paramètre est désactivé, ces colonnes sont lues en tant que `String` contenant les octets WKB (ou WKT) bruts, sauf si un type géographique est explicitement demandé. Les colonnes utilisant l&#39;encodage natif (GeoArrow) de GeoParquet 1.1 sont alors lues avec les types imbriqués sous-jacents `Array` et `Tuple`.
+Utilise le parseur de colonnes géo pour convertir Array(UInt8) en types Point/MultiPoint/Linestring/Polygon/MultiLineString/MultiPolygon
 
 ## input_format_parquet_allow_missing_columns {#input_format_parquet_allow_missing_columns}
 
@@ -908,23 +880,13 @@ Lors de la lecture de fichiers Parquet, ignore des groupes de lignes entiers sur
 
 Ignore la casse lors de la correspondance entre les colonnes Parquet et les colonnes CH.
 
-## input_format_parquet_detect_variant_by_structure {#input_format_parquet_detect_variant_by_structure}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nouveau paramètre permettant de lire les colonnes variant de Spark, dépourvues de type logique `VARIANT`, en tant que `Dynamic` plutôt que `Tuple`"}]}]} />
-
-Lit comme un variant, c&#39;est-à-dire en tant que `Dynamic` plutôt que `Tuple`, un groupe Parquet dépourvu de type logique `VARIANT` mais présentant la disposition d&#39;un variant non fragmenté (un champ `metadata` et un champ `value` de type `BYTE_ARRAY`). C&#39;est ainsi que Spark 4.0 écrit les colonnes variant. Les groupes annotés avec le type logique `VARIANT` sont toujours lus comme des variants.
-
 ## input_format_parquet_dictionary_filter_push_down {#input_format_parquet_dictionary_filter_push_down}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "Nouveau paramètre permettant l'élagage des groupes de lignes Parquet selon le contenu des pages de dictionnaire (lecteur v3). La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles l'optimisation s'applique ; 0 (le comportement précédent) la désactive."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "Nouveau paramètre permettant l'élagage des groupes de lignes Parquet selon le contenu des pages de dictionnaire (lecteur v3). La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles l'optimisation s'applique ; 0 (le comportement précédent) la désactive."}]}]} />
 
-Lors de la lecture de fichiers Parquet (avec le lecteur v3), ignore les groupes de lignes entiers en fonction des expressions WHERE/PREWHERE et du contenu des pages de dictionnaire, lorsque toutes les pages de données d&#39;un bloc de colonne sont encodées par dictionnaire. La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles cette optimisation s&#39;applique ; définissez-la sur 0 pour la désactiver.
-
-Depuis la version 26.10, lorsque des filtres de Bloom sont également utilisés (voir `input_format_parquet_bloom_filter_push_down`), ils sont vérifiés en premier. Le filtre de dictionnaire n&#39;est ensuite appliqué qu&#39;aux groupes de lignes que les filtres de Bloom n&#39;ont pas exclus.
+Lors de la lecture de fichiers Parquet (avec le lecteur v3), ignore les groupes de lignes entiers en fonction des expressions WHERE/PREWHERE et du contenu des pages de dictionnaire, lorsque toutes les pages de données d&#39;un fragment de colonne sont encodées par dictionnaire. La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles cette optimisation s&#39;applique ; définissez-la sur 0 pour la désactiver. Cette optimisation prévaut sur le filtre de Bloom lorsque les deux sont disponibles.
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 
@@ -942,22 +904,6 @@ Lors de la lecture de fichiers Parquet, interprète les colonnes JSON comme des 
 
 Activer le préchargement des groupes de lignes lors de l’analyse de Parquet. Actuellement, seule l’analyse en mono-thread peut effectuer un préchargement.
 
-## input_format_parquet_filesystem_cache_min_bytes_for_seek {#input_format_parquet_filesystem_cache_min_bytes_for_seek}
-
-<SettingsInfoBlock type="UInt64" default_value="8192" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8192"},{"label": "Nouveau paramètre : seuil de positionnement pour un fichier Parquet dont toutes les plages se trouvent dans le cache du système de fichiers ; avec la valeur de `remote_read_min_bytes_for_seek` (4 Mio par défaut), ces fichiers sont lus comme auparavant."}]}]} />
-
-Nombre minimal d’octets requis pour effectuer un positionnement (seek) plutôt qu’une lecture avec ignorance des données, dans le format d’entrée Parquet (lecteur v3), pour un fichier situé dans le stockage d’objet, lorsque toutes les données que le lecteur lirait avec ce seuil se trouvent déjà dans le cache du système de fichiers. Chaque lecture depuis le cache ayant un coût fixe, une lacune plus courte entre les plages nécessaires est lue depuis le cache au lieu d’être ignorée. Avec une valeur supérieure ou égale à `remote_read_min_bytes_for_seek`, les lacunes de ces fichiers sont ignorées comme s’ils n’étaient pas mis en cache. Les blocs de colonne sont divisés en pages selon `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
-
-## input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read {#input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read}
-
-<SettingsInfoBlock type="UInt64" default_value="4194304" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4194304"},{"label": "Nouveau paramètre : longueur à partir de laquelle un bloc de colonne d’un fichier Parquet dont toutes les plages se trouvent dans le cache du système de fichiers est lu page par page ; la valeur par défaut, identique à celle de `remote_read_min_bytes_for_seek`, découpe ces fichiers comme auparavant."}]}]} />
-
-Longueur minimale d’un bloc de colonne (ou d’un filtre de Bloom) à partir de laquelle le format d’entrée Parquet (lecteur v3) le lit page par page (bloc par bloc) plutôt que d’un seul tenant, pour un fichier situé dans un stockage d’objet dont toutes les plages à lire se trouvent dans le cache du système de fichiers (voir `input_format_parquet_filesystem_cache_min_bytes_for_seek`). Chaque lecture depuis le cache ayant un coût fixe, un fragment plus court est lu en une seule fois plutôt qu’en une lecture par sous-groupe de lignes. Une valeur supérieure ou égale à `remote_read_min_bytes_for_seek` découpe ces fichiers comme s’ils n’étaient pas mis en cache.
-
 ## input_format_parquet_filter_push_down {#input_format_parquet_filter_push_down}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -968,9 +914,9 @@ Lors de la lecture de fichiers Parquet, ignore les groupes de lignes entiers en 
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nouveau paramètre définissant la taille de lecture initiale du footer Parquet ; 0 lit 64 Kio d’un fichier local et adapte la taille de lecture pour les autres sources."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nouveau paramètre permettant de remplacer la taille de lecture initiale adaptative du footer Parquet par un nombre fixe d’octets ; 0 conserve le comportement adaptatif."}]}]} />
 
-Taille (en octets) de la lecture initiale en fin de fichier qui récupère le footer Parquet (`FileMetaData`) à l’ouverture d’un fichier avec le lecteur v3. Avec `0` (valeur par défaut), 64 Kio sont lus en fin de fichier lorsque celui-ci est lu directement depuis le système de fichiers local ou lorsque la portion de fin de fichier de taille adaptative se trouve déjà dans le cache du système de fichiers ; dans les autres cas (stockage d’objet, URL, HDFS), la taille de la lecture s’adapte au fichier (1 % de sa taille, bornée à `[128 KiB, 2 MiB]`), ce qui permet généralement de lire l’intégralité du footer en une seule fois, même pour des fichiers au format wide comportant des centaines de colonnes. Définissez une valeur non nulle pour imposer une taille de lecture initiale fixe à la place de la taille adaptative. C’est utile avec un stockage d’objet à très forte latence : lire d’emblée une portion plus importante de la fin du fichier évite un second aller-retour. La valeur est bornée à la taille du fichier.
+Taille (en octets) de la lecture initiale en fin de fichier qui récupère le footer Parquet (`FileMetaData`) à l’ouverture d’un fichier avec le lecteur v3. Avec `0` (valeur par défaut), la taille de la lecture s’adapte au fichier (1 % de sa taille, bornée à `[128 KiB, 2 MiB]`), ce qui permet généralement de lire l’intégralité du footer en une seule fois, même pour des fichiers au format wide comportant des centaines de colonnes. Définissez une valeur non nulle pour imposer une taille de lecture initiale fixe à la place de la taille adaptative. C’est utile avec un stockage d’objet à très forte latence : lire d’emblée une portion plus importante de la fin du fichier évite un second aller-retour. La valeur est bornée à la taille du fichier.
 
 ## input_format_parquet_local_file_min_bytes_for_seek {#input_format_parquet_local_file_min_bytes_for_seek}
 
@@ -1039,14 +985,6 @@ Taille moyenne, en octets, des blocs produits par le lecteur Parquet
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 Ignorer les colonnes dont les types ne sont pas pris en charge lors de l’inférence de schéma pour le format Parquet
-
-## input_format_parquet_skip_prewhere_for_matching_row_groups {#input_format_parquet_skip_prewhere_for_matching_row_groups}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre."}]}]} />
-
-Lors de la lecture de fichiers Parquet, PREWHERE n&#39;est pas évalué dans les groupes de lignes pour lesquels les statistiques min/max des métadonnées Parquet indiquent que toutes les lignes satisfont la condition, et les colonnes utilisées uniquement par PREWHERE n&#39;y sont pas lues. Ce paramètre n&#39;est pas appliqué lorsqu&#39;une politique de ligne s&#39;applique à la requête. Nécessite `input_format_parquet_filter_push_down`.
 
 ## input_format_parquet_spatial_filter_push_down {#input_format_parquet_spatial_filter_push_down}
 
@@ -1120,23 +1058,6 @@ formats échappés/en texte intégral ne sont pas affectés : dans ces formats,
 ## input_format_record_errors_file_path {#input_format_record_errors_file_path}
 
 Chemin du fichier utilisé pour enregistrer les erreurs lors de la lecture de formats textuels (CSV, TSV).
-
-## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant d’ignorer les occurrences répétées d’un champ dans une ligne de données d’entrée au lieu de lever une exception."}]}]} />
-
-Active ou désactive l’omission des occurrences répétées d’un champ au sein d’une même ligne de données d’entrée.
-
-Lorsque ce paramètre est activé, un champ qui apparaît plusieurs fois dans une ligne conserve sa première valeur et ses autres occurrences sont ignorées, au lieu de lever l’exception `Duplicate field found`. L’inférence de schéma infère alors le type de ce champ à partir de sa première valeur.
-
-Formats pris en charge :
-
-* `JSONEachRow` et les formats qui lisent les objets JSON de la même manière (`JSONStringsEachRow`, `JSONObjectEachRow`, les lignes de `JSON`), y compris les champs imbriqués lus avec `input_format_import_nested_json`
-* `BSONEachRow`
-* `TSKV`
-* `Form`
 
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
@@ -1290,30 +1211,6 @@ Pour le format Values : si le champ n’a pas pu être analysé par le parseur 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 Pour le format Values : si le champ n’a pas pu être analysé par le parseur en flux, exécuter le parseur SQL et tenter de l’interpréter comme une expression SQL.
-
-## input_format_vortex_filter_push_down {#input_format_vortex_filter_push_down}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "Nouveau paramètre permettant de pousser les parties traduisibles des conditions WHERE portant sur des colonnes de premier niveau de type entier, à virgule flottante, string\/binaire, `Bool`, `Date`, `Date32` et `DateTime64` jusque dans le parcours du format Vortex, ce qui peut réduire le nombre de lignes décodées ; une condition qui n'est que partiellement traduisible est élargie en une condition qui conserve au moins toutes les lignes correspondantes, et ClickHouse réapplique le filtre complet après le parcours."}]}]} />
-
-Lors de la lecture de fichiers Vortex, pousse les parties traduisibles des conditions WHERE portant sur des colonnes de premier niveau de type entier, à virgule flottante, string/binaire, `Bool`, `Date`, `Date32` et `DateTime64` jusque dans le parcours, afin qu&#39;une requête sélective lise et décode moins de données. Seule la partie traduite de la condition est appliquée lors du parcours : une condition qui n&#39;est que partiellement traduisible est élargie en une condition qui conserve au moins toutes les lignes correspondantes, si bien que des lignes non correspondantes peuvent malgré tout être lues et décodées. ClickHouse réapplique ensuite le filtre complet après le parcours.
-
-## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
-
-<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Nouveau paramètre définissant le nombre maximal de lignes par bloc renvoyé par le lecteur Vortex."}]}]} />
-
-Nombre maximal de lignes par bloc renvoyé par le lecteur Vortex. Le lecteur convertit chaque division du fichier en blocs comptant au plus ce nombre de lignes. Si une colonne lue par la requête est de type `IPv6`, `Int128`, `UInt128`, `Int256` ou `UInt256`, y compris imbriquée dans un autre type, chaque division forme un seul bloc, car le lecteur s&#39;appuie sur l&#39;ensemble des valeurs d&#39;un bloc pour déterminer si les chaînes de caractères correspondent aux octets bruts de ces types ou à du texte.
-
-## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nouveau paramètre permettant de renvoyer les lignes d’un fichier Vortex dans l’ordre du fichier ; par défaut, le fichier est décodé en parallèle et l’ordre des lignes n’est pas garanti."}]}]} />
-
-Renvoie les lignes d’un fichier Vortex dans l’ordre du fichier. Par défaut, les divisions de lignes d’un fichier sont décodées en parallèle (voir `max_parsing_threads`) et renvoyées dès qu’elles sont prêtes : l’ordre des lignes n’est donc pas garanti. Avec ce paramètre, une division lente bloque celles qui la suivent. Déconseillé, car l’ordre des lignes n’est généralement pas garanti et d’autres étapes du pipeline de requête peuvent ne pas le respecter.
 
 ## input_format_with_names_use_header {#input_format_with_names_use_header}
 

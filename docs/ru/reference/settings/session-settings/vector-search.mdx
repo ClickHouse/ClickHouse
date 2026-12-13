@@ -35,19 +35,6 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Умножает количество ближайших соседей, получаемых из индекса векторного сходства, на это число. Применяется только при постфильтрации с другими предикатами или если установлена настройка `vector_search_with_rescoring = 1`. Допустимый диапазон: [1.0, 1000.0]. Значения вне этого диапазона отклоняются.
 
-## vector_search_quantized_codes_with_rescoring {#vector_search_quantized_codes_with_rescoring}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка, позволяющая пропустить пересчёт оценок при векторном поиске по квантованным кодам."}]}]} />
-
-Определяет, выполняет ли ClickHouse пересчёт оценок для строк, найденных векторным поиском по квантованным кодам (см. `vector_search_use_quantized_codes`).
-При пересчёте оценок ClickHouse вычисляет точное расстояние для строк-кандидатов по векторам полной точности.
-Без пересчёта оценок строки упорядочиваются по приблизительному расстоянию, вычисленному по кодам.
-В этом случае векторы полной точности не считываются, если только они не нужны запросу для других целей.
-`L2Distance` или `cosineDistance` в списке выборки возвращают приблизительное расстояние, а `vector_search_index_fetch_multiplier` ни на что не влияет.
-Методы `rabitq` и `turboquant` не позволяют оценить `L2Distance`, а также `cosineDistance` по столбцу типа `Array(UInt8)`: без пересчёта оценок такой запрос генерирует исключение.
-
 ## vector_search_use_quantized_codes {#vector_search_use_quantized_codes}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -56,8 +43,8 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Включает двухэтапный приблизительный векторный поиск без индекса (полный перебор) по столбцу, сжатому с помощью `Quantized`. Если настройка включена, то `ORDER BY L2Distance|cosineDistance(vec, reference) LIMIT k` для столбца, закодированного кодеком `Quantized(...)`, будет:
 
-1. выполнять сканирование и фильтрацию квантованных векторов (на этом этапе получается `k * vector_search_index_fetch_multiplier` результатов), и
-2. повторно оценивать найденные векторы по исходным векторам полной точности (если не задано `vector_search_quantized_codes_with_rescoring = 0`).
+1. выполнять сканирование и фильтрацию квантизованных векторов (на этом этапе получается `k * vector_search_index_fetch_multiplier` результатов), и
+2. повторно оценивать найденные векторы по исходным полноточным векторам.
 
 ## vector_search_with_rescoring {#vector_search_with_rescoring}
 

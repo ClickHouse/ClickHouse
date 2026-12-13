@@ -15,13 +15,6 @@ extern template class NonblockingBoundedQueue<DB::KeeperResponseForSession>;
 namespace DB
 {
 
-enum class PutRequestResult : uint8_t
-{
-    Queued,
-    QueueFull,
-    ShuttingDown,
-};
-
 /// KeeperRequestDispatcher takes client requests from KeeperTCPHandler (or whoever else calls
 /// putRequest), passes them to nuraft leader, detects when they're committed (or failed), and
 /// passes responses back to KeeperTCPHandler (or whoever registers their response callback by
@@ -116,19 +109,13 @@ public:
     /// May block for up to operation_timeout_ms if queue is full.
     bool putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64);
 
-    /// Tries to push the request once, without waiting. Pass `is_retry` when the same request is tried again, because
-    /// its `DispatcherRequestsQueue` span starts at the first try.
-    PutRequestResult tryPutRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry);
-
     void registerSession(int64_t session_id, ZooKeeperResponseCallback callback);
     void finishSession(int64_t session_id);
 
     /// May block for a short time if queue is full.
     void onResponse(KeeperResponseForSession response) noexcept;
 
-    /// Called for every committed request, on every server. dispatcher_server_id is the server whose
-    /// dispatcher produced the request's batch, or -1 if unknown (legacy log entry).
-    void onCommit(const KeeperRequestForSession & request_for_session, int32_t dispatcher_server_id = -1);
+    void onCommit(const KeeperRequestForSession & request_for_session);
 
     /// KeeperRequestDispatcher is in charge of preventing response queue(s) from growing very big and OOMing.
     /// This covers KeeperRequestDispatcher's own responses_queue, and `responses` queues from all KeeperTCPHandler-s.
@@ -337,6 +324,11 @@ private:
     NonblockingBoundedQueue<KeeperRequestForSession> requests_queue;
     std::atomic<int64_t> requests_queue_bytes {};
 
+    /// TODO: Currently responses to all requests are formed on all nodes, and go through this queue
+    ///       and through responseThread and session id lookup on all nodes, and all except one node
+    ///       discard the response. Consider adding server id to the request so that we can tell
+    ///       early that response is not needed. It would also save time in
+    ///       KeeperRequestDispatcher::onCommit, we won't have to check most requests against the queue.
     /// TODO: Maybe we should remove this and pass responses directly to KeeperTCPHandler queues.
     ///       But this intermediate queue may in theory improve performance: it's much cheaper to
     ///       push a batch of responses to this queue than to push individual responses to the
