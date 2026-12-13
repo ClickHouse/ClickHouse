@@ -1102,8 +1102,8 @@ void throwIfTableFunctionCannotBeUsedToCreateTable(const ASTPtr & table_function
     throwIfNestedTableFunctionDependsOnCurrentUserGrants(table_function_ast, context);
 }
 
-/// Like its column types, the structure of an attached table may keep a state version 0.
-ContextPtr getTableFunctionContext(const ASTCreateQuery & create, const ContextPtr & context)
+/// Like its column types, the table function structure and the index expressions of an attached table may keep a state version 0.
+ContextPtr getAttachContext(const ASTCreateQuery & create, const ContextPtr & context)
 {
     if (!create.attach)
         return context;
@@ -1327,7 +1327,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
                 create.as_table_function->ptr(),
-                getTableFunctionContext(create, getContext()),
+                getAttachContext(create, getContext()),
                 isReplayedTableDefinition(mode, create, getContext())))
             getContext()->checkAccess(*access);
 
@@ -1380,12 +1380,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         if (create.columns_list->indices)
         {
+            auto index_context = getAttachContext(create, getContext());
             for (const auto & index : create.columns_list->indices->children)
             {
                 constexpr bool is_implicitly_created = false;
                 constexpr bool escape_index_filenames = true; /// We don't care about this value because it won't be used
                 IndexDescription index_desc = IndexDescription::getIndexFromAST(
-                    index->clone(), properties.columns, is_implicitly_created, escape_index_filenames, getContext(),
+                    index->clone(), properties.columns, is_implicitly_created, escape_index_filenames, index_context,
                     /* validate_expressions = */ is_fresh_definition);
                 if (properties.indices.has(index_desc.name))
                     throw Exception(ErrorCodes::ILLEGAL_INDEX, "Duplicated index name {} is not allowed. Please use a different index name", backQuoteIfNeed(index_desc.name));
@@ -3519,7 +3520,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "SQL SECURITY is not supported for tables created from a table function");
 
         auto table_function_ast = create.as_table_function->ptr();
-        auto table_function_context = getTableFunctionContext(create, getContext());
+        auto table_function_context = getAttachContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
             table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
 
@@ -4812,7 +4813,7 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     /// Required here, not where the table is built: `ON CLUSTER` and `Replicated` databases build it with full access.
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
-                create.as_table_function->ptr(), getTableFunctionContext(create, getContext()),
+                create.as_table_function->ptr(), getAttachContext(create, getContext()),
                 isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext())))
             required_access.push_back(std::move(*access));
 

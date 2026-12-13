@@ -1,6 +1,6 @@
 -- The name of an `AggregateFunction` type does not keep an explicit state version 0 of a function whose default state version
 -- is not 0, so such a type is refused unless `allow_suspicious_aggregate_function_version_0 = 1`. A table that already has one
--- keeps loading, replaying its mutations and restoring.
+-- keeps loading, replaying its mutations and restoring, and so does a stored expression that spells it in a `CAST`.
 
 SET allow_suspicious_variant_types = 1;
 SET allow_suspicious_aggregate_function_version_0 = 0;
@@ -36,6 +36,10 @@ CREATE TABLE tf AS file(currentDatabase() || '_05628.rb', RowBinary, 's Aggregat
 CREATE TABLE tf_default AS file(currentDatabase() || '_05628_default.rb', RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8)) DEFAULT CAST(unhex(''00''), ''AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))'')');
 -- Unlike `file`, `redis` parses its structure along with its other arguments.
 CREATE TABLE tr AS redis('127.0.0.1:1', 'k', 'k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
+CREATE TABLE t_expr (s String, INDEX i arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2)) TYPE minmax, PROJECTION p (SELECT arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2)) AS e, count() GROUP BY e))
+ENGINE = MergeTree PARTITION BY arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2)) ORDER BY arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2));
+INSERT INTO t_expr (s) VALUES (unhex('00'));
+CREATE TABLE t_default (s String, x UInt64 DEFAULT arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2))) ENGINE = Memory;
 BACKUP TABLE t_v0 TO Memory('b_05628') FORMAT Null;
 
 SET allow_suspicious_aggregate_function_version_0 = 0;
@@ -46,12 +50,20 @@ SELECT type FROM system.columns WHERE database = currentDatabase() AND table = '
 DETACH TABLE t_v0;
 ATTACH TABLE t_v0;
 SELECT sumMapMerge(s) FROM t_v0;
+CREATE TABLE t_copy AS t_v0; -- { serverError BAD_ARGUMENTS }
 DETACH TABLE tf;
 ATTACH TABLE tf;
 DETACH TABLE tf_default;
 ATTACH TABLE tf_default;
 DETACH TABLE tr;
 ATTACH TABLE tr;
+DETACH TABLE t_expr;
+ATTACH TABLE t_expr;
+INSERT INTO t_expr (s) VALUES (unhex('00'));
+OPTIMIZE TABLE t_expr FINAL;
+SELECT count() FROM t_expr;
+-- An expression that a query evaluates is checked like the query.
+INSERT INTO t_default (s) VALUES (unhex('00')); -- { serverError BAD_ARGUMENTS }
 -- A full `ATTACH` needs a `UUID` in an `Atomic` database, but not in a `Memory` one.
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_full (s AggregateFunction(sumMap, Array(UInt8), Array(UInt8))) ENGINE = Memory;
@@ -67,3 +79,5 @@ DROP TABLE tf;
 DROP TABLE tf_default;
 DROP TABLE tr;
 DROP TABLE t_v0_restored;
+DROP TABLE t_expr;
+DROP TABLE t_default;
