@@ -179,10 +179,7 @@ static bool mergeTreeReadCanBeCoordinated(const ReadFromMergeTree & read)
     /// the tags travel with the data: https://github.com/ClickHouse/ClickHouse/issues/136090.
     const auto & context = read.getContext();
     if (context->hasQueryContext() && context->getQueryContext()->hasTimeSeriesTagsCollector())
-    {
-        LOG_DEBUG(getLogger("ApplyParallelReplicas"), "Keeping the read of {} local: the query uses time series tags", read.getStorageID().getNameForLogs());
         return false;
-    }
     return true;
 }
 
