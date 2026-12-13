@@ -82,11 +82,21 @@ bool hasQuery(const IAST & ast)
 /// the CTEs a `SELECT` level sees, by name, and if each reads a checked table, `c AS (SELECT ... FROM t)`
 using Ctes = MapWithMemoryTracking<String, bool>;
 
+/// a prefix that ends at a part boundary, ns.t. of ns.t.c with enable_table_namespaces
+bool endsAtPart(const Strings & parts, size_t size)
+{
+    size_t prefix = 0;
+    for (size_t i = 0; i + 1 < parts.size() && prefix < size; ++i)
+        prefix += parts[i].size() + 1;
+    return prefix == size;
+}
+
 /// any_database for v. of an unqualified view, it also follows the database part of a name
 struct Qualifier
 {
     String prefix;
     bool any_database = false;
+    bool with_database = false;
 
     auto operator<=>(const Qualifier &) const = default;
 };
@@ -204,7 +214,7 @@ struct FilterNames
                         bindings.push_back(table->shortName());
                         for (const auto & checked : tables)
                             if (reading && binds(*table, checked))
-                                level.push_back({checked.database_name + "." + checked.table_name + "."});
+                                level.push_back({checked.database_name + "." + checked.table_name + ".", false, true});
                     }
                     /// a parameterized view binds its name like a table
                     else if (const auto * view = node->as<ASTFunction>(); view && !TableFunctionFactory::instance().isTableFunctionName(view->name))
@@ -214,7 +224,7 @@ struct FilterNames
                         if (!view->isCompoundName())
                             bindings.push_back(view->name);
                         if (reading)
-                            level.push_back({view->name + ".", !view->isCompoundName()});
+                            level.push_back({view->name + ".", !view->isCompoundName(), view->isCompoundName()});
                     }
                     for (const auto & name : bindings)
                         if (bound.insert(name).second && reading)
@@ -256,14 +266,14 @@ struct FilterNames
             {
                 Strings candidates{name};
                 Strings stripped_first;
-                for (const auto & [qualifier, any_database] : scope.qualifiers)
+                for (const auto & [qualifier, any_database, with_database] : scope.qualifiers)
                 {
                     const size_t at = !any_database ? 0 : identifier->compound() ? identifier->name_parts.front().size() + 1 : String::npos;
                     if (at == String::npos || name.compare(at, qualifier.size(), qualifier) != 0)
                         continue;
                     candidates.push_back(name.substr(at + qualifier.size()));
                     /// a reader with `analyzer_compatibility_prefer_alias_over_subcolumn` removes a table name or an alias first
-                    if (!any_database && identifier->compound() && qualifier == identifier->name_parts.front() + ".")
+                    if (!any_database && !with_database && endsAtPart(identifier->name_parts, qualifier.size()))
                         stripped_first.push_back(candidates.back());
                 }
                 if (!stripped_first.empty())
@@ -406,7 +416,7 @@ void checkRowPoliciesBeforeAlter(const StoragePtr & table, const ColumnsDescript
                     continue;
                 ParserExpression parser;
                 filter_names.collect(parseQuery(parser, filter, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
-                    {{{candidate.table_name + "."}, {candidate.database_name + "." + candidate.table_name + "."}}, {}});
+                    {{{candidate.table_name + "."}, {candidate.database_name + "." + candidate.table_name + ".", false, true}}, {}});
             }
 
             for (const auto & command : commands)
