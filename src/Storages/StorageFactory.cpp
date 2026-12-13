@@ -30,6 +30,9 @@
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
@@ -141,17 +144,165 @@ enum class ArgumentPosition : uint8_t
     Expression,
 };
 
-/// Why a bare name that no enclosing lambda binds makes `node` non-deterministic: it calls a niladic function such as
-/// `today`, or it is a table on the right side of `IN`. An alias is not resolved, so it does not bind.
-std::optional<String> findNonDeterministicName(
-    const ASTPtr & node, ArgumentPosition position, const NameSet & bound, const ContextPtr & context);
+using Names = UnorderedSetWithMemoryTracking<String>;
 
-std::optional<String> findNonDeterministicNameInExpression(const ASTPtr & value, const NameSet & bound, const ContextPtr & context)
+/// `bound` and the names that the parameters of a lambda with `arguments` bind.
+Names bindLambdaParameters(const ASTs & arguments, Names bound)
+{
+    if (const auto * parameters = arguments[0]->as<ASTFunction>(); parameters && parameters->arguments)
+    {
+        for (const auto & parameter : parameters->arguments->children)
+        {
+            if (const auto * identifier = parameter->as<ASTIdentifier>())
+                bound.insert(identifier->name());
+        }
+    }
+    return bound;
+}
+
+/// The aliases of an expression, which the analyzer resolves before a niladic function or a table, without the ones in a lambda,
+/// which has its own and sees these. An alias that reaches a cycle through the names in alias expressions can be resolved in
+/// another way, so it does not bind a name.
+class ExpressionAliases
+{
+public:
+    ExpressionAliases(const IAST & root, const ExpressionAliases * parent_)
+        : parent(parent_)
+    {
+        collectAliases(root);
+
+        /// An alias binds once every alias that its expressions name binds. A name of an enclosing scope cannot lead back here.
+        UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> named_by;
+        UnorderedMapWithMemoryTracking<String, size_t> unbound_names;
+        VectorWithMemoryTracking<String> to_bind;
+        for (const auto & [alias, nodes] : expressions)
+        {
+            Names names;
+            for (const auto * node : nodes)
+                collectNames(*node, /*bound=*/ {}, names);
+            size_t count = 0;
+            for (const auto & name : names)
+            {
+                if (expressions.contains(name))
+                {
+                    named_by[name].push_back(alias);
+                    ++count;
+                }
+            }
+            unbound_names[alias] = count;
+            if (count == 0)
+                to_bind.push_back(alias);
+        }
+        while (!to_bind.empty())
+        {
+            String alias = std::move(to_bind.back());
+            to_bind.pop_back();
+            for (const auto & user : named_by[alias])
+            {
+                if (--unbound_names[user] == 0)
+                    to_bind.push_back(user);
+            }
+            binding.insert(std::move(alias));
+        }
+    }
+
+    bool isAlias(const String & name) const { return findScope(name) != nullptr; }
+
+    bool binds(const ASTIdentifier & identifier) const
+    {
+        const auto * scope = identifier.compound() ? nullptr : findScope(identifier.name());
+        return scope && scope->binding.contains(identifier.name());
+    }
+
+    /// On the right side of `IN`, an alias of a name is resolved like that name.
+    bool bindsValue(const ASTIdentifier & identifier) const
+    {
+        UnorderedSetWithMemoryTracking<const IAST *> checked;
+        VectorWithMemoryTracking<std::pair<const ExpressionAliases *, const ASTIdentifier *>> to_check{{this, &identifier}};
+        while (!to_check.empty())
+        {
+            auto [from, name] = to_check.back();
+            to_check.pop_back();
+            if (!from->binds(*name))
+                return false;
+            const auto * scope = from->findScope(name->name());
+            for (const auto * node : scope->expressions.at(name->name()))
+            {
+                if (node->as<ASTTableIdentifier>())
+                    return false;
+                const auto * next = node->as<ASTIdentifier>();
+                if (next && checked.insert(node).second)
+                    to_check.emplace_back(scope, next);
+            }
+        }
+        return true;
+    }
+
+private:
+    const ExpressionAliases * parent;
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const IAST *>> expressions;
+    Names binding;
+
+    const ExpressionAliases * findScope(const String & name) const
+    {
+        for (const auto * scope = this; scope; scope = scope->parent)
+        {
+            if (scope->expressions.contains(name))
+                return scope;
+        }
+        return nullptr;
+    }
+
+    void collectAliases(const IAST & node)
+    {
+        if (auto alias = node.tryGetAlias(); !alias.empty())
+            expressions[alias].push_back(&node);
+        if (const auto * function = node.as<ASTFunction>(); function && function->name == "lambda")
+            return;
+        for (const auto & child : node.children)
+            collectAliases(*child);
+    }
+
+    static void collectNames(const IAST & node, const Names & bound, Names & names)
+    {
+        const auto * identifier = node.as<ASTIdentifier>();
+        if (!identifier)
+            identifier = node.as<ASTTableIdentifier>();
+        const auto * function = node.as<ASTFunction>();
+        if (identifier)
+        {
+            const auto & name = identifier->name_parts.empty() ? identifier->name() : identifier->name_parts.front();
+            if (!bound.contains(name))
+                names.insert(name);
+        }
+        else if (function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+        {
+            const ASTs & arguments = function->arguments->children;
+            collectNames(*arguments[1], bindLambdaParameters(arguments, bound), names);
+            return;
+        }
+        else if (function)
+        {
+            names.insert(function->name);
+        }
+
+        for (const auto & child : node.children)
+            collectNames(*child, bound, names);
+    }
+};
+
+/// Why a bare name that neither an enclosing lambda nor an alias binds makes `node` non-deterministic: it calls a niladic
+/// function such as `today`, or it is a table on the right side of `IN`.
+std::optional<String> findNonDeterministicName(
+    const ASTPtr & node, ArgumentPosition position, const Names & bound, const ExpressionAliases * aliases, const ContextPtr & context);
+
+std::optional<String> findNonDeterministicNameInExpression(
+    const ASTPtr & value, const Names & bound, const ExpressionAliases & aliases, const ContextPtr & context)
 {
     const auto * identifier = value->as<ASTIdentifier>();
     if (!identifier)
-        return findNonDeterministicName(value, ArgumentPosition::Expression, bound, context);
-    if (bound.contains(identifier->name()))
+        return findNonDeterministicName(value, ArgumentPosition::Expression, bound, &aliases, context);
+    if (bound.contains(identifier->name()) || aliases.binds(*identifier))
         return {};
 
     const auto resolver = FunctionFactory::instance().tryGet(identifier->name(), context);
@@ -161,7 +312,7 @@ std::optional<String> findNonDeterministicNameInExpression(const ASTPtr & value,
 }
 
 std::optional<String> findNonDeterministicName(
-    const ASTPtr & node, ArgumentPosition position, const NameSet & bound, const ContextPtr & context)
+    const ASTPtr & node, ArgumentPosition position, const Names & bound, const ExpressionAliases * aliases, const ContextPtr & context)
 {
     const auto * function = node->as<ASTFunction>();
     if (!function || !function->arguments)
@@ -170,35 +321,34 @@ std::optional<String> findNonDeterministicName(
     const ASTs & arguments = function->arguments->children;
     if (function->name == "lambda" && arguments.size() == 2)
     {
-        NameSet lambda_bound = bound;
-        if (const auto * parameters = arguments[0]->as<ASTFunction>(); parameters && parameters->arguments)
-        {
-            for (const auto & parameter : parameters->arguments->children)
-            {
-                if (const auto * identifier = parameter->as<ASTIdentifier>())
-                    lambda_bound.insert(identifier->name());
-            }
-        }
-        return findNonDeterministicNameInExpression(arguments[1], lambda_bound, context);
+        const ExpressionAliases lambda_aliases(*arguments[1], aliases);
+        return findNonDeterministicNameInExpression(arguments[1], bindLambdaParameters(arguments, bound), lambda_aliases, context);
     }
 
     if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2)
     {
         const auto * set = arguments[1]->as<ASTIdentifier>();
-        if ((set && !bound.contains(set->name())) || arguments[1]->as<ASTTableIdentifier>())
+        if ((set && !bound.contains(set->name()) && !(aliases && aliases->bindsValue(*set))) || arguments[1]->as<ASTTableIdentifier>())
             return "reads a table with IN";
     }
 
     const auto properties = tryGetFunctionProperties(function->name, context);
-    const bool reads_names = !properties
-        || (properties->name == "equals" && position != ArgumentPosition::Expression)
-        || (position == ArgumentPosition::Engine && (properties->name == "tuple" || properties->name == "array"));
-    const auto arguments_position = properties ? ArgumentPosition::Expression : ArgumentPosition::UnknownFunction;
+    /// The arguments of a lambda called by its alias are expressions.
+    const bool is_known = properties || (aliases && aliases->isAlias(function->name));
+    const bool reads_names = !is_known
+        || (properties && properties->name == "equals" && position != ArgumentPosition::Expression)
+        || (properties && position == ArgumentPosition::Engine && (properties->name == "tuple" || properties->name == "array"));
+    const auto arguments_position = is_known ? ArgumentPosition::Expression : ArgumentPosition::UnknownFunction;
+
+    /// The outermost known function is evaluated as one expression, with its own aliases.
+    std::optional<ExpressionAliases> expression_aliases;
+    if (!reads_names && !aliases)
+        aliases = &expression_aliases.emplace(*node, nullptr);
 
     for (const auto & argument : arguments)
     {
-        auto found = reads_names ? findNonDeterministicName(argument, arguments_position, bound, context)
-                                 : findNonDeterministicNameInExpression(argument, bound, context);
+        auto found = reads_names ? findNonDeterministicName(argument, arguments_position, bound, /*aliases=*/ nullptr, context)
+                                 : findNonDeterministicNameInExpression(argument, bound, *aliases, context);
         if (found)
             return found;
     }
@@ -230,7 +380,7 @@ void checkEngineArgumentsAreDeterministic(
         NonDeterministicArgumentMatcher::Data data{.context = context, .reason = {}};
         ConstInDepthNodeVisitor<NonDeterministicArgumentMatcher, true>(data).visit(argument);
         if (!data.reason)
-            data.reason = findNonDeterministicName(argument, ArgumentPosition::Engine, /*bound=*/ {}, context);
+            data.reason = findNonDeterministicName(argument, ArgumentPosition::Engine, /*bound=*/ {}, /*aliases=*/ nullptr, context);
         /// The argument itself is not in the message: it can hold a secret.
         if (data.reason)
             throw Exception(

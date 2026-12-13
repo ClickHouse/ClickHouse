@@ -15,6 +15,9 @@ CREATE TABLE t_niladic_alias (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/'
 CREATE TABLE t_niladic_lambda_body (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(x -> today, [1]))), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_niladic_lambda_comparison (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(x -> today = toDate('2000-01-01'), [1]))), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_niladic_nested_comparison (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((today = toDate('2000-01-01')) = 0)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_alias_cycle (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(((today AS a), (a AS today)))), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_lambda_alias (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((arrayMap(x -> (toDate('2000-01-01') AS today), [1]), today))), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_niladic_lambda_call (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((arrayMap((x -> x) AS g, [1]), g(today)))), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_subquery (x UInt8) ENGINE = URL((SELECT 'http://127.0.0.1:1/a.csv'), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_subquery_nested (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', (SELECT 'a.csv')), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_set (x UInt8) ENGINE = Set;
@@ -43,14 +46,21 @@ CREATE TABLE t_executable (x UInt8) ENGINE = Executable('no_such_script.py', Tab
 CREATE TABLE t_mysql (x UInt8) ENGINE = MySQL('127.0.0.1:1', 'db', (SELECT x FROM t WHERE d < now()), 'user', 'password');
 CREATE TABLE t_in_literal (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(1 IN (1, 2))), CSV);
 
--- Allowed: a name that is also a niladic function or a table, as a whole argument, a key, a column of a tuple or a lambda
--- argument, and in the key expressions of the deprecated MergeTree syntax.
+-- Allowed: a name that is also a niladic function or a table, as a whole argument, a key, a column of a tuple, a lambda
+-- argument or an alias, and in the key expressions of the deprecated MergeTree syntax.
 CREATE TABLE t_join (user String, x UInt64) ENGINE = Join(ANY, LEFT, user);
 CREATE TABLE t_summing (k UInt8, user UInt64, x UInt64) ENGINE = SummingMergeTree((user, x)) ORDER BY k;
 CREATE TABLE t_remote_nc_user (x UInt8) ENGINE = Remote(remote2, user = 'default');
 CREATE TABLE t_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today + 1, [1]))), CSV);
 CREATE TABLE t_lambda_body (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(today -> today, [1]))), CSV);
 CREATE TABLE t_in_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(t_set -> 1 IN t_set, [[1, 2]]))), CSV);
+CREATE TABLE t_alias (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((toDate('2000-01-01') AS today) = today)), CSV);
+CREATE TABLE t_alias_in (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(([1, 2] AS t_set, 1 IN t_set))), CSV);
+CREATE TABLE t_alias_in_chain (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(([1, 2] AS a, a AS t_set, 1 IN t_set))), CSV);
+CREATE TABLE t_alias_chain (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(((1 AS a), (a + 1 AS today), today))), CSV);
+CREATE TABLE t_alias_lambda_argument (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(((arrayMap(today -> today, [1]) AS a), (a AS today), today))), CSV);
+CREATE TABLE t_alias_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(x -> ((toDate('2000-01-01') AS today) = today), [1]))), CSV);
+CREATE TABLE t_alias_outer (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(((toDate('2000-01-01') AS today), arrayMap(x -> today, [1])))), CSV);
 SET allow_deprecated_syntax_for_merge_tree = 1;
 CREATE TABLE t_deprecated_syntax (d Date, user UInt64) ENGINE = MergeTree(d, intHash32(user), (d, intHash32(user)), 8192);
 SET allow_deprecated_syntax_for_merge_tree = 0;
