@@ -85,7 +85,7 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
     , nested_context(makeNestedTableContext(context_->getGlobalContext()))
     , nested_table_id(StorageID(table_id_.database_name, getNestedTableName()))
     , remote_table_name(remote_table_name_)
-    , is_attach(mode >= LoadingStrictnessLevel::ATTACH)
+    , is_attach(expectsExistingState(mode))
 {
     if (table_id_.uuid == UUIDHelpers::Nil)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MaterializedPostgreSQL is allowed only for Atomic database");
@@ -152,8 +152,8 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
 VirtualColumnsDescription StorageMaterializedPostgreSQL::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_sign", std::make_shared<DataTypeInt8>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_version", std::make_shared<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_sign", make_intrusive<DataTypeInt8>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_version", make_intrusive<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
     return desc;
 }
 
@@ -258,11 +258,17 @@ void StorageMaterializedPostgreSQL::set(StoragePtr nested_storage)
 
 void StorageMaterializedPostgreSQL::shutdown(bool)
 {
-    if (replication_handler)
-        replication_handler->shutdown();
+    stopBackgroundWrites();
     auto nested = tryGetNested();
     if (nested)
         nested->shutdown();
+}
+
+void StorageMaterializedPostgreSQL::stopBackgroundWrites()
+{
+    std::lock_guard lock(replication_handler_mutex);
+    if (replication_handler)
+        replication_handler->shutdown();
 }
 
 
@@ -273,8 +279,11 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
     if (is_materialized_postgresql_database)
         return;
 
-    replication_handler->shutdownFinal();
-    replication_handler.reset();
+    {
+        std::lock_guard lock(replication_handler_mutex);
+        replication_handler->shutdownFinal();
+        replication_handler.reset();
+    }
 
     auto nested_table = tryGetNested() != nullptr;
     if (nested_table)
@@ -343,6 +352,21 @@ bool StorageMaterializedPostgreSQL::supportsOptimizationToSubcolumns() const
 {
     if (auto nested = tryGetNested())
         return nested->supportsOptimizationToSubcolumns();
+    return false;
+}
+
+
+bool StorageMaterializedPostgreSQL::supportsSubcolumnOptimizationWithFinal() const
+{
+    if (auto nested = tryGetNested())
+        return nested->supportsSubcolumnOptimizationWithFinal();
+    return false;
+}
+
+bool StorageMaterializedPostgreSQL::hasBucketedMapSerialization() const
+{
+    if (auto nested = tryGetNested())
+        return nested->hasBucketedMapSerialization();
     return false;
 }
 
@@ -663,8 +687,8 @@ ASTPtr StorageMaterializedPostgreSQL::getCreateNestedTableQuery(
     }
 
     /// Add columns _sign and _version, so that they can be accessed from nested ReplacingMergeTree table if needed.
-    ordinary_columns_and_types.push_back({"_sign", std::make_shared<DataTypeInt8>()});
-    ordinary_columns_and_types.push_back({"_version", std::make_shared<DataTypeUInt64>()});
+    ordinary_columns_and_types.push_back({"_sign", make_intrusive<DataTypeInt8>()});
+    ordinary_columns_and_types.push_back({"_version", make_intrusive<DataTypeUInt64>()});
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(ordinary_columns_and_types));
@@ -702,10 +726,14 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         metadata.setConstraints(args.constraints);
         metadata.setComment(args.comment);
 
-        if (args.mode <= LoadingStrictnessLevel::CREATE
+        if (isFreshDefinition(args.mode)
             && !args.getLocalContext()->getSettingsRef()[Setting::enable_materialized_postgresql_table])
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaterializedPostgreSQL is an experimental table engine."
                                 " You can enable it with the `enable_materialized_postgresql_table` setting");
+
+        /// Checked before the storage is constructed: the constructor starts replication, which creates the publication
+        /// and the replication slot in PostgreSQL and the nested table, and a rejected `CREATE` would not remove them.
+        throwIfUnreplicatedTableDataNotAllowed(args);
 
         if (!args.storage_def->order_by && args.storage_def->primary_key)
             args.storage_def->set(args.storage_def->order_by, args.storage_def->primary_key->clone());
@@ -720,7 +748,9 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
 
         /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
         /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
-        auto configuration = StoragePostgreSQL::getConfiguration(args.engine_args, args.getContext(), /*storage_settings=*/ nullptr);
+        auto configuration = StoragePostgreSQL::getConfiguration(
+            args.engine_args, args.getContext(), /*storage_settings=*/ nullptr,
+            globCaller("Table engine 'MaterializedPostgreSQL'"));
 
         /// A named collection may specify the endpoint as `addresses_expr`, which fills only
         /// `configuration.addresses` and leaves `host` / `port` empty, while the connection string
@@ -772,7 +802,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         /// For the table engine the user declares the column types explicitly, so this setting cannot
         /// affect anything (it would be a silent no-op). It is only meaningful for the database engine,
         /// where the nested table structure is derived from PostgreSQL.
-        if (args.mode <= LoadingStrictnessLevel::CREATE
+        if (isFreshDefinition(args.mode)
             && (*postgresql_replication_settings)[MaterializedPostgreSQLSetting::materialized_postgresql_use_extended_date_and_time_types].isChanged())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Setting `materialized_postgresql_use_extended_date_and_time_types` is not applicable to the "
@@ -794,13 +824,11 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
             .supports_settings = true,
             .supports_sort_order = true,
             .source_access_type = AccessTypeObjects::Source::POSTGRES,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = MaterializedPostgreSQLSettings::hasBuiltin,
         },
         Documentation{
             .description = R"DOCS_MD(
-import ExperimentalBadge from '@theme/badges/ExperimentalBadge';
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # MaterializedPostgreSQL table engine
 
 <ExperimentalBadge/>
@@ -840,7 +868,7 @@ PRIMARY KEY key;
 
 ## TLS/SSL {#tls-ssl}
 
-TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named collection](/operations/named-collections) or as trailing key-value arguments of the engine: `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`; when unset, the `libpq` default of `prefer` applies), and the certificates and the key in one of two forms. `sslrootcert` (CA certificate), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files, accepted only from a named collection defined in the server configuration file. `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead, can be specified from SQL, and are masked in logs and `SHOW` queries like a password.
+TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named collection](/concepts/features/configuration/server-config/named-collections) or as trailing key-value arguments of the engine: `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`; when unset, the `libpq` default of `prefer` applies), and the certificates and the key in one of two forms. `sslrootcert` (CA certificate), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files, accepted only from a named collection defined in the server configuration file. `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead, can be specified from SQL, and are masked in logs and `SHOW` queries like a password. Unless both a client certificate (`sslcert` or `sslcert_pem`) and a client key (`sslkey` or `sslkey_pem`) are configured, ClickHouse sends `sslcertmode=disable`, so `libpq` does not authenticate with the service account's ambient default certificate or key (`~/.postgresql/postgresql.{crt,key}`).
 
 ```sql
 CREATE TABLE postgresql_db.postgresql_replica (key UInt64, value UInt64)

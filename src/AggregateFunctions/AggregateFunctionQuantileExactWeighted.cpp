@@ -7,7 +7,9 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/NaNUtils.h>
 
+#include <limits>
 #include <numeric>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -20,6 +22,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NOT_IMPLEMENTED;
+    extern const int ARGUMENT_OUT_OF_BOUND;
 }
 
 namespace
@@ -58,26 +61,44 @@ struct QuantileExactWeighted
             ++map[x];
     }
 
+    /// The weight is the number of occurrences of a value, so a sum that does not fit `Weight` cannot be represented.
+    static Weight addWeights(Weight lhs, Weight rhs)
+    {
+        Weight sum = 0;
+        if (common::addOverflow(lhs, rhs, sum))
+            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The sum of weights in an exact weighted quantile does not fit UInt64");
+        return sum;
+    }
+
     void add(const Value & x, Weight weight)
     {
         if constexpr (!interpolated)
         {
             /// Keep compatibility for function quantilesExactWeighted.
             if (!isNaN(x))
-                map[x] += weight;
+            {
+                auto & value_weight = map[x];
+                value_weight = addWeights(value_weight, weight);
+            }
         }
         else
         {
             /// Ignore values with zero weight in function quantilesExactWeightedInterpolated.
             if (!isNaN(x) && weight)
-                map[x] += weight;
+            {
+                auto & value_weight = map[x];
+                value_weight = addWeights(value_weight, weight);
+            }
         }
     }
 
     void merge(const QuantileExactWeighted & rhs)
     {
         for (const auto & pair : rhs.map)
-            map[pair.getKey()] += pair.getMapped();
+        {
+            auto & value_weight = map[pair.getKey()];
+            value_weight = addWeights(value_weight, pair.getMapped());
+        }
     }
 
     void serialize(WriteBuffer & buf) const
@@ -91,12 +112,17 @@ struct QuantileExactWeighted
         while (reader.next())
         {
             const auto & pair = reader.get();
+            /// `add` ignores values with zero weight in `quantilesExactWeightedInterpolated`, so a state that
+            /// holds them was not produced by it; skip them so that a state of only zero weights is empty.
+            if constexpr (interpolated)
+                if (!pair.second)
+                    continue;
             map[pair.first] = pair.second;
         }
     }
 
     /// Get the value of the `level` quantile. The level must be between 0 and 1.
-    Value get(Float64 level) const
+    [[nodiscard]] Value get(Float64 level) const
     {
         if constexpr (interpolated)
             return getInterpolatedImpl(level);
@@ -114,7 +140,7 @@ struct QuantileExactWeighted
             getManyImpl(levels, indices, num_levels, result);
     }
 
-    Float64 getFloat(Float64 level) const
+    [[nodiscard]] Float64 getFloat(Float64 level) const
     {
         if constexpr (interpolated)
             return getFloatInterpolatedImpl(level);
@@ -132,7 +158,7 @@ struct QuantileExactWeighted
 
 private:
     /// get implementation without interpolation
-    Value getImpl(Float64 level) const
+    [[nodiscard]] Value getImpl(Float64 level) const
     requires(!interpolated)
     {
         size_t size = map.size();
@@ -245,7 +271,7 @@ private:
     }
 
     /// getFloat implementation without interpolation
-    Float64 getFloatImpl(Float64) const
+    [[nodiscard]] Float64 getFloatImpl(Float64) const
     requires(!interpolated)
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method getFloat is not implemented for QuantileExact");
@@ -259,7 +285,7 @@ private:
     }
 
     /// get implementation with interpolation
-    Value getInterpolatedImpl(Float64 level) const
+    [[nodiscard]] Value getInterpolatedImpl(Float64 level) const
     requires interpolated
     {
         size_t size = map.size();
@@ -316,12 +342,14 @@ private:
         }
 
         ::sort(array, array + size, [](const Pair & a, const Pair & b) { return a.first < b.first; });
-        std::partial_sum(array, array + size, array, [](const Pair & acc, const Pair & p) { return Pair(p.first, acc.second + p.second); });
+        std::partial_sum(array, array + size, array,
+            [](const Pair & acc, const Pair & p) { return Pair(p.first, addWeights(acc.second, p.second)); });
+        /// `add` and `deserialize` keep only positive weights, so the total weight is at least 1.
         return array[size - 1].second - 1;
     }
 
     /// getFloat implementation with interpolation
-    Float64 getFloatInterpolatedImpl(Float64 level) const
+    [[nodiscard]] Float64 getFloatInterpolatedImpl(Float64 level) const
     requires interpolated
     {
         size_t size = map.size();
@@ -363,7 +391,7 @@ private:
         }
     }
 
-    UnderlyingType getNativeInterpolatedImpl(Float64 level) const
+    [[nodiscard]] UnderlyingType getNativeInterpolatedImpl(Float64 level) const
     requires interpolated
     {
         size_t size = map.size();
@@ -400,17 +428,27 @@ private:
         Float64 higher_coef;
     };
 
-    /// The `Float64 -> size_t` position casts below are undefined for a weight sum near
-    /// `UInt64::max`.
-    InterpolationEndpoints NO_SANITIZE_UNDEFINED
-    interpolationEndpoints(const Pair * array, size_t size, Float64 position) const
+    /// A rank as `size_t`, saturated: a weight sum near the maximum of `UInt64` rounds up to 2^64 as `Float64`, which a
+    /// plain conversion cannot represent.
+    static size_t rankFromPosition(Float64 position)
+    {
+        if (!(position > 0))
+            return 0;
+        if (position >= static_cast<Float64>(std::numeric_limits<size_t>::max()))
+            return std::numeric_limits<size_t>::max();
+        return static_cast<size_t>(position);
+    }
+
+    [[nodiscard]] InterpolationEndpoints interpolationEndpoints(const Pair * array, size_t size, Float64 position) const
     requires interpolated
     {
-        size_t lower = static_cast<size_t>(std::floor(position));
-        size_t higher = static_cast<size_t>(std::ceil(position));
+        size_t lower = rankFromPosition(std::floor(position));
+        size_t higher = rankFromPosition(std::ceil(position));
 
-        const auto * lower_it = std::lower_bound(array, array + size, lower + 1, [](const Pair & a, size_t b) { return a.second < b; });
-        const auto * higher_it = std::lower_bound(array, array + size, higher + 1, [](const Pair & a, size_t b) { return a.second < b; });
+        /// The first cumulative weight above the rank, as `a.second < rank + 1` without the addition, which wraps for the
+        /// maximum rank.
+        const auto * lower_it = std::lower_bound(array, array + size, lower, [](const Pair & a, size_t b) { return a.second <= b; });
+        const auto * higher_it = std::lower_bound(array, array + size, higher, [](const Pair & a, size_t b) { return a.second <= b; });
         if (lower_it == array + size)
             lower_it = array + size - 1;
         if (higher_it == array + size)
@@ -459,7 +497,7 @@ private:
 
 
 template <typename Value, bool return_float, bool interpolated>
-using FuncQuantileExactWeighted = AggregateFunctionQuantile<
+using FuncQuantileExactWeighted = AggregateFunctionQuantileCreator<
     Value,
     QuantileExactWeighted<Value, interpolated>,
     std::conditional_t<interpolated, NameQuantileExactWeightedInterpolated, NameQuantileExactWeighted>,
@@ -468,7 +506,7 @@ using FuncQuantileExactWeighted = AggregateFunctionQuantile<
     false,
     false>;
 template <typename Value, bool return_float, bool interpolated>
-using FuncQuantilesExactWeighted = AggregateFunctionQuantile<
+using FuncQuantilesExactWeighted = AggregateFunctionQuantileCreator<
     Value,
     QuantileExactWeighted<Value, interpolated>,
     std::conditional_t<interpolated, NameQuantilesExactWeightedInterpolated, NameQuantilesExactWeighted>,
@@ -489,22 +527,25 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
 
 #define DISPATCH(TYPE) \
     if (which.idx == TypeIndex::TYPE) \
-        return std::make_shared<Function<TYPE, interpolated, interpolated>>(argument_types, params);
+        return Function<TYPE, interpolated, interpolated>::create(argument_types, params);
     FOR_BASIC_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
-    if (which.idx == TypeIndex::Date) return std::make_shared<Function<DataTypeDate::FieldType, false, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::DateTime) return std::make_shared<Function<DataTypeDateTime::FieldType, false, interpolated>>(argument_types, params);
+    if (which.idx == TypeIndex::Date) return Function<DataTypeDate::FieldType, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::DateTime) return Function<DataTypeDateTime::FieldType, false, interpolated>::create(argument_types, params);
 
-    if (which.idx == TypeIndex::Decimal32) return std::make_shared<Function<Decimal32, false, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::Decimal64) return std::make_shared<Function<Decimal64, false, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::Decimal128) return std::make_shared<Function<Decimal128, false, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::Decimal256) return std::make_shared<Function<Decimal256, false, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::DateTime64) return std::make_shared<Function<DateTime64, false, interpolated>>(argument_types, params);
+    if (which.idx == TypeIndex::Decimal32) return Function<Decimal32, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal64) return Function<Decimal64, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal128) return Function<Decimal128, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal256) return Function<Decimal256, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal512) return Function<Decimal512, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::DateTime64) return Function<DateTime64, false, interpolated>::create(argument_types, params);
 
-    if (which.idx == TypeIndex::Int128) return std::make_shared<Function<Int128, interpolated, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::UInt128) return std::make_shared<Function<UInt128, interpolated, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::Int256) return std::make_shared<Function<Int256, interpolated, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::UInt256) return std::make_shared<Function<UInt256, interpolated, interpolated>>(argument_types, params);
+    if (which.idx == TypeIndex::Int128) return Function<Int128, interpolated, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt128) return Function<UInt128, interpolated, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::Int256) return Function<Int256, interpolated, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt256) return Function<UInt256, interpolated, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::Int512) return Function<Int512, interpolated, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt512) return Function<UInt512, interpolated, interpolated>::create(argument_types, params);
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",
                     argument_type->getName(), name);
@@ -516,7 +557,7 @@ void registerAggregateFunctionsQuantileExactWeighted(AggregateFunctionFactory & 
 void registerAggregateFunctionsQuantileExactWeighted(AggregateFunctionFactory & factory)
 {
     /// For aggregate functions returning array we cannot return NULL on empty set.
-    AggregateFunctionProperties properties = { .returns_default_when_only_null = true };
+    AggregateFunctionProperties properties = { .returns_default_when_only_null = true, .variant_arguments_conversion = VariantArgumentsConversion::All};
 
     FunctionDocumentation::Description description = R"(
 Exactly computes the [quantile](https://en.wikipedia.org/wiki/Quantile) of a numeric data sequence, taking into account the weight of each element.
@@ -570,7 +611,7 @@ SELECT quantileExactWeighted(n, val) FROM t;
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction(NameQuantileExactWeighted::name, {createAggregateFunctionQuantile<FuncQuantileExactWeighted, false>, documentation});
+    factory.registerFunction(NameQuantileExactWeighted::name, {createAggregateFunctionQuantile<FuncQuantileExactWeighted, false>, documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
 
     FunctionDocumentation::Description description_quantiles = R"(
 Exactly computes multiple [quantiles](https://en.wikipedia.org/wiki/Quantile) of a numeric data sequence at different levels simultaneously, taking into account the weight of each element.
@@ -669,7 +710,7 @@ FROM numbers(9)
     FunctionDocumentation::Category category_interpolated = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_interpolated = {description_interpolated, syntax_interpolated, arguments_interpolated, parameters_interpolated, returned_value_interpolated, examples_interpolated, introduced_in_interpolated, category_interpolated};
 
-    factory.registerFunction(NameQuantileExactWeightedInterpolated::name, {createAggregateFunctionQuantile<FuncQuantileExactWeighted, true>, documentation_interpolated});
+    factory.registerFunction(NameQuantileExactWeightedInterpolated::name, {createAggregateFunctionQuantile<FuncQuantileExactWeighted, true>, documentation_interpolated, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
     FunctionDocumentation::Description description_quantiles_interpolated = R"(
 Computes multiple [quantiles](https://en.wikipedia.org/wiki/Quantile) of a numeric data sequence using linear interpolation at different levels simultaneously, taking into account the weight of each element.
 

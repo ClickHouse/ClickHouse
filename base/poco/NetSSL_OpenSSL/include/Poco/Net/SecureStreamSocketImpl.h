@@ -40,6 +40,9 @@ namespace Net
         SecureStreamSocketImpl(StreamSocketImpl * pStreamSocket, Context::Ptr pContext);
         /// Creates the SecureStreamSocketImpl.
 
+        SecureStreamSocketImpl(Poco::AutoPtr<StreamSocketImpl> pStreamSocket, Context::Ptr pContext);
+        /// Creates the SecureStreamSocketImpl.
+
         void setSendTimeout(const Poco::Timespan & timeout);
         void setReceiveTimeout(const Poco::Timespan & timeout);
 
@@ -114,6 +117,13 @@ namespace Net
         ///
         /// Returns the number of bytes received.
 
+        [[nodiscard]] int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        [[nodiscard]] int sendNow(const void * buffer, int length);
+        [[nodiscard]] int receiveNow(void * buffer, int length);
+        [[noreturn]] void throwHeldSendError();
+        [[nodiscard]] Poco::UInt64 bytesSentNow() const;
+        /// The non-blocking calls of `SocketImpl` for the TLS stream.
+
         int sendTo(const void * buffer, int length, const SocketAddress & address, int flags = 0);
         /// Not supported by a SecureStreamSocket.
         ///
@@ -165,6 +175,11 @@ namespace Net
 
         const std::string & getPeerHostName() const;
         /// Returns the peer host name.
+
+        std::string getServerNameIndication() const;
+        /// Returns the host name of the Server Name Indication (SNI) extension of this connection:
+        /// on a server-side socket, the name that the client asked for, or an empty string if it
+        /// sent none or the SSL handshake has not been performed yet.
 
         bool havePeerCertificate() const;
         /// Returns true iff the peer has presented a
@@ -293,6 +308,12 @@ namespace Net
     inline void SecureStreamSocketImpl::setPeerHostName(const std::string & peerHostName)
     {
         _impl.setPeerHostName(peerHostName);
+    }
+
+
+    inline std::string SecureStreamSocketImpl::getServerNameIndication() const
+    {
+        return _impl.getServerNameIndication();
     }
 
 

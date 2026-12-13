@@ -8,6 +8,7 @@
 #include <Common/TransactionID.h>
 #include <Common/ZooKeeper/IKeeper.h>
 
+#include <condition_variable>
 #include <cstdint>
 #include <list>
 #include <shared_mutex>
@@ -111,17 +112,18 @@ public:
 
     static void addNewPart(const StoragePtr & storage, const DataPartPtr & new_part, MergeTreeTransaction * txn);
 
-    /// When `txn` is null the part is not removed right away: it is only locked into
-    /// `removal_locks`, and the caller stamps the whole batch with `NonTransactionalRemovalLocks::store`.
+    /// With a null `txn` and a `removal_locks` batch, the part is not removed right away: it is only
+    /// locked into the batch, and the caller stamps the whole batch with
+    /// `NonTransactionalRemovalLocks::store`. Pass no batch to remove it inline, as before.
     static void removeOldPart(
         const StoragePtr & storage, const DataPartPtr & part_to_remove, MergeTreeTransaction * txn,
-        LockKind kind, NonTransactionalRemovalLocks & removal_locks);
+        LockKind kind, NonTransactionalRemovalLocks * removal_locks = nullptr);
 
-    /// Same deferral as `removeOldPart` above: with a null `txn` the covered parts are only locked
-    /// into `removal_locks`.
+    /// Same deferral as `removeOldPart` above: with a null `txn` and a batch, the covered parts are
+    /// only locked into it.
     static void addNewPartAndRemoveCovered(
         const StoragePtr & storage, const DataPartPtr & new_part, const DataPartsVector & covered_parts,
-        MergeTreeTransaction * txn, LockKind kind, NonTransactionalRemovalLocks & removal_locks);
+        MergeTreeTransaction * txn, LockKind kind, NonTransactionalRemovalLocks * removal_locks = nullptr);
 
     bool isReadOnly() const;
 
@@ -131,8 +133,15 @@ public:
 
     Float64 elapsedSeconds() const { return elapsed.elapsedSeconds(); }
 
-    /// Waits for transaction state to become not equal to the state corresponding to current_state_csn
-    bool waitStateChange(CSN current_state_csn) const;
+    enum class StateWaitResult : uint8_t
+    {
+        Changed,
+        QueryCancelled,
+        ShuttingDown,
+    };
+
+    /// Waits for a lost-reply commit to resolve: CommittingCSN -> csn, or CommittingCSN -> UnknownCSN -> RolledBackCSN.
+    StateWaitResult waitForCommitOutcome() const;
 
     CSN getCSN() const { return csn; }
 
@@ -195,6 +204,11 @@ private:
 
     void checkIsNotCancelled() const;
 
+    StateWaitResult waitStateChange(CSN current_state_csn) const;
+
+    /// Must follow every change of `csn`.
+    void notifyStateChange() const;
+
     mutable std::mutex mutex;
     Stopwatch elapsed;
 
@@ -230,6 +244,8 @@ private:
     Coordination::Requests requests_on_rollback TSA_GUARDED_BY(mutex);
 
     std::atomic<CSN> csn;
+    mutable std::mutex state_change_mutex;
+    mutable std::condition_variable state_change_cv;
 
     /// Counter for `allocateJobId`. Each background operation of this transaction (a merge/mutation
     /// of its own uncommitted parts) takes the next value, so their locks and marker get distinct job

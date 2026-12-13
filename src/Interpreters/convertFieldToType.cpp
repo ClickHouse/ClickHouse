@@ -17,7 +17,9 @@
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeQBit.h>
@@ -92,6 +94,14 @@ Field convertNumericTypeImpl(const Field & from, bool strict, bool convert_inexa
     /// `values('x BFloat16', 0.1)` rounds to the nearest `BFloat16` like `CAST`, rather than being rejected).
     const bool exact = strict || !convert_inexact_floats || !is_floating_point<To>;
 
+    /// A `NaN` or infinity is not representable in an integer type, and `accurate::convertNumeric` would cast a
+    /// `NaN` before noticing (undefined behavior). The same guard as in the accurate `CAST` (`convertNumericGeneral`).
+    if constexpr (is_floating_point<From> && !is_floating_point<To>)
+    {
+        if (!isFinite(from.safeGet<From>()))
+            return {};
+    }
+
     const bool converted = exact
         ? accurate::convertNumeric<From, To, true>(from.safeGet<From>(), result)
         : accurate::convertNumeric<From, To, false>(from.safeGet<From>(), result);
@@ -118,6 +128,10 @@ Field convertNumericType(const Field & from, const IDataType & type, bool strict
         return convertNumericTypeImpl<UInt256, To>(from, strict, convert_inexact_floats);
     if (from.getType() == Field::Types::Int256)
         return convertNumericTypeImpl<Int256, To>(from, strict, convert_inexact_floats);
+    if (from.getType() == Field::Types::UInt512)
+        return convertNumericTypeImpl<UInt512, To>(from, strict, convert_inexact_floats);
+    if (from.getType() == Field::Types::Int512)
+        return convertNumericTypeImpl<Int512, To>(from, strict, convert_inexact_floats);
 
     throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch in IN or VALUES section. Expected: {}. Got: {}",
         type.getName(), from.getType());
@@ -145,10 +159,15 @@ Field convertStringToDecimalType(const Field & from, const DataTypeDecimal<T> & 
 }
 
 template <typename From, typename T>
-Field convertDecimalToDecimalType(const Field & from, const DataTypeDecimal<T> & type)
+Field convertDecimalToDecimalType(const Field & from, const DataTypeDecimal<T> & type, bool strict)
 {
     auto field = from.safeGet<DecimalField<From>>();
-    T value = convertDecimals<DataTypeDecimal<From>, DataTypeDecimal<T>>(field.getValue(), field.getScale(), type.getScale());
+    T value{};
+    if (!strict)
+        value = convertDecimals<DataTypeDecimal<From>, DataTypeDecimal<T>>(field.getValue(), field.getScale(), type.getScale());
+    /// Does not fit `type`, so it equals none of its values.
+    else if (!tryConvertDecimals<DataTypeDecimal<From>, DataTypeDecimal<T>>(field.getValue(), field.getScale(), type.getScale(), value))
+        return {};
     return DecimalField<T>(value, type.getScale());
 }
 
@@ -159,8 +178,6 @@ Field convertFloatToDecimalType(const Field & from, const DataTypeDecimal<T> & t
     if (!type.canStoreWhole(value))
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Number is too big to place in {}", type.getName());
 
-    //String sValue = convertFieldToString(from);
-    //int fromScale = sValue.length()- sValue.find('.') - 1;
     UInt32 scale = type.getScale();
 
     auto scaled_value = convertToDecimal<DataTypeNumber<From>, DataTypeDecimal<T>>(value, scale);
@@ -199,16 +216,22 @@ Field convertDecimalType(const Field & from, const To & type, bool strict)
         result = convertIntToDecimalType<UInt256>(from, type);
     else if (from.getType() == Field::Types::Int256)
         result = convertIntToDecimalType<Int256>(from, type);
+    else if (from.getType() == Field::Types::UInt512)
+        result = convertIntToDecimalType<UInt512>(from, type);
+    else if (from.getType() == Field::Types::Int512)
+        result = convertIntToDecimalType<Int512>(from, type);
     else if (from.getType() == Field::Types::String)
         result = convertStringToDecimalType(from, type);
     else if (from.getType() == Field::Types::Decimal32)
-        result = convertDecimalToDecimalType<Decimal32>(from, type);
+        result = convertDecimalToDecimalType<Decimal32>(from, type, strict);
     else if (from.getType() == Field::Types::Decimal64)
-        result = convertDecimalToDecimalType<Decimal64>(from, type);
+        result = convertDecimalToDecimalType<Decimal64>(from, type, strict);
     else if (from.getType() == Field::Types::Decimal128)
-        result = convertDecimalToDecimalType<Decimal128>(from, type);
+        result = convertDecimalToDecimalType<Decimal128>(from, type, strict);
     else if (from.getType() == Field::Types::Decimal256)
-        result = convertDecimalToDecimalType<Decimal256>(from, type);
+        result = convertDecimalToDecimalType<Decimal256>(from, type, strict);
+    else if (from.getType() == Field::Types::Decimal512)
+        result = convertDecimalToDecimalType<Decimal512>(from, type, strict);
     else if (from.getType() == Field::Types::Float64)
         result = convertFloatToDecimalType<Float64>(from, type);
     else
@@ -217,6 +240,9 @@ Field convertDecimalType(const Field & from, const To & type, bool strict)
 
     if (strict)
     {
+        if (result.isNull())
+            return result;
+
         if (Field::isDecimal(from.getType()) && !accurateEquals(from, result))
             return {};
 
@@ -247,10 +273,13 @@ bool isDateTime64TicksSourceFieldType(Field::Types::Which which)
         case Field::Types::Int128:
         case Field::Types::UInt256:
         case Field::Types::Int256:
+        case Field::Types::UInt512:
+        case Field::Types::Int512:
         case Field::Types::Decimal32:
         case Field::Types::Decimal64:
         case Field::Types::Decimal128:
         case Field::Types::Decimal256:
+        case Field::Types::Decimal512:
         case Field::Types::Float64:
             return true;
         default:
@@ -270,22 +299,24 @@ std::optional<Int64> int64FromInteger(const T & value)
 /// The ticks of a `Decimal` at the target scale, or nullopt when they do not fit the `Int64` ticks. The shrinking
 /// direction truncates like the plain `Decimal` conversion, except under `strict`, where a value that loses its
 /// fraction cannot equal any stored value (`toTime64('00:00:01', 0) IN (1.9)` is 0, as `CAST('33.3', 'Decimal64(1)')
-/// IN (33.33)` is). The arithmetic is done in `Int256`, wide enough for every `Decimal` carrier.
+/// IN (33.33)` is). The arithmetic is done in `Int256`, or in `Int512` for a `Decimal512`: wide enough for the carrier.
 template <typename DecimalType>
 std::optional<Int64> ticksFromDecimalField(const DecimalField<DecimalType> & from, Int64 scale_multiplier_to, bool strict)
 {
-    const Int256 value = static_cast<Int256>(from.getValue().value);
-    const Int256 scale_multiplier_from = static_cast<Int256>(from.getScaleMultiplier().value);
-    const Int256 multiplier_to = static_cast<Int256>(scale_multiplier_to);
+    using Wide = std::conditional_t<(sizeof(DecimalType) > sizeof(Int256)), Int512, Int256>;
 
-    Int256 ticks = 0;
+    const Wide value = static_cast<Wide>(from.getValue().value);
+    const Wide scale_multiplier_from = static_cast<Wide>(from.getScaleMultiplier().value);
+    const Wide multiplier_to = static_cast<Wide>(scale_multiplier_to);
+
+    Wide ticks = 0;
     if (scale_multiplier_from == multiplier_to)
     {
         ticks = value;
     }
     else if (scale_multiplier_from > multiplier_to)
     {
-        const Int256 divisor = scale_multiplier_from / multiplier_to;
+        const Wide divisor = scale_multiplier_from / multiplier_to;
         if (strict && value % divisor != 0)
             return std::nullopt;
         ticks = value / divisor;
@@ -348,6 +379,7 @@ bool isNegativeDateTime64TicksSource(const Field & src)
         case Field::Types::UInt64:
         case Field::Types::UInt128:
         case Field::Types::UInt256:
+        case Field::Types::UInt512:
             return false;
         case Field::Types::Int64:
             return src.safeGet<Int64>() < 0;
@@ -355,6 +387,8 @@ bool isNegativeDateTime64TicksSource(const Field & src)
             return src.safeGet<Int128>() < 0;
         case Field::Types::Int256:
             return src.safeGet<Int256>() < 0;
+        case Field::Types::Int512:
+            return src.safeGet<Int512>() < 0;
         case Field::Types::Decimal32:
             return src.safeGet<DecimalField<Decimal32>>().getValue().value < 0;
         case Field::Types::Decimal64:
@@ -363,6 +397,8 @@ bool isNegativeDateTime64TicksSource(const Field & src)
             return src.safeGet<DecimalField<Decimal128>>().getValue().value < 0;
         case Field::Types::Decimal256:
             return src.safeGet<DecimalField<Decimal256>>().getValue().value < 0;
+        case Field::Types::Decimal512:
+            return src.safeGet<DecimalField<Decimal512>>().getValue().value < 0;
         case Field::Types::Float64:
             return src.safeGet<Float64>() < 0;
         default:
@@ -436,6 +472,10 @@ std::optional<Int64> dateTime64TicksFromField(const Field & src, Int64 scale_mul
             return ticksFromIntegerField(src.safeGet<UInt256>(), scale_multiplier_to);
         case Field::Types::Int256:
             return ticksFromIntegerField(src.safeGet<Int256>(), scale_multiplier_to);
+        case Field::Types::UInt512:
+            return ticksFromIntegerField(src.safeGet<UInt512>(), scale_multiplier_to);
+        case Field::Types::Int512:
+            return ticksFromIntegerField(src.safeGet<Int512>(), scale_multiplier_to);
         case Field::Types::Decimal32:
             return ticksFromDecimalField(src.safeGet<DecimalField<Decimal32>>(), scale_multiplier_to, strict);
         case Field::Types::Decimal64:
@@ -444,11 +484,138 @@ std::optional<Int64> dateTime64TicksFromField(const Field & src, Int64 scale_mul
             return ticksFromDecimalField(src.safeGet<DecimalField<Decimal128>>(), scale_multiplier_to, strict);
         case Field::Types::Decimal256:
             return ticksFromDecimalField(src.safeGet<DecimalField<Decimal256>>(), scale_multiplier_to, strict);
+        case Field::Types::Decimal512:
+            return ticksFromDecimalField(src.safeGet<DecimalField<Decimal512>>(), scale_multiplier_to, strict);
         case Field::Types::Float64:
             return ticksFromFloatField(src.safeGet<Float64>(), scale_multiplier_to, strict);
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected field type {} for a DateTime64 / Time64 constant", src.getTypeName());
     }
+}
+
+/// Splits a decimal integer literal into sign and magnitude; `magnitude_overflowed` leaves only the sign meaningful.
+bool parseDecimalIntegerLiteral(std::string_view literal, bool & negative, UInt512 & magnitude, bool & magnitude_overflowed)
+{
+    negative = false;
+    magnitude = 0;
+    magnitude_overflowed = false;
+
+    if (!literal.empty() && (literal.front() == '-' || literal.front() == '+'))
+    {
+        negative = literal.front() == '-';
+        literal.remove_prefix(1);
+    }
+
+    if (literal.empty() || literal.find_first_not_of("0123456789") != std::string_view::npos)
+        return false;
+
+    /// `common::mulOverflow` does not report overflow for the widest integers, so room is checked instead.
+    const UInt512 max_magnitude = std::numeric_limits<UInt512>::max();
+    for (char c : literal)
+    {
+        const UInt512 digit = static_cast<UInt512>(c - '0');
+        if (magnitude > (max_magnitude - digit) / 10)
+        {
+            magnitude_overflowed = true;
+            break;
+        }
+        magnitude = magnitude * 10 + digit;
+    }
+
+    return true;
+}
+
+template <typename T>
+IntegerLiteralRange classifyAgainstIntegerType(bool negative, const UInt512 & magnitude, bool magnitude_overflowed)
+{
+    if (negative)
+    {
+        if constexpr (is_unsigned_v<T>)
+            return magnitude_overflowed || magnitude != 0 ? IntegerLiteralRange::BelowMin : IntegerLiteralRange::NotApplicable;
+        else
+        {
+            /// The minimum of an integer type fits no unsigned type, but its magnitude `max + 1` fits `UInt512`.
+            const UInt512 min_magnitude = static_cast<UInt512>(std::numeric_limits<T>::max()) + 1;
+            if (magnitude_overflowed || accurate::greaterOp(magnitude, min_magnitude))
+                return IntegerLiteralRange::BelowMin;
+            return IntegerLiteralRange::InRange;
+        }
+    }
+
+    if (magnitude_overflowed || accurate::greaterOp(magnitude, std::numeric_limits<T>::max()))
+        return IntegerLiteralRange::AboveMax;
+    return IntegerLiteralRange::InRange;
+}
+
+/// The 256-bit integer an integer element is read as: the one of its own signedness, the signed one unless the element is `UInt256`
+/// (every element then keeps a common type with its original, which comparing a `Map` needs), or always the signed or the unsigned one.
+enum class WideIntegerCarrier : uint8_t
+{
+    SameSignedness,
+    SignedExceptUInt256,
+    Signed,
+    Unsigned,
+};
+
+/// `nullptr` when no integer element of `type` changes.
+DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier carrier)
+{
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+    {
+        auto nested = widenIntegerElements(nullable->getNestedType(), carrier);
+        return nested ? makeNullable(nested) : nullptr;
+    }
+
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+        return widenIntegerElements(low_cardinality->getDictionaryType(), carrier);
+
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+    {
+        auto nested = widenIntegerElements(array->getNestedType(), carrier);
+        return nested ? make_intrusive<DataTypeArray>(nested) : nullptr;
+    }
+
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        DataTypes elements = tuple->getElements();
+        bool widened = false;
+        for (auto & element : elements)
+        {
+            if (auto wider = widenIntegerElements(element, carrier))
+            {
+                element = wider;
+                widened = true;
+            }
+        }
+        if (!widened)
+            return nullptr;
+        return tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(elements, tuple->getElementNames())
+                                         : make_intrusive<DataTypeTuple>(elements);
+    }
+
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+    {
+        auto key = widenIntegerElements(map->getKeyType(), carrier);
+        auto value = widenIntegerElements(map->getValueType(), carrier);
+        if (!key && !value)
+            return nullptr;
+        return make_intrusive<DataTypeMap>(key ? key : map->getKeyType(), value ? value : map->getValueType());
+    }
+
+    const WhichDataType which(type);
+    if (type->getCustomSerialization() || (!which.isInt() && !which.isUInt()))
+        return nullptr;
+
+    /// The 512-bit integers are wider than the carriers already.
+    if (which.isInt512() || which.isUInt512())
+        return nullptr;
+
+    const bool to_signed = carrier == WideIntegerCarrier::Signed
+        || (carrier == WideIntegerCarrier::SignedExceptUInt256 && !which.isUInt256())
+        || (carrier == WideIntegerCarrier::SameSignedness && which.isInt());
+    if (to_signed)
+        return which.isInt256() ? nullptr : make_intrusive<DataTypeInt256>();
+    return which.isUInt256() ? nullptr : make_intrusive<DataTypeUInt256>();
 }
 
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
@@ -555,7 +722,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Ignore)
             return static_cast<UInt64>(static_cast<UInt32>(seconds));
 
-        if (seconds < 0 || seconds >= MAX_DATETIME_TIMESTAMP)
+        if (seconds < 0 || seconds > MAX_DATETIME_TIMESTAMP)
         {
             if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
                 return seconds < 0 ? UInt64(0) : static_cast<UInt64>(std::numeric_limits<UInt32>::max());
@@ -810,7 +977,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     {
         /// Bool is not represented in which_type, so we need to handle it separately.
         /// See the comment for `strict` in convertFieldToType.h for details.
-        if (isInt64OrUInt64orBoolFieldType(src.getType()) && type.getName() == "Bool")
+        if (isInt64OrUInt64orBoolFieldType(src.getType()) && (type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type)))
         {
             if (strict)
             {
@@ -841,6 +1008,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return convertNumericType<UInt128>(src, type, strict, convert_inexact_floats);
         if (which_type.isUInt256())
             return convertNumericType<UInt256>(src, type, strict, convert_inexact_floats);
+        if (which_type.isUInt512())
+            return convertNumericType<UInt512>(src, type, strict, convert_inexact_floats);
         if (which_type.isInt8())
             return convertNumericType<Int8>(src, type, strict, convert_inexact_floats);
         if (which_type.isInt16())
@@ -853,6 +1022,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return convertNumericType<Int128>(src, type, strict, convert_inexact_floats);
         if (which_type.isInt256())
             return convertNumericType<Int256>(src, type, strict, convert_inexact_floats);
+        if (which_type.isInt512())
+            return convertNumericType<Int512>(src, type, strict, convert_inexact_floats);
         if (which_type.isBFloat16())
             return convertNumericType<BFloat16>(src, type, strict, convert_inexact_floats);
         if (which_type.isFloat32())
@@ -866,6 +1037,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         if (const auto * ptype = typeid_cast<const DataTypeDecimal<Decimal128> *>(&type))
             return convertDecimalType(src, *ptype, strict);
         if (const auto * ptype = typeid_cast<const DataTypeDecimal<Decimal256> *>(&type))
+            return convertDecimalType(src, *ptype, strict);
+        if (const auto * ptype = typeid_cast<const DataTypeDecimal<Decimal512> *>(&type))
             return convertDecimalType(src, *ptype, strict);
 
         if (which_type.isEnum() && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
@@ -961,8 +1134,11 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         }
         if (which_type.isIPv4() && src.getType() == Field::Types::UInt64)
         {
-            /// convert through UInt32 which is the underlying type for native IPv4
-            return static_cast<IPv4>(convertNumericType<UInt32>(src, type, strict, convert_inexact_floats).safeGet<UInt32>());
+            /// Convert through UInt32, which is the underlying type for native IPv4.
+            Field converted = convertNumericType<UInt32>(src, type, strict, convert_inexact_floats);
+            if (converted.isNull())
+                return {};
+            return static_cast<IPv4>(converted.safeGet<UInt32>());
         }
     }
     else if (which_type.isUUID() && src.getType() == Field::Types::UUID)
@@ -980,7 +1156,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         {
             const auto col = type.createColumn();
             ReadBufferFromString in_buffer(src.safeGet<String>());
-            type.getDefaultSerialization()->deserializeBinary(*col, in_buffer, {});
+            type.getDefaultSerialization()->deserializeBinary(*col, in_buffer, getDefaultFormatSettings());
             return (*col)[0];
         }
     }
@@ -1035,7 +1211,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             for (size_t i = 0; i < src_arr_size; ++i)
             {
                 res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
-                if (res[i].isNull() && !canContainNull(element_type))
+                /// Strict: a value that is not representable is not a NULL element.
+                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                 {
                     // See the comment for Tuples below.
                     have_unconvertible_element = true;
@@ -1067,7 +1244,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
                 res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
-                if (res[i].isNull() && !canContainNull(element_type))
+                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
                      * Either the source element was Null, or the conversion did not
@@ -1260,11 +1437,11 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
                 updated_entry[0] = convertFieldToType(key, key_type, nullptr, format_settings, strict, convert_inexact_floats);
 
-                if (updated_entry[0].isNull() && !canContainNull(key_type))
+                if (updated_entry[0].isNull() && (!canContainNull(key_type) || (strict && !key.isNull())))
                     have_unconvertible_element = true;
 
                 updated_entry[1] = convertFieldToType(value, value_type, nullptr, format_settings, strict, convert_inexact_floats);
-                if (updated_entry[1].isNull() && !canContainNull(value_type))
+                if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull())))
                     have_unconvertible_element = true;
 
                 res[i] = updated_entry;
@@ -1354,6 +1531,11 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     /// Conversion from string by parsing.
     if (src.getType() == Field::Types::String)
     {
+        /// Integer text deserialization does not check for overflow: a literal too large wraps into an unrelated value.
+        const auto literal_range = classifyIntegerLiteralRange(src.safeGet<String>(), type);
+        if (literal_range == IntegerLiteralRange::BelowMin || literal_range == IntegerLiteralRange::AboveMax)
+            return {};
+
         /// Promote data type to avoid overflows. Note that overflows in the largest data type are still possible.
         /// But don't promote narrow floats (Float32, BFloat16): parsing the string into Float64 and narrowing back
         /// would fail the strict equality check inside `accurate::convertNumeric` for any decimal value that is not
@@ -1370,26 +1552,55 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             type_to_parse = holder.get();
         }
 
-        const auto col = type_to_parse->createColumn();
-        ReadBufferFromString in_buffer(src.safeGet<String>());
-        try
+        /// A composite or `Variant` type cannot be promoted, so its integer leaves are parsed at their own width.
+        const bool parse_composite = which_type.isArray() || which_type.isTuple() || which_type.isMap() || which_type.isVariant();
+        std::optional<FormatSettings> composite_settings;
+        if (parse_composite)
         {
-            type_to_parse->getDefaultSerialization()->deserializeWholeText(*col, in_buffer, format_settings);
+            composite_settings.emplace(format_settings);
+            composite_settings->check_integer_text_overflow = true;
         }
-        catch (Exception & e)
+        const FormatSettings & parse_settings = composite_settings ? *composite_settings : format_settings;
+
+        /// Returns false when an integer does not fit a composite type.
+        Field parsed;
+        auto parse = [&](const IDataType & parse_type, const FormatSettings & settings)
         {
-            /// A value that ends before the deserializer expected is reported as an attempt to read after eof,
-            /// which says nothing about the query - it reads like a problem with the data. Comparing a numeric
-            /// column with an empty string, `WHERE n <> ''`, is a common mistake and deserves the same message
-            /// as `WHERE n <> 'abc'` already gets.
-            if (e.code() == ErrorCodes::UNEXPECTED_DATA_AFTER_PARSED_VALUE || e.code() == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot convert string '{}' to type {}", src.safeGet<String>(), type.getName());
+            const auto column = parse_type.createColumn();
+            ReadBufferFromString in_buffer(src.safeGet<String>());
+            try
+            {
+                parse_type.getDefaultSerialization()->deserializeWholeText(*column, in_buffer, settings);
+            }
+            catch (Exception & e)
+            {
+                /// Another error with this code, such as an out-of-range date, is thrown again by the unchecked validation read below.
+                if (settings.check_integer_text_overflow && e.code() == ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
+                    return false;
 
-            e.addMessage(fmt::format("while converting '{}' to {}", src.safeGet<String>(), type.getName()));
-            throw;
+                /// A value that ends before the deserializer expected is reported as an attempt to read after eof,
+                /// which says nothing about the query - it reads like a problem with the data. Comparing a numeric
+                /// column with an empty string, `WHERE n <> ''`, is a common mistake and deserves the same message
+                /// as `WHERE n <> 'abc'` already gets.
+                if (e.code() == ErrorCodes::UNEXPECTED_DATA_AFTER_PARSED_VALUE || e.code() == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF)
+                    throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot convert string '{}' to type {}", src.safeGet<String>(), type.getName());
+
+                e.addMessage(fmt::format("while converting '{}' to {}", src.safeGet<String>(), type.getName()));
+                throw;
+            }
+            parsed = (*column)[0];
+            return true;
+        };
+
+        if (!parse(*type_to_parse, parse_settings))
+        {
+            /// The checked read stops at the integer that does not fit, so the rest of the literal is validated by an
+            /// unchecked read with signed 256-bit integers, which accepts any sign and any number of digits.
+            const auto signed_type = widenIntegerElements(type.getPtr(), WideIntegerCarrier::Signed);
+            parse(signed_type ? *signed_type : type, format_settings);
+            return {};
         }
 
-        Field parsed = (*col)[0];
         return convertFieldToType(parsed, type, from_type_hint, format_settings);
     }
 
@@ -1397,6 +1608,69 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         type.getName(), src.getType());
 }
 
+}
+
+IntegerLiteralRange classifyIntegerLiteralRange(std::string_view literal, const IDataType & to_type)
+{
+    /// A custom serialization reads its own text syntax: `Bool` reads `true` and `false`, not digits.
+    if (to_type.getCustomSerialization())
+        return IntegerLiteralRange::NotApplicable;
+
+    const WhichDataType which_to_type(to_type);
+    if (!which_to_type.isInt() && !which_to_type.isUInt())
+        return IntegerLiteralRange::NotApplicable;
+
+    bool negative = false;
+    UInt512 magnitude = 0;
+    bool magnitude_overflowed = false;
+    if (!parseDecimalIntegerLiteral(literal, negative, magnitude, magnitude_overflowed))
+        return IntegerLiteralRange::NotApplicable;
+
+    switch (to_type.getTypeId())
+    {
+        case TypeIndex::UInt8:   return classifyAgainstIntegerType<UInt8>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::UInt16:  return classifyAgainstIntegerType<UInt16>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::UInt32:  return classifyAgainstIntegerType<UInt32>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::UInt64:  return classifyAgainstIntegerType<UInt64>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::UInt128: return classifyAgainstIntegerType<UInt128>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::UInt256: return classifyAgainstIntegerType<UInt256>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::UInt512: return classifyAgainstIntegerType<UInt512>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::Int8:    return classifyAgainstIntegerType<Int8>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::Int16:   return classifyAgainstIntegerType<Int16>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::Int32:   return classifyAgainstIntegerType<Int32>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::Int64:   return classifyAgainstIntegerType<Int64>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::Int128:  return classifyAgainstIntegerType<Int128>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::Int256:  return classifyAgainstIntegerType<Int256>(negative, magnitude, magnitude_overflowed);
+        case TypeIndex::Int512:  return classifyAgainstIntegerType<Int512>(negative, magnitude, magnitude_overflowed);
+        default:                 return IntegerLiteralRange::NotApplicable;
+    }
+}
+
+Field convertFieldToTypeWithWiderIntegers(const Field & src, DataTypePtr & type, const IDataType * from_type_hint, const FormatSettings & format_settings)
+{
+    if (src.getType() != Field::Types::String)
+        return {};
+
+    const WhichDataType which(removeNullable(type));
+    if (!which.isArray() && !which.isTuple() && !which.isMap())
+        return {};
+
+    for (auto carrier : {WideIntegerCarrier::SameSignedness, WideIntegerCarrier::SignedExceptUInt256, WideIntegerCarrier::Signed,
+                         WideIntegerCarrier::Unsigned})
+    {
+        auto wider = widenIntegerElements(type, carrier);
+        if (!wider)
+            continue;
+
+        Field converted = convertFieldToType(src, *wider, from_type_hint, format_settings);
+        if (!converted.isNull())
+        {
+            type = wider;
+            return converted;
+        }
+    }
+
+    return {};
 }
 
 Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)

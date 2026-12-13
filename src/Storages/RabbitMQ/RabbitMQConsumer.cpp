@@ -1,165 +1,235 @@
-#include <utility>
-#include <chrono>
-#include <thread>
-#include <atomic>
-#include <memory>
 #include <Storages/RabbitMQ/RabbitMQConsumer.h>
-#include <Storages/RabbitMQ/RabbitMQHandler.h>
-#include <Storages/RabbitMQ/RabbitMQConnection.h>
+
 #include <IO/ReadBufferFromMemory.h>
+#include <Common/Exception.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
-#include <Poco/Timer.h>
-#include <amqpcpp.h>
+
+#include <base/EnumReflection.h>
+
 
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
+/// Waiting for messages is done in slices of this length, to notice that the consumer is stopped or the read is cancelled.
+static constexpr UInt64 WAIT_SLICE_MS = 100;
+
+/// Bound the deliveries buffered in memory by `checkConnection`: the rest stays in the socket or in the broker.
+static constexpr size_t MAX_READ_AHEAD_DELIVERIES = 100000;
+static constexpr size_t MAX_READ_AHEAD_BYTES = 64 * 1024 * 1024;
+
+/// The unacknowledged deliveries of a consumer (`basic.qos`), as with the previous client. Set explicitly, so that a
+/// default prefetch configured on the broker does not apply, and blocks end when the window is used up.
+static constexpr UInt16 PREFETCH_COUNT = 65535;
 
 RabbitMQConsumer::RabbitMQConsumer(
-        RabbitMQHandler & event_handler_,
-        std::vector<String> & queues_,
+        const RabbitMQConfiguration & configuration_,
+        const std::vector<String> & queues_,
         size_t channel_id_base_,
         const String & channel_base_,
-        LoggerPtr log_,
-        uint32_t queue_size_)
-        : event_handler(event_handler_)
+        LoggerPtr log_)
+        : connection(configuration_, log_)
         , queues(queues_)
         , channel_base(channel_base_)
         , channel_id_base(channel_id_base_)
         , log(log_)
-        , received(queue_size_)
 {
 }
 
 void RabbitMQConsumer::stop()
 {
+    /// A source notices it within a wait slice; a read that has started is bounded by the request timeout.
+    /// The socket is not shut down here: the closing handshake in `closeConnections` must reach the broker,
+    /// which removes the consumers before it confirms the closing, so that the queues can be deleted after it.
     stopped = true;
-    cv.notify_one();
 }
 
-void RabbitMQConsumer::wakeUp()
+void RabbitMQConsumer::setError(const String & what)
 {
-    std::lock_guard lock(mutex);
-    cv.notify_all();
+    LOG_ERROR(log, "Consumer failed on channel {} while {}: {}", channel_id, what, getCurrentExceptionMessage(false));
+    state = State::ERROR;
 }
 
-void RabbitMQConsumer::closeConnections()
+void RabbitMQConsumer::updateChannel()
 {
-    if (!consumer_channel)
+    const bool is_reconnect = channel_id_counter > 0;
+    state = State::ERROR;
+    last_commited_delivery_tag = 0;
+    last_skipped_delivery_tag = 0;
+    last_received_delivery_tag = 0;
+    last_consumed_delivery_tag = 0;
+    /// A delivery of the old channel can no longer be acked and the broker redelivers it.
+    pending.reset();
+
+    try
+    {
+        connection.connect();
+        connection.get().qos(PREFETCH_COUNT);
+        for (const auto & queue_name : queues)
+        {
+            connection.get().consume(queue_name);
+            LOG_TRACE(log, "Consumer {} is subscribed to queue {}", channel_id_base, queue_name);
+        }
+    }
+    catch (...) /// Ok: setError logs the exception
+    {
+        setError("subscribing to the queues");
         return;
+    }
 
-    auto closing = std::make_shared<ChannelCloseState>();
-    close_state = closing;
+    /// 1. channel_id_base - indicates current consumer buffer.
+    /// 2. channel_id_counter - indicates serial number of created channel for current buffer
+    ///    (incremented on each channel update).
+    /// 3. channel_base is to guarantee that channel_id is unique for each table.
+    channel_id = fmt::format("{}_{}_{}", channel_id_base, channel_id_counter++, channel_base);
+    state = State::OK;
 
-    consumer_channel->close()
-    .onSuccess([this, closing]()
-    {
-        if (closing->abandoned)
-            return;
-        LOG_TRACE(log, "Consumer channel {} is closed", channel_id);
-        closing->completed = true;
-        event_handler.stopBlockingLoop();
-    })
-    .onError([this, closing](const char * message)
-    {
-        if (closing->abandoned)
-            return;
-        LOG_ERROR(log, "Failed to close consumer channel {}: {}", channel_id, message);
-        /// An error also completes the wait: a channel that could not be closed is not going to
-        /// keep holding the queue, and treating it as outstanding would burn the whole timeout.
-        closing->completed = true;
-        event_handler.stopBlockingLoop();
-    });
+    if (is_reconnect)
+        LOG_DEBUG(log, "Connection restored, consumer channel {} is ready", channel_id);
+    else
+        LOG_TRACE(log, "Channel {} is successfully created", channel_id);
 }
 
-void RabbitMQConsumer::subscribe()
+bool RabbitMQConsumer::receive(UInt64 timeout_ms)
 {
-    for (const auto & queue_name : queues)
+    if (pending)
+        return true;
+    if (state != State::OK)
+        return false;
+
+    /// Empty messages yield no rows. They are skipped, also a long run of them that is already there (at most a prefetch
+    /// window), and acknowledged with the next commit (deliveries arrive in the order of their tags, so everything before
+    /// one was consumed or skipped already), otherwise they would stay unacknowledged.
+    for (size_t skipped = 0; skipped <= PREFETCH_COUNT; ++skipped)
     {
-        consumer_channel->consume(queue_name)
-        .onSuccess([&](const std::string & /* consumer_tag */)
+        try
         {
-            LOG_TRACE(
-                log, "Consumer on channel {} ({}/{}) is subscribed to queue {}",
-                channel_id, subscriptions_num, queues.size(), queue_name);
-        })
-        .onReceived([&](const AMQP::Message & message, uint64_t delivery_tag, bool redelivered)
+            /// Only the first one waits: after an empty message, only what is already there is read.
+            const UInt64 wait_ms = skipped ? 0 : timeout_ms;
+            pending = connection.get().receiveDelivery(Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(wait_ms) * 1000));
+        }
+        catch (...) /// Ok: setError logs the exception
         {
-            if (message.bodySize())
-            {
-                String message_received = std::string(message.body(), message.body() + message.bodySize());
+            setError("receiving messages");
+            return false;
+        }
 
-                MessageData result{
-                    .message = message_received,
-                    .message_id = message.hasMessageID() ? message.messageID() : "",
-                    .timestamp = message.hasTimestamp() ? message.timestamp() : 0,
-                    .redelivered = redelivered,
-                    .delivery_tag = delivery_tag,
-                    .channel_id = channel_id};
+        if (!pending)
+            return false;
 
-                if (!received.push(std::move(result)))
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not push to received queue");
+        last_received_delivery_tag = std::max(last_received_delivery_tag, pending->delivery_tag);
+        if (!pending->body.empty())
+            return true;
 
-                cv.notify_one();
-            }
-        })
-        .onError([&](const char * message)
-        {
-            /* End up here either if channel ends up in an error state (then there will be resubscription)
-             * or consume call error, which arises from queue settings mismatch or queue level error,
-             * which should not happen as no one else is supposed to touch them
-             */
-            LOG_ERROR(log, "Consumer failed on channel {}. Reason: {}", channel_id, message);
-            state = State::ERROR;
-        });
+        last_skipped_delivery_tag = pending->delivery_tag;
+        pending.reset();
+    }
+    return false;
+}
+
+bool RabbitMQConsumer::isPrefetchWindowUsedUp() const
+{
+    return !pending && state == State::OK && last_received_delivery_tag >= last_commited_delivery_tag + PREFETCH_COUNT;
+}
+
+bool RabbitMQConsumer::hasPendingMessages()
+{
+    return !stopped && receive(0);
+}
+
+void RabbitMQConsumer::waitForMessages(std::optional<uint64_t> timeout_ms, std::function<bool()> is_cancelled)
+{
+    const UInt64 timeout = timeout_ms.value_or(SANITY_TIMEOUT);
+    Stopwatch watch;
+    while (!stopped && !(is_cancelled && is_cancelled()) && state == State::OK)
+    {
+        const UInt64 elapsed = watch.elapsedMilliseconds();
+        if (elapsed >= timeout)
+            return;
+        if (receive(std::min(WAIT_SLICE_MS, timeout - elapsed)))
+            return;
     }
 }
 
+bool RabbitMQConsumer::checkConnection()
+{
+    if (state != State::OK)
+        return false;
+
+    try
+    {
+        connection.get().receiveAvailable(MAX_READ_AHEAD_DELIVERIES, MAX_READ_AHEAD_BYTES);
+    }
+    catch (...) /// Ok: setError logs the exception
+    {
+        setError("checking the connection");
+    }
+    return state == State::OK;
+}
+
+ReadBufferPtr RabbitMQConsumer::consume()
+{
+    if (stopped || !receive(0))
+        return nullptr;
+
+    current = MessageData{
+        .message = std::move(pending->body),
+        .message_id = std::move(pending->message_id),
+        .timestamp = pending->timestamp,
+        .redelivered = pending->redelivered,
+        .delivery_tag = pending->delivery_tag,
+        .channel_id = channel_id};
+    last_consumed_delivery_tag = std::max(last_consumed_delivery_tag, current.delivery_tag);
+    pending.reset();
+
+    return std::make_shared<ReadBufferFromMemory>(current.message);
+}
 
 bool RabbitMQConsumer::ackMessages(const CommitInfo & commit_info)
 {
     if (state != State::OK)
     {
-        LOG_TEST(log, "State is {}, will not ack messages", magic_enum::enum_name(state.load(std::memory_order_relaxed)));
+        LOG_TEST(log, "State is {}, will not ack messages", magic_enum::enum_name(state));
         return false;
     }
 
     /// Do not send ack to server if message's channel is not the same as
     /// current running channel because delivery tags are scoped per channel,
     /// so if channel fails, all previous delivery tags become invalid.
-    if (commit_info.channel_id != channel_id)
+    /// A commit without consumed messages (no channel) can still acknowledge skipped empty messages of the current channel.
+    if (!commit_info.channel_id.empty() && commit_info.channel_id != channel_id)
     {
         LOG_TEST(log, "Channel ID changed {} -> {}, will not ack messages", commit_info.channel_id, channel_id);
         return false;
     }
+    const UInt64 ack_delivery_tag = std::max(
+        commit_info.channel_id.empty() ? last_consumed_delivery_tag : commit_info.delivery_tag, last_skipped_delivery_tag);
 
-    for (const auto & delivery_tag : commit_info.failed_delivery_tags)
+    try
     {
-        if (consumer_channel->reject(delivery_tag))
+        for (const auto & delivery_tag : commit_info.failed_delivery_tags)
+        {
+            connection.get().reject(delivery_tag, /* requeue */ false);
+            LOG_TRACE(log, "Consumer rejected message with deliveryTag {} on channel {}", delivery_tag, channel_id);
+        }
+
+        /// Duplicate ack?
+        if (ack_delivery_tag > last_commited_delivery_tag)
+        {
+            connection.get().ack(ack_delivery_tag, /* multiple */ true);
+            last_commited_delivery_tag = ack_delivery_tag;
+
             LOG_TRACE(
-                log, "Consumer rejected message with deliveryTag {} on channel {}",
-                delivery_tag, channel_id);
-        else
-            LOG_WARNING(
-                log, "Failed to reject message with deliveryTag {} on channel {}",
-                delivery_tag, channel_id);
+                log, "Consumer committed messages with deliveryTags up to {} on channel {}",
+                last_commited_delivery_tag, channel_id);
+
+            return true;
+        }
     }
-
-    /// Duplicate ack?
-    if (commit_info.delivery_tag > last_commited_delivery_tag
-        && consumer_channel->ack(commit_info.delivery_tag, AMQP::multiple))
+    catch (...) /// Ok: setError logs the exception
     {
-        last_commited_delivery_tag = commit_info.delivery_tag;
-
-        LOG_TRACE(
-            log, "Consumer committed messages with deliveryTags up to {} on channel {}",
-            last_commited_delivery_tag, channel_id);
-
-        return true;
+        setError("acknowledging messages");
+        return false;
     }
 
     if (commit_info.delivery_tag)
@@ -176,12 +246,11 @@ bool RabbitMQConsumer::ackMessages(const CommitInfo & commit_info)
 
 bool RabbitMQConsumer::nackMessages(const CommitInfo & commit_info, bool requeue)
 {
-    const int flags = requeue ? (AMQP::multiple | AMQP::requeue) : AMQP::multiple;
     const char * verb = requeue ? "requeue" : "nack";
 
     if (state != State::OK)
     {
-        LOG_TEST(log, "State is {}, will not {} messages", magic_enum::enum_name(state.load(std::memory_order_relaxed)), verb);
+        LOG_TEST(log, "State is {}, will not {} messages", magic_enum::enum_name(state), verb);
         return false;
     }
 
@@ -191,102 +260,45 @@ bool RabbitMQConsumer::nackMessages(const CommitInfo & commit_info, bool requeue
         return false;
     }
 
-    const int failed_flags = requeue ? AMQP::requeue : 0;
-    for (const auto & delivery_tag : commit_info.failed_delivery_tags)
+    try
     {
-        if (consumer_channel->reject(delivery_tag, failed_flags))
-            LOG_TRACE(
-                log, "Consumer did {} message with deliveryTag {} on channel {}",
-                verb, delivery_tag, channel_id);
-        else
-            LOG_WARNING(
-                log, "Failed to {} message with deliveryTag {} on channel {}",
-                verb, delivery_tag, channel_id);
-    }
+        for (const auto & delivery_tag : commit_info.failed_delivery_tags)
+        {
+            connection.get().reject(delivery_tag, requeue);
+            LOG_TRACE(log, "Consumer did {} message with deliveryTag {} on channel {}", verb, delivery_tag, channel_id);
+        }
 
-    /// Nothing to reject.
-    if (!commit_info.delivery_tag || commit_info.delivery_tag <= last_commited_delivery_tag)
+        /// Nothing to reject.
+        if (!commit_info.delivery_tag || commit_info.delivery_tag <= last_commited_delivery_tag)
+        {
+            LOG_TEST(log, "Delivery tag is {}, last committed delivery tag: {}, will not {} messages",
+                     commit_info.delivery_tag, last_commited_delivery_tag, verb);
+            return false;
+        }
+
+        connection.get().nack(commit_info.delivery_tag, /* multiple */ true, requeue);
+        /// Settled: a later commit must not acknowledge these tags again, which the broker refuses by closing the channel.
+        last_commited_delivery_tag = commit_info.delivery_tag;
+    }
+    catch (...) /// Ok: setError logs the exception
     {
-        LOG_TEST(log, "Delivery tag is {}, last committed delivery tag: {}, will not {} messages",
-                 commit_info.delivery_tag, last_commited_delivery_tag, verb);
+        setError(fmt::format("trying to {} messages", verb));
         return false;
     }
 
-    if (consumer_channel->reject(commit_info.delivery_tag, flags))
-    {
-        LOG_TRACE(
-            log, "Consumer did {} messages with deliveryTags from {} to {} on channel {}",
-            verb, last_commited_delivery_tag, commit_info.delivery_tag, channel_id);
+    LOG_TRACE(
+        log, "Consumer did {} messages with deliveryTags from {} to {} on channel {}",
+        verb, last_commited_delivery_tag, commit_info.delivery_tag, channel_id);
 
-        return true;
-    }
-
-    LOG_ERROR(
-        log,
-        "Failed to {} messages for {}:{}, (current commit point {}:{})",
-        verb, commit_info.channel_id, commit_info.delivery_tag,
-        channel_id, last_commited_delivery_tag);
-
-    return false;
+    return true;
 }
 
-void RabbitMQConsumer::updateChannel(RabbitMQConnection & connection)
+void RabbitMQConsumer::closeConnections()
 {
-    state = State::INITIALIZING;
-    last_commited_delivery_tag = 0;
-
-    consumer_channel = connection.createChannel();
-    consumer_channel->onReady([&]()
-    {
-        try
-        {
-            /// 1. channel_id_base - indicates current consumer buffer.
-            /// 2. channel_id_couner - indicates serial number of created channel for current buffer
-            ///    (incremented on each channel update).
-            /// 3. channel_base is to guarantee that channel_id is unique for each table.
-            channel_id = fmt::format("{}_{}_{}", channel_id_base, channel_id_counter++, channel_base);
-
-            LOG_TRACE(log, "Channel {} is successfully created", channel_id);
-
-            subscriptions_num = 0;
-            subscribe();
-
-            state = State::OK;
-        }
-        catch (...)
-        {
-            state = State::ERROR;
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        }
-    });
-
-    consumer_channel->onError([&](const char * message)
-    {
-        LOG_ERROR(
-            log, "Channel {} received an error: {} (usable: {}, connected: {})",
-            channel_id, message, consumer_channel->usable(), consumer_channel->connected());
-
-        if (!consumer_channel->usable() || !consumer_channel->connected())
-        {
-            state = State::ERROR;
-        }
-    });
-}
-
-
-bool RabbitMQConsumer::needChannelUpdate()
-{
-    chassert(consumer_channel);
-    return state == State::ERROR;
-}
-
-
-ReadBufferPtr RabbitMQConsumer::consume()
-{
-    if (stopped || !received.tryPop(current))
-        return nullptr;
-
-    return std::make_shared<ReadBufferFromMemory>(current.message);
+    connection.disconnect();
+    pending.reset();
+    state = State::NONE;
+    LOG_TRACE(log, "Consumer channel {} is closed", channel_id);
 }
 
 }

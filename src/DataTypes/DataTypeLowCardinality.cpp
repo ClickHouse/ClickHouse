@@ -143,7 +143,7 @@ Field DataTypeLowCardinality::getDefault() const
 
 bool DataTypeLowCardinality::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     const auto & low_cardinality_rhs= static_cast<const DataTypeLowCardinality &>(rhs);
@@ -162,7 +162,7 @@ SerializationPtr DataTypeLowCardinality::doGetSerialization(const SerializationI
 
 DataTypePtr DataTypeLowCardinality::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeLowCardinality>(new_children[0]);
+    return make_intrusive<DataTypeLowCardinality>(new_children[0]);
 }
 
 
@@ -172,7 +172,7 @@ static DataTypePtr create(const ASTPtr & arguments)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                         "LowCardinality data type family must have single argument - type of elements");
 
-    return std::make_shared<DataTypeLowCardinality>(DataTypeFactory::instance().get(arguments->children[0]));
+    return make_intrusive<DataTypeLowCardinality>(DataTypeFactory::instance().get(arguments->children[0]));
 }
 
 void registerDataTypeLowCardinality(DataTypeFactory & factory)
@@ -231,7 +231,7 @@ Functions:
 
 - Blog: [Optimizing ClickHouse with Schemas and Codecs](https://clickhouse.com/blog/optimize-clickhouse-codecs-compression-schema)
 - Blog: [Working with time series data in ClickHouse](https://clickhouse.com/blog/working-with-time-series-data-and-functions-ClickHouse)
-- [String Optimization (video presentation in Russian)](https://youtu.be/rqf-ILRgBdY?list=PL0Z2YDlm0b3iwXCpEFiOOYmwXzVmjJfEt). [Slides in English](https://github.com/ClickHouse/clickhouse-presentations/raw/master/meetup19/string_optimization.pdf)
+- [String Optimization (video presentation in Russian)](https://youtu.be/rqf-ILRgBdY?list=PL0Z2YDlm0b3iwXCpEFiOOYmwXzVmjJfEt). [Slides in English](https://github.com/ClickHouse/clickhouse-presentations/raw/master/2018-meetup19/string_optimization.pdf)
 )DOCS_MD",
             .syntax = "LowCardinality(T)",
             .examples = {},
@@ -244,6 +244,13 @@ DataTypePtr removeLowCardinality(const DataTypePtr & type)
 {
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
         return low_cardinality_type->getDictionaryType();
+    return type;
+}
+
+const IDataType & removeLowCardinality(const IDataType & type)
+{
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return *low_cardinality_type->getDictionaryType();
     return type;
 }
 

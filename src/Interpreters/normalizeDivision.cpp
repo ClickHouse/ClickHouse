@@ -7,14 +7,14 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTWithAlias.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool exact_division_for_integers;
+    extern const SettingsBool sql_compatible_division_for_integers;
 }
 
 namespace
@@ -22,6 +22,8 @@ namespace
 
 bool normalize(IAST & ast, bool exact, const ContextPtr & context)
 {
+    checkStackSize();
+
     /// An explicit `ATTACH` definition may contain expressions from an older server.
     if (const auto * create = ast.as<ASTCreateQuery>(); create && create->attach)
         return false;
@@ -37,7 +39,7 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
         updated_context->applySettingsChanges(changes);
         /// `InterpreterSetQuery` applies resets after explicit changes.
         updated_context->resetSettingsToDefaultValue(query_settings.default_settings);
-        exact = updated_context->getSettingsRef()[Setting::exact_division_for_integers];
+        exact = updated_context->getSettingsRef()[Setting::sql_compatible_division_for_integers];
         scope_context = std::move(updated_context);
     }
     const ContextPtr & current_context = scope_context ? scope_context : context;
@@ -89,14 +91,6 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
             changed |= normalize(*child, exact, current_context);
     }
 
-    /// These expressions are stored outside `children`.
-    if (auto * ttl = ast.as<ASTTTLElement>())
-    {
-        for (const auto & key : ttl->group_by_key)
-            changed |= normalize(*key, exact, current_context);
-        for (const auto & assignment : ttl->group_by_assignments)
-            changed |= normalize(*assignment, exact, current_context);
-    }
     return changed;
 }
 
@@ -104,7 +98,7 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
 
 void normalizeDivision(IAST & ast, const ContextPtr & context)
 {
-    normalize(ast, context->getSettingsRef()[Setting::exact_division_for_integers], context);
+    normalize(ast, context->getSettingsRef()[Setting::sql_compatible_division_for_integers], context);
 }
 
 }

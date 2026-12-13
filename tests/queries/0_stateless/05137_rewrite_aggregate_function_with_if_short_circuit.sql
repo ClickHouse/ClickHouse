@@ -5,7 +5,7 @@
 -- expected value below requires short-circuit evaluation to be on.
 -- optimize_if_chain_to_multiif is pinned off: it flattens the nested `if` below into `multiIf` before
 -- this pass runs, and the pass matches only `if`, so the nested witness would stop exercising it.
-SET enable_analyzer = 1, optimize_rewrite_aggregate_function_with_if = 1,
+SET optimize_rewrite_aggregate_function_with_if = 1,
     optimize_rewrite_sum_if_to_count_if = 0, short_circuit_function_evaluation = 'enable',
     optimize_if_chain_to_multiif = 0;
 
@@ -39,13 +39,13 @@ SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT sum(if(number = 0, 0, number 
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(number = 0, 0, intDiv(42, number))) FROM numbers(5)) WHERE explain LIKE '%sumIf%';
 
 SELECT 'force_enable';
--- addDate reports no short-circuit suitability, so only forced laziness protects it.
-SELECT count(if(s = 'bad', NULL, addDate(s, INTERVAL 1 DAY)))
+-- toModifiedJulianDay reports no short-circuit suitability, so only forced laziness protects it.
+SELECT count(if(s = 'bad', NULL, toModifiedJulianDay(s)))
 FROM (SELECT arrayJoin(['2020-01-01', 'bad']) AS s)
 SETTINGS short_circuit_function_evaluation = 'force_enable';
 -- The same query throws at 'enable': nothing was protected there, so the rewrite changes nothing.
-SELECT count(if(s = 'bad', NULL, addDate(s, INTERVAL 1 DAY)))
-FROM (SELECT arrayJoin(['2020-01-01', 'bad']) AS s); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT count(if(s = 'bad', NULL, toModifiedJulianDay(s)))
+FROM (SELECT arrayJoin(['2020-01-01', 'bad']) AS s); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(number = 0, 0, number * 2)) FROM numbers(5))
 WHERE explain LIKE '%sumIf%'
 SETTINGS short_circuit_function_evaluation = 'force_enable';

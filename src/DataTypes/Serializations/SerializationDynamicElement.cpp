@@ -3,6 +3,7 @@
 #include <DataTypes/Serializations/SerializationVariantElement.h>
 #include <DataTypes/Serializations/SerializationVariantElementNullMap.h>
 #include <DataTypes/Serializations/SerializationDynamic.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/NullableUtils.h>
@@ -20,7 +21,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
-UInt128 SerializationDynamicElement::getHash(const SerializationPtr & nested_, const SerializationPtr & shared_variant_serialization_, const String & dynamic_element_name_, const String & nested_subcolumn_, bool is_null_map_subcolumn_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_)
+UInt128 SerializationDynamicElement::getHash(const SerializationPtr & nested_, const SerializationPtr & shared_variant_serialization_, const String & dynamic_element_name_, const String & nested_subcolumn_, size_t nested_subcolumn_array_level_, bool is_null_map_subcolumn_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_)
 {
     SipHash hash;
     hash.update("DynamicElement");
@@ -30,17 +31,20 @@ UInt128 SerializationDynamicElement::getHash(const SerializationPtr & nested_, c
     hash.update(dynamic_element_name_);
     hash.update(nested_subcolumn_.size());
     hash.update(nested_subcolumn_);
+    hash.update(nested_subcolumn_array_level_);
     hash.update(is_null_map_subcolumn_);
     hash.update(nullable_added_by_extraction_);
     hash.update(selected_subcolumn_is_null_map_);
     return hash.get128();
 }
 
-SerializationPtr SerializationDynamicElement::create(const SerializationPtr & nested_, const SerializationPtr & shared_variant_serialization_, const String & dynamic_element_name_, const String & nested_subcolumn_, bool is_null_map_subcolumn_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_)
+SerializationPtr SerializationDynamicElement::create(const SerializationPtr & nested_, const SerializationPtr & shared_variant_serialization_, const String & dynamic_element_name_, const String & nested_subcolumn_, size_t nested_subcolumn_array_level_, bool is_null_map_subcolumn_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_, const DataTypePtr & element_type_)
 {
     if (!nested_->supportsPooling() || !shared_variant_serialization_->supportsPooling())
-        return std::shared_ptr<ISerialization>(new SerializationDynamicElement(nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_));
-    return ISerialization::pooled(getHash(nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_), [&] { return new SerializationDynamicElement(nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_); });
+        return std::shared_ptr<ISerialization>(new SerializationDynamicElement(nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, nested_subcolumn_array_level_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, element_type_));
+    return ISerialization::pooled(
+        getHash(nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, nested_subcolumn_array_level_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_),
+        [&] { return new SerializationDynamicElement(nested_, shared_variant_serialization_, dynamic_element_name_, nested_subcolumn_, nested_subcolumn_array_level_, is_null_map_subcolumn_, nullable_added_by_extraction_, selected_subcolumn_is_null_map_, element_type_); });
 }
 
 struct DeserializeBinaryBulkStateDynamicElement : public ISerialization::DeserializeBinaryBulkState
@@ -50,11 +54,11 @@ struct DeserializeBinaryBulkStateDynamicElement : public ISerialization::Deseria
     ISerialization::DeserializeBinaryBulkStatePtr variant_element_state;
     bool read_from_shared_variant{};
 
-    ISerialization::DeserializeBinaryBulkStatePtr clone() const override
+    ISerialization::DeserializeBinaryBulkStatePtr cloneImpl(ISerialization::DeserializeBinaryBulkStateCloneContext & context) const override
     {
         auto new_state = std::make_shared<DeserializeBinaryBulkStateDynamicElement>(*this);
-        new_state->structure_state = structure_state ? structure_state->clone() : nullptr;
-        new_state->variant_element_state = variant_element_state ? variant_element_state->clone() : nullptr;
+        new_state->structure_state = structure_state ? structure_state->clone(context) : nullptr;
+        new_state->variant_element_state = variant_element_state ? variant_element_state->clone(context) : nullptr;
         return new_state;
     }
 };
@@ -127,7 +131,8 @@ void SerializationDynamicElement::deserializeBinaryBulkStatePrefix(
                 *global_discr,
                 variant_type.getVariants().size(),
                 nullable_added_by_extraction,
-                selected_subcolumn_is_null_map);
+                selected_subcolumn_is_null_map,
+                element_type);
         dynamic_element_state->variant_serialization->deserializeBinaryBulkStatePrefix(settings, dynamic_element_state->variant_element_state, cache);
         dynamic_element_state->read_from_shared_variant = false;
         settings.path.pop_back();
@@ -207,7 +212,7 @@ void SerializationDynamicElement::deserializeBinaryBulkWithMultipleStreams(
         IColumn * non_nullable_variant_column = variant_column.get();
         NullMap * null_map = nullptr;
         bool is_low_cardinality_nullable = isColumnLowCardinalityNullable(*variant_column);
-        /// Resulting subolumn can be Nullable, but value is serialized in shared variant as non-Nullable.
+        /// Resulting subcolumn can be Nullable, but value is serialized in shared variant as non-Nullable.
         /// Extract non-nullable column and remember the null map to fill it during deserialization.
         if (isColumnNullable(*variant_column))
         {
@@ -265,7 +270,7 @@ void SerializationDynamicElement::deserializeBinaryBulkWithMultipleStreams(
                 }
                 else
                 {
-                    variant_column->insertDefault();
+                    result_type->insertDefaultInto(*variant_column);
                 }
             }
             else if (is_null_map_subcolumn)
@@ -274,14 +279,14 @@ void SerializationDynamicElement::deserializeBinaryBulkWithMultipleStreams(
             }
             else
             {
-                variant_column->insertDefault();
+                result_type->insertDefaultInto(*variant_column);
             }
         }
 
         /// Extract nested subcolumn if needed.
         if (!nested_subcolumn.empty() && !is_null_map_subcolumn)
         {
-            auto subcolumn = result_type->getSubcolumn(nested_subcolumn, variant_column->getPtr());
+            auto subcolumn = result_type->getSubcolumn(nested_subcolumn, variant_column->getPtr(), nested_subcolumn_array_level);
             result_column.insertRangeFrom(*subcolumn, 0, subcolumn->size());
         }
     }
@@ -292,23 +297,19 @@ size_t SerializationDynamicElement::allocatedBytes() const
     return sizeof(*this) + dynamic_element_name.capacity() + nested_subcolumn.capacity();
 }
 
-MutableColumnPtr SerializationDynamicElement::wrapColumnForDeserialization(MutableColumnPtr column) const
+MutableColumnPtr SerializationDynamicElement::createColumnForDeserialization(const IDataType & type) const
 {
     /// The null map subcolumn is a UInt8 column read through SerializationVariantElementNullMap;
     /// nested_serialization serializes the requested type, which is not what is read here.
     if (is_null_map_subcolumn)
-        return column;
+        return type.createColumn();
 
     /// Same level ownership as in SerializationVariantElement, which this delegates to at read time.
-    if (isColumnNullable(*column))
-    {
-        const auto & nullable = assert_cast<const ColumnNullable &>(*column);
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
         return ColumnNullable::create(
-            nested_serialization->wrapColumnForDeserialization(nullable.getNestedColumnPtr()->cloneEmpty()),
-            nullable.getNullMapColumnPtr()->cloneEmpty());
-    }
+            nested_serialization->createColumnForDeserialization(*nullable_type->getNestedType()), ColumnUInt8::create());
 
-    return nested_serialization->wrapColumnForDeserialization(std::move(column));
+    return nested_serialization->createColumnForDeserialization(type);
 }
 
 }

@@ -19,6 +19,8 @@
 #include <Common/SettingsChanges.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -102,11 +104,22 @@ public:
 };
 
 
+/// Whether the value is written as a call of the function `map`, e.g. `map('key', 'value')`.
+/// The name is case-sensitive, the same as the name of the function.
+static bool isMapFunction(IParser::Pos pos)
+{
+    if (pos->type != TokenType::BareWord || std::string_view(pos->begin, pos->end) != "map")
+        return false;
+
+    ++pos;
+    return pos->type == TokenType::OpeningRoundBracket;
+}
+
 class ParserLiteralOrMap : public IParserBase
 {
 public:
 protected:
-    const char * getName() const override { return "literal or map"; }
+    [[nodiscard]] const char * getName() const override { return "literal or map"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override
     {
         {
@@ -115,14 +128,27 @@ protected:
                 return true;
         }
 
-        ParserToken l_br(TokenType::OpeningCurlyBrace);
-        ParserToken r_br(TokenType::ClosingCurlyBrace);
-        ParserToken comma(TokenType::Comma);
-        ParserToken colon(TokenType::Colon);
-        ParserStringLiteral literal;
+        /// A map is written either as `{'key': 'value', ...}`
+        /// or as a call of the function `map` with string literals as arguments: `map('key', 'value', ...)`.
+        TokenType closing_bracket = TokenType::ClosingCurlyBrace;
+        TokenType key_value_separator = TokenType::Colon;
 
-        if (!l_br.ignore(pos, expected))
+        if (isMapFunction(pos))
+        {
+            expected.highlight({pos->begin, pos->end, Highlight::function});
+            ++pos;
+            ++pos;
+
+            closing_bracket = TokenType::ClosingRoundBracket;
+            key_value_separator = TokenType::Comma;
+        }
+        else if (!ParserToken(TokenType::OpeningCurlyBrace).ignore(pos, expected))
             return false;
+
+        ParserToken r_br(closing_bracket);
+        ParserToken comma(TokenType::Comma);
+        ParserToken separator(key_value_separator);
+        ParserStringLiteral literal;
 
         Map map;
 
@@ -137,7 +163,7 @@ protected:
             if (!literal.parse(pos, key, expected))
                 return false;
 
-            if (!colon.ignore(pos, expected))
+            if (!separator.ignore(pos, expected))
                 return false;
 
             if (!literal.parse(pos, val, expected))
@@ -196,6 +222,26 @@ static bool parseParameterValueIntoString(IParser::Pos & pos, String & value, Ex
     return false;
 }
 
+/// Parse a value written as a call of the function `disk`: SETTINGS disk = disk(type = 's3', path = '', ...)
+static bool parseDiskFunction(IParser::Pos & pos, Field & value, Expected & expected)
+{
+    /// `map(...)` is read by `ParserLiteralOrMap`. It is not tried as a function here,
+    /// so that a mistake inside of it is reported where it is, and not at the end of the function call.
+    if (isMapFunction(pos))
+        return false;
+
+    auto pos_before_func = pos;
+    ASTPtr function_ast;
+    if (ParserFunction().parse(pos, function_ast, expected) && function_ast->as<ASTFunction>()->name == "disk")
+    {
+        value = createFieldFromAST(function_ast);
+        return true;
+    }
+
+    pos = pos_before_func;
+    return false;
+}
+
 /// Parse `name = value`.
 bool ParserSetQuery::parseNameValuePair(SettingChange & change, IParser::Pos & pos, Expected & expected)
 {
@@ -203,11 +249,9 @@ bool ParserSetQuery::parseNameValuePair(SettingChange & change, IParser::Pos & p
     ParserLiteralOrMap literal_or_map_p;
     ParserToken s_eq(TokenType::Equals);
     ParserSetQuery set_p(true);
-    ParserFunction function_p;
 
     ASTPtr name;
     ASTPtr value;
-    ASTPtr function_ast;
 
     if (!name_p.parse(pos, name, expected))
         return false;
@@ -215,18 +259,12 @@ bool ParserSetQuery::parseNameValuePair(SettingChange & change, IParser::Pos & p
     if (!s_eq.ignore(pos, expected))
         return false;
 
-    /// for SETTINGS disk=disk(type='s3', path='', ...)
+    if (parseDiskFunction(pos, change.value, expected))
     {
-        auto pos_before_func = pos;
-        if (function_p.parse(pos, function_ast, expected) && function_ast->as<ASTFunction>()->name == "disk")
-        {
-            tryGetIdentifierNameInto(name, change.name);
-            change.value = createFieldFromAST(function_ast);
-
-            return true;
-        }
-        pos = pos_before_func;
+        tryGetIdentifierNameInto(name, change.name);
+        return true;
     }
+
     if (!literal_or_map_p.parse(pos, value, expected))
         return false;
 
@@ -242,11 +280,9 @@ bool ParserSetQuery::parseNameValuePairWithParameterOrDefault(
     ParserCompoundIdentifier name_p;
     ParserLiteralOrMap value_p;
     ParserToken s_eq(TokenType::Equals);
-    ParserFunction function_p;
 
     ASTPtr node;
     String name;
-    ASTPtr function_ast;
     bool have_eq = false;
 
     if (!name_p.parse(pos, node, expected))
@@ -289,16 +325,10 @@ bool ParserSetQuery::parseNameValuePairWithParameterOrDefault(
         }
 
         /// Setting
+        if (parseDiskFunction(pos, change.value, expected))
         {
-            auto pos_before_func = pos;
-            if (function_p.parse(pos, function_ast, expected) && function_ast->as<ASTFunction>()->name == "disk")
-            {
-                change.name = name;
-                change.value = createFieldFromAST(function_ast);
-
-                return true;
-            }
-            pos = pos_before_func;
+            change.name = name;
+            return true;
         }
 
         /// Query parameter as a setting value, e.g. `SET max_threads = {threads:UInt64}`
@@ -378,7 +408,7 @@ bool ParserSetQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
     SettingsChanges changes;
     NameToNameVector query_parameters;
-    std::vector<String> default_settings;
+    Strings default_settings;
 
     while (true)
     {
@@ -452,9 +482,9 @@ bool isCommittedToSetQuery(IParser::Pos pos)
     return pos->type == TokenType::Comma || pos->type == TokenType::Semicolon || pos->type == TokenType::EndOfStream;
 }
 
-std::map<String, Documentation> ParserSetQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSetQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SET"] =
     {
@@ -477,6 +507,14 @@ For boolean settings set to true, you can use a shorthand syntax by omitting the
 -- These are equivalent:
 SET force_index_by_date = 1
 SET force_index_by_date
+```
+
+The value of a setting of type `Map`, such as [additional_table_filters](/reference/settings/session-settings/additional#additional_table_filters), is written either in curly braces or as a call of the [map](/reference/functions/regular-functions/tuple-map-functions#map) function. In both forms, the keys and the values are string literals.
+
+```sql
+-- These are equivalent:
+SET additional_table_filters = {'table_1': 'x != 2'}
+SET additional_table_filters = map('table_1', 'x != 2')
 ```
 
 ## SET TIME ZONE {#set-time-zone}

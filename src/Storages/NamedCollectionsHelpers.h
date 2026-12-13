@@ -9,6 +9,7 @@
 #include <Common/quoteString.h>
 #include <Common/re2.h>
 
+#include <span>
 #include <string_view>
 
 #include <fmt/format.h>
@@ -30,6 +31,9 @@ namespace ErrorCodes
 /// of a certificate or a key file (see `credentialsPathKeyFor`).
 SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot);
 
+/// The named collection that the arguments of a table engine or a table function name: the first one, if it is an identifier.
+std::optional<std::string> getNamedCollectionName(const ASTs & asts);
+
 /// Throws `BAD_ARGUMENTS` if `key` replaces a stored key (including an alias) that is `NOT OVERRIDABLE`.
 /// Does not check privileges. Used where the override was already authorized when the object was created,
 /// for example when a dictionary source is loaded in the background.
@@ -50,9 +54,16 @@ void checkNamedCollectionOverride(
 void checkNamedCollectionOverridesInDictionarySource(
     const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context);
 
+/// Throws `BAD_ARGUMENTS` for a key that the query passed over the collection (see `isQueryOverridden`) and that is not in
+/// `allowed_keys`. With `throw_on_unknown_storage_setting` disabled in `context`, such a key is ignored with a warning instead.
+void validateNamedCollectionOverrides(
+    const NamedCollection & collection, std::span<const std::string_view> allowed_keys, const ContextPtr & context);
+
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
-/// If `dependent_table_id` is provided, registers the table as a dependency of the named collection.
+/// If `dependent_table_id` is provided, `asts` is the definition of that table: registers the table as a dependency of the
+/// named collection, and replaces in `asts` an override value that is an expression with a string literal of the value it
+/// evaluated to, so that loading the table again does not evaluate it again.
 /// Checks overrides in `SETTINGS` before the engine applies them.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
@@ -73,10 +84,12 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
 /// The dictionary's identity is derived from config_prefix, which has the form
 /// "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse"); the first
 /// component is used as the dictionary root to call StorageID::fromDictionaryConfig.
+/// `register_dependency` is disabled to look at the collection of a dictionary that is not created yet.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    ContextPtr context);
+    ContextPtr context,
+    bool register_dependency = true);
 
 /// Parses the ast as a key-value pair.
 /// Throws an exception if the key cannot be parsed as a string literal.
@@ -88,6 +101,14 @@ std::pair<std::string, Field> getKeyValueFromAST(ASTPtr ast, ContextPtr context)
 std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context);
 
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection);
+
+/// Whether `key` is a key of the headers that `getHeadersFromNamedCollection` reads: `headers.header.name` and
+/// `headers.header.value`, or `headers.header[N].name` and `headers.header[N].value` (Poco lists the repeated
+/// `header` elements of a configuration file as `header`, `header[1]`, `header[2]`).
+bool isNamedCollectionHeaderKey(const String & key);
+
+/// Whether `key` is a header key (see `isNamedCollectionHeaderKey`) that sets a header value, which is secret.
+bool isNamedCollectionHeaderValueKey(const String & key);
 
 struct ExternalDatabaseEqualKeysSet
 {
@@ -159,7 +180,7 @@ void validateNamedCollection(
     const NamedCollection & collection,
     const Keys & required_keys,
     const Keys & optional_keys,
-    const std::vector<std::shared_ptr<re2::RE2>> & optional_regex_keys = {})
+    const std::function<bool(const String &)> & is_optional_key = {})
 {
     NamedCollection::Keys keys = collection.getKeys();
     auto required_keys_copy = required_keys;
@@ -180,12 +201,7 @@ void validateNamedCollection(
         if (required_keys.contains(key))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate key {} in named collection", key);
 
-        auto match = std::find_if(
-            optional_regex_keys.begin(), optional_regex_keys.end(),
-            [&](const std::shared_ptr<re2::RE2> & regex) { return re2::RE2::PartialMatch(key, *regex); })
-            != optional_regex_keys.end();
-
-        if (!match)
+        if (!is_optional_key || !is_optional_key(key))
         {
              throw Exception(
                  ErrorCodes::BAD_ARGUMENTS,

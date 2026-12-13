@@ -59,6 +59,8 @@ set(DBMS_FUNCTIONS
     generateSnowflakeID.cpp
     FunctionGenerateRandomStructure.cpp # FunctionGenerateRandomStructure::generateRandomDataType (Used by StorageGenerateRandom.cpp)
     extractKeyValuePairs.cpp # KeyValuePairExtractor (Used by HivePartitioningUtils.cpp)
+    indexHint.cpp # FunctionIndexHint::createImplied, FunctionIndexHint::tryGet (Used by LogicalExpressionOptimizerPass.cpp, ActionsDAG.cpp, filterPushDown.cpp...)
+    FunctionStreamColumnAccessor.cpp # FunctionStreamColumnAccessor (Used by resolveFunction.cpp, StreamColumnsUtils.cpp)
 )
 extract_into_parent_list(clickhouse_functions_sources dbms_sources ${DBMS_FUNCTIONS})
 extract_into_parent_list(clickhouse_functions_headers dbms_headers
@@ -99,7 +101,6 @@ list (APPEND PRIVATE_LIBS
         boost::filesystem
         ch_contrib::libdivide
         ch_contrib::xxHash
-        ch_contrib::stringzilla
 )
 
 if (TARGET OpenSSL::Crypto)
@@ -130,20 +131,12 @@ if (ENABLE_NLP)
     list (APPEND PRIVATE_LIBS ch_contrib::cld2)
 endif()
 
-if (TARGET ch_contrib::sqids)
-    list (APPEND PRIVATE_LIBS ch_contrib::sqids)
-endif()
-
 if (TARGET ch_contrib::idna)
     list (APPEND PRIVATE_LIBS ch_contrib::idna)
 endif()
 
 if (TARGET ch_contrib::h3)
     list (APPEND PRIVATE_LIBS ch_contrib::h3)
-endif()
-
-if (TARGET ch_contrib::wagyu)
-    list (APPEND PRIVATE_LIBS ch_contrib::wagyu)
 endif()
 
 if (TARGET ch_contrib::vectorscan)
@@ -160,10 +153,6 @@ endif()
 
 if (TARGET ch_contrib::pocketfft)
     list (APPEND PRIVATE_LIBS ch_contrib::pocketfft)
-endif()
-
-if (TARGET ch_contrib::ipcrypt2)
-    list (APPEND PRIVATE_LIBS ch_contrib::ipcrypt2)
 endif()
 
 if (TARGET ch_contrib::crc32-vpmsum)
@@ -190,9 +179,6 @@ endif()
 add_subdirectory(JSONPath)
 list (APPEND PRIVATE_LIBS clickhouse_functions_jsonpath)
 
-# Signed integer overflow on user-provided data inside boost::geometry - ignore.
-set_source_files_properties("pointInPolygon.cpp" PROPERTIES COMPILE_FLAGS -fno-sanitize=signed-integer-overflow)
-
 # TODO: at v3 these wrapper TUs regress because the SLP vectorizer / SIMD-aware codegen
 # fires inside the per-row dispatch (YMM scratch zero-init in `stringJaccardIndex`,
 # YMM `ColumnString` prologue forcing `vzeroupper` around `randomString`'s `getUInt`,
@@ -202,6 +188,10 @@ if (ARCH_AMD64 AND X86_ARCH_LEVEL VERSION_GREATER_EQUAL 3)
     set_source_files_properties(FunctionsStringDistance.cpp PROPERTIES COMPILE_FLAGS "-march=x86-64-v2")
     set_source_files_properties(randomString.cpp PROPERTIES COMPILE_FLAGS "-march=x86-64-v2")
     set_source_files_properties(FunctionsHashingMisc.cpp PROPERTIES COMPILE_FLAGS "-march=x86-64-v2")
+endif()
+
+if (OPENSSL_SHA256_ASM_IS_EXTERNAL)
+    set_source_files_properties(FunctionSHA256.cpp PROPERTIES COMPILE_DEFINITIONS CLICKHOUSE_OPENSSL_SHA256_ASM=1)
 endif()
 
 if (USE_GPERF)

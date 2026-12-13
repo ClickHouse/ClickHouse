@@ -88,7 +88,7 @@ public:
 private:
 
     template <typename Value>
-    using ContainerType = VectorWithMemoryTracking<Value>;
+    using ContainerType = std::conditional_t<is_column_attribute_value<Value>, ColumnAttributeContainer<Value>, VectorWithMemoryTracking<Value>>;
 
     using IPAddress = Poco::Net::IPAddress;
 
@@ -106,16 +106,19 @@ private:
             UInt64,
             UInt128,
             UInt256,
+            UInt512,
             Int8,
             Int16,
             Int32,
             Int64,
             Int128,
             Int256,
+            Int512,
             Decimal32,
             Decimal64,
             Decimal128,
             Decimal256,
+            Decimal512,
             DateTime64,
             Float32,
             Float64,
@@ -134,16 +137,19 @@ private:
             ContainerType<UInt64>,
             ContainerType<UInt128>,
             ContainerType<UInt256>,
+            ContainerType<UInt512>,
             ContainerType<Int8>,
             ContainerType<Int16>,
             ContainerType<Int32>,
             ContainerType<Int64>,
             ContainerType<Int128>,
             ContainerType<Int256>,
+            ContainerType<Int512>,
             ContainerType<Decimal32>,
             ContainerType<Decimal64>,
             ContainerType<Decimal128>,
             ContainerType<Decimal256>,
+            ContainerType<Decimal512>,
             ContainerType<DateTime64>,
             ContainerType<Float32>,
             ContainerType<Float64>,
@@ -169,9 +175,9 @@ private:
     void calculateBytesAllocated();
 
     template <typename T>
-    static void createAttributeImpl(Attribute & attribute, const Field & null_value);
+    static void createAttributeImpl(Attribute & attribute, const DictionaryAttribute & dictionary_attribute);
 
-    static Attribute createAttributeWithType(const AttributeUnderlyingType type, const Field & null_value); /// NOLINT
+    static Attribute createAttributeWithType(const DictionaryAttribute & dictionary_attribute);
 
     template <typename AttributeType, typename ValueSetter, typename DefaultValueExtractor>
     void getItemsByTwoKeyColumnsImpl(
