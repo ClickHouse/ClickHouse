@@ -8,6 +8,7 @@
 #include <Core/Settings.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/StorageURL.h>
 #include <Interpreters/Context.h>
 
@@ -138,6 +139,11 @@ namespace ErrorCodes
     "google_adc_refresh_token", /// For GCP
     "google_service_account_key", /// For GCP (a service account JSON key, an alternative to the ADC triple)
 };
+
+SecretArgumentsSpec StorageS3Configuration::getSecretArgumentsSpec() const
+{
+    return s3TableEngineSecretArguments();
+}
 
 String StorageS3Configuration::getDataSourceDescription() const
 {
@@ -308,14 +314,14 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     if (collection_url != raw_collection_url)
     {
         /// Resolving against `s3_base` replaces the stored `url`, which could send the stored credentials to another host.
-        checkNamedCollectionOverride(collection, "url", context);
+        checkNamedCollectionOverride(collection, "url", context, s3TableEngineSecretArguments());
         url_overridden_by_base_setting = collection_url;
     }
 
     auto filename = collection.getOrDefault<String>("filename", "");
     String endpoint_settings_url;
     if (!filename.empty())
-        url = parseURI((std::filesystem::path(collection_url) / filename).string(), settings, endpoint_settings_url);
+        url = parseURI(appendFilenameToNamedCollectionURL(collection_url, filename), settings, endpoint_settings_url);
     else
         url = parseURI(collection_url, settings, endpoint_settings_url);
 
@@ -1035,7 +1041,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
     size_t max_number_of_arguments,
     bool is_replayed_definition)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, s3TableEngineSecretArguments(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.
