@@ -133,7 +133,7 @@ bool isKernelErrorAllocation(uintptr_t error)
 
 }
 
-::EngineError * KernelUtils::allocateError(::KernelError etype, ::KernelStringSlice message)
+::EngineError * KernelUtils::allocateError(::FFIKernelError etype, ::KernelStringSlice message)
 {
     auto * error = new ::EngineError;
     error->etype = etype;
@@ -163,7 +163,7 @@ bool isKernelErrorAllocation(uintptr_t error)
             "Deallocating KernelError (in {})",
             from);
 
-        ::KernelError etype = error->etype;
+        ::FFIKernelError etype = error->etype;
         delete error;
 
         std::string error_message = forgetKernelErrorAllocation(error_ptr);
@@ -175,7 +175,7 @@ bool isKernelErrorAllocation(uintptr_t error)
     }
     else
     {
-        ::KernelError etype = error->etype;
+        ::FFIKernelError etype = error->etype;
         delete error;
 
         LOG_ERROR(
@@ -250,13 +250,13 @@ DB::DataTypePtr replaceTypeNamesToPhysicalRecursively(
     /// and, as the element, key and value have no physical names, without a physical parent prefix.
     if (const auto * array_type = typeid_cast<const DB::DataTypeArray *>(type.get()))
     {
-        return std::make_shared<DB::DataTypeArray>(replaceTypeNamesToPhysicalRecursively(
+        return make_intrusive<DB::DataTypeArray>(replaceTypeNamesToPhysicalRecursively(
             array_type->getNestedType(), appendToLogicalPath(parent_logical_name, "array_element"), "", physical_names_map));
     }
 
     if (const auto * map_type = typeid_cast<const DB::DataTypeMap *>(type.get()))
     {
-        return std::make_shared<DB::DataTypeMap>(
+        return make_intrusive<DB::DataTypeMap>(
             replaceTypeNamesToPhysicalRecursively(
                 map_type->getKeyType(), appendToLogicalPath(parent_logical_name, "map_key"), "", physical_names_map),
             replaceTypeNamesToPhysicalRecursively(
@@ -311,7 +311,7 @@ DB::DataTypePtr replaceTypeNamesToPhysicalRecursively(
         const auto & child_type = elements[i];
         result_elements[i] = replaceTypeNamesToPhysicalRecursively(child_type, full_element_name, full_child_physical_path, physical_names_map);
     }
-    return std::make_shared<DB::DataTypeTuple>(result_elements, result_element_names);
+    return make_intrusive<DB::DataTypeTuple>(result_elements, result_element_names);
 }
 
 }

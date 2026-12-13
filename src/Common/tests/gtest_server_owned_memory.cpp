@@ -134,7 +134,7 @@ TEST(ServerOwnedMemory, AttachedJobDroppedWithoutThreadStatus)
         ThreadStatus ts;
         auto group = std::make_shared<ThreadGroup>(getContext().context, 0);
         CurrentThread::attachToGroupIfDetached(group);
-        job = attachedJob(ThreadName::UNKNOWN, [buffer = std::vector<char>(1 << 10, 'x')] {});
+        job = attachedJob(ThreadName::UNKNOWN, [buffer = std::vector<char>(1 << 10, 'x')] {}).function;
         CurrentThread::detachFromGroupIfNotDetached();
     });
     scheduler.join();

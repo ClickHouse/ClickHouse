@@ -46,8 +46,11 @@ def escape_tsv_info(text: str) -> str:
     # turned back into LF by universal-newlines mode at read time and
     # fragment the row. Encoding them as `\r` keeps the diagnostic
     # detail intact for the unescape pass in `read_test_results`.
+    # The backslash must be escaped first, otherwise an on-disk `\n` is
+    # ambiguous between an encoded LF and the payload's own two characters.
     return (
-        text.replace("\0", "\\0")
+        text.replace("\\", "\\\\")
+        .replace("\0", "\\0")
         .replace("\t", "\\t")
         .replace("\r", "\\r")
         .replace("\n", "\\n")
@@ -754,10 +757,9 @@ def get_options(i: int, upgrade_check: bool, encrypted_storage: bool) -> str:
 
     if random.random() < 0.2:
         client_options.append("async_insert=1")
-        # Fire-and-forget: the INSERT returns before the flush lands. Disabled because any
-        # test that inserts then selects reads an empty table, which fails the smoke check.
-        # if random.random() < 1 / 2:
-        #     client_options.append("wait_for_async_insert=0")
+        # Fire-and-forget `wait_for_async_insert=0` is never set: the INSERT returns before the
+        # flush lands, so any test that inserts then selects reads an empty table, which fails
+        # the smoke check.
 
     if random.random() < 0.05:
         client_options.append("enable_join_runtime_filters=1")
@@ -816,10 +818,8 @@ def get_options(i: int, upgrade_check: bool, encrypted_storage: bool) -> str:
         # parallel-replicas workers.
         client_options.append("prefer_global_in_and_join=1")
 
-    # Compute extremes for every SELECT. Disabled because it appends an extremes block
-    # (blank line, then the min and max rows) to every result, so no reference matches.
-    # if random.random() < 0.2:
-    #     client_options.append("extremes=1")
+    # `extremes=1` is never set: it appends an extremes block (blank line, then the min
+    # and max rows) to every result, so no reference matches.
 
     # dpsize' - implements DPsize algorithm currently only for Inner joins. So it may not work in some tests.
     # That is why we use it with fallback to 'greedy'.

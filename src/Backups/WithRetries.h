@@ -55,6 +55,12 @@ public:
     /// Used to re-establish new connection inside a retry loop.
     void renewZooKeeper(FaultyKeeper my_faulty_zookeeper) const;
 
+    /// Executes `f` with retries. Every attempt renews the [Zoo]Keeper connection first and then passes the client to `f`.
+    /// All the attempts share one `RetriesControlHolder`: with a fixed fault injection seed a new holder per attempt
+    /// would replay the same faults on every attempt.
+    void retryLoop(const String & name, Kind kind, const std::function<void(const FaultyKeeper &)> & f) const;
+    void retryLoop(const String & name, const std::function<void(const FaultyKeeper &)> & f) const;
+
     const BackupKeeperSettings & getKeeperSettings() const;
 private:
     /// This will provide a special wrapper which is useful for testing
