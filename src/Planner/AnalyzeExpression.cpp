@@ -322,8 +322,8 @@ public:
 
     void rename(QueryTreeNodePtr & expression_list)
     {
-        /// A unique name must not be the name of another column or of an action either, otherwise the
-        /// renamed column would be merged with that one.
+        /// A unique name must not be the name of another column, of an action, or of a lambda argument
+        /// either, otherwise the renamed column would be merged with that one.
         NameSet taken_names;
         for (const auto & column : available_columns)
             taken_names.insert(column.name);
@@ -342,12 +342,14 @@ public:
         {
             action_names.clear();
             column_names.clear();
+            lambda_argument_names.clear();
             node_to_name.clear();
             visited.clear();
             collect(expression_list);
 
             taken_names.insert(action_names.begin(), action_names.end());
             taken_names.insert(column_names.begin(), column_names.end());
+            taken_names.insert(lambda_argument_names.begin(), lambda_argument_names.end());
 
             UnorderedMapWithMemoryTracking<String, String> new_renamed_columns;
             for (const auto & column_name : column_names)
@@ -449,6 +451,13 @@ private:
             action_names.insert(calculateActionNodeName(node, planner_context, node_to_name, /*use_column_identifier_as_action_node_name=*/ false));
         else if (const auto * column_node = node->as<ColumnNode>(); column_node && isTableColumn(*column_node))
             column_names.insert(column_node->getColumnName());
+        else if (const auto * lambda_node = node->as<LambdaNode>())
+        {
+            /// Inside the lambda body its arguments are named by these names, so a column renamed to one
+            /// of them would be taken for the argument instead of being captured.
+            for (const auto & argument_name : lambda_node->getArguments().getNames())
+                lambda_argument_names.insert(argument_name);
+        }
 
         forEachExpressionChild(node, [this](QueryTreeNodePtr & child) { collect(child); });
     }
@@ -475,6 +484,8 @@ private:
     QueryTreeNodeToName node_to_name;
     NameSet action_names;
     NameSet column_names;
+    /// The names of the arguments of the lambdas of the expression.
+    NameSet lambda_argument_names;
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> replaced;
     /// The unique name of a renamed column -> its original name.
