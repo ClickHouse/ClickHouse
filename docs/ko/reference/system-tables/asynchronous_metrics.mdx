@@ -115,7 +115,7 @@ import SystemTableCloud from '/snippets/ko/_system_table_cloud.mdx';
 
 ### CGroupMaxCPU {#cgroupmaxcpu}
 
-CGroups 기준 최대 CPU 코어 수입니다.
+CGroups 기준 최대 CPU 코어 수입니다. CPU 할당량을 해당 주기로 나눈 값과 유효 cpuset에 포함된 CPU 수 중 최솟값입니다.
 
 ### CGroupMemoryInactiveFile {#cgroupmemoryinactivefile}
 
@@ -249,9 +249,17 @@ CPU 코어 번호를 키로 하는 각 CPU 코어의 현재 주파수이며, 단
 
 실행형 및 실행형 풀 사용자 정의 함수에 대해 생성된 현재 실행 중인 프로세스 수로, 해당 하위 프로세스도 포함합니다.
 
+### FilesystemCacheActiveBytes {#filesystemcacheactivebytes}
+
+마지막으로 완료된 효율성 윈도우(efficiency window, `efficiency_window_sec`) 동안 캐시에서 제공된 `cache` 가상 파일 시스템의 중복 없는 바이트 수로, 64 KiB 그래뉼 단위로 올림됩니다. 캐시에서 제공된 바이트만 집계되며, 캐시를 채우는 읽기는 집계되지 않습니다. 캐시 히트는 쿼리가 압축 해제하는 바이트가 아니라 캐시가 읽기 버퍼(read buffer)에 채우는 바이트(기본적으로 `prefetch_buffer_size` 크기의 버퍼 1개이며, 읽기가 끝나는 지점에서 잘라냄)를 기준으로 집계됩니다. 읽기는 리더가 파일 세그먼트를 해제하는 시점에 집계되므로, 윈도우 끝부분에서 발생한 읽기는 다음 윈도우에 집계될 수 있습니다. 윈도우는 종료 후 늦어도 다음 비동기 메트릭 업데이트 시점에 고정됩니다. 활성, 패시브, 유휴 상태 바이트를 합하면 임시 데이터와 진행 중인 다운로드를 제외한 캐시 크기가 됩니다.
+
 ### FilesystemCacheBytes {#filesystemcachebytes}
 
 `cache` 가상 파일 시스템의 총 바이트 수입니다. 이 캐시는 디스크에 저장됩니다.
+
+### FilesystemCacheBytesBySegmentSize {#filesystemcachebytesbysegmentsize}
+
+`cache` 가상 파일 시스템의 바이트 수를 파일 세그먼트 범위의 크기별로 나타냅니다. 키는 크기 버킷의 상한(경계값 포함)을 바이트 단위로 나타낸 값이며, 상한이 없으면 `inf`입니다. 임시 데이터는 집계되지 않습니다. 다운로드는 다운로더가 파일 세그먼트를 해제하는 시점에 집계됩니다.
 
 ### FilesystemCacheCapacity {#filesystemcachecapacity}
 
@@ -260,6 +268,30 @@ CPU 코어 번호를 키로 하는 각 CPU 코어의 현재 주파수이며, 단
 ### FilesystemCacheFiles {#filesystemcachefiles}
 
 `cache` 가상 파일 시스템의 캐시된 파일 세그먼트 총개수입니다. 이 캐시는 디스크에 저장됩니다.
+
+### FilesystemCacheFileSegmentsBySize {#filesystemcachefilesegmentsbysize}
+
+`cache` 가상 파일 시스템에 있는 파일 세그먼트 수를 범위 크기별로 나타냅니다. 키는 크기 버킷의 상한(경계값 포함, 바이트 단위) 또는 `inf`입니다. 임시 데이터는 집계에서 제외됩니다. 다운로드는 다운로더가 파일 세그먼트를 해제하는 시점에 집계됩니다.
+
+### FilesystemCacheIdleBytes {#filesystemcacheidlebytes}
+
+`cache` 가상 파일 시스템에서 직전의 완료된 효율성 윈도우(efficiency window) 동안 캐시 히트가 한 번도 발생하지 않은 파일 세그먼트의 바이트 수입니다. 임시 데이터는 포함되지 않습니다.
+
+### FilesystemCacheLargeSegmentsActiveBytes {#filesystemcachelargesegmentsactivebytes}
+
+`FilesystemCacheActiveBytes` 중 대용량 파일 세그먼트, 즉 범위가 `boundary_alignment`보다 큰 파일 세그먼트가 차지하는 부분입니다.
+
+### FilesystemCacheLargeSegmentsIdleBytes {#filesystemcachelargesegmentsidlebytes}
+
+`FilesystemCacheIdleBytes` 중 대용량 파일 세그먼트, 즉 범위가 `boundary_alignment`보다 큰 파일 세그먼트가 차지하는 부분입니다.
+
+### FilesystemCacheLargeSegmentsPassiveBytes {#filesystemcachelargesegmentspassivebytes}
+
+`FilesystemCachePassiveBytes` 중 대용량 파일 세그먼트, 즉 범위가 `boundary_alignment`보다 큰 파일 세그먼트가 차지하는 부분입니다.
+
+### FilesystemCachePassiveBytes {#filesystemcachepassivebytes}
+
+마지막 전체 효율성 윈도우 동안 캐시 히트가 한 번 이상 발생한 파일 세그먼트에서 캐시로 제공되지 않은 `cache` 가상 파일 시스템의 바이트 수입니다. 캐시 효율은 활성 / (활성 + 패시브)으로 계산됩니다.
 
 ### FilesystemLogsPathAvailableBytes {#filesystemlogspathavailablebytes}
 
@@ -451,7 +483,7 @@ OS에 다시 반환할 수 있도록 퍼지 가능한 JIT 아레나의 더티 �
 
 ### jemalloc.mergetree_arena.active_bytes {#jemallocmergetree_arenaactive_bytes}
 
-전용 jemalloc MergeTree 아레나 풀(`jemalloc.mergetree_arena.count`개의 아레나) 전체에서 합산한 활성 바이트 수입니다. MergeTree뿐만 아니라 모든 엔진에 대해 장기간 유지되는 테이블 상태를 담고 있습니다. 여기에는 `StorageFactory::get`으로 생성된 저장소 객체와 그 메타데이터가 포함되며, MergeTree에서는 추가로 파트별 메타데이터(`SerializationInfoByName`, `MergeTreeDataPartChecksums` 트리, 각 `IMergeTreeDataPart` 내부의 `Poco::LRUCache<String, ColumnSize>` 델리게이트, 파트별 `ColumnSize`/`IndexSize` 맵, `MinMaxIndex`, `VersionMetadataOnDisk`, 그리고 `MergeTreeDataPart{Compact,Wide}` 객체 자체), 테이블의 파트 간에 공유되는 메타데이터(`NamesAndTypesList`, `column_name_to_position`, `serializations` 맵 및 `ColumnsSubstreams`, `SharedPartColumns.h` 참조), 그리고 테이블별 메타데이터(`setProperties`로 설정되는 `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` 복제본, `serialization_hints` 집계, 그리고 `shared_part_columns_cache`)가 포함됩니다. 활성 파트와 정리 대기 중인 오래된 파트가 모두 여기에 포함됩니다. 이는 캐시 아레나 및 JIT 아레나와 서로 분리되어 있습니다. 파트별 컬럼 `system.parts.primary_key_bytes_in_memory[_allocated]` 및 `system.parts.index_granularity_bytes_in_memory[_allocated]`은 이 메트릭의 부분 집합입니다(값이 0이 아닌 경우). 프라이머리 인덱스는 `PrimaryIndexCache`가 소유하는 경우에도 여기에서 할당되므로(의도적으로 이렇게 설계되었습니다. 파트가 이미 커밋된 후에는 캐시 경계에서 이를 다시 배치하지 못할 수 있음), `PrimaryIndexCacheBytes`는 이 메트릭과 중복됩니다.
+전용 jemalloc MergeTree 아레나 풀(`jemalloc.mergetree_arena.count`개의 아레나) 전체에서 합산한 활성 바이트 수입니다. MergeTree뿐만 아니라 모든 엔진에 대해 장기간 유지되는 테이블 상태를 담고 있습니다. 여기에는 `StorageFactory::get`으로 생성된 저장소 객체와 그 메타데이터가 포함되며, MergeTree에서는 추가로 파트별 메타데이터(`SerializationInfoByName`, `MergeTreeDataPartChecksums` 트리, 각 `IMergeTreeDataPart`의 서브컬럼 크기 캐시, 파트별 `ColumnSize`/`IndexSize` 맵, `MinMaxIndex`, `VersionMetadataOnDisk`, 그리고 `MergeTreeDataPart{Compact,Wide}` 객체 자체), 테이블의 파트 간에 공유되는 메타데이터(`NamesAndTypesList`, `column_name_to_position`, `serializations` 맵 및 `ColumnsSubstreams`, `SharedPartColumns.h` 참조), 그리고 테이블별 메타데이터(`setProperties`로 설정되는 `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` 복제본, `serialization_hints` 집계, 그리고 `shared_part_columns_cache`)가 포함됩니다. 활성 파트와 정리 대기 중인 오래된 파트가 모두 여기에 포함됩니다. 이는 캐시 아레나 및 JIT 아레나와 서로 분리되어 있습니다. 파트별 컬럼 `system.parts.primary_key_bytes_in_memory[_allocated]` 및 `system.parts.index_granularity_bytes_in_memory[_allocated]`은 이 메트릭의 부분 집합입니다(값이 0이 아닌 경우). 프라이머리 인덱스는 `PrimaryIndexCache`가 소유하는 경우에도 여기에서 할당되므로(의도적으로 이렇게 설계되었습니다. 파트가 이미 커밋된 후에는 캐시 경계에서 이를 다시 배치하지 못할 수 있음), `PrimaryIndexCacheBytes`는 이 메트릭과 중복됩니다.
 
 ### jemalloc.mergetree_arena.count {#jemallocmergetree_arenacount}
 
@@ -575,7 +607,7 @@ ClickHouse Keeper에 저장된 마지막 로그의 Raft 임기입니다.
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-최신 로그용 인메모리 캐시가 점유하는 메모리로, 로그 항목 자체와 항목별 할당 오버헤드를 포함합니다. 이 값은 `latest_logs_cache_size_threshold`로 제한됩니다
+최신 로그용 인메모리 캐시가 점유하는 메모리로, 로그 항목 자체와 항목별 할당 오버헤드를 포함합니다. 이 값은 `latest_logs_cache_size_threshold`로 제한되며, 압축된 로그(`compress_logs`)에는 이 제한이 적용되지 않습니다
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 

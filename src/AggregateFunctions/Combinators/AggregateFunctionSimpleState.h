@@ -153,6 +153,8 @@ public:
         nested_func->addBatchConsecutivePlaces(row_begin, row_end, place, place_stride, columns, arena);
     }
 
+    [[nodiscard]] bool hasAddBatchLookupTable8() const override { return nested_func->hasAddBatchLookupTable8(); }
+
     void addBatchLookupTable8(
         size_t row_begin,
         size_t row_end,

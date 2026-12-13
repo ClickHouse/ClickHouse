@@ -30,6 +30,15 @@ See also:
 <dictionaries_config>*_dictionary.xml</dictionaries_config>
 ```
 
+## dictionaries_external_source_queries_select_only {#dictionaries_external_source_queries_select_only}
+
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+Check that the queries a MySQL, PostgreSQL or ODBC source of a dictionary created by `CREATE DICTIONARY` sends to the database (the load query, the update query and `invalidate_query`) are `SELECT` queries.
+
+The database receives the queries with the credentials of the source, which can come from a named collection, and the dictionary is loaded with the global context. So without the check, the author of the dictionary can run any statement in the database with these credentials.
+
+The queries are checked with the ClickHouse parser, so a valid query that the ClickHouse parser does not accept, or that contains comments, heredocs, typographic quotes, backslashes in quoted tokens, `INTO OUTFILE`, `FORMAT` or `SETTINGS`, is rejected too. Disable the setting to load such dictionaries as before, without the check and without its protection. Dictionaries from the server configuration are not checked.
+
 ## dictionaries_lazy_load {#dictionaries_lazy_load}
 
 <SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />

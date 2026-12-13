@@ -81,7 +81,10 @@ void HTTPServerConnection::run()
                 Poco::Timestamp now;
 
                 if (!forwarded_for.empty())
+                {
+                    request.erase("X-Forwarded-For");
                     request.set("X-Forwarded-For", forwarded_for);
+                }
 
                 if (request.isSecure())
                 {

@@ -196,16 +196,41 @@ Para preservar os valores `NULL`, ative **Preserve NULL values from source** ao 
 
 Atualmente, não oferecemos suporte à definição de mapeamentos personalizados de tipos de dados como parte do pipe. No entanto, vale notar que o mapeamento padrão de tipos de dados usado pelo ClickPipes é bastante fiel aos tipos nativos. A maioria dos tipos de coluna do Postgres é replicada o mais próximo possível de seus equivalentes nativos no ClickHouse. Tipos de array de inteiros no Postgres, por exemplo, são replicados como arrays de inteiros no ClickHouse.
 
-<div id="how-are-json-and-jsonb-columns-replicated-from-postgres">
-  ### Como as colunas `json` e `jsonb` são replicadas do Postgres? {#how-are-json-and-jsonb-columns-replicated-from-postgres}
-</div>
+### Como as colunas `json` e `jsonb` são replicadas do Postgres? {#how-are-json-and-jsonb-columns-replicated-from-postgres}
 
-As colunas `json` e `jsonb` são replicadas como tipo String no ClickHouse devido a incompatibilidades com o [tipo JSON nativo](/pt-BR/reference/data-types/newjson). Por exemplo:
+Por padrão, as colunas `json` e `jsonb` são replicadas como `String` no ClickHouse. Para processá-las posteriormente, você pode usar [funções JSON](/pt-BR/reference/functions/regular-functions/json-functions) diretamente nas colunas. Para melhorar o desempenho das consultas, você também pode usar uma visão materializada para extrair campos específicos em colunas tipadas.
 
-* O PostgreSQL permite qualquer valor JSON válido no nível superior (strings, números, arrays), enquanto o tipo JSON do ClickHouse oferece suporte apenas a objetos.
-* Chaves que contêm pontos (por exemplo, &quot;app.kubernetes.io/name&quot;) também são interpretadas como caminhos aninhados pelo tipo JSON do ClickHouse, o que pode alterar a estrutura dos dados.
+Você também pode replicá-las como o [tipo JSON nativo](/pt-BR/reference/data-types/newjson) do ClickHouse, para que os campos possam ser consultados como subcolunas.
 
-Para processar strings JSON após um ClickPipe CDC do Postgres, você pode usar [funções JSON](/pt-BR/reference/functions/regular-functions/json-functions) diretamente nas colunas para extrair e trabalhar com os dados. Para melhorar o desempenho das consultas, você também pode usar uma visão materializada para extrair campos específicos em colunas tipadas ou fazer CAST da coluna para o tipo JSON nativo (tendo em mente que o CAST pode falhar se encontrar alguma incompatibilidade de tipo entre plataformas).
+#### JSON nativo {#postgres-native-json}
+
+<Note>
+  O mapeamento de tipos JSON nativo só pode ser configurado na criação do ClickPipe. Para alterá-lo em um ClickPipe existente, é necessário recriá-lo.
+</Note>
+
+Para habilitar o mapeamento de tipos JSON nativo, ative **Sync JSON values in native JSON format** ao configurar as tabelas de um novo ClickPipe. Com a [OpenAPI](/pt-BR/integrations/clickpipes/programmatic-access/openapi), defina `useJsonNativeFormat` como `true` nas configurações da origem Postgres. Com o [Terraform](/pt-BR/integrations/clickpipes/programmatic-access/terraform), defina `use_json_native_format` como `true` em `source.postgres.settings` (provedor 3.45.0 ou mais recente).
+
+| Tipo no Postgres    | JSON nativo desativado (padrão) | JSON nativo ativado | JSON nativo ativado, com colunas que aceitam nulos habilitadas |
+| ------------------- | ------------------------------- | ------------------- | -------------------------------------------------------------- |
+| `json`, `jsonb`     | `String`                        | `JSON`              | `Nullable(JSON)`                                               |
+| `json[]`, `jsonb[]` | `String`                        | `Array(JSON)`       | `Array(Nullable(JSON))`                                        |
+
+O tipo JSON do ClickHouse só aceita objetos no nível superior, enquanto o Postgres permite qualquer valor JSON. O ClickPipes encapsula qualquer valor que não seja um objeto como `{"_value": ...}`. O mesmo vale para cada elemento de um array `json[]` ou `jsonb[]`:
+
+| Valor de origem              | `JSON`                                                           | `Nullable(JSON)`    |
+| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
+| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | Igual a `JSON`      |
+| `null` do JSON               | `{}`                                                             | `{}`                |
+| `NULL` do SQL                | `{}`                                                             | `NULL`              |
+
+Um array `NULL` do SQL é replicado como `[]`. Em uma coluna `Array(JSON)`, elementos nulos são replicados como `{}`; assim, `[null, null]` se torna `[{}, {}]`.
+
+Por exemplo, para uma coluna `jsonb` chamada `preferences` e uma coluna `jsonb[]` chamada `tags`, os campos do objeto se tornam subcolunas e os valores encapsulados ficam em `_value`:
+
+```sql
+SELECT preferences.theme, preferences._value, tags[1].name FROM users;
+```
 
 <div id="what-happens-to-inserts-when-a-mirror-is-paused">
   ### O que acontece com os inserts quando um mirror é pausado? {#what-happens-to-inserts-when-a-mirror-is-paused}
