@@ -46,3 +46,26 @@ SELECT 'Tuple(Dynamic) of several alternatives',
 FROM t_erased_tuple;
 
 DROP TABLE t_erased_tuple;
+
+-- Every row holds one alternative, but rows of the same block hold different ones: the rows are
+-- grouped by alternative and each group is searched in windows.
+DROP TABLE IF EXISTS t_erased_tuple_rows;
+CREATE TABLE t_erased_tuple_rows (n UInt64, a Array(Tuple(Dynamic)), c Array(Nullable(Tuple(Dynamic)))) ENGINE = Memory;
+INSERT INTO t_erased_tuple_rows SELECT
+    number,
+    arrayMap(x -> tuple(if(number % 2, x::UInt64::Dynamic, x::Int64::Dynamic)), range(number % 50)),
+    arrayMap(x -> if(x % 7 = 3, NULL, tuple(if(number % 2, x::UInt64::Dynamic, x::Int64::Dynamic))), range(number % 50))
+FROM numbers(5000);
+
+SELECT 'Tuple(Dynamic), one alternative per row',
+    countIf(has(a, tuple(if(n % 2, (n % 60)::UInt64::Dynamic, (n % 60)::Int64::Dynamic))) != (n % 60 < n % 50)),
+    countIf(indexOf(a, tuple(if(n % 2, (n % 60)::UInt64::Dynamic, (n % 60)::Int64::Dynamic))) != if(n % 60 < n % 50, n % 60 + 1, 0))
+FROM t_erased_tuple_rows;
+
+SELECT 'Nullable(Tuple(Dynamic)), one alternative per row',
+    countIf(indexOf(c, tuple(if(n % 2, (n % 60)::UInt64::Dynamic, (n % 60)::Int64::Dynamic)))
+        != if(n % 60 < n % 50 AND (n % 60) % 7 != 3, n % 60 + 1, 0)),
+    countIf(indexOf(c, NULL) != if(n % 50 > 3, 4, 0))
+FROM t_erased_tuple_rows;
+
+DROP TABLE t_erased_tuple_rows;

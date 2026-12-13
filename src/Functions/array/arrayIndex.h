@@ -1748,7 +1748,7 @@ private:
 
         /// Elements of several alternatives decline as a whole, so do not pay for replicating the needle
         /// over every element first.
-        if (!peelSurelyDeclines(array.getData(), element_type))
+        if (!peelSurelyDeclines(array.getData(), element_type, needle_type))
         {
             if (auto matches = evaluateElementwiseEquality(
                     {array.getDataPtr(), element_type, "elements"},
@@ -1845,11 +1845,32 @@ private:
         return hasOneFlatAlternative(column, type);
     }
 
-    /// Whether the peel of `column`, a plain Dynamic or Variant column with no enclosing wrapper, surely
-    /// declines: it holds values of several alternatives, or of the shared variant only. An evaluation
-    /// over the whole column can then be skipped, as it would give no answer anyway.
-    static bool peelSurelyDeclines(const IColumn & column, const DataTypePtr & type)
+    /// Whether the evaluation of `column` against needles of `needle_type` surely declines: `column` is a
+    /// plain Dynamic or Variant column with no enclosing wrapper holding values of several alternatives,
+    /// or of the shared variant only, or a bare Tuple with such a position, compared with a Tuple needle
+    /// of the same size. evaluateElementwiseEquality decomposes both then, and a position that declines
+    /// makes the whole Tuple decline. An evaluation over the whole column can then be skipped, as it
+    /// would give no answer anyway.
+    static bool peelSurelyDeclines(const IColumn & column, const DataTypePtr & type, const DataTypePtr & needle_type)
     {
+        checkStackSize();
+
+        if (const auto * tuple_column = checkAndGetColumn<ColumnTuple>(&column))
+        {
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
+            const auto * needle_tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(needle_type).get());
+            const size_t size = tuple_column->tupleSize();
+            if (!tuple_type || !needle_tuple_type || tuple_type->getElements().size() != size
+                || needle_tuple_type->getElements().size() != size)
+                return false;
+
+            for (size_t i = 0; i < size; ++i)
+                if (peelSurelyDeclines(tuple_column->getColumn(i), tuple_type->getElement(i), needle_tuple_type->getElement(i)))
+                    return true;
+
+            return false;
+        }
+
         auto erased = getPlainErasedColumn(column, type);
         if (!erased || erased->variant_column->hasOnlyNulls())
             return false;
@@ -1858,13 +1879,46 @@ private:
         return !discriminator || discriminator == erased->shared_variant_discriminator;
     }
 
-    /// Whether the rows set in `group` of a plain Dynamic or Variant `column`, holding at most one
-    /// alternative across them as a group of groupRowsByAlternative does, hold one isFlatAlternative
-    /// accepts or only NULLs. Then every subset of these rows peels the same way as all of them.
+    /// Whether every subset of the rows set in `group` of `column` peels the same way as all of them,
+    /// for a group of groupRowsByAlternative, whose rows carry at most one visible alternative at each
+    /// erased site. A column of a type erasing nothing is not peeled at all. A plain Dynamic or Variant
+    /// column must hold an alternative isFlatAlternative accepts, or only NULLs. A Tuple, possibly
+    /// Nullable, needs this of every position, since evaluateElementwiseEquality peels each on its own.
+    /// Below a Nullable, the rows it hides may retain other alternatives, which a subset of hidden rows
+    /// alone would still try to peel into, so every alternative present must be flat there.
     /// `offsets` are those of the array holding `column`, or nothing when `column` has a value per row.
-    static bool groupHasFlatAlternative(
-        const IColumn & column, const DataTypePtr & type, std::optional<ColumnArray::OffsetsView> offsets, const IColumn::Filter & group)
+    static bool groupPeelsAlike(
+        const IColumn & column,
+        const DataTypePtr & type,
+        std::optional<ColumnArray::OffsetsView> offsets,
+        const IColumn::Filter & group,
+        bool below_nullable = false)
     {
+        checkStackSize();
+
+        if (!hasTypeErasingElement(*removeNullable(recursiveRemoveLowCardinality(type))))
+            return true;
+
+        const IColumn * bare_column = &column;
+        if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(bare_column))
+        {
+            bare_column = &nullable_column->getNestedColumn();
+            below_nullable = true;
+        }
+
+        if (const auto * tuple_column = checkAndGetColumn<ColumnTuple>(bare_column))
+        {
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(type).get());
+            if (!tuple_type || tuple_column->tupleSize() != tuple_type->getElements().size())
+                return false;
+
+            for (size_t i = 0, size = tuple_column->tupleSize(); i < size; ++i)
+                if (!groupPeelsAlike(tuple_column->getColumn(i), tuple_type->getElement(i), offsets, group, below_nullable))
+                    return false;
+
+            return true;
+        }
+
         auto erased = getPlainErasedColumn(column, type);
         if (!erased)
             return false;
@@ -1882,8 +1936,12 @@ private:
             for (size_t position = begin; position < end; ++position)
             {
                 auto local = local_discriminators[position];
-                if (local != ColumnVariant::NULL_DISCRIMINATOR)
-                    return isFlatAlternative(*erased, variant_column.globalDiscriminatorByLocal(local));
+                if (local == ColumnVariant::NULL_DISCRIMINATOR)
+                    continue;
+
+                const bool flat = isFlatAlternative(*erased, variant_column.globalDiscriminatorByLocal(local));
+                if (!flat || !below_nullable)
+                    return flat;
             }
         }
 
@@ -2260,12 +2318,10 @@ private:
         keys.erase(no_group);
 
         /// For `has` and `indexOf`, a group is searched like a block of executeErasedEqualityEarlyExit
-        /// when every subset of its rows peels the same way as the whole group: a plain erased element
-        /// holding one alternative across the group, and a needle that is either not erased or is so too.
-        const bool needle_is_erased = hasTypeErasingElement(*removeNullable(recursiveRemoveLowCardinality(needle_type)));
-        const bool may_search_in_windows = !ConcreteAction::resume_execution
-            && getPlainErasedColumn(array.getData(), element_type)
-            && (!needle_is_erased || getPlainErasedColumn(*full_needle, needle_type));
+        /// when every subset of its rows peels the same way as the whole group (see groupPeelsAlike), on
+        /// both sides: a plain erased element, or a Tuple of such positions, holding one flat alternative
+        /// across the group at each of them.
+        constexpr bool may_search_in_windows = !ConcreteAction::resume_execution;
 
         for (auto group_key : keys)
         {
@@ -2274,8 +2330,8 @@ private:
                 filter[row] = (*labels)[row] == group_key;
 
             if (may_search_in_windows
-                && groupHasFlatAlternative(array.getData(), element_type, array.getOffsets(), filter)
-                && (!needle_is_erased || groupHasFlatAlternative(*full_needle, needle_type, std::nullopt, filter))
+                && groupPeelsAlike(array.getData(), element_type, array.getOffsets(), filter)
+                && groupPeelsAlike(*full_needle, needle_type, std::nullopt, filter)
                 && searchInWindows(array, full_needle, element_type, needle_type, filter, result_data))
             {
                 any_group_decided = true;
