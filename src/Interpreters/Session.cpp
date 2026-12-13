@@ -474,17 +474,6 @@ const ClientInfo & Session::getClientInfo() const
     return session_context ? session_context->getClientInfo() : *prepared_client_info;
 }
 
-std::optional<String> Session::tryGetSessionUserName() const
-{
-    if (const auto session_user_id = session_context ? session_context->getUserID() : std::nullopt;
-        session_user_id && session_user_id != user_id)
-        return global_context->getAccessControl().tryReadName(*session_user_id);
-    if (session_context && user_id)
-        if (auto user_name = global_context->getAccessControl().tryReadName(*user_id))
-            return user_name;
-    return getClientInfo().current_user;
-}
-
 void Session::setClientInfo(const ClientInfo & client_info)
 {
     if (session_context)
