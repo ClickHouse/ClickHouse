@@ -23,6 +23,7 @@
 #include <Functions/DateTimeTransforms.h>
 #include <Processors/Formats/Impl/Parquet/Decoding.h>
 #include <Processors/Formats/Impl/Parquet/FileLogicalType.h>
+#include <Storages/prepareReadingFromFormat.h>
 
 #include <array>
 #include <boost/algorithm/string/predicate.hpp>
@@ -135,6 +136,15 @@ void SchemaConverter::checkHasColumns()
         throw Exception(ErrorCodes::INCORRECT_DATA, "Schema root has no children");
 }
 
+[[noreturn]] static void throwMultipleColumnsWithName(const String & name)
+{
+    throw Exception(
+        ErrorCodes::DUPLICATE_COLUMN,
+        "There are multiple columns with name `{}` in the parquet file. Note that a nested element is addressed by "
+        "its flattened path, so it collides with a top-level column that has a dot in its name",
+        name);
+}
+
 void SchemaConverter::prepareForReading()
 {
     chassert(sample_block);
@@ -145,6 +155,7 @@ void SchemaConverter::prepareForReading()
     top_level_field_ids.emplace();
     for (size_t i = 0; i < top_level_columns; ++i)
     {
+        top_level_column_starts.push_back({.schema_idx = schema_idx, .primitive_column_idx = primitive_column_idx});
         TraversalNode node;
         processSubtree(node);
         if (!node.element->__isset.field_id)
@@ -161,11 +172,7 @@ void SchemaConverter::prepareForReading()
             continue;
         size_t idx = col.idx_in_output_block.value();
         if (found_columns.at(idx))
-            throw Exception(
-                ErrorCodes::DUPLICATE_COLUMN,
-                "There are multiple columns with name `{}` in the parquet file. Note that a nested element is addressed by "
-                "its flattened path, so it collides with a top-level column that has a dot in its name",
-                sample_block->getByPosition(idx).name);
+            throwMultipleColumnsWithName(sample_block->getByPosition(idx).name);
         found_columns[idx] = true;
 
         for (size_t i = col.primitive_start; i < col.primitive_end; ++i)
@@ -186,6 +193,8 @@ void SchemaConverter::prepareForReading()
     for (size_t i = 0; i < found_columns.size(); ++i)
     {
         if (found_columns[i])
+            continue;
+        if (!column_mapper && addSubcolumnOfNode(i))
             continue;
         /// Before the defaults of absent fields: the field that the file has in the place of a list element says nothing about
         /// the fields of the element.
@@ -401,27 +410,39 @@ void SchemaConverter::processSubtree(TraversalNode & node)
             /// E.g.:
             ///   insert into function file('t.parquet') select [(10,20,30)] as x;
             ///   select * from file('t.parquet', Parquet, '`x.2` Array(UInt8)'); -- outputs [20]
-            std::optional<size_t> pos = sample_block->findPositionByName(node.name, matchesCaseInsensitively(*node.element));
+            std::optional<size_t> pos;
+            if (node_read_for_subcolumn)
+            {
+                if (node.name == node_read_for_subcolumn->node_name)
+                    pos = node_read_for_subcolumn->pos;
+            }
+            else
+                pos = sample_block->findPositionByName(node.name, matchesCaseInsensitively(*node.element));
             if (pos.has_value())
             {
                 if (node.requested || node.inside_skipped_map_element)
                     throw Exception(ErrorCodes::COLUMN_QUERIED_MORE_THAN_ONCE, "Requested column {} is part of another requested column", node.getNameForLogging());
 
                 node.requested = true;
-                /// Match case. Keep the name according to the parquet schema, it is used to look up
-                /// the GeoParquet metadata.
-                const String & requested_name = sample_block->getByPosition(pos.value()).name;
-                if (!node.parquet_name.has_value() && requested_name != node.name)
-                    node.parquet_name = node.name;
-                node.name = requested_name;
                 chassert(!node.type_hint);
-                node.type_hint = sample_block->getByPosition(pos.value()).type;
-                outer_type_hint = node.type_hint; // before unwrapping arrays
+                if (node_read_for_subcolumn)
+                    node.type_hint = node_read_for_subcolumn->node_type;
+                else
+                {
+                    /// Match case. Keep the name according to the parquet schema, it is used to look up
+                    /// the GeoParquet metadata.
+                    const String & requested_name = sample_block->getByPosition(pos.value()).name;
+                    if (!node.parquet_name.has_value() && requested_name != node.name)
+                        node.parquet_name = node.name;
+                    node.name = requested_name;
+                    node.type_hint = sample_block->getByPosition(pos.value()).type;
 
-                if (options.map_columns_read_by_keys.contains(node.name))
-                    node.map_element_to_skip = 1;
-                else if (options.map_columns_read_by_values.contains(node.name))
-                    node.map_element_to_skip = 0;
+                    if (options.map_columns_read_by_keys.contains(node.name))
+                        node.map_element_to_skip = 1;
+                    else if (options.map_columns_read_by_values.contains(node.name))
+                        node.map_element_to_skip = 0;
+                }
+                outer_type_hint = node.type_hint; // before unwrapping arrays
 
                 for (size_t i = 1; i < levels.size(); ++i)
                 {
@@ -1728,6 +1749,143 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
 
     return addMissingColumnInArrays(
         pos, tuple->levels, tuple->leaves_start, tuple->leaves_end, tuple->name, element_type, std::move(missing_default));
+}
+
+bool SchemaConverter::addSubcolumnOfNode(size_t pos)
+{
+    const ColumnWithTypeAndName & request = sample_block->getByPosition(pos);
+
+    /// The longest top-level column whose name and a dot start the requested name.
+    const TopLevelColumnStart * root = nullptr;
+    bool ambiguous = false;
+    for (const auto & candidate : top_level_column_starts)
+    {
+        const parq::SchemaElement & element = file_metadata.schema.at(candidate.schema_idx);
+        if (request.name.size() <= element.name.size() + 1 || request.name[element.name.size()] != '.')
+            continue;
+        const std::string_view prefix = std::string_view(request.name).substr(0, element.name.size());
+        if (matchesCaseInsensitively(element) ? !boost::iequals(prefix, element.name) : prefix != element.name)
+            continue;
+        const size_t root_name_size = root ? file_metadata.schema.at(root->schema_idx).name.size() : 0;
+        if (root && element.name.size() == root_name_size)
+            ambiguous = true;
+        else if (!root || element.name.size() > root_name_size)
+        {
+            root = &candidate;
+            ambiguous = false;
+        }
+    }
+    if (!root)
+        return false;
+    if (ambiguous)
+        throw Exception(
+            ErrorCodes::DUPLICATE_COLUMN, "There are multiple columns with name `{}` in the parquet file",
+            file_metadata.schema.at(root->schema_idx).name);
+
+    /// The type of the column as schema inference gives it. A field that cannot be read is left out of it: it does not stop
+    /// reading the other fields when they are requested.
+    ReadOptions probe_options = options;
+    probe_options.format.parquet.skip_columns_with_unsupported_types_in_schema_inference = true;
+    SchemaConverter probe(file_footer, probe_options, /*sample_block_=*/ nullptr, geo_columns);
+    probe.schema_idx = root->schema_idx;
+    probe.primitive_column_idx = root->primitive_column_idx;
+    TraversalNode probe_node;
+    probe_node.requested = true;
+    probe.processSubtree(probe_node);
+    if (!probe_node.output_idx.has_value())
+        return false;
+    const String root_name = probe.output_columns.at(*probe_node.output_idx).name;
+    const DataTypePtr root_type = probe.output_columns.at(*probe_node.output_idx).output_type;
+
+    /// The rest of the name must be a subcolumn of that type, in the spelling of the file.
+    const String requested_rest = request.name.substr(root_name.size() + 1);
+    const Names subcolumn_names = root_type->getSubcolumnNames();
+    String rest;
+    if (std::find(subcolumn_names.begin(), subcolumn_names.end(), requested_rest) != subcolumn_names.end())
+        rest = requested_rest;
+    else if (matchesCaseInsensitively(file_metadata.schema.at(root->schema_idx)))
+    {
+        for (const auto & name : subcolumn_names)
+        {
+            if (!boost::iequals(name, requested_rest))
+                continue;
+            if (!rest.empty() && rest != name)
+                throw Exception(ErrorCodes::DUPLICATE_COLUMN, "There are multiple columns with name `{}` in the parquet file", request.name);
+            rest = name;
+        }
+    }
+    if (rest.empty())
+        return false;
+
+    /// The node that the read of the subcolumn by the query (not by the structure) reads.
+    NamesAndTypesList list{NameAndTypePair(root_name, rest, root_type, root_type->getSubcolumnType(rest))};
+    filterTupleColumnsToRead(list);
+    const NameAndTypePair & node_column = list.front();
+    if (!node_column.isSubcolumn())
+        return false;
+    const NodeReadForSubcolumn read{.node_name = node_column.getNameInStorage(), .pos = pos, .node_type = node_column.getTypeInStorage()};
+    const String subcolumn = node_column.getSubcolumnName();
+
+    /// Walk the schema of the top-level column again with only the node requested.
+    const size_t schema_idx_before = schema_idx;
+    const size_t primitive_column_idx_before = primitive_column_idx;
+    const size_t primitive_columns_before = primitive_columns.size();
+    const size_t output_columns_before = output_columns.size();
+    const size_t leaves_in_arrays_before = leaves_in_arrays.size();
+    const size_t tuples_in_arrays_before = tuples_in_arrays.size();
+    const size_t absent_list_elements_before = absent_list_elements.size();
+    {
+        schema_idx = root->schema_idx;
+        primitive_column_idx = root->primitive_column_idx;
+        node_read_for_subcolumn = &read;
+        SCOPE_EXIT({
+            node_read_for_subcolumn = nullptr;
+            schema_idx = schema_idx_before;
+            primitive_column_idx = primitive_column_idx_before;
+        });
+        TraversalNode root_node;
+        processSubtree(root_node);
+    }
+    leaves_in_arrays.resize(leaves_in_arrays_before);
+    tuples_in_arrays.resize(tuples_in_arrays_before);
+    absent_list_elements.resize(absent_list_elements_before);
+
+    std::optional<size_t> whole_idx;
+    for (size_t i = output_columns_before; i < output_columns.size(); ++i)
+    {
+        if (output_columns[i].idx_in_output_block != pos)
+            continue;
+        if (whole_idx.has_value())
+            throwMultipleColumnsWithName(read.node_name);
+        whole_idx = i;
+    }
+    if (!whole_idx.has_value() || output_columns[*whole_idx].primitive_start == output_columns[*whole_idx].primitive_end)
+    {
+        primitive_columns.resize(primitive_columns_before);
+        output_columns.resize(output_columns_before);
+        return false;
+    }
+
+    OutputColumnInfo & whole = output_columns[*whole_idx];
+    chassert(whole.primitive_start == primitive_columns_before && whole.primitive_end == primitive_columns.size());
+    whole.idx_in_output_block.reset();
+    const size_t primitive_start = whole.primitive_start;
+    const size_t primitive_end = whole.primitive_end;
+    DataTypePtr input_type = whole.output_type->getSubcolumnType(subcolumn);
+
+    OutputColumnInfo & output = output_columns.emplace_back();
+    output.name = request.name;
+    output.primitive_start = primitive_start;
+    output.primitive_end = primitive_end;
+    output.input_type = std::move(input_type);
+    output.output_type = request.type;
+    output.needs_cast = !output.output_type->equals(*output.input_type);
+    output.nested_columns = {*whole_idx};
+    output.subcolumn = subcolumn;
+    output.idx_in_output_block = pos;
+    for (size_t i = primitive_start; i < primitive_end; ++i)
+        primitive_columns[i].idx_in_output_block = pos;
+    return true;
 }
 
 bool SchemaConverter::addMissingColumnOfAbsentListElement(size_t pos)

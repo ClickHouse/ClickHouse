@@ -1361,6 +1361,10 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                         PrimitiveColumnInfo & pc = primitive_columns[ci];
                         if (pc.name != (*bbox_cols)[bi])
                             continue;
+                        /// A node read for a subcolumn of it has its own output, not the bbox column.
+                        const auto & output_idx = sample_block_to_output_columns_idx.at(pc.idx_in_output_block);
+                        if (output_idx.has_value() && !output_columns[*output_idx].subcolumn.empty())
+                            continue;
                         if (bbox_pc_indices[bi] == SIZE_MAX)
                             bbox_pc_indices[bi] = ci;
                         pc.used_by_key_condition = true;
@@ -2405,6 +2409,10 @@ void Reader::preparePrewhere()
                     continue;
                 /// Only plain String leaves, not inside arrays, decoded without conversion.
                 if (pc.max_array_def != 0 || !pc.decoder.string_converter || !pc.decoder.string_converter->isTrivial())
+                    continue;
+                /// The values of a node read for a subcolumn of it are not the values the filter is on.
+                const auto & output_idx = sample_block_to_output_columns_idx.at(pc.idx_in_output_block);
+                if (output_idx.has_value() && !output_columns[*output_idx].subcolumn.empty())
                     continue;
                 /// A column decoded with the filter has empty strings in place of the values that
                 /// don't match, so it must not be written to the columns cache. It is still filtered
@@ -5076,7 +5084,15 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
 
     /// Rows of a primitive column whose values are not data: NULLs filled with defaults, or rows of a NULL struct around the leaf.
     ColumnPtr rows_without_values;
-    if (output_info.is_primitive)
+    if (!output_info.subcolumn.empty())
+    {
+        const size_t whole_idx = output_info.nested_columns.at(0);
+        ColumnPtr whole = formOutputColumn(row_subgroup, whole_idx, num_rows);
+        ColumnPtr subcolumn = output_columns.at(whole_idx).output_type->getSubcolumn(output_info.subcolumn, whole);
+        whole.reset();
+        res = IColumn::mutate(std::move(subcolumn));
+    }
+    else if (output_info.is_primitive)
     {
         /// Primitive column.
         chassert(output_info.primitive_start + 1 == output_info.primitive_end);

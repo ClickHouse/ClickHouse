@@ -226,6 +226,23 @@ private:
     };
     VectorWithMemoryTracking<AbsentListElement> absent_list_elements;
 
+    /// Where each top-level column starts: its schema element and its first primitive column.
+    struct TopLevelColumnStart
+    {
+        size_t schema_idx = 0;
+        size_t primitive_column_idx = 0;
+    };
+    VectorWithMemoryTracking<TopLevelColumnStart> top_level_column_starts;
+
+    /// A node of the schema read as a whole for a subcolumn of it, see addSubcolumnOfNode.
+    struct NodeReadForSubcolumn
+    {
+        String node_name;
+        size_t pos = 0;
+        DataTypePtr node_type;
+    };
+    const NodeReadForSubcolumn * node_read_for_subcolumn = nullptr;
+
     void checkHasColumns();
 
     void processSubtree(TraversalNode & node);
@@ -251,6 +268,10 @@ private:
     /// no element `missing`, outputs it as arrays of its `initial-default` (or of defaults, if missing columns are allowed)
     /// sized like `arr` and returns true.
     bool addMissingElementOfTupleInArray(size_t pos);
+
+    /// If the requested column at `pos` is a subcolumn of a top-level column that is not a field (`l.size0`, `x.null`,
+    /// `s.m.keys`), reads the node it is a subcolumn of as schema inference types it, outputs the subcolumn and returns true.
+    bool addSubcolumnOfNode(size_t pos);
 
     /// If the requested column at `pos` is inside the elements of a list of absent_list_elements, outputs it as arrays sized
     /// like the list of the defaults that the elements of the column have in NULL elements of the list, and returns true.
