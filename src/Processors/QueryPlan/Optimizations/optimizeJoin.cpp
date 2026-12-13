@@ -126,14 +126,24 @@ struct RuntimeHashStatisticsContext
         return 0;
     }
 
+    /// Runtime filters of other joins reduce a build, so a query without them reads and writes its own entries.
+    UInt64 getStatisticsKey(UInt64 cache_key) const
+    {
+        if (!cache_key || runtime_filters_enabled)
+            return cache_key;
+        SipHash hash;
+        hash.update(cache_key);
+        hash.update(std::string_view("without join runtime filters"));
+        return hash.get64();
+    }
+
     std::optional<size_t> getCachedHint(const QueryPlan::Node * node)
     {
         if (auto cache_key = getCachedKey(node))
         {
             auto & hash_table_stats = getHashTablesStatistics<HashJoinEntry>();
-            /// Without runtime filters, only a size that no runtime filter of another join reduced; with them, the last size measured.
-            if (auto hint = hash_table_stats.getSizeHint(params.setKey(cache_key)))
-                return hint->rowsForInput(/*input_filtered_from_outside=*/runtime_filters_enabled);
+            if (auto hint = hash_table_stats.getSizeHint(params.setKey(getStatisticsKey(cache_key))))
+                return hint->source_rows;
         }
         return {};
     }
@@ -200,7 +210,7 @@ struct RuntimeHashStatisticsContext
             condition.getNode()->updateHash(output_hash);
         }
 
-        return {right_key, raw_new ? output_hash.get64() : 0};
+        return {getStatisticsKey(right_key), raw_new ? output_hash.get64() : 0};
     }
 };
 
