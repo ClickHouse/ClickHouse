@@ -18,11 +18,14 @@ public:
         AccessType access_type;
     };
 
+    /// `bound_target_` is for an alias that is created for a single lookup (a table of an `Overlay` database):
+    /// it is the target as the caller of that lookup has resolved it, and the alias does not look it up again.
     StorageAlias(
         const StorageID & table_id_,
         ContextPtr context_,
         const String & target_database_,
-        const String & target_table_);
+        const String & target_table_,
+        StoragePtr bound_target_ = nullptr);
 
     std::string getName() const override { return "Alias"; }
 
@@ -44,9 +47,17 @@ public:
     /// unique-key table read through an alias would look unconstrained to the planner.
     bool hasUniqueKey() const override;
 
-    /// Get the target storage this alias points to
+    /// Get the target storage this alias points to.
+    ///
+    /// The target is looked up on behalf of the caller: with the context of `access_check` or with `query_context`,
+    /// and when the method has none to pass, with the query context of the current thread. The server's own context
+    /// is used only outside of a query. A database that creates its tables on demand (`URL`, `Filesystem`, `S3`,
+    /// `HDFS`, a data lake catalog, ...) checks the grants on the data source against the context of the lookup,
+    /// so the server's own context, which is allowed everything, must not stand in for the caller's.
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
-    StoragePtr tryGetTargetTable() const { return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getContext()); }
+    StoragePtr getTargetTable(const ContextPtr & query_context) const;
+    /// Returns no target also when the caller is not allowed to resolve it.
+    StoragePtr tryGetTargetTable(const ContextPtr & query_context = nullptr) const;
 
     /// Returns whether the current user has the specified access to every table this alias resolves
     /// through, i.e. the whole chain when the target is itself an Alias. For callers that read metadata.
@@ -160,7 +171,7 @@ public:
 
     StorageMetadataHandle getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const override
     {
-        auto target = tryGetTargetTable();
+        auto target = tryGetTargetTable(query_context);
         if (!target)
             return std::make_shared<StorageInMemoryMetadata>();
 
@@ -352,6 +363,13 @@ public:
 protected:
     String target_database;
     String target_table;
+
+private:
+    /// The context a lookup of the target acts for, see `getTargetTable`.
+    ContextPtr getLookupContext(const ContextPtr & caller_context) const;
+
+    /// See the constructor.
+    const StoragePtr bound_target;
 };
 
 }

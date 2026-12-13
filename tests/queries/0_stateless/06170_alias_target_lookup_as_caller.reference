@@ -1,0 +1,35 @@
+--- without the grant on the data source
+direct
+ACCESS_DENIED
+ACCESS_DENIED
+Overlay
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+Alias
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+neither
+alias	Alias
+--- with the grant on the data source
+direct
+canary
+Nullable(String)
+Overlay
+canary
+canary
+canary
+Nullable(String)
+Nullable(String)
+Alias
+canary
+canary
+canary
+Nullable(String)
+Nullable(String)
+Nullable(String)

@@ -21,6 +21,8 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
@@ -37,6 +39,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
@@ -61,12 +64,27 @@ StorageAlias::StorageAlias(
     const StorageID & table_id_,
     ContextPtr context_,
     const String & target_database_,
-    const String & target_table_)
+    const String & target_table_,
+    StoragePtr bound_target_)
     : IStorage(table_id_)
     , WithContext(context_->getGlobalContext())
     , target_database(target_database_)
     , target_table(target_table_)
+    , bound_target(std::move(bound_target_))
 {
+}
+
+ContextPtr StorageAlias::getLookupContext(const ContextPtr & caller_context) const
+{
+    if (caller_context)
+        return caller_context;
+
+    /// Most of the forwarded methods of `IStorage` receive no context. They are called while a query is analyzed
+    /// and planned, on a thread of that query.
+    if (auto query_context = CurrentThread::tryGetQueryContext())
+        return query_context;
+
+    return getContext();
 }
 
 bool StorageAlias::isMergeTree() const
@@ -82,7 +100,43 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
     if (access_check)
         access_check->context->checkAccess(access_check->access_type, target_database, target_table);
 
-    return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+    return getTargetTable(access_check ? access_check->context : nullptr);
+}
+
+StoragePtr StorageAlias::getTargetTable(const ContextPtr & query_context) const
+{
+    /// A chain of aliases can lead back to itself, and each method that is forwarded to the target recurses along it.
+    /// A lookup with a query context is answered from the cache of storages of that query after the first time,
+    /// so it does not get to the check of the stack size in `DatabaseCatalog`.
+    checkStackSize();
+
+    if (bound_target)
+        return bound_target;
+
+    return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getLookupContext(query_context));
+}
+
+StoragePtr StorageAlias::tryGetTargetTable(const ContextPtr & query_context) const
+{
+    /// See `getTargetTable`.
+    checkStackSize();
+
+    if (bound_target)
+        return bound_target;
+
+    try
+    {
+        return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getLookupContext(query_context));
+    }
+    catch (const Exception & e)
+    {
+        /// A database that creates its tables on demand refuses a caller without the grant on the data source.
+        /// The callers of this method only describe the target (in system tables, for optimizations), and to this
+        /// caller there is nothing to describe. An operation on the target uses `getTargetTable` and is refused.
+        if (e.code() == ErrorCodes::ACCESS_DENIED)
+            return nullptr;
+        throw;
+    }
 }
 
 bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
@@ -128,7 +182,7 @@ NameSet StorageAlias::filterColumnsGrantedThroughChain(
         if (!authorized.emplace(alias->target_database, alias->target_table).second)
             break;
 
-        alias_holder = alias->tryGetTargetTable();
+        alias_holder = alias->tryGetTargetTable(query_context);
         alias = alias_holder ? alias_holder->as<StorageAlias>() : nullptr;
         if (!alias)
             break;
@@ -184,7 +238,7 @@ bool StorageAlias::isTargetTableGranted(ContextPtr query_context, AccessType acc
 
 std::optional<IStorage::ColumnSizeByName> StorageAlias::tryGetColumnSizes(const ContextPtr & query_context) const
 {
-    auto target = tryGetTargetTable();
+    auto target = tryGetTargetTable(query_context);
     if (!target)
         return std::nullopt;
 
@@ -240,7 +294,7 @@ public:
 
     void onStart() override
     {
-        StoragePtr target = storage.getTargetTable();
+        StoragePtr target = storage.getTargetTable(getContext());
 
         std::unique_ptr<ASTInsertQuery> insert = std::make_unique<ASTInsertQuery>();
         insert->table_id = target->getStorageID();
@@ -422,7 +476,7 @@ void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextP
         }
     }
 
-    getTargetTable()->checkAlterIsPossible(commands, local_context);
+    getTargetTable(local_context)->checkAlterIsPossible(commands, local_context);
 }
 
 void StorageAlias::alter(
@@ -543,7 +597,7 @@ void StorageAlias::checkAlterPartitionIsPossible(
     const Settings & settings,
     ContextPtr local_context) const
 {
-    auto target_storage = getTargetTable();
+    auto target_storage = getTargetTable(local_context);
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
     target_storage->checkAlterPartitionIsPossible(commands, target_metadata, settings, local_context);
 }
@@ -652,7 +706,7 @@ CancellationCode StorageAlias::killPartMoveToShard(const UUID & task_uuid)
 
 void StorageAlias::updateExternalDynamicMetadataIfExists(ContextPtr local_context)
 {
-    resolveStorageProxyLoading(getTargetTable())->updateExternalDynamicMetadataIfExists(local_context);
+    resolveStorageProxyLoading(getTargetTable(local_context))->updateExternalDynamicMetadataIfExists(local_context);
 }
 
 std::optional<QueryPipeline> StorageAlias::distributedWrite(const ASTInsertQuery & query, ContextPtr local_context)
@@ -665,14 +719,14 @@ StorageSnapshotPtr StorageAlias::getStorageSnapshot(const StorageMetadataPtr & m
     /// Bind the target to a named local so that one owning pointer spans both calls, and hand it to the
     /// snapshot: getTargetTable resolves through DatabaseCatalog and returns a temporary, while our
     /// caller owns and share-locks this alias rather than the target the snapshot refers to.
-    StoragePtr target = getTargetTable();
+    StoragePtr target = getTargetTable(query_context);
     auto snapshot = target->getStorageSnapshot(metadata_snapshot, query_context);
     return snapshot->withStorageHolder(std::move(target));
 }
 
 StorageSnapshotPtr StorageAlias::getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const
 {
-    StoragePtr target = getTargetTable();
+    StoragePtr target = getTargetTable(query_context);
     auto snapshot = target->getStorageSnapshotWithoutData(metadata_snapshot, query_context);
     return snapshot->withStorageHolder(std::move(target));
 }
@@ -711,7 +765,7 @@ std::optional<UInt64> StorageAlias::totalRows(ContextPtr query_context) const
     if (!isDeclaredTargetGranted(query_context, AccessType::SHOW_TABLES, {}))
         return {};
 
-    auto target = tryGetTargetTable();
+    auto target = tryGetTargetTable(query_context);
     return target ? target->totalRows(query_context) : std::optional<UInt64>{};
 }
 
@@ -720,7 +774,7 @@ std::optional<UInt64> StorageAlias::totalBytes(ContextPtr query_context) const
     if (!isDeclaredTargetGranted(query_context, AccessType::SHOW_TABLES, {}))
         return {};
 
-    auto target = tryGetTargetTable();
+    auto target = tryGetTargetTable(query_context);
     return target ? target->totalBytes(query_context) : std::optional<UInt64>{};
 }
 
@@ -736,7 +790,7 @@ QueryProcessingStage::Enum StorageAlias::getQueryProcessingStage(
     const StorageSnapshotPtr & /* storage_snapshot */,
     SelectQueryInfo & query_info) const
 {
-    auto target_storage = getTargetTable();
+    auto target_storage = getTargetTable(local_context);
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
     auto target_snapshot = target_storage->getStorageSnapshot(target_metadata, local_context);
     return target_storage->getQueryProcessingStage(local_context, to_stage, target_snapshot, query_info);

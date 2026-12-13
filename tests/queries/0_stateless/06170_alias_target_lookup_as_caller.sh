@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+
+# A database that creates its tables on demand (`URL`, `Filesystem`, `S3`, ...) checks the grant on the
+# data source when a table is resolved, against the user of the query. An `Alias` table looks up its
+# target by name, and a table of an `Overlay` database is an `Alias` to the table of a source database.
+# Both have to resolve the target on behalf of the user of the query, so that reading through them
+# requires the same grant on the data source as reading the target directly.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+mkdir -p "${CLICKHOUSE_USER_FILES_UNIQUE}"
+data_file="${CLICKHOUSE_USER_FILES_UNIQUE}/data.csv"
+printf '42,"canary"\n' > "${data_file}"
+
+src="${CLICKHOUSE_DATABASE}_src"
+ov="${CLICKHOUSE_DATABASE}_ov"
+user="u_${CLICKHOUSE_DATABASE}"
+
+function cleanup()
+{
+    $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${ov}; DROP DATABASE IF EXISTS ${src}; DROP USER IF EXISTS ${user}"
+    rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
+}
+trap cleanup EXIT
+
+# Prints what the query disclosed (the data or the type of a column), or that it was refused.
+function run()
+{
+    local result
+    result=$($CLICKHOUSE_CLIENT --user "${user}" -q "$1" 2>&1 | grep -o -m1 -E "ACCESS_DENIED|canary|Nullable\(String\)" | head -n1)
+    echo "${result:-neither}"
+}
+
+# The table grants are deliberately broad, so the grant on the data source is the only variable.
+$CLICKHOUSE_CLIENT -q "
+    CREATE DATABASE ${src} ENGINE = URL('file://');
+    CREATE DATABASE ${ov} ENGINE = Overlay(${src});
+    CREATE TABLE alias ENGINE = Alias('${src}', '${data_file}');
+    CREATE USER ${user} IDENTIFIED WITH no_password;
+    GRANT SELECT ON *.* TO ${user};
+"
+
+function check()
+{
+    echo "direct"
+    run "SELECT * FROM ${src}.\`${data_file}\`"
+    run "DESCRIBE TABLE ${src}.\`${data_file}\`"
+    echo "Overlay"
+    run "SELECT * FROM ${ov}.\`${data_file}\`"
+    run "SELECT c2 FROM ${ov}.\`${data_file}\` WHERE c1 = 42"
+    run "SELECT count() > 0 ? 'canary' : '' FROM ${ov}.\`${data_file}\`"
+    run "DESCRIBE TABLE ${ov}.\`${data_file}\`"
+    run "EXPLAIN QUERY TREE SELECT * FROM ${ov}.\`${data_file}\`"
+    echo "Alias"
+    run "SELECT * FROM alias"
+    run "SELECT c2 FROM alias WHERE c1 = 42"
+    run "SELECT count() > 0 ? 'canary' : '' FROM alias"
+    run "DESCRIBE TABLE alias"
+    run "EXPLAIN QUERY TREE SELECT * FROM alias"
+    run "SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'alias' AND name = 'c2'"
+}
+
+echo "--- without the grant on the data source"
+check
+# The alias itself stays visible, and the listing does not fail because of it.
+$CLICKHOUSE_CLIENT --user "${user}" -q "SELECT name, engine FROM system.tables WHERE database = currentDatabase()"
+
+echo "--- with the grant on the data source"
+$CLICKHOUSE_CLIENT -q "GRANT READ ON FILE TO ${user}"
+check
