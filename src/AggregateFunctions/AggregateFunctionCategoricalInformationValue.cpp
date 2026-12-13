@@ -140,8 +140,8 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeNumber<Float64>>());
+        return make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeNumber<Float64>>());
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override /// NOLINT

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import tempfile
@@ -308,6 +309,9 @@ class Info:
 
     # Object with the run's change diff under the run's S3 prefix, see `store_change_diff`.
     CHANGE_DIFF_FILE_NAME = "change_diff.json"
+    # kv data key under which the Config Workflow caches the change diff hash, see
+    # `change_diff_hash` and `_store_change_diff` in `native_jobs.py`.
+    CHANGE_DIFF_HASH_KV_KEY = "change_diff_hash"
 
     def _change_diff_s3_path(self):
         return f"{Settings.S3_ARTIFACT_BUCKET}/{self.env.get_s3_prefix()}/{self.CHANGE_DIFF_FILE_NAME}"
@@ -342,6 +346,34 @@ class Info:
                 Path(tmp_dir) / self.CHANGE_DIFF_FILE_NAME, "r", encoding="utf8"
             ) as f:
                 return json.load(f)
+
+    @staticmethod
+    def hash_change_diff(change_diff):
+        """A stable hash of a change diff (as `get_change_diff` returns it), or None.
+
+        Keyed on the merge-base..head unified diff: commit messages, dates and SHAs are
+        not part of a diff, so the hash identifies the change itself. GitHub returns the
+        same diff for the same commit pair, so an empty merge or a rebase that does not
+        touch the change produces the same diff and the same hash; any content change -
+        including of a binary file, which shows up only as its `index` blob line - gives
+        a different one. So it tells whether this exact change was seen before without
+        depending on the commit SHA (worst case, an unrelated diff shift just re-reviews).
+        """
+        if not change_diff or not change_diff.get("diff"):
+            return None
+        return hashlib.sha256(change_diff["diff"].encode("utf-8")).hexdigest()[:16]
+
+    def change_diff_hash(self):
+        """The hash of the change under test (see `hash_change_diff`), or None.
+
+        The Config Workflow computes it once when it stores the diff
+        (`_store_change_diff`) and caches it in kv under `CHANGE_DIFF_HASH_KV_KEY`, so
+        every later call reads it from kv instead of fetching the diff from S3 and
+        re-hashing. Falls back to computing it if the run did not store it."""
+        kv = self.get_kv_data()
+        if self.CHANGE_DIFF_HASH_KV_KEY in kv:
+            return kv[self.CHANGE_DIFF_HASH_KV_KEY]
+        return self.hash_change_diff(self.get_change_diff())
 
     def store_traceback(self):
         self.env.TRACEBACKS.append(traceback.format_exc())

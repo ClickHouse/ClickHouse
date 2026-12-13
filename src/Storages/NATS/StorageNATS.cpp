@@ -40,6 +40,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/HiddenSecret.h>
 #include <Common/Macros.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
@@ -125,6 +126,15 @@ namespace
 /// re-parse could read differently - a NUL, a `/`, an empty host, a character outside printable ASCII -
 /// is rejected instead of repaired. Throws `UNACCEPTABLE_URL` for a host the filter does not allow and
 /// `BAD_ARGUMENTS` for an address it cannot parse safely.
+/// An address for an error message: the credentials are hidden with everything before them, since the
+/// address may have no scheme or one that is not valid.
+String addressForErrorMessage(const String & address)
+{
+    if (const auto at_sign = address.rfind('@'); at_sign != String::npos)
+        return String(HIDDEN_SECRET) + address.substr(at_sign);
+    return address;
+}
+
 String validateNATSAddress(const String & address, const RemoteHostFilter & remote_host_filter)
 {
     if (address.contains('\0'))
@@ -140,7 +150,7 @@ String validateNATSAddress(const String & address, const RemoteHostFilter & remo
 
         for (const char c : scheme.substr(0, scheme_end))
             if (!isAlphaASCII(c))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid scheme in NATS address '{}'", address);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid scheme in NATS address '{}'", addressForErrorMessage(address));
     }
 
     String credentials;
@@ -153,7 +163,7 @@ String validateNATSAddress(const String & address, const RemoteHostFilter & remo
         /// non-ASCII), only ASCII control characters (which include DEL) are rejected.
         for (const char c : credentials)
             if (isASCII(c) && !isPrintableASCII(c))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected character in the credentials of NATS address '{}'", address);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected character in the credentials of NATS address '{}'", addressForErrorMessage(address));
     }
 
     String canonical = remote_host_filter.checkAndGetCanonicalHostAndPort(host_and_port, 4222, "NATS address");
@@ -187,7 +197,7 @@ StorageNATS::StorageNATS(
     , max_rows_per_message((*nats_settings)[NATSSetting::nats_max_rows_per_message])
     , log(getLogger("StorageNATS (" + table_id_.getFullTableName() + ")"))
     , semaphore(0, static_cast<int>(num_consumers))
-    , throw_on_startup_failure(mode <= LoadingStrictnessLevel::CREATE)
+    , throw_on_startup_failure(mode == LoadingStrictnessLevel::CREATE)
     , fresh_definition(fresh_definition_)
 {
     if (fresh_definition
@@ -315,19 +325,19 @@ StorageNATS::~StorageNATS() = default;
 VirtualColumnsDescription StorageNATS::createVirtuals(StreamingHandleErrorMode handle_error_mode)
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_subject", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_subject", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
     desc.addEphemeral(
-        "_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+        "_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     if (handle_error_mode == StreamingHandleErrorMode::STREAM)
     {
         desc.addEphemeral(
             "_raw_message",
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
             "",
             VirtualsMaterializationPlace::Reader);
         desc.addEphemeral(
-            "_error", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+            "_error", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     }
 
     return desc;
@@ -773,9 +783,23 @@ ActionLock StorageNATS::getActionLock(StorageActionBlockType action_type)
 }
 
 
+void StorageNATS::stopBackgroundWrites()
+{
+    /// The consumers initialization task activates streaming, so it stops first.
+    deactivateTask(initialize_consumers_task);
+    /// Blocking lets the in-flight cycle finish instead of streaming until the time limit, and stopping the consumers
+    /// closes its batch with the rows already read instead of waiting for the flush interval.
+    auto lock = stream_control.block();
+    consumers_stopped = true;
+    deactivateTask(streaming_task);
+    /// The stopped task cannot unsubscribe, and a subscribed consumer keeps taking messages away from its queue group.
+    unsubscribeConsumers(/* discard_unread */ true);
+}
+
 void StorageNATS::shutdown(bool /* is_drop */)
 {
     shutdown_called = true;
+    consumers_stopped = true;
 
     deactivateTask(idle_consumers_task);
     deactivateTask(reconnect_consumers_task);
@@ -850,13 +874,13 @@ INATSConsumerPtr StorageNATS::createConsumer()
     {
         auto queue_name = (*nats_settings)[NATSSetting::nats_queue_group].changed ? (*nats_settings)[NATSSetting::nats_queue_group].value
                                                                                   : getStorageID().getFullTableName();
-        return std::make_shared<NATSCoreConsumer>(configuration, subjects, queue_name, log, shutdown_called);
+        return std::make_shared<NATSCoreConsumer>(configuration, subjects, queue_name, log, consumers_stopped);
     }
 
     auto queue_name = (*nats_settings)[NATSSetting::nats_queue_group];
 
     return std::make_shared<NATSJetStreamConsumer>(
-        configuration, std::move(stream_name), getConsumerName(), subjects, queue_name, log, shutdown_called);
+        configuration, std::move(stream_name), getConsumerName(), subjects, queue_name, log, consumers_stopped);
 }
 
 INATSProducerPtr StorageNATS::createProducer(String subject)
@@ -1468,7 +1492,7 @@ void registerStorageNATS(StorageFactory & factory)
 
         /// The consumer semaphore takes an `int`. A bigger value can wrap to a valid one, so it is rejected only for a new definition,
         /// to keep existing tables loadable.
-        const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax);
+        const bool is_fresh_definition = isFreshDefinition(args.mode);
         const UInt64 num_consumers = (*nats_settings)[NATSSetting::nats_num_consumers].value;
         if (is_fresh_definition && num_consumers > std::numeric_limits<int>::max())
             throw Exception(
@@ -1493,7 +1517,7 @@ void registerStorageNATS(StorageFactory & factory)
             std::move(nats_settings),
             args.mode,
             authentication_determined_by_table,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
+            isFreshDefinition(args.mode));
     };
 
     factory.registerStorage(
@@ -1508,6 +1532,7 @@ void registerStorageNATS(StorageFactory & factory)
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::NATS,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = NATSSettings::hasBuiltin,
         },
         Documentation{

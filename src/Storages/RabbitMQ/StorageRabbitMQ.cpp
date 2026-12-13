@@ -199,9 +199,9 @@ StorageRabbitMQ::StorageRabbitMQ(
         /// connectImpl takes the transport (amqp/amqps) from the URI scheme and ignores the
         /// `rabbitmq_secure` setting for the address form, so reject a contradictory
         /// `rabbitmq_secure = 1` rather than silently connecting in plaintext. Only for a fresh
-        /// CREATE though: an existing table must still attach on restart (it stays plaintext, as
+        /// definition though: an existing table must still attach on restart (it stays plaintext, as
         /// it did before), so this validation does not brick upgrades.
-        if (mode <= LoadingStrictnessLevel::CREATE && secure_connection && !address->secure)
+        if (isFreshDefinition(mode) && secure_connection && !address->secure)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "`rabbitmq_secure = 1` conflicts with the plaintext `amqp://` scheme in "
@@ -295,7 +295,7 @@ StorageRabbitMQ::StorageRabbitMQ(
     catch (...)
     {
         tryLogCurrentException(log);
-        if (mode <= LoadingStrictnessLevel::CREATE)
+        if (mode == LoadingStrictnessLevel::CREATE)
             throw;
     }
 
@@ -316,18 +316,18 @@ VirtualColumnsDescription StorageRabbitMQ::createVirtuals(StreamingHandleErrorMo
 {
     VirtualColumnsDescription desc;
 
-    desc.addEphemeral("_exchange_name", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_channel_id", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_delivery_tag", std::make_shared<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_redelivered", std::make_shared<DataTypeUInt8>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_message_id", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_timestamp", std::make_shared<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_exchange_name", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_channel_id", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_delivery_tag", make_intrusive<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_redelivered", make_intrusive<DataTypeUInt8>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_message_id", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_timestamp", make_intrusive<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     if (handle_error_mode == StreamingHandleErrorMode::STREAM)
     {
-        desc.addEphemeral("_raw_message", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-        desc.addEphemeral("_error", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_raw_message", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_error", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     }
 
     return desc;
@@ -1258,7 +1258,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
 
         /// The consumer semaphore takes an `int`. A bigger value can wrap to a valid one, so it is rejected only for a new definition,
         /// to keep existing tables loadable.
-        const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax);
+        const bool is_fresh_definition = isFreshDefinition(args.mode);
         const UInt64 num_consumers = (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_num_consumers].value;
         if (is_fresh_definition && num_consumers > std::numeric_limits<int>::max())
             throw Exception(
@@ -1282,6 +1282,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = RabbitMQSettings::hasBuiltin,
         },
         Documentation{

@@ -69,7 +69,7 @@ void AggregationState::recreate()
     created = true;
 }
 
-void AggregationState::add(const WindowArguments & arguments, Int64 begin, Int64 end)
+ALWAYS_INLINE void AggregationState::add(const WindowArguments & arguments, Int64 begin, Int64 end)
 {
     throwIfNot(created);
     while (begin < end)

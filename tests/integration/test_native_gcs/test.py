@@ -40,6 +40,9 @@ ADC_TOKEN_PORT = 8965
 
 # A stub whose first exchange returns an access token with a line break in it, and ordinary ones after.
 LINE_BREAK_TOKEN_PORT = 8966
+
+# An Iceberg REST catalog serving tables located in the emulator's bucket.
+REST_CATALOG_PORT = 8967
 ADC_CREDENTIALS_PATH = "/var/lib/clickhouse/google_application_credentials.json"
 
 cluster = ClickHouseCluster(__file__)
@@ -52,8 +55,6 @@ def started_cluster():
             "node",
             main_configs=[
                 "configs/forbid_headers.xml",
-                "configs/dynamic_gcs_disk_include.xml",
-                "configs/dynamic_gcs_disk_include_source.xml",
                 "configs/filesystem_caches.xml",
                 "configs/custom_local_disks.xml",
                 "configs/allowed_disks_for_table_engines.xml",
@@ -63,8 +64,6 @@ def started_cluster():
             with_gcs=True,
             stay_alive=True,
             env_variables={
-                "NATIVE_GCS_DYNAMIC_DISK_TYPE": "gcs",
-                "NATIVE_GCS_DYNAMIC_DISK_HEADER": "X-ClickHouse-Native-GCS-Env-Header: 1",
                 "GOOGLE_APPLICATION_CREDENTIALS": ADC_CREDENTIALS_PATH,
                 "NATIVE_GCS_URL_ONLY_COLLECTION_ENDPOINT": f"http://{cluster.gcs_host}:{cluster.gcs_port}/{cluster.gcs_bucket}/url_only_collection/",
             },
@@ -96,6 +95,12 @@ def started_cluster():
                     "node",
                     LINE_BREAK_TOKEN_PORT,
                     ["30", "line-break-first"],
+                ),
+                (
+                    "rest_catalog_mock.py",
+                    "node",
+                    REST_CATALOG_PORT,
+                    [cluster.gcs_bucket],
                 ),
             ],
         )
@@ -138,8 +143,8 @@ def token_exchanges(port):
 
 
 def has_server_credentials_marker(create_query):
-    # Match the S3/GCS marker key exactly: the Azure one, `_azure_server_credentials_allowed`, which every
-    # `include`/`from_env` disk gets, ends with the same text.
+    # Match the S3/GCS marker key exactly: the Azure one, `_azure_server_credentials_allowed`, ends with the
+    # same text.
     return re.search(r"\b_server_credentials_allowed\b", create_query) is not None
 
 
@@ -243,134 +248,9 @@ def test_mergetree_on_gcs_disk(started_cluster):
     assert int(deletes[0]) > 0 and deletes[0] == deletes[1], deletes
 
 
-def test_dynamic_gcs_disk_allows_indirect_backend_type_with_no_sign_request(
-    started_cluster,
-):
-    """An indirect backend that resolves to GCS must not take the S3 credentials-only path."""
-    node = started_cluster.instances["node"]
-    node.query("DROP TABLE IF EXISTS gcs_indirect_type SYNC")
-    node.query(
-        "CREATE TABLE gcs_indirect_type (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
-        "SETTINGS disk = disk("
-        "  name = 'gcs_indirect_type_disk',"
-        "  type = object_storage,"
-        "  object_storage_type = 'from_env NATIVE_GCS_DYNAMIC_DISK_TYPE',"
-        "  metadata_type = local,"
-        f"  endpoint = '{gcs_url('indirect-type/')}',"
-        "  no_sign_request = true"
-        ")",
-        settings={"dynamic_disk_allow_from_env": 1, "use_native_gcs": 1},
-    )
-    node.query("DROP TABLE gcs_indirect_type SYNC")
-
-
-def test_dynamic_gcs_disk_rejects_header_from_include_even_with_credential_opt_in(
-    started_cluster,
-):
-    """An included request header has no durable opt-in marker in table metadata.
-
-    Reject it during creation even when the session permits server credentials; otherwise the table can be
-    created but becomes unloadable after restart under the default restricted profile.
-    """
-    node = started_cluster.instances["node"]
-    node.query("DROP TABLE IF EXISTS gcs_include_header SYNC")
-    error = node.query_and_get_error(
-        "CREATE TABLE gcs_include_header (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
-        "SETTINGS disk = disk("
-        "  name = 'gcs_include_header_disk',"
-        "  type = object_storage,"
-        "  object_storage_type = gcs,"
-        "  metadata_type = local,"
-        f"  endpoint = '{gcs_url('include-header/')}',"
-        "  access_token = 'user-token',"
-        "  include = 'gcs_included_header'"
-        ")",
-        settings={
-            "dynamic_disk_allow_include": 1,
-            "use_native_gcs": 1,
-            "s3_allow_server_credentials_in_user_queries": 1,
-        },
-    )
-    assert "ACCESS_DENIED" in error and "header" in error, error
-
-
-def test_dynamic_gcs_disk_with_header_from_env_persists_credential_opt_in(
-    started_cluster,
-):
-    """A `from_env` header resolves on the server, so the disk needs the credential opt-in even next to
-    `no_sign_request`. A disk created with the opt-in must record it in its stored definition, otherwise
-    it cannot be loaded after a restart under the default restricted profile."""
-    node = started_cluster.instances["node"]
-    node.query("DROP TABLE IF EXISTS gcs_env_header SYNC")
-    node.query(
-        "CREATE TABLE gcs_env_header (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
-        "SETTINGS disk = disk("
-        "  name = 'gcs_env_header_disk',"
-        "  type = object_storage,"
-        "  object_storage_type = gcs,"
-        "  metadata_type = local,"
-        f"  endpoint = '{gcs_url('env-header/')}',"
-        "  no_sign_request = true,"
-        "  header = 'from_env NATIVE_GCS_DYNAMIC_DISK_HEADER'"
-        ")",
-        settings={
-            "dynamic_disk_allow_from_env": 1,
-            "use_native_gcs": 1,
-            "s3_allow_server_credentials_in_user_queries": 1,
-        },
-    )
-    assert has_server_credentials_marker(
-        node.query("SHOW CREATE TABLE gcs_env_header")
-    )
-    node.query("INSERT INTO gcs_env_header SELECT number FROM numbers(3)")
-
-    node.restart_clickhouse()
-    assert node.query("SELECT count() FROM gcs_env_header").strip() == "3"
-
-    # The disk is anonymous, but its client still sends the server-resolved header, so a restricted
-    # session must not reuse it behind a wrapper.
-    error = node.query_and_get_error(
-        "CREATE TABLE gcs_env_header_encrypted (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
-        "SETTINGS disk = disk(type = encrypted, disk = 'gcs_env_header_disk', "
-        "path = 'encrypted/', key = '0123456789012345')",
-        settings={"s3_allow_server_credentials_in_user_queries": 0},
-    )
-    assert "ACCESS_DENIED" in error and "gcs_env_header_disk" in error, error
-    node.query("DROP TABLE gcs_env_header SYNC")
-
-
-def test_dynamic_gcs_disk_rejects_service_account_key_shadowed_by_include(
-    started_cluster,
-):
-    """An `include` written before a literal credential shadows it.
-
-    `ConfigProcessor` inserts the included children before the `<include>` node and duplicate siblings
-    resolve to the first one, so the disk would authenticate with the *included* (server-managed)
-    `service_account_key` while the SQL definition only ever vouched for its own literal value.
-    """
-    node = started_cluster.instances["node"]
-    node.query("DROP TABLE IF EXISTS gcs_include_shadowed_key SYNC")
-    error = node.query_and_get_error(
-        "CREATE TABLE gcs_include_shadowed_key (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
-        "SETTINGS disk = disk("
-        "  name = 'gcs_include_shadowed_key_disk',"
-        "  type = object_storage,"
-        "  object_storage_type = gcs,"
-        "  metadata_type = local,"
-        f"  endpoint = '{gcs_url('include-shadowed-key/')}',"
-        "  include = 'gcs_included_service_account_key',"
-        "  service_account_key = 'user-supplied-key'"
-        ")",
-        settings={"dynamic_disk_allow_include": 1, "use_native_gcs": 1},
-    )
-    assert "ACCESS_DENIED" in error and "service_account_key" in error, error
-
-
-def test_dynamic_gcs_disk_allows_literal_header_with_unrelated_include(started_cluster):
-    """Literal SQL headers remain valid when `include` contributes unrelated disk settings.
-
-    The header is repeated: `Poco::Util::XMLConfiguration` exposes the second one as `header[1]`, which must
-    still be recognized as a literal from the SQL definition.
+def test_dynamic_gcs_disk_allows_literal_headers(started_cluster):
+    """The request headers of an anonymous disk are a part of its definition, so they do not need the
+    credential opt-in. A header can be repeated.
     """
     node = started_cluster.instances["node"]
     node.query("DROP TABLE IF EXISTS gcs_literal_header SYNC")
@@ -385,9 +265,9 @@ def test_dynamic_gcs_disk_allows_literal_header_with_unrelated_include(started_c
         "  no_sign_request = true,"
         "  header = 'X-ClickHouse-Native-GCS-Literal: 1',"
         "  header = 'X-ClickHouse-Native-GCS-Literal-Second: 2',"
-        "  include = 'gcs_included_without_headers'"
+        "  skip_access_check = 1"
         ")",
-        settings={"dynamic_disk_allow_include": 1, "use_native_gcs": 1},
+        settings={"use_native_gcs": 1},
     )
     node.query("DROP TABLE gcs_literal_header SYNC")
 
@@ -632,15 +512,13 @@ def test_dynamic_disk_credential_grant_is_scoped_to_the_resolved_backend(
 
     A disk created while the session had `s3_allow_server_credentials_in_user_queries = 1` records
     the grant in its stored definition, so it still loads after a restart under the default
-    restricted profile. That decision cannot be made from the AST alone: an `include` is
-    conservatively treated as potentially S3/GCS, which is right for refusing a create but would hand
-    the grant to a disk whose backend is neither -- and retargeting that server-side include at `s3`
-    or `gcs` later would inherit an authorization the new backend never earned.
+    restricted profile. That decision cannot be made from the keys of the definition one by one: a
+    `type = gcs` is conservatively treated as GCS whatever `object_storage_type` says, which is right
+    for refusing a create but would hand the grant to a disk whose backend is not GCS.
     """
     node = started_cluster.instances["node"]
     opt_in = {
         "use_native_gcs": 1,
-        "dynamic_disk_allow_include": 1,
         "s3_allow_server_credentials_in_user_queries": 1,
     }
 
@@ -668,41 +546,27 @@ def test_dynamic_disk_credential_grant_is_scoped_to_the_resolved_backend(
     assert after > before, "the disk did not resolve Application Default Credentials"
     node.query("DROP TABLE gcs_marker_adc SYNC")
 
-    # An `include` that resolves to a local backend does not: it never relied on server credentials.
-    node.query("DROP TABLE IF EXISTS gcs_marker_local_include SYNC")
+    # A legacy `type = gcs` next to an `object_storage_type` that selects a local backend does not:
+    # `object_storage_type` takes precedence, so the disk is built on the local backend and never used
+    # server credentials.
+    node.query("DROP TABLE IF EXISTS gcs_marker_legacy_type SYNC")
     node.query(
-        "CREATE TABLE gcs_marker_local_include (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
+        "CREATE TABLE gcs_marker_legacy_type (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
         "SETTINGS disk = disk("
-        "  name = 'gcs_marker_local_include_disk',"
-        "  include = 'gcs_included_local_backend'"
-        ")",
-        settings=opt_in,
-    )
-    assert not has_server_credentials_marker(
-        node.query("SHOW CREATE TABLE gcs_marker_local_include")
-    )
-    node.query("DROP TABLE gcs_marker_local_include SYNC")
-
-    # Nor does a legacy `type = gcs` next to an `include` whose `object_storage_type` selects a local
-    # backend: `object_storage_type` takes precedence, so the disk is built on the local backend and never
-    # used server credentials. Were the grant persisted here, retargeting the include at a credential-less
-    # `gcs` backend later would let it inherit the authorization on reload.
-    node.query("DROP TABLE IF EXISTS gcs_marker_legacy_type_include SYNC")
-    node.query(
-        "CREATE TABLE gcs_marker_legacy_type_include (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
-        "SETTINGS disk = disk("
-        "  name = 'gcs_marker_legacy_type_include_disk',"
+        "  name = 'gcs_marker_legacy_type_disk',"
         "  type = gcs,"
-        "  include = 'gcs_included_local_object_storage'"
+        "  object_storage_type = local,"
+        "  metadata_type = local,"
+        "  path = '/var/lib/clickhouse/custom_disks/legacy_type_local_object_storage/'"
         ")",
         settings=opt_in,
     )
-    node.query("INSERT INTO gcs_marker_legacy_type_include VALUES (1)")
-    assert node.query("SELECT x FROM gcs_marker_legacy_type_include") == "1\n"
+    node.query("INSERT INTO gcs_marker_legacy_type VALUES (1)")
+    assert node.query("SELECT x FROM gcs_marker_legacy_type") == "1\n"
     assert not has_server_credentials_marker(
-        node.query("SHOW CREATE TABLE gcs_marker_legacy_type_include")
+        node.query("SHOW CREATE TABLE gcs_marker_legacy_type")
     )
-    node.query("DROP TABLE gcs_marker_legacy_type_include SYNC")
+    node.query("DROP TABLE gcs_marker_legacy_type SYNC")
 
 
 def test_iceberg_on_a_native_gcs_disk(started_cluster):
@@ -837,6 +701,89 @@ def test_iceberg_on_a_native_gcs_disk_keeps_the_access_token(started_cluster):
 
     node.query("DROP TABLE gcs_iceberg_adc SYNC")
     node.exec_in_container(["rm", "-f", disk_config_path])
+
+
+def test_rest_catalog_table_on_a_native_gcs_disk(started_cluster):
+    """A `DataLakeCatalog` table on a native GCS disk is read through the native GCS configuration.
+
+    An Iceberg REST catalog reports its table format through the catalog, not in the table metadata,
+    and a `gs://` location as S3 storage, which a native GCS disk is not. A table the native GCS
+    configuration cannot read, here one located in Azure, is rejected.
+    """
+    node = started_cluster.instances["node"]
+    disk_endpoint = (
+        f"http://{cluster.gcs_host}:{cluster.gcs_port}/{cluster.gcs_bucket}/catalog/"
+    )
+
+    node.query("DROP DATABASE IF EXISTS gcs_catalog")
+    node.query("DROP TABLE IF EXISTS gcs_catalog_disk_holder SYNC")
+    node.query(
+        "CREATE TABLE gcs_catalog_disk_holder (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
+        "SETTINGS disk = disk("
+        "  name = 'gcs_catalog_disk',"
+        "  type = object_storage,"
+        "  object_storage_type = gcs,"
+        "  metadata_type = local,"
+        f"  endpoint = '{disk_endpoint}',"
+        "  no_sign_request = true"
+        ")",
+        settings={"use_native_gcs": 1},
+    )
+
+    try:
+        # The table has no snapshot, so the metadata file the catalog points at is the whole table.
+        load_table = json.loads(
+            node.exec_in_container(
+                [
+                    "curl",
+                    "-s",
+                    f"http://localhost:{REST_CATALOG_PORT}/v1/namespaces/ns/tables/t",
+                ]
+            )
+        )
+        metadata_url = gcs_url(
+            load_table["metadata-location"].removeprefix(f"gs://{cluster.gcs_bucket}/")
+        )
+        metadata = json.dumps(load_table["metadata"])
+        node.query(
+            f"INSERT INTO FUNCTION gcs('{metadata_url}', NOSIGN, 'RawBLOB', 'data String') "
+            f"SELECT '{metadata}' SETTINGS use_native_gcs = 1, s3_truncate_on_insert = 1"
+        )
+        assert (
+            node.query(
+                f"SELECT * FROM gcs('{metadata_url}', NOSIGN, 'RawBLOB', 'data String') "
+                "FORMAT RawBLOB SETTINGS use_native_gcs = 1"
+            )
+            == metadata
+        )
+
+        # The key pair stands in for credentials, which the disk supplies instead.
+        node.query(
+            "CREATE DATABASE gcs_catalog ENGINE = DataLakeCatalog("
+            f"'http://localhost:{REST_CATALOG_PORT}/v1', 'unused-key', 'unused-secret') "
+            "SETTINGS catalog_type = 'rest', warehouse = 'warehouse', disk = 'gcs_catalog_disk'"
+        )
+
+        assert (
+            node.query(
+                "DESCRIBE gcs_catalog.`ns.t` FORMAT TSVRaw SETTINGS describe_compact_output = 1"
+            )
+            == "x\tInt32\n"
+        )
+        assert node.query("SELECT count() FROM gcs_catalog.`ns.t`") == "0\n"
+
+        error = node.query_and_get_error(
+            "SELECT count() FROM gcs_catalog.`ns.on_azure`"
+        )
+        assert "BAD_ARGUMENTS" in error, error
+        assert (
+            "Disk 'gcs_catalog_disk' is a native Google Cloud Storage disk, "
+            "which only Iceberg tables in Google Cloud Storage can use" in error
+        ), error
+        assert node.query("SELECT 1") == "1\n"
+    finally:
+        node.query("DROP DATABASE IF EXISTS gcs_catalog")
+        node.query("DROP TABLE IF EXISTS gcs_catalog_disk_holder SYNC")
 
 
 def test_schema_inference_cache(started_cluster):

@@ -54,8 +54,10 @@ public:
 private:
     bool setIncrease();
     bool setDecrease();
+    /// Publishes the increase and decrease changed by a settings update, then unlocks `lock` and propagates.
+    void propagateAfterSettingsUpdate(std::unique_lock<std::mutex> & lock);
     void approveIncrease(IncreaseRequest & request);
-    void approveDecrease(DecreaseRequest & request);
+    bool approveDecrease(DecreaseRequest & request); /// Returns true if `increase` changed; the caller propagates it after releasing `mutex`.
     void updateFairKey(ResourceAllocation & allocation, ResourceCost new_key);
     /// Derives uncommitted capacity from the absolute estimate and current reservation. Requires `mutex`.
     static ResourceCost getAvailableReclaimable(const ResourceAllocation & allocation);
@@ -63,7 +65,8 @@ private:
     bool applyReclaimable(const ResourceAllocation & allocation, ResourceCost previous_available);
     void ensureUsable() const;
 
-    /// Protects all the following fields
+    /// Protects all the following fields.
+    /// Never propagate() while holding it: a parent limit can re-enter `selectAllocationToKill`, which locks it.
     mutable std::mutex mutex;
 
     Int64 max_queued; /// Limit on the number of pending allocation

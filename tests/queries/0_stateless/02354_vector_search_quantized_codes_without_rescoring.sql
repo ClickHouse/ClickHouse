@@ -1,7 +1,8 @@
 -- Tags: no-parallel-replicas
--- Random settings limits: query_plan_remove_unused_columns=(1, 1)
+-- Random settings limits: query_plan_remove_unused_columns=(1, 1); index_granularity=(8192, None); index_granularity_bytes=(10485760, None)
 -- (the codes rewrite is disabled under parallel replicas; the full-precision vector is pruned from the read only with
---  query_plan_remove_unused_columns.)
+--  query_plan_remove_unused_columns; the `product` codebook is trained from the part's first granule, so the granule
+--  limits keep all 4000 rows in that granule.)
 -- With `vector_search_quantized_codes_with_rescoring = 0`, the vector search over the quantized codes ranks the rows by
 -- the approximate distance from the codes, returns that distance for the distance function and does not read the
 -- full-precision vector column unless the query uses it otherwise.

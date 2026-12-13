@@ -175,6 +175,8 @@ public:
     virtual std::optional<size_t> totalRows(ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) { return {}; }
     [[nodiscard]] virtual bool supportsTotalBytes(ContextPtr, ObjectStorageType) const { return false; }
     virtual std::optional<size_t> totalBytes(ContextPtr) { return {}; }
+    virtual std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns &, ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) { return {}; }
     /// NOTE: In this function we are going to check is data which we are going to read sorted by sorting key specified in StorageMetadataPtr.
     /// It may look confusing that this function checks only StorageMetadataPtr, and not StorageSnapshot.
     /// However snapshot_id is specified in StorageMetadataPtr, so we can extract necessary information from it.
@@ -283,6 +285,7 @@ public:
     }
 
     [[nodiscard]] virtual bool supportsDelete() const { return false; }
+    [[nodiscard]] virtual bool supportsTruncate() const { return false; }
     virtual void mutate(const MutationCommands & /*commands*/,
         ContextPtr /*context*/,
         StoragePtr /*storage_ptr*/,
@@ -446,6 +449,11 @@ public:
     /// Set by the storage when the table definition is replayed from stored metadata (see `isReplayedTableDefinition`):
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
+
+    /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
+    /// and unknown HDFS and Local named collection overrides are then accepted. Unlike `is_replayed_definition`, it
+    /// exempts no other check.
+    bool arguments_from_stored_definition = false;
 
     /// Set by `initialize` when the arguments come from a named collection.
     bool initialized_from_named_collection = false;

@@ -1,17 +1,13 @@
 # The debug sections of the separate files are compressed: nfpm cannot package files over 4 GiB into rpm.
-# zlib is the fallback for an objcopy built without zstd.
+# zstd needs an `objcopy` built with zstd, as the toolchain of CI is (`LLVM_ENABLE_ZSTD=FORCE_ON` in
+# ci/jobs/build_toolchain.py). `objcopy` is not probed for it: one without zstd fails the build
+# ("LLVM was not built with LLVM_ENABLE_ZSTD"); configure with -DSPLIT_DEBUG_COMPRESSION=zlib for it.
+set (SPLIT_DEBUG_COMPRESSION "zstd" CACHE STRING "Compression of the debug sections of split debug symbols: zstd or zlib")
+set_property (CACHE SPLIT_DEBUG_COMPRESSION PROPERTY STRINGS zstd zlib)
+if (NOT SPLIT_DEBUG_COMPRESSION MATCHES "^(zstd|zlib)$")
+    message (FATAL_ERROR "SPLIT_DEBUG_COMPRESSION must be one of: zstd, zlib (got '${SPLIT_DEBUG_COMPRESSION}')")
+endif ()
 if (SPLIT_DEBUG_SYMBOLS)
-    set (SPLIT_DEBUG_COMPRESSION_PROBE "${CMAKE_CURRENT_BINARY_DIR}/objcopy_zstd_probe")
-    execute_process (
-        COMMAND "${OBJCOPY_PATH}" --compress-debug-sections=zstd "${OBJCOPY_PATH}" "${SPLIT_DEBUG_COMPRESSION_PROBE}"
-        RESULT_VARIABLE OBJCOPY_ZSTD_RESULT
-        OUTPUT_QUIET ERROR_QUIET)
-    file (REMOVE "${SPLIT_DEBUG_COMPRESSION_PROBE}")
-    if (OBJCOPY_ZSTD_RESULT EQUAL 0)
-        set (SPLIT_DEBUG_COMPRESSION "zstd")
-    else ()
-        set (SPLIT_DEBUG_COMPRESSION "zlib")
-    endif ()
     message (STATUS "Compressing debug sections of split debug symbols with ${SPLIT_DEBUG_COMPRESSION}")
 endif ()
 
