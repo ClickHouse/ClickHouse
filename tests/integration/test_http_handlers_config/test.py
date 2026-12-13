@@ -424,6 +424,13 @@ def test_predefined_query_handler():
         assert response.status_code != 200, response.content
         assert b"UNKNOWN_FORMAT" in response.content, response.content
         assert cluster.instance.query("SELECT count() FROM test_table_input") == "0\n"
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_input_format",
+            method="POST",
+            data=b"1\n2\n",
+        )
+        assert response.status_code == 200, response.content
+        assert cluster.instance.query("SELECT x FROM test_table_input ORDER BY x") == "1\n2\n"
         cluster.instance.query("DROP TABLE test_table_input")
 
 

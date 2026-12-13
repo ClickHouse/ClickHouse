@@ -140,5 +140,13 @@
                 <query>INSERT INTO test_table_input SELECT x FROM input('x UInt64')</query>
             </handler>
         </rule>
+        <rule>
+            <methods>POST</methods>
+            <url>/test_predefined_handler_body_input_format</url>
+            <handler>
+                <type>predefined_query_handler</type>
+                <query>INSERT INTO test_table_input SELECT x FROM input('x UInt64') FORMAT TSV</query>
+            </handler>
+        </rule>
     </http_handlers>
 </clickhouse>
