@@ -3,6 +3,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/IDatabase.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageTableProxy.h>
 
 
@@ -39,12 +40,25 @@ namespace
 /// database replaces it with the loaded storage, so `SYSTEM STOP ...` and `SYSTEM START ...` may see
 /// different objects for the same table. Both address the loaded storage. A proxy that has not been
 /// loaded cannot hold a lock: taking one loads the table.
+/// An `Alias` forwards the lock to its target, and the alias object itself may be transient
+/// (an `Overlay` database creates a new `StorageAlias` on every lookup), so the key is the target.
 const IStorage * lockKey(const StoragePtr & table)
 {
-    if (const auto * proxy = dynamic_cast<const StorageTableProxy *>(table.get()))
-        if (auto loaded = proxy->getLoadedTable())
-            return loaded.get();
-    return table.get();
+    StoragePtr storage = table;
+    /// Bounded, because aliases may form a cycle.
+    for (size_t depth = 0; depth < 100; ++depth)
+    {
+        StoragePtr next;
+        if (const auto * proxy = dynamic_cast<const StorageTableProxy *>(storage.get()))
+            next = proxy->getLoadedTable();
+        else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+            next = alias->tryGetTargetTable();
+
+        if (!next)
+            break;
+        storage = std::move(next);
+    }
+    return storage.get();
 }
 
 }
@@ -80,6 +94,51 @@ void ActionLocksManager::remove(const StoragePtr & table, StorageActionBlockType
 
     if (auto it = storage_locks.find(key); it != storage_locks.end())
         it->second.erase(action_type);
+}
+
+bool ActionLocksManager::hasAny(const StoragePtr & table) const
+{
+    const auto * key = lockKey(table);
+    std::lock_guard lock(mutex);
+
+    auto it = storage_locks.find(key);
+    if (it == storage_locks.end())
+        return false;
+
+    for (const auto & [_, action_lock] : it->second)
+        if (!action_lock.expired())
+            return true;
+
+    return false;
+}
+
+VectorWithMemoryTracking<StorageActionBlockType> ActionLocksManager::getActionTypes(const StoragePtr & table) const
+{
+    VectorWithMemoryTracking<StorageActionBlockType> result;
+    const auto * key = lockKey(table);
+    std::lock_guard lock(mutex);
+
+    auto it = storage_locks.find(key);
+    if (it == storage_locks.end())
+        return result;
+
+    for (const auto & [action_type, action_lock] : it->second)
+        if (!action_lock.expired())
+            result.push_back(action_type);
+
+    return result;
+}
+
+bool ActionLocksManager::hasAny() const
+{
+    std::lock_guard lock(mutex);
+
+    for (const auto & [_, locks] : storage_locks)
+        for (const auto & type_and_lock : locks)
+            if (!type_and_lock.second.expired())
+                return true;
+
+    return false;
 }
 
 void ActionLocksManager::cleanExpired()

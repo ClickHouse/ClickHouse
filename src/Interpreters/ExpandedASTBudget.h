@@ -9,8 +9,10 @@
 namespace DB
 {
 
-/// Counts the AST elements that an expansion, such as the propagation of `WITH` elements, copies into a query
-/// and throws `TOO_BIG_AST` once they exceed `max_expanded_ast_elements`. A copied element can itself carry copies
+/// Counts the AST elements that an expansion copies into a query and throws `TOO_BIG_AST` once they exceed
+/// `max_expanded_ast_elements`. The expansion is the propagation of `WITH` elements, the replacement of
+/// the calls of SQL user-defined functions with their bodies, or the replacement of the reads of the columns
+/// that an `INSERT` does not write in the `DEFAULT`s of a structure hint. A copied element can itself carry copies
 /// of the elements declared before it, so a `WITH` list whose elements refer to the preceding ones, or a
 /// chain of common table expressions each reading the previous one twice, grows exponentially.
 /// The limit applies to the whole expanded query: the first copy also charges the elements of `root`,
@@ -21,9 +23,9 @@ namespace DB
 class ExpandedASTBudget
 {
 public:
-    /// `expansion_` names the expansion in the error message.
-    ExpandedASTBudget(size_t max_elements_, const IAST & root_, std::string_view expansion_ = "WITH elements")
-        : max_elements(max_elements_), root(root_), expansion(expansion_)
+    /// `expanded_` names what is copied, for the message of the exception. It must outlive the budget.
+    ExpandedASTBudget(size_t max_elements_, const IAST & root_, std::string_view expanded_ = "WITH elements")
+        : max_elements(max_elements_), root(root_), expanded(expanded_)
     {
     }
 
@@ -38,12 +40,15 @@ public:
     /// holding the copies.
     void addNode();
 
+    /// Charges the elements of `ast`, which the caller has built and adds to the query.
+    void add(const IAST & ast);
+
 private:
     void charge(size_t added_elements, size_t refunded_elements);
 
     const size_t max_elements;
     const IAST & root;
-    const std::string_view expansion;
+    const std::string_view expanded;
     size_t used_elements = 0;
     bool root_counted = false;
 };

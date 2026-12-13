@@ -214,6 +214,11 @@ public:
 
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
 
+    /// The positions of the outputs with a name clash: computed from an input whose name a join condition reads and
+    /// the header of its side has more than once. The physical join finds its keys by name and cannot tell such
+    /// columns apart, so they are not touched: the join never removes them, and lazy materialization leaves them.
+    [[nodiscard]] VectorWithMemoryTracking<size_t> getOutputPositionsWithNameClash() const;
+
     /// Passes a column of one side through the join unchanged: the join reads it from that side and outputs
     /// it under the same name, last. For the side the join can leave unmatched it comes out the way the join
     /// stands such a column - NULL where it is Nullable, the default otherwise - so a `Nullable` column
@@ -232,6 +237,10 @@ public:
     /// physical join tries the planned algorithm first and falls back to that list.
     [[nodiscard]] std::optional<JoinAlgorithm> getPlannedAlgorithm() const { return planned_algorithm; }
     void setPlannedAlgorithm(JoinAlgorithm algorithm) { planned_algorithm = algorithm; }
+
+    /// Both inputs are stored sorted by one of the equality keys.
+    [[nodiscard]] bool inputsSortedByKey() const { return inputs_sorted_by_key; }
+    void setInputsSortedByKey(bool value) { inputs_sorted_by_key = value; }
 
     /// For a join planned as `full_sorting_merge`: the output column its result is sorted by, and whether it is sharded.
     struct PlannedMergeOrder
@@ -353,6 +362,7 @@ private:
 
     bool disjunctions_optimization_applied = false;
     std::optional<JoinAlgorithm> planned_algorithm;
+    bool inputs_sorted_by_key = false;
     std::optional<PlannedMergeOrder> planned_merge_order;
 };
 

@@ -88,9 +88,9 @@ quantilesState(0.5, 0.9)(SendTiming)
 
 عند اختيار البيانات من جدول `AggregatingMergeTree`، استخدم عبارة `GROUP BY`
 ونفس الدوال التجميعية التي استخدمتها عند إدخال البيانات، ولكن استخدم
-المُعدِّل [`-Merge`](/ar/reference/functions/aggregate-functions/combinators#-merge).
+المُركِّب [`-Merge`](/ar/reference/functions/aggregate-functions/combinators#-merge).
 
-تأخذ دالة تجميعية المُلحَق بها المُعدِّل `-Merge` مجموعةً من
+تأخذ دالة تجميعية المُلحَق بها المُركِّب `-Merge` مجموعةً من
 حالات التجميع، وتدمجها، ثم تُرجع نتيجة تجميع البيانات بالكامل.
 
 على سبيل المثال، يُرجع الاستعلامان التاليان النتيجة نفسها:
@@ -99,6 +99,18 @@ quantilesState(0.5, 0.9)(SendTiming)
 SELECT uniq(UserID) FROM table
 
 SELECT uniqMerge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+```
+
+لا يلزم تكرار اسم الدالة التجميعية مع المُركِّب `-Merge`.
+تأخذ الدالة التجميعية [`merge`](/ar/reference/functions/aggregate-functions/merge) الدالةَ ومعلماتها من نوع حالة التجميع.
+كما تدمج الدالة التجميعية حالاتها إذا مُرِّرت إليها حالة تجميع بوصفها الوسيطة الوحيدة
+(راجع الإعداد [`implicit_merge_of_aggregate_function_states`](/ar/reference/settings/session-settings#implicit_merge_of_aggregate_function_states)).
+لذا يُرجع الاستعلامان التاليان أيضًا النتيجة نفسها:
+
+```sql
+SELECT merge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+
+SELECT uniq(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
 ```
 
 ## مثال على الاستخدام {#usage-example}
