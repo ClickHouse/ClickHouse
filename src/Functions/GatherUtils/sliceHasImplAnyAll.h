@@ -350,7 +350,7 @@ template <
     ArraySearchType search_type,
     typename FirstSliceType,
     typename SecondSliceType,
-    bool (*isEqual)(const FirstSliceType &, const SecondSliceType &, size_t, size_t)>
+    typename IsEqual>
 bool sliceHasImplAnyAll(const FirstSliceType & first, const SecondSliceType & second, const UInt8 * first_null_map, const UInt8 * second_null_map)
 {
     const bool has_first_null_map = first_null_map != nullptr;
@@ -387,7 +387,7 @@ bool sliceHasImplAnyAll(const FirstSliceType & first, const SecondSliceType & se
             if (has_first_null_map && first_null_map[j])
                 continue;
 
-            if (isEqual(first, second, j, i))
+            if (IsEqual{}(first, second, j, i))
             {
                 has = true;
                 break;
