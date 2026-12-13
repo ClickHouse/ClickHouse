@@ -53,8 +53,9 @@ rg $@ -n --glob '*.h' --glob '*.cpp' \
     --glob '!**/StorageSystemDashboards.cpp' \
     --glob '!**/wasm-parser/shim/**' \
     --glob '!**/Prometheus/grammar/generated/**' \
-    '((\b(class|struct|namespace|enum|if|for|while|else|throw|switch)\b.*|\)(\s*const)?(\s*noexcept)?(\s*override)?\s*))\{$|^ {1,3}[^\* ]\S|^\s*\b(if|else if|if constexpr|else if constexpr|for|while|catch|switch)\b\(|\( [^\s\\]|\S \)' \
+    '(((?-u:\b)(class|struct|namespace|enum|if|for|while|else|throw|switch)(?-u:\b).*|\)(\s*const)?(\s*noexcept)?(\s*override)?\s*))\{$|^ {1,3}[^\* ]\S|^\s*(?-u:\b)(if|else if|if constexpr|else if constexpr|for|while|catch|switch)(?-u:\b)\(|\( [^\s\\]|\S \)' \
     $ROOT_PATH/{src,base,programs,utils} |
+# ASCII word boundaries: a Unicode `\b` makes ripgrep fall back to a ten times slower engine for this pattern.
 # a curly brace not in a new line, but not for the case of C++11 init or agg. initialization | number of ws not a multiple of 4, but not in the case of comment continuation | missing whitespace after for/if/while... before opening brace | whitespaces inside braces
     rg -v '//|\s+\*|\$\(\(| \)"' | $FILTER_DOCS && echo "^ style error on this line"
 # single-line comment | continuation of a multiline comment | a typical piece of embedded shell code | something like ending of raw string literal
@@ -558,7 +559,8 @@ find $ROOT_PATH/src/Parsers $ROOT_PATH/src/Access $ROOT_PATH/base/poco \( -name 
 # functional and brace forms: (IntervalKind::Kind)x, IntervalKind::Kind(x), IntervalKind::Kind{x}.
 # Naming an enumerator, declaring a variable or parameter of that type, and magic_enum::enum_cast are fine.
 {
-result=$(xargs < "$STYLE_TMPDIR/all_excluded" grep -P -Hn '\b(static_cast|bit_cast|reinterpret_cast)\s*<\s*(DB::)?IntervalKind::Kind\s*>|\(\s*(DB::)?IntervalKind::Kind\s*\)\s*(?!(const|override|noexcept|final)\b)[\w(]|(^|[^\w])(DB::)?IntervalKind::Kind\s*(\(|\{[^}])' 2>/dev/null)
+# Every alternative contains `IntervalKind::Kind`: the fixed-string prefilter spares `grep -P` from reading every file.
+result=$(xargs < "$STYLE_TMPDIR/all_excluded" rg -l -F 'IntervalKind::Kind' | xargs -r grep -P -Hn '\b(static_cast|bit_cast|reinterpret_cast)\s*<\s*(DB::)?IntervalKind::Kind\s*>|\(\s*(DB::)?IntervalKind::Kind\s*\)\s*(?!(const|override|noexcept|final)\b)[\w(]|(^|[^\w])(DB::)?IntervalKind::Kind\s*(\(|\{[^}])' 2>/dev/null)
 if [ -n "$result" ]; then
     echo "$result"
     echo "^ Do not cast integers to IntervalKind::Kind: name the enumerator, or use IntervalKind::fromBinary for a byte read from the wire"
