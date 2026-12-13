@@ -2040,12 +2040,14 @@ void DatabaseCatalog::updateDependencies(
     const TableNamesSet & new_view_dependencies)
 {
     std::lock_guard lock{databases_mutex};
-    referential_dependencies.removeDependencies(table_id, /* remove_isolated_tables= */ true);
-    loading_dependencies.removeDependencies(table_id, /* remove_isolated_tables= */ true);
+    /// By name only, like every other edge of these graphs.
+    const StorageID table_name_id{table_id.getQualifiedName()};
+    referential_dependencies.removeDependencies(table_name_id, /* remove_isolated_tables= */ true);
+    loading_dependencies.removeDependencies(table_name_id, /* remove_isolated_tables= */ true);
     if (!new_referential_dependencies.empty())
-        referential_dependencies.addDependencies(table_id, new_referential_dependencies);
+        referential_dependencies.addDependencies(table_name_id, new_referential_dependencies);
     if (!new_loading_dependencies.empty())
-        loading_dependencies.addDependencies(table_id, new_loading_dependencies);
+        loading_dependencies.addDependencies(table_name_id, new_loading_dependencies);
     auto tables_from = view_dependencies.getDependents(table_id);
     for (const auto & the_table_from : tables_from)
         view_dependencies.removeDependency(the_table_from, table_id, /* remove_isolated_tables= */ true);
