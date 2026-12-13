@@ -1397,7 +1397,11 @@ def check_storage_casts(files) -> str:
         except OSError:
             continue
 
-        text = _without_comments("\n".join(lines))
+        text = "\n".join(lines)
+        # Every cast names one of the classes: the patterns are slow on the files that mention none.
+        if not any(name in text for name in DEFERRABLE_STORAGE_CLASSES):
+            continue
+        text = _without_comments(text)
         casts = [(m, m.group("cast"), _cast_operand(text, m.end() - 1)) for m in cast_head.finditer(text)]
         casts += [(m, "as", m.group("operand")) for m in as_cast.finditer(text)]
 
