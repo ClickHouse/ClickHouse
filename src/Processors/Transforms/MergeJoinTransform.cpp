@@ -200,11 +200,13 @@ int ALWAYS_INLINE totallyCompare(FullMergeJoinCursor & lhs, FullMergeJoinCursor 
 
 ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, PaddedSpan<const UInt64> indices)
 {
+    /// Runs of at least this many rows are inserted with one call, shorter runs row by row.
+    static constexpr size_t min_run = 8;
+
     auto new_col = column->cloneEmpty();
     new_col->reserve(indices.size());
     const size_t rows = column->size();
     const size_t count = indices.size();
-    /// Insert the runs of defaults, of repeated rows and of consecutive rows at once.
     for (size_t i = 0; i < count;)
     {
         const UInt64 idx = indices[i];
@@ -217,22 +219,43 @@ ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, Padded
         {
             while (j < count && indices[j] >= rows)
                 ++j;
-            type->insertManyDefaultsInto(*new_col, j - i);
+            if (j - i >= min_run)
+            {
+                type->insertManyDefaultsInto(*new_col, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    type->insertDefaultInto(*new_col);
+            }
         }
         else if (j < count && indices[j] == idx)
         {
             while (j < count && indices[j] == idx)
                 ++j;
-            new_col->insertManyFrom(*column, idx, j - i);
+            if (j - i >= min_run)
+            {
+                new_col->insertManyFrom(*column, idx, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    new_col->insertFrom(*column, idx);
+            }
         }
         else
         {
             while (j < count && indices[j] == indices[j - 1] + 1 && indices[j] < rows)
                 ++j;
-            if (j - i == 1)
-                new_col->insertFrom(*column, idx);
-            else
+            if (j - i >= min_run)
+            {
                 new_col->insertRangeFrom(*column, idx, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    new_col->insertFrom(*column, indices[k]);
+            }
         }
         i = j;
     }
