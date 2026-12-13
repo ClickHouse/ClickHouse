@@ -44,7 +44,7 @@ private:
 
     static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nullable);
 
-    static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nullable, const IColumn::Filter & negative_null_map);
+    static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nullable, IColumn::FilterView negative_null_map);
 };
 
 /// Instantiate template class ahead in different .cpp files to avoid `too large translation unit`.

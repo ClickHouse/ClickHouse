@@ -320,7 +320,7 @@ void pruneNestedFunctionArguments(
     for (size_t idx : indices_to_keep)
         pruned_names_array.push_back(subcolumn_names[idx]);
 
-    auto pruned_names_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    auto pruned_names_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     pruned_args.push_back(std::make_shared<ConstantNode>(std::move(pruned_names_array), std::move(pruned_names_type)));
 
     for (size_t idx : indices_to_keep)

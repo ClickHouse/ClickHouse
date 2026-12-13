@@ -7,6 +7,8 @@
 #include <Processors/IProcessor.h>
 #include <Processors/ISpillable.h>
 #include <Processors/Port.h>
+#include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
+#include <Interpreters/ProcessorsProfileLog.h>
 #include <QueryPipeline/printPipeline.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
@@ -456,6 +458,22 @@ void ExecutingGraph::removePendingGroup(PendingRemovalGroup & group, Processors 
     for (const auto & removed_proc : group.processors)
         removed_nodes.insert(getNodeToRemove(removed_proc));
 
+    /// The readers of processor profiles run after the execution and see only the processors left in the
+    /// pipeline, so the profiles of the removed ones are logged here, and the step profiler gets their time.
+    /// It is done first, so that an allocation failure does not change the graph.
+    if (profile_processors)
+    {
+        VectorWithMemoryTracking<ProcessorsProfileLogInfo> profiles;
+        profiles.reserve(group.processors.size());
+        for (const auto & removed_proc : group.processors)
+            profiles.push_back(removed_proc->getProcessorsProfileLogInfo());
+
+        logProcessorProfile(query_context, profiles);
+    }
+
+    if (step_profiler)
+        step_profiler->addProcessors(group.processors);
+
     {
         std::lock_guard guard(processors_mutex);
 
@@ -498,11 +516,14 @@ void ExecutingGraph::accountFinishedProcessorInGroup(const ProcessorPtr & proces
     group_it->second->not_finished.fetch_sub(1);
 }
 
-void ExecutingGraph::initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads)
+void ExecutingGraph::initializeExecution(
+    Queue & queue, Queue & async_queue, size_t num_threads, ContextPtr query_context_, StepProfiler * step_profiler_)
 {
     /// The threads are not started yet.
     multithreaded = num_threads > 1;
     nodes_mutex.init(num_threads);
+    query_context = std::move(query_context_);
+    step_profiler = step_profiler_;
 
     StackWithMemoryTracking<Node *> stack;
     UpdateNodeBuffers buffers;
