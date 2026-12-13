@@ -263,7 +263,10 @@ public:
     {
         struct Entry
         {
-            std::future<ReaderHolder> reader;
+            /// Gets its value when the task that creates the reader is scheduled: the future of that task,
+            /// or the exception if the task could not be scheduled.
+            /// So a place in `readers` can be made under `mutex`, and the task scheduled without it.
+            std::future<std::future<ReaderHolder>> reader;
             const StorageObjectStorageSource * creator = nullptr;
         };
 

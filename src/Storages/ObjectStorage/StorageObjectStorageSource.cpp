@@ -1533,27 +1533,38 @@ void StorageObjectStorageSource::createReaderAhead()
     if (owns_create_reader_pool)
         create_reader_pool->wait();
 
-    std::lock_guard lock(readers_ahead->mutex);
-    if (readers_ahead->readers.size() >= readers_ahead->sources_reading.load(std::memory_order_relaxed))
-        return;
+    std::promise<std::future<ReaderHolder>> scheduled;
+    auto scheduled_future = scheduled.get_future();
+    {
+        std::lock_guard lock(readers_ahead->mutex);
+        if (readers_ahead->readers.size() >= readers_ahead->sources_reading.load(std::memory_order_relaxed))
+            return;
 
-    /// Under the mutex: a source that finds no file in the iterator after the task has taken the last one
-    /// finds the reader here. The place for the reader is made before the task is scheduled: a task
-    /// whose reader is not there would not be waited for, see the destructor.
-    auto & entry = readers_ahead->readers.emplace_back();
-    entry.creator = this;
+        /// The place for the reader is made before the task is scheduled: a source that finds no file in
+        /// the iterator after the task has taken the last one finds the reader here, and a task whose
+        /// reader is not there would not be waited for, see the destructor.
+        readers_ahead->readers.push_back(ReadersAhead::Entry{.reader = std::move(scheduled_future), .creator = this});
+        readers_ahead->num_readers.store(readers_ahead->readers.size(), std::memory_order_relaxed);
+    }
+
+    /// The task is scheduled without the mutex. Scheduling may start a thread, and the sources of a read
+    /// get their first readers at the same time: under the mutex they would start to read one after another.
     is_creating_reader_ahead.store(true, std::memory_order_relaxed);
+    std::future<ReaderHolder> task;
     try
     {
-        entry.reader = createReaderAsync();
+        task = createReaderAsync();
     }
     catch (...)
     {
         is_creating_reader_ahead.store(false, std::memory_order_relaxed);
-        readers_ahead->readers.pop_back();
+        /// The place stays, because another source may have taken it already: that source gets the exception as well.
+        scheduled.set_exception(std::current_exception());
         throw;
     }
-    readers_ahead->num_readers.store(readers_ahead->readers.size(), std::memory_order_relaxed);
+    /// Nothing may throw between the scheduling and this line: `removeReadersCreatedAhead` takes an exception
+    /// in `scheduled` to mean that there is no task to wait for.
+    scheduled.set_value(std::move(task));
 }
 
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::takeNextReader(bool created_ahead_first)
@@ -1575,18 +1586,19 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::takeReaderC
     /// A cancelled source does not wait for the readers one after another.
     while (!isCancelled())
     {
-        std::future<ReaderHolder> future;
+        std::future<std::future<ReaderHolder>> scheduled;
         {
             std::lock_guard lock(readers_ahead->mutex);
             if (readers_ahead->readers.empty())
                 return {};
 
-            future = std::move(readers_ahead->readers.front().reader);
+            scheduled = std::move(readers_ahead->readers.front().reader);
             readers_ahead->readers.pop_front();
             readers_ahead->num_readers.store(readers_ahead->readers.size(), std::memory_order_relaxed);
         }
 
-        if (auto result = future.get())
+        /// The first `get` waits until the task is scheduled, the second one until it is finished.
+        if (auto result = scheduled.get().get())
             return result;
         /// The iterator had no file for this one, but may have had one for a reader that was created after it.
     }
@@ -1597,7 +1609,7 @@ void StorageObjectStorageSource::removeReadersCreatedAhead()
 {
     while (true)
     {
-        std::future<ReaderHolder> future;
+        std::future<std::future<ReaderHolder>> scheduled;
         {
             std::lock_guard lock(readers_ahead->mutex);
             auto it = std::find_if(
@@ -1606,12 +1618,22 @@ void StorageObjectStorageSource::removeReadersCreatedAhead()
             if (it == readers_ahead->readers.end())
                 return;
 
-            future = std::move(it->reader);
+            scheduled = std::move(it->reader);
             readers_ahead->readers.erase(it);
             readers_ahead->num_readers.store(readers_ahead->readers.size(), std::memory_order_relaxed);
         }
-        if (future.valid())
-            future.wait();
+
+        std::future<ReaderHolder> task;
+        try
+        {
+            task = scheduled.get();
+        }
+        catch (...)
+        {
+            /// The task was not scheduled, so there is nothing to wait for. `createReaderAhead` has thrown this exception.
+            continue;
+        }
+        task.wait();
     }
 }
 
