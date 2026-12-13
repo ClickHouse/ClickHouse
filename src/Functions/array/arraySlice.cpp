@@ -1,4 +1,5 @@
 #include <base/arithmeticOverflow.h>
+#include <Core/AccurateComparison.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -18,7 +19,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
 
-#include <limits>
 #include <optional>
 #include <base/sanitizer_defs.h>
 
@@ -234,16 +234,46 @@ private:
             if (value.isNull())
                 return std::nullopt;
 
-            if (value.getType() == Field::Types::UInt64)
+            /// Any integer type is accepted, so the constant may also be a wide integer.
+            Int64 result = 0;
+            bool in_range = false;
+            switch (value.getType())
             {
-                const UInt64 unsigned_value = value.safeGet<UInt64>();
-                if (unsigned_value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                    "Argument {} ({}) of function {} is out of range for a QBit of dimension {}.",
-                                    i, argument_name, getName(), dimension);
-                return static_cast<Int64>(unsigned_value);
+                case Field::Types::Int64:
+                case Field::Types::Bool: /// `Bool` is stored as `UInt64` and `safeGet<Int64>` accepts it.
+                    return value.safeGet<Int64>();
+                case Field::Types::UInt64:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt64>(), result);
+                    break;
+                case Field::Types::Int128:
+                    in_range = accurate::convertNumeric(value.safeGet<Int128>(), result);
+                    break;
+                case Field::Types::UInt128:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt128>(), result);
+                    break;
+                case Field::Types::Int256:
+                    in_range = accurate::convertNumeric(value.safeGet<Int256>(), result);
+                    break;
+                case Field::Types::UInt256:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt256>(), result);
+                    break;
+                case Field::Types::Int512:
+                    in_range = accurate::convertNumeric(value.safeGet<Int512>(), result);
+                    break;
+                case Field::Types::UInt512:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt512>(), result);
+                    break;
+                default:
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                                    "Unexpected value of type {} for argument {} ({}) of function {}.",
+                                    value.getTypeName(), i, argument_name, getName());
             }
-            return value.safeGet<Int64>();
+
+            if (!in_range)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Argument {} ({}) of function {} is out of range for a QBit of dimension {}.",
+                                i, argument_name, getName(), dimension);
+            return result;
         };
 
         const std::optional<Int64> offset = get_constant(1, "offset");
@@ -315,8 +345,8 @@ private:
         /// any other slice is repacked into a non-strided QBit.
         const size_t stride = qbit_type.getStride();
         if (qbit_type.getNumStrides() > 1 && bounds.start % stride == 0 && bounds.length % stride == 0)
-            return std::make_shared<DataTypeQBit>(qbit_type.getElementType(), bounds.length, stride);
-        return std::make_shared<DataTypeQBit>(qbit_type.getElementType(), bounds.length, bounds.length);
+            return make_intrusive<DataTypeQBit>(qbit_type.getElementType(), bounds.length, stride);
+        return make_intrusive<DataTypeQBit>(qbit_type.getElementType(), bounds.length, bounds.length);
     }
 
     [[nodiscard]] ColumnPtr executeQBitSlice(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const

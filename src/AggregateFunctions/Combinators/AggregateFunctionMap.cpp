@@ -46,7 +46,14 @@ struct CompareHelperEqual
 template <typename T>
 struct CompareHelperLess
 {
-    bool operator()(const T & a, const T & b) const { return CompareHelper<T>::less(a, b, 1); }
+    bool operator()(const T & a, const T & b) const
+    {
+        /// Only floating point keys need `CompareHelper` (to order `NaN`), and it takes the arguments by value.
+        if constexpr (is_floating_point<T>)
+            return CompareHelper<T>::less(a, b, 1);
+        else
+            return a < b;
+    }
 };
 
 /// The hash has to agree with `CompareHelperEqual`, which is used as the equality predicate of `merged_maps`:
@@ -180,7 +187,7 @@ public:
     }
 
     AggregateFunctionMap(AggregateFunctionPtr nested, const DataTypes & types)
-        : Base(types, nested->getParameters(), std::make_shared<DataTypeMap>(DataTypes{getKeyType(types, nested), nested->getResultType()}))
+        : Base(types, nested->getParameters(), make_intrusive<DataTypeMap>(DataTypes{getKeyType(types, nested), nested->getResultType()}))
         , nested_func(nested), arguments_num(types.size())
     {
         key_type = getKeyType(types, nested_func);
@@ -271,7 +278,7 @@ public:
         {
             const auto & map_column = assert_cast<const ColumnMap &>(*columns[0]);
             const auto & map_nested_tuple = map_column.getNestedData();
-            const IColumn::Offsets & map_array_offsets = map_column.getNestedColumn().getOffsets();
+            IColumn::OffsetsView map_array_offsets = map_column.getNestedColumn().getOffsets();
             const size_t offset = row_num == 0 ? 0 : map_array_offsets[row_num - 1];
             const size_t size = map_array_offsets[row_num] - offset;
 
@@ -640,7 +647,7 @@ public:
         const auto * map_type = arguments.size() == 1 ? checkAndGetDataType<DataTypeMap>(arguments[0].get()) : nullptr;
         if (map_type)
         {
-            arguments[0] = std::make_shared<DataTypeMap>(map_type->getKeyType(), converted_nested_arguments[0]);
+            arguments[0] = make_intrusive<DataTypeMap>(map_type->getKeyType(), converted_nested_arguments[0]);
             return;
         }
 
@@ -650,12 +657,12 @@ public:
             DataTypes arrays = *value_arrays;
             chassert(arrays.size() == converted_nested_arguments.size() + 1);
             for (size_t i = 0; i < converted_nested_arguments.size(); ++i)
-                arrays[i + 1] = std::make_shared<DataTypeArray>(converted_nested_arguments[i]);
+                arrays[i + 1] = make_intrusive<DataTypeArray>(converted_nested_arguments[i]);
 
             if (const auto * tuple_type = checkAndGetDataType<DataTypeTuple>(arguments[0].get()))
                 arguments[0] = tuple_type->hasExplicitNames()
-                    ? std::make_shared<DataTypeTuple>(arrays, tuple_type->getElementNames())
-                    : std::make_shared<DataTypeTuple>(arrays);
+                    ? make_intrusive<DataTypeTuple>(arrays, tuple_type->getElementNames())
+                    : make_intrusive<DataTypeTuple>(arrays);
             else
                 arguments = std::move(arrays);
             return;

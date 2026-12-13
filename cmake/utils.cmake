@@ -1,5 +1,21 @@
 # Useful stuff
 
+# clickhouse_allow_getenv source1[ ... sourceN]
+#
+# With our musl, `getenv` and `secure_getenv` answer that no variable is set, so that third-party code does not read
+# the environment behind our back (see base/base/clickhouseGetEnv.h). The source files given to this function are the
+# exceptions: the places of third-party code that are meant to read it, such as the one function through which an SDK
+# reads all its variables. Inside them the name `getenv` stands for the function that does the lookup.
+#
+# Call it from the directory that defines the target of the sources (the properties of source files are per directory),
+# and say in a comment which variables are read and why they are needed.
+function(clickhouse_allow_getenv)
+    if (USE_MUSL)
+        set_property(SOURCE ${ARGN} APPEND PROPERTY COMPILE_DEFINITIONS "getenv=__clickhouse_getenv")
+    endif()
+endfunction()
+
+
 # Function get_all_targets collects all targets recursively
 function(get_all_targets outvar)
     macro(get_all_targets_recursive targets dir)

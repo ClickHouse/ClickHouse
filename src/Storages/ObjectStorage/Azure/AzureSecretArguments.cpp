@@ -28,8 +28,18 @@ enum class AzureConnectionValue
     Unmaskable,
 };
 
+/// Azure reads a value not starting with `http` as a connection string, whose pairs end at ';'. An `abfs[s]` location
+/// without one is a single pair, the location itself, so it carries no secret key and is masked as a URL.
+bool isABFSLocation(std::string_view value)
+{
+    return (value.starts_with("abfs://") || value.starts_with("abfss://")) && !value.contains(';');
+}
+
 AzureConnectionValue classifyAzureConnectionValue(const String & value)
 {
+    if (isABFSLocation(value))
+        return AzureConnectionValue::ConnectionString;
+
     static constexpr std::string_view SEPARATOR = "://";
     const size_t separator = value.find(SEPARATOR);
     const std::string_view scheme = std::string_view(value).substr(0, std::min(separator, value.length()));
@@ -72,7 +82,9 @@ bool maskAzureConnectionString(FunctionSecretArgumentsFinder & finder, ssize_t u
             return false;
     }
 
-    if (!url_arg.starts_with("http") && maskAzureConnectionStringSecrets(url_arg))
+    const bool masked = isABFSLocation(url_arg) ? maskURICredentials(url_arg)
+                                                : !url_arg.starts_with("http") && maskAzureConnectionStringSecrets(url_arg);
+    if (masked)
     {
         chassert(result.count == 0); /// We shouldn't use replacement with masking other arguments
         result.start = url_arg_idx;
@@ -438,17 +450,17 @@ SecretArgumentsSpec azureTableFunctionSecretArguments(bool is_cluster_function)
     /// azureBlobStorage(connection_string|storage_account_url, container_name, blobpath, account_name, account_key, format, compression, structure)
     /// azureBlobStorageCluster(cluster, connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression, structure])
     return {.custom = [is_cluster_function](FunctionSecretArgumentsFinder & finder)
-            { findAzureBlobStorageFunctionSecretArguments(finder, is_cluster_function); }};
+            { findAzureBlobStorageFunctionSecretArguments(finder, is_cluster_function); }, .destination_keys = {"connection_string", "storage_account_url"}};
 }
 
 SecretArgumentsSpec azureTableEngineSecretArguments()
 {
-    return {.custom = findAzureBlobStorageTableEngineSecretArguments};
+    return {.custom = findAzureBlobStorageTableEngineSecretArguments, .destination_keys = {"connection_string", "storage_account_url"}};
 }
 
 SecretArgumentsSpec azureBackupSecretArguments()
 {
-    return {.custom = findAzureBlobStorageBackupSecretArguments};
+    return {.custom = findAzureBlobStorageBackupSecretArguments, .destination_keys = {"connection_string", "storage_account_url"}};
 }
 
 }
