@@ -163,6 +163,12 @@ public:
 
     ~MergeTreeIndexConditionText() override = default;
     static bool isSupportedFunction(const String & function_name);
+
+    /// The text search functions that take the tokenizer, the preprocessor or the postprocessor of a text index over the
+    /// expression they read instead of their own (see `TextIndexDAGReplacer`). has/hasAll/hasAny bypass all three.
+    static bool needApplyTokenizer(const String & function_name);
+    static bool needApplyPreprocessor(const String & function_name);
+    static bool needApplyPostprocessor(const String & function_name);
     [[nodiscard]] TextIndexDirectReadMode getDirectReadMode(const String & function_name) const;
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
