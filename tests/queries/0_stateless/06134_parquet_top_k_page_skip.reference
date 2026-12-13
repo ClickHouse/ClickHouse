@@ -1,0 +1,57 @@
+-- inverted UInt64 statistics (min 2^63, max 1, as polars 0.20 writes them) read as DateTime decode to [-inf, 1]:
+-- a page is skipped only by bounds that both decode, so the page holding 2^63 (the DateTime maximum) is read
+-9223372036854775808	1
+4294967295
+OK
+pages skipped	0
+1
+OK
+pages skipped	0
+-- pages beyond the threshold are skipped in both directions, by the minimum (ASC) or the maximum (DESC) of the page
+-1	9950
+0	0
+1	1
+OK
+pages skipped	1
+99999	50
+9999	9999
+9998	9998
+OK
+pages skipped	1
+-- a page whose bound equals the threshold is read: its rows may still enter the heap by the next sort column
+5	0
+5	1
+5	2
+OK
+pages skipped	1
+-- a Nullable sort column: a page with NULLs is read even when its non-null values are beyond the threshold
+ASC NULLS FIRST
+\N	6050
+\N	6051
+\N	6052
+OK
+pages skipped	1
+ASC NULLS LAST
+0	0
+1	1
+2	2
+OK
+pages skipped	1
+DESC NULLS FIRST
+\N	50
+\N	51
+\N	52
+OK
+pages skipped	1
+DESC NULLS LAST
+9999	9999
+9998	9998
+9997	9997
+OK
+pages skipped	1
+-- the sort column also has a WHERE condition
+251	251
+252	252
+253	253
+OK
+pages skipped	1

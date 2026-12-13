@@ -114,6 +114,9 @@ public:
     /// The constant expressions of the source must be already evaluated.
     static std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery & create);
 
+    /// The grants on the FILE source for the files in `user_files` that a dictionary's source reads and its layout writes.
+    static AccessRightsElements getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null = false);
+
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
         const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
 
