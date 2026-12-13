@@ -4,8 +4,6 @@
 #include <Functions/GatherUtils/Sources.h>
 #include <base/TypeLists.h>
 
-#include <optional>
-
 
 namespace DB::ErrorCodes
 {
@@ -25,7 +23,7 @@ struct ArraySourceCreator;
 template <typename Type, typename... Types>
 struct ArraySourceCreator<Type, Types...>
 {
-    static std::unique_ptr<IArraySource> create(const ColumnArray & col, std::optional<NullMapView> null_map, bool is_const, size_t total_rows)
+    static std::unique_ptr<IArraySource> create(const ColumnArray & col, const NullMap * null_map, bool is_const, size_t total_rows)
     {
         using ColVecType = ColumnVectorOrDecimal<Type>;
 
@@ -49,7 +47,7 @@ struct ArraySourceCreator<Type, Types...>
 template <>
 struct ArraySourceCreator<>
 {
-    static std::unique_ptr<IArraySource> create(const ColumnArray & col, std::optional<NullMapView> null_map, bool is_const, size_t total_rows)
+    static std::unique_ptr<IArraySource> create(const ColumnArray & col, const NullMap * null_map, bool is_const, size_t total_rows)
     {
         if (null_map)
         {
@@ -69,7 +67,7 @@ struct ReplicatedArraySourceCreator;
 template <typename Type, typename... Types>
 struct ReplicatedArraySourceCreator<Type, Types...>
 {
-    static std::unique_ptr<IArraySource> create(const ColumnArray & col, std::optional<NullMapView> null_map, const ColumnIndex & replication_indexes)
+    static std::unique_ptr<IArraySource> create(const ColumnArray & col, const NullMap * null_map, const ColumnIndex & replication_indexes)
     {
         using ColVecType = ColumnVectorOrDecimal<Type>;
 
@@ -87,7 +85,7 @@ struct ReplicatedArraySourceCreator<Type, Types...>
 template <>
 struct ReplicatedArraySourceCreator<>
 {
-    static std::unique_ptr<IArraySource> create(const ColumnArray & col, std::optional<NullMapView> null_map, const ColumnIndex & replication_indexes)
+    static std::unique_ptr<IArraySource> create(const ColumnArray & col, const NullMap * null_map, const ColumnIndex & replication_indexes)
     {
         if (null_map)
             return std::make_unique<ReplicatedSource<NullableArraySource<GenericArraySource>>>(col, *null_map, replication_indexes);
@@ -103,9 +101,9 @@ std::unique_ptr<IArraySource> createArraySource(const ColumnArray & col, bool is
     if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(&col.getData()))
     {
         auto column = ColumnArray::create(column_nullable->getNestedColumnPtr(), col.getOffsetsPtr());
-        return Creator::create(*column, column_nullable->getNullMapData(), is_const, total_rows);
+        return Creator::create(*column, &column_nullable->getNullMapData(), is_const, total_rows);
     }
-    return Creator::create(col, std::nullopt, is_const, total_rows);
+    return Creator::create(col, nullptr, is_const, total_rows);
 }
 
 std::unique_ptr<IArraySource> createArraySourceFromReplicated(const ColumnReplicated & col)
@@ -120,8 +118,8 @@ std::unique_ptr<IArraySource> createArraySourceFromReplicated(const ColumnReplic
     if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(&nested_array->getData()))
     {
         auto column = ColumnArray::create(column_nullable->getNestedColumnPtr(), nested_array->getOffsetsPtr());
-        return Creator::create(*column, column_nullable->getNullMapData(), col.getIndexes());
+        return Creator::create(*column, &column_nullable->getNullMapData(), col.getIndexes());
     }
-    return Creator::create(*nested_array, std::nullopt, col.getIndexes());
+    return Creator::create(*nested_array, nullptr, col.getIndexes());
 }
 }

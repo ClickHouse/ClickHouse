@@ -5,7 +5,6 @@
 #include <Interpreters/SystemLog.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/ProfileEvents.h>
-#include <Storages/MergeTree/DataSkippingIndexStats.h>
 #include <Storages/MergeTree/MergeAlgorithm.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 #include <Storages/MergeTree/MergeType.h>
@@ -13,8 +12,6 @@
 
 namespace DB
 {
-
-class IMergeTreeDataPart;
 
 struct PartLogElement
 {
@@ -50,9 +47,6 @@ struct PartLogElement
         TTL_RECOMPRESS_MERGE = 4,
         /// Merge assigned to delete parts completely
         TTL_DROP_MERGE = 5,
-        /// 6 is reserved for a feature implemented in the private repository (Iceberg compaction).
-        /// Merge assigned to aggregate rows by a `GROUP BY` TTL
-        TTL_GROUP_BY_MERGE = 7,
     };
 
     String query_id;
@@ -101,13 +95,6 @@ struct PartLogElement
 
     std::map<String, UInt64> projections_duration_ms;
 
-    DataSkippingIndexWriteStatsByName data_skipping_indices_stats;
-
-    /// Copies `stats_of_part`, the stats of the data skipping indexes that the operation wrote into `part`, and adds the sizes of the indexes.
-    /// The caller takes `stats_of_part` with `IMergeTreeDataPart::extractSkipIndexWriteStats` before `SystemLog::add`
-    /// and destroys them itself, so that the query or the merge that allocated them gets their memory back.
-    void fillDataSkippingIndicesStats(const IMergeTreeDataPart & part, const DataSkippingIndexWriteStatsByName & stats_of_part);
-
     static std::string name() { return "PartLog"; }
 
     static MergeReasonType getMergeReasonType(MergeType merge_type);
@@ -117,6 +104,8 @@ struct PartLogElement
     static NamesAndAliases getNamesAndAliases();
     void appendToBlock(MutableColumns & columns) const;
 };
+
+class IMergeTreeDataPart;
 
 
 /// Instead of typedef - to allow forward declaration.

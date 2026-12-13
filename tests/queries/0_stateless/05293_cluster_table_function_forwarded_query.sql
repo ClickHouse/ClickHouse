@@ -4,6 +4,9 @@
 -- The replicas of a cluster table function re-analyze the query text they receive, so it has to contain the
 -- definitions of the CTEs it uses and must not contain analyzer-internal names.
 
+-- The fix is in the analyzer path.
+SET enable_analyzer = 1;
+
 INSERT INTO FUNCTION file(currentDatabase() || '_05293.tsv', 'TSV', 'n UInt64') SELECT number FROM numbers(4) SETTINGS engine_file_truncate_on_insert = 1;
 
 WITH t AS (SELECT arrayJoin([2, 3]) AS id)

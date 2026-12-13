@@ -1,6 +1,8 @@
 #include <Backups/BackupCoordinationReplicatedAccess.h>
 
-#include <Backups/BackupPathUtils.h>
+#include <filesystem>
+
+namespace fs = std::filesystem;
 
 
 namespace DB
@@ -39,9 +41,9 @@ Strings BackupCoordinationReplicatedAccess::getFilePaths(const String & access_z
     /// for a backup of ReplicatedAccessStorage on different hosts.
     Strings res;
     res.reserve(file_paths.file_paths.size());
-    String filename = backupPathBaseName(*file_paths.file_paths.begin());
+    String filename = fs::path{*file_paths.file_paths.begin()}.filename();
     for (const auto & file_path : file_paths.file_paths)
-        res.emplace_back(joinBackupPath(backupPathParent(file_path), filename));
+        res.emplace_back(fs::path{file_path}.replace_filename(filename));
 
     return res;
 }
