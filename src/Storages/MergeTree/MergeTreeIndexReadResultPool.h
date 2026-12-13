@@ -27,6 +27,7 @@ struct SkipIndexReadInput;
 
 /// The readers of the skip indexes evaluated at read time over one part, by index name, kept by a thread that reads tasks
 /// of the part one after another and evaluates the indexes for each, so that a task does not open the index streams again.
+/// A struct, not an alias of the map, so that `MergeTreeReadTask.h` can declare it without including the map.
 struct SkipIndexReadersOfPart
 {
     /// A null reader: the part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized),
@@ -111,8 +112,8 @@ public:
     bool hasRuntimeFilters() const;
 
     /// The largest `GRANULARITY` of the skip indexes `read` evaluates: the useful ones, the `minmax` index of top-K pruning
-    /// and those of JOIN runtime filters; 0 without any. `read` looks at each mark of its input on its own, so a result
-    /// over some ranges of a part can be built again for other ranges of it.
+    /// and those of JOIN runtime filters; 0 without any. `read` decides each mark of its input by the index granules of
+    /// that mark alone, so each task of a part can call it over its own ranges.
     size_t getMaxGranularityOfSkipIndexes() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
