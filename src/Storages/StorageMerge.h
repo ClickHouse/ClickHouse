@@ -312,7 +312,8 @@ private:
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
         Aliases & aliases,
-        bool cast_drifted_columns) const;
+        bool cast_drifted_columns,
+        bool cast_low_cardinality) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)

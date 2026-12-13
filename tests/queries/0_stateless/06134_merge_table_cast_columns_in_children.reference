@@ -2,7 +2,10 @@
 children process the query
 0
 0
-an ALIAS column, or a tuple padded by position, keeps the default
+0
+an ALIAS column, a tuple padded by position, a missing column or a cast in the query keeps the default
+0
+0
 0
 0
 0
@@ -60,11 +63,36 @@ an ALIAS column, or a tuple padded by position, keeps the default
 1
 1
 1
+1	11
+2	1
+1	10
+2	0
+0	1
+10	1
+x	1	LowCardinality(String)
+x	1	LowCardinality(String)
+1	Tuple(\n    s LowCardinality(String))	Map(String, String)	v
+1	Tuple(\n    s LowCardinality(String))	Map(String, String)	v
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
 -- cast: the children evaluate the query in the `Merge` types, and every answer is the same
 children process the query
 1
 1
-an ALIAS column, or a tuple padded by position, keeps the default
+1
+an ALIAS column, a tuple padded by position, a missing column or a cast in the query keeps the default
+0
+0
 0
 0
 0
@@ -122,3 +150,25 @@ an ALIAS column, or a tuple padded by position, keeps the default
 1
 1
 1
+1	11
+2	1
+1	10
+2	0
+0	1
+10	1
+x	1	LowCardinality(String)
+x	1	LowCardinality(String)
+1	Tuple(\n    s LowCardinality(String))	Map(String, String)	v
+1	Tuple(\n    s LowCardinality(String))	Map(String, String)	v
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+1	2026-01-01 00:00:00.000	2026-01-01 00:00:00.000
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
