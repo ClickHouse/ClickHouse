@@ -7,13 +7,12 @@
 #include <base/unaligned.h>
 #include <Common/Allocator.h>
 #include <Common/CacheLine.h>
-#include <Common/DequeWithMemoryTracking.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/HashTable/Prefetching.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -22,8 +21,8 @@
 #include <utility>
 
 /// The layout of a `PartitionedHashSet`, which `PartitionedHashSet::chooseLayout` gives: `num_regions`
-/// regions of `region_cells` cells each, one after another in one array. The regions are a whole number for
-/// each of the `1 << bucket_bits` buckets that fill them (see `PartitionedHashSet::regionOf`).
+/// regions of `region_cells` cells each. The regions are a whole number for each of the `1 << bucket_bits`
+/// buckets that fill them, one after another in the array of the bucket (see `PartitionedHashSet::regionOf`).
 struct PartitionedHashSetLayout
 {
     size_t num_regions = 0;
@@ -33,34 +32,39 @@ struct PartitionedHashSetLayout
     [[nodiscard]] size_t numCells() const { return num_regions * region_cells; }
 };
 
-/// A set of keys, unsigned integers, in one array of cells with open addressing. The policy `Hashes` gives
-/// `Hashes::hash`, one 64-bit hash of a key, and the home cell of a key is the top bits of that hash,
-/// scaled to the number of cells (see `homeOf`). So the cells follow the order of the hashes:
+/// A set of keys, unsigned integers, in cells with open addressing. The policy `Hashes` gives `Hashes::hash`,
+/// one 64-bit hash of a key, and the home cell of a key is the top bits of that hash, scaled to the number of
+/// home cells (see `homeOf`). So the cells follow the order of the hashes:
 /// - A chain of collisions holds its keys in the order of their hashes and never wraps, so the lookup of an
 ///   absent key ends at the first key with a larger hash, before the empty cell behind the chain. For
 ///   example, when the cells 5 to 8 hold keys with the home cells 5, 5, 6 and 8, the lookup of an absent key
 ///   with the home cell 6 ends in cell 8 at the latest.
 /// - The keys whose hashes start with the same bits have their home cells in one range of the cells. A region
 ///   is such a range, small enough for the cache of the thread that fills it, and a bucket, the keys whose
-///   hashes start with the same `bucket_bits` bits, owns a whole number of regions next to each other.
-/// The regions serve the fill alone: a lookup computes one hash and reads the array at the home cell.
+///   hashes start with the same `bucket_bits` bits, owns a whole number of regions next to each other, in an
+///   array of its own.
+/// The regions serve the fill alone: a lookup computes one hash and reads the home cell in the array of its
+/// bucket (see `bucket_bases`).
 ///
 /// It is filled bucket by bucket (see `fillBucket`), and different threads may fill different buckets at the
-/// same time, because a thread writes only the cells of its bucket. The fill calls back for every key that
-/// it inserts, so the caller can keep data of its own about the new keys. A chain that reaches the last cell
-/// of a bucket cannot go on into the cells of the next bucket, which another thread may fill at that time.
-/// The keys that pass the end are set aside, and `finishFill`, which one thread calls after every bucket is
-/// filled, puts them into the first cells of the next bucket and moves the keys there on by as many cells.
-/// These are few keys per bucket, because a chain is short. After `finishFill` the table is immutable.
+/// same time, because a thread writes only the array of its bucket, which it allocates. So the memory of the
+/// set grows as its buckets are filled. The fill calls back for every key that it inserts, so the caller can
+/// keep data of its own about the new keys. Behind the home cells, the array has spare cells for the chain
+/// that passes the last home cell: the fill sets the keys that pass it aside, and puts them into the spare
+/// cells in the order of their hashes once the bucket is filled and their number is known. These are few keys
+/// per bucket, because a chain is short. After `finishFill`, which one thread calls after every bucket is
+/// filled, the table is immutable.
 ///
-/// The number of cells is chosen before the first key, from an estimate of the distinct keys
-/// (`chooseLayout`), and the array keeps its size while the buckets are filled. An estimate that is a little
-/// low only makes the table a little fuller. An estimate that is far too low is settled at the end:
-/// - A bucket whose keys fill `max_bucket_fill_percent` of its cells takes no more keys into them and sets
-///   the others aside, so that no key walks or moves a chain as long as the cells of the bucket.
-/// - When a bucket did so, or when the keys fill more than `max_fill_percent` of all the cells, `finishFill`
-///   moves the keys into a new array of the right size in one pass over the cells and the keys set aside:
-///   both come in the order of their hashes, which is the order of their new cells.
+/// The number of home cells is chosen before the first key, from an estimate of the distinct keys
+/// (`chooseLayout`), and it stays the same while the buckets are filled. An estimate that is a little low
+/// only makes the table a little fuller. An estimate that is far too low is settled at the end:
+/// - A bucket whose keys fill `max_bucket_fill_percent` of its home cells takes no more keys into them and
+///   sets the others aside, so that no key walks or moves a chain as long as the cells of the bucket.
+/// - When a bucket did so, or when the keys fill more than `max_fill_percent` of all the home cells,
+///   `finishFill` moves the keys of each bucket into a new array of the right size in one pass over its cells
+///   and its keys set aside: both come in the order of their hashes, which is the order of their new cells.
+///   All buckets get the same number of home cells, because a lookup finds its home cell among the home cells
+///   of all buckets.
 ///
 /// A cell is a `Cell`. When it is narrower than `Key`, a cell holds (key - smallest key + 1), and the caller
 /// guarantees that the largest key minus the smallest is below the largest `Cell`: a set of `UInt64`
@@ -106,22 +110,19 @@ public:
         return layout;
     }
 
-    /// Allocates the cells. The threads that fill the buckets are the first to write them (see `fillBucket`).
-    /// The caller guarantees that every key of the set lies between `min_key_` and `max_key_`, and that the
-    /// cells hold them (see `cellsHold`).
+    /// Allocates no cells: the thread that fills a bucket allocates the cells of the bucket (see
+    /// `fillBucket`). The caller guarantees that every key of the set lies between `min_key_` and `max_key_`,
+    /// and that the cells hold them (see `cellsHold`).
     PartitionedHashSet(Layout layout_, Key min_key_, Key max_key_)
         : layout(layout_)
         , min_key(min_key_)
         , max_key(max_key_)
         , lookups_check_bounds(narrow || Key(max_key - min_key) < std::numeric_limits<Key>::max() / 2)
-        , num_cells(layout.numCells())
-        , cells(num_cells + spare_cells)
-        , filled_buckets(1ULL << layout.bucket_bits)
+        , bucket_home_cells(layout.numCells() >> layout.bucket_bits)
+        , buckets(1ULL << layout.bucket_bits)
     {
         chassert(min_key <= max_key && cellsHold(min_key, max_key));
-
-        /// No bucket clears the spare cells, so the constructor does.
-        memset(static_cast<void *>(cells.data() + num_cells), 0, spare_cells * sizeof(Cell));
+        chassert(layout.bucket_bits > 0 && layout.bucket_bits < 64);
     }
 
     /// Whether cells of `Cell` hold every key from `min_key` to `max_key`: cells as wide as `Key` hold any
@@ -135,28 +136,36 @@ public:
     }
 
     /// Returns the most bytes that the build of a table with `layout` takes: its cells.
-    static size_t estimateBuildBytes(Layout layout) { return (layout.numCells() + spare_cells) * sizeof(Cell); }
+    static size_t estimateBuildBytes(Layout layout)
+    {
+        return (layout.numCells() + (1ULL << layout.bucket_bits) * spare_cells) * sizeof(Cell);
+    }
 
-    /// Fills the regions of the bucket `bucket` of the layout with the `bucket_keys` keys that
-    /// `for_each_chunk(consume)` passes as `consume(const char * keys, size_t num_keys)`, with their repeats.
-    /// The keys need not be aligned. Once it has read them, it calls `release`, so that the caller can free
-    /// them before the regions are filled. The table calls `on_new_key(key)` once for every key that it
-    /// inserts, on the thread that fills the bucket. The caller guarantees that all the keys belong to the
-    /// bucket (`topHashBits(Hashes::hash(key), layout.bucket_bits)`), and that every bucket is filled
-    /// once, by one thread.
+    /// Allocates the cells of the bucket `bucket` of the layout and fills its regions with the `bucket_keys`
+    /// keys that `for_each_chunk(consume)` passes as `consume(const char * keys, size_t num_keys)`, with
+    /// their repeats. The keys need not be aligned. Once it has read them, it calls `release`, so that the
+    /// caller can free them before the regions are filled. The table calls `on_new_key(key)` once for every
+    /// key that it inserts, on the thread that fills the bucket. The caller guarantees that all the keys
+    /// belong to the bucket (`topHashBits(Hashes::hash(key), layout.bucket_bits)`), and that every bucket is
+    /// filled once, by one thread.
     template <typename ForEachChunk, typename Release, typename OnNewKey>
     void fillBucket(size_t bucket, size_t bucket_keys, ForEachChunk && for_each_chunk, Release && release, OnNewKey && on_new_key)
     {
         const size_t num_regions = layout.num_regions >> layout.bucket_bits;
         const size_t first_region = bucket * num_regions;
+        BucketCells & target = buckets[bucket];
+        target.cells.resize_exact(bucket_home_cells + spare_cells);
+
+        /// The regions clear the home cells as the fill reaches them, and none clears the spare cells.
+        memset(static_cast<void *>(target.cells.data() + bucket_home_cells), 0, spare_cells * sizeof(Cell));
+
         BucketFill fill;
-        fill.cleared_end = first_region * layout.region_cells;
-        fill.end = (first_region + num_regions) * layout.region_cells;
-        fill.max_stored_keys = (fill.end - fill.cleared_end) * max_bucket_fill_percent / 100;
+        fill.first_region = first_region;
+        fill.max_stored_keys = bucket_home_cells * max_bucket_fill_percent / 100;
 
         if (num_regions == 1)
         {
-            fillRegion(fill, first_region, for_each_chunk, on_new_key);
+            fillRegion(fill, target, first_region, for_each_chunk, on_new_key);
             release();
         }
         else
@@ -176,6 +185,7 @@ public:
             {
                 fillRegion(
                     fill,
+                    target,
                     first_region + i,
                     [&](auto && consume)
                     { consume(reinterpret_cast<const char *>(region_keys[i].data()), region_keys[i].size()); },
@@ -183,32 +193,39 @@ public:
                 region_keys[i] = {};
             }
         }
-        finishBucket(fill, bucket, on_new_key);
+        finishBucket(fill, target, on_new_key);
     }
 
-    /// Call once, on one thread, after every bucket is filled. It gives the keys that the buckets set aside
-    /// their cells, and fixes the sizes that the getters return.
+    /// Call once, on one thread, after every bucket is filled. It moves the keys into new arrays when some of
+    /// them wait for cells, or when they fill more than `max_fill_percent` of the home cells (see
+    /// `moveToNewArrays`). Then it fixes the addresses that lookups read and the sizes that the getters
+    /// return.
     void finishFill()
     {
-#if defined(DEBUG_OR_SANITIZER_BUILD)
-        chassert(num_filled_buckets.load(std::memory_order_relaxed) == filled_buckets.size());
-#endif
+        chassert(std::ranges::none_of(buckets, [](const BucketCells & bucket) { return bucket.cells.empty(); }));
+
         size_t num_keys = 0;
-        bool out_of_cells = false;
-        for (const FilledBucket & filled : filled_buckets)
+        bool has_waiting_keys = false;
+        for (const BucketCells & bucket : buckets)
         {
-            num_keys += filled.stored_keys + filled.passed_keys.size();
-            out_of_cells |= filled.out_of_cells;
+            num_keys += bucket.num_keys;
+            has_waiting_keys |= !bucket.waiting_keys.empty();
+        }
+        if (has_waiting_keys || num_keys * 100 > (bucket_home_cells << layout.bucket_bits) * max_fill_percent)
+            moveToNewArrays(num_keys);
+
+        size_t bytes = 0;
+        bucket_bases.resize(buckets.size());
+        for (size_t bucket = 0; bucket < buckets.size(); ++bucket)
+        {
+            const DB::PODArray<Cell> & cells = buckets[bucket].cells;
+            bytes += cells.size() * sizeof(Cell);
+            bucket_bases[bucket] = common::subIgnoreOverflow(
+                reinterpret_cast<size_t>(cells.data()), bucket * bucket_home_cells * sizeof(Cell));
         }
 
-        if (out_of_cells || num_keys * 100 > num_cells * max_fill_percent)
-            moveToNewArray(num_keys);
-        else
-            placePassedKeys();
-        decltype(filled_buckets){}.swap(filled_buckets);
-
         total_size = num_keys + has_zero_key;
-        total_bytes = cells.size() * sizeof(Cell);
+        total_bytes = bytes + bucket_bases.size() * sizeof(size_t);
     }
 
     /// Sets `found[i]` to whether the set has `data[i]`.
@@ -237,9 +254,10 @@ public:
     {
         if (has_zero_key)
             function(Key{});
-        for (const Cell & cell : cells)
-            if (cell != Cell{})
-                function(toKey(cell, min_key));
+        for (const BucketCells & bucket : buckets)
+            for (const Cell & cell : bucket.cells)
+                if (cell != Cell{})
+                    function(toKey(cell, min_key));
     }
 
     /// Appends every key to `keys`, each once. The cells are compacted without a branch per cell: every cell
@@ -256,10 +274,13 @@ public:
         if (has_zero_key)
             *end++ = Key{};
         const Key smallest_key = min_key;
-        for (const Cell & cell : cells)
+        for (const BucketCells & bucket : buckets)
         {
-            *end = toKey(cell, smallest_key);
-            end += cell != Cell{};
+            for (const Cell & cell : bucket.cells)
+            {
+                *end = toKey(cell, smallest_key);
+                end += cell != Cell{};
+            }
         }
         keys.resize_assume_reserved(end - keys.data());
     }
@@ -271,7 +292,7 @@ private:
     /// The share of the cells that the expected keys fill (see `chooseLayout`).
     static constexpr size_t target_fill_percent = 50;
 
-    /// A table whose keys fill more than this share of its cells moves them into a new array (see
+    /// A table whose keys fill more than this share of its home cells moves them into new arrays (see
     /// `finishFill`), because lookups in a fuller table walk long chains.
     static constexpr size_t max_fill_percent = 75;
 
@@ -279,10 +300,11 @@ private:
     /// `max_fill_percent`, so that a bucket with a few keys more than its share stays as it is.
     static constexpr size_t max_bucket_fill_percent = 87;
 
-    /// The array has this many cells behind the home cells, which take the chain that passes the last home
-    /// cell. The last of them stays empty, so a lookup always ends. They are far more than the cells of a
-    /// chain in a table within `max_fill_percent`; a longer chain gets more of them (see `placePassedKeys`).
-    static constexpr size_t spare_cells = 1024;
+    /// The array of a bucket has this many cells behind the home cells, which take the chain that passes the
+    /// last home cell. The last of them stays empty, so a lookup always ends. They are far more than the
+    /// cells of a chain in a table within `max_fill_percent`; a longer chain gets more of them (see
+    /// `placePassedKeys`).
+    static constexpr size_t spare_cells = 64;
 
     /// A chain that reaches the last cleared cell of a bucket clears this many more (see `fillRegion`).
     static constexpr size_t chain_clear_cells = 512;
@@ -301,12 +323,29 @@ private:
     /// The neighbouring keys that `comesInRuns` compares.
     static constexpr size_t run_samples = 64;
 
+    /// The cells of a bucket: `bucket_home_cells` home cells and at least `spare_cells` behind them, the last
+    /// of which stays empty. A cell holds `toCell` of a key or 0. The thread that fills the bucket allocates
+    /// them, so the memory of the set grows as the buckets are filled.
+    struct BucketCells
+    {
+        DB::PODArray<Cell> cells;
+
+        /// The keys of the bucket, in the cells and in `waiting_keys`.
+        size_t num_keys = 0;
+
+        /// The keys that the fill set aside when the bucket ran out of cells, in the order of their hashes.
+        /// Some of them come before keys in the cells, so they wait for new arrays (see `moveToNewArrays`).
+        DB::PODArray<Key> waiting_keys;
+    };
+
     /// What the thread that fills a bucket keeps about it.
     struct BucketFill
     {
-        /// The cells of the bucket end before `end`, and those before `cleared_end` are cleared.
+        /// The first region of the bucket among the regions of the layout.
+        size_t first_region = 0;
+
+        /// The cells of the bucket before `cleared_end` are cleared.
         size_t cleared_end = 0;
-        size_t end = 0;
 
         /// The keys in the cells, and the most that the cells take.
         size_t stored_keys = 0;
@@ -315,8 +354,8 @@ private:
         /// Whether the bucket has the zero key, which cells as wide as `Key` cannot hold.
         bool has_zero_key = false;
 
-        /// The keys set aside: those that a later key moved out of the last cell of the bucket, each once,
-        /// and those that found no cell, with their repeats. A key can be in both.
+        /// The keys set aside: those that a later key moved out of the last home cell, each once, and those
+        /// that found no cell, with their repeats. A key can be in both.
         DB::PODArray<Key> moved_out_keys;
         DB::PODArray<Key> unplaced_keys;
 
@@ -324,16 +363,6 @@ private:
         size_t unplaced_keys_to_compact = min_unplaced_keys_to_compact;
 
         /// Whether a key found no cell because the cells hold `max_stored_keys` keys.
-        bool out_of_cells = false;
-    };
-
-    /// What a filled bucket leaves for `finishFill`: the number of its keys in the cells, and the keys set
-    /// aside, each once, in the order of their hashes. They passed the end of the bucket, so their hashes are
-    /// at least as large as those of the keys in its cells, unless the bucket ran `out_of_cells`.
-    struct FilledBucket
-    {
-        size_t stored_keys = 0;
-        DB::PODArray<Key> passed_keys;
         bool out_of_cells = false;
     };
 
@@ -363,6 +392,17 @@ private:
     static size_t ALWAYS_INLINE homeOf(UInt64 hash, size_t num_cells)
     {
         return static_cast<size_t>((static_cast<unsigned __int128>(hash) * num_cells) >> 64);
+    }
+
+    /// Returns the home cell of a key whose `Hashes::hash` is `hash` in the array of its bucket, one of
+    /// `1 << bucket_bits` buckets of `bucket_cells` home cells each. It is the home cell among the home cells
+    /// of all buckets (see `homeOf`) minus the home cells of the buckets before its bucket, because the hash
+    /// without its top `bucket_bits` bits, which name the bucket, scales to the home cells of the bucket. For
+    /// example, of 4 buckets of 100 home cells, a hash at 0.6 of all hashes is at 0.4 of the hashes of bucket
+    /// 2, so its home cell is 240 among all home cells and 40 in the bucket.
+    static size_t ALWAYS_INLINE homeInBucket(UInt64 hash, size_t bucket_bits, size_t bucket_cells)
+    {
+        return homeOf(hash << bucket_bits, bucket_cells);
     }
 
     /// Returns the region of `key` among `num_regions` regions, as `homeOf` returns its home cell.
@@ -418,20 +458,20 @@ private:
             lookUpBatch</*check_two_cells_first=*/false, check_bounds, /*reuse_previous=*/false>(data, found);
     }
 
-    /// Prefetches the home cell `home`. A lookup often reads the cell after the home cell too, which is on
+    /// Prefetches the home cell at `home`. A lookup often reads the cell after the home cell too, which is on
     /// the next cache line for the last home cell of every line. With four cells or fewer per line, that is
     /// often enough to always prefetch the line of the next cell too, which is the line of the home cell for
     /// the other lookups: a branch on it would be taken for lookups in no order, and mispredicted.
-    static void ALWAYS_INLINE prefetchHome(const Cell * table, size_t home)
+    static void ALWAYS_INLINE prefetchHome(const Cell * home)
     {
-        DB::prefetchAddress(table + home);
+        DB::prefetchAddress(home);
         if constexpr (DB::CH_CACHE_LINE_SIZE / sizeof(Cell) <= 4)
-            DB::prefetchAddress(table + home + 1);
+            DB::prefetchAddress(home + 1);
     }
 
     /// Returns whether the chain from `position` holds `value`, `toCell` of `key`. The caller guarantees that
     /// the cell at `position` neither holds the key nor is empty. The chain ends at an empty cell at the
-    /// latest, because the last cell of the array is empty.
+    /// latest, because the last cell of the array of every bucket is empty.
     static bool ALWAYS_INLINE walkChain(const Cell * table, size_t position, Key key, Cell value, Key smallest_key)
     {
         const UInt64 hash = Hashes::hash(key);
@@ -449,8 +489,8 @@ private:
         }
     }
 
-    /// Returns whether the set has `key`, whose home cell is `home` and whose `toCell` is `value`. The caller
-    /// guarantees that `key` is not the zero key of cells as wide as `Key`.
+    /// Returns whether the set has `key`, whose home cell is at `home` and whose `toCell` is `value`. The
+    /// caller guarantees that `key` is not the zero key of cells as wide as `Key`.
     ///
     /// Most lookups end in the home cell, with the key or with an empty cell. One branch tests both, and the
     /// answer is the comparison with the key, so no branch has to guess whether the key is found: in lookups
@@ -459,9 +499,9 @@ private:
     /// lookups end in a set at most about half full. That pays when reading the next cell is cheap, that is,
     /// when the cells fit a cache.
     template <bool check_two_cells_first>
-    static bool ALWAYS_INLINE hasNonZero(const Cell * table, size_t home, Key key, Cell value, Key smallest_key)
+    static bool ALWAYS_INLINE hasNonZero(const Cell * home, Key key, Cell value, Key smallest_key)
     {
-        const Cell first = table[home];
+        const Cell first = home[0];
 
         /// The branch is marked unpredictable, because the compiler splits it into a branch for each
         /// condition otherwise. Integer operations combine the conditions, because the compiler turns `&&`
@@ -470,21 +510,21 @@ private:
         /// assignments into selects and drop the mark from the branch.
         if constexpr (check_two_cells_first)
         {
-            const Cell second = table[home + 1];
+            const Cell second = home[1];
 
             /// A key is never stored behind an empty home cell, so a second cell that holds the key has a
             /// first one that is not empty.
             const UInt8 in_first_two = UInt8(first == value) | UInt8(second == value);
             if (__builtin_unpredictable(in_first_two | UInt8(first == Cell{}) | UInt8(second == Cell{})))
                 return in_first_two;
-            return walkChain(table, home + 1, key, value, smallest_key);
+            return walkChain(home, 1, key, value, smallest_key);
         }
         else
         {
             const UInt8 in_home = UInt8(first == value);
             if (__builtin_unpredictable(in_home | UInt8(first == Cell{})))
                 return in_home;
-            return walkChain(table, home, key, value, smallest_key);
+            return walkChain(home, 0, key, value, smallest_key);
         }
     }
 
@@ -503,14 +543,20 @@ private:
         /// Locals, so that the stores of the results cannot make the loop reload them. The keys are read
         /// through a pointer, so that the hardened `operator[]` of the span adds no check to the loop.
         const Key * __restrict keys = data.data();
-        const Cell * __restrict table = cells.data();
-        const size_t all_cells = num_cells;
+        const size_t * __restrict bases = bucket_bases.data();
+        const size_t bits = layout.bucket_bits;
+        const size_t all_cells = bucket_home_cells << bits;
         const Key smallest_key = min_key;
         const Key key_span = max_key - min_key;
         const bool has_zero = has_zero_key;
         UInt8 * __restrict result = found.data();
 
-        const auto home_of = [&](Key key) ALWAYS_INLINE { return homeOf(Hashes::hash(key), all_cells); };
+        /// The address of the home cell of `key` (see `bucket_bases`).
+        const auto home_of = [&](Key key) ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW
+        {
+            const UInt64 hash = Hashes::hash(key);
+            return bases[topHashBits(hash, bits)] + homeOf(hash, all_cells) * sizeof(Cell);
+        };
 
         const auto look_up = [&](size_t i, size_t home) ALWAYS_INLINE
         {
@@ -542,15 +588,17 @@ private:
                     return;
                 }
             }
-            result[i] = hasNonZero<check_two_cells_first>(table, home, key, toCell(key, smallest_key), smallest_key);
+            result[i] = hasNonZero<check_two_cells_first>(
+                reinterpret_cast<const Cell *>(home), key, toCell(key, smallest_key), smallest_key);
         };
 
-        /// The ring holds the home cells of the keys ahead, so the hash of a key is settled before its lookup: the
-        /// branch of the lookup then waits only for the cells, also after a branch that was mispredicted.
+        /// The ring holds the addresses of the home cells of the keys ahead, so the hash of a key is settled
+        /// before its lookup: the branch of the lookup then waits only for the cells, also after a branch
+        /// that was mispredicted.
         DB::forEachWithPrefetch<prefetch_distance>(
             num_keys,
             [&](size_t i) ALWAYS_INLINE { return home_of(keys[i]); },
-            [&](size_t home) ALWAYS_INLINE { prefetchHome(table, home); },
+            [&](size_t home) ALWAYS_INLINE { prefetchHome(reinterpret_cast<const Cell *>(home)); },
             look_up);
     }
 
@@ -603,34 +651,34 @@ private:
         limit = keys.data() + keys.capacity();
     }
 
-    /// Clears the cells of the bucket of `fill` before `end` that are not cleared yet. The thread is the first
-    /// to write their pages, so it faults them in with one call.
-    void clearCells(BucketFill & fill, size_t end)
+    /// Clears the cells of `target` before `end` that `fill` has not cleared yet. The thread is the first to
+    /// write their pages, so it faults them in with one call.
+    static void clearCells(BucketFill & fill, BucketCells & target, size_t end)
     {
         if (fill.cleared_end >= end)
             return;
-        Cell * const begin = cells.data() + fill.cleared_end;
+        Cell * const begin = target.cells.data() + fill.cleared_end;
         const size_t bytes = (end - fill.cleared_end) * sizeof(Cell);
         populatePages(begin, bytes);
         memset(static_cast<void *>(begin), 0, bytes);
         fill.cleared_end = end;
     }
 
-    /// Clears `chain_clear_cells` more cells of a bucket whose cells end before `bucket_end`, as far as they go,
-    /// for a chain that reached `cleared_end`, the first cell that is not cleared. Returns the first cell that
-    /// is not cleared then, which is `cleared_end` when the bucket has no more cells.
-    NO_INLINE size_t clearMoreCells(size_t cleared_end, size_t bucket_end)
+    /// Clears `chain_clear_cells` more cells of `target` before `end`, as far as they go, for a chain that
+    /// reached `cleared_end`, the first cell that is not cleared. Returns the first cell that is not cleared
+    /// then, which is `cleared_end` when it is `end`.
+    static NO_INLINE size_t clearMoreCells(BucketCells & target, size_t cleared_end, size_t end)
     {
-        const size_t new_end = std::min(bucket_end, cleared_end + chain_clear_cells);
+        const size_t new_end = std::min(end, cleared_end + chain_clear_cells);
         if (new_end == cleared_end)
             return cleared_end;
-        memset(static_cast<void *>(cells.data() + cleared_end), 0, (new_end - cleared_end) * sizeof(Cell));
+        memset(static_cast<void *>(target.cells.data() + cleared_end), 0, (new_end - cleared_end) * sizeof(Cell));
         return new_end;
     }
 
-    /// Notes `key`, which found no cell before the end of the bucket of `fill`. The key may repeat one that
-    /// was noted before, so the notes drop their repeats from time to time: the keys of the bucket can repeat
-    /// far more often than the bucket has keys.
+    /// Notes `key`, which found no cell up to the last home cell of the bucket of `fill`. The key may repeat
+    /// one that was noted before, so the notes drop their repeats from time to time: the keys of the bucket
+    /// can repeat far more often than the bucket has keys.
     static NO_INLINE void noteUnplacedKey(BucketFill & fill, Key key)
     {
         fill.unplaced_keys.push_back(key);
@@ -648,22 +696,22 @@ private:
         noteUnplacedKey(fill, key);
     }
 
-    /// Inserts the keys that `for_each_chunk(consume)` passes into the cells of `region`, a region of the
-    /// bucket of `fill`, which it clears first, and calls `on_new_key` for every key that takes a cell. A key
-    /// takes its place in the order of its chain, and the keys of the chain from there on move one cell
-    /// further. A chain may go on into the next regions of the bucket, whose cells it clears as it reaches
-    /// them. At the end of the bucket, the last key of the chain leaves the cells (see `BucketFill`). Once
-    /// the cells hold as many keys as they take, a key that is not in them is set aside.
+    /// Inserts the keys that `for_each_chunk(consume)` passes into the cells of `region`, a region of
+    /// `target`, which it clears first, and calls `on_new_key` for every key that takes a cell. A key takes
+    /// its place in the order of its chain, and the keys of the chain from there on move one cell further. A
+    /// chain may go on into the next regions of the bucket, whose cells it clears as it reaches them. At the
+    /// last home cell, the last key of the chain leaves the cells (see `BucketFill`). Once the cells hold as
+    /// many keys as they take, a key that is not in them is set aside.
     template <typename ForEachChunk, typename OnNewKey>
-    void fillRegion(BucketFill & fill, size_t region, ForEachChunk && for_each_chunk, OnNewKey && on_new_key)
+    void fillRegion(BucketFill & fill, BucketCells & target, size_t region, ForEachChunk && for_each_chunk, OnNewKey && on_new_key)
     {
-        clearCells(fill, (region + 1) * layout.region_cells);
+        clearCells(fill, target, (region - fill.first_region + 1) * layout.region_cells);
         for_each_chunk([&](const char * keys, size_t num_keys)
         {
             /// Locals: the stores into the cells would otherwise make the loop reload the fields.
-            Cell * const table = cells.data();
-            const size_t all_cells = num_cells;
-            const size_t bucket_end = fill.end;
+            Cell * const table = target.cells.data();
+            const size_t home_cells = bucket_home_cells;
+            const size_t bits = layout.bucket_bits;
             const size_t max_stored_keys = fill.max_stored_keys;
             const Key smallest_key = min_key;
             size_t cleared_end = fill.cleared_end;
@@ -674,7 +722,7 @@ private:
                 if (i + prefetch_distance < num_keys)
                 {
                     const Key next_key = unalignedLoad<Key>(keys + (i + prefetch_distance) * sizeof(Key));
-                    DB::prefetchAddress</*for_write=*/true>(table + homeOf(Hashes::hash(next_key), all_cells));
+                    DB::prefetchAddress</*for_write=*/true>(table + homeInBucket(Hashes::hash(next_key), bits, home_cells));
                 }
 
                 const Key key = unalignedLoad<Key>(keys + i * sizeof(Key));
@@ -695,11 +743,11 @@ private:
 
                 const Cell value = toCell(key, smallest_key);
                 const UInt64 hash = Hashes::hash(key);
-                for (size_t place = homeOf(hash, all_cells);; ++place)
+                for (size_t place = homeInBucket(hash, bits, home_cells);; ++place)
                 {
                     if (place == cleared_end) [[unlikely]]
                     {
-                        cleared_end = clearMoreCells(cleared_end, bucket_end);
+                        cleared_end = clearMoreCells(target, cleared_end, home_cells);
                         if (place == cleared_end)
                         {
                             noteUnplacedKey(fill, key);
@@ -730,7 +778,7 @@ private:
                         }
 
                         /// The key takes the cell, and the keys of the chain from there on move one cell
-                        /// further, up to an empty cell or to the end of the bucket.
+                        /// further, up to an empty cell or to the last home cell.
                         Cell moving = value;
                         while (true)
                         {
@@ -743,7 +791,7 @@ private:
                             ++place;
                             if (place == cleared_end) [[unlikely]]
                             {
-                                cleared_end = clearMoreCells(cleared_end, bucket_end);
+                                cleared_end = clearMoreCells(target, cleared_end, home_cells);
                                 if (place == cleared_end)
                                 {
                                     fill.moved_out_keys.push_back(toKey(moving, smallest_key));
@@ -762,10 +810,11 @@ private:
         });
     }
 
-    /// Ends the fill of `bucket`, whose regions have cleared all its cells: calls `on_new_key` for the keys
-    /// that found no cell, each once, and leaves the keys set aside for `finishFill`.
+    /// Ends the fill of `target`, whose regions have cleared all its home cells: calls `on_new_key` for the
+    /// keys that found no cell, each once, and puts the keys set aside into the spare cells, or into
+    /// `waiting_keys` when the bucket ran out of cells.
     template <typename OnNewKey>
-    void finishBucket(BucketFill & fill, size_t bucket, OnNewKey && on_new_key)
+    void finishBucket(BucketFill & fill, BucketCells & target, OnNewKey && on_new_key)
     {
         /// A key that found no cell may be one that left the cells before, which had its call then.
         ::sort(fill.moved_out_keys.begin(), fill.moved_out_keys.end(), comesBefore);
@@ -778,70 +827,61 @@ private:
         for (const Key key : new_keys)
             on_new_key(key);
 
-        FilledBucket & filled = filled_buckets[bucket];
-        filled.stored_keys = fill.stored_keys;
-        filled.out_of_cells = fill.out_of_cells;
-        filled.passed_keys.resize(fill.moved_out_keys.size() + new_keys.size());
+        DB::PODArray<Key> passed_keys(fill.moved_out_keys.size() + new_keys.size());
         std::merge(
             fill.moved_out_keys.begin(), fill.moved_out_keys.end(),
             new_keys.begin(), new_keys.end(),
-            filled.passed_keys.begin(), comesBefore);
+            passed_keys.begin(), comesBefore);
+
+        target.num_keys = fill.stored_keys + passed_keys.size();
+        if (fill.out_of_cells)
+            target.waiting_keys = std::move(passed_keys);
+        else
+            placePassedKeys(target, passed_keys);
 
         /// Only the bucket of the zero key writes the flag.
         if (fill.has_zero_key)
             has_zero_key = true;
-#if defined(DEBUG_OR_SANITIZER_BUILD)
-        num_filled_buckets.fetch_add(1, std::memory_order_relaxed);
-#endif
     }
 
-    /// Puts the keys that passed the end of their bucket into the cells. The caller guarantees that no bucket
-    /// ran out of cells. So the hashes of these keys are at least as large as those of the keys in the cells
-    /// of their bucket, and smaller than those of the keys of the next bucket. They take the first cells of
-    /// the next bucket in the order of their hashes, and each key that they find there moves on behind them,
-    /// until the chain reaches an empty cell. The keys that wait for a cell are a queue in the order of their
-    /// hashes: a key that leaves its cell has a hash at least as large as those that wait.
-    void placePassedKeys()
+    /// Puts `passed_keys`, which passed the last home cell of `target` in the order of their hashes, into its
+    /// spare cells. The caller guarantees that the spare cells are empty. The last of them stays empty, so
+    /// more keys get more spare cells.
+    void placePassedKeys(BucketCells & target, const DB::PODArray<Key> & passed_keys)
     {
-        const Key smallest_key = min_key;
-        const size_t bucket_cells = num_cells >> layout.bucket_bits;
-        DB::DequeWithMemoryTracking<Cell> waiting;
-        for (size_t bucket = 0; bucket < filled_buckets.size(); ++bucket)
+        const size_t home_cells = bucket_home_cells;
+        if (passed_keys.size() >= spare_cells)
         {
-            Cell * const table = cells.data();
-            const size_t bucket_end = (bucket + 1) * bucket_cells;
-            for (size_t place = bucket * bucket_cells; !waiting.empty() && place != bucket_end; ++place)
-            {
-                const Cell resident = table[place];
-                table[place] = waiting.front();
-                waiting.pop_front();
-                if (resident != Cell{})
-                    waiting.push_back(resident);
-            }
-            for (const Key key : filled_buckets[bucket].passed_keys)
-                waiting.push_back(toCell(key, smallest_key));
+            target.cells.reserve_exact(home_cells + passed_keys.size() + spare_cells);
+            target.cells.resize_fill(home_cells + passed_keys.size() + spare_cells, Cell{});
         }
-
-        /// The keys that pass the last home cell take the spare cells, of which the last one stays empty.
-        if (waiting.size() >= spare_cells)
-        {
-            cells.reserve_exact(num_cells + waiting.size() + spare_cells);
-            cells.resize_fill(num_cells + waiting.size() + spare_cells, Cell{});
-        }
-        std::copy(waiting.begin(), waiting.end(), cells.data() + num_cells);
+        Cell * const spare = target.cells.data() + home_cells;
+        for (size_t i = 0; i < passed_keys.size(); ++i)
+            spare[i] = toCell(passed_keys[i], min_key);
     }
 
-    /// Moves the `num_keys` keys of the cells and those set aside into a new array of the cells that
-    /// `chooseLayout` gives for them, at least as many as now. The cells of a bucket and its keys set aside
-    /// both come in the order of their hashes, and one bucket after another gives the keys of the set in that
-    /// order, which is the order of their new cells: each key takes its home cell, or the cell behind the key
-    /// before it.
-    void moveToNewArray(size_t num_keys)
+    /// Moves the keys of every bucket into a new array with the home cells per bucket that `chooseLayout`
+    /// gives for the `num_keys` keys of the set, at least as many as now.
+    void moveToNewArrays(size_t num_keys)
+    {
+        const size_t new_home_cells
+            = std::max(bucket_home_cells, chooseLayout(num_keys, layout.bucket_bits).numCells() >> layout.bucket_bits);
+        for (BucketCells & bucket : buckets)
+            moveBucket(bucket, new_home_cells);
+        bucket_home_cells = new_home_cells;
+    }
+
+    /// Moves the keys of the cells of `target` and its waiting keys into a new array of `new_home_cells` home
+    /// cells. Both come in the order of their hashes, which is the order of their new cells: each key takes
+    /// its home cell, or the cell behind the key before it.
+    void moveBucket(BucketCells & target, size_t new_home_cells)
     {
         const Key smallest_key = min_key;
-        const size_t new_num_cells = std::max(num_cells, chooseLayout(num_keys, layout.bucket_bits).numCells());
+        const size_t bits = layout.bucket_bits;
+        const size_t num_keys = target.num_keys;
+        const DB::PODArray<Key> & waiting_keys = target.waiting_keys;
         DB::PODArray<Cell> new_cells;
-        new_cells.resize_exact(new_num_cells + spare_cells);
+        new_cells.resize_exact(new_home_cells + spare_cells);
         populatePages(new_cells.data(), new_cells.size() * sizeof(Cell));
 
         /// The first cell that no key has taken yet. The cells before it are final.
@@ -849,7 +889,7 @@ private:
         size_t placed_keys = 0;
         const auto place_cell = [&](Cell cell, UInt64 hash)
         {
-            const size_t place = std::max(homeOf(hash, new_num_cells), next_place);
+            const size_t place = std::max(homeInBucket(hash, bits, new_home_cells), next_place);
 
             /// The array gets a cell for each key that is left, and its last cell stays empty.
             if (place + 1 >= new_cells.size()) [[unlikely]]
@@ -861,30 +901,25 @@ private:
             ++placed_keys;
         };
 
-        const size_t bucket_cells = num_cells >> layout.bucket_bits;
-        for (size_t bucket = 0; bucket < filled_buckets.size(); ++bucket)
+        const Cell * const old_table = target.cells.data();
+        const Key * next_waiting = waiting_keys.begin();
+        for (size_t place = 0; place < target.cells.size(); ++place)
         {
-            const Cell * const table = cells.data();
-            const DB::PODArray<Key> & passed_keys = filled_buckets[bucket].passed_keys;
-            const Key * next_passed = passed_keys.begin();
-            for (size_t place = bucket * bucket_cells; place < (bucket + 1) * bucket_cells; ++place)
-            {
-                if (table[place] == Cell{})
-                    continue;
+            if (old_table[place] == Cell{})
+                continue;
 
-                /// The keys set aside with smaller hashes come before the key of the cell.
-                const UInt64 hash = hashOfCell(table[place], smallest_key);
-                for (; next_passed != passed_keys.end() && Hashes::hash(*next_passed) < hash; ++next_passed)
-                    place_cell(toCell(*next_passed, smallest_key), Hashes::hash(*next_passed));
-                place_cell(table[place], hash);
-            }
-            for (; next_passed != passed_keys.end(); ++next_passed)
-                place_cell(toCell(*next_passed, smallest_key), Hashes::hash(*next_passed));
+            /// The waiting keys with smaller hashes come before the key of the cell.
+            const UInt64 hash = hashOfCell(old_table[place], smallest_key);
+            for (; next_waiting != waiting_keys.end() && Hashes::hash(*next_waiting) < hash; ++next_waiting)
+                place_cell(toCell(*next_waiting, smallest_key), Hashes::hash(*next_waiting));
+            place_cell(old_table[place], hash);
         }
+        for (; next_waiting != waiting_keys.end(); ++next_waiting)
+            place_cell(toCell(*next_waiting, smallest_key), Hashes::hash(*next_waiting));
         std::fill(new_cells.data() + next_place, new_cells.data() + new_cells.size(), Cell{});
 
-        cells.swap(new_cells);
-        num_cells = new_num_cells;
+        target.cells.swap(new_cells);
+        target.waiting_keys = {};
     }
 
     const Layout layout;
@@ -896,20 +931,18 @@ private:
     /// Whether lookups check that a key lies between them.
     const bool lookups_check_bounds;
 
-    /// The cells: `num_cells` home cells and at least `spare_cells` behind them. A cell holds `toCell` of a
-    /// key or 0.
-    size_t num_cells;
-    DB::PODArray<Cell> cells;
+    /// The home cells of each bucket. All buckets have as many, because a lookup finds its home cell among
+    /// the home cells of all buckets (see `bucket_bases`).
+    size_t bucket_home_cells;
+    DB::VectorWithMemoryTracking<BucketCells> buckets;
+
+    /// The address of the cells of each bucket minus the size of the home cells of the buckets before it, so
+    /// that the home cell among all home cells (see `homeOf`) gives the address of the cell in the array of
+    /// its bucket. They are integers, because such an address lies before the array.
+    DB::PODArray<size_t> bucket_bases;
 
     /// Whether the set has the zero key, which cells as wide as `Key` cannot hold.
     bool has_zero_key = false;
-
-    /// What the filled buckets left, until `finishFill`.
-    DB::VectorWithMemoryTracking<FilledBucket> filled_buckets;
-#if defined(DEBUG_OR_SANITIZER_BUILD)
-    /// The buckets filled so far, which `finishFill` checks: a bucket left out would leave its cells unset.
-    std::atomic<size_t> num_filled_buckets{0};
-#endif
 
     size_t total_size = 0;
     size_t total_bytes = 0;
