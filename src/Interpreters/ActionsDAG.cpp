@@ -133,17 +133,112 @@ std::pair<ColumnsWithTypeAndName, bool> getFunctionArguments(const ActionsDAG::N
 /// A short value is kept even without a fixed size: a build-independent key has no names, so the value is all that tells
 /// `trimBoth(s, 'x')` from `trimBoth(s, 'y')`. `byteSize` can understate an aggregate state, so one is never kept, even
 /// inside a `Dynamic` value.
-bool isConstantValueInCacheKey(const ActionsDAG::Node & node)
+bool isConstantValueInCacheKey(const IColumn & column, const IDataType & type)
 {
-    if (node.column->valuesHaveFixedSize())
+    if (column.valuesHaveFixedSize())
         return true;
-    WhichDataType which(node.result_type);
-    if (which.isSet() || which.isFunction() || node.column->byteSize() > 1024)
+    WhichDataType which(type);
+    if (which.isSet() || which.isFunction() || column.byteSize() > 1024)
         return false;
     bool has_aggregate_state = false;
-    node.column->forEachSubcolumnRecursively(
+    column.forEachSubcolumnRecursively(
         [&](const IColumn & subcolumn) { has_aggregate_state |= typeid_cast<const ColumnAggregateFunction *>(&subcolumn) != nullptr; });
     return !has_aggregate_state;
+}
+
+bool isConstantValueInCacheKey(const ActionsDAG::Node & node)
+{
+    return isConstantValueInCacheKey(*node.column, *node.result_type);
+}
+
+void updateHashWithString(SipHash & hash_state, std::string_view value)
+{
+    hash_state.update(value.size());
+    hash_state.update(value);
+}
+
+/// A lambda's body is not in its name in build-independent mode, nor in a DAG built by `buildFilterActionsDAG`, so hash
+/// the capture and the body, mirroring what `serialize` writes.
+void updateHashWithLambda(
+    SipHash & hash_state,
+    const LambdaCapture & capture,
+    const ActionsDAG & lambda_dag,
+    bool build_independent,
+    const Block * input_header,
+    bool with_variable_size_constant_values,
+    bool for_autopr_plan_matching)
+{
+    updateHashWithString(hash_state, normalizeGeneratedTableQualifiers(capture.return_name));
+    updateHashWithString(hash_state, capture.return_type->getName());
+    hash_state.update(capture.captured_names.size());
+    for (const auto & captured_name : capture.captured_names)
+        updateHashWithString(hash_state, normalizeGeneratedTableQualifiers(captured_name));
+    for (const auto & captured_type : capture.captured_types)
+        updateHashWithString(hash_state, captured_type->getName());
+    /// The lambda's own argument names are written by the user, so they are the same in every build.
+    hash_state.update(capture.lambda_arguments.size());
+    for (const auto & argument : capture.lambda_arguments)
+    {
+        updateHashWithString(hash_state, argument.name);
+        updateHashWithString(hash_state, argument.type->getName());
+    }
+    lambda_dag.updateHash(
+        hash_state, build_independent, input_header, with_variable_size_constant_values, for_autopr_plan_matching);
+}
+
+/// For matching the two plans of automatic parallel replicas (see `for_autopr_plan_matching` of `ActionsDAG::updateHash`):
+/// identifies a constant that `isConstantValueInCacheKey` leaves out by the column holding its value, without reading
+/// the value. A set is identified by its hash. A lambda
+/// is identified by its body and by what it captures, each captured value in the same way as a constant: each analysis
+/// builds its own lambda, so the column holding it says nothing.
+void updateHashWithConstantIdentity(const IColumn & column, const IDataType & type, SipHash & hash_state)
+{
+    const IColumn * data = &column;
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(data))
+        data = &column_const->getDataColumn();
+
+    const WhichDataType which(type);
+    if (which.isSet())
+    {
+        const auto * column_set = typeid_cast<const ColumnSet *>(data);
+        if (!column_set)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "ColumnSet is expected for DataTypeSet. Got {}", data->getName());
+        hash_state.update(column_set->getData()->getHash());
+        return;
+    }
+
+    if (which.isFunction())
+    {
+        const auto * column_function = typeid_cast<const ColumnFunction *>(data);
+        const auto * function_expression
+            = column_function ? typeid_cast<const FunctionExpression *>(column_function->getFunction().get()) : nullptr;
+        if (!function_expression)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A lambda is expected for DataTypeFunction. Got {}", data->getName());
+
+        updateHashWithLambda(
+            hash_state,
+            function_expression->getCapture(),
+            function_expression->getAcionsDAG(),
+            /*build_independent=*/true,
+            /*input_header=*/nullptr,
+            /*with_variable_size_constant_values=*/false,
+            /*for_autopr_plan_matching=*/true);
+        for (const auto & captured : column_function->getCapturedColumns())
+        {
+            if (isConstantValueInCacheKey(*captured.column, *captured.type))
+                captured.column->updateHashWithValue(0, hash_state);
+            else
+                updateHashWithConstantIdentity(*captured.column, *captured.type, hash_state);
+        }
+        return;
+    }
+
+    hash_state.update(reinterpret_cast<uintptr_t>(data));
+}
+
+void updateHashWithConstantIdentity(const ActionsDAG::Node & node, SipHash & hash_state)
+{
+    updateHashWithConstantIdentity(*node.column, *node.result_type, hash_state);
 }
 
 void tryFoldFunctionToConstant(
@@ -274,12 +369,6 @@ ColumnPtr tryGetScalarSubqueryPayload(const ActionsDAG::Node * node, const DataT
     return node->column;
 }
 
-void updateHashWithString(SipHash & hash_state, std::string_view value)
-{
-    hash_state.update(value.size());
-    hash_state.update(value);
-}
-
 }
 
 std::unordered_set<const ActionsDAG::Node *> findReachableNodes(
@@ -365,12 +454,12 @@ namespace
 UInt128 getSubtreeHash(
     const ActionsDAG::Node * root,
     std::unordered_map<const ActionsDAG::Node *, UInt128> & hashes,
-    bool build_independent, const Block * input_header, bool with_variable_size_constant_values)
+    bool build_independent, const Block * input_header, bool with_variable_size_constant_values, bool for_autopr_plan_matching)
 {
     computeForNodes({root}, hashes, [&](const ActionsDAG::Node * node)
     {
         SipHash hash_state;
-        node->updateOwnHash(hash_state, build_independent, input_header, with_variable_size_constant_values);
+        node->updateOwnHash(hash_state, build_independent, input_header, with_variable_size_constant_values, for_autopr_plan_matching);
         hash_state.update(node->children.size());
         for (const auto * child : node->children)
             hash_state.update(hashes.at(child));
@@ -382,14 +471,23 @@ UInt128 getSubtreeHash(
 }
 
 void ActionsDAG::Node::updateHash(
-    SipHash & hash_state, bool build_independent, const Block * input_header, bool with_variable_size_constant_values) const
+    SipHash & hash_state,
+    bool build_independent,
+    const Block * input_header,
+    bool with_variable_size_constant_values,
+    bool for_autopr_plan_matching) const
 {
     std::unordered_map<const Node *, UInt128> hashes;
-    hash_state.update(getSubtreeHash(this, hashes, build_independent, input_header, with_variable_size_constant_values));
+    hash_state.update(
+        getSubtreeHash(this, hashes, build_independent, input_header, with_variable_size_constant_values, for_autopr_plan_matching));
 }
 
 void ActionsDAG::Node::updateOwnHash(
-    SipHash & hash_state, bool build_independent, const Block * input_header, bool with_variable_size_constant_values) const
+    SipHash & hash_state,
+    bool build_independent,
+    const Block * input_header,
+    bool with_variable_size_constant_values,
+    bool for_autopr_plan_matching) const
 {
     hash_state.update(type);
 
@@ -438,53 +536,46 @@ void ActionsDAG::Node::updateOwnHash(
 
         /// An index hint's predicate is in its own DAG, not in its name or children.
         if (const auto * index_hint = FunctionIndexHint::tryGet(function_base); index_hint && !build_independent)
-            index_hint->getActions().updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values);
+            index_hint->getActions().updateHash(
+                hash_state, build_independent, input_header, with_variable_size_constant_values, for_autopr_plan_matching);
     }
 
     if (function)
         updateHashWithString(hash_state, function->getName());
 
-    /// A lambda's body is not in this node: `function_base->getName()` is only `FunctionCapture`, and the
+    /// A lambda's body is not in this node: `function_base->getName()` is only its signature, and the
     /// composed `result_name` that does carry it - `arrayExists(lambda(tuple(v), greater(v, 5)), a)` -
-    /// is dropped in build-independent mode. Without this, `v -> v > 5` and `v -> v < 5` hash alike and
-    /// one predicate's statistics are served to the other. So hash the capture and the body, mirroring
-    /// what `serialize` writes. Only in build-independent mode: an exact hash still has the name, and
-    /// `optimizeJoin` reads exact hashes back for its own statistics.
-    if (build_independent)
+    /// is dropped in build-independent mode and replaced by that signature in a DAG built by
+    /// `buildFilterActionsDAG`. Without this, `v -> v > 5` and `v -> v < 5` hash alike and one predicate's
+    /// statistics or query condition cache entry is served to the other. So hash the capture and the body,
+    /// mirroring what `serialize` writes.
+    if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
+        updateHashWithLambda(
+            hash_state,
+            function_capture->getCapture(),
+            function_capture->getAcionsDAG(),
+            build_independent,
+            input_header,
+            with_variable_size_constant_values,
+            for_autopr_plan_matching);
+
+    /// The same lambda can arrive as the value of a constant column instead of as the node's function.
+    if (column && result_type && WhichDataType(result_type).isFunction())
     {
-        const auto hash_capture = [&](const LambdaCapture & capture, const ActionsDAG & lambda_dag)
+        const IColumn * inner = column.get();
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(inner))
+            inner = &column_const->getDataColumn();
+        if (const auto * column_function = typeid_cast<const ColumnFunction *>(inner))
         {
-            updateHashWithString(hash_state, normalizeGeneratedTableQualifiers(capture.return_name));
-            updateHashWithString(hash_state, capture.return_type->getName());
-            hash_state.update(capture.captured_names.size());
-            for (const auto & captured_name : capture.captured_names)
-                updateHashWithString(hash_state, normalizeGeneratedTableQualifiers(captured_name));
-            for (const auto & captured_type : capture.captured_types)
-                updateHashWithString(hash_state, captured_type->getName());
-            /// The lambda's own argument names are written by the user, so they are the same in every build.
-            hash_state.update(capture.lambda_arguments.size());
-            for (const auto & argument : capture.lambda_arguments)
-            {
-                updateHashWithString(hash_state, argument.name);
-                updateHashWithString(hash_state, argument.type->getName());
-            }
-            lambda_dag.updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values);
-        };
-
-        if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
-            hash_capture(function_capture->getCapture(), function_capture->getAcionsDAG());
-
-        /// The same lambda can arrive as the value of a constant column instead of as the node's function.
-        if (column && result_type && WhichDataType(result_type).isFunction())
-        {
-            const IColumn * inner = column.get();
-            if (const auto * column_const = typeid_cast<const ColumnConst *>(inner))
-                inner = &column_const->getDataColumn();
-            if (const auto * column_function = typeid_cast<const ColumnFunction *>(inner))
-            {
-                if (const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get()))
-                    hash_capture(function_expression->getCapture(), function_expression->getAcionsDAG());
-            }
+            if (const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get()))
+                updateHashWithLambda(
+                    hash_state,
+                    function_expression->getCapture(),
+                    function_expression->getAcionsDAG(),
+                    build_independent,
+                    input_header,
+                    with_variable_size_constant_values,
+                    for_autopr_plan_matching);
         }
     }
 
@@ -510,6 +601,8 @@ void ActionsDAG::Node::updateOwnHash(
         /// normally for distributed propagation).
         if (!is_runtime_filter_id && (with_variable_size_constant_values || isConstantValueInCacheKey(*this)))
             column->updateHashWithValue(0, hash_state);
+        else if (!is_runtime_filter_id && for_autopr_plan_matching)
+            updateHashWithConstantIdentity(*this, hash_state);
 
         /// A `Const(Set)` needs its identity added rather than its value skipped: `ColumnSet` is a dummy
         /// column, so the call above hashes nothing for it, and in build-independent mode its
@@ -536,7 +629,7 @@ void ActionsDAG::Node::updateOwnHash(
     }
 }
 
-UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * input_header) const
+UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * input_header, bool for_autopr_plan_matching) const
 {
     const auto * node = tryFindInOutputs(name);
     /// Every caller names an output of its own DAG - a filter column, an array-joined column - so a
@@ -546,7 +639,8 @@ UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * inp
     SipHash hash;
     if (node)
     {
-        node->updateHash(hash, /*build_independent=*/true, input_header, /*with_variable_size_constant_values=*/false);
+        node->updateHash(
+            hash, /*build_independent=*/true, input_header, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
     }
     else
     {
@@ -559,7 +653,7 @@ UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * inp
     return hash.get64();
 }
 
-UInt64 ActionsDAG::getComputedOutputsHash(const Block & input_header) const
+UInt64 ActionsDAG::getComputedOutputsHash(const Block & input_header, bool for_autopr_plan_matching) const
 {
     std::unordered_map<const Node *, UInt64> node_hashes;
     computeForNodes(outputs, node_hashes, [&](const Node * node) -> UInt64
@@ -582,7 +676,8 @@ UInt64 ActionsDAG::getComputedOutputsHash(const Block & input_header) const
         else
         {
             SipHash hash;
-            node->updateOwnHash(hash, /*build_independent=*/true, &input_header, /*with_variable_size_constant_values=*/false);
+            node->updateOwnHash(
+                hash, /*build_independent=*/true, &input_header, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
             for (const auto * child : node->children)
                 hash.update(node_hashes.at(child));
             return hash.get64();
@@ -604,12 +699,17 @@ UInt64 ActionsDAG::getHash() const
 }
 
 void ActionsDAG::updateHash(
-    SipHash & hash_state, bool build_independent, const Block * input_header, bool with_variable_size_constant_values) const
+    SipHash & hash_state,
+    bool build_independent,
+    const Block * input_header,
+    bool with_variable_size_constant_values,
+    bool for_autopr_plan_matching) const
 {
     std::unordered_map<const Node *, UInt128> hashes;
     hash_state.update(outputs.size());
     for (const auto * output : outputs)
-        hash_state.update(getSubtreeHash(output, hashes, build_independent, input_header, with_variable_size_constant_values));
+        hash_state.update(
+            getSubtreeHash(output, hashes, build_independent, input_header, with_variable_size_constant_values, for_autopr_plan_matching));
 }
 
 ActionsDAG::ActionsDAG(const NamesAndTypesList & inputs_)
@@ -809,7 +909,7 @@ static const ActionsDAG::Node & addCastImpl(
 {
     Field cast_type_constant_value(cast_type->getName());
 
-    auto type = std::make_shared<DataTypeString>();
+    auto type = make_intrusive<DataTypeString>();
     ColumnConstPtr column = type->createColumnConst(0, cast_type_constant_value);
     auto name = calculateConstantActionNodeName(cast_type_constant_value);
 
@@ -848,7 +948,7 @@ const ActionsDAG::Node & ActionsDAG::addBooleanCondition(const Node & node, cons
         {
             /// `and(x, true)` for an expression: the optimizer reads a condition through the functions
             /// it knows, and a `_CAST` around one hides it from selectivity estimation.
-            auto uint8_type = std::make_shared<DataTypeUInt8>();
+            auto uint8_type = make_intrusive<DataTypeUInt8>();
             const auto & true_node = addColumn(uint8_type->createColumnConst(0, 1), uint8_type, "true");
             FunctionOverloadResolverPtr func_builder_and
                 = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
@@ -862,7 +962,7 @@ const ActionsDAG::Node & ActionsDAG::addBooleanCondition(const Node & node, cons
         if (!context)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Context is required to convert a Nullable condition to {}", result_type->getName());
 
-        auto uint8_type = std::make_shared<DataTypeUInt8>();
+        auto uint8_type = make_intrusive<DataTypeUInt8>();
         const auto & false_node = addColumn(uint8_type->createColumnConst(0, 0), uint8_type, "false");
         res = &addFunction(FunctionFactory::instance().get("ifNull", context), {res, &false_node}, {});
     }
@@ -1394,7 +1494,7 @@ bool constColumnsEqual(const ColumnConstPtr & a, const ColumnConstPtr & b)
         return false;
     const IColumn & a_inner = a->getDataColumn();
     const IColumn & b_inner = b->getDataColumn();
-    if (typeid(a_inner) != typeid(b_inner))
+    if (!typeidEquals(typeid(a_inner), typeid(b_inner)))
         return false;
     return a_inner.compareAt(0, 0, b_inner, /* nan_direction_hint */ 1) == 0;
 }
@@ -1769,6 +1869,12 @@ void ActionsDAG::substitute(const std::unordered_map<const Node *, ColumnWithTyp
         node.function_base = nullptr;
         node.is_deterministic_constant = true;
     }
+}
+
+void ActionsDAG::replaceWithAlias(const Node * node, const Node & source)
+{
+    auto & replaced = const_cast<Node &>(*node);
+    replaced = createAlias(source, std::move(replaced.result_name));
 }
 
 void ActionsDAG::substituteInputForConsumersOnly(const std::string & input_name, const ColumnWithTypeAndName & replacement)
@@ -2589,16 +2695,6 @@ static bool isNonDeterministicOrStateful(const ActionsDAG::Node & node)
         node, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery() && !function.isStateful(); });
 }
 
-/// A higher-order call runs its lambda body, so it counts as non-deterministic when the body is. The lambda itself does not move alone.
-static bool isNonDeterministicOrStatefulCall(const ActionsDAG::Node & node)
-{
-    auto is_lambda = [](const ActionsDAG::Node & n) { return WhichDataType(n.result_type).isFunction(); };
-    if (is_lambda(node))
-        return false;
-    return isNonDeterministicOrStateful(node)
-        || std::ranges::any_of(node.children, [&](const ActionsDAG::Node * child) { return is_lambda(*child) && isNonDeterministicOrStateful(*child); });
-}
-
 bool ActionsDAG::hasStatefulFunctions() const
 {
     for (const auto & node : nodes)
@@ -2833,10 +2929,12 @@ ActionsDAG ActionsDAG::makeConvertingActions(
     bool add_cast_columns,
     NameToNameMap * new_names,
     NameSet * columns_contain_compiled_function,
-    bool materialize_constants)
+    bool materialize_constants,
+    const std::vector<bool> * nulls_from_source_only)
 {
     size_t num_input_columns = source.size();
     size_t num_result_columns = result.size();
+    chassert(!nulls_from_source_only || nulls_from_source_only->size() == num_result_columns);
 
     if (mode == MatchColumnsMode::Position && num_input_columns != num_result_columns)
         throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH, "Number of columns doesn't match (source: {} and result: {})", num_input_columns, num_result_columns);
@@ -2925,7 +3023,7 @@ ActionsDAG ActionsDAG::makeConvertingActions(
         /// Add CAST function to convert into result type if needed.
         if (!res_elem.type->equals(*dst_node->result_type))
         {
-            auto string_type = std::make_shared<DataTypeString>();
+            auto string_type = make_intrusive<DataTypeString>();
             auto type_name = res_elem.type->getName();
             auto type_const = string_type->createColumnConst(0, type_name);
 
@@ -2934,7 +3032,14 @@ ActionsDAG ActionsDAG::makeConvertingActions(
 
             CastDiagnostic diagnostic = {dst_node->result_name, res_elem.name};
             ColumnWithTypeAndName left_column{nullptr, dst_node->result_type, {}};
-            auto func_base_cast = createInternalCast(std::move(left_column), res_elem.type, CastType::nonAccurate, std::move(diagnostic), context);
+            auto func_base_cast = createInternalCast(
+                std::move(left_column),
+                res_elem.type,
+                CastType::nonAccurate,
+                std::move(diagnostic),
+                context,
+                TupleElementsMatching::Default,
+                nulls_from_source_only && (*nulls_from_source_only)[result_col_num]);
 
             NodeRawConstPtrs children = { left_arg, right_arg };
             dst_node = &actions_dag.addFunction(func_base_cast, std::move(children), {});
@@ -3487,7 +3592,7 @@ ActionsDAG::SplitResult ActionsDAG::split(UnorderedSetWithMemoryTracking<const N
     return {std::move(first_actions), std::move(second_actions), std::move(split_nodes_mapping)};
 }
 
-std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoin(bool nondeterministic_before_expansion) const
+std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoin() const
 {
     const Node * array_join = nullptr;
     for (const auto & node : nodes)
@@ -3500,26 +3605,7 @@ std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoi
         return {};
 
     /// ARRAY_JOIN and its argument go to `before`, the rest to `after`; the crossing columns get unique names.
-    UnorderedSetWithMemoryTracking<const Node *> split_nodes{array_join};
-    if (nondeterministic_before_expansion)
-    {
-        /// Anything under a later array join stays in `after`, or the joins would swap order.
-        UnorderedSetWithMemoryTracking<const Node *> depends_on_join;
-        for (const auto & node : nodes)
-            if (node.type == ActionType::ARRAY_JOIN)
-                depends_on_join.insert(&node);
-        for (bool changed = true; changed;)
-        {
-            changed = false;
-            for (const auto & node : nodes)
-                if (!depends_on_join.contains(&node) && std::ranges::any_of(node.children, [&](const Node * child) { return depends_on_join.contains(child); }))
-                    changed = depends_on_join.insert(&node).second || changed;
-        }
-        for (const auto & node : nodes)
-            if (!depends_on_join.contains(&node) && isNonDeterministicOrStatefulCall(node))
-                split_nodes.insert(&node);
-    }
-    auto split_res = split(split_nodes, /*create_split_nodes_mapping=*/true, /*avoid_duplicate_inputs=*/true);
+    auto split_res = split({array_join}, /*create_split_nodes_mapping=*/true, /*avoid_duplicate_inputs=*/true);
     ActionsDAG before = std::move(split_res.first);
     ActionsDAG after = std::move(split_res.second);
     const Node * aj_before = split_res.split_nodes_mapping.at(array_join);
@@ -3842,7 +3928,10 @@ bool conjunctDependsOnAllowedInput(const ActionsDAG::Node * conjunct, const Unor
 
 }
 
-std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsForConjunction(NodeRawConstPtrs conjunction, const ColumnsWithTypeAndName & all_inputs)
+std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsForConjunction(
+    NodeRawConstPtrs conjunction,
+    const ColumnsWithTypeAndName & all_inputs,
+    UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping)
 {
     if (conjunction.empty())
         return {};
@@ -3934,6 +4023,9 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
         /// If result is a column, it means that predicate is constant. Let's not push it further.
         return {};
     }
+
+    if (cloned_nodes_mapping)
+        *cloned_nodes_mapping = std::move(nodes_mapping);
 
     return ActionsForFilterPushDown{std::move(actions), filter_pos, remove_filter, false};
 }
@@ -4035,6 +4127,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
     const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
     const NameSet & cross_type_equivalent_columns,
+    const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
     bool keep_runtime_filters_out_of_left_stream,
     bool keep_runtime_filters_out_of_right_stream,
     bool filter_is_always_false)
@@ -4075,6 +4168,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     auto left_stream_allowed_nodes = get_input_nodes(left_stream_available_columns_to_push_down);
     auto right_stream_allowed_nodes = get_input_nodes(right_stream_available_columns_to_push_down);
     auto both_streams_allowed_nodes = get_input_nodes(equivalent_columns_to_push_down);
+    for (const auto & [node, _] : equivalent_expression_nodes)
+        both_streams_allowed_nodes.insert(node);
 
     auto left_stream_push_down_conjunctions = getConjunctionNodes(predicate, inputs, left_stream_allowed_nodes, false);
     auto right_stream_push_down_conjunctions = getConjunctionNodes(predicate, inputs, right_stream_allowed_nodes, false);
@@ -4167,9 +4262,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
             keep_conjuncts_depending_on_allowed_input(both_streams_push_down_conjunctions, both_streams_allowed_nodes);
     }
 
-    /// `extractConjunctionAtoms` yields the atoms right to left, while `and` is evaluated left to right.
-    auto conjunction_atoms = extractConjunctionAtoms(predicate);
-    std::ranges::reverse(conjunction_atoms);
+    auto conjunction_atoms = extractConjunctionAtomsInWrittenOrder(predicate);
 
     /// Two copies of a runtime filter may pass different rows, and a match removed from the side an OUTER or ANTI
     /// join only matches against makes that join emit a row it would not, so no equivalent copy is pushed there.
@@ -4217,18 +4310,41 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
             rejected_conjunctions.push_back(atom);
     chassert(rejected_conjunctions.size() == rejected_count);
 
-    auto left_stream_filter_to_push_down = createActionsForConjunction(left_stream_allowed_conjunctions, left_stream_header.getColumnsWithTypeAndName());
-    auto right_stream_filter_to_push_down = createActionsForConjunction(right_stream_allowed_conjunctions, right_stream_header.getColumnsWithTypeAndName());
+    UnorderedMapWithMemoryTracking<const Node *, const Node *> left_stream_cloned_nodes_mapping;
+    UnorderedMapWithMemoryTracking<const Node *, const Node *> right_stream_cloned_nodes_mapping;
+    auto left_stream_filter_to_push_down = createActionsForConjunction(
+        left_stream_allowed_conjunctions, left_stream_header.getColumnsWithTypeAndName(), &left_stream_cloned_nodes_mapping);
+    auto right_stream_filter_to_push_down = createActionsForConjunction(
+        right_stream_allowed_conjunctions, right_stream_header.getColumnsWithTypeAndName(), &right_stream_cloned_nodes_mapping);
 
-    auto replace_equivalent_columns_in_filter = [](
+    auto replace_equivalent_columns_in_filter = [&equivalent_expression_nodes](
         const ActionsDAG & filter,
         size_t filter_pos,
         const Block & stream_header,
-        const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & columns_to_replace)
+        const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & columns_to_replace,
+        const UnorderedMapWithMemoryTracking<const Node *, const Node *> & cloned_nodes_mapping)
     {
         std::unordered_map<const ActionsDAG::Node *, ColumnWithTypeAndName> input_nodes_to_replace;
+
+        /// A key that is an expression is replaced as a whole. Its name tells nothing about its inputs,
+        /// so the rules below, which go by the name, do not apply to it.
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expression_nodes;
+        for (const auto & [node, name] : equivalent_expression_nodes)
+        {
+            auto cloned_it = cloned_nodes_mapping.find(node);
+            if (cloned_it == cloned_nodes_mapping.end())
+                continue;
+
+            expression_nodes.insert(cloned_it->second);
+            if (auto it = columns_to_replace.find(name); it != columns_to_replace.end())
+                input_nodes_to_replace.emplace(cloned_it->second, it->second);
+        }
+
         for (const auto & node : filter.getNodes())
         {
+            if (expression_nodes.contains(&node))
+                continue;
+
             auto it = columns_to_replace.find(node.result_name);
             if (it == columns_to_replace.end())
                 continue;
@@ -4325,13 +4441,15 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         left_stream_filter_to_push_down->dag = replace_equivalent_columns_in_filter(left_stream_filter_to_push_down->dag,
             left_stream_filter_to_push_down->filter_pos,
             left_stream_header,
-            equivalent_right_stream_column_to_left_stream_column);
+            equivalent_right_stream_column_to_left_stream_column,
+            left_stream_cloned_nodes_mapping);
 
     if (right_stream_filter_to_push_down)
         right_stream_filter_to_push_down->dag = replace_equivalent_columns_in_filter(right_stream_filter_to_push_down->dag,
             right_stream_filter_to_push_down->filter_pos,
             right_stream_header,
-            equivalent_left_stream_column_to_right_stream_column);
+            equivalent_left_stream_column_to_right_stream_column,
+            right_stream_cloned_nodes_mapping);
 
     /*
      * We should check the presence of a split filter column name in stream columns to avoid removing the required column.
@@ -4422,9 +4540,16 @@ bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions
             if (rejected_is_surviving_and && predicate->result_type->isNullable() && !rejected->result_type->isNullable())
             {
                 /// A carrier is picked by name, because that makes the choice stable for unordered rejected conjuncts.
+                /// An `equals` is picked last: wrapped, it is no longer read as a JOIN key.
+                auto carrier_key = [](const Node * node)
+                {
+                    bool is_equals = node->type == ActionType::FUNCTION && node->function_base->getName() == "equals";
+                    return std::pair<bool, std::string_view>(!is_equals, node->result_name);
+                };
+
                 size_t carrier = 0;
                 for (size_t i = 1; i < new_children.size(); ++i)
-                    if (new_children[i]->result_name > new_children[carrier]->result_name)
+                    if (carrier_key(new_children[i]) > carrier_key(new_children[carrier]))
                         carrier = i;
 
                 NodeRawConstPtrs retyped_children = new_children;
@@ -4685,10 +4810,14 @@ std::optional<ActionsDAG> ActionsDAG::buildFilterActionsDAG(
     return buildFilterActionsDAGImpl(filter_nodes, replacement_lookup, single_output_condition_node);
 }
 
-ActionsDAG::NodeRawConstPtrs ActionsDAG::extractConjunctionAtoms(const Node * predicate)
+namespace
 {
-    NodeRawConstPtrs atoms;
 
+/// An `and` with several parents is expanded once, at its first use in the order of the result.
+ActionsDAG::NodeRawConstPtrs extractConjunctionAtomsImpl(const ActionsDAG::Node * predicate, bool written_order)
+{
+    ActionsDAG::NodeRawConstPtrs atoms;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
     std::stack<const ActionsDAG::Node *> stack;
     stack.push(predicate);
 
@@ -4696,22 +4825,40 @@ ActionsDAG::NodeRawConstPtrs ActionsDAG::extractConjunctionAtoms(const Node * pr
     {
         const auto * node = stack.top();
         stack.pop();
-        if (node->type == ActionsDAG::ActionType::FUNCTION)
+        if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "and")
         {
-            const auto & name = node->function_base->getName();
-            if (name == "and")
+            if (expanded.insert(node).second)
             {
-                for (const auto * arg : node->children)
-                    stack.push(arg);
-
-                continue;
+                if (written_order)
+                {
+                    for (auto it = node->children.rbegin(); it != node->children.rend(); ++it)
+                        stack.push(*it);
+                }
+                else
+                {
+                    for (const auto * arg : node->children)
+                        stack.push(arg);
+                }
             }
+            continue;
         }
 
         atoms.push_back(node);
     }
 
     return atoms;
+}
+
+}
+
+ActionsDAG::NodeRawConstPtrs ActionsDAG::extractConjunctionAtoms(const Node * predicate)
+{
+    return extractConjunctionAtomsImpl(predicate, /*written_order=*/ false);
+}
+
+ActionsDAG::NodeRawConstPtrs ActionsDAG::extractConjunctionAtomsInWrittenOrder(const Node * predicate)
+{
+    return extractConjunctionAtomsImpl(predicate, /*written_order=*/ true);
 }
 
 ActionsDAG ActionsDAG::restrictFilterDAGToInputs(const ActionsDAG::Node * filter_node, const NameSet & available_inputs) const
@@ -4912,7 +5059,7 @@ ActionsDAG ActionsDAG::restrictFilterDAGToInputsImpl(
     if (auto it = can_compute.find(filter_node); it == can_compute.end() || !it->second)
     {
         ActionsDAG all_true;
-        auto uint8_type = std::make_shared<DataTypeUInt8>();
+        auto uint8_type = make_intrusive<DataTypeUInt8>();
         all_true.outputs.push_back(&all_true.addColumn(uint8_type->createColumnConst(0, 1), uint8_type, "true"));
         return all_true;
     }
@@ -5157,7 +5304,7 @@ static void serializeConstant(
             "Cannot serialize non-constant column {} as constant", value.getName());
 
     const auto & data = const_column->getDataColumn();
-    type.getDefaultSerialization()->serializeBinary(data, 0, out, FormatSettings{});
+    type.getDefaultSerialization()->serializeBinary(data, 0, out, getDefaultFormatSettings());
 }
 
 /// Check that a deserialized lambda is what `FunctionCaptureOverloadResolver` would have built.
@@ -5395,7 +5542,11 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
     for (size_t node_id = 0; node_id < reordered_nodes.size(); ++node_id)
     {
         const auto & node = *reordered_nodes[node_id];
-        writeIntBinary(static_cast<UInt8>(node.type), out);
+        /// `__getScalar` reads the sender's query scalars, which a receiver may not have, so ship its value.
+        const bool write_as_column = !registry.for_cache_key && node.type == ActionType::FUNCTION && node.column
+            && node.function_base->getName() == "__getScalar";
+        const ActionType type = write_as_column ? ActionType::COLUMN : node.type;
+        writeIntBinary(static_cast<UInt8>(type), out);
         /// A cache key must not depend on branch-local column names, and must still tell two same-typed
         /// inputs apart - see `Node::updateHash`, which this mirrors.
         if (registry.for_cache_key)
@@ -5409,12 +5560,17 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
             writeStringBinary(node.result_name, out);
         encodeDataType(node.result_type, out);
 
-        writeVarUInt(node.children.size(), out);
-        for (const auto * child : node.children)
+        if (write_as_column)
+            writeVarUInt(0, out);
+        else
         {
-            auto child_id = node_to_id.at(child);
-            chassert(child_id < node_id, fmt::format("Node {} references child node {} that has not been serialized yet", node_id, child_id));
-            writeVarUInt(child_id, out);
+            writeVarUInt(node.children.size(), out);
+            for (const auto * child : node.children)
+            {
+                auto child_id = node_to_id.at(child);
+                chassert(child_id < node_id, fmt::format("Node {} references child node {} that has not been serialized yet", node_id, child_id));
+                writeVarUInt(child_id, out);
+            }
         }
 
         /// Serialize column if it is present.
@@ -5455,22 +5611,30 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
             const bool serialize_constant
                 = !node.is_runtime_filter_id && (isConstantValueInCacheKey(node) || WhichDataType(node.result_type).isSet());
             if (!registry.for_cache_key || serialize_constant)
+            {
                 serializeConstant(*node.result_type, *node.column, out, registry, input_header);
+            }
+            else if (!node.is_runtime_filter_id && registry.for_autopr_plan_matching)
+            {
+                SipHash identity;
+                updateHashWithConstantIdentity(node, identity);
+                writeBinaryLittleEndian(identity.get64(), out);
+            }
         }
 
-        if (node.type == ActionType::INPUT)
+        if (type == ActionType::INPUT)
         {
             /// nothing to serialize
         }
-        else if (node.type == ActionType::COLUMN)
+        else if (type == ActionType::COLUMN)
         {
             /// nothing to serialize, column is already serialized
         }
-        else if (node.type == ActionType::ALIAS)
+        else if (type == ActionType::ALIAS)
         {
             /// nothing to serialize
         }
-        else if (node.type == ActionType::FUNCTION)
+        else if (type == ActionType::FUNCTION)
         {
             writeStringBinary(node.function_base->getName(), out);
             /// A cache key has to tell apart two functions of one name that captured different settings
@@ -5488,13 +5652,13 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
                 function_capture->getAcionsDAG().serialize(out, registry, input_header);
             }
         }
-        else if (node.type == ActionType::ARRAY_JOIN)
+        else if (type == ActionType::ARRAY_JOIN)
         {
             /// nothing to serialize
         }
         else
         {
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown node type {}", static_cast<size_t>(node.type));
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown node type {}", static_cast<size_t>(type));
         }
     }
 
@@ -5515,8 +5679,7 @@ ActionsDAG ActionsDAG::deserialize(
     size_t nesting_depth)
 {
     /// max_type_complexity is the type-complexity guard resolved once by the caller: the effective setting for
-    /// client-reachable QueryPlan packets, or unlimited (0) for trusted internal metadata (e.g. data-lake
-    /// schema transforms deserialized with the global context).
+    /// client-reachable packets (QueryPlan, read task responses of cluster functions), or unlimited (0) for trusted data.
 
     checkActionsDAGDeserializationDepth(nesting_depth);
 
@@ -5663,11 +5826,11 @@ ActionsDAG ActionsDAG::deserialize(
 
                 auto lhs_type = node.result_type;
                 if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get()))
-                    lhs_type = std::make_shared<DataTypeTuple>(lhs_tuple->getElements());
+                    lhs_type = make_intrusive<DataTypeTuple>(lhs_tuple->getElements());
 
                 auto rhs_type = node.function_base->getResultType();
                 if (const auto * rhs_tuple = typeid_cast<const DataTypeTuple *>(rhs_type.get()))
-                    rhs_type = std::make_shared<DataTypeTuple>(rhs_tuple->getElements());
+                    rhs_type = make_intrusive<DataTypeTuple>(rhs_tuple->getElements());
 
                 if (!lhs_type->equals(*rhs_type))
                     throw Exception(ErrorCodes::INCORRECT_DATA,

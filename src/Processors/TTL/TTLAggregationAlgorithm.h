@@ -4,6 +4,7 @@
 #include <Interpreters/Aggregator.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Core/SortDescription.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -20,6 +21,7 @@ public:
         time_t current_time_,
         bool force_,
         const Block & header_,
+        const NamesAndTypesList & part_columns_,
         const MergeTreeData & storage_,
         const StorageMetadataPtr & metadata_snapshot_);
 
@@ -45,9 +47,11 @@ private:
     Columns calculateSortingKey(const Block & block) const;
 
     const Block header;
+    /// The Array members of `Nested` columns that the new part stores: their sizes must match in every row.
+    Names nested_array_columns;
     /// `header` plus the aggregate function arguments that `argument_expressions` calculate from its columns.
     Block aggregator_header;
-    std::vector<std::pair<ExpressionActionsPtr, Names>> argument_expressions;
+    VectorWithMemoryTracking<std::pair<ExpressionActionsPtr, Names>> argument_expressions;
     /// Calculates the sorting key from the columns of the header. Empty if the table has no sorting key.
     ExpressionActionsPtr sorting_key_expression;
     /// The columns of the header the sorting key is calculated from.

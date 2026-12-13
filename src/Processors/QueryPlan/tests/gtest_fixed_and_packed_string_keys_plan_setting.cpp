@@ -39,7 +39,6 @@ Aggregator::Params makeParams(const Names & keys, bool enable_fixed_and_packed_s
         /*max_threads=*/1,
         /*max_block_size=*/65536,
         /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*serialize_string_with_zero_byte=*/false,
         /*enable_packed_string_keys=*/true,
         enable_fixed_and_packed_string_keys);
     params.group_by_two_level_threshold = group_by_two_level_threshold;
@@ -128,12 +127,12 @@ Block makeHeader(const std::vector<std::pair<String, DataTypePtr>> & columns)
 
 DataTypePtr stringType()
 {
-    return std::make_shared<DataTypeString>();
+    return DB::make_intrusive<DataTypeString>();
 }
 
 DataTypePtr uint64Type()
 {
-    return std::make_shared<DataTypeUInt64>();
+    return DB::make_intrusive<DataTypeUInt64>();
 }
 
 /// `UInt64` and `String`: the `keys64_packed_string` method.
@@ -154,11 +153,11 @@ TEST(FixedAndPackedStringKeysPlanSetting, EmittedTowardsCurrentPeersWhenTheMetho
     EXPECT_TRUE(aggregatingStepCarriesSetting(header, {"k", "s"}, true, current_version, /*group_by_two_level_threshold=*/0));
 
     /// The `keys128_packed_string` method: 12 bytes of fixed-width values.
-    const Block wider = makeHeader({{"k", uint64Type()}, {"n", std::make_shared<DataTypeUInt32>()}, {"s", stringType()}});
+    const Block wider = makeHeader({{"k", uint64Type()}, {"n", DB::make_intrusive<DataTypeUInt32>()}, {"s", stringType()}});
     EXPECT_TRUE(aggregatingStepCarriesSetting(wider, {"k", "n", "s"}, true, current_version));
 
     /// The `keys32_packed_string` method: 4 bytes of fixed-width values.
-    const Block narrower = makeHeader({{"n", std::make_shared<DataTypeUInt32>()}, {"s", stringType()}});
+    const Block narrower = makeHeader({{"n", DB::make_intrusive<DataTypeUInt32>()}, {"s", stringType()}});
     EXPECT_TRUE(aggregatingStepCarriesSetting(narrower, {"n", "s"}, true, current_version));
 }
 

@@ -13,7 +13,7 @@
 
  namespace DB {
 
-std::vector<AsyncInsertInfoPtr> scatterAsyncInsertInfoBySelector(DeduplicationInfo::Ptr insert_info, const IColumn::Selector & selector, size_t partition_num);
+std::vector<AsyncInsertInfoPtr> scatterAsyncInsertInfoBySelector(DeduplicationInfo::Ptr insert_info, IColumn::SelectorView selector, size_t partition_num);
 
 class AsyncInsertsTest : public ::testing::TestPartResult
 {};
@@ -84,7 +84,7 @@ std::vector<String> testSelfDeduplicateStrings(std::vector<String> data, std::ve
     {
         column->insert(datum);
     }
-    Block block({ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "a")});
+    Block block({ColumnWithTypeAndName(std::move(column), DB::make_intrusive<DataTypeString>(), "a")});
 
     auto deduplication_info = DeduplicationInfo::create(true);
     deduplication_info->setRootViewID({});
@@ -146,7 +146,7 @@ std::vector<String> testPrewarmDataHashes(std::vector<String> data, std::vector<
     MutableColumnPtr column = DataTypeString().createColumn();
     for (const auto & datum : data)
         column->insert(datum);
-    Block block({ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "a")});
+    Block block({ColumnWithTypeAndName(std::move(column), DB::make_intrusive<DataTypeString>(), "a")});
 
     auto deduplication_info = DeduplicationInfo::create(true);
     deduplication_info->setRootViewID({});
@@ -204,7 +204,7 @@ std::vector<String> testPrewarmFilterToPartition(
     MutableColumnPtr column = DataTypeString().createColumn();
     for (const auto & datum : data)
         column->insert(datum);
-    Block block({ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "a")});
+    Block block({ColumnWithTypeAndName(std::move(column), DB::make_intrusive<DataTypeString>(), "a")});
 
     auto deduplication_info = DeduplicationInfo::create(true);
     deduplication_info->setRootViewID({});
@@ -275,7 +275,7 @@ bool testPrewarmPopulatesCache(
         MutableColumnPtr column = DataTypeString().createColumn();
         for (const auto & datum : data)
             column->insert(datum);
-        Block block({ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "a")});
+        Block block({ColumnWithTypeAndName(std::move(column), DB::make_intrusive<DataTypeString>(), "a")});
 
         auto info = DeduplicationInfo::create(true);
         info->setRootViewID({});
@@ -325,7 +325,7 @@ bool testPrewarmDisabledIsNoop(std::vector<String> data, std::vector<size_t> tok
     MutableColumnPtr column = DataTypeString().createColumn();
     for (const auto & datum : data)
         column->insert(datum);
-    Block block({ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "a")});
+    Block block({ColumnWithTypeAndName(std::move(column), DB::make_intrusive<DataTypeString>(), "a")});
 
     auto info = DeduplicationInfo::create(true);
     info->setRootViewID({});

@@ -199,8 +199,8 @@ public:
                 getName(), arguments[1]->getName());
 
         if (arguments[0]->isNullable() || isNothing(arguments[0]))
-            return makeNullable(std::make_shared<DataTypeString>());
-        return std::make_shared<DataTypeString>();
+            return makeNullable(make_intrusive<DataTypeString>());
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -210,7 +210,7 @@ public:
         {
             ColumnPtr full_column;
             const IColumn * values = nullptr;
-            const NullMap * null_map = nullptr;
+            std::optional<NullMapView> null_map;
 
             [[nodiscard]] bool isNull(size_t row) const { return !values || (null_map && (*null_map)[row]); }
         };
@@ -225,7 +225,7 @@ public:
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(result.values))
             {
                 result.values = &nullable->getNestedColumn();
-                result.null_map = &nullable->getNullMapData();
+                result.null_map = nullable->getNullMapData();
             }
             return result;
         };
@@ -341,7 +341,7 @@ public:
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "First argument of function {} must be a constant string", getName());
 
-        return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -365,7 +365,7 @@ public:
 
         const String setting_name = Poco::toLower(name_column->getValue<String>());
 
-        auto result_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+        auto result_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
 
         String value;
         if (!lookup(setting_name, value))
@@ -449,9 +449,9 @@ public:
         /// validation is delegated to `indexOf`, which throws for a non-array first argument or an
         /// element type incomparable with the array elements.
         if (isNothing(removeNullable(arguments[0].type)))
-            return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+            return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
 
-        return std::make_shared<DataTypeNullable>(index_of->build(arguments)->getResultType());
+        return make_intrusive<DataTypeNullable>(index_of->build(arguments)->getResultType());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

@@ -5,8 +5,11 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/ContextAccess.h>
 #include <Access/EnabledQuota.h>
+#include <Access/User.h>
 #include <Columns/IColumn.h>
+#include <Common/maskURIPassword.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ThreadStatus.h>
@@ -153,6 +156,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     const String & quota_client_address_,
     const String & quota_forwarded_address_,
     std::optional<UInt64> quota_normalized_query_hash_,
+    const String & auth_initial_address_,
     const String & current_database_)
     : query(query_->clone())
     , query_str_with_secrets(query->formatWithSecretsOneLine())
@@ -168,6 +172,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     , quota_client_address(quota_client_address_)
     , quota_forwarded_address(quota_forwarded_address_)
     , quota_normalized_query_hash(quota_normalized_query_hash_)
+    , auth_initial_address(auth_initial_address_)
     , current_database(current_database_)
     , settings(std::make_unique<Settings>(settings_))
     , data_kind(data_kind_)
@@ -220,6 +225,12 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     if (quota_normalized_query_hash)
         siphash.update(*quota_normalized_query_hash);
 
+    if (!auth_initial_address.empty())
+    {
+        siphash.update(auth_initial_address.size());
+        siphash.update(auth_initial_address);
+    }
+
     setting_changes = settings->changes();
     for (auto it = setting_changes.begin(); it != setting_changes.end();)
     {
@@ -254,6 +265,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     quota_client_address = other.quota_client_address;
     quota_forwarded_address = other.quota_forwarded_address;
     quota_normalized_query_hash = other.quota_normalized_query_hash;
+    auth_initial_address = other.auth_initial_address;
     current_database = other.current_database;
     settings = std::make_unique<Settings>(*other.settings);
     data_kind = other.data_kind;
@@ -280,6 +292,7 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         quota_client_address = other.quota_client_address;
         quota_forwarded_address = other.quota_forwarded_address;
         quota_normalized_query_hash = other.quota_normalized_query_hash;
+        auth_initial_address = other.auth_initial_address;
         current_database = other.current_database;
         settings = std::make_unique<Settings>(*other.settings);
         data_kind = other.data_kind;
@@ -590,6 +603,20 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     /// snapshot here, and the later flush - which does refresh the metadata - would reject the parsed block.
     table->updateExternalDynamicMetadataIfExists(query_context);
     const auto metadata_snapshot = table->getInMemoryMetadataPtr(query_context, false);
+
+    /// The sink, and with it the access check the storage itself performs, is created later in a
+    /// background flush: by then the query has already returned success to the user (with
+    /// `wait_for_async_insert = 0`) and the user's privileges may have changed. So the check is done here,
+    /// before the columns are expanded, as on the synchronous path (`InterpreterInsertQuery::execute`).
+    bool storage_insert_access_checked
+        = InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
+            insert_query,
+            table,
+            metadata_snapshot,
+            query_context,
+            /* check_insert_grant */ true,
+            insert_context->getSettingsRef()[Setting::insert_allow_materialized_columns]);
+
     auto sample_block = InterpreterInsertQuery::getSampleBlock(
         insert_query,
         table,
@@ -616,11 +643,16 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     /// InterpreterInsertQuery::getTable() -> ITableFunction::execute().
     if (insert_query.table_id)
     {
-        query_context->checkAccess(AccessType::INSERT, insert_query.table_id, sample_block.getNames());
+        Names column_names = sample_block.getNames();
+        query_context->checkAccess(AccessType::INSERT, insert_query.table_id, column_names);
         /// The sink, and with it the access check the storage itself performs, is created later in a
         /// background flush: by then the query has already returned success to the user (with
         /// `wait_for_async_insert = 0`) and the user's privileges may have changed.
-        table->checkInsertIsAllowed(query_context);
+        if (!storage_insert_access_checked)
+            table->checkInsertIsAllowed(query_context);
+        /// The query log row of this INSERT is written before the data is flushed, so the inserted table and its
+        /// columns are recorded here. The flush is logged as a query of its own.
+        query_context->getQueryContext()->addQueryAccessInfo(table->getStorageID(), column_names);
     }
 
     insert_query.columns = make_intrusive<ASTExpressionList>();
@@ -806,6 +838,12 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
             quota_normalized_query_hash = query_context->getNormalizedQueryHash();
     }
 
+    /// Kept for a user restricted to specific hosts, whose initial address a remote shard checks during the INSERT.
+    String auth_initial_address;
+    if (const auto user = query_context->getAccess()->tryGetUser();
+        user && !user->allowed_client_hosts.containsAnyHost() && client_info.initial_address)
+        auth_initial_address = client_info.initial_address->host().toString();
+
     InsertQuery key{
         query,
         query_context->getUserID(),
@@ -822,6 +860,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         quota_client_address,
         quota_forwarded_address,
         quota_normalized_query_hash,
+        auth_initial_address,
         query_context->getCurrentDatabase()};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
@@ -1316,9 +1355,10 @@ void convertBlockToHeader(Block & block, const Block & header, const ContextPtr 
 
 String serializeQuery(const IAST & query, size_t max_length)
 {
-    return query.hasSecretParts()
-        ? query.formatForLogging(max_length)
-        : wipeSensitiveDataAndCutToLength(query.formatWithSecretsOneLine(), max_length, true);
+    /// As `executeQuery` logs it: credentials anywhere in the text are hidden before it is cut.
+    String text = query.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
 }
@@ -1422,6 +1462,8 @@ try
         insert_context->setCurrentAddress(Poco::Net::SocketAddress(key.quota_client_address, 0));
     if (!key.quota_forwarded_address.empty())
         insert_context->setForwardedFor(key.quota_forwarded_address);
+    if (!key.auth_initial_address.empty())
+        insert_context->setInitialAddress(Poco::Net::SocketAddress(key.auth_initial_address, 0));
 
     /// `setCurrentDatabaseUnchecked` also writes the `database` setting, so it must precede `setSettings`.
     if (!key.current_database.empty())
