@@ -706,7 +706,7 @@ bool applyTrivialCountIfPossible(
 
     auto block_with_count = std::make_shared<const Block>(Block{
         {createSingleCountStateColumn(aggregate_function, num_rows.value()),
-         std::make_shared<DataTypeAggregateFunction>(aggregate_function, aggregate_function->getArgumentTypes(), Array{}),
+         make_intrusive<DataTypeAggregateFunction>(aggregate_function, aggregate_function->getArgumentTypes(), Array{}),
          trivial_count_column_name}});
 
     auto source = std::make_shared<SourceFromSingleChunk>(block_with_count);
@@ -791,7 +791,7 @@ bool applyTrivialCountWithSparsityFilterIfPossible(
 
     auto block_with_count = std::make_shared<const Block>(Block{
         {createSingleCountStateColumn(aggregate_function, num_rows),
-         std::make_shared<DataTypeAggregateFunction>(aggregate_function, aggregate_function->getArgumentTypes(), Array{}),
+         make_intrusive<DataTypeAggregateFunction>(aggregate_function, aggregate_function->getArgumentTypes(), Array{}),
          trivial_count_column_name}});
 
     auto source = std::make_shared<SourceFromSingleChunk>(block_with_count);
@@ -938,7 +938,7 @@ bool applyTrivialMinMaxIfPossible(
 
         block.insert({
             column,
-            std::make_shared<DataTypeAggregateFunction>(function, function->getArgumentTypes(), function->getParameters()),
+            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), function->getParameters()),
             column_name});
     }
 
@@ -1402,7 +1402,7 @@ UInt64 mainQueryNodeBlockSizeByLimit(const SelectQueryInfo & select_query_info)
     if (main_query_node.hasLimit())
     {
         const auto & limit_node = main_query_node.getLimit()->as<ConstantNode &>();
-        ColumnPtr limit_uint = convertColumnToTypeOrNull(*limit_node.getColumn(), limit_node.getResultType(), std::make_shared<DataTypeUInt64>());
+        ColumnPtr limit_uint = convertColumnToTypeOrNull(*limit_node.getColumn(), limit_node.getResultType(), make_intrusive<DataTypeUInt64>());
 
         // Negative LIMIT, skip optimization
         if (!limit_uint)
@@ -1415,7 +1415,7 @@ UInt64 mainQueryNodeBlockSizeByLimit(const SelectQueryInfo & select_query_info)
     if (main_query_node.hasOffset())
     {
         const auto & offset_node = main_query_node.getOffset()->as<ConstantNode &>();
-        ColumnPtr offset_uint = convertColumnToTypeOrNull(*offset_node.getColumn(), offset_node.getResultType(), std::make_shared<DataTypeUInt64>());
+        ColumnPtr offset_uint = convertColumnToTypeOrNull(*offset_node.getColumn(), offset_node.getResultType(), make_intrusive<DataTypeUInt64>());
 
         // Negative OFFSET, skip optimization
         if (!offset_uint)
@@ -1701,7 +1701,7 @@ void pushOrderByIntoView(
     /// too few rows. Negative LIMIT values are rejected for the same reason
     /// (they are not representable as a plain `UInt64`).
     const auto * limit_node = outer->getLimit()->as<ConstantNode>();
-    if (!limit_node || !convertColumnToTypeOrNull(*limit_node->getColumn(), limit_node->getResultType(), std::make_shared<DataTypeUInt64>()))
+    if (!limit_node || !convertColumnToTypeOrNull(*limit_node->getColumn(), limit_node->getResultType(), make_intrusive<DataTypeUInt64>()))
         return;
 
     /// Validate ORDER BY: must be simple columns from this view, and must not

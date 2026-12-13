@@ -856,18 +856,18 @@ NO_INLINE ColumnPtr executeDecimalPairToInteger(
     if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeDecimal<RightDataType>)
     {
         DecimalResultDataType result_type = decimalResultType<is_multiply, is_division>(left, right);
-        type_res = std::make_shared<DecimalResultDataType>(result_type.getPrecision(), result_type.getScale());
+        type_res = make_intrusive<DecimalResultDataType>(result_type.getPrecision(), result_type.getScale());
     }
     else if constexpr (IsDataTypeDecimal<LeftDataType>)
-        type_res = std::make_shared<LeftDataType>(left.getPrecision(), left.getScale());
+        type_res = make_intrusive<LeftDataType>(left.getPrecision(), left.getScale());
     else
-        type_res = std::make_shared<RightDataType>(right.getPrecision(), right.getScale());
+        type_res = make_intrusive<RightDataType>(right.getPrecision(), right.getScale());
 
     auto res = executeDecimalPair<is_multiply, is_division, LeftDataType, RightDataType, DecimalResultDataType>(
         kernels, mixed_loops, arguments, left, right, check_overflow, check_right_vector, right_nullmap);
 
     auto col = ColumnWithTypeAndName(res, type_res, name);
-    return castColumn(col, std::make_shared<ResultDataType>());
+    return castColumn(col, make_intrusive<ResultDataType>());
 }
 
 #if USE_EMBEDDED_COMPILER
@@ -2307,7 +2307,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
 
         /// Change interval argument type to its representation
         if (WhichDataType(arguments[1].type).isInterval())
-            arguments[1].type = std::make_shared<DataTypeNumber<DataTypeInterval::FieldType>>();
+            arguments[1].type = make_intrusive<DataTypeNumber<DataTypeInterval::FieldType>>();
 
         return arguments;
     }
@@ -2769,8 +2769,8 @@ public:
             || (isIPv4(arguments[1]) && isInteger(arguments[0])))
         {
             DataTypes new_arguments {
-                    isIPv4(arguments[0]) ? std::make_shared<DataTypeUInt32>() : arguments[0],
-                    isIPv4(arguments[1]) ? std::make_shared<DataTypeUInt32>() : arguments[1],
+                    isIPv4(arguments[0]) ? make_intrusive<DataTypeUInt32>() : arguments[0],
+                    isIPv4(arguments[1]) ? make_intrusive<DataTypeUInt32>() : arguments[1],
             };
 
             return getReturnTypeImplStatic2(new_arguments, context_);
@@ -2781,8 +2781,8 @@ public:
             || (isIPv6(arguments[1]) && isInteger(arguments[0])))
         {
             DataTypes new_arguments {
-                    isIPv6(arguments[0]) ? std::make_shared<DataTypeUInt128>() : arguments[0],
-                    isIPv6(arguments[1]) ? std::make_shared<DataTypeUInt128>() : arguments[1],
+                    isIPv6(arguments[0]) ? make_intrusive<DataTypeUInt128>() : arguments[0],
+                    isIPv6(arguments[1]) ? make_intrusive<DataTypeUInt128>() : arguments[1],
             };
 
             return getReturnTypeImplStatic2(new_arguments, context_);
@@ -2797,7 +2797,7 @@ public:
                         static_cast<const DataTypeArray &>(*arguments[0]).getNestedType(),
                         static_cast<const DataTypeArray &>(*arguments[1]).getNestedType(),
                 };
-                return std::make_shared<DataTypeArray>(getReturnTypeImplStatic(new_arguments, context_));
+                return make_intrusive<DataTypeArray>(getReturnTypeImplStatic(new_arguments, context_));
             }
         }
 
@@ -2816,7 +2816,7 @@ public:
                 const auto *rhs = checkAndGetDataType<DataTypeDateTime64>(arguments[1].get());
                 scale_rhs = rhs->getScale();
             }
-            return std::make_shared<DataTypeDecimal64>(DecimalUtils::max_precision<DateTime64>, std::max(scale_lhs, scale_rhs));
+            return make_intrusive<DataTypeDecimal64>(static_cast<UInt32>(DecimalUtils::max_precision<DateTime64>), std::max(scale_lhs, scale_rhs));
         }
         else if (isTime64Subtraction(arguments[0], arguments[1])) /// Special case when the function is minus, both arguments are Time64.
         {
@@ -2832,7 +2832,7 @@ public:
                 const auto *rhs = checkAndGetDataType<DataTypeTime64>(arguments[1].get());
                 scale_rhs = rhs->getScale();
             }
-            return std::make_shared<DataTypeDecimal64>(DecimalUtils::max_precision<Time64>, std::max(scale_lhs, scale_rhs));
+            return make_intrusive<DataTypeDecimal64>(static_cast<UInt32>(DecimalUtils::max_precision<Time64>), std::max(scale_lhs, scale_rhs));
         }
         else if (isDateAndTimeAddition(arguments[0], arguments[1])) /// Special case when the function is plus, one argument is Date/Date32 and the other is Time/Time64.
         {
@@ -2845,21 +2845,21 @@ public:
 
             if (date_which.isDate() && time_which.isTime())
             {
-                return std::make_shared<DataTypeDateTime>();
+                return make_intrusive<DataTypeDateTime>();
             }
             else if (date_which.isDate() && time_which.isTime64())
             {
                 const auto * t64 = checkAndGetDataType<DataTypeTime64>(time_type.get());
-                return std::make_shared<DataTypeDateTime64>(t64->getScale());
+                return make_intrusive<DataTypeDateTime64>(t64->getScale());
             }
             else if (date_which.isDate32() && time_which.isTime())
             {
-                return std::make_shared<DataTypeDateTime64>(0);
+                return make_intrusive<DataTypeDateTime64>(0);
             }
             else if (date_which.isDate32() && time_which.isTime64())
             {
                 const auto * t64 = checkAndGetDataType<DataTypeTime64>(time_type.get());
-                return std::make_shared<DataTypeDateTime64>(t64->getScale());
+                return make_intrusive<DataTypeDateTime64>(t64->getScale());
             }
             else
             {
@@ -2911,12 +2911,12 @@ public:
                         scale = std::max(scale, t64->getScale());
                     }
 
-                    return std::make_shared<DataTypeDateTime64>(scale, timezone);
+                    return make_intrusive<DataTypeDateTime64>(scale, timezone);
                 }
                 else
                 {
                     /// Return regular DateTime for standard precision
-                    return std::make_shared<DataTypeDateTime>(timezone);
+                    return make_intrusive<DataTypeDateTime>(timezone);
                 }
             }
         }
@@ -2929,7 +2929,7 @@ public:
                         static_cast<const DataTypeArray &>(*arguments[0]).getNestedType(),
                         arguments[1],
                 };
-                return std::make_shared<DataTypeArray>(getReturnTypeImplStatic(new_arguments, context_));
+                return make_intrusive<DataTypeArray>(getReturnTypeImplStatic(new_arguments, context_));
             }
             if (isNumber(arguments[0]) && isArray(arguments[1]))
             {
@@ -2937,7 +2937,7 @@ public:
                         arguments[0],
                         static_cast<const DataTypeArray &>(*arguments[1]).getNestedType(),
                 };
-                return std::make_shared<DataTypeArray>(getReturnTypeImplStatic(new_arguments, context_));
+                return make_intrusive<DataTypeArray>(getReturnTypeImplStatic(new_arguments, context_));
             }
         }
 
@@ -2959,7 +2959,7 @@ public:
                 std::swap(new_arguments[0], new_arguments[1]);
 
             /// Change interval argument to its representation
-            new_arguments[1].type = std::make_shared<DataTypeNumber<DataTypeInterval::FieldType>>();
+            new_arguments[1].type = make_intrusive<DataTypeNumber<DataTypeInterval::FieldType>>();
 
             auto function = function_builder->build(new_arguments);
             return function->getResultType();
@@ -3041,9 +3041,9 @@ public:
                         if (left.getN() == right.getN())
                         {
                             if constexpr (is_bit_hamming_distance)
-                                type_res = std::make_shared<DataTypeUInt16>();
+                                type_res = make_intrusive<DataTypeUInt16>();
                             else
-                                type_res = std::make_shared<LeftDataType>(left.getN());
+                                type_res = make_intrusive<LeftDataType>(left.getN());
                             return true;
                         }
                     }
@@ -3052,15 +3052,15 @@ public:
                 if constexpr (
                     is_bit_hamming_distance
                     && std::is_same_v<DataTypeString, LeftDataType> && std::is_same_v<DataTypeString, RightDataType>)
-                    type_res = std::make_shared<DataTypeUInt64>();
+                    type_res = make_intrusive<DataTypeUInt64>();
                 else if constexpr (!Op<LeftDataType, RightDataType>::allow_string_integer)
                     return false;
                 else if constexpr (!IsIntegral<RightDataType>)
                     return false;
                 else if constexpr (std::is_same_v<DataTypeFixedString, LeftDataType>)
-                    type_res = std::make_shared<LeftDataType>(left.getN());
+                    type_res = make_intrusive<LeftDataType>(left.getN());
                 else
-                    type_res = std::make_shared<DataTypeString>();
+                    type_res = make_intrusive<DataTypeString>();
                 return true;
             }
             else if constexpr (std::is_same_v<LeftDataType, DataTypeInterval> || std::is_same_v<RightDataType, DataTypeInterval>)
@@ -3072,7 +3072,7 @@ public:
                     {
                         if (left.getKind() == right.getKind())
                         {
-                            type_res = std::make_shared<LeftDataType>(left.getKind());
+                            type_res = make_intrusive<LeftDataType>(left.getKind());
                             return true;
                         }
                     }
@@ -3093,7 +3093,7 @@ public:
                 if constexpr (!std::is_same_v<ResultDataType, InvalidType>)
                 {
                     if constexpr (is_int_div || is_int_div_or_zero)
-                        type_res = std::make_shared<ResultDataType>();
+                        type_res = make_intrusive<ResultDataType>();
                     else if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeDecimal<RightDataType>)
                     {
                         if constexpr (is_division)
@@ -3112,20 +3112,20 @@ public:
                             }
                         }
                         ResultDataType result_type = decimalResultType<is_multiply, is_division>(left, right);
-                        type_res = std::make_shared<ResultDataType>(result_type.getPrecision(), result_type.getScale());
+                        type_res = make_intrusive<ResultDataType>(result_type.getPrecision(), result_type.getScale());
                     }
                     else if constexpr (((IsDataTypeDecimal<LeftDataType> && IsFloatingPoint<RightDataType>) ||
                         (IsDataTypeDecimal<RightDataType> && IsFloatingPoint<LeftDataType>)))
                     {
-                        type_res = std::make_shared<DataTypeFloat64>();
+                        type_res = make_intrusive<DataTypeFloat64>();
                     }
                     else if constexpr (IsDataTypeDecimal<LeftDataType>)
                     {
-                        type_res = std::make_shared<LeftDataType>(left.getPrecision(), left.getScale());
+                        type_res = make_intrusive<LeftDataType>(left.getPrecision(), left.getScale());
                     }
                     else if constexpr (IsDataTypeDecimal<RightDataType>)
                     {
-                        type_res = std::make_shared<RightDataType>(right.getPrecision(), right.getScale());
+                        type_res = make_intrusive<RightDataType>(right.getPrecision(), right.getScale());
                     }
                     else if constexpr (std::is_same_v<ResultDataType, DataTypeDateTime>)
                     {
@@ -3138,14 +3138,14 @@ public:
                             tz = &right;
                         if constexpr (std::is_same_v<LeftDataType, DataTypeDateTime>)
                             tz = &left;
-                        type_res = std::make_shared<ResultDataType>(*tz);
+                        type_res = make_intrusive<ResultDataType>(*tz);
                     }
                     else if constexpr (std::is_same_v<ResultDataType, DataTypeTime>)
                     {
-                        type_res = std::make_shared<DataTypeTime>();
+                        type_res = make_intrusive<DataTypeTime>();
                     }
                     else
-                        type_res = std::make_shared<ResultDataType>();
+                        type_res = make_intrusive<ResultDataType>();
                     return true;
                 }
             }
@@ -3810,7 +3810,7 @@ template <typename LeftColumnType, typename A, typename B>
         }
         else if constexpr (plan.kind == NumericPairPlan::Kind::KernelsOverFloat64)
         {
-            const auto converted_type = std::make_shared<DataTypeFloat64>();
+            const auto converted_type = make_intrusive<DataTypeFloat64>();
             return executeNumericKernels(
                 *plan.kernels, *castColumn(arguments[0], converted_type), *castColumn(arguments[1], converted_type), right_nullmap, result_nullmap);
         }
@@ -4171,13 +4171,13 @@ template <typename LeftColumnType, typename A, typename B>
         {
             ColumnsWithTypeAndName new_arguments {
                 {
-                    isIPv4(arguments[0].type) ? castColumn(arguments[0], std::make_shared<DataTypeUInt32>()) : arguments[0].column,
-                    isIPv4(arguments[0].type) ? std::make_shared<DataTypeUInt32>() : arguments[0].type,
+                    isIPv4(arguments[0].type) ? castColumn(arguments[0], make_intrusive<DataTypeUInt32>()) : arguments[0].column,
+                    isIPv4(arguments[0].type) ? make_intrusive<DataTypeUInt32>() : arguments[0].type,
                     arguments[0].name,
                 },
                 {
-                    isIPv4(arguments[1].type) ? castColumn(arguments[1], std::make_shared<DataTypeUInt32>()) : arguments[1].column,
-                    isIPv4(arguments[1].type) ? std::make_shared<DataTypeUInt32>() : arguments[1].type,
+                    isIPv4(arguments[1].type) ? castColumn(arguments[1], make_intrusive<DataTypeUInt32>()) : arguments[1].column,
+                    isIPv4(arguments[1].type) ? make_intrusive<DataTypeUInt32>() : arguments[1].type,
                     arguments[1].name
                 }
             };
@@ -4190,13 +4190,13 @@ template <typename LeftColumnType, typename A, typename B>
         {
             ColumnsWithTypeAndName new_arguments {
                 {
-                    isIPv6(arguments[0].type) ? castColumn(arguments[0], std::make_shared<DataTypeUInt128>()) : arguments[0].column,
-                    isIPv6(arguments[0].type) ? std::make_shared<DataTypeUInt128>() : arguments[0].type,
+                    isIPv6(arguments[0].type) ? castColumn(arguments[0], make_intrusive<DataTypeUInt128>()) : arguments[0].column,
+                    isIPv6(arguments[0].type) ? make_intrusive<DataTypeUInt128>() : arguments[0].type,
                     arguments[0].name,
                 },
                 {
-                    isIPv6(arguments[1].type) ? castColumn(arguments[1], std::make_shared<DataTypeUInt128>()) : arguments[1].column,
-                    isIPv6(arguments[1].type) ? std::make_shared<DataTypeUInt128>() : arguments[1].type,
+                    isIPv6(arguments[1].type) ? castColumn(arguments[1], make_intrusive<DataTypeUInt128>()) : arguments[1].column,
+                    isIPv6(arguments[1].type) ? make_intrusive<DataTypeUInt128>() : arguments[1].type,
                     arguments[1].name
                 }
             };
@@ -4218,7 +4218,7 @@ template <typename LeftColumnType, typename A, typename B>
 
             if ((left_which.isDecimal() && right_which.isFloat()) || (left_which.isFloat() && right_which.isDecimal()))
             {
-                const auto float64_type = std::make_shared<DataTypeFloat64>();
+                const auto float64_type = make_intrusive<DataTypeFloat64>();
                 ColumnsWithTypeAndName new_arguments
                 {
                     {castColumn(arguments[0], float64_type), float64_type, arguments[0].name},
@@ -4943,9 +4943,9 @@ public:
     static DataTypePtr getArithmeticType(const DataTypePtr & type)
     {
         if (isIPv4(type))
-            return std::make_shared<DataTypeUInt32>();
+            return make_intrusive<DataTypeUInt32>();
         if (isIPv6(type))
-            return std::make_shared<DataTypeUInt128>();
+            return make_intrusive<DataTypeUInt128>();
         return type;
     }
 
@@ -4957,8 +4957,8 @@ public:
         if (!is_ipv4 && field.getType() != Field::Types::IPv6)
             return field;
 
-        const DataTypePtr from = is_ipv4 ? DataTypePtr(std::make_shared<DataTypeIPv4>()) : std::make_shared<DataTypeIPv6>();
-        const DataTypePtr to = is_ipv4 ? DataTypePtr(std::make_shared<DataTypeUInt32>()) : std::make_shared<DataTypeUInt128>();
+        const DataTypePtr from = is_ipv4 ? DataTypePtr(make_intrusive<DataTypeIPv4>()) : make_intrusive<DataTypeIPv6>();
+        const DataTypePtr to = is_ipv4 ? DataTypePtr(make_intrusive<DataTypeUInt32>()) : make_intrusive<DataTypeUInt128>();
         const ColumnWithTypeAndName argument{from->createColumnConst(1, field), from, ""};
         return (*castColumn(argument, to))[0];
     }

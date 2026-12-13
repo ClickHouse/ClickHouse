@@ -140,8 +140,8 @@ def trace(executable, args, env=None, cwd=None, on_started=None):
     base = None
     with open(f"/proc/{pid}/maps") as maps:
         for line in maps:
-            parts = line.split()
-            if len(parts) >= 6 and parts[5] == real_path and int(parts[2], 16) == 0:
+            parts = line.rstrip("\n").split(maxsplit=5)
+            if len(parts) == 6 and parts[5] == real_path and int(parts[2], 16) == 0:
                 base = int(parts[0].split("-")[0], 16) - (loads[0][0] & ~0xFFF)
                 break
     if base is None:
