@@ -253,14 +253,16 @@ ALTER TABLE tal15 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBID
 SELECT 'viewIfPermitted policy after a refused drop', arraySort(groupArray(id)) FROM al15 SETTINGS enable_parallel_replicas = 0;
 
 -- a parameterized view qualifies the names of the target with its own name
-CREATE TABLE tal16 (id UInt32, tenant UInt32, misc UInt32) ENGINE = MergeTree ORDER BY id;
-INSERT INTO tal16 VALUES (1, 1, 0), (2, 2, 0), (3, 1, 0);
+CREATE TABLE tal16 (id UInt32, tenant UInt32, misc UInt32, flag UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tal16 VALUES (1, 1, 0, 1), (2, 2, 0, 1), (3, 1, 0, 1);
 CREATE VIEW pv16 AS SELECT * FROM $DB.tal16 WHERE id >= {n:UInt32};
 CREATE TABLE al16 ENGINE = Alias(tal16);
 CREATE ROW POLICY pal16 ON $DB.al16 FOR SELECT USING id IN (SELECT id FROM pv16(n = 2) WHERE pv16.tenant = 1)
-    AND id IN (SELECT id FROM $DB.pv16(n = 1) WHERE $DB.pv16.misc = 0) TO CURRENT_USER;
+    AND id IN (SELECT id FROM $DB.pv16(n = 1) WHERE $DB.pv16.misc = 0)
+    AND id IN (SELECT id FROM pv16(n = 1) WHERE $DB.pv16.flag = 1) TO CURRENT_USER;
 ALTER TABLE tal16 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE tal16 DROP COLUMN misc; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE tal16 DROP COLUMN flag; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 SELECT 'parameterized view policy after refused drops', arraySort(groupArray(id)) FROM al16 SETTINGS enable_parallel_replicas = 0;
 
 -- a SQL function can read the target in a subquery inside a subquery over another table
