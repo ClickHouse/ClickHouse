@@ -320,6 +320,37 @@ def test_reinsert_after_concurrent_delete(started_cluster):
 
     check_tables_are_synchronized(instance, table_name)
 
+    # Every change of a transaction gets the LSN of its commit record as `_version`.
+    conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+        auto_commit=False,
+    )
+    cursor = conn.cursor()
+    cursor.execute(f"INSERT INTO {table_name} VALUES (2, 2), (3, 3)")
+    cursor.execute("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint")
+    before_commit = cursor.fetchone()[0]
+    conn.commit()
+    cursor.execute("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint")
+    after_commit = cursor.fetchone()[0]
+    conn.close()
+
+    check_tables_are_synchronized(instance, table_name)
+    versions = dict(
+        tuple(map(int, line.split("\t")))
+        for line in instance.query(
+            f"SELECT key, _version FROM test_database.{table_name}"
+        ).splitlines()
+    )
+    assert versions[2] == versions[3], versions
+    assert before_commit <= versions[2] < after_commit, (
+        before_commit,
+        after_commit,
+        versions,
+    )
+    assert versions[1] < versions[2], versions
+
 
 def test_abrupt_connection_loss_while_heavy_replication(started_cluster):
     def transaction(thread_id):
