@@ -223,7 +223,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         if (readers_of_part)
         {
             auto [reader_it, first_task] = readers_of_part->readers.try_emplace(index_and_condition.index->index.name);
-            /// The first task found no file of the index.
+            /// Empty on the first task: `filterMarksUsingIndex` creates the reader in it, or leaves it empty if the part
+            /// has no file of the index, which tells the later tasks to skip the index.
             if (!first_task && !reader_it->second)
                 continue;
             kept_reader = &reader_it->second;
@@ -1033,7 +1034,8 @@ bool MergeTreeIndexReadResult::canSkipMark(size_t mark, const MergeTreeIndexGran
             if (skip_result.for_task)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Mark {} is outside the marks [{}, {}) the skip indexes of a task were evaluated over",
                     mark, skip_result.first_mark, skip_result.first_mark + skip_result.granules_selected.size());
-            /// A mark outside the ranges of a part was not selected, as one within them.
+            /// The result of a part covers only the span of its ranges: a mark outside it is not in the ranges at all
+            /// (the primary key dropped it), so it is skipped, like a mark the indexes did not select.
             return true;
         }
 
