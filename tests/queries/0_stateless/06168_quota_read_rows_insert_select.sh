@@ -72,10 +72,10 @@ report "system.one with a subquery" 1
 refresh
 report "refresh" 1
 
-# Not charged: a read of only `system.one`, and an insert without a SELECT.
+# Not charged: a read of only `system.one` (by the SELECT or by the RETURNING query), and an insert without a SELECT.
 not_charged()
 {
-    run_as_user "$2"
+    run_as_user "$2" > /dev/null
     read -r read_rows written_rows <<< "$(usage)"
     echo -e "$1\t$(( read_rows == prev_read ))\t$(( written_rows - prev_written == 1 ))"
     prev_read=${read_rows}
@@ -83,6 +83,7 @@ not_charged()
 }
 not_charged "exempt system.one" "INSERT INTO ${db}.dst SELECT dummy FROM system.one"
 not_charged "VALUES" "INSERT INTO ${db}.dst VALUES (1)"
+not_charged "exempt RETURNING" "INSERT INTO ${db}.dst RETURNING (SELECT dummy FROM system.one) VALUES (1)"
 
 echo "-- exhausted quota"
 ${CLICKHOUSE_CLIENT} -q "DROP QUOTA ${Q}"
@@ -91,6 +92,14 @@ run_as_user "SELECT countIf(n % 7 = 3) FROM ${db}.src"
 run_as_user "SELECT countIf(n % 7 = 3) FROM ${db}.src" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 run_as_user "INSERT INTO ${db}.dst SELECT n FROM ${db}.src" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 run_as_user "INSERT INTO ${db}.dst RETURNING (SELECT countIf(n % 7 = 3) FROM ${db}.src) VALUES (1)" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
+refresh 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
+
+# Under a quota keyed by normalized_query_hash, the reads of a refresh and of a POPULATE land in the bucket of their own query.
+echo "-- KEYED BY normalized_query_hash"
+${CLICKHOUSE_CLIENT} -q "DROP QUOTA ${Q}"
+${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} KEYED BY normalized_query_hash FOR INTERVAL 100 year MAX read_rows = 150 TO ${U}"
+refresh
+run_as_user "CREATE MATERIALIZED VIEW ${db}.mv2 ENGINE = Memory POPULATE AS SELECT n FROM ${db}.src" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED" || echo "POPULATE allowed"
 refresh 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 
 cleanup
