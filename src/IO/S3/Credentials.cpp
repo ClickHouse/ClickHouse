@@ -8,6 +8,7 @@
 #include <Common/NoDumpAllocator.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/EnumReflection.h>
+#include <base/clickhouseGetEnv.h>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <Server/CloudPlacementInfo.h>
@@ -414,11 +415,11 @@ Aws::String AWSEC2MetadataClient::getCurrentRegion() const
 static String getAWSMetadataEndpoint()
 {
     auto logger = getLogger("AWSEC2InstanceProfileConfigLoader");
-    const char * endpoint_env = std::getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT"); // NOLINT(concurrency-mt-unsafe)
+    const char * endpoint_env = clickhouseGetEnv("AWS_EC2_METADATA_SERVICE_ENDPOINT");
     String ec2_metadata_service_endpoint = endpoint_env ? endpoint_env : "";
     if (ec2_metadata_service_endpoint.empty())
     {
-        const char * mode_env = std::getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE"); // NOLINT(concurrency-mt-unsafe)
+        const char * mode_env = clickhouseGetEnv("AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE");
         String ec2_metadata_service_endpoint_mode = mode_env ? mode_env : "";
         if (ec2_metadata_service_endpoint_mode.empty())
         {
