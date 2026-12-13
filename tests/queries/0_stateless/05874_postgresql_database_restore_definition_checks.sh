@@ -94,12 +94,31 @@ make_backup other "PostgreSQL(${NC_OTHER})"
 make_backup override "PostgreSQL(${NC}, host = '127.0.0.2')"
 make_backup plain "PostgreSQL(${NC}, schema = 'public')"
 
+# The hosts of `ON CLUSTER` cannot know which keys the collection stores, so an override of any key, also with the `SETTINGS` of
+# the engine, needs `SHOW NAMED COLLECTIONS SECRETS` there. The user has it for the `ON CLUSTER` restores of the definitions that
+# the user may restore otherwise.
+function grant_secrets()
+{
+    ${CLICKHOUSE_CLIENT} --query "GRANT SHOW NAMED COLLECTIONS SECRETS ON ${NC} TO ${USER}"
+}
+
+function revoke_secrets()
+{
+    ${CLICKHOUSE_CLIENT} --query "REVOKE SHOW NAMED COLLECTIONS SECRETS ON ${NC} FROM ${USER}"
+}
+
 echo "--- the user's constraints, the access to the named collection and the override of its keys, also ON CLUSTER"
-for name in settings other override; do
+restore_error settings ""
+grant_secrets
+restore_error settings "ON CLUSTER test_shard_localhost"
+revoke_secrets
+exists settings
+for name in other override; do
     restore_error "${name}" ""
     restore_error "${name}" "ON CLUSTER test_shard_localhost"
     exists "${name}"
 done
+grant_secrets
 ${CLICKHOUSE_CLIENT} --user "${USER}" --query "
     RESTORE DATABASE ${DB}_plain ON CLUSTER test_shard_localhost FROM $(backup_of plain) FORMAT Null"
 engine_arguments_of plain

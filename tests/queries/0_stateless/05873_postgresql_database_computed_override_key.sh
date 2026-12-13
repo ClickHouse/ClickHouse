@@ -57,12 +57,16 @@ ${CLICKHOUSE_CLIENT} --query "ATTACH DATABASE ${DB}_local"
 engine_arguments_of local
 
 echo "--- the workers of ON CLUSTER get the key that was checked"
+# The workers cannot know which keys the collection stores, so an override of any key needs `SHOW NAMED COLLECTIONS SECRETS`
+# with `ON CLUSTER`. The user has it only here: below, the key that is computed for the user needs it.
+${CLICKHOUSE_CLIENT} --query "GRANT SHOW NAMED COLLECTIONS SECRETS ON ${NC} TO ${USER}"
 ${CLICKHOUSE_CLIENT} --user "${USER}" --query "
     CREATE DATABASE ${DB}_cluster ON CLUSTER test_shard_localhost ENGINE = PostgreSQL(${NC}, ${KEY} = '127.0.0.2')" > /dev/null
 engine_arguments_of cluster
 ${CLICKHOUSE_CLIENT} --user "${USER}" --query "
     ATTACH DATABASE ${DB}_cluster_attach ON CLUSTER test_shard_localhost ENGINE = PostgreSQL(${NC}, ${KEY} = '127.0.0.2')" > /dev/null
 engine_arguments_of cluster_attach
+${CLICKHOUSE_CLIENT} --query "REVOKE SHOW NAMED COLLECTIONS SECRETS ON ${NC} FROM ${USER}"
 
 echo "--- a key that is computed to a key the user may not override is rejected"
 ${CLICKHOUSE_CLIENT} --user "${USER}" --query "
