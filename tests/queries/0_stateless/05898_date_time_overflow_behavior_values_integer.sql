@@ -226,3 +226,14 @@ INSERT INTO t_null_hint VALUES (
     tuple(CAST(NULL AS Nullable(DateTime64(3))), toDateTime64('2020-01-02 00:00:00', 3, 'UTC')));
 SELECT toInt32(a.1), b, m, n, d, dynamicType(d.y) FROM t_null_hint;
 DROP TABLE t_null_hint;
+
+-- A NULL element of `Dynamic` stays NULL (its default), so the other elements keep their source type.
+SET input_format_values_deduce_templates_of_expressions = 0;
+SET input_format_null_as_default = 1;
+DROP TABLE IF EXISTS t_null_dynamic;
+CREATE TABLE t_null_dynamic (a Array(Dynamic), m Map(String, Dynamic)) ENGINE = Memory;
+INSERT INTO t_null_dynamic VALUES (
+    [CAST(NULL AS Nullable(DateTime64(3))), toDateTime64('2020-01-02 00:00:00', 3, 'UTC')],
+    map('a', CAST(NULL AS Nullable(DateTime64(3))), 'b', toDateTime64('2020-01-02 00:00:00', 3, 'UTC')));
+SELECT dynamicType(a[2]), a[2], dynamicType(m['b']), m['b'] FROM t_null_dynamic;
+DROP TABLE t_null_dynamic;

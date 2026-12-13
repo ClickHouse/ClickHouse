@@ -447,9 +447,19 @@ namespace
             if (element.value.isNull() && !element.type->isNullable())
             {
                 element.value = element.type->getDefault();
-                /// The element is already a value of its target type.
-                hints.push_back(element.type);
-                hints_changed = true;
+                if (element.value.isNull())
+                {
+                    /// The default of the target type is NULL itself (`Dynamic`, `Variant`, `LowCardinality(Nullable)`):
+                    /// nothing was replaced, so the element keeps its source type as the hint. Otherwise the other
+                    /// elements would lose their source type: a `DateTime64` stored into `Dynamic` would become a `Decimal`.
+                    hints.push_back(element.source_type);
+                }
+                else
+                {
+                    /// The element is already a value of its target type.
+                    hints.push_back(element.type);
+                    hints_changed = true;
+                }
             }
             else
             {
