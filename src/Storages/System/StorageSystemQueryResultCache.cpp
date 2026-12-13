@@ -15,16 +15,16 @@ ColumnsDescription StorageSystemQueryResultCache::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"query", make_intrusive<DataTypeString>(), "Query string."},
-        {"query_id", make_intrusive<DataTypeString>(), "ID of the query."},
-        {"is_subquery", make_intrusive<DataTypeUInt8>(), "Whether the query cache entry is a subquery result."},
-        {"result_size", make_intrusive<DataTypeUInt64>(), "Size of the query cache entry."},
-        {"tag", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Tag of the query cache entry."},
-        {"stale", make_intrusive<DataTypeUInt8>(), "If the query cache entry is stale."},
-        {"shared", make_intrusive<DataTypeUInt8>(), "If the query cache entry is shared between multiple users."},
-        {"compressed", make_intrusive<DataTypeUInt8>(), "If the query cache entry is compressed."},
-        {"expires_at", make_intrusive<DataTypeDateTime>(), "When the query cache entry becomes stale."},
-        {"key_hash", make_intrusive<DataTypeUInt64>(), "A hash of the query string, used as a key to find query cache entries."}
+        {"query", std::make_shared<DataTypeString>(), "Query string."},
+        {"query_id", std::make_shared<DataTypeString>(), "ID of the query."},
+        {"is_subquery", std::make_shared<DataTypeUInt8>(), "Whether the query cache entry is a subquery result."},
+        {"result_size", std::make_shared<DataTypeUInt64>(), "Size of the query cache entry."},
+        {"tag", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Tag of the query cache entry."},
+        {"stale", std::make_shared<DataTypeUInt8>(), "If the query cache entry is stale."},
+        {"shared", std::make_shared<DataTypeUInt8>(), "If the query cache entry is shared between multiple users."},
+        {"compressed", std::make_shared<DataTypeUInt8>(), "If the query cache entry is compressed."},
+        {"expires_at", std::make_shared<DataTypeDateTime>(), "When the query cache entry becomes stale."},
+        {"key_hash", std::make_shared<DataTypeUInt64>(), "A hash of the query string, used as a key to find query cache entries."}
     };
 }
 

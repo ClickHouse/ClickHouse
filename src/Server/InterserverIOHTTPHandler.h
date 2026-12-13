@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Interpreters/InterserverCredentials.h>
 #include <Server/HTTP/HTTPRequestHandler.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -19,8 +20,6 @@ namespace DB
 {
 
 class IServer;
-class HTMLForm;
-class InterserverIOEndpoint;
 class WriteBufferFromHTTPServerResponse;
 
 class InterserverIOHTTPHandler : public HTTPRequestHandler
@@ -42,14 +41,14 @@ private:
 
     CurrentMetrics::Increment metric_increment{CurrentMetrics::InterserverConnection};
 
-    void processQuery(
-        InterserverIOEndpoint & endpoint, const String & principal, const HTMLForm & params,
-        HTTPServerRequest & request, HTTPServerResponse & response, OutputPtr used_output);
+    void processQuery(HTTPServerRequest & request, HTTPServerResponse & response, OutputPtr used_output);
 
     /// Continues the caller's trace when the request carries W3C `traceparent`/`tracestate` headers:
     /// returns a holder whose root span is the `SERVER` span of this request, or null without the header.
     /// A malformed header is logged and ignored; the request is served regardless.
-    [[nodiscard]] OpenTelemetry::TracingContextHolderPtr startTracingContext(const HTTPServerRequest & request) const;
+    OpenTelemetry::TracingContextHolderPtr startTracingContext(const HTTPServerRequest & request) const;
+
+    std::pair<String, bool> checkAuthentication(HTTPServerRequest & request) const;
 };
 
 }

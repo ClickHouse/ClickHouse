@@ -1,6 +1,7 @@
 -- Tags: no-parallel, no-parallel-replicas
 -- no-parallel: clears the server-wide text index tokens cache
 
+SET enable_analyzer = 1;
 SET use_skip_indexes_on_data_read = 1;
 SET query_plan_direct_read_from_text_index = 1;
 SET use_query_condition_cache = 0;
@@ -20,9 +21,8 @@ ENGINE = MergeTree
 ORDER BY id
 SETTINGS index_granularity = 128;
 
--- Place the missing lookup tokens inside the first dictionary block.
 INSERT INTO text_index_negative_cache
-SELECT number, if(number = 0, 'aaa', concat('text_', leftPad(toString(number), 3, '0')))
+SELECT number, concat('text_', leftPad(toString(number), 3, '0'))
 FROM numbers(256);
 
 DROP VIEW IF EXISTS text_index_negative_cache_stats;

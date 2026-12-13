@@ -88,6 +88,7 @@ SELECT isProbablePrime(toUInt64(17), -1);                    -- { serverError IL
 SELECT isProbablePrime(toUInt64(17), 5.5);                   -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT isPrime(toUInt128(17));                               -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT isPrime(toUInt256(17));                               -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT isPrime(toInt32(17));                                 -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT isPrime(toFloat64(17));                               -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT isPrime('17');                                        -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT isPrime();                                            -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

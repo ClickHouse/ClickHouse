@@ -18,7 +18,6 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ZstdDeflatingAppendableWriteBuffer.h>
-#include <IO/ZstdInflatingReadBuffer.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
 #include <boost/algorithm/string/join.hpp>
@@ -99,7 +98,6 @@ namespace FailPoints
     extern const char keeper_changelog_readahead_pre_drain[];
     extern const char keeper_changelog_readahead_fill_exception[];
     extern const char keeper_changelog_preallocate_no_space[];
-    extern const char keeper_changelog_write_thread_before_append[];
 }
 
 namespace
@@ -350,9 +348,6 @@ public:
 
             auto latest_log_disk = getLatestLogDisk();
             chassert(file_description->disk == latest_log_disk);
-            if (!dynamic_cast<const DiskLocal *>(latest_log_disk.get()))
-                initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
-                    ? latest_log_disk->getFileSize(file_description->path) : 0;
             file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
             last_index_written.reset();
@@ -478,12 +473,7 @@ public:
                 }
             }
             else
-            {
                 file_buffer->next();
-                /// The buffer of `DiskEncrypted` only encrypts into the buffer of the file it wraps.
-                if (auto * decorator = dynamic_cast<WriteBufferDecorator<WriteBufferFromFileBase> *>(file_buffer))
-                    decorator->getNestedBuffer()->next();
-            }
         }
         entry_storage.addLogLocations(std::move(unflushed_indices_with_log_location));
         unflushed_indices_with_log_location.clear();
@@ -574,8 +564,6 @@ private:
 
         compressed_buffer.reset();
         file_buf.reset();
-        /// The records of an abandoned file must not be published to entry_storage.
-        unflushed_indices_with_log_location.clear();
     }
 
     WriteBuffer & getBuffer()
@@ -822,14 +810,7 @@ public:
     {
         compression_method = chooseCompressionMethod(changelog_description->path, "");
         auto read_buffer_from_file = changelog_description->disk->readFile(changelog_description->path, getReadSettings());
-        if (compression_method == CompressionMethod::Zstd)
-        {
-            /// `ZstdDeflatingAppendableWriteBuffer` flushes records without closing the frame.
-            read_buf = std::make_unique<ZstdInflatingReadBuffer>(
-                std::move(read_buffer_from_file), DBMS_DEFAULT_BUFFER_SIZE, nullptr, 0, 0, /* throw_on_truncated_input_= */ false);
-        }
-        else
-            read_buf = wrapReadBufferWithCompressionMethod(std::move(read_buffer_from_file), compression_method);
+        read_buf = wrapReadBufferWithCompressionMethod(std::move(read_buffer_from_file), compression_method);
     }
 
     /// start_log_index -- all entries with index < start_log_index will be skipped, but accounted into total_entries_read_from_log
@@ -1273,23 +1254,6 @@ LogEntryStorage::LogEntryStorage(const LogFileSettings & log_settings, ReadAhead
     , log(getLogger("Changelog"))
     , readahead_settings(std::move(readahead_settings_))
 {
-}
-
-void LogEntryStorage::ignoreLatestLogsCacheLimits()
-{
-    if (latest_logs_cache.hasUnlimitedSpace())
-        return;
-
-    chassert(latest_logs_cache.empty() && logs_location.empty());
-    LOG_WARNING(
-        log,
-        "latest_logs_cache_size_threshold ({}) and latest_logs_cache_entry_count_threshold ({}) are ignored because compress_logs "
-        "is enabled or compressed changelog files exist: their entries cannot be read back from disk, so the latest logs cache is "
-        "unlimited",
-        latest_logs_cache.size_threshold,
-        latest_logs_cache.count_threshold);
-    latest_logs_cache.size_threshold = 0;
-    latest_logs_cache.count_threshold = 0;
 }
 
 LogEntryStorage::~LogEntryStorage()
@@ -2109,14 +2073,14 @@ struct ReadAheadReader
     LogEntryPtr popFrontLocked() TSA_REQUIRES(fill_serve_mutex);
     void resetToIndexLocked(uint64_t index) TSA_REQUIRES(fill_serve_mutex);
     /// Exclusive upper bound of indices the fill will produce unaided (pending cursors > resume > deque > front).
-    [[nodiscard]] uint64_t fillCoverageEndLocked() const TSA_REQUIRES(fill_serve_mutex);
+    uint64_t fillCoverageEndLocked() const TSA_REQUIRES(fill_serve_mutex);
 
     /// === Park/wake hysteresis (fill_serve_mutex held by caller) ===
     /// Fill parks at the full budget, wakes at half (hysteresis); all pop sites must agree on this.
-    [[nodiscard]] size_t lowWaterMarkLocked() const TSA_REQUIRES(fill_serve_mutex) { return window_budget_bytes / 2; }
+    size_t lowWaterMarkLocked() const TSA_REQUIRES(fill_serve_mutex) { return window_budget_bytes / 2; }
     /// Whether a pop from bytes_before crossed the low-water mark. Compare against decoded_bytes
     /// *before* the pop(s), not after.
-    [[nodiscard]] bool crossedLowWaterLocked(size_t bytes_before) const TSA_REQUIRES(fill_serve_mutex)
+    bool crossedLowWaterLocked(size_t bytes_before) const TSA_REQUIRES(fill_serve_mutex)
     {
         return bytes_before > lowWaterMarkLocked() && decoded_bytes <= lowWaterMarkLocked();
     }
@@ -3802,10 +3766,6 @@ void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uin
     const bool any_in_scope_compressed
         = std::ranges::any_of(in_scope_files, [](const auto & file_description) { return file_description->is_compressed; });
 
-    /// Positions in compressed files are decompressed offsets, so their entries must never be evicted.
-    if (compress_logs || any_in_scope_compressed)
-        entry_storage.ignoreLatestLogsCacheLimits();
-
     /// A single in-scope file has no parallelism to exploit; `startup_read_max_streams <= 1`
     /// (explicitly requested, or auto-resolved to 1 on a single-core machine) selects serial too.
     const bool use_serial_read = compress_logs || any_in_scope_compressed || force_serial_startup_read_for_test
@@ -4362,8 +4322,6 @@ void Changelog::writeThread()
                 if (!batch_append_ok)
                     continue;
 
-                FailPointInjection::pauseFailPoint(FailPoints::keeper_changelog_write_thread_before_append);
-
                 std::lock_guard writer_lock(writer_mutex);
                 chassert(current_writer);
 
@@ -4492,9 +4450,6 @@ void Changelog::compact(uint64_t up_to_log_index)
 {
     if (!initialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before compacting records");
-
-    /// wait for all appends to finish before removing the active changelog file
-    flush();
 
     std::lock_guard lock(writer_mutex);
     LOG_INFO(log, "Compact logs up to log index {}, our max log id is {}", up_to_log_index, max_log_id.load(std::memory_order_relaxed));
@@ -4727,8 +4682,9 @@ uint64_t Changelog::size() const
     return entry_storage.size();
 }
 
-void Changelog::shutdownWriteThreads()
+void Changelog::shutdown()
 {
+    LOG_DEBUG(log, "Shutting down Changelog");
     if (!changelog_operation_queue.isFinished())
         changelog_operation_queue.finish();
 
@@ -4740,22 +4696,12 @@ void Changelog::shutdownWriteThreads()
 
     if (write_thread->joinable())
         write_thread->join();
-}
 
-void Changelog::shutdownAppendCompletionThread()
-{
     if (!append_completion_queue.isFinished())
         append_completion_queue.finish();
 
     if (append_completion_thread->joinable())
         append_completion_thread->join();
-}
-
-void Changelog::shutdown()
-{
-    LOG_DEBUG(log, "Shutting down Changelog");
-    shutdownWriteThreads();
-    shutdownAppendCompletionThread();
 
     if (current_writer)
     {

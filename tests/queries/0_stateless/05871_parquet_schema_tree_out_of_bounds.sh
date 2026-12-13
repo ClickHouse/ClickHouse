@@ -13,7 +13,11 @@ WORK_DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 mkdir -p "$WORK_DIR"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-$CLICKHOUSE_LOCAL -q "SELECT 5::Dynamic AS v FORMAT Parquet" > "$WORK_DIR/variant.parquet"
+# This version cannot write `Dynamic` to Parquet. Write the same variant blobs for '5' as a `Tuple`
+# and add the `VARIANT` logical type to the group below.
+$CLICKHOUSE_LOCAL -q "
+    SELECT (unhex('010000'), unhex('0535'))::Tuple(metadata String, value String) AS v
+    SETTINGS output_format_parquet_string_as_string = 0 FORMAT Parquet" > "$WORK_DIR/variant.parquet"
 $CLICKHOUSE_LOCAL -q "
     SELECT ('x', 'y')::Tuple(a String, b String) AS v
     SETTINGS output_format_parquet_string_as_string = 0 FORMAT Parquet" > "$WORK_DIR/tuple.parquet"
@@ -27,6 +31,18 @@ import struct
 import sys
 
 work = pathlib.Path(sys.argv[1])
+
+# Add `logicalType.VARIANT` with `specification_version` 1 (`SchemaElement` field 10) after
+# `num_children` (field 5) of the group `v`.
+path = work / 'variant.parquet'
+data = path.read_bytes()
+footer_size = struct.unpack('<I', data[-8:-4])[0]
+footer_start = len(data) - 8 - footer_size
+footer = data[footer_start:-8]
+v_header = bytes.fromhex('18 01') + b'v' + bytes.fromhex('15 04')
+assert footer.count(v_header) == 1
+footer = footer.replace(v_header, v_header + bytes.fromhex('5c 0c 20 13 01 00 00'))
+path.write_bytes(data[:footer_start] + footer + struct.pack('<I', len(footer)) + b'PAR1')
 
 def write_patched(base, name, original, replacement, added_elements=0):
     data = (work / (base + '.parquet')).read_bytes()
