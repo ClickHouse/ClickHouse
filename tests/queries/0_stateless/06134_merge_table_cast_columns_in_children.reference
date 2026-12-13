@@ -3,6 +3,7 @@ children process the query
 0
 0
 0
+0
 an ALIAS column, a tuple padded by position, a missing column or a cast in the query keeps the default
 0
 0
@@ -10,6 +11,10 @@ an ALIAS column, a tuple padded by position, a missing column or a cast in the q
 0
 0
 0
+0
+no conversion breaks the order: the setting changes nothing
+1
+1
 8
 8
 2026-01-01 00:00:00.000	DateTime64(3, \'UTC\')
@@ -85,11 +90,23 @@ x	1	LowCardinality(String)
 6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
 6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
 6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+0	0
+0	0
+2
+2026-01-01 00:00:00.000	300	300	1
+2026-01-01 00:00:00.000	300	300	1
+2026-01-01 00:00:00.000	300	300	1
+2026-01-01 00:00:00.000	300	300	1
+0	1
+1	300
+1	300
+2	301
 -- cast: the children evaluate the query in the `Merge` types, and every answer is the same
 children process the query
 1
 1
 1
+1
 an ALIAS column, a tuple padded by position, a missing column or a cast in the query keeps the default
 0
 0
@@ -97,6 +114,10 @@ an ALIAS column, a tuple padded by position, a missing column or a cast in the q
 0
 0
 0
+0
+no conversion breaks the order: the setting changes nothing
+1
+1
 8
 8
 2026-01-01 00:00:00.000	DateTime64(3, \'UTC\')
@@ -172,3 +193,16 @@ x	1	LowCardinality(String)
 6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
 6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
 6	2026-01-01 00:00:00.001	2026-01-01 00:00:00.001
+0	0
+0	0
+2
+2026-01-01 00:00:00.000	300	300	1
+2026-01-01 00:00:00.000	300	300	1
+2026-01-01 00:00:00.000	300	300	1
+2026-01-01 00:00:00.000	300	300	1
+0	1
+1	300
+1	300
+2	301
+-- with the setting, the shards use the primary key through the cast, and read only the granules that can match
+20

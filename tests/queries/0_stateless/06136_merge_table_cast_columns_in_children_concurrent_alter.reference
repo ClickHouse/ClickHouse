@@ -3,8 +3,14 @@ INCOMPATIBLE_COLUMNS
 -- retried
 1	11
 2	1
--- a child changes the type of a column the query casts to its Merge type
-INCOMPATIBLE_COLUMNS
+-- a child changes the type of a column
+1	2026-01-01 00:00:00.001
+2	2026-01-01 00:00:00.002
 -- retried
-1	10	10
-2	20	20
+1	2026-01-01 00:00:00.001
+2	2026-01-01 00:00:00.002
+-- the child whose conversion breaks the order is dropped
+1
+5
+-- the child whose conversion breaks the order is dropped, and another child loses a column
+INCOMPATIBLE_COLUMNS

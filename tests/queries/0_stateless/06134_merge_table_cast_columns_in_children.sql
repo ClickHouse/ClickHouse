@@ -4,7 +4,8 @@
 -- `DateTime64(3)` without preserving the order: distinct values can collapse. By default the children only
 -- return their columns, and the initiator evaluates the query. With `merge_table_cast_columns_in_children`
 -- the children evaluate it, reading the column as `_CAST(ts, 'DateTime64(3, \'UTC\')')`, so every answer
--- must be the same as without the setting, including over values with digits below the millisecond.
+-- must be the same as without the setting, including over values with digits below the millisecond. Without a
+-- conversion that breaks the order, the setting changes nothing.
 
 DROP TABLE IF EXISTS t_ns;
 DROP TABLE IF EXISTS t_ms;
@@ -41,6 +42,18 @@ DROP TABLE IF EXISTS m_missing;
 DROP TABLE IF EXISTS t_lc;
 DROP TABLE IF EXISTS dist_lc;
 DROP TABLE IF EXISTS m_lc;
+DROP TABLE IF EXISTS t_decl_leaf;
+DROP TABLE IF EXISTS dist_decl;
+DROP TABLE IF EXISTS m_decl;
+DROP TABLE IF EXISTS t_nd_old;
+DROP TABLE IF EXISTS m_nd;
+DROP TABLE IF EXISTS t_op;
+DROP TABLE IF EXISTS t_op_leaf;
+DROP TABLE IF EXISTS dist_op;
+DROP TABLE IF EXISTS m_op;
+DROP TABLE IF EXISTS t_pk;
+DROP TABLE IF EXISTS dist_pk;
+DROP TABLE IF EXISTS m_pk;
 
 -- Four values per millisecond in `t_ns`, so the conversion collapses them.
 CREATE TABLE t_ns (ts DateTime64(9, 'UTC'), n UInt64, c String) ENGINE = MergeTree ORDER BY (ts, c);
@@ -120,12 +133,40 @@ CREATE TABLE dist_lc AS t_lc ENGINE = Distributed('test_cluster_two_shards_local
 CREATE TABLE m_lc (n UInt8, s LowCardinality(String), t Tuple(s LowCardinality(String)), mm Map(String, String))
     ENGINE = Merge(currentDatabase(), '^dist_lc$');
 
+-- A `Distributed` child that declares other types than the table it reads stores, `UInt8` for `Int64` and `DateTime64(3)`,
+-- the `Merge` type, for `DateTime64(9)`: the default read converts the values of that table straight to the `Merge`
+-- types, so a remote child casts every column to them. `k` breaks the order.
+CREATE TABLE t_decl_leaf (n Int64, k Int16, ts DateTime64(9, 'UTC')) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_decl_leaf VALUES (300, 1, '2026-01-01 00:00:00.000250000');
+CREATE TABLE dist_decl (n UInt8, k Int16, ts DateTime64(3, 'UTC')) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_decl_leaf);
+CREATE TABLE m_decl (n Int64, k UInt8, ts DateTime64(3, 'UTC')) ENGINE = Merge(currentDatabase(), '^dist_decl$');
+
+-- No conversion breaks the order, and a local child lacks a column, next to a `Distributed` sibling.
+CREATE TABLE t_nd_old (n UInt8) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_nd_old VALUES (2);
+CREATE TABLE m_nd (n UInt8, b Int64) ENGINE = Merge(currentDatabase(), '^(t_nd_old|dist_missing_new)$');
+
+-- No conversion breaks the order, and a local child has narrower types, next to a `Distributed` sibling.
+CREATE TABLE t_op (n UInt8, ts DateTime('UTC')) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_op VALUES (200, '2026-01-01 00:00:00');
+CREATE TABLE t_op_leaf (n UInt16, ts DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_op_leaf VALUES (1, '2026-01-01 00:00:01');
+CREATE TABLE dist_op AS t_op_leaf ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_op_leaf);
+CREATE TABLE m_op (n UInt16, ts DateTime64(3, 'UTC')) ENGINE = Merge(currentDatabase(), '^(t_op|dist_op)$');
+
+-- Granules of 100 rows, to check which ones the shards read.
+CREATE TABLE t_pk (ts DateTime64(9, 'UTC')) ENGINE = MergeTree ORDER BY ts SETTINGS index_granularity = 100;
+INSERT INTO t_pk SELECT toDateTime64('2026-01-01 00:00:00', 9, 'UTC') + toIntervalMillisecond(number) FROM numbers(10000);
+CREATE TABLE dist_pk AS t_pk ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_pk);
+CREATE TABLE m_pk (ts DateTime64(3, 'UTC')) ENGINE = Merge(currentDatabase(), '^dist_pk$');
+
 SELECT '-- default: the children only return their columns';
 SET merge_table_cast_columns_in_children = 0;
 SELECT 'children process the query';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT s.ts FROM m_sub ORDER BY s.ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_lc ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT k FROM m_decl ORDER BY k DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT 'an ALIAS column, a tuple padded by position, a missing column or a cast in the query keeps the default';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_alias ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_al ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
@@ -133,6 +174,10 @@ SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_tup ORDER BY 
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_ma ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_missing ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT _CAST(x, 'Nullable(DateTime64(3, \'UTC\'))') FROM m_sub ORDER BY _CAST(x, 'Nullable(DateTime64(3, \'UTC\'))') DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT _CAST(n, 'UInt64') FROM m ORDER BY _CAST(n, 'UInt64') DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT 'no conversion breaks the order: the setting changes nothing';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_nd ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_op ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() FROM m WHERE toString(ts) = '2026-01-01 00:00:00.000';
 SELECT count() FROM m WHERE ts = '2026-01-01 00:00:00.000';
 SELECT toString(ts), toTypeName(ts) FROM m ORDER BY ts, n LIMIT 3;
@@ -168,6 +213,11 @@ SELECT s, lowCardinalityIndices(s) > 0, toTypeName(s) FROM m_lc;
 SELECT lowCardinalityIndices(t.s) > 0, toTypeName(t), toTypeName(mm), mm['k'] FROM m_lc;
 SELECT id, toString(x), toString(_CAST(x, 'Nullable(DateTime64(3, \'UTC\'))')) FROM m_sub WHERE id IN (1, 6) ORDER BY id;
 SELECT id, toString(s.ts), toString(_CAST(s.ts, 'DateTime64(3, \'UTC\')')) FROM m_sub WHERE id IN (1, 6) ORDER BY id;
+SELECT n, _CAST(n, 'UInt64') FROM m ORDER BY n LIMIT 2;
+SELECT count() FROM m_decl WHERE toString(ts) = '2026-01-01 00:00:00.000' SETTINGS prefer_localhost_replica = 0;
+SELECT toString(ts), n, toString(n), k FROM m_decl SETTINGS prefer_localhost_replica = 0;
+SELECT toString(ts), n, toString(n), k FROM m_decl SETTINGS prefer_localhost_replica = 1;
+SELECT k, n FROM (SELECT k, n FROM m_decl ORDER BY k WITH FILL FROM 0 TO 3 INTERPOLATE (n AS n + 1)) ORDER BY k, n SETTINGS prefer_localhost_replica = 0;
 
 SELECT '-- cast: the children evaluate the query in the `Merge` types, and every answer is the same';
 SET merge_table_cast_columns_in_children = 1;
@@ -175,6 +225,7 @@ SELECT 'children process the query';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT s.ts FROM m_sub ORDER BY s.ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_lc ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT k FROM m_decl ORDER BY k DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT 'an ALIAS column, a tuple padded by position, a missing column or a cast in the query keeps the default';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_alias ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_al ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
@@ -182,6 +233,10 @@ SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_tup ORDER BY 
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_ma ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_missing ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT _CAST(x, 'Nullable(DateTime64(3, \'UTC\'))') FROM m_sub ORDER BY _CAST(x, 'Nullable(DateTime64(3, \'UTC\'))') DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT _CAST(n, 'UInt64') FROM m ORDER BY _CAST(n, 'UInt64') DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT 'no conversion breaks the order: the setting changes nothing';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_nd ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_op ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() FROM m WHERE toString(ts) = '2026-01-01 00:00:00.000';
 SELECT count() FROM m WHERE ts = '2026-01-01 00:00:00.000';
 SELECT toString(ts), toTypeName(ts) FROM m ORDER BY ts, n LIMIT 3;
@@ -217,7 +272,28 @@ SELECT s, lowCardinalityIndices(s) > 0, toTypeName(s) FROM m_lc;
 SELECT lowCardinalityIndices(t.s) > 0, toTypeName(t), toTypeName(mm), mm['k'] FROM m_lc;
 SELECT id, toString(x), toString(_CAST(x, 'Nullable(DateTime64(3, \'UTC\'))')) FROM m_sub WHERE id IN (1, 6) ORDER BY id;
 SELECT id, toString(s.ts), toString(_CAST(s.ts, 'DateTime64(3, \'UTC\')')) FROM m_sub WHERE id IN (1, 6) ORDER BY id;
+SELECT n, _CAST(n, 'UInt64') FROM m ORDER BY n LIMIT 2;
+SELECT count() FROM m_decl WHERE toString(ts) = '2026-01-01 00:00:00.000' SETTINGS prefer_localhost_replica = 0;
+SELECT toString(ts), n, toString(n), k FROM m_decl SETTINGS prefer_localhost_replica = 0;
+SELECT toString(ts), n, toString(n), k FROM m_decl SETTINGS prefer_localhost_replica = 1;
+SELECT k, n FROM (SELECT k, n FROM m_decl ORDER BY k WITH FILL FROM 0 TO 3 INTERPOLATE (n AS n + 1)) ORDER BY k, n SETTINGS prefer_localhost_replica = 0;
 
+SELECT '-- with the setting, the shards use the primary key through the cast, and read only the granules that can match';
+SELECT count() FROM m_pk WHERE ts < '2026-01-01 00:00:00.010' SETTINGS prefer_localhost_replica = 0, max_rows_to_read = 1000, merge_table_cast_columns_in_children = 0; -- { serverError TOO_MANY_ROWS }
+SELECT count() FROM m_pk WHERE ts < '2026-01-01 00:00:00.010' SETTINGS prefer_localhost_replica = 0, max_rows_to_read = 1000, merge_table_cast_columns_in_children = 1;
+
+DROP TABLE m_pk;
+DROP TABLE dist_pk;
+DROP TABLE t_pk;
+DROP TABLE m_op;
+DROP TABLE dist_op;
+DROP TABLE t_op_leaf;
+DROP TABLE t_op;
+DROP TABLE m_nd;
+DROP TABLE t_nd_old;
+DROP TABLE m_decl;
+DROP TABLE dist_decl;
+DROP TABLE t_decl_leaf;
 DROP TABLE m_lc;
 DROP TABLE dist_lc;
 DROP TABLE t_lc;
