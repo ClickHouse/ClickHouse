@@ -136,17 +136,17 @@ DataTypePtr getDataType(NetCDFType type)
 {
     switch (type)
     {
-        case NetCDFType::Byte: return std::make_shared<DataTypeInt8>();
-        case NetCDFType::Char: return std::make_shared<DataTypeString>();
-        case NetCDFType::Short: return std::make_shared<DataTypeInt16>();
-        case NetCDFType::Int: return std::make_shared<DataTypeInt32>();
-        case NetCDFType::Float: return std::make_shared<DataTypeFloat32>();
-        case NetCDFType::Double: return std::make_shared<DataTypeFloat64>();
-        case NetCDFType::UByte: return std::make_shared<DataTypeUInt8>();
-        case NetCDFType::UShort: return std::make_shared<DataTypeUInt16>();
-        case NetCDFType::UInt: return std::make_shared<DataTypeUInt32>();
-        case NetCDFType::Int64: return std::make_shared<DataTypeInt64>();
-        case NetCDFType::UInt64: return std::make_shared<DataTypeUInt64>();
+        case NetCDFType::Byte: return make_intrusive<DataTypeInt8>();
+        case NetCDFType::Char: return make_intrusive<DataTypeString>();
+        case NetCDFType::Short: return make_intrusive<DataTypeInt16>();
+        case NetCDFType::Int: return make_intrusive<DataTypeInt32>();
+        case NetCDFType::Float: return make_intrusive<DataTypeFloat32>();
+        case NetCDFType::Double: return make_intrusive<DataTypeFloat64>();
+        case NetCDFType::UByte: return make_intrusive<DataTypeUInt8>();
+        case NetCDFType::UShort: return make_intrusive<DataTypeUInt16>();
+        case NetCDFType::UInt: return make_intrusive<DataTypeUInt32>();
+        case NetCDFType::Int64: return make_intrusive<DataTypeInt64>();
+        case NetCDFType::UInt64: return make_intrusive<DataTypeUInt64>();
     }
     return nullptr;
 }
@@ -180,10 +180,10 @@ DataTypePtr getDataType(const NetCDFVariable & variable)
     {
         switch (variable.type)
         {
-            case NetCDFType::Byte: return std::make_shared<DataTypeUInt8>();
-            case NetCDFType::Short: return std::make_shared<DataTypeUInt16>();
-            case NetCDFType::Int: return std::make_shared<DataTypeUInt32>();
-            case NetCDFType::Int64: return std::make_shared<DataTypeUInt64>();
+            case NetCDFType::Byte: return make_intrusive<DataTypeUInt8>();
+            case NetCDFType::Short: return make_intrusive<DataTypeUInt16>();
+            case NetCDFType::Int: return make_intrusive<DataTypeUInt32>();
+            case NetCDFType::Int64: return make_intrusive<DataTypeUInt64>();
             default: break;
         }
     }
@@ -452,7 +452,7 @@ NetCDFTableLayout getNetCDFTableLayout(const NetCDFHeader & header, const Format
             NetCDFTableLayout::Column column;
             column.name = std::move(column_name);
             used_column_names.insert(column.name);
-            column.type = std::make_shared<DataTypeUInt64>();
+            column.type = make_intrusive<DataTypeUInt64>();
             column.axis_position = position;
             layout.columns.push_back(std::move(column));
         }

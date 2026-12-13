@@ -32,8 +32,8 @@ Block makeBlock(Int32 value, Int64 time)
     times->insertValue(DateTime64(time));
 
     Block block;
-    block.insert(ColumnWithTypeAndName(std::move(values), std::make_shared<DataTypeInt32>(), "v"));
-    block.insert(ColumnWithTypeAndName(std::move(times), std::make_shared<DataTypeDateTime64>(1), "t"));
+    block.insert(ColumnWithTypeAndName(std::move(values), make_intrusive<DataTypeInt32>(), "v"));
+    block.insert(ColumnWithTypeAndName(std::move(times), make_intrusive<DataTypeDateTime64>(1), "t"));
     return block;
 }
 
