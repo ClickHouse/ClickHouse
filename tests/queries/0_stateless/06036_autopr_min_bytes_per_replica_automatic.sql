@@ -16,6 +16,7 @@ SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel
     parallel_replicas_index_analysis_only_on_coordinator = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 2, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+SET automatic_parallel_replicas_ignore_thresholds = 0;
 -- The threshold does not size a read while this fault injection is armed.
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 
