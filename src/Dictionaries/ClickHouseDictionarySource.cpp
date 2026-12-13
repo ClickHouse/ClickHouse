@@ -44,6 +44,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DICTIONARY_DEFINITION;
     extern const int LOGICAL_ERROR;
+    extern const int USER_EXPIRED;
 }
 
 namespace
@@ -278,6 +279,15 @@ ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
         /// The source query is stored in the dictionary definition: its table names are read as written.
         query_context->setAllowCompoundTableIdentifierQualification(false);
         return query_context;
+    }
+
+    /// The user of `context` is authenticated once, when the source is created, so the expiry of the authentication
+    /// method is checked before every query, as in a session. It is 0 if no user is authenticated here.
+    if (const time_t valid_until = context->getAuthenticationValidUntil())
+    {
+        const time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        if (now > valid_until)
+            throw Exception(ErrorCodes::USER_EXPIRED, "Authentication method used by the ClickHouse dictionary source has expired");
     }
 
     /// Copy context because results of scalar subqueries potentially could be cached

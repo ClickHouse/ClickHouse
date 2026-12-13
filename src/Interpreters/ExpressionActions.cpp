@@ -1,5 +1,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Set.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentThread.h>
@@ -117,6 +118,7 @@ ExpressionActionsPtr ExpressionActions::clone() const
 
     copy->required_columns = required_columns;
     copy->result_positions = result_positions;
+    copy->result_position_is_last_use = result_position_is_last_use;
     copy->sample_block = sample_block;
 
     copy->project_inputs = project_inputs;
@@ -648,6 +650,12 @@ void ExpressionActions::linearizeActions(
             arguments.emplace_back(argument);
         }
 
+        UnorderedMapWithMemoryTracking<size_t, size_t> arguments_per_position;
+        for (const auto & argument : arguments)
+            ++arguments_per_position[argument.pos];
+        for (auto & argument : arguments)
+            argument.unique_in_action = arguments_per_position[argument.pos] == 1;
+
         if (node->type == ActionsDAG::ActionType::INPUT)
         {
             /// Argument for input is special. It contains the position from required columns.
@@ -693,6 +701,11 @@ void ExpressionActions::linearizeActions(
         ColumnWithTypeAndName col{node->column, node->result_type, node->result_name};
         sample_block.insert(std::move(col));
     }
+
+    result_position_is_last_use.resize(result_positions.size());
+    UnorderedSetWithMemoryTracking<size_t> used_later;
+    for (size_t i = result_positions.size(); i > 0; --i)
+        result_position_is_last_use[i - 1] = used_later.insert(result_positions[i - 1]).second;
 
     for (const auto * input : inputs)
     {
@@ -901,10 +914,17 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                 break;
             }
 
+            /// A column that is needed later is moved to the arguments and back after the function is executed, unless
+            /// the arguments are kept by a lazy `ColumnFunction` or the column is passed to the function more than once.
+            auto is_borrowed = [&](const ExpressionActions::Argument & argument)
+            {
+                return argument.needed_later && argument.unique_in_action && !action.is_lazy_executed;
+            };
+
             ColumnsWithTypeAndName arguments(action.arguments.size());
             for (size_t i = 0; i < arguments.size(); ++i)
             {
-                if (!action.arguments[i].needed_later)
+                if (!action.arguments[i].needed_later || is_borrowed(action.arguments[i]))
                     arguments[i] = std::move(columns[action.arguments[i].pos]);
                 else
                     arguments[i] = columns[action.arguments[i].pos];
@@ -939,6 +959,12 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                         res_column.column->getName(),
                         action.toString(),
                         Block(arguments).dumpStructure());
+                }
+
+                for (size_t i = 0; i < arguments.size(); ++i)
+                {
+                    if (is_borrowed(action.arguments[i]))
+                        columns[action.arguments[i].pos] = std::move(arguments[i]);
                 }
             }
             break;
@@ -1114,11 +1140,18 @@ void ExpressionActions::execute(
     Block res;
     res.reserve(result_positions.size() + block.columns());
 
-    /// Note: `result_positions` may reference the same column position more than once
-    /// (e.g. when an output node is requested twice), so keep copying here rather than moving.
-    for (auto pos : result_positions)
-        if (execution_context.columns[pos].column)
-            res.insert(execution_context.columns[pos]);
+    /// `result_positions` may reference the same column position more than once (e.g. when an output node is
+    /// requested twice), so the column is moved only at its last use.
+    for (size_t i = 0; i < result_positions.size(); ++i)
+    {
+        auto & column = execution_context.columns[result_positions[i]];
+        if (!column.column)
+            continue;
+        if (result_position_is_last_use[i])
+            res.insert(std::move(column));
+        else
+            res.insert(column);
+    }
 
     /// Carry through the input columns that were not consumed as action inputs.
     /// `project_inputs`/`allow_duplicates_in_input` drop all inputs; otherwise keep the ones whose
@@ -1233,10 +1266,18 @@ Columns ExpressionActions::executeOnColumns(
     Columns res;
     res.reserve(result_positions.size() + inputs.size());
 
-    /// Result columns first, in `sample_block`/`result_positions` order (a position may repeat).
-    for (auto pos : result_positions)
-        if (execution_context.columns[pos].column)
-            res.push_back(execution_context.columns[pos].column);
+    /// Result columns first, in `sample_block`/`result_positions` order (a position may repeat, so the column is
+    /// moved only at its last use).
+    for (size_t i = 0; i < result_positions.size(); ++i)
+    {
+        auto & column = execution_context.columns[result_positions[i]].column;
+        if (!column)
+            continue;
+        if (result_position_is_last_use[i])
+            res.push_back(std::move(column));
+        else
+            res.push_back(column);
+    }
 
     /// Then the input columns that were not consumed as action inputs (unless the inputs are projected away).
     if (!project_inputs)
@@ -1263,7 +1304,7 @@ void ExpressionActions::execute(
     execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled, check_query_cancellation);
 
     if (block.empty())
-        block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), std::make_shared<DataTypeUInt8>(), "_dummy"});
+        block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), make_intrusive<DataTypeUInt8>(), "_dummy"});
 }
 
 Names ExpressionActions::getRequiredColumns() const

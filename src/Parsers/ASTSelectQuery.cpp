@@ -391,19 +391,19 @@ void ASTSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Fo
             ostr << s.nl_or_ws << indent_str << " WITH TIES";
         if (limitAfter())
         {
-            ostr << s.nl_or_ws << indent_str << " AFTER ";
+            ostr << s.nl_or_ws << indent_str << "AFTER ";
             formatLimitRangeBoundary(*limitAfter(), ostr, s, state, frame);
             if (limit_after_all)
                 ostr << " ALL";
             if (limitUntil())
             {
-                ostr << s.nl_or_ws << indent_str << " UNTIL ";
+                ostr << s.nl_or_ws << indent_str << "UNTIL ";
                 formatLimitRangeBoundary(*limitUntil(), ostr, s, state, frame);
             }
         }
         else if (limitUntil())
         {
-            ostr << s.nl_or_ws << indent_str << " UNTIL ";
+            ostr << s.nl_or_ws << indent_str << "UNTIL ";
             formatLimitRangeBoundary(*limitUntil(), ostr, s, state, frame);
         }
     }

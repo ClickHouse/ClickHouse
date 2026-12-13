@@ -634,7 +634,7 @@ class Runner:
                 )
 
         if job.enable_gh_auth:
-            if not GHAuth.auth(workflow, no_strict=True):
+            if not GHAuth.auth(workflow, job=job, no_strict=True):
                 Utils.raise_with_error("GH auth failed - required by job")
 
         print("INFO: disk status before running a job:")

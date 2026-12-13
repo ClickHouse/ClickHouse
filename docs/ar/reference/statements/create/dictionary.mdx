@@ -46,19 +46,21 @@ SOURCE(SOURCE_NAME([param1 value1 ... paramN valueN]))
 LAYOUT(LAYOUT_NAME([param_name param_value]))
 LIFETIME({MIN min_val MAX max_val | max_val})
 SETTINGS(setting_name = setting_value, setting_name = setting_value, ...)
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | NONE }]
 COMMENT 'Comment'
 ```
 
-| البند                                                                | الوصف                                                                                                                                  |
-| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| [السمات](/ar/reference/statements/create/dictionary/attributes)         | تُحدَّد سمات القاموس بطريقة مماثلة لأعمدة الجدول. والخاصية الوحيدة المطلوبة هي النوع، أما سائر الخصائص فيمكن أن تكون لها قيم افتراضية. |
-| PRIMARY KEY                                                          | يحدّد عمود/أعمدة المفتاح لعمليات البحث في القاموس. ووفقًا للبنية، يمكن تحديد سمة واحدة أو أكثر كمفاتيح.                                |
-| [`SOURCE`](/ar/reference/statements/create/dictionary/sources/overview) | يحدّد مصدر البيانات للقاموس (مثل جدول ClickHouse أو HTTP أو PostgreSQL).                                                               |
-| [`LAYOUT`](/ar/reference/statements/create/dictionary/layouts/overview) | يتحكم في كيفية تخزين القاموس في الذاكرة (مثل `FLAT` و`HASHED` و`CACHE`).                                                               |
-| [`LIFETIME`](/ar/reference/statements/create/dictionary/lifetime)       | يضبط الفاصل الزمني لتحديث القاموس.                                                                                                     |
-| [`ON CLUSTER`](/ar/reference/statements/distributed-ddl)                | ينشئ القاموس على عنقود. اختياري.                                                                                                       |
-| `SETTINGS`                                                           | إعدادات إضافية للقاموس. اختياري.                                                                                                       |
-| `COMMENT`                                                            | يضيف تعليقًا نصيًا إلى القاموس. اختياري.                                                                                               |
+| العبارة                                                                | الوصف                                                                                                                                                                                                               |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [السمات](/ar/reference/statements/create/dictionary/attributes)         | تُحدَّد سمات القاموس بطريقة مماثلة لأعمدة الجدول. والخاصية الوحيدة المطلوبة هي النوع، أما سائر الخصائص فيمكن أن تكون لها قيم افتراضية.                                                                              |
+| PRIMARY KEY                                                          | يحدّد عمود/أعمدة المفتاح لعمليات البحث في القاموس. ووفقًا للبنية، يمكن تحديد سمة واحدة أو أكثر كمفاتيح.                                                                                                             |
+| [`SOURCE`](/ar/reference/statements/create/dictionary/sources/overview) | يحدّد مصدر البيانات للقاموس (مثل جدول ClickHouse أو HTTP أو PostgreSQL).                                                                                                                                            |
+| [`LAYOUT`](/ar/reference/statements/create/dictionary/layouts/overview) | يتحكم في كيفية تخزين القاموس في الذاكرة (مثل `FLAT` و`HASHED` و`CACHE`).                                                                                                                                            |
+| [`LIFETIME`](/ar/reference/statements/create/dictionary/lifetime)       | يضبط الفاصل الزمني لتحديث القاموس.                                                                                                                                                                                  |
+| [`ON CLUSTER`](/ar/reference/statements/distributed-ddl)                | ينشئ القاموس على عنقود. اختياري.                                                                                                                                                                                    |
+| `SETTINGS`                                                           | إعدادات إضافية للقاموس. اختياري.                                                                                                                                                                                    |
+| `DEFINER`, `SQL SECURITY`                                            | يحدّد المستخدم الذي تُستخدم امتيازاته لقراءة المصدر، وذلك في حالة [مصدر ClickHouse](/ar/reference/statements/create/dictionary/sources/clickhouse#sql-security) على الخادم نفسه دون تحديد `user` و`password`. اختياري. |
+| `COMMENT`                                                            | يضيف تعليقًا نصيًا إلى القاموس. اختياري.                                                                                                                                                                            |
 
 ## إنشاء قاموس باستخدام ملف تهيئة {#creating-a-dictionary-with-a-configuration-file}
 

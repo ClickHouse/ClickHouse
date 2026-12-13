@@ -31,6 +31,9 @@ namespace ErrorCodes
 /// of a certificate or a key file (see `credentialsPathKeyFor`).
 SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot);
 
+/// The named collection that the arguments of a table engine or a table function name: the first one, if it is an identifier.
+std::optional<std::string> getNamedCollectionName(const ASTs & asts);
+
 /// Throws `BAD_ARGUMENTS` if `key` replaces a stored key (including an alias) that is `NOT OVERRIDABLE`.
 /// Does not check privileges. Used where the override was already authorized when the object was created,
 /// for example when a dictionary source is loaded in the background.
@@ -98,6 +101,14 @@ std::pair<std::string, Field> getKeyValueFromAST(ASTPtr ast, ContextPtr context)
 std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context);
 
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection);
+
+/// Whether `key` is a key of the headers that `getHeadersFromNamedCollection` reads: `headers.header.name` and
+/// `headers.header.value`, or `headers.header[N].name` and `headers.header[N].value` (Poco lists the repeated
+/// `header` elements of a configuration file as `header`, `header[1]`, `header[2]`).
+bool isNamedCollectionHeaderKey(const String & key);
+
+/// Whether `key` is a header key (see `isNamedCollectionHeaderKey`) that sets a header value, which is secret.
+bool isNamedCollectionHeaderValueKey(const String & key);
 
 struct ExternalDatabaseEqualKeysSet
 {
@@ -169,7 +180,7 @@ void validateNamedCollection(
     const NamedCollection & collection,
     const Keys & required_keys,
     const Keys & optional_keys,
-    const std::vector<std::shared_ptr<re2::RE2>> & optional_regex_keys = {})
+    const std::function<bool(const String &)> & is_optional_key = {})
 {
     NamedCollection::Keys keys = collection.getKeys();
     auto required_keys_copy = required_keys;
@@ -190,12 +201,7 @@ void validateNamedCollection(
         if (required_keys.contains(key))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate key {} in named collection", key);
 
-        auto match = std::find_if(
-            optional_regex_keys.begin(), optional_regex_keys.end(),
-            [&](const std::shared_ptr<re2::RE2> & regex) { return re2::RE2::PartialMatch(key, *regex); })
-            != optional_regex_keys.end();
-
-        if (!match)
+        if (!is_optional_key || !is_optional_key(key))
         {
              throw Exception(
                  ErrorCodes::BAD_ARGUMENTS,
