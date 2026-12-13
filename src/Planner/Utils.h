@@ -27,6 +27,8 @@
 namespace DB
 {
 
+struct RowPolicyFilter;
+
 class ColumnsDescription;
 
 /// Dump query plan
@@ -140,6 +142,19 @@ FilterDAGInfo buildFilterInfo(ASTPtr filter_expression,
 FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
         const TableExpressionNodePtr & table_expression,
         PlannerContextPtr & planner_context,
+        NameSet table_expression_required_names_without_filter = {});
+
+/// `AND` of filters, each one in its own DAG: their nodes are never shared, even the ones with the same name.
+/// The outputs of a part that are inputs, except its filter column, are the columns kept after it; `reserved_names`
+/// are the columns of the filtered block. One part is returned as it is.
+FilterDAGInfo andRowPolicyFilterParts(std::vector<FilterDAGInfo> parts, const NamesAndTypesList & reserved_names, const ContextPtr & context);
+
+/// Row policy filter for `table_expression`; each database's part of the filter is analyzed with that database as the current one.
+/// The contexts of the analysis are added to `query_plan`.
+FilterDAGInfo buildRowPolicyFilterInfo(const RowPolicyFilter & filter,
+        const TableExpressionNodePtr & table_expression,
+        PlannerContextPtr & planner_context,
+        QueryPlan & query_plan,
         NameSet table_expression_required_names_without_filter = {});
 
 ASTPtr parseAdditionalResultFilter(const Settings & settings);

@@ -23,7 +23,7 @@ A1 vr: t1
 A2 Native: t1
 A3 HTTP: t1
 A4 temporary table: t1
-A5 other current database: t3
+A5 other current database: t1
 A6 recursive CTE: t1
 -- B: every form of the policy ignores the external table (t1)
 B tbl: t1

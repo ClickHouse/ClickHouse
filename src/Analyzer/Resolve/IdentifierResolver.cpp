@@ -496,7 +496,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     if (is_temporary_table)
         result->setTemporaryTableName(table_name);
     if (context->areExternalTablesIsolated())
-        result->setExternalTablesIsolated();
+        result->setRowPolicyDatabase(context->getCurrentDatabase());
 
     return result;
 }

@@ -342,10 +342,10 @@ private:
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
-        [[nodiscard]] ContextPtr getContext() const { return policy_context; }
+        [[nodiscard]] const std::vector<ContextPtr> & getContexts() const { return policy_contexts; }
 
     private:
-        ContextPtr policy_context;
+        std::vector<ContextPtr> policy_contexts;
         std::string filter_column_name; // complex filter, may contain logic operations
         ActionsDAG actions_dag;
         ExpressionActionsPtr filter_actions;

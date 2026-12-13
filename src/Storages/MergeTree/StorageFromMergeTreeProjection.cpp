@@ -73,22 +73,11 @@ void StorageFromMergeTreeProjection::read(
             if (context->hasQueryContext())
                 context->getQueryContext()->addUsedRowPolicy(policy->getFullName().toString());
 
-        auto policy_context = makeContextForRowPolicyFilter(query_info.planner_context->getQueryContext());
-        query_plan.addInterpreterContext(policy_context);
-
         FilterDAGInfo filter_info;
         try
         {
             /// resolve against the projection's own columns; anything it can't provide throws below
-            /// a row policy is a stored definition: read table names in it as written
-            auto filter_query_tree = buildFilterQueryTree(
-                row_policy_filter->expression->clone(),
-                query_info.table_expression,
-                policy_context,
-                query_info.planner_context->isViewSourceInSubqueries(),
-                /*check_access_rights=*/ false,
-                /*allow_compound_table_identifier_qualification=*/ false);
-            filter_info = buildFilterInfo(std::move(filter_query_tree), query_info.table_expression, query_info.planner_context);
+            filter_info = buildRowPolicyFilterInfo(*row_policy_filter, query_info.table_expression, query_info.planner_context, query_plan);
         }
         catch (const Exception & e)
         {

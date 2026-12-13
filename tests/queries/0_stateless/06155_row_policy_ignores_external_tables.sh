@@ -20,7 +20,7 @@ FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte pvj pvt mcte2 
 
 function cleanup()
 {
-    local tables="${DB}.v, ${DB}_star.*"
+    local tables="${DB}.v, ${DB}_star.*, ${DB}_star.allowed"
     for form in ${FORMS}; do
         tables+=", ${DB}.protected_${form}"
     done
@@ -66,6 +66,8 @@ INSERT INTO ${DB}_other.allowed VALUES (3);
 CREATE DATABASE ${DB}_star;
 CREATE TABLE ${DB}_star.protected (tenant UInt8, secret String) ENGINE = MergeTree ORDER BY tenant;
 INSERT INTO ${DB}_star.protected VALUES (1, 't1'), (2, 't2'), (3, 't3');
+CREATE TABLE ${DB}_star.allowed (tenant UInt8) ENGINE = Memory;
+INSERT INTO ${DB}_star.allowed VALUES (1);
 
 CREATE FUNCTION ${F} AS (t) -> t IN (SELECT tenant FROM allowed);
 
@@ -125,6 +127,8 @@ create_policy "${DB}.protected_vbs" "has((SELECT groupArray(tenant) FROM ${VB}),
 create_policy "${DB}.protected_vr" "tenant IN allowed_vr"
 create_policy "${DB}.v" "tenant IN (SELECT tenant FROM allowed)"
 create_policy "${DB}_star.*" "tenant IN (SELECT tenant FROM allowed)"
+# The `ON ${DB}_star.*` policy applies to `${DB}_star.allowed` too; a permissive policy of its own lets it be read unfiltered.
+create_policy "${DB}_star.allowed" "1"
 ${CLICKHOUSE_CLIENT} --multiquery --query "${POLICIES}"
 
 # Readers are not sent the settings of the test runner, so that the readonly one can connect at all.
@@ -161,8 +165,8 @@ ${READER} --user "${U}" --multiquery --query "${A1}" 2>&1
 echo -n "A2 Native: "; native "${U}" allowed "SELECT secret FROM protected_sub ORDER BY secret" 2
 echo -n "A3 HTTP: "; http "${U}" "SELECT secret FROM protected_sub ORDER BY secret"
 echo -n "A4 temporary table: "; session "CREATE TEMPORARY TABLE allowed (tenant UInt8); INSERT INTO allowed VALUES (2); SELECT secret FROM protected_sub ORDER BY secret"
-# The policy reads `allowed` of the reader's current database, as any table name without a database does;
-# the external table of the same name is ignored (t3).
+# The policy reads `allowed` of the protected table's database, not of the reader's current database;
+# the external table of the same name is ignored (t1).
 echo -n "A5 other current database: "
 echo 2 | ${CLICKHOUSE_CLIENT_BINARY} --host "${CLICKHOUSE_HOST}" --port "${CLICKHOUSE_PORT_TCP}" --database "${DB}_other" --user "${U}" \
     --external --file=- --name=allowed --structure='tenant UInt8' --query "SELECT secret FROM ${DB}.protected_sub ORDER BY secret" 2>&1 \

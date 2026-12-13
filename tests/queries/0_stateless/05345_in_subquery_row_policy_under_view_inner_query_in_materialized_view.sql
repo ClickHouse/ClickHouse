@@ -20,8 +20,6 @@ CREATE TABLE dst_05345 (x UInt64, via_merge UInt8, via_direct UInt8) ENGINE = Me
 CREATE MATERIALIZED VIEW mv_05345 TO dst_05345 AS
     SELECT x, x IN (SELECT x FROM v_merge_05345) AS via_merge, x IN (SELECT x FROM v_direct_05345) AS via_direct FROM src_05345;
 
--- Not an asynchronous insert: its flush context has no current database, so the unqualified table of the row policy
--- would be resolved in the default database instead.
 INSERT INTO src_05345 SETTINGS async_insert = 0 VALUES (2), (3), (4);
 SELECT x, via_merge, via_direct FROM dst_05345 ORDER BY x;
 

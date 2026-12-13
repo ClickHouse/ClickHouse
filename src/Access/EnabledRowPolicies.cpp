@@ -1,25 +1,62 @@
 #include <Access/EnabledRowPolicies.h>
 #include <Parsers/makeASTForLogicalFunction.h>
+#include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <boost/range/adaptor/map.hpp>
 #include <boost/range/algorithm/copy.hpp>
 
+#include <algorithm>
 #include <utility>
 
 
 namespace DB
 {
 
-bool RowPolicyFilter::isAlwaysTrue() const
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+bool isAlwaysTrueExpression(const ASTPtr & expression)
 {
     bool value = false;
     return !expression || (tryGetLiteralBool(expression.get(), value) && value);
+}
+
+ASTPtr makeConjunction(const ASTPtr & lhs, const ASTPtr & rhs)
+{
+    if (isAlwaysTrueExpression(lhs))
+        return rhs;
+    if (isAlwaysTrueExpression(rhs))
+        return lhs;
+    return makeASTForLogicalAnd({lhs, rhs});
+}
+
+}
+
+bool RowPolicyFilter::isAlwaysTrue() const
+{
+    return isAlwaysTrueExpression(expression);
 }
 
 bool RowPolicyFilter::isAlwaysFalse() const
 {
     bool value = false;
     return expression && (tryGetLiteralBool(expression.get(), value) && !value);
+}
+
+std::vector<std::pair<String, ASTPtr>> RowPolicyFilter::getExpressionsByDatabase() const
+{
+    if (!expressions_by_database.empty())
+        return expressions_by_database;
+
+    if (!database_and_table_name)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Row policy filter has no database");
+
+    return {{database_and_table_name->first, expression}};
 }
 
 size_t EnabledRowPolicies::Hash::operator()(const MixedFiltersKey & key) const
@@ -72,19 +109,20 @@ RowPolicyFilterPtr combineRowPolicyFilters(RowPolicyFilterPtr filter, RowPolicyF
     if (filter && combine_with_filter)
     {
         auto new_filter = std::make_shared<RowPolicyFilter>(*filter);
+        new_filter->expression = makeConjunction(filter->expression, combine_with_filter->expression);
 
-        if (filter->isAlwaysTrue())
+        auto parts = filter->getExpressionsByDatabase();
+        for (const auto & [database, expression] : combine_with_filter->getExpressionsByDatabase())
         {
-            new_filter->expression = combine_with_filter->expression;
+            auto it = std::ranges::find(parts, database, &std::pair<String, ASTPtr>::first);
+            if (it == parts.end())
+                parts.emplace_back(database, expression);
+            else
+                it->second = makeConjunction(it->second, expression);
         }
-        else if (combine_with_filter->isAlwaysTrue())
-        {
-            new_filter->expression = filter->expression;
-        }
-        else
-        {
-            new_filter->expression = makeASTForLogicalAnd({filter->expression, combine_with_filter->expression});
-        }
+        std::erase_if(parts, [](const auto & part) { return isAlwaysTrueExpression(part.second); });
+        /// Stored even with one part left: it may belong to the database of `combine_with_filter`.
+        new_filter->expressions_by_database = std::move(parts);
 
         std::copy(combine_with_filter->policies.begin(), combine_with_filter->policies.end(), std::back_inserter(new_filter->policies));
         filter = new_filter;

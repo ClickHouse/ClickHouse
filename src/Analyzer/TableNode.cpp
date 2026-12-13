@@ -200,7 +200,7 @@ bool TableNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
     if (storage_id != rhs_typed.storage_id
         || table_expression_modifiers != rhs_typed.table_expression_modifiers
         || temporary_table_name != rhs_typed.temporary_table_name
-        || external_tables_isolated != rhs_typed.external_tables_isolated)
+        || row_policy_database != rhs_typed.row_policy_database)
         return false;
 
     /// Parameterized views: two calls with different argument values share the same `StorageID` but
@@ -243,8 +243,12 @@ void TableNode::updateTreeHashImpl(HashState & state, CompareOptions) const
         state.update(parameterized_view_query_hash->high64);
     }
 
-    if (external_tables_isolated)
-        state.update(external_tables_isolated);
+    if (row_policy_database)
+    {
+        state.update(true);
+        state.update(row_policy_database->size());
+        state.update(*row_policy_database);
+    }
 }
 
 QueryTreeNodePtr TableNode::cloneImpl() const
@@ -253,7 +257,7 @@ QueryTreeNodePtr TableNode::cloneImpl() const
         new TableNode(CloneTag{}, storage, storage_id, storage_lock, storage_snapshot, parameterized_view_query_hash));
     result_table_node->table_expression_modifiers = table_expression_modifiers;
     result_table_node->temporary_table_name = temporary_table_name;
-    result_table_node->external_tables_isolated = external_tables_isolated;
+    result_table_node->row_policy_database = row_policy_database;
 
     result_table_node->materialized_cte = materialized_cte;
 

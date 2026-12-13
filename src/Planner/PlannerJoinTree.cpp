@@ -1146,22 +1146,11 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
         used_row_policies.emplace(std::move(name));
     }
 
-    auto policy_context = makeContextForRowPolicyFilter(query_context);
-    query_plan.addInterpreterContext(policy_context);
-
-    /// A row policy is a stored definition: read table names in it as written.
-    auto filter_query_tree = buildFilterQueryTree(
-        row_policy_filter->expression,
-        table_expression_query_info.table_expression,
-        policy_context,
-        planner_context->isViewSourceInSubqueries(),
-        /*check_access_rights=*/ false,
-        /*allow_compound_table_identifier_qualification=*/ false);
-
-    return buildFilterInfo(
-        std::move(filter_query_tree),
+    return buildRowPolicyFilterInfo(
+        *row_policy_filter,
         table_expression_query_info.table_expression,
         planner_context,
+        query_plan,
         std::move(required_names_without_filter));
 }
 

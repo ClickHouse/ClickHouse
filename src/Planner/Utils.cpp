@@ -23,9 +23,12 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
 
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDummy.h>
+#include <Storages/StorageSnapshot.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionContainsColumnMatcher.h>
@@ -60,6 +63,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <deque>
+#include <optional>
 #include <unordered_map>
 
 namespace DB
@@ -859,6 +863,135 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
             filter_actions_outputs.push_back(filter_input_node);
 
     return {std::move(filter_actions_dag), std::move(filter_node_name), remove_filter_column};
+}
+
+namespace
+{
+
+String makeUniqueName(const String & name, NameSet & taken_names)
+{
+    String result = name;
+    for (size_t i = 0; taken_names.contains(result); ++i)
+        result = name + "_" + std::to_string(i);
+    taken_names.insert(result);
+    return result;
+}
+
+}
+
+FilterDAGInfo andRowPolicyFilterParts(std::vector<FilterDAGInfo> parts, const NamesAndTypesList & reserved_names, const ContextPtr & context)
+{
+    if (parts.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "No row policy filters to combine");
+
+    if (parts.size() == 1)
+        return std::move(parts.front());
+
+    NameSet taken_names;
+    for (const auto & column : reserved_names)
+        taken_names.insert(column.name);
+    for (const auto & part : parts)
+        for (const auto & node : part.actions.getNodes())
+            taken_names.insert(node.result_name);
+
+    Names kept_names;
+    NameSet kept_names_set;
+    Names part_filter_names;
+    std::optional<ActionsDAG> merged;
+    for (auto & part : parts)
+    {
+        auto & dag = part.actions;
+        const auto & filter_node = dag.findInOutputs(part.column_name);
+
+        bool filter_node_skipped = false;
+        for (const auto * output : dag.getOutputs())
+        {
+            if (output == &filter_node && !filter_node_skipped)
+            {
+                filter_node_skipped = true;
+                continue;
+            }
+            if (output->type == ActionsDAG::ActionType::INPUT && kept_names_set.insert(output->result_name).second)
+                kept_names.push_back(output->result_name);
+        }
+
+        /// Every input is an output, so that the inputs of the next parts are bound to them and not added twice.
+        part_filter_names.push_back(makeUniqueName("__row_policy_filter_part", taken_names));
+        const auto & alias_node = dag.addAlias(filter_node, part_filter_names.back());
+        ActionsDAG::NodeRawConstPtrs outputs(dag.getInputs().begin(), dag.getInputs().end());
+        outputs.push_back(&alias_node);
+        dag.getOutputs() = std::move(outputs);
+
+        if (merged)
+            merged = ActionsDAG::merge(std::move(*merged), std::move(dag));
+        else
+            merged = std::move(dag);
+    }
+
+    ActionsDAG::NodeRawConstPtrs part_filter_nodes;
+    for (const auto & name : part_filter_names)
+        part_filter_nodes.push_back(&merged->findInOutputs(name));
+    const auto & conjunction_node = merged->addFunction(FunctionFactory::instance().get("and", context), std::move(part_filter_nodes), {});
+
+    for (const auto & node : merged->getNodes())
+        taken_names.insert(node.result_name);
+    String filter_name = makeUniqueName("__row_policy_filter", taken_names);
+    const auto & filter_node = merged->addAlias(conjunction_node, filter_name);
+
+    std::unordered_map<std::string_view, const ActionsDAG::Node *> inputs_by_name;
+    for (const auto * input : merged->getInputs())
+    {
+        [[maybe_unused]] bool inserted = inputs_by_name.emplace(input->result_name, input).second;
+        chassert(inserted);
+    }
+
+    ActionsDAG::NodeRawConstPtrs outputs;
+    for (const auto & name : kept_names)
+        outputs.push_back(inputs_by_name.at(name));
+    outputs.push_back(&filter_node);
+    merged->getOutputs() = std::move(outputs);
+
+    return {std::move(*merged), std::move(filter_name), /*do_remove_column=*/ true};
+}
+
+FilterDAGInfo buildRowPolicyFilterInfo(const RowPolicyFilter & filter,
+        const TableExpressionNodePtr & table_expression,
+        PlannerContextPtr & planner_context,
+        QueryPlan & query_plan,
+        NameSet table_expression_required_names_without_filter)
+{
+    std::vector<FilterDAGInfo> parts;
+    for (const auto & [database, expression] : filter.getExpressionsByDatabase())
+    {
+        auto policy_context = makeContextForRowPolicyFilter(planner_context->getQueryContext(), database);
+        query_plan.addInterpreterContext(policy_context);
+
+        /// A row policy is a stored definition: read table names in it as written.
+        auto filter_query_tree = buildFilterQueryTree(
+            expression->clone(),
+            table_expression,
+            policy_context,
+            planner_context->isViewSourceInSubqueries(),
+            /*check_access_rights=*/ false,
+            /*allow_compound_table_identifier_qualification=*/ false);
+
+        parts.push_back(buildFilterInfo(std::move(filter_query_tree), table_expression, planner_context, table_expression_required_names_without_filter));
+    }
+
+    if (parts.size() == 1)
+        return std::move(parts.front());
+
+    StorageSnapshotPtr storage_snapshot;
+    if (const auto * table_node = table_expression->as<TableNode>())
+        storage_snapshot = table_node->getStorageSnapshot();
+    else if (const auto * table_function_node = table_expression->as<TableFunctionNode>())
+        storage_snapshot = table_function_node->getStorageSnapshot();
+
+    NamesAndTypesList reserved_names;
+    if (storage_snapshot)
+        reserved_names = storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All));
+
+    return andRowPolicyFilterParts(std::move(parts), reserved_names, planner_context->getQueryContext());
 }
 
 ASTPtr parseAdditionalResultFilter(const Settings & settings)

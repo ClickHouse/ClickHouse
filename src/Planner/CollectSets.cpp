@@ -162,8 +162,9 @@ public:
             if (const auto * table_node = in_second_argument->as<TableNode>())
             {
                 ContextPtr read_context = planner_context.getQueryContext();
-                if (table_node->areExternalTablesIsolated() && !read_context->areExternalTablesIsolated())
-                    read_context = makeContextForRowPolicyFilter(read_context);
+                if (const auto & database = table_node->getRowPolicyDatabase();
+                    database && (!read_context->areExternalTablesIsolated() || read_context->getCurrentDatabase() != *database))
+                    read_context = makeContextForRowPolicyFilter(read_context, *database);
                 subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), read_context);
             }
 

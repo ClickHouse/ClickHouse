@@ -974,10 +974,16 @@ def test_bare_table_name_in_filter_ignores_external_table():
         for current_node in nodes:
             current_node.query(
                 "CREATE TABLE mydb.allowed_a (a UInt8) ENGINE = Memory; INSERT INTO mydb.allowed_a VALUES (1);"
+                "CREATE TABLE default.allowed_a (a UInt8) ENGINE = Memory; INSERT INTO default.allowed_a VALUES (0);"
             )
 
         query = "SELECT a, b FROM filtered_table1 ORDER BY a, b"
         assert node.query(query, database="mydb") == TSV([[1, 0], [1, 1]])
+
+        # The filter reads `allowed_a` of the database of `filtered_table1`, not of the current database.
+        assert node.query(
+            "SELECT a, b FROM mydb.filtered_table1 ORDER BY a, b", database="default"
+        ) == TSV([[1, 0], [1, 1]])
 
         # An external table with the name of the table the filter reads does not replace it.
         assert node.exec_in_container(
@@ -990,3 +996,4 @@ def test_bare_table_name_in_filter_ignores_external_table():
     finally:
         for current_node in nodes:
             current_node.query("DROP TABLE IF EXISTS mydb.allowed_a")
+            current_node.query("DROP TABLE IF EXISTS default.allowed_a")
