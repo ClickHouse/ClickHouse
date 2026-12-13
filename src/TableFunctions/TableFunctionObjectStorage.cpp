@@ -1,4 +1,5 @@
 #include <string_view>
+#include <base/pathToString.h>
 #include <Databases/DataLake/DataLakeConstants.h>
 #include "config.h"
 
@@ -215,13 +216,20 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::checkP
         if (!check_read && !check_write)
             return;
 
+        /// The server lists the files of a relative local path by their absolute paths in `user_files_path`.
+        String user_files_path;
+        if (configuration->getType() == ObjectStorageType::Local && access_context->getApplicationType() == Context::ApplicationType::SERVER
+            && pathFromString(configuration->getRawPath().path).is_relative())
+            user_files_path = pathToGenericString((pathFromString(access_context->getUserFilesPath()) / "").lexically_normal());
+
         /// The context can hold the storage of this function, which holds the configuration.
         configuration->setSourceAccessCheck(
             [weak_context = ContextWeakPtr(access_context),
              weak_configuration = StorageObjectStorageConfigurationWeakPtr(configuration),
              checked_source = *source,
              check_read,
-             check_write](const String & path, bool is_uri)
+             check_write,
+             user_files_path](const String & path, bool is_uri)
             {
                 const auto checked_context = weak_context.lock();
                 const auto checked_configuration = weak_configuration.lock();
@@ -229,7 +237,10 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::checkP
                     throw Exception(ErrorCodes::ACCESS_DENIED, "Cannot check the source grant for '{}' after the query finished", path);
                 String uri;
                 if (!is_uri)
-                    uri = checked_configuration->getURIForAccessCheck(path);
+                {
+                    const bool in_user_files = !user_files_path.empty() && path.starts_with(user_files_path);
+                    uri = checked_configuration->getURIForAccessCheck(in_user_files ? path.substr(user_files_path.size()) : path);
+                }
                 else if (const auto qualified = trySplitFullyQualifiedObjectPath(path))
                 {
                     /// The storage reads the key in another bucket as written, and the check decodes the path of the URI.

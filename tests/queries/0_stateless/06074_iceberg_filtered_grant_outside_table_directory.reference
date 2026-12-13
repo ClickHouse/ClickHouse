@@ -76,6 +76,9 @@ secret
 -- local, the path of the table without the trailing slash
 own
 ACCESS_DENIED
+-- local, a path relative to the user files
+rel
+ACCESS_DENIED
 -- a table created from the function does not check the grant for its files
 created
 secret
