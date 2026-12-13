@@ -369,6 +369,26 @@ void lockFile(int fd, const String & path)
 }
 
 
+/// The directories that do not exist are created below the ones that exist, so the nearest thing that exists
+/// on the way to a new directory has to be a directory.
+void checkPlaceForNewDirectories(const String & path)
+{
+    for (fs::path existing = pathFromString(path); !existing.empty(); existing = existing.parent_path())
+    {
+        std::error_code ec;
+        auto status = fs::status(existing, ec);
+        if (fs::exists(status))
+        {
+            if (!fs::is_directory(status))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot create a kdb+ table in {}: {} is not a directory", path, pathToString(existing));
+            return;
+        }
+        if (existing == existing.parent_path())
+            return;
+    }
+}
+
 /// A table is created in a directory that has nothing: the files of something else do not become a part of a table,
 /// and what an `INSERT` that was interrupted left is not completed with other rows.
 void checkDirectoryForNewTable(const String & table_path)
@@ -379,6 +399,7 @@ void checkDirectoryForNewTable(const String & table_path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Cannot create a kdb+ table in {}: it is not an empty directory, and it is not a table, because it does not have the file .d",
             table_path);
+    checkPlaceForNewDirectories(table_path);
 }
 
 

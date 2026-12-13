@@ -84,10 +84,15 @@ std::optional<PartitionKind> getPartitionKindForInsert(
 /// A `CREATE TABLE` query checks it for a table without files, so that a table that no `INSERT` can write is not created.
 void checkColumnsOfNewTable(const NamesAndTypesList & columns, const String & table_path);
 
-/// What an `INSERT` requires of the directory where it creates a table: it does not exist, or it has nothing.
+/// What an `INSERT` requires of the directory where it creates a table: it does not exist, or it has nothing,
+/// and what exists on the way to it is a directory.
 /// A `CREATE TABLE` query checks it as well, for a table that is not partitioned: the directories of a partitioned table
 /// are in its partitions, and the rows of an `INSERT` tell which of them are created.
 void checkDirectoryForNewTable(const String & table_path);
+
+/// The part of it that does not depend on the rows: what exists on the way to `path` is a directory.
+/// A `CREATE TABLE` query checks it for the directory of the database of a partitioned table.
+void checkPlaceForNewDirectories(const String & path);
 
 
 /// Appends blocks to a splayed or a partitioned table. Creates the table and the partitions that do not exist.

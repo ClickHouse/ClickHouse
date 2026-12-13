@@ -58,12 +58,22 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
 
 # A table is created only in a directory that does not exist or has nothing.
 mkdir -p "$DIR/other/t" "$DIR/empty" "$DIR/parted/2024.01.02/t"
-touch "$DIR/other/t/unrelated" "$DIR/parted/2024.01.02/t/unrelated"
+touch "$DIR/other/t/unrelated" "$DIR/parted/2024.01.02/t/unrelated" "$DIR/file"
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT '--- A directory with something that is not a table';
     CREATE TABLE bad (x Int64) ENGINE = KDB('$DIR/other', 't'); -- { serverError BAD_ARGUMENTS }
     CREATE TABLE bad (x Int64) ENGINE = KDB('$DIR/other/t'); -- { serverError BAD_ARGUMENTS }
+
+    SELECT '--- A file on the way to the directory';
+    CREATE TABLE bad (x Int64) ENGINE = KDB('$DIR/file/t'); -- { serverError BAD_ARGUMENTS }
+    CREATE TABLE bad (x Int64) ENGINE = KDB('$DIR/file', 't'); -- { serverError BAD_ARGUMENTS }
+    CREATE TABLE bad (x Int64) ENGINE = KDB('$DIR/file/deeper/db', 't'); -- { serverError BAD_ARGUMENTS }
+    CREATE TABLE bad (date Date32, x Int64) ENGINE = KDB('$DIR/file', 't') PARTITION BY date; -- { serverError BAD_ARGUMENTS }
+    -- An INSERT tells the same, and not an error of the file system.
+    INSERT INTO FUNCTION kdb('$DIR/file/t') SELECT 1 AS x; -- { serverError BAD_ARGUMENTS }
+    INSERT INTO FUNCTION kdb('$DIR/file', 't') SELECT 1 AS x; -- { serverError BAD_ARGUMENTS }
+    INSERT INTO FUNCTION kdb('$DIR/file', 't') PARTITION BY date SELECT toDate32('2024-01-02') AS date, 1 AS x; -- { serverError BAD_ARGUMENTS }
     SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'bad';
 
     SELECT '--- An empty directory is a place for a table';
