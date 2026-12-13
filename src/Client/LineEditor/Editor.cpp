@@ -551,7 +551,16 @@ InputResult Editor::editLine()
         /// A copy: the function may bind the keys anew.
         KeyHandler handler;
         auto & handlers = key_handlers[editing_mode];
-        if (auto it = handlers.find(*key); it != handlers.end())
+        auto it = handlers.find(*key);
+        /// `Esc` and a key read together, as `Alt` with that key: where `Esc` is bound and the combination is not,
+        /// these are the two keys, as in vim. Otherwise, what the key after `Esc` does depends on the timing.
+        if (it == handlers.end() && (*key & Key::BASE_META))
+        {
+            it = handlers.find(Key::ESCAPE);
+            if (it != handlers.end())
+                pending_key = *key & ~Key::BASE_META;
+        }
+        if (it != handlers.end())
             handler = it->second;
         else if (auto default_it = default_key_handlers.find(editing_mode); default_it != default_key_handlers.end())
             handler = default_it->second;

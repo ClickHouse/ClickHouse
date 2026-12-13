@@ -913,7 +913,7 @@ Iceberg::Manifest IcebergWriteSession::createManifest()
         Iceberg::ManifestPartitioning{
             .spec_id = partition_spec_id,
             .spec = partititon_spec,
-            .columns = partitioner ? partitioner->getColumns() : std::vector<String>{},
+            .columns = partitioner ? partitioner->getPartitionFieldNames() : std::vector<String>{},
             .types = partitioner ? partitioner->getResultTypes() : DataTypes{}},
         write_format,
         sample_block,

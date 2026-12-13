@@ -744,9 +744,9 @@ auto func(const E<G> & e) // auto 반환 타입 (C++14)
 
 다만 다른 조건이 동일하다면, 크로스 플랫폼 또는 이식성 있는 코드를 선호합니다.
 
-**2.** 언어: C++20([사용 가능한 C++20 기능](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B20_features) 목록 참조).
+**2.** 언어: C++23([사용 가능한 C++23 기능](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B23_features) 목록 참조).
 
-**3.** 컴파일러: `clang`. 이 문서를 작성하는 시점(2025년 3월) 기준으로 코드는 clang 버전 &gt;= 19로 컴파일합니다.
+**3.** 컴파일러: `clang`, 버전 &gt;= 22(`cmake/tools.cmake`의 `CLANG_MINIMUM_VERSION`으로 강제됨). CI에서는 clang 23으로 빌드합니다.
 
 표준 라이브러리(`libc++`)를 사용합니다.
 
@@ -792,7 +792,7 @@ CPU 명령어 집합은 서버에서 지원하는 최소 집합을 기준으로 
 
 ## 라이브러리 {#libraries}
 
-**1.** C++20 표준 라이브러리를 사용합니다(실험적 확장 허용). 또한 `boost` 및 `Poco` 프레임워크도 사용합니다.
+**1.** C++23 표준 라이브러리를 사용합니다(실험적 확장 허용). 또한 `boost` 및 `Poco` 프레임워크도 사용합니다.
 
 **2.** OS 패키지의 라이브러리는 사용할 수 없습니다. 미리 설치된 라이브러리도 사용할 수 없습니다. 모든 라이브러리는 `contrib` 디렉터리에 소스 코드 형태로 두고 ClickHouse와 함께 빌드해야 합니다. 자세한 내용은 [새로운 서드파티 라이브러리 추가 가이드라인](/ko/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries)을 참조하십시오.
 
