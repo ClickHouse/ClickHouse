@@ -8,9 +8,11 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Core/ColumnNumbers.h>
+#include <Core/CompareHelper.h>
 #include <Core/SortDescription.h>
 #include <Common/assert_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -40,8 +42,42 @@ struct SortCursorImpl
     {
         const IColumn * column = nullptr;
         const UInt8 * null_map = nullptr;
+        /// The data of `column` if it is a `ColumnVector` of an integer or floating point type of at most 64 bits, with
+        /// that type. Otherwise nullptr and `TypeIndex::Nothing`.
+        const void * values = nullptr;
+        TypeIndex values_type = TypeIndex::Nothing;
     };
     VectorWithMemoryTracking<SortValueColumn> sort_value_columns;
+
+    /// The result of `compareAt` of the columns of `lhs` and `rhs`, which have the same position in the sort description.
+    [[nodiscard]] static ALWAYS_INLINE int compareSortValues(
+        const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos, int nan_direction_hint)
+    {
+        auto compare = [&]<typename T>()
+        {
+            return CompareHelper<T>::compare(
+                static_cast<const T *>(lhs.values)[lhs_pos], static_cast<const T *>(rhs.values)[rhs_pos], nan_direction_hint);
+        };
+
+        if (lhs.values_type == rhs.values_type)
+        {
+            switch (lhs.values_type)
+            {
+                case TypeIndex::UInt8: return compare.template operator()<UInt8>();
+                case TypeIndex::UInt16: return compare.template operator()<UInt16>();
+                case TypeIndex::UInt32: return compare.template operator()<UInt32>();
+                case TypeIndex::UInt64: return compare.template operator()<UInt64>();
+                case TypeIndex::Int8: return compare.template operator()<Int8>();
+                case TypeIndex::Int16: return compare.template operator()<Int16>();
+                case TypeIndex::Int32: return compare.template operator()<Int32>();
+                case TypeIndex::Int64: return compare.template operator()<Int64>();
+                case TypeIndex::Float32: return compare.template operator()<Float32>();
+                case TypeIndex::Float64: return compare.template operator()<Float64>();
+                default: break;
+            }
+        }
+        return lhs.column->compareAt(lhs_pos, rhs_pos, *rhs.column, nan_direction_hint);
+    }
 
     ColumnRawPtrs all_columns;
     SortDescription desc;
@@ -227,7 +263,7 @@ struct SortCursor : SortCursorHelper<SortCursor>
                 res = (lhs_is_null && rhs_is_null) ? 0 : (lhs_is_null ? desc.nulls_direction : -desc.nulls_direction);
             }
             else
-                res = lhs_values.column->compareAt(lhs_pos, rhs_pos, *rhs_values.column, desc.nulls_direction);
+                res = SortCursorImpl::compareSortValues(lhs_values, lhs_pos, rhs_values, rhs_pos, desc.nulls_direction);
 
             res *= desc.direction;
             if (res > 0)

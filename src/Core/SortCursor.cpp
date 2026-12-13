@@ -35,6 +35,26 @@ template <> constexpr bool has_specialized_sort_queue<ColumnVector<UInt512>> = f
 template <> constexpr bool has_specialized_sort_queue<ColumnVector<Int512>> = false;
 template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>> = false;
 
+SortCursorImpl::SortValueColumn makeSortValueColumn(const IColumn * column, const UInt8 * null_map)
+{
+    SortCursorImpl::SortValueColumn result{.column = column, .null_map = null_map};
+    auto set_values = [&]<typename T>()
+    {
+        if (const auto * vector_column = typeid_cast<const ColumnVector<T> *>(column))
+        {
+            result.values = vector_column->getData().data();
+            result.values_type = TypeToTypeIndex<T>;
+            return true;
+        }
+        return false;
+    };
+    set_values.template operator()<UInt8>() || set_values.template operator()<UInt16>() || set_values.template operator()<UInt32>()
+        || set_values.template operator()<UInt64>() || set_values.template operator()<Int8>() || set_values.template operator()<Int16>()
+        || set_values.template operator()<Int32>() || set_values.template operator()<Int64>()
+        || set_values.template operator()<Float32>() || set_values.template operator()<Float64>();
+    return result;
+}
+
 }
 
 void SortCursorImpl::reset(const Block & block, IColumnPermutation * perm)
@@ -65,9 +85,9 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
         sort_columns.push_back(columns[column_number].get());
 
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(sort_columns.back()))
-            sort_value_columns.push_back({&nullable_column->getNestedColumn(), nullable_column->getNullMapData().data()});
+            sort_value_columns.push_back(makeSortValueColumn(&nullable_column->getNestedColumn(), nullable_column->getNullMapData().data()));
         else
-            sort_value_columns.push_back({sort_columns.back(), nullptr});
+            sort_value_columns.push_back(makeSortValueColumn(sort_columns.back(), nullptr));
 
 #if USE_EMBEDDED_COMPILER
         if (desc.compiled_sort_description)
