@@ -7,6 +7,14 @@ if __name__ == "__main__":
     info = Info()
     if info.workflow_name == "BackportPR":
         assert info.base_branch
+
+        if info.fork_name != info.repo_name:
+            print(
+                f"ERROR: Backport PR comes from a fork [{info.fork_name}]. "
+                f"Only internal contributions are allowed for release branches."
+            )
+            sys.exit(-1)
+
         # Ensure base branch is fetched.
         # We use treeless fetch (--filter=tree:0) and no-tags to minimize data transfer.
         Shell.run(

@@ -33,7 +33,6 @@
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/ExpressionVisitor.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/EnginePredicate.h>
-#include <Storages/ObjectStorage/Utils.h>
 #include <delta_kernel_ffi.hpp>
 #include <fmt/ranges.h>
 #include <roaring/roaring.hh>
@@ -70,13 +69,6 @@ namespace DeltaLake
 namespace
 {
 
-/// A file's `numRecords` statistic counts rows that a deletion vector still logically removes,
-/// so it is not a row count for such a file.
-bool hasDeletionVector(ffi::SharedDvInfo * dv_info_ptr)
-{
-    return dv_info_ptr && ffi::dv_info_has_vector(dv_info_ptr);
-}
-
 /// A data file with the size its `add` action records.
 struct DataObjectInfo : public DB::ObjectInfo
 {
@@ -95,6 +87,13 @@ struct DataObjectInfo : public DB::ObjectInfo
 
     const int64_t size;
 };
+
+/// A file's `numRecords` statistic counts rows that a deletion vector still logically removes,
+/// so it is not a row count for such a file.
+bool hasDeletionVector(ffi::SharedDvInfo * dv_info_ptr)
+{
+    return dv_info_ptr && ffi::dv_info_has_vector(dv_info_ptr);
+}
 
 }
 
@@ -172,10 +171,10 @@ public:
         if (!physical_names_map_.empty())
         {
             for (auto & [name, value] : expression_schema)
-                name = getPhysicalName(appendToLogicalPath({}, name), physical_names_map_);
+                name = getPhysicalName(name, physical_names_map_);
 
             for (auto & name : partition_columns)
-                name = getPhysicalName(appendToLogicalPath({}, name), physical_names_map_);
+                name = getPhysicalName(name, physical_names_map_);
         }
 
         thread = ThreadFromGlobalPool(
@@ -626,8 +625,6 @@ public:
             context->getDataPath(), DB::unescapeForFileName(KernelUtils::fromDeltaString(path)));
         auto object = std::make_shared<DataObjectInfo>(std::move(full_path), size);
         object->data_lake_metadata.emplace();
-        if (stats)
-            object->data_lake_metadata->num_rows = stats->num_records;
 
         LOG_TEST(
             context->log,
@@ -1040,8 +1037,7 @@ void TableSnapshot::initOrUpdateSchemaIfChanged() const
     if (!schema.has_value())
     {
         auto state = getKernelSnapshotState();
-        auto [table_schema, physical_names_map, timestamp_ntz_paths]
-            = getTableSchemaFromSnapshot(state->snapshot.get(), state->engine.get());
+        auto [table_schema, physical_names_map] = getTableSchemaFromSnapshot(state->snapshot.get(), state->engine.get());
 
         if (table_schema.empty())
             throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Table schema cannot be empty");
@@ -1068,7 +1064,6 @@ void TableSnapshot::initOrUpdateSchemaIfChanged() const
             .read_schema = std::move(read_schema),
             .physical_names_map = std::move(physical_names_map),
             .partition_columns = std::move(partition_columns),
-            .timestamp_ntz_paths = std::move(timestamp_ntz_paths),
         });
     }
 }
@@ -1087,13 +1082,6 @@ const DB::NamesAndTypesList & TableSnapshot::getReadSchema() const
     return schema->read_schema;
 }
 
-Poco::JSON::Array::Ptr TableSnapshot::getRawDeltaSchemaFields() const
-{
-    std::lock_guard lock(mutex);
-    auto state = getKernelSnapshotState();
-    return getDeltaSchemaFieldsFromSnapshot(state->snapshot.get());
-}
-
 const DB::Names & TableSnapshot::getPartitionColumns() const
 {
     std::lock_guard lock(mutex);
@@ -1106,13 +1094,6 @@ const DB::NameToNameMap & TableSnapshot::getPhysicalNamesMap() const
     std::lock_guard lock(mutex);
     initOrUpdateSchemaIfChanged();
     return schema->physical_names_map;
-}
-
-const std::unordered_set<String> & TableSnapshot::getTimestampNtzPaths() const
-{
-    std::lock_guard lock(mutex);
-    initOrUpdateSchemaIfChanged();
-    return schema->timestamp_ntz_paths;
 }
 
 }

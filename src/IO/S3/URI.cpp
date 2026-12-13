@@ -4,7 +4,6 @@
 #include <Interpreters/Context.h>
 #include <Common/Macros.h>
 #include <Common/Exception.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
 #include <Common/re2.h>
@@ -48,21 +47,18 @@ String maskedURIString(const Poco::URI & uri)
     String result = uri.toString();
     maskURIUserinfo(result);
     /// With `compatibility_s3_presigned_url_query_in_path` the constructor folds the query of a presigned URL
-    /// into the path by percent-encoding its '?', which `toString` renders as `%3F`, so `maskPresignedURLParameters`
+    /// into the path by percent-encoding its '?', which `toString` renders as `%3F`, so `maskURICredentials`
     /// would not see the parameters. Put the '?' back: `toString` encodes '%' itself as `%25`, so a `%3F` can only
-    /// come from a '?'. Only then put the '%' back, so a percent-encoded parameter name reads as written. Only the
-    /// path is encoded: `toString` appends a raw query as is, and a folded query leaves none.
+    /// come from a '?'.
     boost::replace_all(result, "%3F", "?");
-    if (uri.getRawQuery().empty())
-        boost::replace_all(result, "%25", "%");
-    maskPresignedURLParameters(result);
+    maskURICredentials(result);
     return result;
 }
 
 /// With `compatibility_s3_presigned_url_query_in_path` the query of a presigned URL ends up in the bucket or the key.
 String maskedQuotedString(String value)
 {
-    maskPresignedURLParameters(value);
+    maskURICredentials(value);
     return quoteString(value);
 }
 
@@ -86,7 +82,15 @@ URI::URI(const std::string & uri_, bool allow_archive_path_syntax, bool keep_pre
     bool looks_like_presigned = false;
     for (const auto & [qk, qv] : original_uri.getQueryParameters())
     {
-        if (qk == "versionId" || isPresignedURLParameterName(qk))
+        if (
+            qk == "versionId" ||
+            qk == "AWSAccessKeyId" ||
+            qk == "Signature" ||
+            qk == "Expires" ||
+            qk.starts_with("X-Amz-") ||
+            qk == "GoogleAccessId" ||
+            qk.starts_with("X-Goog-")
+        )
         {
             looks_like_presigned = true;
             break;
