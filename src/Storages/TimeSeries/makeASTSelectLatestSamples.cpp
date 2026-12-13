@@ -72,7 +72,7 @@ ASTPtr makeASTSelectLatestSamples(
 {
     chassert(!selectors.empty());
 
-    auto time_type = std::make_shared<DataTypeDateTime64>(time_scale);
+    auto time_type = make_intrusive<DataTypeDateTime64>(time_scale);
 
     /// The range is (time - lookback_delta, time]. The table function converts the bounds to the scale of the table itself,
     /// rounding them towards the inside of the range.

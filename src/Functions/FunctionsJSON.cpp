@@ -912,9 +912,12 @@ public:
 
     FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
     {
-        DataTypePtr json_return_type = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
-        NullPresence null_presence = getNullPresense(arguments);
-        DataTypePtr return_type = wrapReturnType(arguments, json_return_type, null_presence);
+        const ColumnsWithTypeAndName arguments_without_low_cardinality = removeLowCardinalityFromArguments(arguments);
+
+        DataTypePtr json_return_type
+            = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments_without_low_cardinality));
+        NullPresence null_presence = getNullPresense(arguments_without_low_cardinality);
+        DataTypePtr return_type = wrapReturnType(arguments_without_low_cardinality, json_return_type, null_presence);
 
         DataTypes argument_types;
         argument_types.reserve(arguments.size());
@@ -925,6 +928,28 @@ public:
     }
 
 private:
+    /// `LowCardinality` arguments are unwrapped by the default implementation before `executeImpl` runs,
+    /// so the null presence and the result type must be computed from the types without it. A
+    /// `LowCardinality(Nullable(T))` argument otherwise reports no nullable argument, because
+    /// `DataTypeLowCardinality::isNullable` is false, and `executeImpl` then skips
+    /// `createBlockWithNestedColumns` and receives a `Nullable` column it does not accept.
+    static ColumnsWithTypeAndName removeLowCardinalityFromArguments(const ColumnsWithTypeAndName & arguments)
+    {
+        ColumnsWithTypeAndName res = arguments;
+        for (auto & column : res)
+        {
+            /// The column has to be converted together with the type: `createBlockWithNestedColumns` reads
+            /// the type to decide how to unwrap the column, so a `Nullable` type over a `LowCardinality`
+            /// column would make it unwrap the wrong thing.
+            /// `getReturnTypeImpl(const DataTypes &)` builds arguments that carry no column at all, so
+            /// convert a column only when one is present.
+            if (column.column)
+                column.column = recursiveRemoveLowCardinality(column.column);
+            column.type = recursiveRemoveLowCardinality(column.type);
+        }
+        return res;
+    }
+
     /// Applies the `Nothing` / `Nullable` handling on top of the type `Impl` computed.
     static DataTypePtr wrapReturnType(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & json_return_type, const NullPresence & null_presence)
@@ -932,11 +957,11 @@ private:
         for (const auto & arg : arguments)
         {
             if (isNothing(arg.type))
-                return std::make_shared<DataTypeNothing>();
+                return make_intrusive<DataTypeNothing>();
         }
 
         if (null_presence.has_null_constant)
-            return makeNullable(std::make_shared<DataTypeNothing>());
+            return makeNullable(make_intrusive<DataTypeNothing>());
         /// If the return type cannot be Nullable (e.g. Array), return it as-is.
         /// Null rows get the default value of the return type (e.g. an empty array), see `replaceNullRowsWithDefaults`.
         if (null_presence.has_nullable)
@@ -946,8 +971,12 @@ private:
 
     static DataTypePtr calculateResultType(const ColumnsWithTypeAndName & arguments)
     {
-        DataTypePtr json_return_type = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
-        return wrapReturnType(arguments, json_return_type, getNullPresense(arguments));
+        const ColumnsWithTypeAndName arguments_without_low_cardinality = removeLowCardinalityFromArguments(arguments);
+
+        DataTypePtr json_return_type
+            = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments_without_low_cardinality));
+        return wrapReturnType(
+            arguments_without_low_cardinality, json_return_type, getNullPresense(arguments_without_low_cardinality));
     }
 
     const bool allow_simdjson;
@@ -995,7 +1024,7 @@ public:
     using Element = typename JSONParser::Element;
     static constexpr auto signature = "(String, ...) -> UInt8";
 
-    static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &) { return std::make_shared<DataTypeUInt8>(); }
+    static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &) { return make_intrusive<DataTypeUInt8>(); }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
 
@@ -1023,7 +1052,7 @@ public:
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} needs exactly one argument",
                             String(function_name));
         }
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName &) { return 0; }
@@ -1048,7 +1077,7 @@ public:
 
     static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &)
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -1079,7 +1108,7 @@ public:
 
     static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &)
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -1115,7 +1144,7 @@ public:
             {"Bool", 'b'},
             {"Null", 0}, /// the default value for the column.
         };
-        return std::make_shared<DataTypeEnum<Int8>>(values);
+        return make_intrusive<DataTypeEnum<Int8>>(values);
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -1170,14 +1199,14 @@ public:
 
     static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &)
     {
-        return std::make_shared<DataTypeNumber<NumberType>>();
+        return make_intrusive<DataTypeNumber<NumberType>>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
 
     static const std::unique_ptr<JSONExtractTreeNode<JSONParser>> & getInsertNode()
     {
-        static const std::unique_ptr<JSONExtractTreeNode<JSONParser>> node = buildJSONExtractTree<JSONParser>(std::make_shared<DataTypeNumber<NumberType>>());
+        static const std::unique_ptr<JSONExtractTreeNode<JSONParser>> node = buildJSONExtractTree<JSONParser>(make_intrusive<DataTypeNumber<NumberType>>());
     }
 
     static bool insertResultToColumn(IColumn & dest, const Element & element, std::string_view, const FormatSettings & format_settings, String & error)
@@ -1210,7 +1239,7 @@ public:
 
     static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &)
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -1251,7 +1280,7 @@ public:
 
     static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &)
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -1344,10 +1373,10 @@ public:
                             "be a constant string specifying the values' data type, illegal value: {}",
                             String(function_name), col.name);
 
-        DataTypePtr key_type = std::make_unique<DataTypeString>();
+        DataTypePtr key_type = make_intrusive<DataTypeString>();
         DataTypePtr value_type = DataTypeFactory::instance().get(col_type_const->getValue<String>());
-        DataTypePtr tuple_type = std::make_unique<DataTypeTuple>(DataTypes{key_type, value_type});
-        return std::make_unique<DataTypeArray>(tuple_type);
+        DataTypePtr tuple_type = make_intrusive<DataTypeTuple>(DataTypes{key_type, value_type});
+        return make_intrusive<DataTypeArray>(tuple_type);
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 2; }
@@ -1401,7 +1430,7 @@ public:
 
     static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &)
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -1438,7 +1467,7 @@ public:
 
     static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &)
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -1473,9 +1502,9 @@ public:
 
     static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &)
     {
-        DataTypePtr string_type = std::make_unique<DataTypeString>();
-        DataTypePtr tuple_type = std::make_unique<DataTypeTuple>(DataTypes{string_type, string_type});
-        return std::make_unique<DataTypeArray>(tuple_type);
+        DataTypePtr string_type = make_intrusive<DataTypeString>();
+        DataTypePtr tuple_type = make_intrusive<DataTypeTuple>(DataTypes{string_type, string_type});
+        return make_intrusive<DataTypeArray>(tuple_type);
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -1514,7 +1543,7 @@ public:
 
     static DataTypePtr getReturnType(const char *, const ColumnsWithTypeAndName &)
     {
-        return std::make_unique<DataTypeArray>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -1595,14 +1624,14 @@ public:
                     arguments[i].type->getName());
         }
 
-        DataTypePtr string_type = std::make_shared<DataTypeString>();
+        DataTypePtr string_type = make_intrusive<DataTypeString>();
         if constexpr (with_paths)
         {
-            DataTypePtr tuple_type = std::make_shared<DataTypeTuple>(DataTypes{string_type, string_type}, Names{"path", "value"});
-            return std::make_shared<DataTypeArray>(tuple_type);
+            DataTypePtr tuple_type = make_intrusive<DataTypeTuple>(DataTypes{string_type, string_type}, Names{"path", "value"});
+            return make_intrusive<DataTypeArray>(tuple_type);
         }
         else
-            return std::make_shared<DataTypeArray>(string_type);
+            return make_intrusive<DataTypeArray>(string_type);
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName &) { return 0; }
