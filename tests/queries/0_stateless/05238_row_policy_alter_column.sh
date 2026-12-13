@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Tags: long
 # a column that a row policy mentions cannot be dropped, renamed or get a new type, everything else stays allowed
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
