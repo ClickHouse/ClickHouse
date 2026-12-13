@@ -1015,7 +1015,7 @@ A malformed response (unknown mode, an ordinal out of range, ordinals for `Fallb
 | 12   | SSHChallengeResponse      | [SSH auth](#ssh-authentication) | SSH auth challenge response |
 | 13   | QueryPlan                 | [QueryPlan](#queryplan) | Query plan |
 | 14   | MergeTreeAllRangesAnnouncementResponse | [MergeTreeAllRangesAnnouncementResponse](#mergetreeallrangesannouncementresponse) | Initiator's reply to a follower's [`MergeTreeAllRangesAnnouncement`](#packet-type-reference) (gated on `parallel_replicas_protocol_version ≥ 8` — see [VERSIONED_PARALLEL_REPLICAS_PROTOCOL](#feature-table)). Inter-server only — external clients never send. |
-| 15   | QueryCoordinationResponse | [QueryCoordinationResponse](#querycoordinationresponse) | Initiator's reply to a shard's `QueryCoordinationRequest` (gated on `QUERY_COORDINATION`, v54499). Inter-server only — external clients never send. |
+| 15   | QueryCoordinationResponse | [QueryCoordinationResponse](#querycoordinationresponse) | Initiator's reply to a shard's `QueryCoordinationRequest` (gated on `QUERY_COORDINATION`, v54501). Inter-server only — external clients never send. |
 
 ### Server → Client {#server-to-client}
 
@@ -1040,7 +1040,7 @@ A malformed response (unknown mode, an ordinal out of range, ordinals for `Fallb
 | 16   | MergeTreeReadTaskRequest       | not specified       | Parallel read task assignment |
 | 17   | TimezoneUpdate                 | [TimezoneUpdate](#timezoneupdate) | Server timezone update |
 | 18   | SSHChallenge                   | [SSH auth](#ssh-authentication) | SSH auth challenge |
-| 19   | QueryCoordinationRequest       | [QueryCoordinationRequest](#querycoordinationrequest) | Shard's distributed Top-K candidates (gated on `QUERY_COORDINATION`, v54499). Inter-server only. |
+| 19   | QueryCoordinationRequest       | [QueryCoordinationRequest](#querycoordinationrequest) | Shard's distributed Top-K candidates (gated on `QUERY_COORDINATION`, v54501). Inter-server only. |
 
 ### QueryPlan {#queryplan}
 
