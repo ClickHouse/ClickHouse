@@ -636,10 +636,10 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         bool is_first = true;
         for (const auto & part : global_ctx->future_part->parts)
         {
-            const auto & part_columns = part->getNonNullableSourceColumns();
+            const auto part_columns = part->getNonNullableSourceColumns();
             if (is_first)
             {
-                non_nullable_source_columns = part_columns;
+                non_nullable_source_columns = *part_columns;
                 is_first = false;
             }
             else
@@ -647,7 +647,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                 Names common_columns;
                 std::set_intersection(
                     non_nullable_source_columns.begin(), non_nullable_source_columns.end(),
-                    part_columns.begin(), part_columns.end(),
+                    part_columns->begin(), part_columns->end(),
                     std::back_inserter(common_columns));
                 non_nullable_source_columns = std::move(common_columns);
             }
@@ -1939,7 +1939,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         else if (projection_parts.size() == global_ctx->future_part->parts.size()
             && std::ranges::any_of(projection_parts, [&](const auto & projection_part)
             {
-                return !std::ranges::includes(projection_part->getNonNullableSourceColumns(), projection.non_nullable_null_check_columns);
+                return !std::ranges::includes(*projection_part->getNonNullableSourceColumns(), projection.non_nullable_null_check_columns);
             }))
         {
             /// The merged projection part would not record these columns, and no query with a folded null check

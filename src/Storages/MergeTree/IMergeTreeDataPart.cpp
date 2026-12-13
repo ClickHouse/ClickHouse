@@ -3198,20 +3198,6 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
     if (auto index_types_file = readFileIfExists(SECONDARY_INDEX_COLUMN_TYPES_FILE_NAME))
         secondary_index_column_types = SecondaryIndexColumnTypes::readJSON(*index_types_file);
 
-    if (isProjectionPart())
-    {
-        if (auto source_columns_file = readFileIfExists(NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME))
-        {
-            Names source_columns;
-            while (!source_columns_file->eof())
-            {
-                readEscapedString(source_columns.emplace_back(), *source_columns_file);
-                assertChar('\n', *source_columns_file);
-            }
-            setNonNullableSourceColumns(std::move(source_columns));
-        }
-    }
-
     std::optional<int32_t> loaded_metadata_version;
     if (load_metadata_version)
     {
@@ -3230,17 +3216,46 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
     setColumns(loaded_columns, infos, *loaded_metadata_version);
 }
 
+std::shared_ptr<const Names> IMergeTreeDataPart::getNonNullableSourceColumns() const
+{
+    std::lock_guard lock(non_nullable_source_columns_mutex);
+    if (non_nullable_source_columns)
+        return non_nullable_source_columns;
+
+    Names source_columns;
+    if (isProjectionPart() && checksums.files.contains(NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME))
+    {
+        auto source_columns_file = readFileIfExists(NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME);
+        if (!source_columns_file)
+            throw Exception(
+                ErrorCodes::NO_FILE_IN_DATA_PART,
+                "Part {} has no file {}, which its checksums list",
+                getDataPartStorage().getFullPath(), NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME);
+
+        while (!source_columns_file->eof())
+        {
+            readEscapedString(source_columns.emplace_back(), *source_columns_file);
+            assertChar('\n', *source_columns_file);
+        }
+    }
+
+    non_nullable_source_columns = std::make_shared<const Names>(std::move(source_columns));
+    return non_nullable_source_columns;
+}
+
 void IMergeTreeDataPart::setNonNullableSourceColumns(Names value)
 {
     std::sort(value.begin(), value.end());
     value.erase(std::unique(value.begin(), value.end()), value.end());
-    non_nullable_source_columns = std::move(value);
+
+    std::lock_guard lock(non_nullable_source_columns_mutex);
+    non_nullable_source_columns = std::make_shared<const Names>(std::move(value));
 }
 
 void IMergeTreeDataPart::writeNonNullableSourceColumns(WriteBuffer & out) const
 {
     /// One name per line. The list is sorted, so the file is the same on every replica.
-    for (const auto & column_name : non_nullable_source_columns)
+    for (const auto & column_name : *getNonNullableSourceColumns())
     {
         writeEscapedString(column_name, out);
         writeChar('\n', out);

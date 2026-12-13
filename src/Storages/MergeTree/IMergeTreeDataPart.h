@@ -272,8 +272,8 @@ public:
     const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes() const { return secondary_index_column_types; }
     void setSecondaryIndexColumnTypes(SecondaryIndexColumnTypes value) { secondary_index_column_types = std::move(value); }
 
-    /// See `non_nullable_source_columns`.
-    const Names & getNonNullableSourceColumns() const { return non_nullable_source_columns; }
+    /// See `non_nullable_source_columns`. Never null.
+    std::shared_ptr<const Names> getNonNullableSourceColumns() const;
     void setNonNullableSourceColumns(Names value);
     void writeNonNullableSourceColumns(WriteBuffer & out) const;
 
@@ -1023,7 +1023,11 @@ private:
     /// The type which the parent part stores now does not prove it: the part could be written by a version which
     /// did not rebuild the projection when the nullability of `x` changed.
     /// Sorted. Empty for almost every part, and for a projection part that does not record it.
-    Names non_nullable_source_columns;
+    /// The list is set when the part is written. For an existing part, it is read from the file on the first use, and
+    /// only if the checksums of the part have the file: the load of a part does not look for a file which almost no
+    /// part has, and the list is found for a part however its other data was loaded.
+    mutable std::mutex non_nullable_source_columns_mutex;
+    mutable std::shared_ptr<const Names> non_nullable_source_columns TSA_GUARDED_BY(non_nullable_source_columns_mutex);
 
     /// Serializations for every columns and subcolumns by their names.
     /// Shared across parts of the table with the same serialization kinds; the per-column pieces

@@ -442,10 +442,10 @@ static bool partHasPendingMetadataMutationsOnColumns(
 /// its type was changed, and keep them through merges. A projection part without the record is not used.
 static bool projectionPartRecordsNonNullableColumns(const IMergeTreeDataPart & projection_part, const Names & column_names)
 {
-    const auto & recorded_columns = projection_part.getNonNullableSourceColumns();
+    const auto recorded_columns = projection_part.getNonNullableSourceColumns();
     return std::ranges::all_of(column_names, [&](const String & name)
     {
-        return std::ranges::binary_search(recorded_columns, name);
+        return std::ranges::binary_search(*recorded_columns, name);
     });
 }
 

@@ -555,7 +555,7 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
         });
     }
 
-    if (new_part->isProjectionPart() && !new_part->getNonNullableSourceColumns().empty())
+    if (new_part->isProjectionPart() && !new_part->getNonNullableSourceColumns()->empty())
     {
         write_hashed_file(IMergeTreeDataPart::NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME, [&](auto & buffer)
         {
