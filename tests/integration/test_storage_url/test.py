@@ -1272,12 +1272,20 @@ def test_loaded_http_dictionary_credentials_with_forbidden_authorization():
         node1.query(f"DROP DICTIONARY IF EXISTS {name}")
 
 
-def test_loaded_http_dictionary_headers_with_forbidden_authorization():
+@pytest.mark.parametrize(
+    "update_field",
+    [
+        pytest.param("", id="load_all"),
+        # With an update field, the updates are `loadUpdatedAll` requests.
+        pytest.param("update_field 'updated_since' ", id="load_updated_all"),
+    ],
+)
+def test_loaded_http_dictionary_headers_with_forbidden_authorization(update_field):
     # The headers of a loaded dictionary are checked per request too.
     name = "http_headers_loaded"
     node1.query(
         f"CREATE DICTIONARY {name} (id UInt64, name String) PRIMARY KEY id "
-        "SOURCE(HTTP(url 'http://resolver:8087/data/dictionary/data.tsv' format 'TabSeparated' "
+        f"SOURCE(HTTP(url 'http://resolver:8087/data/dictionary/data.tsv' format 'TabSeparated' {update_field}"
         "headers(header(name 'Authorization' value 'Bearer dict_secret_token')))) "
         "LIFETIME(MIN 1 MAX 1) LAYOUT(FLAT())"
     )
@@ -1301,6 +1309,36 @@ def test_loaded_http_dictionary_headers_with_forbidden_authorization():
                 retry_count=60,
                 sleep_time=0.5,
             )
+            assert authorization_requests() == 0
+    finally:
+        node1.query(f"DROP DICTIONARY IF EXISTS {name}")
+
+
+@pytest.mark.parametrize(
+    "layout, key",
+    [
+        pytest.param("DIRECT()", "toUInt64(1)", id="load_ids"),
+        pytest.param("COMPLEX_KEY_DIRECT()", "tuple(toUInt64(1))", id="load_keys"),
+    ],
+)
+def test_direct_http_dictionary_headers_with_forbidden_authorization(layout, key):
+    # A `DIRECT` dictionary sends a request on every lookup.
+    name = "http_headers_direct"
+    node1.query(
+        f"CREATE DICTIONARY {name} (id UInt64, name String) PRIMARY KEY id "
+        "SOURCE(HTTP(url 'http://resolver:8087/data/dictionary/data.tsv' format 'TabSeparated' "
+        "headers(header(name 'Authorization' value 'Bearer dict_secret_token')))) "
+        f"LAYOUT({layout})"
+    )
+    query = f"SELECT dictGet('{name}', 'name', {key})"
+    try:
+        reset_index_page_server_stats()
+        assert node1.query(query) == "one\n"
+        assert authorization_requests() > 0
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            assert_authorization_forbidden(node1.query_and_get_error(query), secret="dict_secret_token")
             assert authorization_requests() == 0
     finally:
         node1.query(f"DROP DICTIONARY IF EXISTS {name}")
