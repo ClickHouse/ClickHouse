@@ -129,12 +129,15 @@ public:
     void readStrict(char * to, size_t n);
 
 protected:
-    ReadBufferFastPath(Position ptr, size_t size, size_t offset) : BufferBase(ptr, size, offset) {}
-    ~ReadBufferFastPath() = default;
-
     NO_INLINE bool refill();
 
     [[noreturn]] static void throwReadAfterEOF();
+
+private:
+    friend class ReadBuffer;
+
+    ReadBufferFastPath(Position ptr, size_t size, size_t offset) : BufferBase(ptr, size, offset) {}
+    ~ReadBufferFastPath() = default;
 };
 
 /** A simple abstract class for buffered data reading (char sequences) from somewhere.
