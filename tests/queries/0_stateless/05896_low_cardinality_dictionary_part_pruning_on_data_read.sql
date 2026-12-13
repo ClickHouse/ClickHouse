@@ -1,3 +1,7 @@
+-- Tags: no-parallel
+-- no-parallel: the second query relies on the query condition cache entries of the first one, and attaching a
+-- `MergeTree` table in a concurrent test clears the whole query condition cache.
+
 -- Parts are skipped by the dictionaries of `LowCardinality` columns right before they are read: the dictionaries are not
 -- read for the parts that the query condition cache excludes, or that a query with `LIMIT` does not reach, and a part
 -- skipped by them is recorded in the query condition cache. Without `use_skip_indexes_on_data_read`, index analysis skips
