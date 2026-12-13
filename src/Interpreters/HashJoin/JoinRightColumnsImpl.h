@@ -131,7 +131,7 @@ static ColumnPtr buildAdditionalFilter(
             break;
         }
 
-        auto required_cols = added_columns.additional_filter_expression->getRequiredColumnsWithTypes();
+        const auto & required_cols = added_columns.additional_filter_expression->getRequiredColumnsWithTypes();
         if (required_cols.empty())
         {
             Block block;

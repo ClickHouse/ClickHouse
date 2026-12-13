@@ -39,6 +39,10 @@ Nombre de lignes manquées qu’un fil d’exécution de l’agrégation adaptat
 
 Nombre d’unités de fusion de l’agrégation adaptative qui ont d’abord compté leurs groupes, puis n’ont construit les autres états d’agrégation que pour les groupes ayant les comptages les plus élevés, car l’agrégation alimente `ORDER BY count() LIMIT n` et sa conversion finale ne conserve que ces groupes.
 
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+Nombre de blocs qu’un fil d’exécution de l’agrégation adaptative a mis en tampon dans sa propre boucle, sans rechercher leurs lignes : le fil d’exécution avait cessé de sonder sa table locale gelée ainsi que de rechercher ses lignes non trouvées dans les derniers enregistrements de leurs partitions, et la requête effectue un regroupement sur des clés à largeur fixe (hors cas d’une clé unique `Nullable` ou `LowCardinality`), sans fonction d’agrégation ou avec un seul `count`.
+
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
 Nombre d&#39;enregistrements en attente que l&#39;agrégation adaptative a vidés dans les tables de la fusion.
@@ -222,6 +226,18 @@ Jetons de prompt lus depuis le cache du fournisseur, tels que rapportés par les
 ### AICacheWriteTokens {#aicachewritetokens}
 
 Jetons de prompt écrits dans le cache du fournisseur, tels que signalés par les fournisseurs de conversation IA. Inclus dans AIInputTokens.
+
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+Nombre de réponses évincées du cache des résultats d&#39;appels IA, soit parce qu&#39;il était plein, soit parce qu&#39;elles étaient plus anciennes que `ai_call_result_cache_ttl`.
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+Nombre de requêtes de fonctions d’IA servies depuis le cache des résultats d’appels d’IA.
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+Nombre de requêtes de fonction d’IA introuvables dans le cache des résultats d’appels d’IA.
 
 ### AIInputTokens {#aiinputtokens}
 
@@ -630,6 +646,14 @@ Temps consacré à l’exécution des tâches de post-traitement après la créa
 ### BackupLockFileReads {#backuplockfilereads}
 
 Nombre de fois où le fichier &#39;.lock&#39; a été lu lors de la création de la sauvegarde
+
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+Nombre d’octets des objets pack d’une sauvegarde compactée téléchargés sur le disque temporaire lors de la restauration depuis le stockage d’objet
+
+### BackupPackDownloads {#backuppackdownloads}
+
+Nombre d’objets pack d’une sauvegarde compactée téléchargés en totalité sur le disque temporaire lors de la restauration depuis le stockage d’objet
 
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
@@ -2470,13 +2494,29 @@ Volume de données (non compressées, avant compression) écrites dans des fichi
 
 Nombre de fois où les données mises en mémoire tampon d&#39;une part compactée en cours d&#39;écriture ont été déplacées vers son fichier temporaire afin de libérer de la mémoire.
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+Nombre d&#39;octets compressés écrits par le traitement externe sur le volume de `tmp_policy`, faute d&#39;espace disponible dans le cache du système de fichiers
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 Nombre d’octets compressés écrits lors du traitement externe (tri/agrégation/jointure)
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+Nombre de fichiers utilisés par le traitement externe pour lesquels le cache du système de fichiers ne disposait pas d&#39;espace suffisant, si bien que le reste du fichier a été écrit sur le volume de `tmp_policy`
+
 ### ExternalProcessingFilesTotal {#externalprocessingfilestotal}
 
 Nombre de fichiers utilisés pour le traitement externe (tri/agrégation/jointure)
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+Nombre de fusions intermédiaires effectuées par le tri externe, les opérations DISTINCT et LIMIT BY externes et la jointure par fusion partielle (JOIN). Une fusion intermédiaire combine plusieurs fichiers temporaires en un seul nouveau fichier temporaire lorsqu&#39;il reste plus de fichiers que la fusion finale ne peut en accepter (`max_external_merge_fan_in` ou `join_on_disk_max_files_to_merge`). La fusion finale n&#39;est pas comptabilisée.
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+Nombre total de fichiers temporaires lus par les fusions intermédiaires, cumulé sur l&#39;ensemble de ces fusions. Un fichier produit par une fusion intermédiaire est compté une nouvelle fois s&#39;il est lu par une fusion intermédiaire ultérieure. La soustraction de ExternalProcessingIntermediateMerge donne le nombre de fichiers éliminés par les fusions intermédiaires.
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -2706,6 +2746,14 @@ Nombre d’octets évincés du cache du système de fichiers
 
 Nombre de segments de fichier évincés du cache du système de fichiers
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+Nombre d’octets évincés du cache du système de fichiers, provenant de segments de fichier que le cache n’a pas servis après les avoir mis en cache ou chargés. Un segment de fichier chargé au démarrage est considéré comme non servi jusqu’à son premier succès de cache (cache hit). Nécessite `efficiency_window_sec` &gt; 0
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+Temps passé à collecter les candidats à l&#39;éviction du cache du système de fichiers pendant la détention du verrou de lecture sur la file de priorité
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 Nombre de réutilisations de l’itérateur d’éviction du cache du système de fichiers
@@ -2717,6 +2765,10 @@ Nombre de segments de fichier ignorés lors de l&#39;éviction, car ils sont dé
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 Nombre de segments de fichier ignorés lors de l’éviction car ils étaient dans un état non libérable
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+Nombre de segments de fichier ignorés lors de l’éviction parce que leur clé de cache était verrouillée par un autre fil d’exécution
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2746,13 +2798,37 @@ Nombre de fois où la réservation d’espace a été ignorée en raison du redi
 
 Nombre de fois où la réservation d’espace a été omise en raison d’une forte contention sur le verrou du cache
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+Nombre de batchs de segments de fichier que la tâche de maintien de l’espace libre en arrière-plan a transmis aux fils d’exécution d’éviction
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 Nombre d&#39;exceptions capturées par la tâche d&#39;arrière-plan chargée du maintien de l&#39;espace libre (collecte, suppression ou finalisation)
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+Nombre de segments de fichier que les fils d’exécution d’éviction en arrière-plan n’ont pas pu supprimer
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+Nombre de fois où la tâche d’arrière-plan de maintien de l’espace libre s’est arrêtée parce que le cache dépassait l’objectif d’espace libre sans qu’aucun segment de fichier ne puisse être évincé
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+Nombre de fois où la tâche de maintien de l’espace libre en arrière-plan a constaté que le cache respectait l’objectif d’espace libre et qu’il n’y avait rien à évincer
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+Nombre de fois où la tâche d’arrière-plan de maintien de l’espace libre s’est arrêtée parce que les fils d’exécution d’éviction n’ont pas pris en charge à temps un batch collecté
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 Nombre d’exécutions par le thread d’arrière-plan de la tâche de maintien de l’espace libre
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+Nombre de fois où la tâche d’arrière-plan de maintien de l’espace libre a abandonné faute d’avoir pu acquérir le verrou d’état du cache dans le délai `keep_free_space_state_lock_timeout_ms`
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -2813,6 +2889,10 @@ Durée de verrouillage du cache du système de fichiers lors de l’écriture da
 ### FilesystemCachePromotedFileSegments {#filesystemcachepromotedfilesegments}
 
 Nombre de segments de fichier promus (déplacés) de la file d’attente probatoire vers la file protégée dans la politique du cache SLRU.
+
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+Temps passé à supprimer du système de fichiers les fichiers correspondant aux segments de fichiers du cache du système de fichiers
 
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
@@ -3066,6 +3146,10 @@ Nombre de connexions HTTP du serveur réutilisées
 
 Nombre de snapshots obsolètes que le nettoyage d&#39;une table Iceberg a conservés jusqu&#39;à une exécution ultérieure, parce qu&#39;une requête sur cette réplique ou sur une autre les lisait encore.
 
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
+
+Nombre d&#39;itérations du compactage en arrière-plan des tables Iceberg n&#39;ayant lancé aucune fusion, car l&#39;utilisation de la mémoire par les tâches en arrière-plan dépassait `merges_mutations_memory_usage_soft_limit`.
+
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
 Temps total passé à déterminer l&#39;état actuel des tables Iceberg : recherche du fichier de métadonnées courant (via l&#39;indice de version ou par énumération), puis lecture et analyse de ce fichier.
@@ -3161,6 +3245,10 @@ Nombre de fichiers ignorés grâce à l’index MinMax dans Iceberg
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 Nombre total de paires fichier de données/fichier de suppression par position retenues par l’analyse minmax parmi les paires éligibles selon le partitionnement et le numéro de séquence.
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+Agrégats `min`, `max` et `count` d&#39;une table Iceberg obtenus à partir des statistiques de colonne des fichiers manifestes, sans lecture des fichiers de données
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3420,7 +3508,7 @@ Nombre de commits réussis des offsets consommés dans Kafka (doit normalement �
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-Nombre d’erreurs signalées par librdkafka au cours des opérations de poll
+Nombre d’erreurs signalées par le client Kafka au cours des opérations de poll
 
 ### Lectures directes de Kafka {#kafkadirectreads}
 
@@ -3432,7 +3520,7 @@ Nombre de messages Kafka que ClickHouse n’a pas pu analyser
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-Nombre de messages Kafka récupérés via poll de librdkafka vers ClickHouse
+Nombre de messages Kafka récupérés via poll depuis les brokers vers ClickHouse
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -4970,6 +5058,10 @@ Nombre de répliques disponibles pour exécuter une requête avec des répliques
 
 Temps consacré à la collecte des segments attribués par hachage
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+Nombre de fois où une réplique des répliques parallèles basées sur le plan d’exécution a été exclue d’une requête parce que sa table avait un schéma différent de celui du plan transmis.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 Temps consacré au traitement des annonces des répliques
@@ -5133,6 +5225,10 @@ Le nombre total de pages de données Parquet lues
 ### ParquetReadRowGroups {#parquetreadrowgroups}
 
 Nombre total de groupes de lignes lus dans les données Parquet
+
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+Nombre de groupes de lignes Parquet lus sans évaluer PREWHERE, car les statistiques min/max ont indiqué que toutes leurs lignes satisfont la condition (voir `input_format_parquet_skip_prewhere_for_matching_row_groups`).
 
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
@@ -5734,6 +5830,10 @@ Nombre de fois où un SELECT sur une vue matérialisée actualisable a échoué 
 
 Nombre de fois qu’un SELECT sur une vue matérialisée actualisable a effectué un SYNC REPLICA implicite
 
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+Nombre de lignes dans lesquelles `match` a effectué une recherche à l&#39;aide d&#39;une expression régulière compilée en flux de bits (paramètre `compile_regular_expressions_to_bitstreams`).
+
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
 Nombre de fois où une expression régulière compilée a été récupérée depuis un cache local.
@@ -5909,6 +6009,14 @@ Nombre total de lignes lues dans des tables MergeTree par les lecteurs prewhere.
 ### RowsSkippedByPrewhereReaders {#rowsskippedbyprewherereaders}
 
 Nombre de lignes rejetées par PREWHERE : lignes pour lesquelles la condition PREWHERE a été évaluée à false. Il s&#39;agit d&#39;un décompte de filter logique, qui ne signifie pas que le lecteur principal a évité de lire ces lignes.
+
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+Nombre de créneaux pour les plages de blocs compressés alloués par les réplicas parallèles automatiques afin de mesurer les octets lus par la requête. Cette valeur s’accumule tout au long de la requête, tandis que `automatic_parallel_replicas_max_counted_ranges` limite uniquement le nombre de créneaux conservés simultanément
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+Nombre de fois où les plages conservées par les réplicas parallèles automatiques pour mesurer les octets lus par la requête ont atteint `automatic_parallel_replicas_max_counted_ranges`
 
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
@@ -6666,6 +6774,10 @@ Temps total consacré aux requêtes create&#95;lease adressées au service de di
 
 Nombre de requêtes create&#95;lease envoyées au service de discovery des stateless workers pour acquérir des workers.
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+Nombre de requêtes envoyées au service de discovery des stateless workers qui ne se sont pas terminées avant leur échéance.
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 Nombre de requêtes create&#95;lease auxquelles le service de discovery des stateless workers a répondu par une erreur.
@@ -6826,6 +6938,10 @@ Nombre de stateless workers fournis aux requêtes pour l&#39;exécution de requ�
 
 Temps total passé par les requêtes à attendre le provisionnement des stateless workers.
 
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+Nombre de fois où une requête a atteint `distributed_plan_workers_provisioning_timeout_ms` avant d’obtenir tous les workers sans état qu’elle avait demandés.
+
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
 Nombre de fois où une requête a dû attendre que le service de discovery des stateless workers fournisse des workers.
@@ -6980,7 +7096,7 @@ Paquets de données lus depuis les exchanges en streaming : un par fragment, plu
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Paquets de données écrits intégralement sur les sockets des exchanges en streaming, un par fragment, plus un paquet de fin de flux pour chaque flux. Un paquet est comptabilisé lorsqu&#39;il est écrit intégralement ; un paquet tronqué parce que le receiver n&#39;avait plus besoin de données n&#39;est pas comptabilisé.
+Paquets de données écrits intégralement sur les sockets des exchanges en streaming, un par fragment, plus un paquet de fin de flux pour chaque flux. Les paquets envoyés dans un même tampon sont comptabilisés lorsque le dernier d&#39;entre eux est écrit intégralement ; les paquets d&#39;un tampon qui n&#39;est pas écrit intégralement, parce que le receiver n&#39;avait plus besoin de données, ne sont pas comptabilisés.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6993,6 +7109,10 @@ Temps pendant lequel une source d&#39;exchange en streaming a attendu les octets
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 Octets écrits dans les sockets des exchanges en streaming d&#39;un distributed query plan. `NetworkSendBytes` ne les comptabilise pas.
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+Appels ayant écrit des octets sur les sockets des exchanges en streaming. Un seul appel peut écrire de nombreux petits paquets.
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -7049,6 +7169,18 @@ Temps total pendant lequel les threads de traitement (requêtes et autres tâche
 ### TableFunctionExecute {#tablefunctionexecute}
 
 Nombre d’appels aux fonctions de table.
+
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+Nombre de conteneurs de type tableau créés dans les bitmaps des listes de postings de l’index de texte au format `bitpacking` ou `pfor` décodées depuis le disque.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+Nombre de conteneurs bitset créés dans les bitmaps des listes de postings de l’index de texte `bitpacking` ou `pfor` décodées à partir du disque.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+Nombre de conteneurs de séquences créés dans les bitmaps des listes de postings de l’index de texte `bitpacking` ou `pfor` décodées depuis le disque. Un conteneur de séquences stocke jusqu’à 65536 identifiants de ligne consécutifs sous la forme d’une plage unique.
 
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
@@ -7498,6 +7630,10 @@ Temps total consacré à la reconstruction de `unique_key_index.sst` au moment d
 
 Temps d’horloge total pendant lequel le mutex UNIQUE KEY propre à chaque partition a été détenu, cumulé sur l’ensemble des acquisitions effectuées sur ce serveur (somme des durées de détention en microsecondes).
 
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+Nombre de clés ignorées par la sonde UNIQUE KEY dans une partie de données, car elles se trouvent en dehors de la plage de clés de son SST.
+
 ### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
 
 Nombre de fois où un lecteur SST UNIQUE KEY déjà ouvert a été trouvé dans le cache des lecteurs, ce qui a évité de rouvrir le SST.
@@ -7578,6 +7714,10 @@ Nombre de conjoints WHERE de premier niveau traduits et délégués (pushdown) �
 
 Nombre d&#39;octets lus par un parcours Vortex via le tampon de lecture de ClickHouse
 
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+Nombre de fichiers Vortex dont les valeurs `min` / `max` ont été calculées à partir des statistiques du fichier plutôt qu&#39;en lisant les données (voir `optimize_min_max_from_files`)
+
 ### VortexReadRequests {#vortexreadrequests}
 
 Nombre de requêtes de lecture émises par un parcours Vortex via le tampon de lecture de ClickHouse
@@ -7593,6 +7733,10 @@ Nombre de divisions de parcours Vortex dont toutes les lignes ont été élimin�
 ### VortexScanSplits {#vortexscansplits}
 
 Nombre de divisions fournies par les parcours Vortex
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+Nombre de parcours Vortex qui comparent au seuil courant de `ORDER BY ... LIMIT` et ignorent les zones et les lignes situées au-delà de ce seuil
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

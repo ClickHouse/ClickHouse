@@ -234,22 +234,22 @@ DataTypePtr FunctionArrayIntersect::getReturnTypeImpl(const DataTypes & argument
 
     // If any DataTypeNothing in ArrayModeIntersect or all arrays are DataTypeNothing
     if (has_nothing || (nested_types.empty() && !has_only_null))
-        result_type = std::make_shared<DataTypeNothing>();
+        result_type = make_intrusive<DataTypeNothing>();
     else if (mode == ArraySetMode::Intersect)
     {
         if (nested_types.empty())
-            result_type = makeNullable(std::make_shared<DataTypeNothing>());
+            result_type = makeNullable(make_intrusive<DataTypeNothing>());
         else
             result_type = getMostSubtype(nested_types, true);
 
         /// Only `NULL` can be common with an array of `NULL`s, and the other arguments' common type may not hold it.
         if (has_only_null && !canContainNull(*result_type))
-            result_type = std::make_shared<DataTypeNothing>();
+            result_type = make_intrusive<DataTypeNothing>();
     }
     else
         result_type = getLeastSupertype(nested_types);
 
-    return std::make_shared<DataTypeArray>(result_type);
+    return make_intrusive<DataTypeArray>(result_type);
 }
 
 ColumnPtr FunctionArrayIntersect::castRemoveNullable(const ColumnPtr & column, const DataTypePtr & data_type) const
@@ -329,7 +329,7 @@ FunctionArrayIntersect::CastArgumentsResult FunctionArrayIntersect::castColumns(
     if (is_numeric_or_string)
     {
         auto type_nullable_nested = makeNullable(type_nested);
-        nullable_return_type = std::make_shared<DataTypeArray>(type_nullable_nested);
+        nullable_return_type = make_intrusive<DataTypeArray>(type_nullable_nested);
     }
 
     const bool nested_is_nullable = type_nested->isNullable();
