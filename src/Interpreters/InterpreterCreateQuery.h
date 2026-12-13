@@ -132,8 +132,19 @@ public:
     /// `created_without_user`: the hosts create the view without a user, as for `RESTORE ... ON CLUSTER`.
     static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
 
+    /// Whether naming `definer` for an object with SQL security `type` requires `SET DEFINER`: for any user other than the user
+    /// of the session; for that user too when the object runs as its definer and the session is limited by `GRANTS`.
+    static bool isSetDefinerRequired(const String & definer, SQLSecurityType type, const ContextPtr & context_);
+
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
-    static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);
+    /// `query_checked`: the caller has checked the query that runs as the definer against the session (`CREATE HANDLER`),
+    /// so a session limited by `GRANTS` needs no `SET DEFINER` for its own user.
+    static void processSQLSecurityOption(
+        ContextMutablePtr context_,
+        ASTSQLSecurity & sql_security,
+        bool is_materialized_view = false,
+        LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE,
+        bool query_checked = false);
 
     /// Remove transaction metadata files (txn_version.txt and txn_version.txt.tmp) from all parts for a table.
     /// Both routes converting a table to a replicated engine call it: `ATTACH TABLE ... AS REPLICATED` and the

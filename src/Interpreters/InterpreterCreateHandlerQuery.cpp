@@ -429,7 +429,11 @@ void InterpreterCreateHandlerQuery::checkAccessAndPrepareToStore(
     /// After the validation, so a rejected handler creates no definer clone of an ephemeral user.
     if (create.sql_security)
         InterpreterCreateQuery::processSQLSecurityOption(
-            current_context, create.sql_security->as<ASTSQLSecurity &>(), /* is_materialized_view= */ false, mode);
+            current_context,
+            create.sql_security->as<ASTSQLSecurity &>(),
+            /* is_materialized_view= */ false,
+            mode,
+            /* query_checked= */ true);
 }
 
 BlockIO InterpreterCreateHandlerQuery::execute()
@@ -498,7 +502,12 @@ BlockIO InterpreterCreateHandlerQuery::execute()
             if (!processed_sql_security)
             {
                 processed_sql_security = alter.sql_security->clone();
-                InterpreterCreateQuery::processSQLSecurityOption(current_context, processed_sql_security->as<ASTSQLSecurity &>());
+                InterpreterCreateQuery::processSQLSecurityOption(
+                    current_context,
+                    processed_sql_security->as<ASTSQLSecurity &>(),
+                    /* is_materialized_view= */ false,
+                    LoadingStrictnessLevel::CREATE,
+                    /* query_checked= */ true);
             }
             replaceHandlerSQLSecurity(merged, processed_sql_security->clone());
         }

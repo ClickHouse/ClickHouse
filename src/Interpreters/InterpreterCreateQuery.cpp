@@ -4951,12 +4951,20 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
     /// Without a user, `processSQLSecurityOption` resolves `CURRENT_USER` to `NONE` for a materialized view.
     if (*type == SQLSecurityType::NONE || (created_without_user && definer_is_current_user && create.is_materialized_view))
         required_access.emplace_back(AccessType::ALLOW_SQL_SECURITY_NONE);
-    if (!definer.empty() && !definer_is_current_user && definer != context_->getUserName())
-        required_access.emplace_back(AccessType::SET_DEFINER, definer);
+    /// `CURRENT_USER` is the user of the session, except where the hosts create the view without a user.
+    const String definer_to_check = definer_is_current_user ? (created_without_user ? "" : context_->getUserName()) : definer;
+    if (!definer_to_check.empty() && isSetDefinerRequired(definer_to_check, *type, context_))
+        required_access.emplace_back(AccessType::SET_DEFINER, definer_to_check);
     return required_access;
 }
 
-void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode)
+bool InterpreterCreateQuery::isSetDefinerRequired(const String & definer, SQLSecurityType type, const ContextPtr & context_)
+{
+    return definer != context_->getUserName() || (type == SQLSecurityType::DEFINER && context_->getAuthenticationGrants());
+}
+
+void InterpreterCreateQuery::processSQLSecurityOption(
+    ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode, bool query_checked)
 {
     /// If no SQL security is specified, apply default from default_*_view_sql_security setting.
     if (!sql_security.type)
@@ -5000,7 +5008,7 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
     if (sql_security.definer)
     {
         auto definer_name = sql_security.definer->toString();
-        if (definer_name != current_user_name)
+        if (query_checked ? definer_name != current_user_name : isSetDefinerRequired(definer_name, *sql_security.type, context_))
             context_->checkAccess(AccessType::SET_DEFINER, definer_name);
 
         /// Not on `RESTORE`: users are restored after the tables, so the definer may not exist yet.
