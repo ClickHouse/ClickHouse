@@ -23,7 +23,8 @@ struct DistributedPlanFormats
 
 /// The formats of each value of `distributed_plan_formats_version`, which the initiator sends with every task. A new version is
 /// allocated on master and its entry never changes. A version backported to a release branch goes to every newer release
-/// branch too, so a worker knows the version of every initiator it serves.
+/// branch too, so a worker knows the version of every initiator it serves. A format fix for a release branch is a new field that
+/// the writer and the reader test, not a higher `native_revision`, which would also turn on the `Native` gates of newer releases.
 static constexpr DistributedPlanFormats DISTRIBUTED_PLAN_FORMATS_BY_VERSION[] = {
     /// 0 is not a version: the value of the setting for the newest one.
     {},
