@@ -131,6 +131,24 @@ void collectLeaves(
     }
 }
 
+/// Counts the names of a column and of all its subcolumns: the fields of a struct at any depth, whatever their types.
+/// Unlike `collectLeaves`, it does not skip the columns without statistics, because such a column can still have
+/// the same name as a column with statistics.
+void countSubcolumnNames(const std::string & name, const DB::DataTypePtr & type, std::unordered_map<std::string, size_t> & name_counts)
+{
+    ++name_counts[name];
+
+    const auto type_without_nullable = DB::removeNullable(type);
+    const auto * tuple_type = typeid_cast<const DB::DataTypeTuple *>(type_without_nullable.get());
+    if (!tuple_type)
+        return;
+
+    const auto & element_names = tuple_type->getElementNames();
+    const auto & element_types = tuple_type->getElements();
+    for (size_t i = 0; i < element_names.size(); ++i)
+        countSubcolumnNames(name + "." + element_names[i], element_types[i], name_counts);
+}
+
 /// Whether the condition on a column can be true for a row where the column is NULL, by the kinds of its atoms.
 ///
 /// `KeyCondition` cannot apply functions to NULL, so for NULL it treats the atoms with functions of the column
@@ -430,10 +448,11 @@ DataSkipper::DataSkipper(
     /// A top-level column with a dot in its name (`a.b`) and a field of a struct (`a` -> `b`), or two such fields
     /// inside structs, can have the same name of the subcolumn. The filter cannot tell which of them it refers to,
     /// so such columns are not used: binding the condition to the statistics of the wrong one would skip the files
-    /// with matching rows.
-    std::unordered_map<std::string_view, size_t> name_counts;
-    for (const auto & candidate : candidates)
-        ++name_counts[candidate.leaf.name];
+    /// with matching rows. The names are counted over all columns of the schema, not only the candidates: the other
+    /// column can have a type without statistics (an array) and still be the one the filter refers to.
+    std::unordered_map<std::string, size_t> name_counts;
+    for (const auto & [name, type] : table_schema)
+        countSubcolumnNames(name, type, name_counts);
 
     const DB::ActionsDAGWithInversionPushDown inverted_dag(filter.getOutputs().front(), context, /* boolean_context */ true);
 
