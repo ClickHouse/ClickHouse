@@ -131,13 +131,19 @@ else()
     set(AWS_SDK_CORE_PLATFORM_SRC)
 endif()
 
-OPTION(USE_AWS_MEMORY_MANAGEMENT "Aws memory management" OFF)
+set(USE_AWS_MEMORY_MANAGEMENT ON)
 configure_file("${AWS_SDK_CORE_DIR}/include/aws/core/SDKConfig.h.in"
     "${CMAKE_CURRENT_BINARY_DIR}/include/aws/core/SDKConfig.h" @ONLY)
 
 aws_get_version(AWS_CRT_CPP_VERSION_MAJOR AWS_CRT_CPP_VERSION_MINOR AWS_CRT_CPP_VERSION_PATCH FULL_VERSION GIT_HASH)
 set(FULL_VERSION "${AWS_CRT_CPP_VERSION_MAJOR}.${AWS_CRT_CPP_VERSION_MINOR}.${AWS_CRT_CPP_VERSION_PATCH}-clickhouse")
-configure_file("${AWS_CRT_DIR}/include/aws/crt/Config.h.in" "${CMAKE_CURRENT_BINARY_DIR}/include/aws/crt/Config.h" @ONLY)
+# Config.h.in takes the version from the project() of aws-crt-cpp, which is not used here.
+block()
+    set(PROJECT_VERSION_MAJOR ${AWS_CRT_CPP_VERSION_MAJOR})
+    set(PROJECT_VERSION_MINOR ${AWS_CRT_CPP_VERSION_MINOR})
+    set(PROJECT_VERSION_PATCH ${AWS_CRT_CPP_VERSION_PATCH})
+    configure_file("${AWS_CRT_DIR}/include/aws/crt/Config.h.in" "${CMAKE_CURRENT_BINARY_DIR}/include/aws/crt/Config.h" @ONLY)
+endblock()
 
 list(APPEND AWS_SOURCES ${AWS_SDK_CORE_SRC} ${AWS_SDK_CORE_NET_SRC} ${AWS_SDK_CORE_PLATFORM_SRC})
 
@@ -391,6 +397,11 @@ list(APPEND AWS_SOURCES ${AWS_STUBS})
 
 # Add library.
 add_library(_aws ${AWS_SOURCES})
+
+# `Aws::Environment::GetEnv`, the function through which the SDK, and our code on top of it, reads the `AWS_*`
+# variables: the credentials and the region (`use_environment_credentials`), the web identity token of a Kubernetes
+# service account, the credentials of an ECS task, the location of the profile files, `AWS_EC2_METADATA_DISABLED`.
+clickhouse_allow_getenv("${AWS_SDK_CORE_DIR}/source/platform/linux-shared/Environment.cpp")
 
 target_include_directories(_aws SYSTEM BEFORE PUBLIC ${AWS_PUBLIC_INCLUDES})
 target_include_directories(_aws SYSTEM BEFORE PRIVATE ${AWS_PRIVATE_INCLUDES})

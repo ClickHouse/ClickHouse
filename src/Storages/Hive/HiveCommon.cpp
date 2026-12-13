@@ -126,7 +126,7 @@ std::vector<Apache::Hadoop::Hive::Partition> HiveMetastoreClient::HiveTableMetad
     return result;
 }
 
-std::vector<HiveMetastoreClient::FileInfo> HiveMetastoreClient::HiveTableMetadata::getFilesByLocation(const HDFSFSPtr & fs, const String & location)
+std::vector<HiveMetastoreClient::FileInfo> HiveMetastoreClient::HiveTableMetadata::getFilesByLocation(const HDFS::ClientPtr & client, const String & location)
 {
     LOG_TRACE(log, "List directory {}", location);
     std::map<String, PartitionInfo>::iterator it;
@@ -145,14 +145,12 @@ std::vector<HiveMetastoreClient::FileInfo> HiveMetastoreClient::HiveTableMetadat
     }
 
     Poco::URI location_uri(location);
-    HDFSFileInfo ls;
-    ls.file_info = hdfsListDirectory(fs.get(), location_uri.getPath().c_str(), &ls.length);
     std::vector<FileInfo> result;
-    for (int i = 0; i < ls.length; ++i)
+    if (auto entries = client->listDirectory(location_uri.getPath()))
     {
-        auto & file_info = ls.file_info[i];
-        if (file_info.mKind != 'D' && file_info.mSize > 0)
-            result.emplace_back(String(file_info.mName), file_info.mLastMod, file_info.mSize);
+        for (const auto & entry : *entries)
+            if (!entry.isDirectory() && entry.length > 0)
+                result.emplace_back(entry.path, static_cast<UInt64>(entry.modification_time / 1000), entry.length);
     }
 
     if (!empty_partition_keys)

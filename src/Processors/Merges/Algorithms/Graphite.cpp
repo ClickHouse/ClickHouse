@@ -32,7 +32,7 @@ namespace DB::ErrorCodes
 
 namespace DB::Graphite
 {
-static UnorderedMapWithMemoryTracking<RuleType, const String> ruleTypeMap =
+[[clang::no_destroy]] static UnorderedMapWithMemoryTracking<RuleType, const String> ruleTypeMap =
 {
    { RuleTypeAll, "all" },
    { RuleTypePlain, "plain" },
@@ -389,7 +389,7 @@ static const Pattern & appendGraphitePattern(
             auto action = NullsAction::EMPTY;
             AggregateFunctionProperties properties;
             pattern.function = AggregateFunctionFactory::instance().get(
-                aggregate_function_name, action, {std::make_shared<DataTypeFloat64>()}, params_row, properties);
+                aggregate_function_name, action, {make_intrusive<DataTypeFloat64>()}, params_row, properties);
         }
         else if (key == "rule_type")
         {

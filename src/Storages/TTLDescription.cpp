@@ -18,7 +18,9 @@
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTFunction.h>
@@ -26,8 +28,12 @@
 #include <Storages/extractKeyExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DDLTask.h>
 
 #include <DataTypes/DataTypeDate.h>
@@ -65,6 +71,8 @@ extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 TTLAggregateDescription::TTLAggregateDescription(const TTLAggregateDescription & other)
     : column_name(other.column_name)
     , expression_result_column_name(other.expression_result_column_name)
+    , expression_ast(other.expression_ast ? other.expression_ast->clone() : nullptr)
+    , expression_source_columns(other.expression_source_columns)
 {
     if (other.expression)
         expression = other.expression->clone();
@@ -81,6 +89,11 @@ TTLAggregateDescription & TTLAggregateDescription::operator=(const TTLAggregateD
         expression = other.expression->clone();
     else
         expression.reset();
+    if (other.expression_ast)
+        expression_ast = other.expression_ast->clone();
+    else
+        expression_ast.reset();
+    expression_source_columns = other.expression_source_columns;
     return *this;
 }
 
@@ -1029,7 +1042,7 @@ void checkTTLExpressionForAggregateFunctions(const ExpressionActionsPtr & expres
 /// spelling of the alias.
 ///
 /// Either argument may be null: the check on a stored expression runs before that expression is built,
-/// and a stored `GROUP BY ... SET` assignment has no AST to check.
+/// and a stored `GROUP BY ... SET` assignment is checked through the expressions built from it.
 void checkTTLExpressionPreservesRowCount(const ExpressionActionsPtr & expression, const ASTPtr & ast, std::string_view expression_kind)
 {
     if ((expression && expression->hasArrayJoin()) || expressionContainsArrayJoin(ast))
@@ -1102,7 +1115,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     {
         auto widened_nested = widenTemporalType(nullable_type->getNestedType());
         if (!nullable_type->getNestedType()->equals(*widened_nested))
-            return std::make_shared<DataTypeNullable>(std::move(widened_nested));
+            return make_intrusive<DataTypeNullable>(std::move(widened_nested));
 
         return type;
     }
@@ -1121,7 +1134,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
         }
 
         if (widened_any)
-            return std::make_shared<DataTypeTuple>(std::move(widened_elements), tuple_type->getElementNames());
+            return make_intrusive<DataTypeTuple>(std::move(widened_elements), tuple_type->getElementNames());
 
         return type;
     }
@@ -1130,7 +1143,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     {
         auto widened_nested = widenTemporalType(array_type->getNestedType());
         if (!array_type->getNestedType()->equals(*widened_nested))
-            return std::make_shared<DataTypeArray>(std::move(widened_nested));
+            return make_intrusive<DataTypeArray>(std::move(widened_nested));
 
         return type;
     }
@@ -1140,7 +1153,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
         auto widened_key = widenTemporalType(map_type->getKeyType());
         auto widened_value = widenTemporalType(map_type->getValueType());
         if (!map_type->getKeyType()->equals(*widened_key) || !map_type->getValueType()->equals(*widened_value))
-            return std::make_shared<DataTypeMap>(std::move(widened_key), std::move(widened_value));
+            return make_intrusive<DataTypeMap>(std::move(widened_key), std::move(widened_value));
 
         return type;
     }
@@ -1149,13 +1162,13 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     DataTypePtr widened;
     if (isDate(inner))
     {
-        widened = std::make_shared<DataTypeDate32>();
+        widened = make_intrusive<DataTypeDate32>();
     }
     else if (isDateTime(inner))
     {
         const auto & dt = typeid_cast<const DataTypeDateTime &>(*inner);
         const String & tz = dt.getTimeZone().getTimeZone();
-        widened = std::make_shared<DataTypeDateTime64>(0, tz);
+        widened = make_intrusive<DataTypeDateTime64>(0, tz);
     }
     else
     {
@@ -1163,7 +1176,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     }
 
     if (isNullableOrLowCardinalityNullable(type))
-        widened = std::make_shared<DataTypeNullable>(widened);
+        widened = make_intrusive<DataTypeNullable>(widened);
 
     return widened;
 }
@@ -1194,16 +1207,40 @@ NamesAndTypesList widenTemporalColumns(const NamesAndTypesList & columns)
 
 /// Every analysis of a stored TTL expression uses the server settings, as CREATE and table loading do,
 /// on a copy of the caller's context, so the caller's user and current database still apply.
+/// A TTL is stored SQL: table names in it are read as written.
 ContextPtr getTTLExpressionContext(const ContextPtr & context)
 {
-    const auto global_context = context->getGlobalContext();
-    const auto & global_settings = global_context->getSettingsRef();
-    if (context->getSettingsRef() == global_settings)
+    const auto & global_settings = context->getGlobalContext()->getSettingsRef();
+    const bool same_settings = context->getSettingsRef() == global_settings;
+    if (same_settings && !context->isCompoundTableIdentifierQualificationAllowed())
         return context;
 
     auto ttl_context = Context::createCopy(context);
-    ttl_context->setSettings(global_settings);
+    if (!same_settings)
+        ttl_context->setSettings(global_settings);
+    ttl_context->setAllowCompoundTableIdentifierQualification(false);
     return ttl_context;
+}
+
+/// The context to analyze a stored TTL expression (the timestamp, `DELETE WHERE`, `GROUP BY ... SET`). It is marked as a stored definition,
+/// so that the aggregates in it are not checked against the settings of a query that does not define them
+/// (`IAggregateFunction::checkAllowedBySettings`): a fresh definition is checked separately, with the settings of the query.
+ContextPtr getTTLAggregationContext(const ContextPtr & context)
+{
+    return createContextForStoredDefinition(getTTLExpressionContext(context));
+}
+
+/// The context to analyze a TTL that the query defines. It is the context of a stored
+/// TTL, with the server settings, except the settings that enable codecs, which come from the query, so that the aggregates and
+/// the functions that create aggregates (`arrayReduce`) anywhere in the assignment are checked against them
+/// (`IAggregateFunction::checkAllowedBySettings`), as the codec of `RECOMPRESS` is.
+ContextPtr getTTLFreshAggregationContext(const ContextPtr & context)
+{
+    auto aggregation_context = Context::createCopy(getTTLExpressionContext(context));
+    const auto & query_settings = context->getSettingsRef();
+    for (const auto & name : CompressionCodecFactory::instance().getGateSettingNames())
+        aggregation_context->setSetting(name, query_settings.get(name));
+    return aggregation_context;
 }
 
 }
@@ -1221,6 +1258,7 @@ TTLDescription::TTLDescription(const TTLDescription & other)
     , group_by_keys(other.group_by_keys)
     , set_parts(other.set_parts)
     , aggregate_descriptions(other.aggregate_descriptions)
+    , columns_named_like_expressions(other.columns_named_like_expressions)
     , destination_type(other.destination_type)
     , destination_name(other.destination_name)
     , if_exists(other.if_exists)
@@ -1254,6 +1292,7 @@ TTLDescription & TTLDescription::operator=(const TTLDescription & other)
     group_by_keys = other.group_by_keys;
     set_parts = other.set_parts;
     aggregate_descriptions = other.aggregate_descriptions;
+    columns_named_like_expressions = other.columns_named_like_expressions;
     destination_type = other.destination_type;
     destination_name = other.destination_name;
     if_exists = other.if_exists;
@@ -1264,6 +1303,23 @@ TTLDescription & TTLDescription::operator=(const TTLDescription & other)
         recompression_codec.reset();
 
     return * this;
+}
+
+/// Whether `ast` is the identifier of the column `name`, so that a column named like its result is the column itself.
+static bool isIdentifierOfColumn(const ASTPtr & ast, const String & name)
+{
+    const auto * identifier = ast->as<ASTIdentifier>();
+    return identifier && identifier->name() == name;
+}
+
+static void collectFunctionColumnNames(const ASTPtr & ast, NameSet & names)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+    if (ast->as<ASTFunction>())
+        names.insert(ast->getColumnName());
+    for (const auto & child : ast->children)
+        collectFunctionColumnNames(child, names);
 }
 
 /// `required_source_columns`, when given, receives the columns of `columns` that the AST refers to. Note
@@ -1278,6 +1334,12 @@ static ExpressionAndSets analyzeExpressionAndSets(
     const ContextPtr & context,
     NamesAndTypesList * required_source_columns = nullptr)
 {
+    /// TTL uses the legacy `TreeRewriter` + `ExpressionAnalyzer` path because the TTL
+    /// WHERE clause supports subqueries (e.g. `TTL t WHERE a IN (SELECT ...)`), and
+    /// those subqueries must be built lazily via `FutureSetFromSubquery`.  The Analyzer
+    /// helper `analyzeExpressionToActionsDAG` eagerly builds subquery sets at analysis
+    /// time — that would execute the subquery during DDL (CREATE TABLE) and also
+    /// during every merge, which is undesirable.
     ExpressionAndSets result;
     /// `TreeRewriter::analyze` mutates the AST in place; clone so a failed attempt does
     /// not leave a half-rewritten AST behind for the fallback analysis to choke on.
@@ -1382,23 +1444,38 @@ static void collectAggregateFunctionArguments(const ASTPtr & ast, ASTs & argumen
         collectAggregateFunctionArguments(child, arguments);
 }
 
-/// Validate the aggregate-function arguments of a `GROUP BY ... SET` assignment. These argument
-/// expressions (e.g. `toDateTime(ts)` in `SET out = max(toDateTime(ts))`) are evaluated later by
-/// TTLAggregationAlgorithm and are not part of the main TTL expression, so an unsupported
-/// AggregateFunction-state consumer there would otherwise pass CREATE TABLE and fail at merge time.
-static void checkTTLGroupBySetForAggregateFunctions(
-    const ASTPtr & assignment_expression, const NamesAndTypesList & columns, const ContextPtr & context)
+ExpressionActionsPtr TTLAggregateDescription::buildArgumentsExpression(const ContextPtr & context) const
 {
-    ASTs aggregate_arguments;
-    collectAggregateFunctionArguments(assignment_expression, aggregate_arguments);
+    const auto expression_context = getTTLAggregationContext(context);
+    auto ast = expression_ast->clone();
 
-    for (const auto & argument : aggregate_arguments)
-    {
-        auto argument_ast = argument->clone();
-        auto argument_expression = buildExpressionAndSets(
-            argument_ast, columns, context, nullptr, /*widen_temporal_columns=*/ false).expression;
-        checkTTLExpressionForAggregateFunctions(argument_expression, /*expression_kind=*/ "GROUP BY SET ");
-    }
+    /// Checked before the analysis, which executes scalar subqueries, and after it, which expands SQL user-defined functions.
+    ASTs arguments;
+    collectAggregateFunctionArguments(ast, arguments);
+    for (const auto & argument : arguments)
+        checkExpressionDoesntContainSubqueries(*argument);
+
+    auto syntax_result = TreeRewriter(expression_context).analyze(ast, expression_source_columns, {}, {}, true);
+    ExpressionAnalyzer analyzer(ast, syntax_result, expression_context);
+
+    arguments.clear();
+    for (const auto & aggregate : syntax_result->aggregates)
+        if (const auto & aggregate_arguments = aggregate->as<const ASTFunction &>().arguments)
+            arguments.insert(arguments.end(), aggregate_arguments->children.begin(), aggregate_arguments->children.end());
+    if (arguments.empty())
+        return nullptr;
+
+    for (const auto & argument : arguments)
+        checkExpressionDoesntContainSubqueries(*argument);
+
+    ExpressionActionsChain chain(expression_context);
+    for (const auto & argument : arguments)
+        analyzer.appendExpression(chain, argument, /*only_types=*/ false);
+    chain.finalize();
+    auto arguments_expression = std::make_shared<ExpressionActions>(
+        std::move(chain.getLastActions()->dag), ExpressionActionsSettings(expression_context));
+    checkTTLExpressionPreservesRowCount(arguments_expression, /*ast=*/ nullptr, /*expression_kind=*/ "GROUP BY SET ");
+    return arguments_expression;
 }
 
 /// A stored TTL is screened again here, every time it is turned back into a runnable expression.
@@ -1409,7 +1486,7 @@ static void checkTTLGroupBySetForAggregateFunctions(
 /// check existed still loads. It must not then execute: it deletes rows whose own TTL is far in the
 /// future and reads past the end of the expression column for an empty array. `buildExpression` and
 /// `buildWhereExpression` are the only way a consumer gets a runnable expression out of a stored
-/// description (`TTLTransform`, `TTLCalcTransform`, `TTLDeleteFilterTransform` and
+/// description (`TTLTransform`, `TTLCalcTransform` and
 /// `MergeTreeDataWriter::updateTTL` all go through them), so failing here turns the silent row loss into
 /// a failed INSERT or TTL merge. The table still attaches, so `ALTER TABLE ... REMOVE TTL` or a
 /// `MODIFY TTL` to a sane expression repairs it.
@@ -1417,7 +1494,7 @@ ExpressionAndSets TTLDescription::buildExpression(const ContextPtr & context) co
 {
     checkTTLExpressionPreservesRowCount(/*expression=*/ nullptr, expression_ast, /*expression_kind=*/ "");
 
-    /// A `GROUP BY ... SET` assignment is stored as prebuilt `ExpressionActions` and not as an AST, so it
+    /// The part of a `GROUP BY ... SET` assignment after the aggregation is stored as prebuilt `ExpressionActions`, so it
     /// is screened through the built expression, and it is screened here, because setting up the
     /// `TTLAggregationAlgorithm` that executes it goes through this function too. A spelling that
     /// `ActionsVisitor` does not recognise as `arrayJoin` is not built as an `ARRAY_JOIN` node at all and
@@ -1426,7 +1503,7 @@ ExpressionAndSets TTLDescription::buildExpression(const ContextPtr & context) co
         checkTTLExpressionPreservesRowCount(set_part.expression, /*ast=*/ nullptr, /*expression_kind=*/ "GROUP BY SET ");
 
     auto ast = expression_ast->clone();
-    return buildExpressionAndSets(ast, expression_source_columns, getTTLExpressionContext(context));
+    return buildExpressionAndSets(ast, expression_source_columns, getTTLAggregationContext(context));
 }
 
 ExpressionAndSets TTLDescription::buildWhereExpression(const ContextPtr & context) const
@@ -1438,7 +1515,7 @@ ExpressionAndSets TTLDescription::buildWhereExpression(const ContextPtr & contex
         auto ast = where_expression_ast->clone();
         /// Only the TTL timestamp expression needs widening. The `DELETE WHERE`
         /// predicate must keep the table's original static column types.
-        return buildExpressionAndSets(ast, where_expression_source_columns, getTTLExpressionContext(context), nullptr, false);
+        return buildExpressionAndSets(ast, where_expression_source_columns, getTTLAggregationContext(context), nullptr, false);
     }
 
     return {};
@@ -1449,9 +1526,16 @@ TTLDescription TTLDescription::getTTLFromAST(
     const ColumnsDescription & columns,
     ContextPtr context,
     const KeyDescription & primary_key,
-    TTLValidationMode validation_mode)
+    TTLValidationMode validation_mode,
+    bool trust_recompression_codec)
 {
-    const auto expression_context = getTTLExpressionContext(context);
+    const bool skip_validation = validation_mode != TTLValidationMode::Validate;
+
+    /// A TTL that the query defines is checked against the codec enable settings of the query, anywhere in it (the timestamp,
+    /// `DELETE WHERE`, `GROUP BY ... SET`), as the codec of `RECOMPRESS` is. A stored TTL is analysed as when the table is loaded
+    /// (`IAggregateFunction::checkAllowedBySettings`).
+    const bool check_settings_of_query = !skip_validation && !trust_recompression_codec;
+    const auto expression_context = check_settings_of_query ? getTTLFreshAggregationContext(context) : getTTLAggregationContext(context);
 
     TTLDescription result;
     const auto * ttl_element = definition_ast->as<ASTTTLElement>();
@@ -1464,8 +1548,6 @@ TTLDescription TTLDescription::getTTLFromAST(
 
     checkExpressionDoesntContainSubqueries(*result.expression_ast);
 
-    const bool skip_validation = validation_mode != TTLValidationMode::Validate;
-
     /// Pin the `Variant`/`Dynamic` build strictness per the validation mode (see `TTLValidationMode` for
     /// the reasoning): strict for a validated user DDL, lenient when loading existing metadata. With
     /// `allow_suspicious_ttl_expressions` nothing is pinned - the escape hatch skips the TTL validator but
@@ -1477,11 +1559,30 @@ TTLDescription TTLDescription::getTTLFromAST(
     else if (validation_mode == TTLValidationMode::Attach)
         build_strictness.emplace(/*variant_throw_on_type_mismatch=*/ false, /*dynamic_throw_on_type_mismatch=*/ false);
 
+    /// Execution takes a stored column with the name of a result for that result.
+    auto record_if_stored = [&](const String & name)
+    {
+        if (columns.hasPhysical(name))
+            result.columns_named_like_expressions.push_back(name);
+    };
+    /// The analysis takes a column that the expression reads for a function with the same name.
+    auto record_read_columns_named_like_functions = [&](const ASTPtr & ast, const NamesAndTypesList & read_columns)
+    {
+        NameSet function_names;
+        collectFunctionColumnNames(ast, function_names);
+        for (const auto & column : read_columns)
+            if (function_names.contains(column.name))
+                result.columns_named_like_expressions.push_back(column.name);
+    };
+
     auto ttl_ast = result.expression_ast->clone();
     auto expression = buildExpressionAndSets(ttl_ast, columns.getAllPhysical(), expression_context, &result.expression_source_columns).expression;
     result.expression_columns = expression->getRequiredColumnsWithTypes();
 
     result.result_column = expression->getSampleBlock().safeGetByPosition(0).name;
+    record_read_columns_named_like_functions(result.expression_ast, result.expression_source_columns);
+    if (!isIdentifierOfColumn(result.expression_ast, result.result_column))
+        record_if_stored(result.result_column);
 
     ExpressionActionsPtr where_expression;
 
@@ -1501,6 +1602,9 @@ TTLDescription TTLDescription::getTTLFromAST(
         {
             if (ASTPtr where_expr_ast = ttl_element->where())
             {
+                /// Do not check for subqueries here: TTL WHERE supports subqueries
+                /// (e.g. `TTL t WHERE a IN (SELECT ...)`), which are built lazily
+                /// via `FutureSetFromSubquery` inside `buildExpressionAndSets`.
                 result.where_expression_ast = where_expr_ast->clone();
 
                 ASTPtr ast = where_expr_ast->clone();
@@ -1509,6 +1613,9 @@ TTLDescription TTLDescription::getTTLFromAST(
                     ast, columns.getAllPhysical(), expression_context, &result.where_expression_source_columns, /*widen_temporal_columns=*/ false).expression;
                 result.where_expression_columns = where_expression->getRequiredColumnsWithTypes();
                 result.where_result_column = where_expression->getSampleBlock().safeGetByPosition(0).name;
+                record_read_columns_named_like_functions(result.where_expression_ast, result.where_expression_source_columns);
+                if (!isIdentifierOfColumn(result.where_expression_ast, result.where_result_column))
+                    record_if_stored(result.where_result_column);
             }
         }
         else if (ttl_element->mode == TTLMode::GROUP_BY)
@@ -1569,9 +1676,6 @@ TTLDescription TTLDescription::getTTLFromAST(
                     throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
                     "Invalid expression for assignment of column {}. Should contain an aggregate function", assignment.column_name);
 
-                if (!skip_validation)
-                    checkTTLGroupBySetForAggregateFunctions(ass_expression, columns.getAllPhysical(), expression_context);
-
                 ass_expression = addTypeConversionToAST(std::move(ass_expression), columns.getPhysical(assignment.column_name).type->getName());
                 aggregations.emplace_back(assignment.column_name, std::move(ass_expression));
                 aggregation_columns_set.insert(assignment.column_name);
@@ -1584,6 +1688,7 @@ TTLDescription TTLDescription::getTTLFromAST(
 
             for (auto [name, value] : aggregations)
             {
+                auto assignment_ast = value->clone();
                 auto syntax_result = TreeRewriter(expression_context).analyze(value, columns.getAllPhysical(), {}, {}, true);
                 auto expr_analyzer = ExpressionAnalyzer(value, syntax_result, expression_context);
 
@@ -1591,6 +1696,16 @@ TTLDescription TTLDescription::getTTLFromAST(
                 set_part.column_name = name;
                 set_part.expression_result_column_name = value->getColumnName();
                 set_part.expression = expr_analyzer.getActions(false);
+                set_part.expression_ast = std::move(assignment_ast);
+                set_part.expression_source_columns = syntax_result->required_source_columns;
+
+                record_read_columns_named_like_functions(value, set_part.expression_source_columns);
+                record_if_stored(set_part.expression_result_column_name);
+                for (const auto & aggregate : syntax_result->aggregates)
+                    if (const auto & aggregate_arguments = aggregate->as<const ASTFunction &>().arguments)
+                        for (const auto & argument : aggregate_arguments->children)
+                            if (!argument->as<ASTIdentifier>())
+                                record_if_stored(argument->getColumnName());
 
                 /// The post-aggregation expression (including the implicit cast to the target column type)
                 /// is executed later by TTLAggregationAlgorithm. When an aggregate returns an AggregateFunction
@@ -1600,12 +1715,22 @@ TTLDescription TTLDescription::getTTLFromAST(
                     checkTTLExpressionForAggregateFunctions(set_part.expression, /*expression_kind=*/ "GROUP BY SET ");
 
                 if (validation_mode != TTLValidationMode::Attach)
+                {
+                    auto arguments_expression = set_part.buildArgumentsExpression(expression_context);
+                    if (arguments_expression && !skip_validation)
+                        checkTTLExpressionForAggregateFunctions(arguments_expression, /*expression_kind=*/ "GROUP BY SET ");
                     checkTTLExpressionPreservesRowCount(set_part.expression, value, /*expression_kind=*/ "GROUP BY SET ");
+                }
 
                 result.set_parts.emplace_back(set_part);
 
                 for (const auto & descr : expr_analyzer.getAnalyzedData().aggregate_descriptions)
+                {
+                    if (check_settings_of_query)
+                        descr.function->checkAllowedBySettings(context->getSettingsRef());
+                    record_if_stored(descr.column_name);
                     result.aggregate_descriptions.push_back(descr);
+                }
             }
         }
         else if (ttl_element->mode == TTLMode::RECOMPRESS)
@@ -1613,11 +1738,13 @@ TTLDescription TTLDescription::getTTLFromAST(
             /// On `ATTACH` (loading stored metadata) the codec checks are relaxed the same way column codecs are:
             /// a table created on an earlier version must still load even if its recompression codec would now be
             /// rejected at `CREATE`, otherwise the server could fail to start after an upgrade. A create with
-            /// `allow_suspicious_ttl_expressions` also skips them, matching `checkTTLExpression` below.
+            /// `allow_suspicious_ttl_expressions` also skips them, matching `checkTTLExpression` below. A stored TTL that an
+            /// `ALTER` rebuilds without defining it again does not check the codec either.
             result.recompression_codec =
                 CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
                     ttl_element->recompression_codec, {},
-                    skip_validation ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef()));
+                    skip_validation || trust_recompression_codec ? CodecValidationSettings::trusted()
+                                                                 : CodecValidationSettings(context->getSettingsRef()));
         }
     }
 
@@ -1671,7 +1798,8 @@ TTLTableDescription TTLTableDescription::getTTLForTableFromAST(
     const ColumnsDescription & columns,
     ContextPtr context,
     const KeyDescription & primary_key,
-    TTLValidationMode validation_mode)
+    TTLValidationMode validation_mode,
+    bool trust_recompression_codec)
 {
     TTLTableDescription result;
     if (!definition_ast)
@@ -1682,7 +1810,8 @@ TTLTableDescription TTLTableDescription::getTTLForTableFromAST(
     bool have_unconditional_delete_ttl = false;
     for (const auto & ttl_element_ptr : definition_ast->children)
     {
-        auto ttl = TTLDescription::getTTLFromAST(ttl_element_ptr, columns, context, primary_key, validation_mode);
+        auto ttl = TTLDescription::getTTLFromAST(
+            ttl_element_ptr, columns, context, primary_key, validation_mode, trust_recompression_codec);
         if (ttl.mode == TTLMode::DELETE)
         {
             if (!ttl.where_expression_ast)

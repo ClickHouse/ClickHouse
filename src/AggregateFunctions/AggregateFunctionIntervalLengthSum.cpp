@@ -189,8 +189,8 @@ public:
     static DataTypePtr createResultType()
     {
         if constexpr (is_floating_point<T>)
-            return std::make_shared<DataTypeFloat64>();
-        return std::make_shared<DataTypeUInt64>();
+            return make_intrusive<DataTypeFloat64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     /// Parameters are non-semantic here and never reach the serialized state, so parameterized and
@@ -201,7 +201,7 @@ public:
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & arg : this->argument_types)
             normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
@@ -265,7 +265,7 @@ createAggregateFunctionIntervalLengthSum(const std::string & name, const DataTyp
 
     for (const auto & arg : args)
     {
-        if (!isNativeNumber(arg) && !isDate(arg) && !isDateTime(arg))
+        if (!isNativeNumber(*arg) && !isDate(*arg) && !isDateTime(*arg))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "Illegal type {} of argument of aggregate function {}, must "
                             "be native integral type, Date/DateTime or Float", arg->getName(), name);

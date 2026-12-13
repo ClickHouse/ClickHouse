@@ -12,6 +12,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>
 #include <Common/scope_guard_safe.h>
+#include <Common/iota.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromString.h>
 
@@ -22,7 +23,6 @@
 #include <chrono>
 #include <functional>
 #include <optional>
-#include <numeric>
 #include <random>
 #include <thread>
 
@@ -294,7 +294,7 @@ parq::FileMetaData parseLazy(const std::string & bytes)
     for (const auto & offsets : skeleton.offsets)
         max_columns = std::max(max_columns, offsets.empty() ? 0 : offsets.size() - 1);
     ColumnIndices all_columns(max_columns);
-    std::iota(all_columns.begin(), all_columns.end(), 0);
+    iota(all_columns.data(), all_columns.size(), size_t{0});
 
     VectorWithMemoryTracking<FileColumnChunks> chunks;
     deserializeColumnChunks(bytes.data(), bytes.size(), skeleton.offsets, all_columns, chunks);
@@ -1049,5 +1049,51 @@ TEST(ParquetLazyColumnChunks, MetadataCacheConcurrentAdds)
     EXPECT_GT(loads.load(), 1);
     EXPECT_GT(cached_chunks_seen.load(), 0);
 }
+
+/// Sanitizer runtimes replace operator new with one the memory tracker does not see, so the limit below cannot make it throw.
+#if !defined(SANITIZER)
+TEST(ParquetLazyColumnChunks, KeptOffsetIndexesAddKeepsNoneOnException)
+{
+    MainThreadStatus::getInstance();
+    KeptOffsetIndexes kept(1ul << 30);
+    VectorWithMemoryTracking<KeptOffsetIndexes::Entry> entries;
+    for (size_t i = 0; i < 4096; ++i)
+        entries.push_back({.row_group_idx = i, .column_idx = 1, .offset_index = std::make_shared<const parq::OffsetIndex>()});
+
+    const Int64 saved_untracked_memory_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_hard_limit = total_memory_tracker.getHardLimit();
+    const UInt64 saved_min_allocation_size_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+    auto restore_limits = [&]
+    {
+        total_memory_tracker.setHardLimit(saved_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_memory_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_allocation_size_to_throw);
+    };
+    SCOPE_EXIT_SAFE(restore_limits());
+
+    /// Every allocation is checked, and the limit lets the first allocations of `add` succeed, not all of them.
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    total_memory_tracker.setHardLimit(total_memory_tracker.get() + 4096);
+    bool threw = false;
+    try
+    {
+        kept.add(entries);
+    }
+    catch (const Exception &)
+    {
+        threw = true;
+    }
+    restore_limits();
+
+    ASSERT_TRUE(threw);
+    EXPECT_EQ(kept.bytes(), 0);
+    EXPECT_EQ(kept.get(0, 1), nullptr);
+    EXPECT_TRUE(kept.add(entries));
+    EXPECT_EQ(kept.bytes(), entries.size() * KeptOffsetIndexes::entryBytes(*entries[0].offset_index));
+    EXPECT_EQ(kept.get(4095, 1), entries[4095].offset_index);
+}
+#endif
 
 #endif
