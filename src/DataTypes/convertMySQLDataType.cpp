@@ -47,81 +47,81 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support,
     if (type_name == "tinyint")
     {
         if (is_unsigned)
-            res = std::make_shared<DataTypeUInt8>();
+            res = make_intrusive<DataTypeUInt8>();
         else
-            res = std::make_shared<DataTypeInt8>();
+            res = make_intrusive<DataTypeInt8>();
     }
     else if (type_name == "smallint")
     {
         if (is_unsigned)
-            res = std::make_shared<DataTypeUInt16>();
+            res = make_intrusive<DataTypeUInt16>();
         else
-            res = std::make_shared<DataTypeInt16>();
+            res = make_intrusive<DataTypeInt16>();
     }
     else if (type_name == "int" || type_name == "mediumint" || type_name == "integer")
     {
         if (is_unsigned)
-            res = std::make_shared<DataTypeUInt32>();
+            res = make_intrusive<DataTypeUInt32>();
         else
-            res = std::make_shared<DataTypeInt32>();
+            res = make_intrusive<DataTypeInt32>();
     }
     else if (type_name == "bigint")
     {
         if (is_unsigned)
-            res = std::make_shared<DataTypeUInt64>();
+            res = make_intrusive<DataTypeUInt64>();
         else
-            res = std::make_shared<DataTypeInt64>();
+            res = make_intrusive<DataTypeInt64>();
     }
     else if (type_name == "float")
-        res = std::make_shared<DataTypeFloat32>();
+        res = make_intrusive<DataTypeFloat32>();
     else if (type_name == "double")
-        res = std::make_shared<DataTypeFloat64>();
+        res = make_intrusive<DataTypeFloat64>();
     else if (type_name == "date")
      {
         if (type_support.isSet(MySQLDataTypesSupport::DATE2DATE32))
-            res = std::make_shared<DataTypeDate32>();
+            res = make_intrusive<DataTypeDate32>();
         else if (type_support.isSet(MySQLDataTypesSupport::DATE2STRING))
-            res = std::make_shared<DataTypeString>();
+            res = make_intrusive<DataTypeString>();
         else
-            res = std::make_shared<DataTypeDate>();
+            res = make_intrusive<DataTypeDate>();
     }
     else if (type_name == "binary")
     {
         //compatible with binary(0) DataType
         if (length == 0) length = 1;
-        res = std::make_shared<DataTypeFixedString>(length);
+        res = make_intrusive<DataTypeFixedString>(length);
     }
     else if (type_name == "datetime" || type_name == "timestamp")
     {
         if (!type_support.isSet(MySQLDataTypesSupport::DATETIME64))
         {
-            res = std::make_shared<DataTypeDateTime>();
+            res = make_intrusive<DataTypeDateTime>();
         }
         else if (type_name == "timestamp" && scale == 0)
         {
-            res = std::make_shared<DataTypeDateTime>();
+            res = make_intrusive<DataTypeDateTime>();
         }
         else if (type_name == "datetime" || type_name == "timestamp")
         {
-            res = std::make_shared<DataTypeDateTime64>(scale);
+            res = make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale));
         }
     }
     else if (type_name == "bit")
     {
-        res = std::make_shared<DataTypeUInt64>();
+        res = make_intrusive<DataTypeUInt64>();
     }
     else if (type_support.isSet(MySQLDataTypesSupport::DECIMAL) && (type_name == "numeric" || type_name == "decimal"))
     {
         if (precision <=  DataTypeDecimalBase<Decimal32>::maxPrecision())
-            res = std::make_shared<DataTypeDecimal<Decimal32>>(precision, scale);
+            res = make_intrusive<DataTypeDecimal<Decimal32>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
         else if (precision <= DataTypeDecimalBase<Decimal64>::maxPrecision())
-            res = std::make_shared<DataTypeDecimal<Decimal64>>(precision, scale);
+            res = make_intrusive<DataTypeDecimal<Decimal64>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
         else if (precision <= DataTypeDecimalBase<Decimal128>::maxPrecision())
-            res = std::make_shared<DataTypeDecimal<Decimal128>>(precision, scale);
+            res = make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
         else if (precision <= DataTypeDecimalBase<Decimal256>::maxPrecision())
-            res = std::make_shared<DataTypeDecimal<Decimal256>>(precision, scale);
+            res = make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
         else if (precision <= DataTypeDecimalBase<Decimal512>::maxPrecision())
-            res = std::make_shared<DataTypeDecimal<Decimal512>>(precision, scale);
+            res = make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
     }
     else if (type_name == "point")
     {
@@ -160,7 +160,7 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support,
     /// String is the fallback for all unknown types. In particular, the spatial type
     /// `GEOMETRYCOLLECTION` has no ClickHouse counterpart and falls back to String.
     if (!res)
-        res = std::make_shared<DataTypeString>();
+        res = make_intrusive<DataTypeString>();
 
     if (is_nullable)
     {
@@ -168,9 +168,9 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support,
         /// types) falls back to `Nullable(String)` holding MySQL's own bytes (SRID prefix + WKB),
         /// matching the result-set path.
         if (res->canBeInsideNullable())
-            res = std::make_shared<DataTypeNullable>(res);
+            res = make_intrusive<DataTypeNullable>(res);
         else
-            res = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+            res = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
     }
 
     return res;
@@ -188,28 +188,28 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support, 
     {
         case mysqlxx::FieldType::Tiny:
             if (is_unsigned)
-                res = std::make_shared<DataTypeUInt8>();
+                res = make_intrusive<DataTypeUInt8>();
             else
-                res = std::make_shared<DataTypeInt8>();
+                res = make_intrusive<DataTypeInt8>();
             break;
         case mysqlxx::FieldType::Short:
             if (is_unsigned)
-                res = std::make_shared<DataTypeUInt16>();
+                res = make_intrusive<DataTypeUInt16>();
             else
-                res = std::make_shared<DataTypeInt16>();
+                res = make_intrusive<DataTypeInt16>();
             break;
         case mysqlxx::FieldType::Int24: /// Treat int24 as int32.
         case mysqlxx::FieldType::Long:
             if (is_unsigned)
-                res = std::make_shared<DataTypeUInt32>();
+                res = make_intrusive<DataTypeUInt32>();
             else
-                res = std::make_shared<DataTypeInt32>();
+                res = make_intrusive<DataTypeInt32>();
             break;
         case mysqlxx::FieldType::LongLong:
             if (is_unsigned)
-                res = std::make_shared<DataTypeUInt64>();
+                res = make_intrusive<DataTypeUInt64>();
             else
-                res = std::make_shared<DataTypeInt64>();
+                res = make_intrusive<DataTypeInt64>();
             break;
 
         case mysqlxx::FieldType::Decimal:
@@ -228,34 +228,34 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support, 
             break;
 
         case mysqlxx::FieldType::Float:
-            res = std::make_shared<DataTypeFloat32>();
+            res = make_intrusive<DataTypeFloat32>();
             break;
         case mysqlxx::FieldType::Double:
-            res = std::make_shared<DataTypeFloat64>();
+            res = make_intrusive<DataTypeFloat64>();
             break;
 
         case mysqlxx::FieldType::Bit:
-            res = std::make_shared<DataTypeUInt64>();
+            res = make_intrusive<DataTypeUInt64>();
             break;
 
         case mysqlxx::FieldType::DateTime:
         case mysqlxx::FieldType::Timestamp:
             if (!type_support.isSet(MySQLDataTypesSupport::DATETIME64))
-                res = std::make_shared<DataTypeDateTime>();
+                res = make_intrusive<DataTypeDateTime>();
             else if (field.type == mysqlxx::FieldType::Timestamp && field.decimals == 0)
-                res = std::make_shared<DataTypeDateTime>();
+                res = make_intrusive<DataTypeDateTime>();
             else
-                res = std::make_shared<DataTypeDateTime64>(field.decimals);
+                res = make_intrusive<DataTypeDateTime64>(field.decimals);
             break;
 
         case mysqlxx::FieldType::Date:
         case mysqlxx::FieldType::NewDate:
             if (type_support.isSet(MySQLDataTypesSupport::DATE2DATE32))
-                res = std::make_shared<DataTypeDate32>();
+                res = make_intrusive<DataTypeDate32>();
             else if (type_support.isSet(MySQLDataTypesSupport::DATE2STRING))
-                res = std::make_shared<DataTypeString>();
+                res = make_intrusive<DataTypeString>();
             else
-                res = std::make_shared<DataTypeDate>();
+                res = make_intrusive<DataTypeDate>();
             break;
 
         case mysqlxx::FieldType::Geometry:
@@ -269,7 +269,7 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support, 
             break;
 
         case mysqlxx::FieldType::Null:
-            res = std::make_shared<DataTypeNothing>();
+            res = make_intrusive<DataTypeNothing>();
             break;
 
         default:
@@ -278,10 +278,10 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support, 
     }
 
     if (!res)
-        res = std::make_shared<DataTypeString>();
+        res = make_intrusive<DataTypeString>();
 
     if (is_nullable && !res->isNullable())
-        res = std::make_shared<DataTypeNullable>(res);
+        res = make_intrusive<DataTypeNullable>(res);
 
     return res;
 }

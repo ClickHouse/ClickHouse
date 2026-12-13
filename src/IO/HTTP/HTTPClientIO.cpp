@@ -2,7 +2,9 @@
 
 #include <Common/Exception.h>
 #include <Common/Hex.h>
+#include <Common/Stopwatch.h>
 
+#include <Poco/Exception.h>
 #include <Poco/Net/HTTPResponseParser.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/NumberParser.h>
@@ -40,13 +42,31 @@ constexpr size_t chunk_footer_size = 2;
 constexpr size_t scratch_buffer_size = 8192;
 
 /// Gives the data the session has buffered to its response parser, up to the end of the final
-/// response header. The bytes after it stay buffered for the body.
+/// response header. The bytes after it stay buffered for the body. A header over a limit is
+/// `LIMIT_EXCEEDED`, also while the request body is sent.
 void feedHTTPResponseParser(Poco::Net::HTTPClientSession & session)
 {
     /// Before the first read, the session has no buffer.
     if (session.buffered() == 0)
         return;
-    const size_t taken = session.responseParser().feed(session.bufferedData(), static_cast<size_t>(session.buffered()));
+    size_t taken = 0;
+    try
+    {
+        taken = session.responseParser().feed(session.bufferedData(), static_cast<size_t>(session.buffered()));
+    }
+    catch (const Poco::Net::HTTPHeaderLimitException & e)
+    {
+        /// The peer sends the same header again, so this is not a network error, and the retry
+        /// loops which retry only network errors give up at once.
+        const Poco::Net::HTTPHeaderLimits limits = session.responseParser().limits();
+        /// The socket is at an unknown offset.
+        session.reset();
+        throw Exception(
+            ErrorCodes::LIMIT_EXCEEDED,
+            "The header of the HTTP response exceeds a limit: {}. The limits are {} fields, {} bytes for a field name and {} bytes "
+            "for a field value, see the settings `http_max_fields`, `http_max_field_name_size` and `http_max_field_value_size`",
+            e.message(), limits.fields, limits.name_length, limits.value_length);
+    }
     session.consumeBuffered(static_cast<int>(taken));
 }
 
@@ -90,7 +110,7 @@ HTTPRequestBodyWriteBuffer::HTTPRequestBodyWriteBuffer(
     , content_length(body_info_.content_length)
     , memory(std::min(buf_size, max_transfer_at_once) + chunk_header_reserve + chunk_footer_size)
 {
-    /// Every flush leaves as a single `writeAllRaw`, whose length `Poco` narrows down to `int`,
+    /// Every flush is sent with `writeBody`, and `Poco` narrows the length of a send down to `int`,
     /// so the buffer is capped the same way the read side caps a single transfer.
     buf_size = std::min(buf_size, max_transfer_at_once);
 
@@ -105,6 +125,122 @@ HTTPRequestBodyWriteBuffer::~HTTPRequestBodyWriteBuffer()
     /// `requestBodyComplete` false, and the pool drops the connection instead of handing it to
     /// the next request.
     cancel();
+}
+
+HTTPRequestBodyWriteBuffer::EarlyResponse HTTPRequestBodyWriteBuffer::readEarlyResponse()
+{
+    feedHTTPResponseParser(session);
+    const auto & parser = session.responseParser();
+    /// Only the whole header decides. A server can send the status line and then read the body before the
+    /// rest of the header, as the ClickHouse server does to decide on keep-alive.
+    if (!parser.complete())
+        return EarlyResponse::None;
+    if (parser.response().getStatus() >= Poco::Net::HTTPResponse::HTTP_MULTIPLE_CHOICES)
+        return EarlyResponse::Error;
+    return EarlyResponse::Success;
+}
+
+HTTPRequestBodyWriteBuffer::EarlyResponse HTTPRequestBodyWriteBuffer::readEarlyResponseAfterSendError()
+{
+    if (response_header_complete)
+        return EarlyResponse::Success;
+    while (true)
+    {
+        const int received = session.fillBufferNow();
+        const EarlyResponse early = readEarlyResponse();
+        if (early != EarlyResponse::None || received <= 0)
+            return early;
+    }
+}
+
+void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
+{
+    if (stopped)
+        return;
+
+    /// One scheduler request covers the whole call, the waits included, as one blocking write did: the limits
+    /// of a write resource, such as `max_io_requests` and `max_bytes_inflight`, then hold for the upload. The
+    /// reads of an early response inside it never wait for the scheduler, see `HTTPSession::fillBufferNow`.
+    Poco::Net::HTTPSession::SendNowScope scope(session, static_cast<int>(size));
+    sendBody(scope, data, size);
+    scope.finish();
+}
+
+void HTTPRequestBodyWriteBuffer::sendBody(Poco::Net::HTTPSession::SendNowScope & scope, const char * data, size_t size)
+{
+    constexpr int select_read = Poco::Net::Socket::SELECT_READ;
+    constexpr int select_write = Poco::Net::Socket::SELECT_WRITE;
+
+    /// The send timeout bounds the time without send progress; zero means no limit. Progress is a byte
+    /// given to the kernel: response bytes do not extend the timeout, and the held bytes that a TLS
+    /// socket sends in a wait or in a `sendNow` that returns 0 do.
+    const Poco::Timespan::TimeDiff send_timeout = session.getSendTimeout().totalMicroseconds();
+    Stopwatch time_since_last_progress;
+    Poco::UInt64 bytes_sent = session.bytesSentNow();
+    const auto restart_timer_on_progress = [&]
+    {
+        const Poco::UInt64 now = session.bytesSentNow();
+        if (now == bytes_sent)
+            return;
+        bytes_sent = now;
+        time_since_last_progress.restart();
+    };
+
+    /// The server closed the connection without a response: the next send reports how it ended.
+    bool peer_closed = false;
+
+    while (size > 0)
+    {
+        Poco::Timespan wait_left(-1);
+        if (send_timeout > 0)
+        {
+            const auto elapsed = static_cast<Poco::Timespan::TimeDiff>(time_since_last_progress.elapsedMicroseconds());
+            if (elapsed >= send_timeout)
+                throw Poco::TimeoutException("Timeout while sending the HTTP request body");
+            wait_left = Poco::Timespan(send_timeout - elapsed);
+        }
+
+        const bool watch_response = !peer_closed && !response_header_complete;
+        const int ready = session.waitForSendOrReceive(wait_left, select_write | (watch_response ? select_read : 0));
+        restart_timer_on_progress();
+        /// Without progress in the wait, the check above throws.
+        if (ready == 0)
+            continue;
+
+        if (watch_response && (ready & select_read))
+        {
+            if (session.fillBufferNow() < 0)
+                peer_closed = true;
+            const EarlyResponse early = readEarlyResponse();
+            if (early == EarlyResponse::Error)
+            {
+                stopped = true;
+                return;
+            }
+            /// The rest of a success comes after the body: stop reading it now.
+            if (early == EarlyResponse::Success)
+                response_header_complete = true;
+        }
+
+        if (!(ready & select_write))
+            continue;
+
+        const int sent = scope.sendNow(data, static_cast<std::streamsize>(size));
+        restart_timer_on_progress();
+        if (sent < 0)
+        {
+            /// An error that arrived before the reset is the result, not the send error. A success cannot
+            /// stand for a body that did not arrive.
+            if (readEarlyResponseAfterSendError() == EarlyResponse::Error)
+            {
+                stopped = true;
+                return;
+            }
+            session.throwHeldSendError();
+        }
+        data += sent;
+        size -= static_cast<size_t>(sent);
+    }
 }
 
 void HTTPRequestBodyWriteBuffer::nextImpl()
@@ -126,11 +262,11 @@ void HTTPRequestBodyWriteBuffer::nextImpl()
                     "HTTP request body is larger than its Content-Length: {} bytes to write of {}",
                     bytes_written + size,
                     content_length);
-            session.writeAllRaw(working_buffer.begin(), static_cast<std::streamsize>(size));
+            writeBody(working_buffer.begin(), size);
             break;
 
         case Poco::Net::HTTPClientSession::BodyEncoding::UntilEOF:
-            session.writeAllRaw(working_buffer.begin(), static_cast<std::streamsize>(size));
+            writeBody(working_buffer.begin(), size);
             break;
 
         case Poco::Net::HTTPClientSession::BodyEncoding::Chunked:
@@ -147,7 +283,7 @@ void HTTPRequestBodyWriteBuffer::nextImpl()
 
             memcpy(data + size, "\r\n", chunk_footer_size);
 
-            session.writeAllRaw(header, static_cast<std::streamsize>(data + size + chunk_footer_size - header));
+            writeBody(header, static_cast<size_t>(data + size + chunk_footer_size - header));
             break;
         }
     }
@@ -159,8 +295,17 @@ void HTTPRequestBodyWriteBuffer::finalizeImpl()
 {
     next();
 
+    /// The server has answered with an error, and the rest of the body was dropped: the request stays incomplete.
+    if (stopped)
+        return;
+
     if (encoding == Poco::Net::HTTPClientSession::BodyEncoding::Chunked)
-        session.writeAllRaw("0\r\n\r\n", 5);
+    {
+        writeBody("0\r\n\r\n", 5);
+        /// The error response can arrive while the terminator is being sent.
+        if (stopped)
+            return;
+    }
 
     if (encoding == Poco::Net::HTTPClientSession::BodyEncoding::ContentLength && bytes_written != content_length)
         throw Exception(
@@ -485,18 +630,12 @@ static std::unique_ptr<HTTPResponseReadBuffer> receiveHTTPResponseImpl(
     {
         readHTTPResponseHeader(session);
     }
-    catch (const Poco::Net::HTTPHeaderLimitException & e)
+    catch (const Exception &)
     {
-        /// The peer sends the same header again, so this is not a network error, and the retry
-        /// loops which retry only network errors give up at once.
-        const Poco::Net::HTTPHeaderLimits limits = session.responseParser().limits();
-        /// The socket is at an unknown offset, see below.
+        /// Such as `LIMIT_EXCEEDED` from `feedHTTPResponseParser`: the same cleanup as below, but a
+        /// network error that the session holds must not replace it.
         session.reset();
-        throw Exception(
-            ErrorCodes::LIMIT_EXCEEDED,
-            "The header of the HTTP response exceeds a limit: {}. The limits are {} fields, {} bytes for a field name and {} bytes "
-            "for a field value, see the settings `http_max_fields`, `http_max_field_name_size` and `http_max_field_value_size`",
-            e.message(), limits.fields, limits.name_length, limits.value_length);
+        throw;
     }
     catch (const Poco::Exception &)
     {
@@ -525,15 +664,6 @@ receiveHTTPResponse(HTTPSessionPtr session, Poco::Net::HTTPResponse & response, 
 {
     auto & session_ref = *session;
     return receiveHTTPResponseImpl(std::move(session), session_ref, response, buf_size);
-}
-
-std::unique_ptr<HTTPResponseReadBuffer>
-receiveEarlyHTTPResponse(HTTPSessionPtr session, Poco::Net::HTTPResponse & response, size_t buf_size)
-{
-    if (!session->receiveEarlyResponse(response))
-        return nullptr;
-    auto & session_ref = *session;
-    return makeHTTPResponseReadBuffer(std::move(session), session_ref, response, buf_size);
 }
 
 }

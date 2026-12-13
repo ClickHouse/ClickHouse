@@ -972,14 +972,14 @@ Block mergeBlockWithPipe(
 }
 
 /**
- * Returns ColumnVector data as PaddedPodArray.
+ * Returns ColumnVector data as a span.
 
  * If the column has to be converted to a full one, parameter backup_storage is used to store values,
  * because the converted column may not be owned by anything that outlives this call.
  */
 /// TODO: Remove
 template <typename T>
-static const PaddedPODArray<T> & getColumnVectorData(
+static PaddedSpan<const T> getColumnVectorData(
     const IDictionary * dictionary,
     const ColumnPtr column,
     PaddedPODArray<T> & backup_storage)
@@ -1001,7 +1001,8 @@ static const PaddedPODArray<T> & getColumnVectorData(
     /// kept alive by `column` itself.
     if (full_column.get() != column.get())
     {
-        backup_storage.assign(vector_col->getData());
+        const auto & data = vector_col->getData();
+        backup_storage.assign(data.begin(), data.end());
         return backup_storage;
     }
 

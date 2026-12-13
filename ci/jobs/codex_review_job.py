@@ -38,6 +38,8 @@ from ci.jobs.scripts.workflow_hooks.review_threads import (
     REVIEW_COMMENT_TAG,
     REVIEW_STATE_BLOCKED,
     REVIEW_STATE_GREEN,
+    ai_review_bot_login,
+    ai_review_bot_rest_login,
     fetch_live_labels,
     fetch_review_state,
     get_unresolved_review_threads_count,
@@ -187,11 +189,13 @@ Tools:
 
 
 def _pre_review_procedure(pr_url, repo_name):
+    login = ai_review_bot_login(repo_name)
+    rest_login = ai_review_bot_rest_login(repo_name)
     return f"""\
 Procedure:
-1. In GitHub discussions, "you" are the `clickhouse-gh` GitHub App. Its identity appears in two
-   forms depending on which GraphQL field returns it: `clickhouse-gh` in `author.login` (comments,
-   reviews) and `clickhouse-gh[bot]` in `resolvedBy.login` (review threads). Treat both as you.
+1. In GitHub discussions, "you" are the `{login}` GitHub App. Its identity appears in two
+   forms depending on which GraphQL field returns it: `{login}` in `author.login` (comments,
+   reviews) and `{rest_login}` in `resolvedBy.login` (review threads). Treat both as you.
 2. Fetch all prior discussion on this PR before reviewing.
 3. Provide a thorough review of {pr_url}. Read the current code and PR diff, not only the discussion.
 4. Read every reply on every thread. Treat each reply as a deliberate engineering decision by the
@@ -214,11 +218,11 @@ Procedure:
        "by design", "pathological", "no", a silent thread resolution are NOT fixed claims.
    In every other case, do not reply on the thread.
 7. Resolve and re-open only threads you created yourself: that means threads whose first entry in
-   `comments.nodes` has `author.login == "clickhouse-gh"`. Resolve such a thread when the issue no
+   `comments.nodes` has `author.login == "{login}"`. Resolve such a thread when the issue no
    longer holds in the current code, or when it is now listed in `Pre-existing issues`. Re-open such
    a thread only when it is resolved AND the issue is still present AND it is not listed in
    `Pre-existing issues` AND either:
-   (a) the thread's `resolvedBy.login` is `"clickhouse-gh[bot]"` (whether you resolved it
+   (a) the thread's `resolvedBy.login` is `"{rest_login}"` (whether you resolved it
        prematurely or a later commit reintroduced the issue). Re-open silently, no reply needed.
    (b) case 6(b) fires -- re-open AND post the 6(b) reply in the same run.
    Never resolve or unresolve threads whose first comment was authored by anyone else.
