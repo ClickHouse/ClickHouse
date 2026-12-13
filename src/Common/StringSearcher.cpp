@@ -308,8 +308,7 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
     if (needle_size == 0)
         return haystack;
 
-    /// The last start from which `needle_code_points` code points remain: jump back by the number of code points still
-    /// missing (each takes at least one byte) and count them. Valid UTF-8 has them within 4 bytes each of the end.
+    /// The last start with `needle_code_points` code points after it. Valid UTF-8 has them within 4 bytes each of the end.
     const UInt8 * last_start = haystack_end;
     const UInt8 * const lookback_end = haystack_end - std::min<size_t>(haystack_end - haystack, 4 * needle_code_points);
     for (size_t missing = needle_code_points; missing > 0;)
