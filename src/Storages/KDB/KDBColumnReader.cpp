@@ -39,9 +39,8 @@ namespace KDB
 namespace
 {
 
-/// How many rows are looked at to tell what the lists of a column are made of.
-constexpr size_t max_rows_to_infer_kind = 1000;
-constexpr size_t max_items_to_infer_kind = 100;
+/// To tell what the lists of a column are made of, the rows are looked at until one of them tells it: a column whose
+/// first rows are empty lists still has a kind, and the rows after them have to be read with it.
 /// A list at this depth has lists inside, so the rows are deeper than `max_kind_depth`.
 constexpr size_t max_depth_to_infer_kind = max_kind_depth - 1;
 
@@ -127,8 +126,7 @@ std::optional<ColumnKind> inferRowKind(const Object & object, size_t depth, bool
     if (depth >= max_depth_to_infer_kind)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are nested too deep", path);
 
-    size_t limit = std::min<size_t>(object.items.size(), max_items_to_infer_kind);
-    for (size_t i = 0; i < limit; ++i)
+    for (size_t i = 0; i < object.items.size(); ++i)
     {
         if (auto kind = inferRowKind(object.items[i], depth + 1, accept_empty, path))
         {
@@ -295,9 +293,8 @@ std::optional<ColumnKind> inferKind(const Object & object, const String & path)
     if (object.type != TypeCode::List)
         return ColumnKind{getTypeOfValues(object), 0};
 
-    size_t limit = std::min<size_t>(object.items.size(), max_rows_to_infer_kind);
     for (bool accept_empty : {false, true})
-        for (size_t i = 0; i < limit; ++i)
+        for (size_t i = 0; i < object.items.size(); ++i)
             if (auto kind = inferRowKind(object.items[i], 0, accept_empty, path))
                 return kind;
     return {};
@@ -383,11 +380,10 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
                 arena_symbols.emplace(path + "##");
 
             std::optional<ColumnKind> inferred;
-            size_t limit = std::min<UInt64>(num_rows, max_rows_to_infer_kind);
             for (bool accept_empty : {false, true})
             {
                 arena_budget = companion->size();
-                for (size_t i = 0; i < limit && !inferred; ++i)
+                for (UInt64 i = 0; i < num_rows && !inferred; ++i)
                 {
                     UInt64 slot = unalignedLoadLittleEndian<UInt64>(file.view(info.data_offset + i * 8, 8));
                     inferred = inferArenaKind(slot, 0, accept_empty);
@@ -650,10 +646,9 @@ std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth
     if (depth >= max_depth_to_infer_kind)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are nested too deep", path);
 
-    size_t limit = std::min<UInt64>(object.count, max_items_to_infer_kind);
-    PODArray<UInt64> slots(limit);
-    companion->read(object.data_offset, reinterpret_cast<char *>(slots.data()), limit * 8);
-    for (size_t i = 0; i < limit; ++i)
+    PODArray<UInt64> slots(object.count);
+    companion->read(object.data_offset, reinterpret_cast<char *>(slots.data()), object.count * 8);
+    for (size_t i = 0; i < object.count; ++i)
     {
         if (auto res = inferArenaKind(unalignedLoadLittleEndian<UInt64>(&slots[i]), depth + 1, accept_empty))
         {

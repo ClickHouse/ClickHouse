@@ -1,0 +1,16 @@
+--- A database with the name of a partition
+a
+a
+--- A table of a partitioned database by the path of its partition
+b
+--- Empty lists in the first rows
+1	1	[1000]
+Array(Nullable(Int64))	Array(Array(Nullable(Int64)))
+[[1000]]
+--- PARTITION BY that no INSERT can write
+2024-01-01	1
+2024-01-01	1
+2024-01-01
+good
+read_as_string
+read_only_partition

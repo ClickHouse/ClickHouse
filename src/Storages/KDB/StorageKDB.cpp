@@ -446,6 +446,15 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
             "A kdb+ table with PARTITION BY {} has to have the column `{}` that is stored (not `ALIAS` or `EPHEMERAL`), "
             "and the columns that it stores are: {}",
             partition_column_name, partition_column_name, fmt::join(columns.getNamesOfPhysical(), ", "));
+
+    /// The same as what `write` requires, so that a table that no `INSERT` can write is not created. A table with files
+    /// can be read with any type of the column of its partitions and with only this column, so this is only for a table
+    /// that does not exist yet: inserting into it is the only use it has.
+    if (locateTable(configuration).exists)
+        return;
+    if (columns.getAllPhysical().size() < 2)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "A partitioned kdb+ table has to have columns besides the column of its partitions");
+    checkTypeOfPartitionColumnToInsert(*configuration.requested_partition_kind, columns.getPhysical(partition_column_name).type);
 }
 
 std::optional<PartitionKind> StorageKDB::parsePartitionBy(const ASTPtr & partition_by)

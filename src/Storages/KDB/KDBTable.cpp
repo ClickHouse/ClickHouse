@@ -99,6 +99,25 @@ Int64 getPartitionValueOfKDB(PartitionKind kind, Int64 value)
     }
 }
 
+/// A directory with the name of a partition is a partition only if it has nothing but the directories of tables.
+/// A database has the files with the lists of symbols, so a database with the name `2024` is not taken for a partition
+/// of the directory that has it.
+bool isPartitionDirectory(const fs::path & directory)
+{
+    PartitionKind kind = PartitionKind::Int;
+    Int64 value = 0;
+    if (!tryParsePartitionName(pathToString(directory.filename()), kind, value))
+        return false;
+
+    std::error_code ec;
+    if (!fs::is_directory(directory, ec))
+        return true;
+    for (const auto & entry : fs::directory_iterator(directory))
+        if (!entry.is_directory(ec))
+            return false;
+    return true;
+}
+
 struct TableOfObject
 {
     const Object * names = nullptr;
@@ -156,9 +175,7 @@ TableLocation locateTable(
         res.path = path_string;
         fs::path parent = path.parent_path();
         /// A table in a partition of a database: the lists of symbols are in the directory of the database.
-        PartitionKind parent_kind = PartitionKind::Int;
-        Int64 parent_value = 0;
-        if (tryParsePartitionName(pathToString(parent.filename()), parent_kind, parent_value))
+        if (isPartitionDirectory(parent))
             parent = parent.parent_path();
         res.root = pathToString(parent);
         policy.check(res.root);
