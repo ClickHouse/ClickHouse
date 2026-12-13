@@ -5,6 +5,7 @@
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Common/SettingsChanges.h>
 #include <Common/ZooKeeper/Types.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <filesystem>
 #include <optional>
 #include <utility>
@@ -19,8 +20,6 @@ namespace zkutil
 {
 class ZooKeeper;
 }
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -53,15 +52,15 @@ struct HostID
 
     static HostID fromString(const String & host_port_str);
 
-    String toString() const
+    [[nodiscard]] String toString() const
     {
         return Cluster::Address::toString(host_name, port);
     }
 
-    String readableString() const;
+    [[nodiscard]] String readableString() const;
 
-    bool isLocalAddress(UInt16 clickhouse_port) const;
-    bool isLoopbackHost() const;
+    [[nodiscard]] bool isLocalAddress(UInt16 clickhouse_port) const;
+    [[nodiscard]] bool isLoopbackHost() const;
 
     static String applyToString(const HostID & host_id)
     {
@@ -72,8 +71,7 @@ struct HostID
 
 struct DDLLogEntry
 {
-    static constexpr const UInt64 OLDEST_VERSION = 1;
-    static constexpr const UInt64 SETTINGS_IN_ZK_VERSION = 2;
+    /// The oldest supported version.
     static constexpr const UInt64 NORMALIZE_CREATE_ON_INITIATOR_VERSION = 3;
     static constexpr const UInt64 OPENTELEMETRY_ENABLED_VERSION = 4;
     static constexpr const UInt64 PRESERVE_INITIAL_QUERY_ID_VERSION = 5;
@@ -85,7 +83,8 @@ struct DDLLogEntry
     /// Remember to update the value below once new version is added
     static constexpr const UInt64 DDL_ENTRY_FORMAT_MAX_VERSION = 8;
 
-    UInt64 version = 1;
+    /// Servers that wrote version 3 as 2 reject version 3 in a mixed-version cluster.
+    UInt64 version = OPENTELEMETRY_ENABLED_VERSION;
     String query;
     std::vector<HostID> hosts;
     String initiator; // optional
@@ -101,7 +100,7 @@ struct DDLLogEntry
     Strings initiator_user_roles;
 
     void setSettingsIfRequired(ContextPtr context);
-    String toString() const;
+    [[nodiscard]] String toString() const;
     void parse(const String & data);
     void assertVersion() const;
 };
@@ -154,10 +153,10 @@ struct DDLTaskBase
 
     virtual void createSyncedNodeIfNeed(const ZooKeeperPtr & /*zookeeper*/) {}
 
-    String getActiveNodePath() const { return fs::path(entry_path) / "active" / host_id_str; }
-    String getFinishedNodePath() const { return fs::path(entry_path) / "finished" / host_id_str; }
-    String getShardNodePath() const { return fs::path(entry_path) / "shards" / getShardID(); }
-    String getSyncedNodePath() const { return fs::path(entry_path) / "synced" / host_id_str; }
+    String getActiveNodePath() const { return zkutil::joinZooKeeperPath(entry_path, "active", host_id_str); }
+    String getFinishedNodePath() const { return zkutil::joinZooKeeperPath(entry_path, "finished", host_id_str); }
+    String getShardNodePath() const { return zkutil::joinZooKeeperPath(entry_path, "shards", getShardID()); }
+    String getSyncedNodePath() const { return zkutil::joinZooKeeperPath(entry_path, "synced", host_id_str); }
 
     static String getLogEntryName(UInt32 log_entry_number);
     static UInt32 getLogEntryNumber(const String & log_entry_name);
@@ -199,6 +198,12 @@ struct DatabaseReplicatedTask : public DDLTaskBase
     ContextMutablePtr makeQueryContext(ContextPtr from_context, const ZooKeeperPtr & zookeeper) override;
     Coordination::RequestPtr getOpToUpdateLogPointer() override;
     void createSyncedNodeIfNeed(const ZooKeeperPtr & zookeeper) override;
+
+    /// The node that `SYSTEM STOP REPLICATED DDL QUERIES` creates in the replica path of every `Replicated` database
+    /// to fence the initial DDL entries of this server that are already queued. It is located in the replica path,
+    /// because it belongs to this server, and the server already has write access to it, while it may have no access
+    /// to other paths in Keeper.
+    static String getStopReplicatedDDLQueriesFlagPath(const DatabaseReplicated & database);
 
     DatabaseReplicated * database;
 };

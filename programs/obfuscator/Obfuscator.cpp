@@ -86,8 +86,8 @@ namespace ErrorCodes
 
 }
 
-#pragma GCC diagnostic ignored "-Wunused-function"
-#pragma GCC diagnostic ignored "-Wmissing-declarations"
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wmissing-declarations"
 
 int mainEntryClickHouseObfuscator(int argc, char ** argv);
 int mainEntryClickHouseObfuscator(int argc, char ** argv)
@@ -187,6 +187,8 @@ try
     auto context = Context::createGlobal(shared_context.get());
     auto context_const = WithContext(context).getContext();
     context->makeGlobalContext();
+    /// The input is the data of the user who runs the tool.
+    context->allowExpressionsInInputData();
 
     Block header;
 

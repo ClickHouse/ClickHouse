@@ -35,9 +35,9 @@ using Mode = AggregateFunctionStatesFromValuesInputFormat::Mode;
 DataTypePtr getValuesType(const DataTypeAggregateFunction & type, Mode mode)
 {
     const auto & argument_types = type.getArgumentsDataTypes();
-    DataTypePtr value_type = argument_types.size() == 1 ? argument_types[0] : std::make_shared<DataTypeTuple>(argument_types);
+    DataTypePtr value_type = argument_types.size() == 1 ? argument_types[0] : make_intrusive<DataTypeTuple>(argument_types);
     if (mode == Mode::Array)
-        return std::make_shared<DataTypeArray>(value_type);
+        return make_intrusive<DataTypeArray>(value_type);
     return value_type;
 }
 
@@ -52,7 +52,7 @@ DataTypePtr getTypeToParse(const DataTypePtr & type, Mode mode)
         auto nested = getTypeToParse(type_array->getNestedType(), mode);
         if (nested.get() == type_array->getNestedType().get())
             return type;
-        return std::make_shared<DataTypeArray>(nested);
+        return make_intrusive<DataTypeArray>(nested);
     }
 
     if (const auto * type_map = typeid_cast<const DataTypeMap *>(type.get()))
@@ -60,7 +60,7 @@ DataTypePtr getTypeToParse(const DataTypePtr & type, Mode mode)
         auto nested = getTypeToParse(type_map->getNestedType(), mode);
         if (nested.get() == type_map->getNestedType().get())
             return type;
-        return std::make_shared<DataTypeMap>(nested);
+        return make_intrusive<DataTypeMap>(nested);
     }
 
     if (const auto * type_tuple = typeid_cast<const DataTypeTuple *>(type.get()))
@@ -76,8 +76,8 @@ DataTypePtr getTypeToParse(const DataTypePtr & type, Mode mode)
         if (!changed)
             return type;
         if (type_tuple->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, type_tuple->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, type_tuple->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
 
     return type;
@@ -89,12 +89,12 @@ ColumnPtr buildStates(const ColumnPtr & column, const DataTypeAggregateFunction 
     size_t num_rows = column->size();
 
     ColumnPtr values = column;
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
     if (mode == Mode::Array)
     {
         const auto & column_array = assert_cast<const ColumnArray &>(*column);
         values = column_array.getDataPtr();
-        offsets = &column_array.getOffsets();
+        offsets = column_array.getOffsets();
     }
 
     Columns argument_columns;
@@ -110,7 +110,7 @@ ColumnPtr buildStates(const ColumnPtr & column, const DataTypeAggregateFunction 
     }
 
     /// The function is created for the argument types without LowCardinality, as usual for aggregation.
-    std::vector<const IColumn *> argument_column_ptrs;
+    VectorWithMemoryTracking<const IColumn *> argument_column_ptrs;
     argument_column_ptrs.reserve(argument_columns.size());
     for (auto & argument_column : argument_columns)
     {

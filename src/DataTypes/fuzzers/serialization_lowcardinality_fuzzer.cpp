@@ -1,7 +1,9 @@
 #include <base/types.h>
+#include <Formats/FormatSettings.h>
 
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -70,11 +72,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 
         DataTypePtr inner_type;
         if (aux->type_selector % 2 == 0)
-            inner_type = std::make_shared<DataTypeString>();
+            inner_type = DB::make_intrusive<DataTypeString>();
         else
-            inner_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+            inner_type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeUInt64>());
 
-        auto lc_type = std::make_shared<DataTypeLowCardinality>(inner_type);
+        auto lc_type = DB::make_intrusive<DataTypeLowCardinality>(inner_type);
         auto serialization = lc_type->getDefaultSerialization();
 
         size -= sizeof(AuxiliaryRandomData);

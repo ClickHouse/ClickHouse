@@ -6,6 +6,9 @@
 #include <map>
 #include <set>
 #include <vector>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -27,14 +30,14 @@ namespace DB
 class KQLParser
 {
 public:
-    KQLParser(const char * query_begin_, std::vector<KQLToken> tokens_, size_t max_depth_);
+    KQLParser(const char * query_begin_, VectorWithMemoryTracking<KQLToken> tokens_, size_t max_depth_);
 
     /// Parses any number of `let` statements followed by one tabular expression.
     /// Stops after that expression, so a trailing `SET dialect = ...` is left for the caller.
     KQLTabularExpressionPtr parseQuery();
 
     /// Offset just past the last consumed character, for the caller to resume from.
-    const char * getEndPosition() const;
+    [[nodiscard]] const char * getEndPosition() const;
 
 private:
     /** A `let`-bound function: `let f = (x: long, n: long = 2) { x * n }`.
@@ -63,14 +66,14 @@ private:
         bool is_tabular = false;
         /// The columns a tabular parameter declares. Empty for `T: (*)`, which accepts any
         /// schema; otherwise the body sees exactly these columns of the argument.
-        std::vector<TabularColumn> tabular_columns;
+        VectorWithMemoryTracking<TabularColumn> tabular_columns;
         /// Null when the parameter is required.
         ASTPtr default_value;
     };
 
     struct FunctionDefinition
     {
-        std::vector<FunctionParameter> parameters;
+        VectorWithMemoryTracking<FunctionParameter> parameters;
         /// Token indices: the first token of the body, and the closing '}'.
         size_t body_begin = 0;
         size_t body_end = 0;
@@ -81,9 +84,9 @@ private:
 
     struct Scope
     {
-        std::map<String, ASTPtr> scalars;
-        std::map<String, KQLTabularExpressionPtr> tabulars;
-        std::map<String, FunctionDefinition> functions;
+        MapWithMemoryTracking<String, ASTPtr> scalars;
+        MapWithMemoryTracking<String, KQLTabularExpressionPtr> tabulars;
+        MapWithMemoryTracking<String, FunctionDefinition> functions;
     };
 
     /// Raises the recursion depth for its lifetime and rejects input that nests too deep.
@@ -98,12 +101,12 @@ private:
     };
 
     /// Token access.
-    const KQLToken & current() const { return tokens[index]; }
-    const KQLToken & lookahead(size_t offset = 1) const;
-    bool at(KQLTokenType type) const { return current().type == type; }
+    [[nodiscard]] const KQLToken & current() const { return tokens[index]; }
+    [[nodiscard]] const KQLToken & lookahead(size_t offset = 1) const;
+    [[nodiscard]] bool at(KQLTokenType type) const { return current().type == type; }
     /// KQL keywords are case-insensitive; every keyword test goes through here.
-    bool atKeyword(std::string_view keyword) const;
-    bool tokenIsKeyword(size_t position, std::string_view keyword) const;
+    [[nodiscard]] bool atKeyword(std::string_view keyword) const;
+    [[nodiscard]] bool tokenIsKeyword(size_t position, std::string_view keyword) const;
     bool consumeKeyword(std::string_view keyword);
     bool consume(KQLTokenType type);
     void expect(KQLTokenType type);
@@ -113,12 +116,12 @@ private:
     [[noreturn]] void failAt(const KQLToken & token, const String & message) const;
     /// Maps a KQL scalar type name from a `datatable` schema, a `typeof(...)` or a function
     /// parameter onto the ClickHouse type name, rejecting names with no faithful mapping.
-    const String & resolveScalarType(const KQLToken & type_token, const String & kql_type) const;
+    [[nodiscard]] const String & resolveScalarType(const KQLToken & type_token, const String & kql_type) const;
 
     /// Statements.
     void parseLetStatement();
     /// True when what follows a `let name =` is `( parameters ) {`, which no other form is.
-    bool atFunctionDefinition() const;
+    [[nodiscard]] bool atFunctionDefinition() const;
     void parseFunctionDefinition(const String & name);
     /// Whether the token range `[begin, end)` - any number of `let` statements followed by one
     /// expression - reads as a pipeline rather than a scalar expression. `tabular_names` seeds
@@ -126,22 +129,22 @@ private:
     /// scalar; the range's own `let`s add theirs while scanning. A bare name standing alone
     /// that neither set knows is a physical table when `unknown_name_is_table` says so -
     /// inside `in (...)` such a name is a column reference instead.
-    bool bodyLooksTabular(size_t begin, size_t end, std::set<String> tabular_names, std::set<String> scalar_names);
-    bool expressionLooksTabular(
+    bool bodyLooksTabular(size_t begin, size_t end, SetWithMemoryTracking<String> tabular_names, SetWithMemoryTracking<String> scalar_names);
+    [[nodiscard]] bool expressionLooksTabular(
         size_t begin,
         size_t end,
-        const std::set<String> & tabular_names,
-        const std::set<String> & scalar_names,
+        const SetWithMemoryTracking<String> & tabular_names,
+        const SetWithMemoryTracking<String> & scalar_names,
         bool unknown_name_is_table = true) const;
     /// The names the current scope knows to stand for a table: the tabular bindings and the
     /// tabular-bodied functions. Seeds the classifiers above.
-    std::set<String> scopeTabularNames() const;
+    [[nodiscard]] SetWithMemoryTracking<String> scopeTabularNames() const;
     /// Likewise for the scalars: the scalar bindings and the scalar-bodied functions.
-    std::set<String> scopeScalarNames() const;
+    [[nodiscard]] SetWithMemoryTracking<String> scopeScalarNames() const;
     /// The first ';' outside any brackets at or after `position`, or `end`.
-    size_t statementEnd(size_t position, size_t end) const;
+    [[nodiscard]] size_t statementEnd(size_t position, size_t end) const;
     /// Where the bracket open just before `position` closes, or `tokens.size()`.
-    size_t closingBracket(size_t position) const;
+    [[nodiscard]] size_t closingBracket(size_t position) const;
 
     /// Calls. Which one applies is decided by where the name appears: a scalar expression
     /// position evaluates the body as an expression, a source position as a pipeline.
@@ -182,8 +185,8 @@ private:
     KQLOperatorPtr parseAs();
     KQLOperatorPtr parseRender();
 
-    std::vector<KQLSortItem> parseSortItems();
-    std::vector<KQLNamedExpression> parseNamedExpressionList();
+    VectorWithMemoryTracking<KQLSortItem> parseSortItems();
+    VectorWithMemoryTracking<KQLNamedExpression> parseNamedExpressionList();
     KQLNamedExpression parseNamedExpression();
 
     /// Expressions, loosest binding first.
@@ -211,13 +214,13 @@ private:
     KQLTabularExpressionPtr parseParenthesizedTabularExpression();
 
     const char * query_begin;
-    std::vector<KQLToken> tokens;
+    VectorWithMemoryTracking<KQLToken> tokens;
     size_t index = 0;
     size_t depth = 0;
     const size_t max_depth;
     Scope scope;
     /// Guards against a function that calls itself; Kusto has no recursion either.
-    std::set<String> functions_in_progress;
+    SetWithMemoryTracking<String> functions_in_progress;
     /// Whether an aggregation is being parsed - the aggregation list of `summarize`. Only
     /// there may a KQL aggregate function be called.
     bool in_aggregation = false;

@@ -4,6 +4,7 @@
 #include <Core/UUID.h>
 
 #include <optional>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -22,14 +23,14 @@ struct CreateQueryUUIDs
     /// (re)generated randomly.
     explicit CreateQueryUUIDs(const ASTCreateQuery & query, bool generate_random = false, bool for_restore = false);
 
-    bool empty() const;
+    [[nodiscard]] bool empty() const;
     explicit operator bool() const { return !empty(); }
 
-    String toString() const;
+    [[nodiscard]] String toString() const;
     static CreateQueryUUIDs fromString(const String & str);
 
     void setTargetInnerUUID(ViewTarget::Kind kind, const UUID & new_inner_uuid);
-    UUID getTargetInnerUUID(ViewTarget::Kind kind) const;
+    [[nodiscard]] UUID getTargetInnerUUID(ViewTarget::Kind kind) const;
 
     /// Copies UUIDs to ASTCreateQuery.
     void copyToQuery(ASTCreateQuery & query) const;
@@ -38,7 +39,7 @@ struct CreateQueryUUIDs
     UUID uuid = UUIDHelpers::Nil;
 
     /// UUIDs of its target table (or tables).
-    std::vector<std::pair<ViewTarget::Kind, UUID>> targets_inner_uuids;
+    VectorWithMemoryTracking<std::pair<ViewTarget::Kind, UUID>> targets_inner_uuids;
 
     /// The version of a TimeSeries table (see TimeSeriesVersion.h): toString() writes the "metric families" target
     /// under its old name "Metrics" in the versions before TimeSeriesVersion::MIN_WITH_METRIC_FAMILIES_TARGET_NAME.

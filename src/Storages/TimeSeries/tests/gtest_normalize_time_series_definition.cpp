@@ -9,6 +9,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/ColumnsDescription.h>
 
@@ -182,27 +183,70 @@ namespace
     const String DEFAULT_ID_TYPE = "Tuple(UInt64, LowCardinality(UUID))";
     const String DEFAULT_ID_GENERATOR = "tuple(sipHash64(metric_name), toLowCardinality(reinterpretAsUUID(sipHash128(tags))))";
     const String DEFAULT_SAMPLES_TYPE = "SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64)))";
+
+    /// The array of histogram samples for the specified type of `timestamp`: the type of the outer `histograms` column.
+    String histogramsArrayType(const String & timestamp_type)
+    {
+        return "Array(Tuple(timestamp " + timestamp_type
+            + ", is_float Bool, counter_reset_hint Enum8('unknown' = 0, 'reset' = 1, 'not_reset' = 2, 'gauge' = 3), schema Int8, zero_threshold Float64, "
+            "sum Float64, count_int Int64, zero_count_int Int64, "
+            "count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), "
+            "negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), "
+            "negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))";
+    }
+
+    /// The type of the generated `histograms` column of the samples tables for the specified type of `timestamp`.
+    String histogramsInnerType(const String & timestamp_type)
+    {
+        return "SimpleAggregateFunction(timeSeriesGroupArray, " + histogramsArrayType(timestamp_type) + ")";
+    }
+
+    const String DEFAULT_HISTOGRAMS_TYPE = histogramsInnerType("DateTime64(3)");
+    /// The codecs declared for the subcolumns of the generated `histograms` column, after the codecs of `samples`.
+    const String DEFAULT_HISTOGRAMS_CODECS = ", CODEC `histograms.timestamp` (Delta, T64, ZSTD(3)), CODEC `histograms.is_float` (ZSTD(3)), "
+        "CODEC `histograms.counter_reset_hint` (ZSTD(3)), CODEC `histograms.schema` (ZSTD(3)), CODEC `histograms.zero_threshold` (ZSTD(3)), "
+        "CODEC `histograms.sum` (ZSTD(3)), CODEC `histograms.count_int` (T64, ZSTD(3)), CODEC `histograms.zero_count_int` (T64, ZSTD(3)), "
+        "CODEC `histograms.count_float` (ZSTD(3)), CODEC `histograms.zero_count_float` (ZSTD(3)), "
+        "CODEC `histograms.positive_int.index` (Delta, ZSTD(3)), CODEC `histograms.positive_int.count` (T64, ZSTD(3)), "
+        "CODEC `histograms.negative_int.index` (Delta, ZSTD(3)), CODEC `histograms.negative_int.count` (T64, ZSTD(3)), "
+        "CODEC `histograms.positive_float.index` (Delta, ZSTD(3)), CODEC `histograms.positive_float.count` (ZSTD(3)), "
+        "CODEC `histograms.negative_float.index` (Delta, ZSTD(3)), CODEC `histograms.negative_float.count` (ZSTD(3)), "
+        "CODEC `histograms.custom_values` (ZSTD(3))";
     /// The codecs declared for the elements of the generated `samples` column; the declarations follow the columns in the column list.
-    const String DEFAULT_SAMPLES_CODECS = ", CODEC `samples.timestamp` (Delta, T64, ZSTD(3)), CODEC `samples.value` (ALP, ZSTD(3))";
+    const String DEFAULT_SAMPLES_CODECS = ", CODEC `samples.timestamp` (Delta, T64, ZSTD(3)), CODEC `samples.value` (ALP, ZSTD(4))";
     /// The codec of the generated `bucket`, `min_time` and `max_time` columns: the same as for the timestamps.
     const String DEFAULT_TIMESTAMP_CODEC = " CODEC(Delta, T64, ZSTD(3))";
-    const String DEFAULT_SAMPLES_COLUMNS = "`id` " + DEFAULT_ID_TYPE + ", `samples` " + DEFAULT_SAMPLES_TYPE + ", `bucket` DateTime64(3)" + DEFAULT_TIMESTAMP_CODEC
+    const String DEFAULT_SAMPLES_COLUMNS = "`id` " + DEFAULT_ID_TYPE + ", `samples` " + DEFAULT_SAMPLES_TYPE + ", `histograms` " + DEFAULT_HISTOGRAMS_TYPE
+        + ", `bucket` DateTime64(3)" + DEFAULT_TIMESTAMP_CODEC
         + ", `min_time` SimpleAggregateFunction(min, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC
-        + ", `max_time` SimpleAggregateFunction(max, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC + DEFAULT_SAMPLES_CODECS;
+        + ", `max_time` SimpleAggregateFunction(max, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC + DEFAULT_SAMPLES_CODECS + DEFAULT_HISTOGRAMS_CODECS;
     const String DEFAULT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) "
-        "SETTINGS index_granularity = 256, index_granularity_bytes = 524288";
+        "SETTINGS index_granularity = 256, index_granularity_bytes = 262144";
     const String DEFAULT_RECENT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5)) ORDER BY (id, bucket) "
         "TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1";
 
     const String DEFAULT_TAGS_INDEX = ", INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000";
     const String DEFAULT_TAGS_COLUMNS = "`id` " + DEFAULT_ID_TYPE + " DEFAULT " + DEFAULT_ID_GENERATOR
-        + ", `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String)" + DEFAULT_TAGS_INDEX;
-    const String DEFAULT_TAGS_ENGINE = "ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS index_granularity = 8192";
-    const String DEFAULT_TIME_RANGES_COLUMNS = "`id` " + DEFAULT_ID_TYPE
-        + ", `min_time` SimpleAggregateFunction(min, DateTime64(3)), `max_time` SimpleAggregateFunction(max, DateTime64(3))";
-    const String DEFAULT_TIME_RANGES_ENGINE = "AggregatingMergeTree ORDER BY id";
+        + ", `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String), `bucket` DateTime64(3)" + DEFAULT_TAGS_INDEX;
+    const String DEFAULT_TAGS_ENGINE = "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) "
+        "ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192";
     const String DEFAULT_METRIC_FAMILIES_COLUMNS = "`metric_family` String, `type` LowCardinality(String), `unit` LowCardinality(String), `help` String";
     const String DEFAULT_METRIC_FAMILIES_ENGINE = "ReplacingMergeTree ORDER BY metric_family";
+
+
+    /// The `version` setting as written in a normalized definition.
+    String versionSetting(UInt64 version)
+    {
+        return "version = " + std::to_string(version);
+    }
+
+    const String latest_version_setting = versionSetting(TimeSeriesVersion::LATEST);
+
+    /// The generated outer column `histograms` for the specified type of `timestamp`.
+    String histogramsOuterColumn(const String & timestamp_type)
+    {
+        return "`histograms` " + histogramsArrayType(timestamp_type);
+    }
 }
 
 
@@ -222,10 +266,11 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, DefaultDefinition)
     auto definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries");
 
     EXPECT_TRUE(definition.contains("`samples` Array(Tuple(DateTime64(3), Float64))")) << definition;
-    EXPECT_TRUE(definition.contains("version = 11")) << definition;
+    EXPECT_TRUE(definition.contains(latest_version_setting)) << definition;
     EXPECT_TRUE(definition.contains("recent_samples_ttl_seconds = 345600")) << definition;
     EXPECT_TRUE(definition.contains("samples_bucket_step_seconds = 3600")) << definition;
     EXPECT_TRUE(definition.contains("recent_samples_bucket_step_seconds = 900")) << definition;
+    EXPECT_TRUE(definition.contains("tags_bucket_step_seconds = 86400")) << definition;
 
     /// The `id` type is declared in the inner columns, so there is no need to record it in the settings.
     EXPECT_FALSE(definition.contains("id_type")) << definition;
@@ -234,44 +279,62 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, DefaultDefinition)
     EXPECT_EQ(extractInnerColumns(definition, "SAMPLES"), DEFAULT_SAMPLES_COLUMNS);
     EXPECT_EQ(extractInnerColumns(definition, "RECENT SAMPLES"), DEFAULT_SAMPLES_COLUMNS);
     EXPECT_EQ(extractInnerColumns(definition, "TAGS"), DEFAULT_TAGS_COLUMNS);
-    EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"), DEFAULT_TIME_RANGES_COLUMNS);
     EXPECT_EQ(extractInnerColumns(definition, "METRIC FAMILIES"), DEFAULT_METRIC_FAMILIES_COLUMNS);
 
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"), DEFAULT_SAMPLES_ENGINE);
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"), DEFAULT_RECENT_SAMPLES_ENGINE);
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"), DEFAULT_TAGS_ENGINE);
-    EXPECT_EQ(extractInnerEngine(definition, "TIME RANGES"), DEFAULT_TIME_RANGES_ENGINE);
     EXPECT_EQ(extractInnerEngine(definition, "METRIC FAMILIES"), DEFAULT_METRIC_FAMILIES_ENGINE);
+
+    /// The time series are filtered by time with the `bucket` column of the tags table, so there is no time ranges table.
+    EXPECT_FALSE(definition.contains("TIME RANGES")) << definition;
 }
 
 
 TEST_F(NormalizeTimeSeriesDefinitionTest, TimeRangesTarget)
 {
+    /// The last version with the time ranges table, its tags table has one row per time series (see TimeSeriesVersion.h).
+    const String time_ranges_version_setting = versionSetting(TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS - 1);
+    const String tags_columns_without_bucket = "`id` " + DEFAULT_ID_TYPE + " DEFAULT " + DEFAULT_ID_GENERATOR
+        + ", `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String)" + DEFAULT_TAGS_INDEX;
+    const String tags_engine_without_bucket = "ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS index_granularity = 8192";
+    const String time_ranges_columns = "`id` " + DEFAULT_ID_TYPE
+        + ", `min_time` SimpleAggregateFunction(min, DateTime64(3)), `max_time` SimpleAggregateFunction(max, DateTime64(3))";
+    const String time_ranges_engine = "AggregatingMergeTree ORDER BY id";
+
+    const String with_time_ranges = "CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + time_ranges_version_setting;
+
     /// The time ranges target is on by default and disabled by an explicit `store_time_ranges = 0`.
-    auto definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS store_time_ranges = 0");
+    auto definition = normalizeNewTable(with_time_ranges);
+    EXPECT_EQ(extractInnerColumns(definition, "TAGS"), tags_columns_without_bucket);
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"), tags_engine_without_bucket);
+    EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"), time_ranges_columns);
+    EXPECT_EQ(extractInnerEngine(definition, "TIME RANGES"), time_ranges_engine);
+
+    definition = normalizeNewTable(with_time_ranges + ", store_time_ranges = 0");
     EXPECT_FALSE(definition.contains("TIME RANGES")) << definition;
-    EXPECT_EQ(extractInnerColumns(definition, "TAGS"), DEFAULT_TAGS_COLUMNS);
-    EXPECT_EQ(extractInnerEngine(definition, "TAGS"), DEFAULT_TAGS_ENGINE);
+    EXPECT_EQ(extractInnerColumns(definition, "TAGS"), tags_columns_without_bucket);
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"), tags_engine_without_bucket);
 
     /// A TIME RANGES declaration can't be used with the target disabled.
-    EXPECT_EQ(getExceptionCode([]
+    EXPECT_EQ(getExceptionCode([&]
     {
-        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS store_time_ranges = 0 TIME RANGES INNER ENGINE = AggregatingMergeTree");
+        normalizeNewTable(with_time_ranges + ", store_time_ranges = 0 TIME RANGES INNER ENGINE = AggregatingMergeTree");
     }), ErrorCodes::INCORRECT_QUERY);
 
     /// The types declared in the inner columns of the time ranges table are used, the declared engine gets the generated key.
     definition = normalizeNewTable(
-        "CREATE TABLE db.ts (samples Array(Tuple(DateTime64(6), Float64))) ENGINE = TimeSeries "
+        "CREATE TABLE db.ts (samples Array(Tuple(DateTime64(6), Float64))) ENGINE = TimeSeries SETTINGS " + time_ranges_version_setting + " "
         "TIME RANGES INNER COLUMNS (id UInt64) TIME RANGES INNER ENGINE = AggregatingMergeTree");
     EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"),
         "`id` UInt64, `min_time` SimpleAggregateFunction(min, DateTime64(6)), `max_time` SimpleAggregateFunction(max, DateTime64(6))");
-    EXPECT_EQ(extractInnerEngine(definition, "TIME RANGES"), DEFAULT_TIME_RANGES_ENGINE);
+    EXPECT_EQ(extractInnerEngine(definition, "TIME RANGES"), time_ranges_engine);
     EXPECT_TRUE(extractInnerColumns(definition, "TAGS").starts_with("`id` UInt64 DEFAULT sipHash64(tags), ")) << definition;
 
     /// The `id` type must be the same in all the inner tables.
-    EXPECT_EQ(getExceptionCode([]
+    EXPECT_EQ(getExceptionCode([&]
     {
-        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64) TIME RANGES INNER COLUMNS (id UUID)");
+        normalizeNewTable(with_time_ranges + " TAGS INNER COLUMNS (id UInt64) TIME RANGES INNER COLUMNS (id UUID)");
     }), ErrorCodes::BAD_TYPE_OF_FIELD);
 
     /// An external time ranges table must have the required columns of the right types.
@@ -312,13 +375,13 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, TimeRangesTarget)
     EXPECT_EQ(getExceptionCode([] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 7, store_time_ranges = 0"); }), ErrorCodes::INVALID_SETTING_VALUE);
     EXPECT_EQ(getExceptionCode([] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS store_min_time_and_max_time = 0"); }), ErrorCodes::INVALID_SETTING_VALUE);
 
-    /// The clause `AS <other_table>` doesn't copy the version, so a copy of a table of version 7 gets the time ranges table,
+    /// A copy of a table of version 7 with a version having the time ranges table gets that table,
     /// the columns `min_time` and `max_time` move out of the tags table, and the settings of the old form aren't copied.
-    definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
+    definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS " + time_ranges_version_setting,
         normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS version = 7, filter_by_min_time_and_max_time = 0"));
     EXPECT_FALSE(definition.contains("min_time_and_max_time")) << definition;
-    EXPECT_EQ(extractInnerColumns(definition, "TAGS"), DEFAULT_TAGS_COLUMNS);
-    EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"), DEFAULT_TIME_RANGES_COLUMNS);
+    EXPECT_EQ(extractInnerColumns(definition, "TAGS"), tags_columns_without_bucket);
+    EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"), time_ranges_columns);
 }
 
 
@@ -331,7 +394,6 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, DefaultTableEngineChoosesInnerEngineFa
     EXPECT_TRUE(extractInnerEngine(definition, "SAMPLES").starts_with("ReplicatedAggregatingMergeTree ")) << definition;
     EXPECT_TRUE(extractInnerEngine(definition, "RECENT SAMPLES").starts_with("ReplicatedAggregatingMergeTree ")) << definition;
     EXPECT_TRUE(extractInnerEngine(definition, "TAGS").starts_with("ReplicatedReplacingMergeTree ")) << definition;
-    EXPECT_TRUE(extractInnerEngine(definition, "TIME RANGES").starts_with("ReplicatedAggregatingMergeTree ")) << definition;
     EXPECT_TRUE(extractInnerEngine(definition, "METRIC FAMILIES").starts_with("ReplicatedReplacingMergeTree ")) << definition;
 
     query_settings[Setting::default_table_engine] = DefaultTableEngine::SharedMergeTree;
@@ -339,20 +401,17 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, DefaultTableEngineChoosesInnerEngineFa
     EXPECT_TRUE(extractInnerEngine(definition, "SAMPLES").starts_with("SharedAggregatingMergeTree ")) << definition;
     EXPECT_TRUE(extractInnerEngine(definition, "RECENT SAMPLES").starts_with("SharedAggregatingMergeTree ")) << definition;
     EXPECT_TRUE(extractInnerEngine(definition, "TAGS").starts_with("SharedReplacingMergeTree ")) << definition;
-    EXPECT_TRUE(extractInnerEngine(definition, "TIME RANGES").starts_with("SharedAggregatingMergeTree ")) << definition;
     EXPECT_TRUE(extractInnerEngine(definition, "METRIC FAMILIES").starts_with("SharedReplacingMergeTree ")) << definition;
 
     /// A declared inner engine chooses the family of the other inner engines.
     definition = normalizeNewTableWithSettings("CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES ENGINE = AggregatingMergeTree", query_settings);
     EXPECT_TRUE(extractInnerEngine(definition, "SAMPLES").starts_with("AggregatingMergeTree ")) << definition;
     EXPECT_TRUE(extractInnerEngine(definition, "TAGS").starts_with("ReplacingMergeTree ")) << definition;
-    EXPECT_TRUE(extractInnerEngine(definition, "TIME RANGES").starts_with("AggregatingMergeTree ")) << definition;
 
     query_settings[Setting::default_table_engine] = DefaultTableEngine::MergeTree;
     definition = normalizeNewTableWithSettings("CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES ENGINE = SharedAggregatingMergeTree", query_settings);
     EXPECT_TRUE(extractInnerEngine(definition, "SAMPLES").starts_with("SharedAggregatingMergeTree ")) << definition;
     EXPECT_TRUE(extractInnerEngine(definition, "TAGS").starts_with("SharedReplacingMergeTree ")) << definition;
-    EXPECT_TRUE(extractInnerEngine(definition, "TIME RANGES").starts_with("SharedAggregatingMergeTree ")) << definition;
 
     /// Only the MergeTree families can be the engines of the inner tables.
     query_settings[Setting::default_table_engine] = DefaultTableEngine::Memory;
@@ -374,14 +433,14 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, TypesDeclaredInInnerColumns)
         "TAGS INNER COLUMNS (id UInt64)");
 
     EXPECT_TRUE(definition.contains("`samples` Array(Tuple(DateTime64(6), Float32))")) << definition;
-    const String samples_column = "`id` UInt64, `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float32))), `bucket` DateTime64(6)";
+    const String samples_column = "`id` UInt64, `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float32))), "
+        "`histograms` " + histogramsInnerType("DateTime64(6)") + ", `bucket` DateTime64(6)";
     EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains(samples_column)) << definition;
     EXPECT_FALSE(extractInnerColumns(definition, "SAMPLES").contains("CODEC `samples")) << definition;
     EXPECT_TRUE(extractInnerColumns(definition, "RECENT SAMPLES").contains(samples_column)) << definition;
-    EXPECT_TRUE(extractInnerColumns(definition, "RECENT SAMPLES").ends_with(DEFAULT_SAMPLES_CODECS)) << definition;
+    EXPECT_TRUE(extractInnerColumns(definition, "RECENT SAMPLES").ends_with(DEFAULT_SAMPLES_CODECS + DEFAULT_HISTOGRAMS_CODECS)) << definition;
     EXPECT_TRUE(extractInnerColumns(definition, "TAGS").starts_with("`id` UInt64 DEFAULT sipHash64(tags), ")) << definition;
-    EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"),
-        "`id` UInt64, `min_time` SimpleAggregateFunction(min, DateTime64(6)), `max_time` SimpleAggregateFunction(max, DateTime64(6))");
+    EXPECT_TRUE(extractInnerColumns(definition, "TAGS").contains("`bucket` DateTime64(6)")) << definition;
 
     /// A declared `samples` column must have exactly the generated type: wrapped in `SimpleAggregateFunction(timeSeriesGroupArray, ...)`,
     /// the function the aggregating engine merges the rows of the same series and bucket with, and with the elements named
@@ -610,13 +669,18 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, OuterColumns)
     /// The declared element types of `samples` propagate to the generated samples columns.
     auto definition = normalizeNewTable("CREATE TABLE db.ts (samples Array(Tuple(UInt32, Float32))) ENGINE = TimeSeries");
     EXPECT_TRUE(definition.contains("`samples` Array(Tuple(UInt32, Float32))")) << definition;
-    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains("`samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp UInt32, value Float32))), `bucket` UInt32")) << definition;
+    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains("`samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp UInt32, value Float32))), `histograms` " + histogramsInnerType("UInt32") + ", `bucket` UInt32")) << definition;
 
     /// The outer columns are an IO interface which stores no data, so the declared ones are replaced with the canonical list.
-    definition = normalizeNewTable("CREATE TABLE db.ts (metric_name Int32, tags String) ENGINE = TimeSeries");
+    definition = normalizeNewTable("CREATE TABLE db.ts (metric_name Int32, tags String, histograms Array(UInt64)) ENGINE = TimeSeries");
     EXPECT_EQ(extractOuterColumns(definition),
         "`metric_name` String, `tags` Map(String, String), `samples` Array(Tuple(DateTime64(3), Float64)), "
+        + histogramsOuterColumn("DateTime64(3)") + ", "
         "`metric_family` String, `type` String, `unit` String, `help` String");
+
+    /// The `histograms` column takes the timestamp type of the table.
+    definition = normalizeNewTable("CREATE TABLE db.ts (samples Array(Tuple(UInt32, Float32))) ENGINE = TimeSeries");
+    EXPECT_TRUE(definition.contains(histogramsOuterColumn("UInt32"))) << definition;
 }
 
 
@@ -644,7 +708,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesOuterColumnNameDependsOnVersion
     /// of the version and keeps the declared type.
     definition = normalizeNewTable("CREATE TABLE db.ts (time_series Array(Tuple(UInt32, Float32))) ENGINE = TimeSeries");
     EXPECT_TRUE(definition.contains("`samples` Array(Tuple(UInt32, Float32))")) << definition;
-    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains("`samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp UInt32, value Float32))), `bucket` UInt32")) << definition;
+    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains("`samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp UInt32, value Float32))), `histograms` " + histogramsInnerType("UInt32") + ", `bucket` UInt32")) << definition;
 
     definition = normalizeNewTable("CREATE TABLE db.ts (samples Array(Tuple(UInt32, Float32))) ENGINE = TimeSeries SETTINGS version = 2");
     EXPECT_TRUE(definition.contains("`time_series` Array(Tuple(UInt32, Float32))")) << definition;
@@ -718,41 +782,114 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, DeclaredEnginesWithoutKeysGetGenerated
 {
     auto definition = normalizeNewTable(
         "CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES ENGINE = AggregatingMergeTree RECENT SAMPLES ENGINE = AggregatingMergeTree "
-        "TAGS ENGINE = ReplacingMergeTree TIME RANGES ENGINE = AggregatingMergeTree METRIC FAMILIES ENGINE = ReplacingMergeTree");
+        "TAGS ENGINE = ReplacingMergeTree METRIC FAMILIES ENGINE = ReplacingMergeTree");
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"), DEFAULT_SAMPLES_ENGINE);
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"), DEFAULT_RECENT_SAMPLES_ENGINE);
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"), DEFAULT_TAGS_ENGINE);
-    EXPECT_EQ(extractInnerEngine(definition, "TIME RANGES"), DEFAULT_TIME_RANGES_ENGINE);
     EXPECT_EQ(extractInnerEngine(definition, "METRIC FAMILIES"), DEFAULT_METRIC_FAMILIES_ENGINE);
 
     /// A declared aggregating engine of the tags table gets the setting allowing the tag columns outside the sorting key.
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = AggregatingMergeTree");
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
-        "AggregatingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS index_granularity = 8192, allow_dimensions_outside_sorting_key = 1");
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "SETTINGS index_granularity = 8192, allow_dimensions_outside_sorting_key = 1");
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, DeclaredSortingKeys)
+{
+    /// An engine of the tags table merging the rows with the same sorting key must have `id` and `bucket` in that key:
+    /// otherwise a merge would make one row from the rows of different time series or buckets.
+    for (const String & inner_engine : {"TAGS ENGINE = ReplacingMergeTree ORDER BY (metric_name, id)",
+                                        "TAGS ENGINE = ReplacingMergeTree ORDER BY (bucket, metric_name)",
+                                        "TAGS ENGINE = ReplacingMergeTree ORDER BY (toStartOfDay(bucket), id)",
+                                        "TAGS ENGINE = ReplacingMergeTree PRIMARY KEY metric_name"})
+    {
+        EXPECT_EQ(getExceptionCode([&] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries " + inner_engine); }), ErrorCodes::INCORRECT_QUERY) << inner_engine;
+    }
+
+    /// The key can contain other columns and have any order of columns, and an engine which doesn't merge rows can have any key.
+    for (const String & inner_engine : {"TAGS ENGINE = ReplacingMergeTree ORDER BY (id, bucket, metric_name)",
+                                        "TAGS ENGINE = ReplacingMergeTree PRIMARY KEY (bucket, id)",
+                                        "TAGS ENGINE = MergeTree ORDER BY metric_name"})
+    {
+        EXPECT_EQ(getExceptionCode([&] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries " + inner_engine); }), 0) << inner_engine;
+    }
+
+    /// `CREATE AS` keeps a declared sorting key, so the key of a table of an earlier version is checked for the version of the copy.
+    const String earlier_version_setting = versionSetting(TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS - 1);
+    const String src = normalizeNewTable(
+        "CREATE TABLE db.src ENGINE = TimeSeries SETTINGS " + earlier_version_setting + " TAGS ENGINE = ReplacingMergeTree ORDER BY (id, metric_name)");
+    EXPECT_EQ(getExceptionCode([&] { normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries", src); }), ErrorCodes::INCORRECT_QUERY);
+    EXPECT_EQ(getExceptionCode([&] { normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS " + earlier_version_setting, src); }), 0);
+
+    /// A generated key reversed by the setting `force_primary_key_reverse_order` is still a generated one, so the copy generates it again.
+    const String reversed_src = normalizeNewTable(
+        "CREATE TABLE db.src ENGINE = TimeSeries SETTINGS " + earlier_version_setting
+        + " TAGS ENGINE = ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name DESC, id DESC)");
+    EXPECT_EQ(extractInnerEngine(normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries", reversed_src), "TAGS"), DEFAULT_TAGS_ENGINE);
 }
 
 
 TEST_F(NormalizeTimeSeriesDefinitionTest, VersionSetting)
 {
     /// An explicit supported version is accepted, an unknown one is rejected.
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 10").contains("version = 10"));
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 9").contains("version = 9"));
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 8").contains("version = 8"));
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 7").contains("version = 7"));
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 6").contains("version = 6"));
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 5").contains("version = 5"));
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 4").contains("version = 4"));
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 3").contains("version = 3"));
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 2").contains("version = 2"));
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 1").contains("version = 1"));
-    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 0").contains("version = 0"));
-    EXPECT_EQ(getExceptionCode([] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 999"); }), ErrorCodes::INVALID_SETTING_VALUE);
+    for (UInt64 version = TimeSeriesVersion::MIN_SUPPORTED; version <= TimeSeriesVersion::LATEST; ++version)
+    {
+        auto definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + versionSetting(version));
+        EXPECT_TRUE(definition.contains(versionSetting(version))) << definition;
+    }
+    EXPECT_EQ(getExceptionCode([]
+    {
+        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + versionSetting(TimeSeriesVersion::LATEST + 1));
+    }), ErrorCodes::INVALID_SETTING_VALUE);
 
     /// The clause `AS <other_table>` doesn't copy the version: a new table gets the latest one.
     auto definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
         normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS version = 0"));
-    EXPECT_TRUE(definition.contains("version = 11")) << definition;
+    EXPECT_TRUE(definition.contains(latest_version_setting)) << definition;
     EXPECT_FALSE(definition.contains("version = 0")) << definition;
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, HistogramsAreAbsentInEarlierVersions)
+{
+    /// Neither the `histograms` column of the samples tables nor the outer `histograms` column.
+    for (UInt64 version = TimeSeriesVersion::MIN_SUPPORTED; version < TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS; ++version)
+    {
+        auto definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + versionSetting(version));
+        EXPECT_FALSE(definition.contains("histograms")) << definition;
+        EXPECT_EQ(normalizeExistingTable(definition), definition);
+    }
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, HistogramsSettingsRequireVersion)
+{
+    EXPECT_EQ(getExceptionCode([]
+    {
+        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS native_histogram_bucket_limit = 4096, "
+            + versionSetting(TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS - 1));
+    }), ErrorCodes::INVALID_SETTING_VALUE);
+    EXPECT_TRUE(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS native_histogram_bucket_limit = 4096").contains("native_histogram_bucket_limit = 4096"));
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsPinnedToEarlierVersionDropsHistograms)
+{
+    /// A copy pinned to a version without histograms drops the `histograms` column with the codecs declared for its elements,
+    /// the outer `histograms` column and the settings of the histograms.
+    const String src = normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS native_histogram_bucket_limit = 1000");
+    auto definition = normalizeNewTableAs(
+        "CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS " + versionSetting(TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS - 1), src);
+    EXPECT_FALSE(definition.contains("histograms")) << definition;
+    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains("`samples` " + DEFAULT_SAMPLES_TYPE + ", `bucket` DateTime64(3)")) << definition;
+
+    /// A copy of a table of version 11 gets the column: it's generated for the version of the copy.
+    definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
+        normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS " + versionSetting(TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS - 1)));
+    EXPECT_EQ(extractInnerColumns(definition, "SAMPLES"), DEFAULT_SAMPLES_COLUMNS);
+    EXPECT_TRUE(definition.contains(histogramsOuterColumn("DateTime64(3)"))) << definition;
 }
 
 
@@ -772,7 +909,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesEngineSettings)
     /// A declared partition key is kept.
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 524288");
+        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144");
 
     /// The samples tables require an aggregating engine: the rows of the same series and bucket are merged.
     for (const String & engine : {"MergeTree", "ReplacingMergeTree", "Memory", "ReplicatedMergeTree('/clickhouse/tables/{shard}/ts_samples', '{replica}')"})
@@ -821,7 +958,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, RecentSamplesEngineSettings)
     auto replicated_copy = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
         normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS version = 7 "
             "RECENT SAMPLES ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/ts_recent_samples', '{replica}')"));
-    EXPECT_TRUE(replicated_copy.contains("version = 11")) << replicated_copy;
+    EXPECT_TRUE(replicated_copy.contains(latest_version_setting)) << replicated_copy;
     EXPECT_EQ(extractInnerEngine(replicated_copy, "RECENT SAMPLES"), bucketed_replicated_engine);
 
     /// A declared partition key is kept by a copy even when the engine has arguments.
@@ -853,6 +990,8 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, NormalizationIsIdempotent)
     const std::vector<std::pair<String, NormalizeTimeSeriesDefinitionParams>> definitions =
     {
         {"CREATE TABLE db.ts ENGINE = TimeSeries", {}},
+        {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 12", {}},
+        {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 11", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 10", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 9", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 8", {}},
@@ -863,13 +1002,14 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, NormalizationIsIdempotent)
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 3", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 2", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 1", {}},
-        {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job'}, store_time_ranges = 0, recent_samples_ttl_seconds = 0", {}},
+        {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, "
+         "tags_partition_by = 'toStartOfWeek(bucket)', recent_samples_ttl_seconds = 0 "
+         "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = ReplacingMergeTree ORDER BY (bucket, id) SETTINGS index_granularity = 1024", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 7, tags_to_columns = {'job': 'job'}, store_min_time_and_max_time = 0, recent_samples_ttl_seconds = 0", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS recent_samples_partition_by = 'toStartOfHour(bucket)', samples_partition_by = 'toYYYYMM(bucket)', "
          "samples_bucket_step_seconds = 60, recent_samples_bucket_step_seconds = 30, samples_index_granularity_bytes = 1024 "
          "SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float64))) CODEC(ZSTD(1)), extra UInt8) "
-         "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = AggregatingMergeTree ORDER BY (metric_name, id) SETTINGS index_granularity = 1024 "
-         "TIME RANGES INNER COLUMNS (extra UInt8) TIME RANGES ENGINE = AggregatingMergeTree ORDER BY id SETTINGS index_granularity = 1024", {}},
+         "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = AggregatingMergeTree ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 1024", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float64))), "
          "CODEC samples.timestamp (DoubleDelta, ZSTD(1)), CODEC samples.value (Gorilla, ZSTD(1)))", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 10, recent_samples_partition_by = 'toStartOfHour(timestamp)' "
@@ -891,20 +1031,13 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsCopiesInnerDefinitions)
     /// The clause `AS <other_table>` copies the inner columns and engines of the other table, except the parts generated
     /// for the other table: they are generated again for the new table from its settings, while the customized parts are copied.
 
-    /// A customized `min_time` column of the time ranges table is not copied if the new table doesn't store time ranges.
-    auto definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS store_time_ranges = 0",
-        normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries TIME RANGES INNER COLUMNS (min_time SimpleAggregateFunction(min, DateTime64(3)) CODEC(ZSTD(1)))"));
-    EXPECT_FALSE(definition.contains("TIME RANGES")) << definition;
-    EXPECT_EQ(extractInnerColumns(definition, "TAGS"), DEFAULT_TAGS_COLUMNS);
-    EXPECT_EQ(extractInnerEngine(definition, "TAGS"), DEFAULT_TAGS_ENGINE);
-
-    /// A customized `min_time` column of the tags table of a table of version 6 is not copied: the new table stores
-    /// the time ranges in the time ranges table, which is generated for it.
-    definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
+    /// A customized `min_time` column of the tags table of a table of version 6 is not copied: the tags table of the new table
+    /// has no such column, it is generated with a row per time bucket.
+    auto definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
         normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS version = 6 TAGS INNER COLUMNS (min_time SimpleAggregateFunction(min, Nullable(DateTime64(3))) CODEC(ZSTD(1)))"));
     EXPECT_EQ(extractInnerColumns(definition, "TAGS"), DEFAULT_TAGS_COLUMNS);
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"), DEFAULT_TAGS_ENGINE);
-    EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"), DEFAULT_TIME_RANGES_COLUMNS);
+    EXPECT_FALSE(definition.contains("TIME RANGES")) << definition;
 
     /// `tags_to_columns` written in the query replaces the copied one: the column of a removed tag is not copied,
     /// the column of an added tag is generated.
@@ -913,20 +1046,19 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsCopiesInnerDefinitions)
         normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job', 'instance': 'instance'}"));
     EXPECT_EQ(extractInnerColumns(definition, "TAGS"),
         "`id` " + DEFAULT_ID_TYPE + " DEFAULT " + DEFAULT_ID_GENERATOR + ", `metric_name` LowCardinality(String), `instance` String, `region` String, "
-        "`tags` Map(LowCardinality(String), String)" + DEFAULT_TAGS_INDEX);
+        "`tags` Map(LowCardinality(String), String), `bucket` DateTime64(3)" + DEFAULT_TAGS_INDEX);
 
     /// The source customizes the codec of `samples` and adds an extra column in the samples table, sets the `id` type,
-    /// and adds settings to the tags and time ranges engines; everything else is generated.
+    /// and adds settings to the tags engine; everything else is generated.
     const String src = normalizeNewTable(
         "CREATE TABLE db.src ENGINE = TimeSeries "
         "SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float64))) CODEC(ZSTD(1)), extra UInt8) "
-        "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = ReplacingMergeTree ORDER BY (metric_name, id) SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0 "
-        "TIME RANGES ENGINE = AggregatingMergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0");
+        "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = ReplacingMergeTree ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0");
 
     /// The customized parts are copied, the generated parts follow the settings of the new table: a copy pinned to version 7
     /// stores `min_time`/`max_time` in the tags table without aggregation, so the tags engine is ReplacingMergeTree with them
-    /// in the sorting key, and keeps its settings. The time ranges table of the source is not copied, and neither is the
-    /// customized `samples` column: a table of version 7 stores one sample per row (the extra column is copied).
+    /// in the sorting key, and keeps its settings. The `bucket` column of the tags table of the source is not copied, and neither
+    /// is the customized `samples` column: a table of version 7 stores one sample per row (the extra column is copied).
     definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS version = 7, aggregate_min_time_and_max_time = 0", src);
     EXPECT_EQ(extractInnerColumns(definition, "SAMPLES"),
         "`id` UInt64, `timestamp` DateTime64(6) CODEC(Delta, T64, ZSTD(3)), `value` Float64 CODEC(ALP, ZSTD(3)), `extra` UInt8");
@@ -944,17 +1076,17 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsCopiesInnerDefinitions)
     definition = normalizeNewTableAs(
         "CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float32))))", src);
     EXPECT_EQ(extractInnerColumns(definition, "SAMPLES"),
-        "`id` UInt64, `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float32))), `bucket` DateTime64(6)" + DEFAULT_TIMESTAMP_CODEC
+        "`id` UInt64, `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float32))), "
+        "`histograms` " + histogramsInnerType("DateTime64(6)") + ", `bucket` DateTime64(6)" + DEFAULT_TIMESTAMP_CODEC
         + ", `min_time` SimpleAggregateFunction(min, DateTime64(6))" + DEFAULT_TIMESTAMP_CODEC
-        + ", `max_time` SimpleAggregateFunction(max, DateTime64(6))" + DEFAULT_TIMESTAMP_CODEC);
+        + ", `max_time` SimpleAggregateFunction(max, DateTime64(6))" + DEFAULT_TIMESTAMP_CODEC + DEFAULT_HISTOGRAMS_CODECS);
     EXPECT_TRUE(extractInnerColumns(definition, "RECENT SAMPLES").contains("`id` UInt64, `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float32)))")) << definition;
     EXPECT_EQ(extractInnerColumns(definition, "TAGS"),
-        "`id` UInt64 DEFAULT sipHash64(tags), `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String)" + DEFAULT_TAGS_INDEX);
+        "`id` UInt64 DEFAULT sipHash64(tags), `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String), "
+        "`bucket` DateTime64(6)" + DEFAULT_TAGS_INDEX);
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
-        "ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0");
-    EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"),
-        "`id` UInt64, `min_time` SimpleAggregateFunction(min, DateTime64(6)), `max_time` SimpleAggregateFunction(max, DateTime64(6))");
-    EXPECT_EQ(extractInnerEngine(definition, "TIME RANGES"), "AggregatingMergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0");
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0");
 
     /// The inner columns of the other table are not copied for a target replaced with an external table, the types come
     /// from the external table: `timestamp` is DateTime64(3) in the source and DateTime64(6) in the external table.
@@ -968,19 +1100,20 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsCopiesInnerDefinitions)
     EXPECT_EQ(extractInnerColumns(definition, "RECENT SAMPLES"), "`id` UInt64, `timestamp` DateTime64(6) CODEC(Delta, T64, ZSTD(3)), `value` Float64 CODEC(ALP, ZSTD(3))");
 
     /// The engine of the tags table isn't kept when the copy generates another engine kind: the source aggregates `min_time`
-    /// and `max_time` in the tags table with `ReplicatedAggregatingMergeTree`, the copy stores them in the time ranges table
+    /// and `max_time` in the tags table with `ReplicatedAggregatingMergeTree`, the copy doesn't store them
     /// and gets the replacing engine of the same family without the arguments of the old engine.
     definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
         normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS version = 7 "
             "TAGS ENGINE = ReplicatedAggregatingMergeTree('/clickhouse/tables/{shard}/ts_tags', '{replica}')"));
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"), "Replicated" + DEFAULT_TAGS_ENGINE);
 
-    /// A declared key over `min_time` of the tags table of an earlier version can't be kept by a copy which stores
-    /// the time ranges in the time ranges table instead: the key is regenerated.
+    /// A declared key over `min_time` of the tags table of an earlier version can't be kept by a copy
+    /// whose tags table has no such column: the key is regenerated.
     definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
         normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS version = 7, aggregate_min_time_and_max_time = 0 "
             "TAGS ENGINE = ReplacingMergeTree ORDER BY (id, min_time) SETTINGS allow_nullable_key = 1"));
-    EXPECT_TRUE(extractInnerEngine(definition, "TAGS").starts_with("ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) ")) << definition;
+    EXPECT_TRUE(extractInnerEngine(definition, "TAGS").starts_with(
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) ")) << definition;
 }
 
 
@@ -990,37 +1123,37 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsMergesSettings)
     /// doesn't replace them: the settings are merged by name, so a written setting overrides the copied one, a written
     /// setting the other table doesn't have is added, and the rest of the other table's settings are still copied.
     const String src = normalizeNewTable(
-        "CREATE TABLE db.src ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job'}, store_time_ranges = 0");
+        "CREATE TABLE db.src ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job'}, recent_samples_ttl_seconds = 0");
 
     const String tags_with_job = "`id` " + DEFAULT_ID_TYPE + " DEFAULT " + DEFAULT_ID_GENERATOR
-        + ", `metric_name` LowCardinality(String), `job` String, `tags` Map(LowCardinality(String), String)" + DEFAULT_TAGS_INDEX;
+        + ", `metric_name` LowCardinality(String), `job` String, `tags` Map(LowCardinality(String), String), `bucket` DateTime64(3)" + DEFAULT_TAGS_INDEX;
 
     /// Without a `SETTINGS` clause: `job` comes from the copied `tags_to_columns`,
-    /// and there is no time ranges table because the copied `store_time_ranges` is 0.
+    /// and there is no recent samples table because the copied `recent_samples_ttl_seconds` is 0.
     auto definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries", src);
     EXPECT_EQ(extractInnerColumns(definition, "TAGS"), tags_with_job);
-    EXPECT_FALSE(definition.contains("TIME RANGES")) << definition;
+    EXPECT_FALSE(definition.contains("RECENT SAMPLES")) << definition;
 
-    /// The written `store_time_ranges` overrides the copied one so the time ranges table appears,
+    /// The written `recent_samples_ttl_seconds` overrides the copied one so the recent samples table appears,
     /// the written `tags_index_granularity` is added, and `tags_to_columns` is still copied.
     definition = normalizeNewTableAs(
-        "CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS store_time_ranges = 1, tags_index_granularity = 4096", src);
+        "CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 345600, tags_index_granularity = 4096", src);
     EXPECT_EQ(extractInnerColumns(definition, "TAGS"), tags_with_job);
-    EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"), DEFAULT_TIME_RANGES_COLUMNS);
+    EXPECT_EQ(extractInnerColumns(definition, "RECENT SAMPLES"), DEFAULT_SAMPLES_COLUMNS);
     EXPECT_TRUE(extractInnerEngine(definition, "TAGS").contains("index_granularity = 4096")) << definition;
 
     /// A setting written as `name = DEFAULT` is a mention of that setting too, so the value of the other table is not
-    /// copied for it: the setting gets its default value and the time ranges table appears, while `tags_to_columns` is still copied.
+    /// copied for it: the setting gets its default value and the recent samples table appears, while `tags_to_columns` is still copied.
     definition = normalizeNewTableAs(
-        "CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS tags_index_granularity = 4096, store_time_ranges = DEFAULT", src);
+        "CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS tags_index_granularity = 4096, recent_samples_ttl_seconds = DEFAULT", src);
     EXPECT_EQ(extractInnerColumns(definition, "TAGS"), tags_with_job);
-    EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"), DEFAULT_TIME_RANGES_COLUMNS);
+    EXPECT_EQ(extractInnerColumns(definition, "RECENT SAMPLES"), DEFAULT_SAMPLES_COLUMNS);
 
-    /// A written value wins over a reset of the same setting, so there is no time ranges table.
+    /// A written value wins over a reset of the same setting, so there is no recent samples table.
     definition = normalizeNewTableAs(
-        "CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS store_time_ranges = 0, store_time_ranges = DEFAULT", src);
+        "CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0, recent_samples_ttl_seconds = DEFAULT", src);
     EXPECT_EQ(extractInnerColumns(definition, "TAGS"), tags_with_job);
-    EXPECT_FALSE(definition.contains("TIME RANGES")) << definition;
+    EXPECT_FALSE(definition.contains("RECENT SAMPLES")) << definition;
 }
 
 
@@ -1046,10 +1179,10 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsTableWithExternalTargetTables)
     EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").starts_with("`id` UInt64, `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float64)))")) << definition;
     EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains(", `extra` UInt8")) << definition;
     EXPECT_EQ(extractInnerColumns(definition, "TAGS"),
-        "`id` UInt64 DEFAULT sipHash64(tags), `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String), `extra` UInt8" + DEFAULT_TAGS_INDEX);
-    /// The copy gets the latest version, so it has the time ranges table (the other table of version 2 has none).
-    EXPECT_EQ(extractInnerColumns(definition, "TIME RANGES"),
-        "`id` UInt64, `min_time` SimpleAggregateFunction(min, DateTime64(6)), `max_time` SimpleAggregateFunction(max, DateTime64(6))");
+        "`id` UInt64 DEFAULT sipHash64(tags), `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String), "
+        "`bucket` DateTime64(6), `extra` UInt8" + DEFAULT_TAGS_INDEX);
+    /// The copy gets the latest version, whose tags table has the `bucket` column, and which has no time ranges table.
+    EXPECT_FALSE(definition.contains("TIME RANGES")) << definition;
     EXPECT_FALSE(definition.contains("ext_")) << definition;
 
     /// The external target tables of the other table are not copied: the new table gets generated inner tables instead,
@@ -1061,7 +1194,8 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsTableWithExternalTargetTables)
     EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").starts_with("`id` UInt64, `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float64)))")) << definition;
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"), DEFAULT_SAMPLES_ENGINE);
     EXPECT_EQ(extractInnerColumns(definition, "TAGS"),
-        "`id` UInt64 DEFAULT sipHash64(tags), `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String)" + DEFAULT_TAGS_INDEX);
+        "`id` UInt64 DEFAULT sipHash64(tags), `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String), "
+        "`bucket` DateTime64(6)" + DEFAULT_TAGS_INDEX);
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"), DEFAULT_TAGS_ENGINE);
     EXPECT_EQ(extractInnerColumns(definition, "METRIC FAMILIES"), DEFAULT_METRIC_FAMILIES_COLUMNS);
     EXPECT_EQ(extractInnerEngine(definition, "METRIC FAMILIES"), DEFAULT_METRIC_FAMILIES_ENGINE);
@@ -1201,15 +1335,101 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedSamples)
     /// the generated columns and engines of the other layout are regenerated, the settings of the buckets get the defaults.
     definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
         normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS version = 10, samples_index_granularity = 65536 SAMPLES INNER COLUMNS (extra UInt8)"));
-    EXPECT_TRUE(definition.contains("version = 11")) << definition;
+    EXPECT_TRUE(definition.contains(latest_version_setting)) << definition;
     EXPECT_TRUE(definition.contains("samples_bucket_step_seconds = 3600")) << definition;
-    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains("`samples` " + DEFAULT_SAMPLES_TYPE + ", `bucket` DateTime64(3)")) << definition;
-    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains(", `extra` UInt8" + DEFAULT_SAMPLES_CODECS)) << definition;
+    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains("`samples` " + DEFAULT_SAMPLES_TYPE + ", `histograms` " + DEFAULT_HISTOGRAMS_TYPE + ", `bucket` DateTime64(3)")) << definition;
+    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains(", `extra` UInt8" + DEFAULT_SAMPLES_CODECS + DEFAULT_HISTOGRAMS_CODECS)) << definition;
     EXPECT_FALSE(extractInnerColumns(definition, "SAMPLES").contains("`timestamp`")) << definition;
     EXPECT_EQ(extractInnerColumns(definition, "RECENT SAMPLES"), DEFAULT_SAMPLES_COLUMNS);
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) SETTINGS index_granularity = 65536, index_granularity_bytes = 524288");
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) SETTINGS index_granularity = 65536, index_granularity_bytes = 262144");
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"), DEFAULT_RECENT_SAMPLES_ENGINE);
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedTags)
+{
+    /// The last version whose tags table has one row per time series (see TimeSeriesVersion.h).
+    const String earlier_version_setting = versionSetting(TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS - 1);
+
+    /// The default definition of the tags table with a row per time bucket is checked in DefaultDefinition.
+
+    /// The step of the buckets is pinned, an explicit value is kept, and the `bucket` column has the type of the timestamps.
+    auto definition = normalizeNewTable(
+        "CREATE TABLE db.ts (samples Array(Tuple(DateTime64(6), Float64))) ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 3600");
+    EXPECT_TRUE(definition.contains("tags_bucket_step_seconds = 3600")) << definition;
+    EXPECT_TRUE(extractInnerColumns(definition, "TAGS").contains("`bucket` DateTime64(6)")) << definition;
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"), DEFAULT_TAGS_ENGINE);
+
+    /// The step must be positive and not too big.
+    EXPECT_EQ(getExceptionCode([] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 0"); }), ErrorCodes::INVALID_SETTING_VALUE);
+    EXPECT_EQ(getExceptionCode([] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 4294967296"); }), ErrorCodes::INVALID_SETTING_VALUE);
+
+    /// `tags_partition_by` overrides the partition key of the engine declaration, a declared one is kept if the setting is not set.
+    definition = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_partition_by = 'toStartOfWeek(bucket)' "
+        "TAGS ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(bucket)");
+    EXPECT_TRUE(definition.contains("tags_partition_by = 'toStartOfWeek(bucket)'")) << definition;
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toStartOfWeek(bucket) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192");
+
+    definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(bucket)");
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(bucket) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192");
+
+    /// An engine of another family has no partition key, so the setting is rejected for it.
+    EXPECT_TRUE(extractInnerEngine(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = Memory"), "TAGS").starts_with("Memory"));
+    EXPECT_EQ(getExceptionCode([]
+    {
+        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_partition_by = 'toStartOfWeek(bucket)' TAGS ENGINE = Memory");
+    }), ErrorCodes::INVALID_SETTING_VALUE);
+
+    /// The time ranges table and its setting belong to the earlier versions.
+    EXPECT_EQ(getExceptionCode([] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS store_time_ranges = 0"); }), ErrorCodes::INVALID_SETTING_VALUE);
+    EXPECT_EQ(getExceptionCode([] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS store_time_ranges = 1"); }), ErrorCodes::INVALID_SETTING_VALUE);
+    EXPECT_EQ(getExceptionCode([]
+    {
+        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TIME RANGES INNER ENGINE = AggregatingMergeTree");
+    }), ErrorCodes::INCORRECT_QUERY);
+
+    /// The settings of the buckets of the tags table are rejected for the earlier versions.
+    for (const String & setting : {"tags_bucket_step_seconds = 3600", "tags_partition_by = 'toYYYYMM(bucket)'"})
+    {
+        EXPECT_EQ(getExceptionCode([&]
+        {
+            normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + earlier_version_setting + ", " + setting);
+        }), ErrorCodes::INVALID_SETTING_VALUE) << setting;
+    }
+
+    /// The name `bucket` can't be used for the column of a tag.
+    EXPECT_EQ(getExceptionCode([]
+    {
+        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'bucket': 'bucket'}");
+    }), ErrorCodes::INVALID_SETTING_VALUE);
+
+    /// The clause `AS <other_table>` doesn't copy the version: a copy of a table of an earlier version gets the tags table
+    /// with a row per time bucket and no time ranges table, the keys of the tags engine are generated again and its settings are
+    /// copied, and `store_time_ranges` isn't copied.
+    definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
+        normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS " + earlier_version_setting + ", store_time_ranges = 0 "
+            "TAGS ENGINE = ReplacingMergeTree SETTINGS min_bytes_for_wide_part = 0"));
+    EXPECT_TRUE(definition.contains(latest_version_setting)) << definition;
+    EXPECT_TRUE(definition.contains("tags_bucket_step_seconds = 86400")) << definition;
+    EXPECT_FALSE(definition.contains("store_time_ranges")) << definition;
+    EXPECT_FALSE(definition.contains("TIME RANGES")) << definition;
+    EXPECT_EQ(extractInnerColumns(definition, "TAGS"), DEFAULT_TAGS_COLUMNS);
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "SETTINGS min_bytes_for_wide_part = 0, index_granularity = 8192");
+
+    /// A copy pinned to an earlier version drops the `bucket` column, the generated keys of the tags engine
+    /// and the settings of the buckets of the tags table.
+    definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS " + earlier_version_setting,
+        normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 3600, tags_partition_by = 'toStartOfWeek(bucket)'"));
+    EXPECT_FALSE(definition.contains("tags_bucket_step_seconds")) << definition;
+    EXPECT_FALSE(definition.contains("tags_partition_by")) << definition;
+    EXPECT_FALSE(extractInnerColumns(definition, "TAGS").contains("`bucket`")) << definition;
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"), "ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS index_granularity = 8192");
 }
 
 
@@ -1222,7 +1442,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesSubcolumnCodecs)
 
     /// A declared `samples` column keeps its own codec and gets no codecs for its elements; the recent samples table is generated as usual.
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES INNER COLUMNS (samples " + DEFAULT_SAMPLES_TYPE + " CODEC(ZSTD(5)))");
-    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains("`samples` " + DEFAULT_SAMPLES_TYPE + " CODEC(ZSTD(5)), `bucket` DateTime64(3)")) << definition;
+    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains("`samples` " + DEFAULT_SAMPLES_TYPE + " CODEC(ZSTD(5)), `histograms` " + DEFAULT_HISTOGRAMS_TYPE + ", `bucket` DateTime64(3)")) << definition;
     EXPECT_FALSE(extractInnerColumns(definition, "SAMPLES").contains("CODEC `samples")) << definition;
     EXPECT_EQ(extractInnerColumns(definition, "RECENT SAMPLES"), DEFAULT_SAMPLES_COLUMNS);
 
@@ -1231,13 +1451,13 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesSubcolumnCodecs)
     const String src = normalizeNewTable(
         "CREATE TABLE db.src ENGINE = TimeSeries SAMPLES INNER COLUMNS (samples " + DEFAULT_SAMPLES_TYPE + ", "
         "CODEC samples.timestamp (DoubleDelta, ZSTD(1)), CODEC samples.value (Gorilla, ZSTD(1)))");
-    EXPECT_TRUE(extractInnerColumns(src, "SAMPLES").ends_with(declared_codecs)) << src;
+    EXPECT_TRUE(extractInnerColumns(src, "SAMPLES").ends_with(declared_codecs + DEFAULT_HISTOGRAMS_CODECS)) << src;
     EXPECT_FALSE(extractInnerColumns(src, "SAMPLES").contains(DEFAULT_SAMPLES_CODECS)) << src;
 
     /// A copy keeps the declared codecs of the source, and the generated codecs are generated again without duplicates.
     definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries", src);
     const String copied_samples_columns = extractInnerColumns(definition, "SAMPLES");
-    EXPECT_TRUE(copied_samples_columns.ends_with(declared_codecs)) << definition;
+    EXPECT_TRUE(copied_samples_columns.ends_with(declared_codecs + DEFAULT_HISTOGRAMS_CODECS)) << definition;
     EXPECT_EQ(copied_samples_columns.find("CODEC `samples.timestamp`"), copied_samples_columns.rfind("CODEC `samples.timestamp`")) << definition;
 
     definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries", normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries"));
@@ -1246,7 +1466,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesSubcolumnCodecs)
     /// A codec declared for the `samples` column itself by a `CODEC samples (...)` entry (the same as an inline codec) is kept by a copy too.
     definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries",
         normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SAMPLES INNER COLUMNS (samples " + DEFAULT_SAMPLES_TYPE + ", CODEC samples (ZSTD(5)))"));
-    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").ends_with(", CODEC `samples` (ZSTD(5))")) << definition;
+    EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains(", CODEC `samples` (ZSTD(5))")) << definition;
     EXPECT_FALSE(extractInnerColumns(definition, "SAMPLES").contains("CODEC `samples.")) << definition;
 }
 

@@ -2,7 +2,9 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/typeid_cast.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -11,11 +13,27 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int NOT_IMPLEMENTED;
+extern const int ARGUMENT_OUT_OF_BOUND;
+extern const int FAULT_INJECTED;
+extern const int LOGICAL_ERROR;
+}
+
+namespace FailPoints
+{
+extern const char aggregator_merge_batch_throw[];
+}
+
+namespace
+{
+
+/// The choice of this number is arbitrary; it is the per-level limit of -Resample.
+constexpr size_t max_zero_sized_nested_states = 1048576;
+
 }
 
 DataTypePtr IAggregateFunction::getStateType() const
 {
-    return std::make_shared<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters);
+    return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters);
 }
 
 DataTypePtr IAggregateFunction::getStateTypeWithVersionOf(const IAggregateFunction & nested) const
@@ -27,7 +45,7 @@ DataTypePtr IAggregateFunction::getStateTypeWithVersionOf(const IAggregateFuncti
     const DataTypePtr nested_state_type = nested.getStateType();
     if (const auto * nested_state = typeid_cast<const DataTypeAggregateFunction *>(nested_state_type.get()))
         version = nested_state->getVersionIfExplicit();
-    return std::make_shared<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters, version);
+    return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters, version);
 }
 
 DataTypePtr IAggregateFunction::getNormalizedStateType() const
@@ -36,7 +54,7 @@ DataTypePtr IAggregateFunction::getNormalizedStateType() const
     normalized_argument_types.reserve(argument_types.size());
     for (const auto & arg : argument_types)
         normalized_argument_types.emplace_back(arg->getNormalizedType());
-    return std::make_shared<DataTypeAggregateFunction>(shared_from_this(), normalized_argument_types, parameters);
+    return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), normalized_argument_types, parameters);
 }
 
 String IAggregateFunction::getDescription() const
@@ -90,6 +108,39 @@ bool IAggregateFunction::haveEqualArgumentTypes(const IAggregateFunction & rhs) 
         [](const auto & t1, const auto & t2) { return t1->equals(*t2); });
 }
 
+thread_local constinit bool IAggregateFunction::NestedStatesScope::active = false;
+thread_local constinit size_t IAggregateFunction::NestedStatesScope::zero_sized_states = 0;
+
+void IAggregateFunction::NestedStatesScope::addZeroSizedStates(size_t count, const IAggregateFunction & function)
+{
+    if (common::addOverflow(zero_sized_states, count, zero_sized_states) || zero_sized_states > max_zero_sized_nested_states)
+        throw Exception(
+            ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+            "Too many states of aggregate function {} that occupy no memory would be created at once, the maximum is {}",
+            function.getName(),
+            max_zero_sized_nested_states);
+}
+
+void IAggregateFunction::createNestedStates(AggregateDataPtr __restrict place, size_t count, size_t stride) const
+{
+    NestedStatesScope scope;
+    if (stride == 0)
+        scope.addZeroSizedStates(count, *this);
+
+    size_t i = 0;
+    try
+    {
+        for (; i < count; ++i)
+            create(place + i * stride);
+    }
+    catch (...)
+    {
+        for (size_t j = 0; j < i; ++j)
+            destroy(place + j * stride);
+        throw;
+    }
+}
+
 DataTypePtr IAggregateFunction::getReturnTypeToPredict() const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Prediction is not supported for {}", getName());
@@ -108,11 +159,6 @@ bool IAggregateFunction::haveSameStateRepresentationImpl(const IAggregateFunctio
     return getStateType()->equals(*rhs.getStateType());
 }
 
-bool IAggregateFunction::haveSameDefinition(const IAggregateFunction & rhs) const
-{
-    return assert_cast<const DataTypeAggregateFunction &>(*getStateType()).equalsIgnoringVariant(*rhs.getStateType());
-}
-
 void IAggregateFunction::parallelizeMergePrepare(
     AggregateDataPtrs & /*places*/, ThreadPool & /*thread_pool*/, std::atomic<bool> & /*is_cancelled*/) const
 {
@@ -126,17 +172,14 @@ char * IAggregateFunction::serializeToMemory(ConstAggregateDataPtr __restrict, c
         ErrorCodes::NOT_IMPLEMENTED, "Method serializeToMemory is not implemented for {}, it reported no serialized size bound", getName());
 }
 
-void IAggregateFunction::mergeStateFromDifferentVariant(
-    AggregateDataPtr __restrict /*place*/, const IAggregateFunction & rhs, ConstAggregateDataPtr /*rhs_place*/, Arena * /*arena*/) const
+bool IAggregateFunction::intersect(AggregateDataPtr __restrict /*place*/, ConstAggregateDataPtr /*rhs*/, Arena * /*arena*/) const
 {
-    throw Exception(
-        ErrorCodes::NOT_IMPLEMENTED,
-        "mergeStateFromDifferentVariant() is not implemented for aggregate function '{}' ({} state variant). "
-        "Cannot merge state produced by '{}' ({} state variant)",
-        getName(),
-        toString(getStateVariant()),
-        rhs.getName(),
-        toString(rhs.getStateVariant()));
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Aggregate function {} does not support the intersection of states", getName());
+}
+
+void IAggregateFunction::setSumAndCount(AggregateDataPtr __restrict /*place*/, const Field & /*sum*/, UInt64 /*count*/) const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method setSumAndCount is not implemented for {}", getName());
 }
 
 void IAggregateFunction::mergeImpl(
@@ -192,7 +235,7 @@ void IAggregateFunction::mergeAndDestroyBatchOrDefer(
 
         for (; i < size; ++i)
         {
-            chassert(dst_places[i] + offset != rhs_places[i] + offset,
+            chassert(!isSelfMerge(dst_places[i] + offset, rhs_places[i] + offset),
                      "IAggregateFunction::mergeAndDestroyBatchOrDefer called with the same source and destination state");
             if (isLargeMergePair(dst_places[i] + offset, rhs_places[i] + offset))
             {
@@ -229,7 +272,7 @@ void IAggregateFunction::mergeBatchOrDefer(
         if (!places[i])
             continue;
 
-        chassert(places[i] + place_offset != rhs[i],
+        chassert(!isSelfMerge(places[i] + place_offset, rhs[i]),
                  "IAggregateFunction::mergeBatchOrDefer called with the same source and destination state");
         if (isLargeMergePair(places[i] + place_offset, rhs[i]))
         {
@@ -240,6 +283,14 @@ void IAggregateFunction::mergeBatchOrDefer(
 
         mergeImpl(places[i] + place_offset, rhs[i], arena);
     }
+}
+
+void IAggregateFunction::injectMergeBatchFault()
+{
+    fiu_do_on(FailPoints::aggregator_merge_batch_throw,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault in the batch merge of aggregate function states");
+    });
 }
 
 void IAggregateFunction::insertMergeResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * arena) const
@@ -266,6 +317,19 @@ void IAggregateFunction::addBatchSparseSinglePlace(
         addBatchSinglePlace(from, to, place, &values, arena, -1);
     if (num_defaults > 0)
         addManyDefaults(place, &values, num_defaults, arena);
+}
+
+void IAggregateFunction::addBatchLookupTable8(
+    size_t /* row_begin */,
+    size_t /* row_end */,
+    AggregateDataPtr * /* places */,
+    size_t /* place_offset */,
+    std::function<void(AggregateDataPtr &)> /* init */,
+    const UInt8 * /* key */,
+    const IColumn ** /* columns */,
+    Arena * /* arena */) const
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Aggregate function {} has no method `addBatchLookupTable8`", getName());
 }
 
 void IAggregateFunction::predictValues(

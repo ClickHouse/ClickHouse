@@ -35,6 +35,7 @@
 #include <Common/Base64.h>
 
 #include <Common/ProfileEvents.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <algorithm>
 #include <memory>
@@ -50,6 +51,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsBool async_query_sending_for_remote;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool skip_unavailable_shards;
@@ -77,8 +79,11 @@ IStorageCluster::IStorageCluster(
 namespace
 {
 
-bool isSerializableFilterNode(const ActionsDAG::Node & node, const std::unordered_map<String, ColumnWithTypeAndName> & replica_columns)
+bool isSerializableFilterNode(const ActionsDAG::Node & node, const UnorderedMapWithMemoryTracking<String, ColumnWithTypeAndName> & replica_columns)
 {
+    /// A lambda's body is built, and JIT-compiled in place, while the initiator plans the query, so a replica cannot always rebuild it.
+    if (WhichDataType(node.result_type).isFunction())
+        return false;
     if (!node.isDeterministic() || node.is_runtime_filter_id)
         return false;
     if (node.type == ActionsDAG::ActionType::INPUT)
@@ -104,7 +109,7 @@ bool isSerializableFilterNode(const ActionsDAG::Node & node, const std::unordere
     return node.type == ActionsDAG::ActionType::FUNCTION || node.type == ActionsDAG::ActionType::ALIAS;
 }
 
-String serializeFilterForReplicas(const ActionsDAG::Node & predicate, const std::unordered_map<String, ColumnWithTypeAndName> & replica_columns)
+String serializeFilterForReplicas(const ActionsDAG::Node & predicate, const UnorderedMapWithMemoryTracking<String, ColumnWithTypeAndName> & replica_columns)
 {
     ActionsDAG::NodeRawConstPtrs serializable;
     for (const auto * atom : ActionsDAG::extractConjunctionAtoms(&predicate))
@@ -135,18 +140,23 @@ void ReadFromCluster::applyFilters(ActionDAGNodes added_filter_nodes)
 
     pushed_down_filter.clear();
     const auto * select = query_to_send->as<ASTSelectQuery>();
-    if (storage->isObjectStorage() && filter_actions_dag && !filter_actions_dag->getOutputs().empty() && select && select->select())
+    /// Only then is the header the select list: otherwise it holds the aggregation keys and states,
+    /// the arguments of the window functions, or the columns read.
+    const bool header_is_select_list = processed_stage == QueryProcessingStage::WithMergeableState
+        && !query_info.need_aggregate && !query_info.has_window;
+    if (storage->isObjectStorage() && header_is_select_list && filter_actions_dag && !filter_actions_dag->getOutputs().empty()
+        && select && select->select())
     {
         const auto & header_columns = getOutputHeader()->getColumnsWithTypeAndName();
         const auto & select_expressions = select->select()->children;
-        std::unordered_map<String, ColumnWithTypeAndName> replica_columns;
+        UnorderedMapWithMemoryTracking<String, ColumnWithTypeAndName> replica_columns;
         for (size_t i = 0; i < select_expressions.size() && select_expressions.size() == header_columns.size(); ++i)
         {
             if (const auto * identifier = select_expressions[i]->as<ASTIdentifier>())
             {
                 ColumnWithTypeAndName replica_column(nullptr, header_columns[i].type, identifier->shortName());
                 replica_columns.emplace(header_columns[i].name, replica_column);
-                replica_columns.emplace(select_expressions[i]->getAliasOrColumnName(), replica_column);
+                replica_columns.emplace(identifier->shortName(), replica_column);
             }
         }
 
@@ -196,8 +206,11 @@ void IStorageCluster::read(
     removeGroupingFunctionSpecializations(query_tree_to_send);
     ASTPtr query_to_send = queryNodeToDistributedSelectQuery(query_tree_to_send);
 
+    /// The query is printed from the resolved query tree: read its table names as written.
     sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(
-        query_to_send, context, SelectQueryOptions(processed_stage).positionalArgumentsAlreadyResolved());
+        query_to_send,
+        context,
+        SelectQueryOptions(processed_stage).positionalArgumentsAlreadyResolved().allowCompoundTableIdentifierQualification(false));
 
     /// The nodes that will run the query are the nodes of this storage's own cluster.
     updateQueryToSendIfNeeded(query_to_send, storage_snapshot, context, getClusterName(), /*add_structure_and_format=*/true);
@@ -362,6 +375,8 @@ ContextPtr ReadFromCluster::updateSettings(const Settings & settings)
     /// Cluster table functions should always skip unavailable shards.
     new_settings[Setting::skip_unavailable_shards] = true;
     new_settings[Setting::cluster_table_function_pushed_down_filter] = pushed_down_filter;
+    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
+    new_settings[Setting::allow_archive_path_syntax] = settings[Setting::allow_archive_path_syntax].value;
 
     /// Strip the initiator-only settings (the query-shaping settings, the result-serialisation
     /// settings, and `database`): they are materialized on the initiator and must not be forwarded

@@ -22,6 +22,7 @@ void createTimeSeriesInnerTable(
     const StorageID & time_series_storage_id,
     UInt64 version,
     ContextPtr context,
+    bool is_restore_from_backup,
     bool & created);
 
 /// Returns the name of an inner table.

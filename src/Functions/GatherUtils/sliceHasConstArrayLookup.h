@@ -201,7 +201,7 @@ public:
         }
     }
 
-    ALWAYS_INLINE bool has(T value) const
+    [[nodiscard]] ALWAYS_INLINE bool has(T value) const
     {
         Key<T> key{};
         if (!makeKey(value, key))
@@ -286,7 +286,7 @@ public:
     }
 
     /// The number of counted values.
-    size_t size() const { return count; }
+    [[nodiscard]] size_t size() const { return count; }
 
 private:
     static constexpr UInt32 not_counted = std::numeric_limits<UInt32>::max();
@@ -318,9 +318,9 @@ struct Work
     /// is given a part of the work of the lookup.
     size_t table_shift = 0;
 
-    size_t allowed() const { return table >> table_shift; }
+    [[nodiscard]] size_t allowed() const { return table >> table_shift; }
     /// The table would have been faster for the rows searched so far.
-    bool exceeded() const { return search > allowed(); }
+    [[nodiscard]] bool exceeded() const { return search > allowed(); }
 };
 
 /// Returns the position of the first of the non-NULL values of the array in `[begin, end)` that is in the row, or `end`. The search
@@ -392,11 +392,11 @@ constexpr Int64 lookup_work_per_wasted_search_work = 32;
 /// `try_search(row)`, which returns whether the search settled the row, and `add_lookup_work(work)` for each row that it looks up.
 template <typename SearchRow, typename LookupRows>
 void searchThenLookup(
-    const ColumnArray::Offsets & offsets, size_t size, size_t build_work, SearchRow && search_row, LookupRows && lookup_rows)
+    ColumnArray::OffsetsView offsets, size_t size, size_t build_work, SearchRow && search_row, LookupRows && lookup_rows)
 {
     Work work{.table = build_work};
     size_t row = 0;
-    while (row < size && search_row(row, offsets[row - 1], offsets[row], work))
+    while (row < size && search_row(row, offsets[static_cast<ssize_t>(row) - 1], offsets[row], work))
         ++row;
     if (row == size)
         return;
@@ -408,12 +408,12 @@ void searchThenLookup(
         if (allowed_search_work < 0)
             return false;
         Work row_work{.table_shift = search_after_build_table_shift};
-        const bool searched = search_row(searched_row, offsets[searched_row - 1], offsets[searched_row], row_work);
+        const bool searched = search_row(searched_row, offsets[static_cast<ssize_t>(searched_row) - 1], offsets[searched_row], row_work);
         const Int64 saved_work = (searched ? static_cast<Int64>(row_work.table) : 0) - static_cast<Int64>(row_work.search);
         allowed_search_work += lookup_work_per_wasted_search_work * saved_work;
         return searched;
     };
-    auto add_lookup_work = [&](size_t lookup_work) ALWAYS_INLINE { allowed_search_work += lookup_work; };
+    auto add_lookup_work = [&](size_t lookup_work) ALWAYS_INLINE { allowed_search_work += static_cast<Int64>(lookup_work); };
     lookup_rows(row, try_search, add_lookup_work);
 }
 
@@ -421,7 +421,7 @@ void searchThenLookup(
 /// searches each element of the second argument in the first.
 template <ArraySearchType search_type, bool has_null_map, typename T>
 void lookupElements(
-    const Elements<T> & array, bool const_is_first, const Elements<T> & elements, const ColumnArray::Offsets & offsets,
+    const Elements<T> & array, bool const_is_first, const Elements<T> & elements, ColumnArray::OffsetsView offsets,
     UInt8 * result, size_t size)
 {
     static constexpr bool all = search_type == ArraySearchType::All;
@@ -542,7 +542,7 @@ void lookupElements(
         {
             if (try_search(row))
                 continue;
-            const size_t begin = offsets[row - 1];
+            const size_t begin = offsets[static_cast<ssize_t>(row) - 1];
             size_t i = begin;
             bool settled = settled_by_null(begin, offsets[row]);
             for (; i < offsets[row] && !settled; ++i)
@@ -564,7 +564,7 @@ constexpr size_t num_searched_values = 4;
 /// marking each one with the number of the row to count it once.
 template <bool has_null_map, typename T>
 void lookupAllOfConst(
-    const Elements<T> & array, const Elements<T> & elements, const ColumnArray::Offsets & offsets, UInt8 * result, size_t size)
+    const Elements<T> & array, const Elements<T> & elements, ColumnArray::OffsetsView offsets, UInt8 * result, size_t size)
 {
     const bool needs_null = hasNull(array.null_map, array.size);
     /// A NULL is contained only in a `Nullable` array.
@@ -644,7 +644,7 @@ void lookupAllOfConst(
         const size_t min_row_size = num_searched + num_counted;
         for (size_t row = from_row; row < size; ++row)
         {
-            const size_t begin = offsets[row - 1];
+            const size_t begin = offsets[static_cast<ssize_t>(row) - 1];
             const size_t end = offsets[row];
             const size_t row_size = end - begin;
             if (row_size < min_row_size)
@@ -704,7 +704,7 @@ bool tryExecute(
         return false;
 
     const Elements<T> elements = is_first_const ? getElements(second, is_second_nullable) : getElements(first, is_first_nullable);
-    const ColumnArray::Offsets & offsets = is_first_const ? second.offsets : first.offsets;
+    ColumnArray::OffsetsView offsets = is_first_const ? second.offsets : first.offsets;
 
     auto execute = [&]<bool has_null_map>()
     {
