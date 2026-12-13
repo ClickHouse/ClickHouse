@@ -5552,7 +5552,7 @@ static void extractSubcolumnsAfterFinal(
         subcolumn_names.insert(subcolumn.name);
 
     ActionsDAG extract_subcolumns_dag;
-    std::unordered_map<String, const ActionsDAG::Node *> inputs;
+    UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> inputs;
     for (const auto & column : pipe.getHeader())
     {
         const auto & input = extract_subcolumns_dag.addInput(column);
