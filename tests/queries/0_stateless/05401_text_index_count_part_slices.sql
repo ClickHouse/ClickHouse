@@ -2,7 +2,8 @@
 -- `ReadFromTextIndexCount` counts the parts in slices of rows claimed by all streams, so a large part is not counted by
 -- a single stream. A part gets a multiple of its share of the streams in slices of whole windows of the cursors
 -- (65536 rows). The counts of one token and of a phrase of one token are given by the dictionary of each part, so their
--- parts are not split. The counts and the read rows must match the normal read path.
+-- parts are not split. A single part is split by a count of several tokens only if the count decodes compressed postings
+-- of its rows, which its dictionary, read at plan time, tells. The counts and the read rows must match the normal read path.
 
 SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
@@ -34,7 +35,8 @@ SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
 
 -- With 8 streams the large part has 5 slices of 131072 rows, and with 4 streams 3 slices of 262144 rows:
 -- `edge` is in the first rows of each of them, `tail` only in the last one,
--- `needle` and `pin` are in a few granules of the first and the second slice of 262144 rows.
+-- `needle` and `pin` are in a few granules of the first and the second slice of 262144 rows,
+-- `needle` and `rare` have one block of postings each.
 INSERT INTO tab SELECT number, concat(
     'every',
     if(number % 2 = 0, ' half', ''),
@@ -43,11 +45,27 @@ INSERT INTO tab SELECT number, concat(
     if(number % 131072 < 1000, ' edge', ''),
     if(number >= 550000, ' tail', ''),
     if(number < 1000, ' needle', ''),
-    if(number >= 300000 AND number < 310000, ' pin', ''))
+    if(number >= 300000 AND number < 310000, ' pin', ''),
+    if(number % 1000 = 0, ' rare', ''))
 FROM numbers(600000);
 
 OPTIMIZE TABLE tab FINAL;
 SYSTEM STOP MERGES tab;
+
+-- The analysis folds the postings of `needle` and `rare`, so the dictionary of the single part gives the count of the part.
+SELECT 'one part';
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab WHERE hasAllTokens(text, ['needle', 'rare']) SETTINGS max_threads = 8)
+WHERE explain LIKE '%TextIndexCount%';
+SELECT 'all folded', count() FROM tab WHERE hasAllTokens(text, ['needle', 'rare']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
+SELECT 'any folded', count() FROM tab WHERE hasAnyTokens(text, ['needle', 'rare']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
+
+-- The count decodes the compressed postings of `third`, so the single part is split into 5 slices.
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab WHERE hasAllTokens(text, ['third', 'rare']) SETTINGS max_threads = 8)
+WHERE explain LIKE '%TextIndexCount%';
+SELECT 'all', count() FROM tab WHERE hasAllTokens(text, ['third', 'rare']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
+SELECT 'any', count() FROM tab WHERE hasAnyTokens(text, ['third', 'rare']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
+SELECT 'normal read all', count() FROM tab WHERE hasAllTokens(text, ['third', 'rare']) SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT 'normal read any', count() FROM tab WHERE hasAnyTokens(text, ['third', 'rare']) SETTINGS query_plan_optimize_count_from_text_index = 0;
 
 INSERT INTO tab SELECT 600000 + number, concat('every', if(number % 2 = 0, ' half', ''), if(number % 5 = 0, ' third', ''))
 FROM numbers(30000);
@@ -140,6 +158,7 @@ FROM numbers(600000);
 
 OPTIMIZE TABLE tab_none FINAL;
 
+-- The postings of `half` are uncompressed, so they are copied rather than decoded, and the single part is not split.
 SELECT 'codec none';
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_none WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4)
 WHERE explain LIKE '%TextIndexCount%';
@@ -147,6 +166,18 @@ SELECT 'all rare', count() FROM tab_none WHERE hasAllTokens(text, ['rare', 'half
 SELECT 'all', count() FROM tab_none WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 SELECT 'any rare', count() FROM tab_none WHERE hasAnyTokens(text, ['rare', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 SELECT 'single token', count() FROM tab_none WHERE hasToken(text, 'half') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+
+-- With a second part, the large part is split: its slices clip the uncompressed blocks and the postings folded by
+-- the analysis (`rare`) to their rows. The second part has all the tokens, so the index does not skip it.
+SYSTEM STOP MERGES tab_none;
+INSERT INTO tab_none SELECT 600000 + number, 'every half third rare' FROM numbers(10);
+
+SELECT 'codec none, two parts';
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_none WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4)
+WHERE explain LIKE '%TextIndexCount%';
+SELECT 'all rare', count() FROM tab_none WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'all', count() FROM tab_none WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'any rare', count() FROM tab_none WHERE hasAnyTokens(text, ['rare', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 
 -- A phrase is matched in whole chunks of phrase results of the slices, and a phrase of one token is counted from the
 -- dictionary, so its part is not split.

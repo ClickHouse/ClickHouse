@@ -58,6 +58,9 @@ UInt64 countInRange(const PostingList & postings, const RowsRange & range)
 /// The postings in the rows of `range`, without copying the other postings.
 PostingList clipToRange(const PostingList & postings, const RowsRange & range)
 {
+    if (postings.isEmpty() || (range.begin <= postings.minimum() && postings.maximum() <= range.end))
+        return postings;
+
     PostingList range_postings;
     range_postings.addRange(range.begin, static_cast<UInt64>(range.end) + 1);
     return range_postings & postings;
@@ -101,10 +104,14 @@ public:
 
     PostingList read(const TokenPostingsInfo & token_info, const RowsRange & range, const PostingList * candidates) const
     {
+        /// The postings intersected with the candidates, which are in `range`, need no clipping.
         if (!token_info.embedded_postings.empty())
         {
             const auto & embedded = token_info.embedded_postings;
-            return clipToRange(PostingList(embedded.size(), embedded.data()), range);
+            PostingList embedded_postings(embedded.size(), embedded.data());
+            if (candidates)
+                return embedded_postings;
+            return clipToRange(embedded_postings, range);
         }
 
         PostingList postings;
@@ -123,7 +130,7 @@ public:
 
             /// A block of a sparse token can span many slices, so only the postings in `range` are copied from it.
             const auto & block_range = token_info.ranges[block_idx];
-            if (block_range.begin >= range.begin && block_range.end <= range.end)
+            if (candidates || (block_range.begin >= range.begin && block_range.end <= range.end))
                 postings |= *block;
             else
                 postings |= clipToRange(*block, range);
@@ -283,6 +290,93 @@ struct SharedGranule
     std::atomic<size_t> remaining_slices{0};
 };
 
+/// The part info and the deserialization state with which the text index of a part is read.
+struct PartIndexReadState
+{
+    PartIndexReadState(
+        const MergeTreeDataPartPtr & data_part,
+        const ReadFromTextIndexCount::ResolvedQuery & resolved,
+        const MergeTreeReaderSettings & reader_settings)
+        : index_format(resolved.index.index->getDeserializedFormat(*data_part, resolved.index.index->getFileName()))
+        , part_info(data_part, std::make_shared<AlterConversions>())
+        , state{
+            .version = index_format.version,
+            .condition = resolved.condition.get(),
+            .part_info = part_info,
+            .index = *resolved.index.index,
+            .readable_ranges = nullptr,
+            /// The postings of one token are not needed, and the phrase search reads the postings of its tokens itself.
+            .text_index_read_postings = resolved.query->getSearchMode() != TextSearchMode::Phrase && resolved.query->getTokens().size() != 1,
+            .index_read_task = nullptr,
+            .reader_settings = reader_settings,
+        }
+    {
+        if (!index_format)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Text index {} is not materialized in part {}. It must have been checked at plan time",
+                resolved.index.index->index.name, data_part->name);
+    }
+
+    /// `state` refers to `part_info`.
+    PartIndexReadState(const PartIndexReadState &) = delete;
+    PartIndexReadState & operator=(const PartIndexReadState &) = delete;
+
+    MergeTreeIndexFormat index_format;
+    LoadedMergeTreeDataPartInfoForReader part_info;
+    MergeTreeIndexDeserializationState state;
+};
+
+/// Deserializes the granule of a part once for all its slices. The deserialization analyzes the tokens in the dictionary
+/// and folds their small postings for the whole part.
+void loadGranule(
+    SharedGranule & shared_granule,
+    PartIndexReadState & read_state,
+    const ReadFromTextIndexCount::ResolvedQuery & resolved,
+    const MergeTreeReaderSettings & reader_settings)
+{
+    const auto & index = *resolved.index.index;
+
+    std::call_once(shared_granule.once, [&]
+    {
+        const auto substreams = index.getSubstreams();
+        auto sparse_index_stream = makeTextIndexInputStream(
+            read_state.part_info,
+            index.getFileName(),
+            substreams[0],
+            reader_settings,
+            /*expected_buffer_size=*/ std::nullopt);
+
+        /// The analysis opens the index stream only on a header cache miss, and the dictionary and postings streams itself
+        MergeTreeIndexInputStreams streams;
+        streams[MergeTreeIndexSubstream::Type::Regular] = sparse_index_stream.get();
+
+        auto granule_ptr = index.createIndexGranule();
+        granule_ptr->deserializeBinaryWithMultipleStreams(streams, read_state.state);
+        shared_granule.granule = std::dynamic_pointer_cast<const MergeTreeIndexGranuleText>(granule_ptr);
+    });
+
+    if (!shared_granule.granule)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index {} produced a granule of unexpected type", index.index.name);
+}
+
+/// Whether the count of a part of several tokens decodes compressed postings of its rows, the work that slices share.
+/// Otherwise the dictionary and the postings folded by the analysis give the count of the whole part, or the postings
+/// are uncompressed and only copied, so slices would add the cost of a wider pipeline and of the blocks they share.
+bool countDecodesPostings(const MergeTreeIndexGranuleText & granule, const TextSearchQuery & query)
+{
+    const auto & analyzer = granule.getAnalyzer();
+    const auto & query_builder = analyzer.getQueryBuilder(query);
+    if (query_builder.is_failed)
+        return false;
+
+    return std::ranges::any_of(query_builder.tokens, [&](const auto & token_and_info)
+    {
+        const auto & [token, token_info] = token_and_info;
+        return !analyzer.hasReadPostings(token) && (token_info->header & PostingsSerialization::Flags::IsCompressed);
+    });
+}
+
 /// Counts matching rows of one part in the row range `slice` from the text-index posting metadata, without reading rows.
 /// `check_cancelled` is polled between posting blocks and tokens so a large part stays interruptible.
 template <typename CheckCancelledCallback>
@@ -302,59 +396,18 @@ UInt64 computeCountForPart(
 
     chassert(slice.begin <= slice.end && slice.end < data_part->rows_count);
 
-    auto index_format = index.index->getDeserializedFormat(*data_part, index.index->getFileName());
-    if (!index_format)
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Text index {} is not materialized in part {}. It must have been checked at plan time",
-            index.index->index.name, data_part->name);
-
     /// A phrase repeating one token, e.g. 'go go', is not a single-token count.
     const bool is_phrase = resolved.query->getSearchMode() == TextSearchMode::Phrase;
 
     /// A single-token count is answered directly from the dictionary cardinality, so posting list is never read.
     const bool single_token = !is_phrase && resolved.query->getTokens().size() == 1;
 
-    LoadedMergeTreeDataPartInfoForReader part_info(data_part, std::make_shared<AlterConversions>());
-
-    MergeTreeIndexDeserializationState state
-    {
-        .version = index_format.version,
-        .condition = resolved.condition.get(),
-        .part_info = part_info,
-        .index = *index.index,
-        .readable_ranges = nullptr,
-        /// The phrase search reads the postings of its tokens itself.
-        .text_index_read_postings = !single_token && !is_phrase,
-        .index_read_task = nullptr,
-        .reader_settings = reader_settings,
-    };
-
+    PartIndexReadState read_state(data_part, resolved, reader_settings);
+    auto & [index_format, part_info, state] = read_state;
     const auto substreams = index.index->getSubstreams();
 
-    /// The deserialization analyzes the tokens in the dictionary and folds their small postings for the whole part,
-    /// so it is done once per part, by the first of its slices.
-    std::call_once(shared_granule.once, [&]
-    {
-        auto sparse_index_stream = makeTextIndexInputStream(
-            part_info,
-            index.index->getFileName(),
-            substreams[0],
-            reader_settings,
-            /*expected_buffer_size=*/ std::nullopt);
-
-        /// The analysis opens the index stream only on a header cache miss, and the dictionary and postings streams itself
-        MergeTreeIndexInputStreams streams;
-        streams[MergeTreeIndexSubstream::Type::Regular] = sparse_index_stream.get();
-
-        auto granule_ptr = index.index->createIndexGranule();
-        granule_ptr->deserializeBinaryWithMultipleStreams(streams, state);
-        shared_granule.granule = std::dynamic_pointer_cast<const MergeTreeIndexGranuleText>(granule_ptr);
-    });
-
+    loadGranule(shared_granule, read_state, resolved, reader_settings);
     const auto & granule = shared_granule.granule;
-    if (!granule)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index {} produced a granule of unexpected type", index.index->index.name);
 
     if (is_phrase)
         return countPhraseInPart(*granule, index_format, part_info, resolved, reader_settings, slice, check_cancelled);
@@ -654,12 +707,17 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
     auto divide_round_up = [](size_t value, size_t divisor) { return (value + divisor - 1) / divisor; };
 
     size_t rows_of_all_parts = 0;
+    size_t parts_with_rows = 0;
     for (const auto & part : state->parts)
+    {
         rows_of_all_parts += part.data_part->rows_count;
+        parts_with_rows += part.data_part->rows_count != 0;
+    }
 
     for (size_t part_idx = 0; part_idx < state->parts.size(); ++part_idx)
     {
-        const size_t part_rows = state->parts[part_idx].data_part->rows_count;
+        const auto & part = state->parts[part_idx];
+        const size_t part_rows = part.data_part->rows_count;
         if (part_rows == 0)
         {
             state->slices.emplace_back(part_idx, RowsRange(0, 0));
@@ -667,9 +725,31 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
             continue;
         }
 
+        bool split_part = split_parts;
+
+        /// The slices of a single part widen the pipeline from one stream, which runs in the calling thread. That pays
+        /// only if the count of several tokens decodes postings of the rows, which the dictionary of the part tells,
+        /// so the granule is read here, and the slices reuse it. The streams read the dictionaries of several parts.
+        if (split_part && !is_phrase && parts_with_rows == 1 && max_streams > 1)
+        {
+            Stopwatch watch;
+            PartIndexReadState read_state(part.data_part, *resolved, reader_settings);
+            auto & shared_granule = state->granules[part_idx];
+            loadGranule(shared_granule, read_state, *resolved, reader_settings);
+            split_part = countDecodesPostings(*shared_granule.granule, query);
+
+            /// The slices report the part and its granules.
+            if (query_context)
+                query_context->addDataSkippingIndexReadStats(part.data_part->storage.getStorageID(), resolved->index.index->index.name, DataSkippingIndexReadStats{
+                    .parts = 0,
+                    .granules_before = 0,
+                    .granules_after = 0,
+                    .elapsed_us = watch.elapsedMicroseconds()});
+        }
+
         /// A part gets a multiple of its share of the streams in slices of about equal size, so the streams finish together.
         size_t slice_rows = part_rows;
-        if (split_parts)
+        if (split_part)
         {
             const size_t part_streams = std::max<size_t>(1, max_streams * part_rows / rows_of_all_parts);
             const size_t num_slices = std::max<size_t>(1, divide_round_up(part_rows, count_slice_rows) / part_streams) * part_streams;
