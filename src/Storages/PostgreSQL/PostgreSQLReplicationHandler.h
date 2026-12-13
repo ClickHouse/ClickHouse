@@ -5,6 +5,7 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/PostgreSQL/Utils.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <base/scope_guard.h>
 
 #include <atomic>
 #include <memory>
@@ -623,6 +624,10 @@ private:
     /// reference to it and dereferences it in its destructor, so it is declared before `leader_node`:
     /// members are destroyed in reverse order, and the client must outlive the holder.
     zkutil::ZooKeeperPtr coordination_zookeeper;
+    /// Registers the election term of `leader_node` as held by a live handler of this process, so that another handler
+    /// with the same replica name does not take it for a leaked node (see `removeLeakedOwnLeaderNode`). Declared before
+    /// `leader_node`, so the node is removed before the registration ends.
+    scope_guard leader_term_registration;
     /// The ephemeral Keeper node marking this replica as the active worker. Non-null only while leader.
     /// Together with `coordination_zookeeper` (which keeps the referenced session alive), these are
     /// only ever mutated from `coordination_task`, so they need no extra locking. The `/leader` node is

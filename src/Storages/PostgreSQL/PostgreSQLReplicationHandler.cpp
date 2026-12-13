@@ -1,4 +1,5 @@
 #include <random>
+#include <set>
 #include <base/sort.h>
 #include <base/scope_guard.h>
 
@@ -150,6 +151,88 @@ public:
     /// same path, which the queued release would then delete.
     [[nodiscard]] std::unique_lock<std::mutex> lockElections() { return std::unique_lock(election_mutex); }
 
+    /// The election terms (`/leader` path and `czxid`) that a handler of this process holds right now: the
+    /// leadership of a running replica, or the temporary leadership that guards the cleanup of a leaked
+    /// publication. The replica name and the Keeper session do not identify a handler: two databases on one
+    /// server can be created with the same literal replica name, and they share the server's Keeper session.
+    /// So `removeLeakedOwnLeaderNode` consults this set, and never removes a node that a live handler still holds.
+    /// Returns a guard that unregisters the term.
+    [[nodiscard]] scope_guard registerHeldTerm(const String & leader_path, Int64 czxid)
+    {
+        {
+            std::lock_guard lock(held_terms_mutex);
+            if (!held_terms.emplace(leader_path, czxid).second)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The election term {} of the replication leader node {} is already held", czxid, leader_path);
+        }
+
+        return [this, leader_path, czxid]
+        {
+            std::lock_guard lock(held_terms_mutex);
+            held_terms.erase({leader_path, czxid});
+        };
+    }
+
+    bool isHeldTerm(const String & leader_path, Int64 czxid)
+    {
+        std::lock_guard lock(held_terms_mutex);
+        return held_terms.contains({leader_path, czxid});
+    }
+
+    enum class RemovalResult : uint8_t
+    {
+        /// The node of the term was removed by this call.
+        Removed,
+        /// The node is gone, or it belongs to another election term: there is nothing of this term to remove.
+        NotOwned,
+        /// The node changed between the read and the removal: the next attempt has to read it again.
+        Changed,
+    };
+
+    /// Removes the `/leader` node only if it is still the node of the given election term: it carries the replica name,
+    /// it belongs to the session, and it was created by the election with the given `czxid`. The caller holds
+    /// `lockElections`.
+    static RemovalResult removeTerm(
+        const zkutil::ZooKeeperPtr & zookeeper, const String & leader_path, const String & replica_name, Int64 session_id, Int64 czxid)
+    {
+        Coordination::Stat stat;
+        String leader_name;
+        if (!zookeeper->tryGet(leader_path, leader_name, &stat))
+            return RemovalResult::NotOwned;
+
+        if (leader_name != replica_name || stat.ephemeralOwner != session_id || stat.czxid != czxid)
+            return RemovalResult::NotOwned;
+
+        /// The checks above are not atomic with the removal, and the version of a recreated node starts from zero
+        /// again. `lockElections` serializes this with the elections and removals of this process only: a peer
+        /// server can remove the checked node (the teardown of the last replica) and another one can then win a
+        /// new election, all between the read above and the removal. So when Keeper supports it, the removal is
+        /// fenced atomically on the creation zxid and the owner session of the node, which identify the election
+        /// term. Without `CHECK_STAT` (plain ZooKeeper) only the version check remains.
+        const auto code = [&]
+        {
+            if (!zookeeper->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT))
+                return zookeeper->tryRemove(leader_path, stat.version);
+
+            Coordination::Stat stat_to_check{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+            stat_to_check.czxid = czxid;
+            stat_to_check.ephemeralOwner = session_id;
+
+            Coordination::Requests ops;
+            ops.emplace_back(zkutil::makeCheckRequest(leader_path, stat.version, /* not_exists */ false, stat_to_check));
+            ops.emplace_back(zkutil::makeRemoveRequest(leader_path, stat.version));
+            Coordination::Responses responses;
+            return zookeeper->tryMulti(ops, responses);
+        }();
+
+        if (code == Coordination::Error::ZOK)
+            return RemovalResult::Removed;
+        if (code == Coordination::Error::ZNONODE)
+            return RemovalResult::NotOwned;
+        /// A failed check (`ZBADVERSION`): the node was replaced in between.
+        return RemovalResult::Changed;
+    }
+
 private:
     struct Entry
     {
@@ -166,6 +249,8 @@ private:
     std::mutex mutex;
     std::mutex election_mutex;
     std::vector<Entry> pending TSA_GUARDED_BY(mutex);
+    std::mutex held_terms_mutex;
+    std::set<std::pair<String, Int64>> held_terms TSA_GUARDED_BY(held_terms_mutex);
     std::weak_ptr<const Context> global_context TSA_GUARDED_BY(mutex);
     BackgroundSchedulePoolTaskHolder task TSA_GUARDED_BY(mutex);
     LoggerPtr log = getLogger("PostgreSQLReplicaLeaderRelease");
@@ -229,48 +314,16 @@ private:
             return true;
         }
 
-        Coordination::Stat stat;
-        String leader_name;
-        if (!zookeeper->tryGet(entry.path, leader_name, &stat))
-            return true;
-
-        /// Exactly the conditions of `PostgreSQLReplicationHandler::removeLeakedOwnLeaderNode`: only a node
-        /// that still carries this replica's name and belongs to the recorded session may be removed - any
-        /// other node is held by a peer that legitimately owns the leadership now.
-        if (leader_name != entry.replica_name || stat.ephemeralOwner != entry.session_id || stat.czxid != entry.czxid)
-            return true;
-
-        /// The checks above are not atomic with the removal, and the version of a recreated node starts from zero
-        /// again. `lockElections` serializes this with the elections and removals of this process only: a peer
-        /// server can remove the checked node (the teardown of the last replica) and another one can then win a
-        /// new election, all between the read above and the removal. So when Keeper supports it, the removal is
-        /// fenced atomically on the creation zxid and the owner session of the node, which identify the election
-        /// term. Without `CHECK_STAT` (plain ZooKeeper) only the version check remains.
-        const auto code = [&]
-        {
-            if (!zookeeper->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT))
-                return zookeeper->tryRemove(entry.path, stat.version);
-
-            Coordination::Stat stat_to_check{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-            stat_to_check.czxid = entry.czxid;
-            stat_to_check.ephemeralOwner = entry.session_id;
-
-            Coordination::Requests ops;
-            ops.emplace_back(zkutil::makeCheckRequest(entry.path, stat.version, /* not_exists */ false, stat_to_check));
-            ops.emplace_back(zkutil::makeRemoveRequest(entry.path, stat.version));
-            Coordination::Responses responses;
-            /// A failed check (`ZBADVERSION`) leaves the entry pending: the next attempt reads the node again and
-            /// sees that it belongs to another election.
-            return zookeeper->tryMulti(ops, responses);
-        }();
-
-        if (code == Coordination::Error::ZOK || code == Coordination::Error::ZNONODE)
-        {
+        /// Exactly the conditions of `PostgreSQLReplicationHandler::removeLeakedOwnLeaderNode`, and in addition the
+        /// election term: only a node that still carries this replica's name, belongs to the recorded session and was
+        /// created by the recorded election may be removed - any other node is held by a peer that legitimately owns
+        /// the leadership now. A failed check leaves the entry pending: the next attempt reads the node again and sees
+        /// that it belongs to another election.
+        const auto result = removeTerm(zookeeper, entry.path, entry.replica_name, entry.session_id, entry.czxid);
+        if (result == RemovalResult::Removed)
             LOG_INFO(log, "Released the replication leader node {} that a shutdown could not release", entry.path);
-            return true;
-        }
 
-        return false;
+        return result != RemovalResult::Changed;
     }
 };
 
@@ -983,6 +1036,7 @@ PostgreSQLReplicationHandler::~PostgreSQLReplicationHandler()
         tryLogCurrentException(log, "Failed to release the replication leader node in the destructor");
     }
     leader_node.reset();
+    leader_term_registration.reset();
     coordination_zookeeper.reset();
 }
 
@@ -1175,6 +1229,7 @@ void PostgreSQLReplicationHandler::shutdown()
     is_active_worker.store(false);
     releaseLeadershipAtShutdown();
     leader_node.reset();
+    leader_term_registration.reset();
     coordination_zookeeper.reset();
 }
 
@@ -1229,15 +1284,21 @@ void PostgreSQLReplicationHandler::releaseLeadershipAtShutdown()
         try
         {
             /// A fresh handle: after a session expiry this returns the server's new shared session, under
-            /// which `removeLeakedOwnLeaderNode` correctly refuses to touch the old session's node (Keeper
-            /// removes it itself when that session ends).
+            /// which the removal correctly refuses to touch the old session's node (Keeper removes it itself
+            /// when that session ends). Only the node of this very election term is removed: another handler of
+            /// this server can hold a node with the same replica name under the same session.
             auto zookeeper = getContext()->getZooKeeper();
             auto election_lock = LeakedLeaderNodeReleaser::instance().lockElections();
-            if (removeLeakedOwnLeaderNode(zookeeper, leader_path))
+            const auto result = LeakedLeaderNodeReleaser::removeTerm(
+                zookeeper, leader_path, coordination_replica_name, leadership_session_id, leadership_czxid);
+            if (result == LeakedLeaderNodeReleaser::RemovalResult::Changed)
+                continue;
+
+            if (result == LeakedLeaderNodeReleaser::RemovalResult::Removed)
                 LOG_INFO(log, "Confirmed the release of the replication leader node at shutdown");
             else
-                LOG_INFO(log, "The replication leader node is no longer owned by this replica's live Keeper "
-                              "session, nothing to release");
+                LOG_INFO(log, "The replication leader node is no longer owned by this replica's election term, "
+                              "nothing to release");
             return;
         }
         catch (...)
@@ -2319,6 +2380,7 @@ void PostgreSQLReplicationHandler::coordinationFunc()
                 consumer.reset();
             }
             leader_node.reset();
+            leader_term_registration.reset();
             coordination_zookeeper.reset();
         }
 
@@ -2392,6 +2454,7 @@ void PostgreSQLReplicationHandler::coordinationFunc()
                     Coordination::Stat leader_stat;
                     zookeeper->get(leader_path, &leader_stat);
                     leader_node_czxid = leader_stat.czxid;
+                    leader_term_registration = LeakedLeaderNodeReleaser::instance().registerHeldTerm(leader_path, leader_node_czxid);
                 }
             }
 
@@ -2482,6 +2545,8 @@ void PostgreSQLReplicationHandler::releaseLeadershipAfterFailedStartup()
 
     is_active_worker.store(false);
     leader_node.reset();
+    /// From now on, a leftover of this term is not tracked by anyone, so the next election may remove it.
+    leader_term_registration.reset();
     coordination_zookeeper.reset();
     LOG_WARNING(log, "Released replication leadership after a failed startup attempt");
 }
@@ -2507,15 +2572,23 @@ bool PostgreSQLReplicationHandler::removeLeakedOwnLeaderNode(const zkutil::ZooKe
     if (leader_name != coordination_replica_name || stat.ephemeralOwner != zookeeper->getClientID())
         return false;
 
+    /// The two conditions do not identify a handler, though: another database on this server can be created with
+    /// the same literal replica name, and it shares the server's Keeper session. A node that such a handler still
+    /// holds (its leadership, or the temporary leadership of a cleanup) is not leaked, and removing it would let two
+    /// workers consume the shared slot.
+    if (LeakedLeaderNodeReleaser::instance().isHeldTerm(leader_path, stat.czxid))
+        return false;
+
     LOG_WARNING(log,
         "The replication leader node {} was created by this replica under the current Keeper session but is no "
         "longer tracked (an earlier leadership release could not be confirmed). Removing it before re-entering "
         "the election.", leader_path);
 
-    /// Version-checked, so a node that changed in between (it can only have been removed and recreated by a
-    /// peer) is left alone.
-    const auto code = zookeeper->tryRemove(leader_path, stat.version);
-    return code == Coordination::Error::ZOK || code == Coordination::Error::ZNONODE;
+    /// Fenced on the election term, so a node that changed in between (it can only have been removed and recreated
+    /// by a peer) is left alone.
+    const auto result = LeakedLeaderNodeReleaser::removeTerm(
+        zookeeper, leader_path, coordination_replica_name, stat.ephemeralOwner, stat.czxid);
+    return result != LeakedLeaderNodeReleaser::RemovalResult::Changed;
 }
 
 
@@ -4757,6 +4830,7 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
         zookeeper->createAncestors(leader_path);
         zkutil::EphemeralNodeHolderPtr cleanup_leader_node;
         Int64 cleanup_leader_czxid = 0;
+        scope_guard cleanup_leader_term_registration;
         {
             auto election_lock = LeakedLeaderNodeReleaser::instance().lockElections();
             cleanup_leader_node = zkutil::EphemeralNodeHolder::tryCreate(leader_path, *zookeeper, coordination_replica_name);
@@ -4769,6 +4843,7 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
                 Coordination::Stat leader_stat;
                 zookeeper->get(leader_path, &leader_stat);
                 cleanup_leader_czxid = leader_stat.czxid;
+                cleanup_leader_term_registration = LeakedLeaderNodeReleaser::instance().registerHeldTerm(leader_path, cleanup_leader_czxid);
             }
         }
 
@@ -4783,6 +4858,10 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
         /// of this replica would recognize and remove its own leftover node too (see `removeLeakedOwnLeaderNode`),
         /// but this replica can be stopped before it gets there, and the node would then keep every peer on standby
         /// for as long as the server's shared Keeper session lives.
+        ///
+        /// The removal is fenced on the election term of the temporary leadership: the node at the path is not
+        /// necessarily that one any more. The session can have expired, so a peer can hold a fresh node, and another
+        /// database of this server with the same replica name shares this session.
         SCOPE_EXIT({
             cleanup_leader_node->setAlreadyRemoved();
             try
@@ -4794,7 +4873,11 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
                 });
 
                 auto election_lock = LeakedLeaderNodeReleaser::instance().lockElections();
-                zookeeper->remove(leader_path);
+                const auto result = LeakedLeaderNodeReleaser::removeTerm(
+                    zookeeper, leader_path, coordination_replica_name, zookeeper->getClientID(), cleanup_leader_czxid);
+                if (result == LeakedLeaderNodeReleaser::RemovalResult::Changed)
+                    throw Exception(ErrorCodes::POSTGRESQL_REPLICATION_INTERNAL_ERROR,
+                                    "The temporary replication leader node {} changed while it was being removed", leader_path);
             }
             catch (...)
             {
