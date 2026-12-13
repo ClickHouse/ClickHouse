@@ -783,8 +783,44 @@ fn ffi_roundtrip() {
         let consumer = run_scan(reader, &options, None, true);
         vortex_ffi_expr_free(filter);
         vortex_ffi_expr_free(threshold);
-        vortex_ffi_expr_free(id_column);
         assert_eq!(consumer.rows(), 3);
+
+        let keys: Vec<_> = [2, 4, 9]
+            .into_iter()
+            .map(|key| {
+                vortex_ffi_expr_literal_int(FFI_VortexPrimitiveType::I64, key, std::ptr::null_mut())
+            })
+            .collect();
+        let narrow_key =
+            vortex_ffi_expr_literal_int(FFI_VortexPrimitiveType::I32, 3, std::ptr::null_mut());
+        let filter = vortex_ffi_expr_list_contains(
+            id_column,
+            keys.as_ptr().cast(),
+            keys.len() as u64,
+            &mut error,
+        );
+        assert!(!filter.is_null() && error.is_null());
+        let mut options = scan_options();
+        options.filter = filter;
+        let consumer = run_scan(reader, &options, None, true);
+        vortex_ffi_expr_free(filter);
+        assert_eq!(consumer.rows(), 2);
+        // An empty list, elements of different types and an element that is not a literal are refused.
+        let mixed = [keys[0].cast_const(), narrow_key.cast_const()];
+        let not_literal = [keys[0].cast_const(), id_column.cast_const()];
+        for (elements, count) in [
+            (keys.as_ptr().cast(), 0),
+            (mixed.as_ptr(), 2),
+            (not_literal.as_ptr(), 2),
+        ] {
+            assert!(
+                vortex_ffi_expr_list_contains(id_column, elements, count, &mut error).is_null()
+            );
+            assert!(error.is_null());
+        }
+        keys.into_iter()
+            .chain([narrow_key, id_column])
+            .for_each(|expr| vortex_ffi_expr_free(expr));
 
         let mut options = scan_options();
         options.row_range_begin = 1;

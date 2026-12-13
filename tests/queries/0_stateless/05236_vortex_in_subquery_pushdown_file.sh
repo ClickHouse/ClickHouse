@@ -56,7 +56,7 @@ run_and_report_events "A NOT IN over the same subquery set, pushed down (it drop
 run_and_report_events "An IN over a literal tuple, for comparison (its set needs no eager pass):" \
     "SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE n IN (0, 1, 2)"
 
-run_and_report_events "A subquery set above the 64-element pushdown limit (left to ClickHouse):" \
-    "SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE n IN (SELECT number FROM numbers(100))"
+run_and_report_events "A subquery set above the 2048-element pushdown limit (left to ClickHouse):" \
+    "SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE n IN (SELECT number FROM numbers(2049))"
 
 rm -rf "${WORKING_DIR}"

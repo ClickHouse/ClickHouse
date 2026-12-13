@@ -7,6 +7,7 @@ use vortex::dtype::extension::{ExtDType, ExtVTable};
 use vortex::dtype::{DType, FieldName, Nullability};
 use vortex::expr::{and, compare, dynamic, get_item, is_null, lit, not, or, root, Expression};
 use vortex::extension::datetime::{Date, TimeUnit, Timestamp, TimestampOptions};
+use vortex::functions::builtins::ExprFunctions;
 use vortex::scalar::{Scalar, ScalarValue};
 use vortex::scalar_fn::builtin::literal::Literal;
 use vortex::scalar_fn::builtin::operators::CompareOperator;
@@ -449,6 +450,56 @@ pub unsafe extern "C" fn vortex_ffi_expr_or(
                 return Ok(std::ptr::null_mut());
             }
             let expr = or((*lhs).0.clone(), (*rhs).0.clone());
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
+        })
+    }
+}
+
+/// Creates `needle IN (elements)`: true for the rows whose value is one of the `count` literals in
+/// `elements`. The scan looks each row up in a set built once from the literals, so the cost per
+/// row barely grows with the number of elements, unlike a chain of `vortex_ffi_expr_or` over
+/// equalities. The elements have to be non-null literals of one type, and the scan fails unless it
+/// is the type of `needle`, the nullability aside. Returns null for an empty list and for elements
+/// that are not such literals.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_expr_list_contains(
+    needle: *const FFI_VortexExpression,
+    elements: *const *const FFI_VortexExpression,
+    count: u64,
+    error: *mut *mut c_char,
+) -> *mut FFI_VortexExpression {
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            if needle.is_null() || elements.is_null() || count == 0 {
+                return Ok(std::ptr::null_mut());
+            }
+            let elements = std::slice::from_raw_parts(elements, count as usize);
+            let Some(scalars) = elements
+                .iter()
+                .map(|element| {
+                    let scalar = element.as_ref()?.0.as_opt::<Literal>()?;
+                    (!scalar.is_null()).then(|| scalar.clone())
+                })
+                .collect::<Option<Vec<Scalar>>>()
+            else {
+                return Ok(std::ptr::null_mut());
+            };
+            // `Scalar::list` panics on elements of different types.
+            let element_dtype = scalars[0].dtype().clone();
+            if scalars
+                .iter()
+                .any(|scalar| *scalar.dtype() != element_dtype)
+            {
+                return Ok(std::ptr::null_mut());
+            }
+            let list = lit(Scalar::list(
+                element_dtype,
+                scalars,
+                Nullability::NonNullable,
+            ));
+            let expr = list
+                .list_contains((*needle).0.clone())
+                .map_err(|e| e.to_string())?;
             Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
         })
     }

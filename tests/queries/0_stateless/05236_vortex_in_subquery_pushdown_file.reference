@@ -7,6 +7,6 @@ A NOT IN over the same subquery set, pushed down (it drops no whole split):
 An IN over a literal tuple, for comparison (its set needs no eager pass):
 3
 1	0	1
-A subquery set above the 64-element pushdown limit (left to ClickHouse):
-100
+A subquery set above the 2048-element pushdown limit (left to ClickHouse):
+2049
 0	1	0

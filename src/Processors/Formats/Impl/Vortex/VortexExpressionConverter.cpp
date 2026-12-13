@@ -14,6 +14,7 @@
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
 
@@ -27,9 +28,10 @@ namespace DB::Vortex
 namespace
 {
 
-/// A larger `IN` list becomes a chain of ORs that has to be evaluated against every statistics
-/// zone, which costs more than the pushdown saves.
-constexpr size_t MAX_PUSHED_DOWN_SET_SIZE = 64;
+/// An `IN` set becomes `list_contains`, which looks each row up in a set built once per scan, so the
+/// cost per row barely grows with the size of the set. It still grows a little, and with a larger set
+/// a scan that prunes nothing costs more than the reapplied filter alone.
+constexpr size_t MAX_PUSHED_DOWN_SET_SIZE = 2048;
 
 /// The scale a `DateTime64` header must have for its ticks to be the file's ticks. A coarser or
 /// finer scale would make the decoder rescale the values, and a comparison on the raw ticks would
@@ -110,6 +112,13 @@ FileType fileType(const ArrowIPC::ArrowType & type)
         case TypeKind::BinaryView: return FileType::Binary;
         default: return FileType::Other;
     }
+}
+
+/// `-0.0` in the type of a floating-point file column.
+VortexExpressionPtr makeNegativeZero(const ArrowIPC::ArrowType & file_type)
+{
+    const auto ptype = fileType(file_type) == FileType::Float ? FFI_VortexPrimitiveType::F32 : FFI_VortexPrimitiveType::F64;
+    return buildVortexExpression(vortex_ffi_expr_literal_float, ptype, -0.0);
 }
 
 /// The field of a top-level column, or null. The names are unique, `ArrowIPC::parseSchema` makes them so.
@@ -514,8 +523,7 @@ VortexExpressionPtr VortexExpressionConverter::makeFloatComparison(
     if (!literal_is_zero)
         return buildVortexExpression(vortex_ffi_expr_compare, op, column.expr.get(), literal.get());
 
-    const auto ptype = fileType(column.field->type) == FileType::Float ? FFI_VortexPrimitiveType::F32 : FFI_VortexPrimitiveType::F64;
-    VortexExpressionPtr negative_zero = buildVortexExpression(vortex_ffi_expr_literal_float, ptype, -0.0);
+    VortexExpressionPtr negative_zero = makeNegativeZero(column.field->type);
     if (!negative_zero)
         return nullptr;
 
@@ -845,7 +853,8 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
     auto built_set = future_set->get();
     if (!built_set)
         return nullptr;
-    if (built_set->getTotalRowCount() == 0 || built_set->getTotalRowCount() > MAX_PUSHED_DOWN_SET_SIZE)
+    const size_t set_size = built_set->getTotalRowCount();
+    if (set_size == 0 || set_size > MAX_PUSHED_DOWN_SET_SIZE)
         return nullptr;
 
     auto prepared_set = future_set->buildOrderedSetInplace(node.getContext());
@@ -875,7 +884,17 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
         return nullptr;
 
     const IColumn & elements = *set_elements.front();
-    VortexExpressionPtr result;
+    /// `literals` owns the elements of the list, `elements_of_list` points to them.
+    VectorWithMemoryTracking<VortexExpressionPtr> literals;
+    VectorWithMemoryTracking<const FFI_VortexExpression *> elements_of_list;
+    literals.reserve(set_size + 1);
+    elements_of_list.reserve(set_size + 1);
+    auto add_to_list = [&](VortexExpressionPtr literal)
+    {
+        elements_of_list.push_back(literal.get());
+        literals.push_back(std::move(literal));
+    };
+    bool has_float_zero = false;
     for (size_t i = 0, elements_size = elements.size(); i < elements_size; ++i)
     {
         const Field element = elements[i];
@@ -887,20 +906,28 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
         auto literal = makeLiteral(column->field->type, column->cmp_type, element, set_types.front(), &literal_is_float_zero);
         if (!literal)
             return nullptr;
-        /// Whether `-0.0` finds the key `0` depends on how the set hashes and compares its keys.
-        /// Matching both zeros keeps every row either way, but is exact neither way.
-        if (literal_is_float_zero && (negated || !allow_widening))
+        if (!literal_is_float_zero)
+        {
+            add_to_list(std::move(literal));
+            continue;
+        }
+        /// The list finds a floating-point value only by its bits, so a zero key, which is `+0.0`,
+        /// gets `-0.0` next to it, as in `makeFloatComparison`. Whether `-0.0` finds the key `0` in
+        /// `Set` depends on how the set hashes and compares its keys: matching both zeros keeps
+        /// every row either way, but is exact neither way.
+        if (negated || !allow_widening)
             return nullptr;
-        VortexExpressionPtr equals = literal_is_float_zero
-            ? makeFloatComparison(*column, FFI_VortexComparisonOperator::Eq, std::move(literal), true, allow_widening)
-            : buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get());
-        if (!equals)
+        if (has_float_zero)
+            continue;
+        has_float_zero = true;
+        auto negative_zero = makeNegativeZero(column->field->type);
+        if (!negative_zero)
             return nullptr;
-        if (result)
-            result = buildVortexExpression(vortex_ffi_expr_or, result.get(), equals.get());
-        else
-            result = std::move(equals);
+        add_to_list(std::move(literal));
+        add_to_list(std::move(negative_zero));
     }
+    VortexExpressionPtr result = buildVortexExpression(
+        vortex_ffi_expr_list_contains, column->expr.get(), elements_of_list.data(), elements_of_list.size());
     if (!result)
         return nullptr;
     if (negated)

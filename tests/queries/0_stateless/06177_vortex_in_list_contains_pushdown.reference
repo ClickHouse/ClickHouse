@@ -1,0 +1,18 @@
+UInt64 IN: 100	134650, same as without pushdown: 1
+UInt64 NOT IN: 299900	44999715350, same as without pushdown: 1
+Nullable(UInt64) IN: 67	90100, same as without pushdown: 1
+Nullable(UInt64) NOT IN: 199933	29999909900, same as without pushdown: 1
+String IN: 100	134650, same as without pushdown: 1
+Date32 IN: 100000	14899950000, same as without pushdown: 1
+DateTime64 IN: 100	134650, same as without pushdown: 1
+Float64 IN with a zero key, which matches -0.0 too: 102	134651, same as without pushdown: 1
+Float64 NOT IN with a zero key: 299898	44999715349, same as without pushdown: 1
+UInt64 IN: pushed 1, dropped 0, empty splits 1
+UInt64 NOT IN: pushed 1, dropped 0, empty splits 0
+Nullable(UInt64) IN: pushed 1, dropped 0, empty splits 1
+Nullable(UInt64) NOT IN: pushed 1, dropped 0, empty splits 0
+String IN: pushed 1, dropped 0, empty splits 1
+Date32 IN: pushed 1, dropped 0, empty splits 0
+DateTime64 IN: pushed 1, dropped 0, empty splits 1
+Float64 IN with a zero key, which matches -0.0 too: pushed 1, dropped 0, empty splits 1
+Float64 NOT IN with a zero key: pushed 0, dropped 1, empty splits 0
