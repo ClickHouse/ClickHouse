@@ -79,5 +79,28 @@ SELECT countIf(explain LIKE '%⋈ s[%') FROM (EXPLAIN PLAN
     SELECT count() FROM (SELECT k FROM (SELECT k, b AS a FROM t1) WHERE a = 1) AS s INNER JOIN t2 ON s.k = t2.k
     SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0);
 
+SELECT '-- a filter above a window keeps its conditions on the columns below, also over another filter';
+WITH
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, b, row_number() OVER (PARTITION BY k % 100 ORDER BY k) AS rn FROM t1) WHERE rn = 1 AND b = 1) AS s
+        INNER JOIN t2 ON s.k = t2.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS outer_alone,
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, b, row_number() OVER (PARTITION BY k % 100 ORDER BY k) AS rn FROM t1 WHERE k != 5) WHERE rn = 1 AND b = 1) AS s
+        INNER JOIN t2 ON s.k = t2.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
+SELECT outer_alone != '' AND stacked != '' AND toUInt64OrZero(stacked) <= toUInt64OrZero(outer_alone);
+SELECT countIf(explain LIKE '%⋈ s[%') FROM (EXPLAIN PLAN
+    SELECT count() FROM (SELECT k FROM (SELECT k, b, row_number() OVER (PARTITION BY k % 100 ORDER BY k) AS rn FROM t1 WHERE k != 5) WHERE rn = 1 AND b = 1) AS s
+    INNER JOIN t2 ON s.k = t2.k);
+
+SELECT '-- a filter above a window over a filter that prunes nothing at plan time leaves the rows unknown';
+WITH
+    (SELECT extract(explain, 's\\[([^\\]]+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, row_number() OVER (PARTITION BY k % 10 ORDER BY k) AS rn FROM t2) WHERE rn = 1) AS s
+        INNER JOIN t1 ON s.k = t1.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS outer_alone,
+    (SELECT extract(explain, 's\\[([^\\]]+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, row_number() OVER (PARTITION BY k % 10 ORDER BY k) AS rn FROM t2 WHERE k = k) WHERE rn = 1) AS s
+        INNER JOIN t1 ON s.k = t1.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
+SELECT outer_alone != '' AND outer_alone = stacked;
+
 DROP TABLE t1;
 DROP TABLE t2;

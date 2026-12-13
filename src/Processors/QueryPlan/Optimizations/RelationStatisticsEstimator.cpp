@@ -816,8 +816,9 @@ struct ReboundFilter
 };
 
 /// Rebinds `filter` from the output columns of `step` to its input columns and conjoins it with `conjunct`, if given.
-/// Returns false and changes nothing if `filter` reads a name that is not exactly one output column of `step`, or is `removed_column`.
-bool rebindToInputs(
+/// A name that is not exactly one output column of `step`, or is `removed_column`, is read from an input with an empty
+/// name, which no column can have, so a condition on it stays an unknown one.
+void rebindToInputs(
     ReboundFilter & filter, const IQueryPlanStep & step, const ActionsDAG & actions, const ActionsDAG::Node * conjunct,
     const String * removed_column)
 {
@@ -828,14 +829,20 @@ bool rebindToInputs(
     for (const auto * output : actions.getOutputs())
         outputs.emplace(output->result_name, output);
 
+    ActionsDAG::NodeRawConstPtrs bound_leaves;
     ActionsDAG::NodeRawConstPtrs sources;
     ActionsDAG::NodeRawConstPtrs to_copy;
     for (const auto * leaf : filter.leaves)
     {
-        if (header_names[leaf->result_name] != 1 || (removed_column && leaf->result_name == *removed_column))
-            return false;
+        const auto header_it = header_names.find(leaf->result_name);
+        if (header_it == header_names.end() || header_it->second != 1 || (removed_column && leaf->result_name == *removed_column))
+        {
+            filter.dag.replaceWithAlias(leaf, filter.dag.addInput({}, leaf->result_type));
+            continue;
+        }
         const auto it = outputs.find(leaf->result_name);
         const bool keeps_column = it == outputs.end() || it->second->type == ActionsDAG::ActionType::INPUT;
+        bound_leaves.push_back(leaf);
         sources.push_back(keeps_column ? nullptr : it->second);
         if (!keeps_column)
             to_copy.push_back(it->second);
@@ -843,7 +850,10 @@ bool rebindToInputs(
     if (conjunct)
         to_copy.push_back(conjunct);
     if (to_copy.empty())
-        return true;
+    {
+        filter.leaves = std::move(bound_leaves);
+        return;
+    }
 
     ActionsDAG::NodeMapping copies;
     auto copied = ActionsDAG::cloneSubDAG(to_copy, copies, /*remove_aliases=*/ true);
@@ -852,9 +862,9 @@ bool rebindToInputs(
     UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> leaf_by_name;
     for (const auto * leaf : leaves)
         leaf_by_name.emplace(leaf->result_name, leaf);
-    for (size_t i = 0; i < filter.leaves.size(); ++i)
+    for (size_t i = 0; i < bound_leaves.size(); ++i)
     {
-        const auto * leaf = filter.leaves[i];
+        const auto * leaf = bound_leaves[i];
         if (sources[i])
             filter.dag.replaceWithAlias(leaf, *copies.at(sources[i]));
         else if (auto [it, inserted] = leaf_by_name.emplace(leaf->result_name, leaf);
@@ -870,7 +880,6 @@ bool rebindToInputs(
         FunctionOverloadResolverPtr and_function = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
         filter.predicate = &filter.dag.addFunction(and_function, {copies.at(conjunct), filter.predicate}, {});
     }
-    return true;
 }
 
 /// The statistics of the subtree rooted at `node` under `filter`, the predicate of a `FilterStep` above it, which the
@@ -899,11 +908,9 @@ RelationStats estimateRelationStatsUnderFilter(
     auto rebind = [&](const ActionsDAG & actions, const ActionsDAG::Node * conjunct, const String * removed_column)
     {
         auto & rebound = rebound_filter ? *rebound_filter : new_rebound_filter.emplace(*filter);
-        if (rebindToInputs(rebound, *node.step, actions, conjunct, removed_column))
-        {
-            child_filter = rebound.predicate;
-            child_rebound_filter = &rebound;
-        }
+        rebindToInputs(rebound, *node.step, actions, conjunct, removed_column);
+        child_filter = rebound.predicate;
+        child_rebound_filter = &rebound;
     };
 
     if (const auto * filter_step = typeid_cast<const FilterStep *>(node.step.get()))

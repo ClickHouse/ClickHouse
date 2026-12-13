@@ -13,3 +13,8 @@
 -- the filtered input builds the hash table: stacked filters, and a filter above an expression
 1
 1
+-- a filter above a window keeps its conditions on the columns below, also over another filter
+1
+1
+-- a filter above a window over a filter that prunes nothing at plan time leaves the rows unknown
+1
