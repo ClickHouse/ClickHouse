@@ -534,6 +534,12 @@ protected:
             || (join.max_joined_block_bytes && bytes_added > join.max_joined_block_bytes);
     }
 
+    /// A non-empty output block takes no more rows than fit under the row cap, like `HashJoin`.
+    [[nodiscard]] bool rowsDoNotFit(size_t rows) const
+    {
+        return join.max_joined_block_rows && rows_added != 0 && rows_added + rows > join.max_joined_block_rows;
+    }
+
     /// Joins the probe row at `left_row` with the given right rows.
     void appendRightRowsForCurrentLeftRow(const StoredBlock & right_rows, size_t rows_right)
     {
@@ -722,10 +728,10 @@ public:
 
             for (; *right_block_it != join.right_blocks.end(); ++*right_block_it)
             {
-                if (outputBlockIsFull())
+                const auto & stored_block = **right_block_it;
+                if (outputBlockIsFull() || rowsDoNotFit(storedBlockRows(stored_block)))
                     break;
 
-                const auto & stored_block = **right_block_it;
                 if (!join.have_compressed)
                     appendRightRowsForCurrentLeftRow(stored_block, storedBlockRows(stored_block));
                 else
@@ -745,14 +751,22 @@ public:
                     if (outputBlockIsFull())
                         break;
 
-                    auto block_right = reader.value()->read();
-                    if (block_right.empty())
+                    if (!pending_spilled_block)
                     {
-                        reader.reset();
-                        break;
+                        auto block_right = reader.value()->read();
+                        if (block_right.empty())
+                        {
+                            reader.reset();
+                            break;
+                        }
+                        pending_spilled_block = std::move(block_right);
                     }
 
-                    appendRightRowsForCurrentLeftRow(StoredBlock(block_right.getColumns()), block_right.rows());
+                    if (rowsDoNotFit(pending_spilled_block->rows()))
+                        break;
+
+                    appendRightRowsForCurrentLeftRow(StoredBlock(pending_spilled_block->getColumns()), pending_spilled_block->rows());
+                    pending_spilled_block.reset();
                 }
             }
 
@@ -769,6 +783,8 @@ public:
 private:
     std::optional<ConstantJoin::StoredBlocks::const_iterator> right_block_it;
     std::optional<TemporaryBlockStreamReaderHolder> reader;
+    /// A block read from `reader` that did not fit into the previous output block.
+    std::optional<Block> pending_spilled_block;
 };
 
 /// The counterpart of `ConstantJoinUnmatchedLeftRowsResult` for the right side (`emit_unmatched_right_rows`):
