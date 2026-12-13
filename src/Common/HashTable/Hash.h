@@ -3,6 +3,7 @@
 #include <city.h>
 #include <base/StringViewHash.h>
 #include <Core/Types.h>
+#include <base/sanitizer_defs.h>
 #include <Core/UUID.h>
 #include <base/PackedStringRef.h>
 #include <base/types.h>
@@ -26,7 +27,7 @@
 /** Taken from MurmurHash. This is Murmur finalizer.
   * Faster than intHash32 when inserting into the hash table UInt64 -> UInt64, where the key is the visitor ID.
   */
-inline UInt64 intHash64(UInt64 x)
+inline UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW intHash64(UInt64 x)
 {
     x ^= x >> 33;
     x *= 0xff51afd7ed558ccdULL;
@@ -65,13 +66,13 @@ inline UInt64 intHash64(UInt64 x)
 inline UInt64 intHashCRC32(UInt64 x)
 {
 #ifdef __SSE4_2__
-    return _mm_crc32_u64(static_cast<uint64_t>(-1ULL), x);
+    return _mm_crc32_u64(~0ULL, x);
 #elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-    return __crc32cd(-1U, x);
+    return __crc32cd(~0U, x);
 #elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    return crc32_ppc(static_cast<uint64_t>(-1U), reinterpret_cast<const unsigned char *>(&x), sizeof(x));
+    return crc32_ppc(~0U, reinterpret_cast<const unsigned char *>(&x), sizeof(x));
 #elif defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    return s390x_crc32c(static_cast<uint64_t>(-1U), x);
+    return s390x_crc32c(~0U, x);
 #else
     /// On other platforms we do not have CRC32. NOTE This can be confusing.
     /// NOTE: consider using intHash32()
@@ -245,6 +246,23 @@ inline size_t DefaultHash64(T key)
 }
 
 
+/// Mixes the eight limbs of a 512-bit integer into 64 bits.
+/// The limbs are not folded with XOR, as the limbs of the narrower integers are: the number of limbs is even,
+/// so a number and its bitwise complement (`x` and `-x - 1`) fold to the same value, and then `uniq` and
+/// the other functions that count the hashes undercount a column that has both.
+/// The limbs are taken from the least significant one, whatever their order in memory is, so that the hash
+/// is the same on little-endian and big-endian machines: it goes into the states of aggregate functions
+/// and into the index files, which are read on another machine.
+template <typename T>
+requires (is_big_int_v<T> && sizeof(T) == 64)
+inline UInt64 hashLimbsOf512BitInteger(const T & key)
+{
+    UInt64 res = 0;
+    for (unsigned i = 0; i < T::_impl::item_count; ++i)
+        res = CityHash_v1_0_2::Hash128to64({res, key.items[T::_impl::little(i)]});
+    return res;
+}
+
 template <typename T>
 requires (sizeof(T) > sizeof(UInt64))
 inline size_t DefaultHash64(T key)
@@ -269,6 +287,10 @@ inline size_t DefaultHash64(T key)
             static_cast<UInt64>(key >> 64) ^
             static_cast<UInt64>(key >> 128) ^
             static_cast<UInt64>(key >> 256));
+    }
+    else if constexpr (is_big_int_v<T> && sizeof(T) == 64)
+    {
+        return hashLimbsOf512BitInteger(key);
     }
     UNREACHABLE();
 }
@@ -327,12 +349,14 @@ DEFINE_HASH(UInt32)
 DEFINE_HASH(UInt64)
 DEFINE_HASH(UInt128)
 DEFINE_HASH(UInt256)
+DEFINE_HASH(UInt512)
 DEFINE_HASH(Int8)
 DEFINE_HASH(Int16)
 DEFINE_HASH(Int32)
 DEFINE_HASH(Int64)
 DEFINE_HASH(Int128)
 DEFINE_HASH(Int256)
+DEFINE_HASH(Int512)
 DEFINE_HASH(BFloat16)
 DEFINE_HASH(Float32)
 DEFINE_HASH(Float64)
@@ -365,7 +389,7 @@ struct UInt128HashCRC32
 {
     size_t operator()(UInt128 x) const
     {
-        UInt64 crc = -1ULL;
+        UInt64 crc = ~0ULL;
         crc = _mm_crc32_u64(crc, x.items[0]);
         crc = _mm_crc32_u64(crc, x.items[1]);
         return crc;
@@ -378,7 +402,7 @@ struct UInt128HashCRC32
 {
     size_t operator()(UInt128 x) const
     {
-        UInt64 crc = -1ULL;
+        UInt64 crc = ~0ULL;
         crc = __crc32cd(static_cast<UInt32>(crc), x.items[0]);
         crc = __crc32cd(static_cast<UInt32>(crc), x.items[1]);
         return crc;
@@ -391,7 +415,7 @@ struct UInt128HashCRC32
 {
     size_t operator()(UInt128 x) const
     {
-        UInt64 crc = -1ULL;
+        UInt64 crc = ~0ULL;
         crc = s390x_crc32c(crc, x.items[UInt128::_impl::little(0)]);
         crc = s390x_crc32c(crc, x.items[UInt128::_impl::little(1)]);
         return crc;
@@ -425,13 +449,21 @@ struct UInt256Hash
     }
 };
 
+struct UInt512Hash
+{
+    size_t operator()(UInt512 x) const
+    {
+        return hashLimbsOf512BitInteger(x);
+    }
+};
+
 #ifdef __SSE4_2__
 
 struct UInt256HashCRC32
 {
     size_t operator()(UInt256 x) const
     {
-        UInt64 crc = -1ULL;
+        UInt64 crc = ~0ULL;
         crc = _mm_crc32_u64(crc, x.items[0]);
         crc = _mm_crc32_u64(crc, x.items[1]);
         crc = _mm_crc32_u64(crc, x.items[2]);
@@ -446,7 +478,7 @@ struct UInt256HashCRC32
 {
     size_t operator()(UInt256 x) const
     {
-        UInt64 crc = -1ULL;
+        UInt64 crc = ~0ULL;
         crc = __crc32cd(static_cast<UInt32>(crc), x.items[0]);
         crc = __crc32cd(static_cast<UInt32>(crc), x.items[1]);
         crc = __crc32cd(static_cast<UInt32>(crc), x.items[2]);
@@ -460,7 +492,7 @@ struct UInt256HashCRC32
 {
     size_t operator()(UInt256 x) const
     {
-        UInt64 crc = -1ULL;
+        UInt64 crc = ~0ULL;
         crc = s390x_crc32c(crc, x.items[UInt256::_impl::little(0)]);
         crc = s390x_crc32c(crc, x.items[UInt256::_impl::little(1)]);
         crc = s390x_crc32c(crc, x.items[UInt256::_impl::little(2)]);
@@ -480,6 +512,9 @@ struct DefaultHash<UInt128> : public UInt128Hash {};
 
 template <>
 struct DefaultHash<UInt256> : public UInt256Hash {};
+
+template <>
+struct DefaultHash<UInt512> : public UInt512Hash {};
 
 template <>
 struct DefaultHash<DB::UUID> : public UUIDHash {};
@@ -514,7 +549,7 @@ struct TrivialHash
   * But occasionally, it is faster, when written in a loop and loop is vectorized.
   */
 template <UInt64 salt>
-inline UInt32 intHash32(UInt64 key)
+inline UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW intHash32(UInt64 key)
 {
     key ^= salt;
 
@@ -542,6 +577,10 @@ struct IntHash32
         else if constexpr (is_big_int_v<T> && sizeof(T) == 32)
         {
             return intHash32<salt>(key.items[0] ^ key.items[1] ^ key.items[2] ^ key.items[3]);
+        }
+        else if constexpr (is_big_int_v<T> && sizeof(T) == 64)
+        {
+            return intHash32<salt>(hashLimbsOf512BitInteger(key));
         }
         else if constexpr (sizeof(T) <= sizeof(UInt64))
         {

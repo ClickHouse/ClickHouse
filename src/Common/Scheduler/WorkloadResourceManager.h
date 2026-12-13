@@ -16,6 +16,7 @@
 
 #include <boost/core/noncopyable.hpp>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <future>
@@ -47,6 +48,10 @@ namespace DB
  * that is the scheduler's single child, and every parentless workload is attached as a child of it.
  * This keeps the scheduler single-child while letting the otherwise-root workloads be scheduled with
  * fairness/priorities via the normal workload policy machinery.
+ * The implicit root node exists in every resource regardless of entities. Its settings come from the root
+ * workload entity, the WORKLOAD with the empty name (see IWorkloadEntityStorage.h). It is handled like any other
+ * workload, except that its node is the implicit root itself: creating or updating the entity sets the root node's
+ * settings in place, and dropping it resets them to defaults.
  * So every resource has its dedicated thread for processing of resource request and other events (see EventQueue).
  *
  * Here is an example of SQL and corresponding hierarchy of scheduler nodes:
@@ -174,6 +179,10 @@ private:
         const String & getName() const { return resource_name; }
         CostUnit getUnit() const { return unit; }
 
+        /// A dropped resource stays alive while classifiers reference it, but is not handed out to new requests
+        void markDropped() { dropped.store(true); }
+        [[nodiscard]] bool isDropped() const { return dropped.load(); }
+
         /// Hierarchy management
         void createNode(const NodeInfo & info);
         void deleteNode(const NodeInfo & info);
@@ -201,13 +210,21 @@ private:
             return it == node_for_workload.end() ? nullptr : it->second;
         }
 
+        /// Runs `task` in the scheduler thread and rethrows its exception in the caller. If the task modifies
+        /// the hierarchy, a failure would leave it half-modified, so the exception terminates the server instead.
         template <class Task>
-        void executeInSchedulerThread(Task && task)
+        void executeInSchedulerThread(Task && task, bool modifies_hierarchy = false)
         {
             std::promise<void> promise;
             auto future = promise.get_future();
             scheduler->event_queue.enqueue([&]
             {
+                if (modifies_hierarchy)
+                {
+                    task();
+                    promise.set_value();
+                    return;
+                }
                 try
                 {
                     task();
@@ -262,7 +279,7 @@ private:
             {
                 scheduler->attachChild(implicit_scheduler_node);
                 updateCurrentVersion();
-            });
+            }, /* modifies_hierarchy = */ true);
         }
 
         // Type-erasure for time-shared vs. space-shared resources
@@ -272,6 +289,7 @@ private:
         ASTPtr resource_entity;
         const String resource_name;
         const CostUnit unit;
+        std::atomic<bool> dropped{false};
         SchedulerNodePtr scheduler;
 
         // TODO(serxa): consider using resource_manager->mutex + scheduler thread for updates and mutex only for reading to avoid slow acquire/release of classifier
@@ -333,6 +351,9 @@ private:
             WorkloadSettings settings;
         };
         std::unordered_map<String, Attachment> attachments; // TSA_GUARDED_BY(mutex);
+
+        /// Returns nullptr if the resource is not attached or was dropped. Requires `mutex`.
+        [[nodiscard]] const Attachment * findAttachment(const String & resource_name) const;
     };
 
     void createOrUpdateWorkload(const String & workload_name, const ASTPtr & ast);

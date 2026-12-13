@@ -281,11 +281,11 @@ void MergeTreeIndexGranuleVectorSimilarity::deserializeBinary(ReadBuffer & istr,
 
     UInt64 dimensions = 0;
     readIntBinary(dimensions, istr);
+
     index = std::make_shared<USearchIndexWithSerialization>(dimensions, metric_kind, scalar_kind, usearch_hnsw_params);
-
     index->deserialize(istr);
-
     auto statistics = index->getStatistics();
+
     LOG_TRACE(logger, "Loaded vector similarity index: {}", statistics.toString());
 }
 
@@ -356,7 +356,7 @@ void checkVectorIsSane(
 }
 
 template <typename Column>
-void updateImpl(const ColumnArray * column_array, const ColumnArray::Offsets & column_array_offsets, USearchIndexWithSerializationPtr & index, size_t dimensions, [[maybe_unused]] unum::usearch::scalar_kind_t scalar_kind, size_t rows)
+void updateImpl(const ColumnArray * column_array, ColumnArray::OffsetsView column_array_offsets, USearchIndexWithSerializationPtr & index, size_t dimensions, [[maybe_unused]] unum::usearch::scalar_kind_t scalar_kind, size_t rows)
 {
     const auto & column_array_data = column_array->getData();
     const auto & column_array_data_float = typeid_cast<const Column &>(column_array_data);
@@ -386,7 +386,7 @@ void updateImpl(const ColumnArray * column_array, const ColumnArray::Offsets & c
         /// under sanitizers. Without this check, KILL QUERY or cancelling a merge cannot stop the index building.
         CurrentThread::checkIfNotCancelled();
 
-        const typename Column::ValueType & value = column_array_data_float_data[column_array_offsets[row - 1]];
+        const typename Column::ValueType & value = column_array_data_float_data[column_array_offsets[static_cast<ssize_t>(row) - 1]];
 
         checkVectorIsSane(&value, dimensions, scalar_kind, ErrorCodes::INCORRECT_DATA, "indexed vector");
 
@@ -623,6 +623,14 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
     /// only needed when later postfiltering or rescoring can discard ANN candidates; exact
     /// in-traversal search must keep the SQL LIMIT.
     const bool has_exact_row_filter = filter != nullptr;
+
+    /// An index holds at most UInt32 max entries.
+    if (parameters->limit > std::numeric_limits<UInt32>::max())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The LIMIT of a vector search ({}) exceeds the maximum number of entries in a vector similarity index ({}). "
+            "Use a smaller LIMIT, or a lower 'max_limit_for_vector_search_queries' so that the query does not use the index",
+            parameters->limit, std::numeric_limits<UInt32>::max());
+
     size_t limit = parameters->limit;
     if (!has_exact_row_filter && (parameters->additional_filters_present || is_rescoring))
     {
@@ -665,6 +673,8 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
     const size_t effective_result_limit = use_exact_filtered_search
         ? std::min<size_t>(parameters->limit, static_cast<size_t>(*accepted_rows))
         : limit;
+    const size_t max_neighbours = index->size();
+    /// Values above the index size cannot change the result, they would only size the candidate buffers of the search.
     /// `filtered_search(..., exact=true)` computes distances only for rows accepted by the remapped
     /// row_bitmap predicate. This keeps the exact route semantically equivalent to prefilter while
     /// reusing the vector index granule and avoiding the slower generic prefilter read path.
@@ -676,7 +686,9 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
               USearchIndex::any_thread(),
               /*exact=*/ true,
               expansion_search)
-        : index->search(parameters->reference_vector.data(), effective_result_limit, USearchIndex::any_thread(), false, expansion_search);
+        : index->search(parameters->reference_vector.data(), std::min(effective_result_limit, max_neighbours), 
+                        USearchIndex::any_thread(), false, std::min(expansion_search, max_neighbours));
+
     if (!search_result)
         throw Exception(
             ErrorCodes::INCORRECT_DATA, "Could not search in vector similarity index. Error: {}", search_result.error.release());
@@ -762,7 +774,7 @@ MergeTreeIndexPtr vectorSimilarityIndexCreator(StorageMetadataPtr metadata_snaps
     return std::make_shared<MergeTreeIndexVectorSimilarity>(std::move(metadata_snapshot), index, dimensions, metric_kind, scalar_kind, usearch_hnsw_params);
 }
 
-void vectorSimilarityIndexValidator(const IndexDescription & index, bool /* attach */, const MergeTreeSettings & /*settings*/)
+void vectorSimilarityIndexValidator(const IndexDescription & index, bool /*is_stored_definition*/, const MergeTreeSettings & /*settings*/)
 {
     FieldVector args = getFieldsFromIndexArgumentsAST(index.arguments);
     const bool has_three_args = (args.size() == 3);

@@ -75,6 +75,8 @@ It is safe to truncate or drop this table at any time.
 - `certificate_issuer` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — Issuer of the TLS client certificate. Empty if no certificate was presented.
 - `certificate_not_before` ([Nullable(DateTime64(0, 'UTC'))](/reference/data-types/nullable)) — Time from which the TLS client certificate is valid. NULL if no certificate was presented.
 - `certificate_not_after` ([Nullable(DateTime64(0, 'UTC'))](/reference/data-types/nullable)) — Time after which the TLS client certificate expires. NULL if no certificate was presented.
+- `tls_sni` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. It shows which host name the client used to address the server. Empty if the connection was not secure or the client sent no SNI.
+- `http_host` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — HTTP header `Host` of the HTTP request that logged in. It shows which host name (and, possibly, port) the client used to address the server. Empty if the login was not over HTTP.
 
 ## Example {#example}
 
