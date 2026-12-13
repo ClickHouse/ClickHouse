@@ -34,7 +34,6 @@
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/ProfileEvents.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/Stopwatch.h>
 
@@ -46,21 +45,12 @@
 #include <thread>
 #include <vector>
 
-namespace ProfileEvents
-{
-    extern const Event KeeperLogStoreAppend;
-    extern const Event KeeperSnapshotCreations;
-    extern const Event KeeperSnapshotWriteMicroseconds;
-}
-
 namespace DB::CoordinationSetting
 {
+    extern const CoordinationSettingsUInt64 min_request_size_for_cache;
     extern const CoordinationSettingsInt64 snapshot_zstd_compression_level;
     extern const CoordinationSettingsUInt64 write_snapshot_version;
     extern const CoordinationSettingsUInt64 write_log_entry_version;
-    extern const CoordinationSettingsUInt64 max_request_queue_bytes_size;
-    extern const CoordinationSettingsUInt64 max_response_queue_bytes_size;
-    extern const CoordinationSettingsMilliseconds operation_timeout_ms;
 }
 
 namespace DB::ErrorCodes
@@ -735,34 +725,6 @@ TEST_P(CoordinationTest, TestSummingRaft1)
     s1.launcher.shutdown(5);
 }
 
-TEST_P(CoordinationTest, TestFlushAndShutDownLogStoreWithRunningLeader)
-{
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    this->setStateFileDirectory(".");
-
-    SummingRaftServer s1(1, "localhost", 0, this->keeper_context);
-    SCOPE_EXIT(if (std::filesystem::exists("./state")) std::filesystem::remove("./state"););
-    ASSERT_EQ(s1.raft_instance->get_leader(), 1);
-
-    auto ret = s1.raft_instance->append_entries({getBuffer(143)});
-    ASSERT_TRUE(ret->get_accepted());
-    ASSERT_EQ(ret->get_result_code(), nuraft::cmd_result_code::OK);
-    for (size_t i = 0; i < 100 && s1.state_machine->getValue() != 143; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    ASSERT_EQ(s1.state_machine->getValue(), 143);
-
-    /// The leader is still running, so NuRaft handles the completion of the final flush on the append completion thread
-    /// and reads the log store there.
-    std::promise<void> shut_down;
-    std::thread shutdown_thread([&] { s1.state_manager->flushAndShutDownLogStore(); shut_down.set_value(); });
-    ASSERT_EQ(shut_down.get_future().wait_for(std::chrono::seconds(60)), std::future_status::ready)
-        << "flushAndShutDownLogStore deadlocked with the append completion thread";
-    shutdown_thread.join();
-
-    s1.launcher.shutdown(5);
-}
-
 static void testLogAndStateMachine(
     DB::CoordinationSettingsPtr settings,
     uint64_t total_logs,
@@ -941,26 +903,6 @@ TEST_P(CoordinationTestWithCompression, TestStateMachineAndLogStore)
     }
 }
 
-TEST_P(CoordinationTestWithCompression, TestPhaseProfileEvents)
-{
-    using namespace DB;
-
-    const auto log_store_appends_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogStoreAppend];
-    const auto snapshot_write_us_before = ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotWriteMicroseconds];
-    const auto snapshot_creations_before = ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotCreations];
-
-    CoordinationSettingsPtr settings = std::make_shared<CoordinationSettings>();
-    (*settings)[DB::CoordinationSetting::snapshot_distance] = 10;
-    (*settings)[DB::CoordinationSetting::reserved_log_items] = 10;
-    (*settings)[DB::CoordinationSetting::rotate_log_storage_interval] = 10;
-    testLogAndStateMachine(settings, 15, GetParam());
-
-    /// Only the count is checked for appends: the time is truncated to whole microseconds on each call, and an append can take less than that.
-    EXPECT_GT(ProfileEvents::global_counters[ProfileEvents::KeeperLogStoreAppend], log_store_appends_before);
-    EXPECT_GT(ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotWriteMicroseconds], snapshot_write_us_before);
-    EXPECT_GT(ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotCreations], snapshot_creations_before);
-}
-
 TEST_P(CoordinationTest, TestEphemeralNodeRemove)
 {
     using namespace Coordination;
@@ -1018,7 +960,8 @@ TEST_P(CoordinationTest, TestRequestBatchLogEntry)
     auto & storage = state_machine->getStorageUnsafe();
     ASSERT_TRUE(this->keeper_context->digestEnabled());
 
-    /// Each request gets a distinct xid, like real client requests.
+    /// Each request gets a distinct xid, like real client requests. (The parsed batch cache is
+    /// keyed by the session id and xid of the first request in the entry.)
     int64_t next_xid = 1;
     const auto make_request = [&](int64_t session_id, ZooKeeperRequestPtr request)
     {
@@ -1239,10 +1182,10 @@ TEST_P(CoordinationTest, TestRequestBatchLogEntry)
 
     /// 3. A batch owned by another server's dispatcher: the state is applied but no responses are
     ///    produced for its requests. Watch notifications are still delivered, because the watching
-    ///    session may be local.
+    ///    session may be local. The first request is big enough for the parsed batch cache.
     {
         SCOPED_TRACE("3. Batch owned by another server's dispatcher");
-        const size_t big_data_size = 100 * 1024;
+        const size_t big_data_size = 2 * this->keeper_context->getCoordinationSettings()[CoordinationSetting::min_request_size_for_cache];
         std::vector<KeeperRequestForSession> requests_3;
         requests_3.push_back(make_create(1, "/c", std::string(big_data_size, 'c')));
         /// Triggers session 2's watch from batch 1.
@@ -1359,158 +1302,6 @@ TEST_P(CoordinationTest, TestRequestBatchLogEntry)
             EXPECT_EQ(close.session_id, 2);
             EXPECT_EQ(close.response->xid, CLOSE_XID);
             EXPECT_NE(dynamic_cast<const ZooKeeperCloseResponse *>(close.response.get()), nullptr);
-        }
-    }
-}
-
-/// Two log entries whose first requests have the same session id and xid (a client may reuse an
-/// xid) are each preprocessed and committed from their own bytes, on the leader and on a follower.
-TEST_P(CoordinationTest, TestParsedBatchCacheIsPerLogEntry)
-{
-    using namespace Coordination;
-    using namespace DB;
-
-    ChangelogDirTest snapshots("./snapshots");
-
-    for (const uint64_t log_entry_version : {0, 1})
-    {
-        SCOPED_TRACE(fmt::format("write_log_entry_version {}", log_entry_version));
-
-        const auto make_state_machine = [&](std::vector<KeeperResponseForSession> & responses_out, SnapshotsQueue & queue)
-        {
-            auto context = this->makeKeeperContext();
-            EXPECT_TRUE(context->digestEnabled());
-            context->setSnapshotDisk(std::make_shared<DiskLocal>("SnapshotDisk", "./snapshots"));
-            auto state_machine = std::make_shared<KeeperStateMachine>(
-                [&responses_out](KeeperResponseForSession response) { responses_out.push_back(std::move(response)); },
-                queue,
-                context,
-                nullptr);
-            state_machine->init();
-            return state_machine;
-        };
-
-        SnapshotsQueue snapshots_queue{1};
-        std::vector<KeeperResponseForSession> responses;
-        auto leader = make_state_machine(responses, snapshots_queue);
-        auto & storage = leader->getStorageUnsafe();
-
-        SnapshotsQueue follower_snapshots_queue{1};
-        std::vector<KeeperResponseForSession> follower_responses;
-        auto follower = make_state_machine(follower_responses, follower_snapshots_queue);
-        auto & follower_storage = follower->getStorageUnsafe();
-
-        const size_t big = 100 * 1024;
-
-        const auto make_create_entry = [&](const std::string & path, const std::string & data, int64_t xid)
-        {
-            auto request = std::make_shared<ZooKeeperCreateRequest>();
-            request->path = path;
-            request->data = data;
-            request->xid = xid;
-            KeeperRequestBatch batch;
-            batch.requests.push_back(KeeperRequestForSession{.session_id = 1, .request = request});
-            auto buffers = KeeperStateMachine::serializeRequestBatch(batch, log_entry_version);
-            EXPECT_EQ(buffers.size(), 1);
-            return nuraft::cs_new<nuraft::log_entry>(1, buffers.at(0));
-        };
-
-        /// As the PreAppendLogLeader branch of `KeeperServer::callbackFunc`.
-        const auto leader_pre_append = [&](const LogEntryPtr & entry)
-        {
-            KeeperStateMachine::ZooKeeperLogSerializationVersion version{};
-            size_t patched_fields_offset = 0;
-            auto batch = leader->parseRequestBatch(entry->get_buf(), /*final=*/false, &version, &patched_fields_offset);
-            batch->first_zxid = leader->getNextZxid();
-            auto digest = leader->preprocessBatch(*batch, /*lock_mutex=*/true);
-            ASSERT_TRUE(digest.has_value());
-            batch->digest = *digest;
-            batch->committed_log_idx = static_cast<int64_t>(leader->last_commit_index());
-            KeeperStateMachine::patchSerializedRequestBatch(entry->get_buf(), version, patched_fields_offset, *batch);
-        };
-
-        /// As NuRaft calls the state machine.
-        const auto pre_commit = [](KeeperStateMachine & state_machine, uint64_t log_idx, const LogEntryPtr & entry)
-        {
-            auto data = entry->get_buf_ptr();
-            data->pos(0);
-            state_machine.pre_commit_ext(nuraft::state_machine::ext_op_params(log_idx, data, entry));
-        };
-        const auto commit = [](KeeperStateMachine & state_machine, uint64_t log_idx, const LogEntryPtr & entry)
-        {
-            auto data = entry->get_buf_ptr();
-            data->pos(0);
-            state_machine.commit_ext(nuraft::state_machine::ext_op_params(log_idx, data, entry));
-        };
-        const auto rollback = [](KeeperStateMachine & state_machine, uint64_t log_idx, const LogEntryPtr & entry)
-        {
-            auto data = entry->get_buf_ptr();
-            data->pos(0);
-            state_machine.rollback_ext(nuraft::state_machine::ext_op_params(log_idx, data, entry));
-        };
-
-        const std::string data_a(big, 'a');
-        const std::string data_b(big, 'b');
-        auto entry_1 = make_create_entry("/a", data_a, 7);
-        auto entry_2 = make_create_entry("/b", data_b, 7);
-
-        {
-            SCOPED_TRACE("Leader: both entries in flight");
-            leader_pre_append(entry_1);
-            pre_commit(*leader, 1, entry_1);
-            EXPECT_NE(entry_1->user_data, nullptr);
-
-            leader_pre_append(entry_2);
-            pre_commit(*leader, 2, entry_2);
-            EXPECT_NE(entry_2->user_data, nullptr);
-            EXPECT_NE(entry_2->user_data, entry_1->user_data);
-
-            commit(*leader, 1, entry_1);
-            EXPECT_EQ(entry_1->user_data, nullptr);
-            commit(*leader, 2, entry_2);
-            EXPECT_EQ(entry_2->user_data, nullptr);
-
-            EXPECT_EQ(committedNodeData(storage, "/a"), data_a);
-            EXPECT_EQ(committedNodeData(storage, "/b"), data_b);
-            ASSERT_EQ(responses.size(), 2);
-            EXPECT_EQ(responses[0].response->error, Error::ZOK);
-            EXPECT_EQ(responses[1].response->error, Error::ZOK);
-        }
-
-        {
-            SCOPED_TRACE("Follower: the first entry is committed before the second is pre-committed");
-            auto follower_entry_1 = nuraft::cs_new<nuraft::log_entry>(1, nuraft::buffer::clone(entry_1->get_buf()));
-            auto follower_entry_2 = nuraft::cs_new<nuraft::log_entry>(1, nuraft::buffer::clone(entry_2->get_buf()));
-            pre_commit(*follower, 1, follower_entry_1);
-            commit(*follower, 1, follower_entry_1);
-            pre_commit(*follower, 2, follower_entry_2);
-            commit(*follower, 2, follower_entry_2);
-            EXPECT_EQ(committedNodeData(follower_storage, "/b"), data_b);
-            EXPECT_EQ(follower->getNodesDigest().value, leader->getNodesDigest().value);
-        }
-
-        {
-            SCOPED_TRACE("A small entry keeps its parsed batch too");
-            auto small_entry = make_create_entry("/small", "small", 8);
-            leader_pre_append(small_entry);
-            pre_commit(*leader, 3, small_entry);
-            EXPECT_NE(small_entry->user_data, nullptr);
-            commit(*leader, 3, small_entry);
-            EXPECT_EQ(small_entry->user_data, nullptr);
-            EXPECT_EQ(committedNodeData(storage, "/small"), "small");
-        }
-
-        {
-            SCOPED_TRACE("Rollback drops the parsed batch");
-            const int64_t next_zxid = leader->getNextZxid();
-            auto entry_3 = make_create_entry("/c", std::string(big, 'c'), 7);
-            leader_pre_append(entry_3);
-            pre_commit(*leader, 4, entry_3);
-            EXPECT_NE(entry_3->user_data, nullptr);
-            rollback(*leader, 4, entry_3);
-            EXPECT_EQ(entry_3->user_data, nullptr);
-            EXPECT_EQ(uncommittedNodeData(storage, "/c"), "<NO NODE>");
-            EXPECT_EQ(leader->getNextZxid(), next_zxid);
         }
     }
 }
@@ -2240,26 +2031,6 @@ TEST(KeeperMemorySoftLimitAdmission, MultiClassifiedBySumOfDataSizes)
     })));
 }
 
-TEST(KeeperMemorySoftLimitAdmission, MultiWithRemoveFirst)
-{
-    /// The running delta goes below zero after a leading Remove; it must stay a signed value
-    /// rather than wrap around as an unsigned one.
-    ASSERT_FALSE(DB::checkIfRequestIncreaseMem(makeMultiRequest({
-        makeRemoveRequest("/a"),
-    })));
-
-    ASSERT_FALSE(DB::checkIfRequestIncreaseMem(makeMultiRequest({
-        makeRemoveRequest("/some/long/path/to/remove"),
-        makeSetRequest("/b", "x"),
-    })));
-
-    ASSERT_TRUE(DB::checkIfRequestIncreaseMem(makeMultiRequest({
-        makeRemoveRequest("/a"),
-        makeCreateRequest("/b", "data that is larger than the remove request"),
-        makeSetRequest("/c", "more data"),
-    })));
-}
-
 TEST(KeeperOverDispatcherMulti, CallbackPromotesFailedMultiAggregateError)
 {
     using namespace Coordination;
@@ -2394,8 +2165,6 @@ public:
     {
         return dispatcher.in_flight_batches[batch_idx % dispatcher.in_flight_batches.size()].late_reads.add(read);
     }
-
-    static size_t responsesQueueSize(const KeeperRequestDispatcher & dispatcher) { return dispatcher.responses_queue.size(); }
 };
 
 class KeeperRequestDispatcherOldTestAccessor
@@ -2498,7 +2267,7 @@ struct DispatcherFixture
         };
     }
 
-    explicit DispatcherFixture(std::shared_ptr<DB::CoordinationSettings> settings = nullptr)
+    DispatcherFixture()
     {
         std::string xml = R"(<clickhouse><keeper_server>
             <server_id>1</server_id>
@@ -2510,7 +2279,7 @@ struct DispatcherFixture
         std::stringstream stream(xml); // NOLINT(readability-isolate-declaration)
         config = new Poco::Util::XMLConfiguration(stream);
 
-        keeper_context = ::makeKeeperContext(false, std::move(settings));
+        keeper_context = ::makeKeeperContext(false, nullptr);
         keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir.path));
         keeper_context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", dir.path));
         keeper_context->setStateFileDisk(std::make_shared<DB::DiskLocal>("StateFile", dir.path));
@@ -3197,80 +2966,6 @@ TEST(KeeperDispatcher, FourLetterCommandsDrainBeforeShutdown)
     ASSERT_EQ(commands_drained.wait_for(std::chrono::seconds(1)), std::future_status::ready)
         << "finishing a four-letter command did not unblock shutdown";
     commands_drained.get();
-}
-
-/// shutdownRequests has stopped the response thread, so a response that does not fit into the
-/// response queue must not wait operation_timeout_ms for space that nothing frees.
-TEST(KeeperDispatcher, FullResponseQueueAfterShutdownDoesNotWait)
-{
-    auto settings = std::make_shared<DB::CoordinationSettings>();
-    /// One queued response uses up the byte budget, so the next one does not fit.
-    (*settings)[DB::CoordinationSetting::max_response_queue_bytes_size] = 0;
-    DispatcherFixture fixture(settings);
-    auto & dispatcher = *fixture.dispatcher;
-    const UInt64 operation_timeout_ms = (*settings)[DB::CoordinationSetting::operation_timeout_ms].totalMilliseconds();
-
-    auto make_response = [](int32_t xid)
-    {
-        auto response = std::make_shared<Coordination::ZooKeeperGetResponse>();
-        response->xid = xid;
-        return DB::KeeperResponseForSession{/*session_id=*/ 1, response};
-    };
-
-    dispatcher.shutdownRequests();
-
-    dispatcher.onResponse(make_response(1));
-    ASSERT_EQ(RequestDispatcherAccessor::responsesQueueSize(dispatcher), 1u);
-
-    Stopwatch watch;
-    dispatcher.onResponse(make_response(2));
-    const auto elapsed_ms = watch.elapsedMilliseconds();
-
-    EXPECT_EQ(RequestDispatcherAccessor::responsesQueueSize(dispatcher), 1u) << "the second response fit into the queue";
-    EXPECT_LT(elapsed_ms, operation_timeout_ms / 2) << "onResponse waited for queue space after shutdown started";
-
-    dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
-}
-
-/// A caller already waiting for request queue space must give up once shutdown is called, because
-/// shutdownRequests joins the only thread that pops the queue.
-TEST(KeeperDispatcher, FullRequestQueueWaiterGivesUpOnShutdown)
-{
-    auto settings = std::make_shared<DB::CoordinationSettings>();
-    /// One queued request uses up the byte budget, so the next one has to wait.
-    (*settings)[DB::CoordinationSetting::max_request_queue_bytes_size] = 0;
-    DispatcherFixture fixture(settings);
-    auto & dispatcher = *fixture.dispatcher;
-    const UInt64 operation_timeout_ms = (*settings)[DB::CoordinationSetting::operation_timeout_ms].totalMilliseconds();
-
-    ASSERT_TRUE(dispatcher.putRequest(makeWriteRequest(1, 1, "/a").request, /*session_id=*/ 1, /*use_xid_64=*/ false));
-
-    std::thread shutdown_caller(
-        [&]
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(notify_after_ms));
-            fixture.keeper_context->setShutdownCalled();
-        });
-
-    Stopwatch watch;
-    bool accepted = true;
-    try
-    {
-        accepted = dispatcher.putRequest(makeWriteRequest(1, 2, "/b").request, /*session_id=*/ 1, /*use_xid_64=*/ false);
-    }
-    catch (const DB::Exception & e)
-    {
-        ADD_FAILURE() << "putRequest kept waiting for queue space after shutdown was called: " << e.message();
-    }
-    const auto elapsed_ms = watch.elapsedMilliseconds();
-    shutdown_caller.join();
-
-    EXPECT_FALSE(accepted);
-    /// The entry check cannot answer: the flag is set notify_after_ms after the call started waiting.
-    EXPECT_GE(elapsed_ms, static_cast<UInt64>(notify_after_ms) / 2);
-    EXPECT_LT(elapsed_ms, operation_timeout_ms / 2);
-
-    dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
 }
 
 #endif

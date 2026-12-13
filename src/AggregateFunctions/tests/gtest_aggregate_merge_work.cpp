@@ -55,15 +55,15 @@ void checkWork(
 
 TEST(AggregateMergeWork, WrappersWithSameStateRepresentation)
 {
-    const auto value_type = DB::make_intrusive<DataTypeUInt64>();
-    const auto condition_type = DB::make_intrusive<DataTypeUInt8>();
+    const auto value_type = std::make_shared<DataTypeUInt64>();
+    const auto condition_type = std::make_shared<DataTypeUInt8>();
     const auto state = getFunction("uniqExactState", {value_type});
     const std::vector<std::pair<String, DataTypes>> cases{
         {"uniqExactIf", {value_type, condition_type}},
-        {"uniqExactArray", {DB::make_intrusive<DataTypeArray>(value_type)}},
+        {"uniqExactArray", {std::make_shared<DataTypeArray>(value_type)}},
         {"uniqExactState", {value_type}},
         {"uniqExactMerge", {state->getResultType()}},
-        {"uniqExactArrayIfState", {DB::make_intrusive<DataTypeArray>(value_type), condition_type}},
+        {"uniqExactArrayIfState", {std::make_shared<DataTypeArray>(value_type), condition_type}},
     };
     const bool parallelizable = getFunction("uniqExact", {value_type})->isAbleToParallelizeMerge();
     for (const auto & [name, arguments] : cases)
@@ -82,7 +82,7 @@ TEST(AggregateMergeWork, OrFillKeepsNestedMergeHooks)
 {
     /// `-OrNull` and `-OrDefault` keep a flag after the nested state, so they populate their own states. They report
     /// the nested function's merge work, preparation requirement and parallel merge.
-    const auto value_type = DB::make_intrusive<DataTypeUInt64>();
+    const auto value_type = std::make_shared<DataTypeUInt64>();
     const bool parallelizable = getFunction("uniqExact", {value_type})->isAbleToParallelizeMerge();
     for (const auto * name : {"uniqExactOrNull", "uniqExactOrDefault"})
     {
@@ -96,18 +96,18 @@ TEST(AggregateMergeWork, OrFillKeepsNestedMergeHooks)
 
 TEST(AggregateMergeWork, VariadicAndTupleArguments)
 {
-    const auto type = DB::make_intrusive<DataTypeUInt64>();
+    const auto type = std::make_shared<DataTypeUInt64>();
     const auto variadic = getFunction("uniqExact", {type, type});
     checkWork(*variadic, *variadic, {values(), values()}, 3);
-    const auto tuple = getFunction("uniqExact", {DB::make_intrusive<DataTypeTuple>(DataTypes{type, type})});
+    const auto tuple = getFunction("uniqExact", {std::make_shared<DataTypeTuple>(DataTypes{type, type})});
     checkWork(*tuple, *tuple, {ColumnTuple::create(Columns{values(), values()})}, 3);
 }
 
 TEST(AggregateMergeWork, TupleCombinatorStateOffsets)
 {
-    const auto type = DB::make_intrusive<DataTypeUInt64>();
-    const auto nullable_type = DB::make_intrusive<DataTypeNullable>(type);
-    const auto tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{type, nullable_type});
+    const auto type = std::make_shared<DataTypeUInt64>();
+    const auto nullable_type = std::make_shared<DataTypeNullable>(type);
+    const auto tuple_type = std::make_shared<DataTypeTuple>(DataTypes{type, nullable_type});
     auto nullable = nullable_type->createColumn();
     nullable->insert(UInt64{1});
     nullable->insertDefault();
@@ -126,8 +126,8 @@ TEST(AggregateMergeWork, TupleCombinatorStateOffsets)
 
 TEST(AggregateMergeWork, NullableStateOffsets)
 {
-    const auto type = DB::make_intrusive<DataTypeUInt64>();
-    const auto nullable_type = DB::make_intrusive<DataTypeNullable>(type);
+    const auto type = std::make_shared<DataTypeUInt64>();
+    const auto nullable_type = std::make_shared<DataTypeNullable>(type);
     auto column = nullable_type->createColumn();
     for (UInt64 value : {1, 2, 2, 3})
         column->insert(value);
@@ -144,16 +144,16 @@ TEST(AggregateMergeWork, NullableStateOffsets)
 
 TEST(AggregateMergeWork, FunctionsWithoutWorkEstimates)
 {
-    const auto type = DB::make_intrusive<DataTypeUInt64>();
-    const auto function = getFunction("uniqIf", {type, DB::make_intrusive<DataTypeUInt8>()});
+    const auto type = std::make_shared<DataTypeUInt64>();
+    const auto function = getFunction("uniqIf", {type, std::make_shared<DataTypeUInt8>()});
     checkWork(*function, function->getBaseAggregateFunctionWithSameStateRepresentation(), {values()}, 0, false);
 }
 
 TEST(AggregateMergeWork, RetainedStateCostThroughWrappers)
 {
-    const auto type = DB::make_intrusive<DataTypeUInt64>();
-    const auto nullable_type = DB::make_intrusive<DataTypeNullable>(type);
-    const auto condition_type = DB::make_intrusive<DataTypeUInt8>();
+    const auto type = std::make_shared<DataTypeUInt64>();
+    const auto nullable_type = std::make_shared<DataTypeNullable>(type);
+    const auto condition_type = std::make_shared<DataTypeUInt8>();
     const size_t bytes = getFunction("uniqExact", {type})->getStateBytesPerDistinctInput();
     ASSERT_GT(bytes, 0);
 
@@ -165,10 +165,10 @@ TEST(AggregateMergeWork, RetainedStateCostThroughWrappers)
     EXPECT_EQ(getFunction("uniqExactOrDefault", {type})->getStateBytesPerDistinctInput(), bytes);
     EXPECT_EQ(getFunction("uniqExact", {nullable_type})->getStateBytesPerDistinctInput(), bytes);
     EXPECT_EQ(
-        getFunction("uniqExactTuple", {DB::make_intrusive<DataTypeTuple>(DataTypes{type, type})})->getStateBytesPerDistinctInput(),
+        getFunction("uniqExactTuple", {std::make_shared<DataTypeTuple>(DataTypes{type, type})})->getStateBytesPerDistinctInput(),
         2 * bytes);
 
     /// An array argument adds several values per row, which a distinct array does not bound.
-    EXPECT_EQ(getFunction("uniqExactArray", {DB::make_intrusive<DataTypeArray>(type)})->getStateBytesPerDistinctInput(), 0);
+    EXPECT_EQ(getFunction("uniqExactArray", {std::make_shared<DataTypeArray>(type)})->getStateBytesPerDistinctInput(), 0);
     EXPECT_EQ(getFunction("uniqIf", {type, condition_type})->getStateBytesPerDistinctInput(), 0);
 }

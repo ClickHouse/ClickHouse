@@ -63,7 +63,7 @@ public:
         String variable_name = assert_cast<const ColumnConst &>(*arguments[0].column).getValue<String>();
         auto variable = global_variable_map.find(Poco::toLower(variable_name));
         if (variable == global_variable_map.end())
-            return make_intrusive<DataTypeInt32>();
+            return std::make_shared<DataTypeInt32>();
         return variable->second.type;
     }
 
@@ -86,12 +86,12 @@ private:
     };
     UnorderedMapWithMemoryTracking<String, TypeAndValue> global_variable_map =
     {
-        {"max_allowed_packet", {make_intrusive<DataTypeInt32>(), 67108864}},
-        {"version", {make_intrusive<DataTypeString>(), "5.7.30"}},
-        {"version_comment", {make_intrusive<DataTypeString>(), ""}},
-        {"transaction_isolation", {make_intrusive<DataTypeString>(), "READ-UNCOMMITTED"}},
-        {"session_track_system_variables", {make_intrusive<DataTypeString>(), ""}},
-        {"sql_mode", {make_intrusive<DataTypeString>(), "ALLOW_INVALID_DATES,ANSI_QUOTES,IGNORE_SPACE,NO_AUTO_VALUE_ON_ZERO,NO_DIR_IN_CREATE,ONLY_FULL_GROUP_BY,PAD_CHAR_TO_FULL_LENGTH,PIPES_AS_CONCAT,REAL_AS_FLOAT"}},
+        {"max_allowed_packet", {std::make_shared<DataTypeInt32>(), 67108864}},
+        {"version", {std::make_shared<DataTypeString>(), "5.7.30"}},
+        {"version_comment", {std::make_shared<DataTypeString>(), ""}},
+        {"transaction_isolation", {std::make_shared<DataTypeString>(), "READ-UNCOMMITTED"}},
+        {"session_track_system_variables", {std::make_shared<DataTypeString>(), ""}},
+        {"sql_mode", {std::make_shared<DataTypeString>(), "ALLOW_INVALID_DATES,ANSI_QUOTES,IGNORE_SPACE,NO_AUTO_VALUE_ON_ZERO,NO_DIR_IN_CREATE,ONLY_FULL_GROUP_BY,PAD_CHAR_TO_FULL_LENGTH,PIPES_AS_CONCAT,REAL_AS_FLOAT"}},
     };
 };
 

@@ -2,11 +2,9 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NullableUtils.h>
@@ -371,7 +369,7 @@ namespace
 
 /// Keeps the set alive while its reader materializes owning columns one batch at a time.
 template <typename Method>
-class KeyExtractorImpl final : public SeenGroupExtractor
+class KeyExtractorImpl final : public DistinctSetFilter::KeyExtractor
 {
 public:
     KeyExtractorImpl(
@@ -381,7 +379,7 @@ public:
     {
     }
 
-    SeenGroups next(size_t max_rows, size_t max_bytes) override
+    MutableColumns next(size_t max_rows, size_t max_bytes) override
     {
         if (!data)
             return {};
@@ -392,10 +390,7 @@ public:
         if (reader.atEnd())
             data.reset();
 
-        /// A set retains each key once; the merge sees every key as one row seen before spilling.
-        const size_t rows = columns.front()->size();
-        auto seen_rows = ColumnConst::create(ColumnUInt8::create(1, UInt8{1}), rows);
-        return {.keys = std::move(columns), .seen_rows = std::move(seen_rows)};
+        return columns;
     }
 
     [[nodiscard]] size_t getTotalByteCount() const override
@@ -410,21 +405,21 @@ private:
 
 }
 
-SpillKeyRepresentation DistinctSetFilter::getKeyRepresentation() const
+DistinctKeyRepresentation DistinctSetFilter::getKeyRepresentation() const
 {
     chassert(!data->empty());
-    return data->type == SetVariants::Type::hashed ? SpillKeyRepresentation::Hash128 : SpillKeyRepresentation::Columns;
+    return data->type == SetVariants::Type::hashed ? DistinctKeyRepresentation::Hash128 : DistinctKeyRepresentation::Columns;
 }
 
-std::unique_ptr<SeenGroupExtractor> DistinctSetFilter::extractSeenGroups() &&
+std::unique_ptr<DistinctSetFilter::KeyExtractor> DistinctSetFilter::extractKeys() &&
 {
     chassert(!skip_null_keys);
     chassert(getTotalRowCount() > 0);
 
-    if (getKeyRepresentation() == SpillKeyRepresentation::Hash128)
-        key_types = {make_intrusive<DataTypeUInt128>()};
+    if (getKeyRepresentation() == DistinctKeyRepresentation::Hash128)
+        key_types = {std::make_shared<DataTypeUInt128>()};
 
-    auto create_extractor = [this]<typename Method>(const Method & method) -> std::unique_ptr<SeenGroupExtractor>
+    auto create_extractor = [this]<typename Method>(const Method & method) -> std::unique_ptr<KeyExtractor>
     {
         return std::make_unique<KeyExtractorImpl<Method>>(
             method, std::move(data), std::move(key_types), std::move(key_sizes));
@@ -439,9 +434,6 @@ DistinctSetFilter::HashedKeyColumns DistinctSetFilter::getHashedKeyColumns(const
     keys.columns.reserve(key_columns_pos.size());
     for (const auto pos : key_columns_pos)
         keys.columns.push_back(columns[pos].get());
-
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    replaceNegativeZeros(keys.columns, keys.holder);
 
     if (skip_null_keys)
         keys.null_map_holder = extractNestedColumnsAndNullMap(keys.columns, keys.null_map);

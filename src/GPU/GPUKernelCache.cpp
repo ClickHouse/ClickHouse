@@ -27,7 +27,7 @@ void checkLoading(cudaError_t status, const std::string & what)
 {
     if (status == cudaSuccess)
         return;
-    clearDeviceError();
+    cudaGetLastError();
     throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "Cannot {}: {}", what, cudaGetErrorString(status));
 }
 
@@ -77,7 +77,7 @@ GPUKernel::~GPUKernel()
     const cudaError_t status = cudaLibraryUnload(library);
     if (status != cudaSuccess)
     {
-        clearDeviceError();
+        cudaGetLastError();
         LOG_ERROR(getLogger("GPUKernelCache"), "Cannot unload kernel {}: {}", name, cudaGetErrorString(status));
     }
 }

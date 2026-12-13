@@ -8,7 +8,6 @@
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/TreeRewriter.h>
@@ -27,7 +26,6 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
-#include <Common/ServerOwnedMemory.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
@@ -109,11 +107,6 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     if (columns_desc.getInsertable().empty())
         throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_PASSED, "Cannot CREATE table without insertable columns");
 
-    /// The whole resulting metadata is analysed again, not only what the query defines, so the aggregates in it are not checked
-    /// against the codec settings of the query (`IAggregateFunction::checkAllowedBySettings`). What the query defines is checked
-    /// by `AlterCommands::validate`.
-    auto stored_context = createContextForStoredDefinition(context);
-
     /// Default expressions are only validated in level CREATE, so let's check them now
     DefaultExpressionsInfo default_expr_info;
     default_expr_info.expr_list = make_intrusive<ASTExpressionList>();
@@ -137,28 +130,23 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     /// virtual-column rule here: a legacy table may already have such a default and an unrelated ALTER
     /// must not fail on it. New/modified defaults are checked by AlterCommands::validate.
     if (default_expr_info.expr_list)
-        validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, columns_desc.getAll(), stored_context);
+        validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, columns_desc.getAll(), context);
 
     constexpr bool escape_index_filenames = true; /// We don't care, we are only doing validation and discarding the result
     bool is_implicitly_created = false; /// Same
     if (columns.indices)
     {
         for (const auto & child : columns.indices->children)
-            /// Validation of the whole resulting metadata, including for ordinary `ALTER`s, so the
-            /// fresh-definition-only checks are not enforced here - the same reasoning as for defaults above.
-            IndexDescription::getIndexFromAST(
-                child, columns_desc, is_implicitly_created, escape_index_filenames, stored_context, /* validate_expressions = */ false);
+            IndexDescription::getIndexFromAST(child, columns_desc, is_implicitly_created, escape_index_filenames, context);
     }
     if (columns.constraints)
     {
-        /// Re-resolve the existing constraints against the resulting columns, so that e.g. dropping a column
-        /// referenced by a constraint is rejected. Grandfathered constraints with a subquery are skipped.
-        InterpreterCreateQuery::getConstraintsDescription(columns.constraints, columns_desc, stored_context, /* validate_expressions = */ true);
+        InterpreterCreateQuery::getConstraintsDescription(columns.constraints, columns_desc, context);
     }
     if (columns.projections)
     {
         for (const auto & child : columns.projections->children)
-            ProjectionDescription::getProjectionFromAST(child, columns_desc, nullptr, stored_context);
+            ProjectionDescription::getProjectionFromAST(child, columns_desc, nullptr, context);
     }
     if (!new_query.storage)
         return;
@@ -167,15 +155,15 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     std::optional<KeyDescription> primary_key;
     /// First get the key description from order by, so if there is no primary key we will use that
     if (storage.order_by)
-        primary_key = KeyDescription::getKeyFromAST(storage.order_by->ptr(), columns_desc, virtuals, stored_context);
+        primary_key = KeyDescription::getKeyFromAST(storage.order_by->ptr(), columns_desc, virtuals, context);
     if (storage.primary_key)
-        primary_key = KeyDescription::getKeyFromAST(storage.primary_key->ptr(), columns_desc, virtuals, stored_context);
+        primary_key = KeyDescription::getKeyFromAST(storage.primary_key->ptr(), columns_desc, virtuals, context);
     if (storage.partition_by)
-        KeyDescription::getKeyFromAST(storage.partition_by->ptr(), columns_desc, virtuals, stored_context);
+        KeyDescription::getKeyFromAST(storage.partition_by->ptr(), columns_desc, virtuals, context);
     if (storage.sample_by)
-        KeyDescription::getKeyFromAST(storage.sample_by->ptr(), columns_desc, virtuals, stored_context);
+        KeyDescription::getKeyFromAST(storage.sample_by->ptr(), columns_desc, virtuals, context);
     if (storage.ttl_table && primary_key.has_value())
-        TTLTableDescription::getTTLForTableFromAST(storage.ttl_table->ptr(), columns_desc, stored_context, *primary_key, TTLValidationMode::Attach);
+        TTLTableDescription::getTTLForTableFromAST(storage.ttl_table->ptr(), columns_desc, context, *primary_key, TTLValidationMode::Attach);
 }
 }
 
@@ -573,8 +561,6 @@ void DatabaseWithOwnTablesBase::ensurePopulated() const TSA_NO_THREAD_SAFETY_ANA
 
     try
     {
-        /// The tables live as long as the database, not the query that first needs them.
-        ServerOwnedMemoryScope not_charged_to_the_query;
         populate(const_cast<DatabaseWithOwnTablesBase &>(*this));
     }
     catch (...)
@@ -583,12 +569,6 @@ void DatabaseWithOwnTablesBase::ensurePopulated() const TSA_NO_THREAD_SAFETY_ANA
         throw;
     }
     finish(nullptr);
-}
-
-Tables DatabaseWithOwnTablesBase::getAttachedTables() const
-{
-    std::lock_guard lock(mutex);
-    return tables;
 }
 
 bool DatabaseWithOwnTablesBase::isTableExist(const String & table_name, ContextPtr) const

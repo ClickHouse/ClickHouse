@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <unordered_map>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
@@ -6,13 +5,11 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <Analyzer/TableFunctionNode.h>
-#include <Client/ConnectionPool.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
 #include <Core/ProtocolDefines.h>
 #include <IO/SipHashingWriteBuffer.h>
 #include <IO/WriteHelpers.h>
-#include <Parsers/IAST.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/SetSerialization.h>
 #include <Interpreters/TableJoin.h>
@@ -24,12 +21,10 @@
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
-#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageValues.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -40,41 +35,11 @@ using namespace DB;
 namespace
 {
 
-/// `StorageValues` holds data that exists only for the query reading it, e.g. the block inserted into
-/// the source table of a materialized view: the same plan reads other rows on every execution.
-bool readsQueryLocalData(const IQueryPlanStep & step)
-{
-    const auto * read = typeid_cast<const ReadFromStorageStep *>(&step);
-    return read && typeid_cast<const StorageValues *>(read->getStorage().get());
-}
-
 UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
 {
     SipHash hash;
     hash.update(source.getSerializationName());
     hash.update(source.getStorageID().getFullTableName());
-    return hash.get64();
-}
-
-/// The servers a remote read queries with their default databases, and the queries it sends them: its tables, filters and columns.
-UInt64 calculateHashFromStep(const ReadFromRemote & source)
-{
-    SipHash hash;
-    hash.update(source.getSerializationName());
-    for (const auto & shard : source.getShards())
-    {
-        hash.update(shard.shard_info.per_replica_pools.size());
-        for (const auto & pool : shard.shard_info.per_replica_pools)
-        {
-            hash.update(pool->getHost().size());
-            hash.update(pool->getHost());
-            hash.update(pool->getPort());
-            hash.update(pool->getDefaultDatabase().size());
-            hash.update(pool->getDefaultDatabase());
-        }
-        if (shard.query)
-            shard.query->updateTreeHash(hash, /*ignore_aliases=*/true);
-    }
     return hash.get64();
 }
 
@@ -441,15 +406,6 @@ void calculateHashTableCacheKeys(
         SipHash hash{};
     };
 
-    /// A zero raw hash marks a sub-plan over query-local data: no `HashTablesStatistics` entry (sizes measured
-    /// by earlier joins, not table or column statistics) is kept for it. `cache_keys` are not affected.
-    const auto raw_hash_or_none = [&raw_hashes](const QueryPlan::Node & plan_node, UInt64 raw) -> UInt64
-    {
-        const bool query_local = readsQueryLocalData(*plan_node.step)
-            || std::ranges::any_of(plan_node.children, [&raw_hashes](const auto * child) { return raw_hashes.at(child) == 0; });
-        return query_local ? 0 : raw;
-    };
-
     // We use addresses of `left` and `right`, so they should be stable
     ListWithMemoryTracking<Frame> stack;
     stack.push_back({.node = &root});
@@ -491,7 +447,7 @@ void calculateHashTableCacheKeys(
                     frame.hash.update(cache_keys[node.children.at(0)]);
                     frame.hash.update(cache_keys[node.children.at(1)]);
                     const auto raw = frame.hash.get64();
-                    raw_hashes[&node] = raw_hash_or_none(node, raw);
+                    raw_hashes[&node] = raw;
                     cache_keys[&node] = raw;
 
                     stack.pop_back();
@@ -676,12 +632,6 @@ void calculateHashTableCacheKeys(
 
         if (const auto * source = dynamic_cast<const ReadFromParallelRemoteReplicasStep *>(node.step.get()))
             frame.hash.update(calculateHashFromStep(*source));
-        else if (const auto * remote = typeid_cast<const ReadFromRemote *>(node.step.get()))
-        {
-            /// Plan matching pairs the steps of two plans of one query, so it does not need to tell remote reads apart.
-            if (!for_autopr_plan_matching)
-                frame.hash.update(calculateHashFromStep(*remote));
-        }
         else if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(node.step.get()))
             frame.hash.update(calculateHashFromStep(*read, for_autopr_plan_matching));
         else if (const auto * transform = dynamic_cast<const ITransformingStep *>(node.step.get()))
@@ -719,7 +669,7 @@ void calculateHashTableCacheKeys(
         else
         {
             const auto raw = frame.hash.get64();
-            raw_hashes[&node] = raw_hash_or_none(node, raw);
+            raw_hashes[&node] = raw;
             cache_keys[&node] = raw;
         }
 

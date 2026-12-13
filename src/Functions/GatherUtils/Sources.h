@@ -48,8 +48,8 @@ struct NumericArraySource : public ArraySourceImpl<NumericArraySource<T>>
     using SinkType = NumericArraySink<T>;
 
     const ColVecType & column;
-    typename ColVecType::ContainerView elements;
-    typename ColumnArray::OffsetsView offsets;
+    const typename ColVecType::Container & elements;
+    const typename ColumnArray::Offsets & offsets;
 
     size_t row_num = 0;
     ColumnArray::Offset prev_offset = 0;
@@ -81,7 +81,7 @@ struct NumericArraySource : public ArraySourceImpl<NumericArraySource<T>>
         return row_num;
     }
 
-    [[nodiscard]] ColumnArray::OffsetsView getOffsets() const override
+    [[nodiscard]] const typename ColumnArray::Offsets & getOffsets() const override
     {
         return offsets;
     }
@@ -173,7 +173,7 @@ struct ConstSource : public Base
     }
 
     template <typename ColumnType>
-    ConstSource(const ColumnType & col_, NullMapView null_map_, size_t total_rows_)
+    ConstSource(const ColumnType & col_, const NullMap & null_map_, size_t total_rows_)
         : Base(col_, null_map_)
         , total_rows(total_rows_)
     {
@@ -273,7 +273,7 @@ struct ReplicatedSource : public Base
     }
 
     template <typename ColumnType>
-    ReplicatedSource(const ColumnType & col_, NullMapView null_map_, const ColumnIndex & replication_indexes_)
+    ReplicatedSource(const ColumnType & col_, const NullMap & null_map_, const ColumnIndex & replication_indexes_)
         : Base(col_, null_map_)
         , replication_indexes(replication_indexes_)
         , total_rows(replication_indexes_.size())
@@ -339,8 +339,8 @@ struct StringSource
 
     using SinkType = StringSink;
 
-    typename ColumnString::CharsView elements;
-    typename ColumnString::OffsetsView offsets;
+    const typename ColumnString::Chars & elements;
+    const typename ColumnString::Offsets & offsets;
 
     size_t row_num = 0;
     ColumnString::Offset prev_offset = 0;
@@ -419,7 +419,7 @@ struct StringSource
         return {&elements[prev_offset + elem_size - offset], std::min(length, offset)};
     }
 
-    [[nodiscard]] ColumnString::CharsView getElements() const { return elements; }
+    [[nodiscard]] const ColumnString::Chars & getElements() const { return elements; }
 };
 
 /// Treats Enum values as Strings, modeled after StringSource
@@ -431,7 +431,7 @@ struct EnumSource
 
     using SinkType = StringSink;
 
-    typename Column::ContainerView data;
+    const typename Column::Container & data;
     const EnumDataType & data_type;
 
     size_t row_num = 0;
@@ -587,20 +587,22 @@ struct UTF8StringSource : public StringSource
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
-
-        if (length >= offset)
-            return getSliceFromRight(offset);
-
-        /// Both boundaries are found walking backward, `offset` code points in total. A forward walk of `length`
-        /// code points from the start would count a lone continuation byte as its own code point, while the
-        /// backward walk merges it into the preceding byte, so on invalid UTF-8 it could stop before the end.
-        /// The end is `offset - length` code points from the right also when the start is clipped at `begin`.
         size_t skipped = 0;
-        const auto * res_end = skipCodePointsBackward(end, offset - length, begin, &skipped);
-        if (skipped < offset - length)
-            return {begin, 0};
+        const auto * res_begin = skipCodePointsBackward(end, offset, begin, &skipped);
 
-        const auto * res_begin = skipCodePointsBackward(res_end, length, begin);
+        if (skipped < offset)
+        {
+            size_t clipped_prefix = offset - skipped;
+            if (length <= clipped_prefix)
+                return {begin, 0};
+            length -= clipped_prefix;
+        }
+
+        const auto * res_end = skipCodePointsForward(res_begin, length, end);
+
+        if (res_end >= end)
+            return {res_begin, size_t(end - res_begin)};
+
         return {res_begin, size_t(res_end - res_begin)};
     }
 };
@@ -616,7 +618,7 @@ struct FixedStringSource
     const UInt8 * pos;
     const UInt8 * end;
     size_t string_size;
-    typename ColumnString::CharsView elements;
+    const typename ColumnString::Chars & elements;
 
     size_t row_num = 0;
     size_t column_size = 0;
@@ -693,7 +695,7 @@ struct FixedStringSource
         return {pos + string_size - offset, std::min(length, offset)};
     }
 
-    [[nodiscard]] ColumnString::CharsView getElements() const { return elements; }
+    [[nodiscard]] const ColumnString::Chars & getElements() const { return elements; }
 };
 
 
@@ -746,7 +748,7 @@ struct GenericArraySource : public ArraySourceImpl<GenericArraySource>
     using SinkType = GenericArraySink;
 
     const IColumn & elements;
-    typename ColumnArray::OffsetsView offsets;
+    const typename ColumnArray::Offsets & offsets;
 
     size_t row_num = 0;
     ColumnArray::Offset prev_offset = 0;
@@ -778,7 +780,7 @@ struct GenericArraySource : public ArraySourceImpl<GenericArraySource>
         return row_num;
     }
 
-    [[nodiscard]] ColumnArray::OffsetsView getOffsets() const override
+    [[nodiscard]] const typename ColumnArray::Offsets & getOffsets() const override
     {
         return offsets;
     }
@@ -847,9 +849,9 @@ struct NullableArraySource : public ArraySource
 
     using SinkType = NullableArraySink<typename ArraySource::SinkType>;
 
-    NullMapView null_map;
+    const NullMap & null_map;
 
-    NullableArraySource(const ColumnArray & arr, NullMapView null_map_)
+    NullableArraySource(const ColumnArray & arr, const NullMap & null_map_)
             : ArraySource(arr), null_map(null_map_)
     {
     }
@@ -1015,10 +1017,10 @@ struct NullableValueSource : public ValueSource
     using Slice = NullableSlice<typename ValueSource::Slice>;
     using ValueSource::row_num;
 
-    NullMapView null_map;
+    const NullMap & null_map;
 
     template <typename Column>
-    NullableValueSource(const Column & col, NullMapView null_map_)
+    NullableValueSource(const Column & col, const NullMap & null_map_)
         : ValueSource(col)
         , null_map(null_map_)
     {}

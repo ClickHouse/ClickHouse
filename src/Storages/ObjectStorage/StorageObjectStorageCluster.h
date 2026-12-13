@@ -45,12 +45,6 @@ public:
         ContextPtr context,
         bool async_insert) override;
 
-    StorageWriteSessionPtr beginWrite(
-        const ASTPtr & query,
-        const StorageMetadataPtr & metadata_snapshot,
-        ContextPtr context,
-        bool async_insert) override;
-
     bool isDataLake() const override { return configuration->isDataLakeConfiguration(); }
 
     bool isObjectStorage() const override { return true; }
@@ -58,14 +52,6 @@ public:
     bool supportsParallelInsert() const override;
 
     bool supportsDelete() const override;
-
-    bool supportsTruncate() const override;
-
-    void truncate(
-        const ASTPtr & query,
-        const StorageMetadataPtr & metadata_snapshot,
-        ContextPtr local_context,
-        TableExclusiveLockHolder &) override;
 
     bool optimize(
         const ASTPtr & query,
@@ -106,8 +92,6 @@ public:
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
-    std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
 
     void updateExternalDynamicMetadataIfExists(ContextPtr query_context) override;
 

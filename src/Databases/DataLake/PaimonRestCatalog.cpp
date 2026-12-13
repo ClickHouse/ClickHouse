@@ -24,7 +24,6 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <IO/parseURI.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonTableSchema.h>
@@ -37,11 +36,11 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Poco/Logger.h>
+#include <Poco/MD5Engine.h>
 #include <Poco/String.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/MD5.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/Logger.h>
 #include <Common/OpenSSLHelpers.h>
@@ -99,7 +98,9 @@ static Poco::JSON::Array::Ptr getListingArray(const Poco::JSON::Object::Ptr & js
 
 static String md5(const String & input)
 {
-    return DB::base64Encode(DB::encodeMD5(input));
+    Poco::MD5Engine md5;
+    md5.update(input);
+    return DB::base64Encode(String(reinterpret_cast<const char *>(md5.digest().data()), md5.digestLength()));
 }
 
 static String bytesToHex(const String & bytes)
@@ -311,7 +312,7 @@ DB::ReadWriteBufferFromHTTPPtr PaimonRestCatalog::createReadBuffer(
     const String & endpoint, const String & method, const Poco::URI::QueryParameters & params, const DB::HTTPHeaderEntries & headers) const
 {
     const auto & context = getContext();
-    Poco::URI url = DB::parseURI(base_url / endpoint);
+    Poco::URI url(base_url / endpoint);
     if (!params.empty())
         url.setQueryParameters(params);
 

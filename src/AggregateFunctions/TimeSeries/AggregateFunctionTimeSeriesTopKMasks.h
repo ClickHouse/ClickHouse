@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <utility>
 
 #include <IO/ReadHelpers.h>
@@ -17,8 +16,6 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/Serializations/ISerialization.h>
-#include <Formats/FormatSettings.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <base/sort.h>
@@ -48,14 +45,13 @@ template <typename RankType>
 struct AggregateFunctionTimeSeriesTopKMasksData
 {
     /// A candidate series at one time step: `rank` is what candidates are compared by, `key` identifies the series.
-    /// If the key argument is UInt64 then `key` is the key itself, otherwise it is a row index in `keys`.
     struct Entry
     {
-        RankType rank{};
-        UInt64 key{};
+        RankType rank;
+        UInt64 key;
     };
 
-    /// A binary heap of at most k entries with the worst kept entry at the front (see `isBetter` in the aggregate function).
+    /// A binary heap of at most k entries with the worst kept entry at the front (see `better()` in the aggregate function).
     using Heap = VectorWithMemoryTracking<Entry>;
 
     /// `heaps[t]` keeps the best (at most `k_per_step[t]`) candidates seen so far at time step `t`.
@@ -64,23 +60,16 @@ struct AggregateFunctionTimeSeriesTopKMasksData
     /// Per-step capacity: either the same value at every step or per-step values if `k` was given as an array.
     VectorWithMemoryTracking<UInt64> k_per_step;
 
-    /// The actual keys if their type isn't UInt64 (`Entry::key` is a row index here), otherwise null.
-    /// New keys are appended, so the column can contain keys which are no longer referenced by any entry,
-    /// they are removed by `compactKeys()` when the column grows too large.
-    MutableColumnPtr keys;
-
     /// Becomes true when the first row is added, after the number of time steps and `k` are known.
     bool initialized = false;
 };
 
 /// Implements timeSeries{TopK,BottomK,LimitK}Masks(k, key[, sampling_key], values): bounded per-step selection of series for PromQL topk/bottomk/limitk (the semantics are documented with the factory registration in the .cpp file).
-/// If `is_generic_key` is false then `key` is UInt64, otherwise it is a value of any comparable type (e.g. an array of tags)
-/// which is kept in a column in the state and compared with `IColumn::compareAt`.
-template <TimeSeriesTopKMasksKind kind, typename ValueType, bool is_generic_key>
+template <TimeSeriesTopKMasksKind kind, typename ValueType>
 class AggregateFunctionTimeSeriesTopKMasks final :
     public IAggregateFunctionDataHelper<
         AggregateFunctionTimeSeriesTopKMasksData<std::conditional_t<kind == TimeSeriesTopKMasksKind::LimitK, UInt64, Float64>>,
-        AggregateFunctionTimeSeriesTopKMasks<kind, ValueType, is_generic_key>>
+        AggregateFunctionTimeSeriesTopKMasks<kind, ValueType>>
 {
 public:
     /// For `topk` and `bottomk` candidates are ranked by their Float64 value, for `limitk` by their UInt64 sampling key.
@@ -89,7 +78,7 @@ public:
     using Data = AggregateFunctionTimeSeriesTopKMasksData<RankType>;
     using Entry = typename Data::Entry;
     using Heap = typename Data::Heap;
-    using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionTimeSeriesTopKMasks<kind, ValueType, is_generic_key>>;
+    using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionTimeSeriesTopKMasks<kind, ValueType>>;
 
     static constexpr UInt8 FORMAT_VERSION = 1;
 
@@ -108,36 +97,35 @@ public:
 
     [[nodiscard]] String getName() const override { return getNameImpl(); }
 
-    static DataTypePtr createResultType(const DataTypePtr & key_type)
+    static DataTypePtr createResultType()
     {
-        DataTypes element_types{key_type, make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt8>())};
+        DataTypes element_types{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt8>())};
         Names element_names{"key", "steps_mask"};
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(std::move(element_types), std::move(element_names)));
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(std::move(element_types), std::move(element_names)));
     }
 
     explicit AggregateFunctionTimeSeriesTopKMasks(const DataTypes & argument_types_)
-        : Base(argument_types_, {}, createResultType(argument_types_[1]))
+        : Base(argument_types_, {}, createResultType())
         , k_is_per_step(argument_types_[0]->getTypeId() == TypeIndex::Array)
-        , key_type(argument_types_[1])
     {
-        if constexpr (is_generic_key)
-            key_serialization = key_type->getDefaultSerialization();
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
+        const UInt64 key = columns[1]->getUInt(row_num);
+
         const auto & values_column = assert_cast<const ColumnArray &>(*columns[values_argument_index]);
         const auto & values_offsets = values_column.getOffsets();
-        const size_t values_begin = values_offsets[static_cast<ssize_t>(row_num) - 1];
+        const size_t values_begin = values_offsets[row_num - 1];
         const size_t num_steps = values_offsets[row_num] - values_begin;
 
         const IColumn * values_nested = &values_column.getData();
-        std::optional<NullMapView> null_map;
+        const NullMap * null_map = nullptr;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(values_nested))
         {
-            null_map = nullable->getNullMapData();
+            null_map = &nullable->getNullMapData();
             values_nested = &nullable->getNestedColumn();
         }
         [[maybe_unused]] const auto & values_data = assert_cast<const ColumnVector<ValueType> &>(*values_nested).getData();
@@ -148,47 +136,24 @@ public:
         else
             checkStateMatchesRow(state, num_steps, columns, row_num);
 
-        /// A generic key is appended to `keys` and referred to by its row index, the key is removed again if no entry has kept it.
-        UInt64 key = 0;
-        if constexpr (is_generic_key)
-        {
-            key = state.keys->size();
-            state.keys->insertFrom(*columns[1], row_num);
-        }
-        else
-        {
-            key = columns[1]->getUInt(row_num);
-        }
-
         [[maybe_unused]] UInt64 sampling_key = 0;
         if constexpr (kind == TimeSeriesTopKMasksKind::LimitK)
             sampling_key = columns[2]->getUInt(row_num);
 
-        bool key_is_used = false;
-        size_t num_entries = 0;
         for (size_t t = 0; t != num_steps; ++t)
         {
             /// A series with no value at this time step is not a candidate (this matches how `arrayTopK` skips NULLs).
-            if (!(null_map && (*null_map)[values_begin + t]))
-            {
-                Entry entry;
-                entry.key = key;
-                if constexpr (kind == TimeSeriesTopKMasksKind::LimitK)
-                    entry.rank = sampling_key;
-                else
-                    entry.rank = static_cast<Float64>(values_data[values_begin + t]);
+            if (null_map && (*null_map)[values_begin + t])
+                continue;
 
-                key_is_used |= insertToHeap(state.heaps[t], state.k_per_step[t], entry, state.keys.get());
-            }
-            num_entries += state.heaps[t].size();
-        }
-
-        if constexpr (is_generic_key)
-        {
-            if (!key_is_used)
-                state.keys->popBack(1);
+            Entry entry;
+            entry.key = key;
+            if constexpr (kind == TimeSeriesTopKMasksKind::LimitK)
+                entry.rank = sampling_key;
             else
-                compactKeysIfNeeded(state, num_entries);
+                entry.rank = static_cast<Float64>(values_data[values_begin + t]);
+
+            insertToHeap(state.heaps[t], state.k_per_step[t], entry);
         }
     }
 
@@ -201,11 +166,7 @@ public:
         auto & state = this->data(place);
         if (!state.initialized)
         {
-            state.heaps = rhs_state.heaps;
-            state.k_per_step = rhs_state.k_per_step;
-            if (rhs_state.keys)
-                state.keys = rhs_state.keys->cloneResized(rhs_state.keys->size());
-            state.initialized = true;
+            state = rhs_state;
             return;
         }
 
@@ -215,34 +176,10 @@ public:
                             "the sizes of the `values` arrays and the values of `k` must be the same for all rows",
                             getName());
 
-        /// Generic keys of `rhs_state` are copied into `state.keys` when they are first needed, `key_mapping` maps their row indices.
-        VectorWithMemoryTracking<UInt64> key_mapping;
-        if constexpr (is_generic_key)
-            key_mapping.assign(rhs_state.keys->size(), NOT_MAPPED);
-
         /// The kept set is the k best entries of the union, so inserting one by one is order-independent.
-        size_t num_entries = 0;
         for (size_t t = 0; t != state.heaps.size(); ++t)
-        {
-            for (Entry entry : rhs_state.heaps[t])
-            {
-                if constexpr (is_generic_key)
-                {
-                    UInt64 & mapped_key = key_mapping[entry.key];
-                    if (mapped_key == NOT_MAPPED)
-                    {
-                        mapped_key = state.keys->size();
-                        state.keys->insertFrom(*rhs_state.keys, entry.key);
-                    }
-                    entry.key = mapped_key;
-                }
-                insertToHeap(state.heaps[t], state.k_per_step[t], entry, state.keys.get());
-            }
-            num_entries += state.heaps[t].size();
-        }
-
-        if constexpr (is_generic_key)
-            compactKeysIfNeeded(state, num_entries);
+            for (const Entry & entry : rhs_state.heaps[t])
+                insertToHeap(state.heaps[t], state.k_per_step[t], entry);
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
@@ -258,31 +195,14 @@ public:
         for (UInt64 k : state.k_per_step)
             writeBinaryLittleEndian(k, buf);
 
-        /// Only the generic keys referenced by entries are written, once each, and entries refer to them by their position in this list.
-        [[maybe_unused]] VectorWithMemoryTracking<UInt64> key_positions;
-        [[maybe_unused]] VectorWithMemoryTracking<UInt64> used_keys;
-        if constexpr (is_generic_key)
-            used_keys = collectUsedKeys(*state.keys, state.heaps, key_positions);
-
         for (const Heap & heap : state.heaps)
         {
             writeVarUInt(heap.size(), buf);
             for (const Entry & entry : heap)
             {
                 writeBinaryLittleEndian(entry.rank, buf);
-                if constexpr (is_generic_key)
-                    writeVarUInt(key_positions[entry.key], buf);
-                else
-                    writeBinaryLittleEndian(entry.key, buf);
+                writeBinaryLittleEndian(entry.key, buf);
             }
-        }
-
-        /// The generic keys are written after the entries, so `deserialize` knows how many keys there can be before reading them.
-        if constexpr (is_generic_key)
-        {
-            writeVarUInt(used_keys.size(), buf);
-            for (UInt64 key : used_keys)
-                key_serialization->serializeBinary(*state.keys, key, buf, FormatSettings{});
         }
     }
 
@@ -316,7 +236,6 @@ public:
             state.k_per_step.push_back(k);
         }
 
-        [[maybe_unused]] size_t num_entries = 0;
         for (size_t t = 0; t != num_steps; ++t)
         {
             size_t heap_size = 0;
@@ -334,36 +253,9 @@ public:
             {
                 Entry entry;
                 readBinaryLittleEndian(entry.rank, buf);
-                if constexpr (is_generic_key)
-                    readVarUInt(entry.key, buf);
-                else
-                    readBinaryLittleEndian(entry.key, buf);
-                heap.push_back(std::move(entry));
+                readBinaryLittleEndian(entry.key, buf);
+                heap.push_back(entry);
             }
-            num_entries += heap_size;
-        }
-
-        /// Each written key is referenced by at least one entry, so the number of keys is bounded by the entries already read
-        /// (this matters for keys which take no bytes, e.g. of type `Tuple()`, for which the input itself gives no bound).
-        if constexpr (is_generic_key)
-        {
-            size_t num_keys = 0;
-            readVarUInt(num_keys, buf);
-            if (num_keys > num_entries)
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                                "Cannot deserialize state of aggregate function {}: {} keys exceed the number of entries {}",
-                                getName(), num_keys, num_entries);
-
-            state.keys = key_type->createColumn();
-            for (size_t i = 0; i != num_keys; ++i)
-                key_serialization->deserializeBinary(*state.keys, buf, FormatSettings{});
-
-            for (const Heap & heap : state.heaps)
-                for (const Entry & entry : heap)
-                    if (entry.key >= num_keys)
-                        throw Exception(ErrorCodes::INCORRECT_DATA,
-                                        "Cannot deserialize state of aggregate function {}: key index {} is out of range ({} keys)",
-                                        getName(), entry.key, num_keys);
         }
 
         state.initialized = true;
@@ -375,7 +267,7 @@ public:
 
         auto & result_column = assert_cast<ColumnArray &>(to);
         auto & result_tuple = assert_cast<ColumnTuple &>(result_column.getData());
-        IColumn & key_column = result_tuple.getColumn(0);
+        auto & key_data = assert_cast<ColumnUInt64 &>(result_tuple.getColumn(0)).getData();
         auto & mask_column = assert_cast<ColumnArray &>(result_tuple.getColumn(1));
         auto & mask_offsets = mask_column.getOffsets();
         auto & mask_data = assert_cast<ColumnUInt8 &>(mask_column.getData()).getData();
@@ -391,33 +283,26 @@ public:
         for (size_t t = 0; t != num_steps; ++t)
             for (const Entry & entry : state.heaps[t])
                 selected.emplace_back(entry.key, t);
-        const IColumn * keys = state.keys.get();
-        ::sort(selected.begin(), selected.end(), [keys](const auto & a, const auto & b)
-        {
-            return keyLess(a.first, b.first, keys) || (!keyLess(b.first, a.first, keys) && a.second < b.second);
-        });
+        ::sort(selected.begin(), selected.end());
 
         for (size_t i = 0; i != selected.size();)
         {
             const UInt64 key = selected[i].first;
-            if constexpr (is_generic_key)
-                key_column.insertFrom(*keys, key);
-            else
-                assert_cast<ColumnUInt64 &>(key_column).insertValue(key);
+            key_data.push_back(key);
 
             const size_t mask_begin = mask_data.size();
             mask_data.resize_fill(mask_begin + num_steps, 0);
-            for (; i != selected.size() && !keyLess(key, selected[i].first, keys) && !keyLess(selected[i].first, key, keys); ++i)
+            for (; i != selected.size() && selected[i].first == key; ++i)
                 mask_data[mask_begin + selected[i].second] = 1;
             mask_offsets.push_back(mask_data.size());
         }
 
-        result_column.getOffsets().push_back(key_column.size());
+        result_column.getOffsets().push_back(key_data.size());
     }
 
 private:
     /// Returns whether candidate `a` should be kept rather than candidate `b`, a strict total order (the ranking rules are documented in the .cpp file).
-    static bool isBetter(const Entry & a, const Entry & b, const IColumn * keys)
+    static bool better(const Entry & a, const Entry & b)
     {
         if constexpr (kind == TimeSeriesTopKMasksKind::LimitK)
         {
@@ -440,83 +325,23 @@ private:
             }
         }
         /// Deterministic tie-breaking: prefer the series with the smaller key.
-        return keyLess(a.key, b.key, keys);
+        return a.key < b.key;
     }
 
-    /// Keys are ordered numerically if they are UInt64 and by `IColumn::compareAt` otherwise (`a` and `b` are row indices in `keys` then).
-    static bool keyLess(UInt64 a, UInt64 b, [[maybe_unused]] const IColumn * keys)
+    /// Keeps `heap` holding the (at most k) best entries seen so far, with the worst kept entry at the front (`better` is the "less" comparator of the heap).
+    static void insertToHeap(Heap & heap, UInt64 k, const Entry & entry)
     {
-        if constexpr (is_generic_key)
-            return keys->compareAt(a, b, *keys, /* nan_direction_hint= */ 1) < 0;
-        else
-            return a < b;
-    }
-
-    /// Keeps `heap` holding the (at most k) best entries seen so far, with the worst kept entry at the front (`isBetter` is the "less" comparator of the heap).
-    /// Returns whether the entry was kept.
-    static bool insertToHeap(Heap & heap, UInt64 k, const Entry & entry, const IColumn * keys)
-    {
-        auto better = [keys](const Entry & a, const Entry & b) { return isBetter(a, b, keys); };
         if (heap.size() < k)
         {
             heap.push_back(entry);
             std::push_heap(heap.begin(), heap.end(), better);
-            return true;
         }
-        if (k && better(entry, heap.front()))
+        else if (k && better(entry, heap.front()))
         {
             std::pop_heap(heap.begin(), heap.end(), better);
             heap.back() = entry;
             std::push_heap(heap.begin(), heap.end(), better);
-            return true;
         }
-        return false;
-    }
-
-    /// Returns the row indices in `keys` of the keys referenced by the entries of `heaps`, each once, in the order of their first reference.
-    /// `positions` is set to map a row index in `keys` to the position of that key in the returned list (or `NOT_MAPPED`).
-    static VectorWithMemoryTracking<UInt64> collectUsedKeys(
-        const IColumn & keys,
-        const VectorWithMemoryTracking<Heap> & heaps,
-        VectorWithMemoryTracking<UInt64> & positions)
-    {
-        positions.assign(keys.size(), NOT_MAPPED);
-        VectorWithMemoryTracking<UInt64> used_keys;
-        for (const Heap & heap : heaps)
-        {
-            for (const Entry & entry : heap)
-            {
-                UInt64 & position = positions[entry.key];
-                if (position == NOT_MAPPED)
-                {
-                    position = used_keys.size();
-                    used_keys.push_back(entry.key);
-                }
-            }
-        }
-        return used_keys;
-    }
-
-    /// Removes the keys which are no longer referenced by any entry if `keys` has grown to more than twice the number of entries.
-    static void compactKeysIfNeeded(Data & state, size_t num_entries)
-    {
-        if (state.keys->size() > 2 * num_entries)
-            compactKeys(state);
-    }
-
-    static void compactKeys(Data & state)
-    {
-        VectorWithMemoryTracking<UInt64> positions;
-        const auto used_keys = collectUsedKeys(*state.keys, state.heaps, positions);
-
-        MutableColumnPtr new_keys = state.keys->cloneEmpty();
-        for (UInt64 key : used_keys)
-            new_keys->insertFrom(*state.keys, key);
-
-        for (Heap & heap : state.heaps)
-            for (Entry & entry : heap)
-                entry.key = positions[entry.key];
-        state.keys = std::move(new_keys);
     }
 
     /// Reads the value of `k` for time step `step` from the first argument at row `row_num`.
@@ -527,7 +352,7 @@ private:
 
         const auto & k_column = assert_cast<const ColumnArray &>(*columns[0]);
         const auto & k_offsets = k_column.getOffsets();
-        return k_column.getData().getUInt(k_offsets[static_cast<ssize_t>(row_num) - 1] + step);
+        return k_column.getData().getUInt(k_offsets[row_num - 1] + step);
     }
 
     /// Returns the size of the `k` array at row `row_num` if `k` is given as an array, otherwise the fallback.
@@ -536,7 +361,7 @@ private:
         if (!k_is_per_step)
             return fallback;
         const auto & k_offsets = assert_cast<const ColumnArray &>(*columns[0]).getOffsets();
-        return k_offsets[row_num] - k_offsets[static_cast<ssize_t>(row_num) - 1];
+        return k_offsets[row_num] - k_offsets[row_num - 1];
     }
 
     /// Initializes the state from the first added row: the number of time steps and the per-step capacities.
@@ -552,8 +377,6 @@ private:
             state.k_per_step[t] = readK(columns, row_num, t);
 
         state.heaps.resize(num_steps);
-        if constexpr (is_generic_key)
-            state.keys = key_type->createColumn();
         state.initialized = true;
     }
 
@@ -580,15 +403,6 @@ private:
 
     /// Whether the first argument (`k`) is an array with one value per time step rather than a single value.
     const bool k_is_per_step;
-
-    /// The type of the `key` argument.
-    const DataTypePtr key_type;
-
-    /// How keys of a type other than UInt64 are written to and read from serialized states.
-    SerializationPtr key_serialization;
-
-    /// Marks a key index which has no counterpart yet in another column of keys.
-    static constexpr UInt64 NOT_MAPPED = std::numeric_limits<UInt64>::max();
 };
 
 }

@@ -297,7 +297,7 @@ SELECT * FROM geo_dst;
             type_factory.get(DataTypeMultiPointName().getName()),      /// 6
         };
 
-        auto variant_type = make_intrusive<DataTypeVariant>(geo_types, DataTypeVariant::FixedDiscriminatorOrder{});
+        auto variant_type = std::make_shared<DataTypeVariant>(geo_types, DataTypeVariant::FixedDiscriminatorOrder{});
 
         return std::make_pair(variant_type,
             std::make_unique<DataTypeCustomDesc>(std::make_unique<DataTypeGeometryName>()));

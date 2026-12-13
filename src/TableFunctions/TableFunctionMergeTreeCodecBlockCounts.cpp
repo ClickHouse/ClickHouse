@@ -85,16 +85,16 @@ ColumnsDescription TableFunctionMergeTreeCodecBlockCounts::getActualTableStructu
 
 ColumnsDescription TableFunctionMergeTreeCodecBlockCounts::getColumns()
 {
-    auto codec_map = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>());
+    auto codec_map = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt64>());
 
     ColumnsDescription columns;
-    columns.add({"part_name", make_intrusive<DataTypeString>(), "Active data part the column belongs to."});
-    columns.add({"column", make_intrusive<DataTypeString>(), "Column name."});
+    columns.add({"part_name", std::make_shared<DataTypeString>(), "Active data part the column belongs to."});
+    columns.add({"column", std::make_shared<DataTypeString>(), "Column name."});
     columns.add(
         {"substream",
-         make_intrusive<DataTypeString>(),
+         std::make_shared<DataTypeString>(),
          "Physical stream of the column the counts are for. Matches `system.parts_columns.substreams`."});
-    auto nullable_uint64 = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
+    auto nullable_uint64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
     columns.add(
         {"data_compressed_bytes", nullable_uint64, "Size of compressed data in the substream, in bytes. NULL for `Compact` parts."});
     columns.add(

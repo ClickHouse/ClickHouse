@@ -1,6 +1,5 @@
 #include <Common/AlignedBuffer.h>
 
-#include <base/alignedAlloc.h>
 #include <Common/CacheLine.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
@@ -25,11 +24,11 @@ void AlignedBuffer::alloc(size_t size, size_t alignment)
     size = ::Memory::alignUp(size, CH_CACHE_LINE_SIZE);
 
     void * new_buf = nullptr;
-    int res = alignedPosixMemalign(&new_buf, alignment, size);
+    int res = ::posix_memalign(&new_buf, alignment, size);
     if (0 != res)
         throw ErrnoException(
             ErrorCodes::CANNOT_ALLOCATE_MEMORY,
-            "Cannot allocate memory (aligned allocation), size: {}, alignment: {}.",
+            "Cannot allocate memory (posix_memalign), size: {}, alignment: {}.",
             ReadableSize(size),
             ReadableSize(alignment));
     buf = new_buf;
@@ -38,7 +37,7 @@ void AlignedBuffer::alloc(size_t size, size_t alignment)
 void AlignedBuffer::dealloc()
 {
     if (buf)
-        alignedFree(buf);
+        ::free(buf);
 }
 
 void AlignedBuffer::reset(size_t size, size_t alignment)

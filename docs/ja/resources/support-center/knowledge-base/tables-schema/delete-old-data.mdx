@@ -11,7 +11,7 @@ keywords: ['データ削除', 'TTL', 'データ保持', 'クリーンアップ',
 短く答えると、「はい」です。ClickHouseには、古いデータを削除してディスク容量を解放するための仕組みが複数用意されています。それぞれの仕組みは、異なるユースケースを想定しています。
 
 <div id="ttl">
-  ## 有効期限 (TTL) {#ttl}
+  ## 有効期限 (TTL)
 </div>
 
 ClickHouse では、条件が満たされたときに値を自動的に削除できます。この条件は任意のカラムに基づく式として設定し、通常はタイムスタンプカラムに対する固定オフセットを指定します。
@@ -24,12 +24,14 @@ ClickHouse では、条件が満たされたときに値を自動的に削除で
 
 詳細は、[有効期限 (TTL) の設定](/ja/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl)を参照してください。
 
-## DELETE FROM {#delete-from}
+<div id="delete-from">
+  ## DELETE FROM
+</div>
 
 [DELETE FROM](/ja/reference/statements/delete) を使用すると、ClickHouse で標準的な DELETE クエリを実行できます。フィルタ句で対象となった行は削除済みとしてマークされ、以降の結果セットには含まれなくなります。行のクリーンアップは非同期で実行されます。
 
 <Note>
-  DELETE FROM はバージョン 23.3 以降で一般提供されています。バージョン 22.8 から 23.2 では実験的機能であり、次の設定で有効にする必要があります。
+  DELETE FROM はバージョン 23.3 以降で一般提供されています。これより前のバージョンでは Experimental であり、次の設定で有効にする必要があります。
 
   ```sql
   SET allow_experimental_lightweight_delete = true;
@@ -37,7 +39,7 @@ ClickHouse では、条件が満たされたときに値を自動的に削除で
 </Note>
 
 <div id="alter-delete">
-  ## ALTER DELETE {#alter-delete}
+  ## ALTER DELETE
 </div>
 
 ALTER DELETE は、非同期のバッチ操作を使用して行を削除します。DELETE FROM とは異なり、ALTER DELETE の実行後、バッチ操作が完了する前に実行されたクエリには、削除対象の行が含まれます。詳細については、[ALTER DELETE](/ja/reference/statements/alter/delete) のドキュメントを参照してください。
@@ -49,14 +51,16 @@ ALTER DELETE は、非同期のバッチ操作を使用して行を削除しま�
 [mutation](/ja/reference/statements/alter/index#mutations) の詳細も参照してください。
 
 <div id="drop-partition">
-  ## DROP PARTITION {#drop-partition}
+  ## DROP PARTITION
 </div>
 
 `ALTER TABLE ... DROP PARTITION` は、パーティション全体を低コストで削除できる方法です。柔軟性はそれほど高くなく、テーブル作成時に適切なパーティション化方式を設定しておく必要がありますが、一般的なユースケースの大半には対応できます。mutation と同じく、通常利用する場合は外部システムから実行する必要があります。
 
 詳しくは[パーティションの操作](/ja/reference/statements/alter/partition)を参照してください。
 
-## TRUNCATE {#truncate}
+<div id="truncate">
+  ## TRUNCATE
+</div>
 
 テーブル内のすべてのデータを削除するのはかなり思い切った操作ですが、場合によっては、まさにそれが必要になることもあります。
 
