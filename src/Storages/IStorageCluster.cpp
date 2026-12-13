@@ -382,7 +382,7 @@ ContextPtr ReadFromCluster::updateSettings(const Settings & settings)
     /// to the remote servers, where they would re-shape the per-shard subquery a second time or
     /// break it (e.g. `format = 'Null'`). This mirrors the `Distributed` fan-out.
     ClusterProxy::stripInitiatorOnlySettings(new_settings);
-    /// After the strip, which drops a value set in the query.
+    /// Must stay after the strip, which resets this setting.
     new_settings[Setting::cluster_table_function_pushed_down_filter] = pushed_down_filter;
 
     auto new_context = Context::createCopy(context);
