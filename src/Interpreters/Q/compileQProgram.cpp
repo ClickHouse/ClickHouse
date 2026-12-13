@@ -933,6 +933,12 @@ ASTPtr QCompiler::makeWindowFunction(const String & function, ASTs args, QScope 
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Uniform functions over columns are supported only in q-sql templates");
     scope->uses_row_number = true;
 
+    /// The argument is computed only for the rows of `row_filter`, as for an aggregate (see `columnForAggregation`): the
+    /// other rows are in another partition, and their results are not used, so `update y:sums 1 div x from t where x>0`
+    /// does not divide by zero.
+    if (scope->row_filter && !args.empty())
+        args[0] = makeASTFunction("if", cloneForQuery(scope->row_filter), args[0], makeLiteral(Field()));
+
     auto call = make_intrusive<ASTFunction>();
     call->name = function;
     call->arguments = makeExpressionList(std::move(args));
@@ -2205,14 +2211,23 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             else if (is_integer(seed_value.qtype ? seed_value.qtype : item_type))
                 widen = "toInt64";
         };
+        /// A float can be the q null, which is a `NULL` here (see `nanAsNull`), and a step like `%` makes a nullable float even
+        /// when there are no nulls, so the float accumulator is always nullable: `%/[1f;2 2]` is 0.25.
+        auto widen_item = [&](ASTPtr ast) -> ASTPtr
+        {
+            ASTPtr result = makeASTFunction(widen, std::move(ast));
+            if (widen == "toFloat64")
+                result = makeASTFunction("toNullable", std::move(result));
+            return result;
+        };
         auto widened = [&](ASTPtr ast) -> ASTPtr
         {
             if (widen.empty())
                 return ast;
             if (seed_value.depth == 0)
-                return makeASTFunction(widen, std::move(ast));
+                return widen_item(std::move(ast));
             String number = newLambdaParameter();
-            return makeASTFunction("arrayMap", makeLambda({number}, makeASTFunction(widen, makeIdentifier(number))), std::move(ast));
+            return makeASTFunction("arrayMap", makeLambda({number}, widen_item(makeIdentifier(number))), std::move(ast));
         };
 
         /// The result of a step is a value of the generated expression. A function, a table, or a dictionary is not one.

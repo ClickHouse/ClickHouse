@@ -353,6 +353,25 @@ QValue binaryFunction(Call & call, const String & function, std::optional<QType>
     return binary(call, [&](ASTPtr a, ASTPtr b) { return fn(function, std::move(a), std::move(b)); }, qtype);
 }
 
+/// `+`, `-`, and `*` of two numbers. The arithmetic of booleans, bytes, and shorts makes ints: `1b+1b` is `2i`.
+/// The arithmetic of floats makes the q null where it makes a NaN, as `nanAsNull` does: `0w-0w` is `0n`.
+QValue arithmetic(Call & call, const String & function)
+{
+    call.expectArgs(2);
+    auto is_number = [](const QValue & value) { return !value.is_string && value.qtype && isNumberType(*value.qtype); };
+    auto is_floating = [](const QValue & value) { return value.qtype == QType::Float || value.qtype == QType::Real; };
+    const QValue & left = call.arg(0);
+    const QValue & right = call.arg(1);
+    bool floating = is_number(left) && is_number(right) && (is_floating(left) || is_floating(right));
+    QValue result = binary(call, [&](ASTPtr a, ASTPtr b)
+    {
+        ASTPtr computed = fn(function, std::move(a), std::move(b));
+        return floating ? nanAsNull(std::move(computed)) : computed;
+    });
+    result.qtype = sumType(result.qtype);
+    return result;
+}
+
 }
 
 /// In ClickHouse a comparison with a `NULL` is a `NULL`, so `0N=0N` would not be true and `where x=0N` would select nothing.
@@ -943,6 +962,26 @@ QValue castValue(Call & call, const String & type_name, QValue value)
     auto type = castTypeName(type_name);
     if (!type)
         call.fail(ErrorCodes::BAD_ARGUMENTS, fmt::format("unknown type '{}'", type_name));
+    if ((type_name == "c" || type_name == "char") && (value.is_string || (value.qtype && isNumberType(*value.qtype) && value.qtype != QType::Boolean)))
+    {
+        /// A string is chars already, and a number is the code of a char: `` `char$42 `` is `"*"`, `"c"$65 66` is `"AB"`.
+        QValue result = value;
+        if (!value.is_string)
+        {
+            result = call.compiler.atomic(call.name, {value},
+                [](const ASTs & asts) { return fn("char", fn("toUInt8", qRound(asts[0]))); }, call.scope);
+            /// The chars of a list make a string, which is one value here (see `QValue::is_string`).
+            if (result.kind != QValueKind::Column && result.depth == 1)
+            {
+                result.ast = fn("arrayStringConcat", result.ast);
+                result.depth = 0;
+            }
+        }
+        result.is_string = true;
+        result.qtype = QType::Char;
+        result.qtype_is_exact = true;
+        return result;
+    }
     if (*type == "String")
     {
         QValue result = call.compiler.atomic(call.name, {value}, [](const ASTs & asts) { return fn("toString", asts[0]); }, call.scope);
@@ -1433,7 +1472,11 @@ QValue countValue(Call & call)
     }
     if (call.arg(0).kind == QValueKind::Dictionary)
         return QCompiler::scalar(fn("length", call.arg(0).dictionary->first.ast));
-    return aggregate(call, [](ASTPtr) { return fn("count", ASTs{}); }, [](ASTPtr list) { return fn("length", std::move(list)); }, true, QType::Long);
+    QValue result = aggregate(call, [](ASTPtr) { return fn("count", ASTs{}); }, [](ASTPtr list) { return fn("length", std::move(list)); }, true, QType::Long);
+    /// The count of the outer items is an atom, also for a list of lists: `count count (1 2;3 4)` is 1.
+    result.depth = 0;
+    result.qtype_is_exact = true;
+    return result;
 }
 
 QValue firstOrLast(Call & call, bool first)
@@ -1554,6 +1597,8 @@ QValue joinValues(Call & call)
     QValue result = QCompiler::scalar(fn("arrayConcat", a.ast, b.ast), depth);
     result.aggregated = a.aggregated || b.aggregated;
     result.qtype = a.qtype == b.qtype ? a.qtype : std::nullopt;
+    /// The join of two lists of the same exact q type has that type: `(1h,2h)~1 2` is false, as the shorts are not longs.
+    result.qtype_is_exact = result.qtype && a.qtype_is_exact && b.qtype_is_exact;
     /// The items of the joined lists of strings are strings: `count each ("abc";"de"),("f";"gh")` is `3 2 1 2`.
     result.is_string = a.is_string && b.is_string;
     return result;
@@ -1625,6 +1670,7 @@ QValue takeValue(Call & call)
     {
         QValue result = QCompiler::scalar(fn("arrayWithConstant", size, value.ast), 1);
         result.qtype = value.qtype;
+        result.qtype_is_exact = value.qtype_is_exact;
         result.aggregated = value.aggregated || count.aggregated;
         return result;
     }
@@ -2020,9 +2066,12 @@ QValue inValue(Call & call)
         return comparison(call, "equals");
     if (list.kind == QValueKind::Column)
         call.unsupported("'in' with a column on the right");
+    /// An aggregate list, like `(sum x;2*sum x)`, is given to every row of a column on the left, as for `bin`.
+    list = captureList(call, std::move(list), value);
     QValue result = call.compiler.atomic(call.name, {value}, [&](const ASTs & asts) { return fn("has", list.ast, asts[0]); }, call.scope);
-    result.aggregated |= list.aggregated;
+    keepCapturedList(result, list);
     result.qtype = QType::Boolean;
+    result.qtype_is_exact = true;
     return result;
 }
 
@@ -2219,30 +2268,22 @@ const std::unordered_map<String, Handler> & handlers()
                 c.unsupported("flip");
             if (auto result = clockArithmetic(c, "plus"))
                 return *result;
-            /// The arithmetic of booleans, bytes, and shorts makes ints: `1b+1b` is `2i`.
-            QValue result = binaryFunction(c, "plus");
-            result.qtype = sumType(result.qtype);
-            return result;
+            return arithmetic(c, "plus");
         };
         h["-"] = [](Call & c)
         {
             if (c.args.size() == 1)
-                return unary(c, "negate", std::nullopt, true);
+                /// The same as `neg`: `-1b` is `-1i`.
+                return handlers().at("neg")(c);
             if (auto result = clockArithmetic(c, "minus"))
                 return *result;
-            /// The arithmetic of booleans, bytes, and shorts makes ints: `1b+1b` is `2i`.
-            QValue result = binaryFunction(c, "minus");
-            result.qtype = sumType(result.qtype);
-            return result;
+            return arithmetic(c, "minus");
         };
         h["*"] = [](Call & c)
         {
             if (c.args.size() == 1)
                 return firstOrLast(c, true);
-            /// The arithmetic of booleans, bytes, and shorts makes ints: `1b+1b` is `2i`.
-            QValue result = binaryFunction(c, "multiply");
-            result.qtype = sumType(result.qtype);
-            return result;
+            return arithmetic(c, "multiply");
         };
         h["%"] = [](Call & c)
         {
@@ -2514,7 +2555,8 @@ const std::unordered_map<String, Handler> & handlers()
                 },
                 QType::Long);
         };
-        h["xexp"] = [](Call & c) { return binaryFunction(c, "pow", QType::Float); };
+        /// A negative base to a fractional power is the q null: `-1 xexp 0.5` is `0n`.
+        h["xexp"] = [](Call & c) { return binary(c, [](ASTPtr x, ASTPtr y) { return nanAsNull(fn("pow", std::move(x), std::move(y))); }, QType::Float); };
         h["xlog"] = [](Call & c)
         {
             return binary(c, [](ASTPtr base, ASTPtr x) { return nanAsNull(fn("divide", fn("log", x), fn("log", base))); }, QType::Float);
