@@ -404,6 +404,17 @@ def test_predefined_query_handler():
                 assert response.status_code == 200, (method, url, body, response.content)
                 assert response.content == b"without_password\n", (method, url, body, response.content)
 
+        # A rule that does not read the body accepts a `POST` without `Content-Length`; a rule that reads it does not.
+        def lengthless_post(url):
+            return cluster.instance.exec_in_container(
+                ["bash", "-c", f"curl -sS --max-time 30 -X POST -w '%{{http_code}}' http://localhost:8123/{url}"]
+            )
+
+        assert lengthless_post("test_predefined_handler_body_select") == "without_password\n200"
+        for url in ("test_predefined_handler_request_body", "test_predefined_handler_body_insert"):
+            output = lengthless_post(url)
+            assert output.endswith("411") and "HTTP_LENGTH_REQUIRED" in output, (url, output)
+
         cluster.instance.query("CREATE TABLE test_table_body (s String) ENGINE = Memory")
         response = cluster.instance.http_request(
             "test_predefined_handler_body_insert",
