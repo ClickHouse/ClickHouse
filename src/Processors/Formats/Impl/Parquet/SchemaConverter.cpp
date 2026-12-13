@@ -1721,20 +1721,17 @@ static DataTypePtr withRequestedSubcolumnType(const DataTypePtr & type, std::str
     }
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
-        const Strings & names = tuple->getElementNames();
-        std::optional<size_t> found;
-        for (size_t i = 0; i < names.size(); ++i)
-        {
-            if (subcolumn != names[i] && !(subcolumn.starts_with(names[i]) && subcolumn.size() > names[i].size() && subcolumn[names[i].size()] == '.'))
-                continue;
-            if (found.has_value())
-                return nullptr;
-            found = i;
-        }
-        if (!found.has_value())
+        /// The element the type itself resolves the name through: `a.b` is the element `a.b` of Tuple(a UInt8, `a.b` Int128).
+        const auto info = tuple->tryGetSubcolumnInfo(subcolumn);
+        if (!info || info->substreams_path.empty() || info->substreams_path.front().type != SubstreamType::TupleElement)
             return nullptr;
+        const String & name = info->substreams_path.front().name_of_substream;
+        const std::optional<size_t> found = tuple->tryGetPositionByName(name);
+        if (!found.has_value() || (subcolumn != name && !subcolumn.starts_with(name + ".")))
+            return nullptr;
+        const Strings & names = tuple->getElementNames();
         DataTypes elements = tuple->getElements();
-        const std::string_view rest = subcolumn.substr(std::min(subcolumn.size(), names[*found].size() + 1));
+        const std::string_view rest = subcolumn.substr(std::min(subcolumn.size(), name.size() + 1));
         elements[*found] = rest.empty() ? request_type : withRequestedSubcolumnType(elements[*found], rest, request_type);
         if (!elements[*found])
             return nullptr;
@@ -1850,9 +1847,10 @@ bool SchemaConverter::addSubcolumnOfNode(size_t pos)
             ErrorCodes::DUPLICATE_COLUMN, "There are multiple columns with name `{}` in the parquet file",
             file_metadata.schema.at(root->schema_idx).name);
 
-    /// The type of the column as schema inference gives it, without the fields that cannot be read.
+    /// The type of the column as schema inference gives it, with the NULLs of the file and without the fields that cannot be read.
     ReadOptions probe_options = options;
     probe_options.format.parquet.skip_columns_with_unsupported_types_in_schema_inference = true;
+    probe_options.schema_inference_force_not_nullable = false;
     SchemaConverter probe(file_footer, probe_options, /*sample_block_=*/ nullptr, geo_columns);
     probe.schema_idx = root->schema_idx;
     probe.primitive_column_idx = root->primitive_column_idx;

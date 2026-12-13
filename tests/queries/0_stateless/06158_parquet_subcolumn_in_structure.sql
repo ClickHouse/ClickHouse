@@ -119,3 +119,17 @@ SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.s
 SETTINGS use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1;
 SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` UInt64 DEFAULT 42') ORDER BY id
 SETTINGS use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1;
+
+-- A tuple element with a dot in its name is the one the subcolumn name resolves to, as in the read of the whole column.
+INSERT INTO FUNCTION file(currentDatabase() || '_dot.parquet', Parquet)
+SELECT number AS id,
+    map('k', tuple(1, toInt128(12850), tuple(1), toInt128(12849), [1, 2], toInt128(13107), tuple(1), toInt128(12850)))
+        ::Map(String, Tuple(a UInt8, `a.b` Int128, e Tuple(c UInt8), `e.b` Int128, g Array(UInt8), `g.size0` Int128, h Tuple(b UInt8), `h.b` Int128)) AS m
+FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_dot.parquet', Parquet, 'id UInt64, `m.values.a.b` Array(Int128), `m.values.e.b` Array(Int128), `m.values.g.size0` Array(Int128), `m.values.h.b` Array(Int128)') ORDER BY id;
+
+-- The NULLs of the file reach the subcolumn when schema inference would not make the column Nullable.
+SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` Nullable(UInt64), `p.null` UInt8') ORDER BY id
+SETTINGS schema_inference_make_columns_nullable = 0, input_format_null_as_default = 0;
+SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` UInt64 DEFAULT 42') ORDER BY id
+SETTINGS schema_inference_make_columns_nullable = 0;
