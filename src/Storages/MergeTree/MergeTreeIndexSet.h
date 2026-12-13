@@ -135,6 +135,23 @@ private:
 
     bool checkDAGUseless(const ActionsDAG::Node & node, const ContextPtr & context, std::vector<FutureSetPtr> & sets_to_prepare, bool atomic = false) const;
 
+    ColumnPtr tryExecuteConditionByAtoms(const Block & block) const;
+
+    /// The atoms of `actions` and the mask operators over them, built on the first failure of `actions`.
+    struct AtomActions
+    {
+        struct Atom
+        {
+            ExpressionActionsPtr actions; /// nullptr: never run again, reads as unknown.
+            String name;
+            DataTypePtr type;
+        };
+        std::vector<Atom> atoms;
+        ExpressionActionsPtr combine;
+    };
+    mutable std::once_flag atom_actions_once;
+    mutable std::unique_ptr<const AtomActions> atom_actions;
+
     String index_name;
     size_t max_rows;
 
