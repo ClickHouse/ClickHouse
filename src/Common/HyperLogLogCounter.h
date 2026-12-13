@@ -215,7 +215,7 @@ public:
         memcpy(rank_count, counts, size * sizeof(UInt32));
     }
 
-    void getRankCounts(UInt32 * counts) const { memcpy(counts, rank_count, size * sizeof(UInt32)); }
+    [[nodiscard]] UInt32 getRankCount(size_t rank) const { return rank_count[rank]; }
 
     [[nodiscard]] DenominatorType get() const
     {
@@ -770,11 +770,11 @@ private:
     /// saturates. So there is no switch to LinearCounting, no bias table, and 32-bit hashes stay accurate beyond 2^32 values.
     [[nodiscard]] double improvedEstimate() const
     {
-        UInt32 counts[max_rank + 1] = {};
         if constexpr (details::isBigRankStore(precision) && denominator_mode == DenominatorMode::StableIfBig)
-            denominator.getRankCounts(counts);
+            return improvedEstimate([this](int rank) { return denominator.getRankCount(rank); });
         else
         {
+            UInt32 counts[max_rank + 1] = {};
             for (HashValueType bucket = 0; bucket < bucket_count; ++bucket)
             {
                 UInt8 rank = rank_store[bucket];
@@ -782,12 +782,25 @@ private:
                     throwRankAboveMax(rank);
                 ++counts[rank];
             }
+            return improvedEstimate([&counts](int rank) { return counts[rank]; });
+        }
+    }
+
+    /// `rank_count(rank)` is the number of registers at `rank`.
+    template <typename RankCount>
+    [[nodiscard]] static double improvedEstimate(RankCount && rank_count)
+    {
+        /// `sum` is the sum of `rank_count(rank) * 2^(max_rank - 1 - rank)` for `rank` in [1, max_rank), modulo 2^64.
+        UInt64 total = static_cast<UInt64>(rank_count(0)) + rank_count(max_rank);
+        UInt64 sum = 0;
+        for (int rank = 1; rank < max_rank; ++rank)
+        {
+            const UInt32 count = rank_count(rank);
+            total += count;
+            sum = 2 * sum + count;
         }
 
         /// The counts of a corrupted state can wrap below zero (see `Denominator::update`); then they no longer add up.
-        UInt64 total = 0;
-        for (int rank = 0; rank <= max_rank; ++rank)
-            total += counts[rank];
         if (unlikely(total != bucket_count))
             throw DB::Exception(
                 DB::ErrorCodes::INCORRECT_DATA,
@@ -795,6 +808,36 @@ private:
                 total,
                 bucket_count);
 
+        /// With no register above `max_exact_rank` and none at `max_rank`, `sumWithTau` adds integers and none of its partial sums rounds,
+        /// so it gives `sum`. This is the case unless the number of distinct values is far beyond 2^32.
+        double z = 0;
+        bool exact = rank_count(max_rank) == 0;
+        for (int rank = max_exact_rank + 1; rank < max_rank; ++rank)
+            exact &= rank_count(rank) == 0;
+        if (likely(exact))
+            z = static_cast<double>(sum);
+        else
+        {
+            UInt32 counts[max_rank + 1];
+            for (int rank = 0; rank <= max_rank; ++rank)
+                counts[rank] = rank_count(rank);
+            z = sumWithTau(counts);
+        }
+        static constexpr double unscale = 1.0 / static_cast<double>(1ULL << (max_rank - 1));
+        z *= unscale;
+
+        z += sigmaTerm(rank_count(0));
+        const double m = bucket_count;
+        /// alpha_inf = 1 / (2 ln 2). An empty counter gives z = inf and the estimate 0.
+        return (m / (2 * std::numbers::ln2)) * m / z;
+    }
+
+    /// The sum of `counts[rank] * 2^(max_rank - 1 - rank)` for `rank` in [1, max_rank) plus `m * tau((m - counts[max_rank]) / m) * 2^(max_rank - 1)`.
+    /// Same result as the reference implementation and Redis (hyperloglog.c, hllCount), whose loop is
+    /// z = m * tau(...); for rank from max_rank - 1 to 1: z = (z + counts[rank]) * 0.5. Here z is scaled by 2^(max_rank - 1)
+    /// instead, which is exact, so every addition rounds as there, without the multiplications. Adding a zero count changes nothing.
+    static double sumWithTau(UInt32 * counts)
+    {
         /// When every register is at `max_rank`, the state only bounds the count from below (for a 32-bit hash and K = 17, at
         /// about 2^32 * ln(2^17) = 5 * 10^10) and the formula gives infinity. Take one register as one rank lower instead.
         if (unlikely(counts[max_rank] == bucket_count))
@@ -803,10 +846,6 @@ private:
             ++counts[max_rank - 1];
         }
 
-        /// Same result as the reference implementation and Redis (hyperloglog.c, hllCount), whose loop is
-        /// z = m * tau(...); for rank from max_rank - 1 to 1: z = (z + counts[rank]) * 0.5. Here z is scaled by 2^(max_rank - 1)
-        /// instead, which is exact, so every addition rounds as there, without the multiplications. Adding a zero count changes nothing.
-        const double m = bucket_count;
         double z = tauTerm(counts[max_rank]);
         double weight = 1.0;
         for (int rank = max_rank - 1; rank >= 1; --rank)
@@ -815,11 +854,7 @@ private:
                 z += counts[rank] * weight;
             weight += weight;
         }
-        static constexpr double unscale = 1.0 / static_cast<double>(1ULL << (max_rank - 1));
-        z *= unscale;
-        z += m * sigma(counts[0] / m);
-        /// alpha_inf = 1 / (2 ln 2). An empty counter gives z = inf and the estimate 0.
-        return (m / (2 * std::numbers::ln2)) * m / z;
+        return z;
     }
 
     /// m * tau((m - count) / m) for `count` registers at `max_rank`. `tau` takes a square root per iteration, but the count changes
@@ -835,6 +870,30 @@ private:
             last_count = count;
         }
         return last_term;
+    }
+
+    /// m * sigma(count / m) for `count` empty registers. When the estimate is taken after every insert, as a running window does, the
+    /// registers that change are mostly empty ones, one at a time, and the iterations of `sigma` for a count close to m are many and
+    /// serial. So the term for one empty register fewer is computed too, by a chain of operations this call does not wait for, and
+    /// both terms are kept, per thread.
+    static double sigmaTerm(UInt32 count)
+    {
+        struct Term
+        {
+            UInt32 count = 0;
+            double value = 0; /// sigma(0) = 0
+        };
+        static thread_local Term current;
+        static thread_local Term next;
+
+        const double m = bucket_count;
+        if (count == next.count)
+            current = next;
+        else if (count != current.count)
+            current = {count, m * sigma(count / m)};
+        if (count != 0 && next.count != count - 1)
+            next = {count - 1, m * sigma((count - 1) / m)};
+        return current.value;
     }
 
     /// sigma(x) = x + sum_{k >= 1} x^(2^k) * 2^(k - 1)
@@ -905,6 +964,10 @@ private:
 
     static constexpr int max_rank = sizeof(HashValueType) * 8 - precision + 1;
     static constexpr UInt64 max_valid_rank = max_rank;
+    /// The highest rank below `max_rank` up to which the scaled rank sum in `improvedEstimate` is exact in a double: with no register
+    /// above it, its partial sums are multiples of 2^(max_rank - 1 - max_exact_rank), at most 2^(precision + max_rank - 2), so at
+    /// most 2^53 times that power of two.
+    static constexpr int max_exact_rank = std::min(max_rank - 1, 54 - static_cast<int>(precision));
 
     RankStore rank_store;
 
