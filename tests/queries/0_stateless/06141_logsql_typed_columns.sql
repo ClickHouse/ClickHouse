@@ -1,7 +1,7 @@
 -- The LogsQL dialect is translated without the knowledge of the column types. The translation
--- chooses the form of a numeric comparison, of a numeric value, and of a string value by the type
--- of the column during the analysis of the query: an integer column is compared as it is, so that
--- the primary key is used, and a `String` column is not wrapped into conversions.
+-- chooses the form of a numeric comparison and of a numeric value by the type of the column
+-- during the analysis of the query: an integer column is compared as it is, so that
+-- the primary key is used. The conversions of a `String` column to a string do nothing and are removed.
 
 DROP TABLE IF EXISTS logs_typed;
 CREATE TABLE logs_typed
@@ -74,16 +74,20 @@ k:>99.5 k:<101.5 | count() as c;
 f:=2.25 | count() as c;
 f:>2499 | count() as c;
 
--- A Nullable column: a missing value matches neither a comparison nor its negation.
+-- A Nullable column: a missing value does not match a comparison, so it matches the negation of the comparison.
 n:=62 | count() as c;
 n:<100 | count() as c;
 !n:<100 | count() as c;
 n:>=100 | count() as c;
 
--- Numbers in a String column are compared as numbers, and the other values are skipped.
+-- Numbers in a String column are compared as numbers. The other values do not match a comparison,
+-- so they match the negation of the comparison.
 num_text:=62 | count() as c;
 num_text:<100 | count() as c;
 num_text:>=100 | count() as c;
+!num_text:>=100 | count() as c;
+!num_text:range[100, 300) | count() as c;
+* | stats count() if (!num_text:=62) as not_62, count() if (!f:>2499.5) as not_greater;
 
 -- String values: non-empty, empty, exact, prefix, word, regexp, for String and Nullable(String).
 s:* | count() as c;

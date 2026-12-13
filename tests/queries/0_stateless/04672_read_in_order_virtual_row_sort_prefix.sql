@@ -43,7 +43,7 @@ FROM (EXPLAIN PLAN actions = 1, indexes = 0 SELECT * FROM ev ORDER BY name, code
 
 SELECT '-- toString on the first of two columns';
 SELECT extract(explain, '(?:Prefix sort description|Read type|Virtual row conversions).*') AS e
-FROM (EXPLAIN PLAN actions = 1, indexes = 0 SELECT * FROM ev ORDER BY toString(name), code LIMIT 5) WHERE e != '';
+FROM (EXPLAIN PLAN actions = 1, indexes = 0 SELECT * FROM ev ORDER BY toString(name), code LIMIT 5 SETTINGS optimize_redundant_conversions = 0) WHERE e != '';
 
 SELECT '-- non-key column last';
 SELECT extract(explain, '(?:Prefix sort description|Read type|Virtual row conversions).*') AS e

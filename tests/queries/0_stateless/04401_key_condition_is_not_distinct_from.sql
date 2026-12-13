@@ -9,6 +9,9 @@
 
 SET use_query_condition_cache = 0;
 SET use_skip_indexes_on_data_read = 0;
+-- The columns are not Nullable, so `ifNull` around a condition does nothing and would be removed
+-- before the analysis of indexes, which the test is about.
+SET optimize_redundant_conversions = 0;
 -- The implicit `_exact_count_projection` hides the ReadFromMergeTree step (and its Granules line)
 -- from `EXPLAIN indexes = 1 SELECT count() ...`; disable it so the granule counts are visible.
 SET optimize_use_implicit_projections = 0;

@@ -160,11 +160,6 @@ private:
     /// to be invalid, so `typed` only has to be valid for the matched types.
     [[nodiscard]] static ASTPtr chooseByColumnType(
         ASTPtr column, const String & type_name_regexp, const String & result_type_name, ASTPtr typed, ASTPtr generic);
-    /// A choice by the type of a column where each expression keeps its own type: `matched` if the name of the type
-    /// matches the regular expression, and `other` otherwise. It is an element of a tuple of both, taken by an index
-    /// that is a constant, and `TupleElementOfTuplePass` replaces `tupleElement` of the function `tuple` by the element.
-    /// Both expressions are analyzed, so both must be valid for every type.
-    [[nodiscard]] static ASTPtr chooseElementByColumnType(ASTPtr column, const String & type_name_regexp, ASTPtr matched, ASTPtr other);
     /// The numeric value of the field, for the numeric stats functions.
     [[nodiscard]] ASTPtr numericValueExpr(const String & field_name) const;
     /// The LogsQL string value of the field, with a missing Nullable value treated as empty.
