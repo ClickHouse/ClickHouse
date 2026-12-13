@@ -200,8 +200,8 @@ struct FilterNames
                     else if (const auto * view = node->as<ASTFunction>(); view && !TableFunctionFactory::instance().isTableFunctionName(view->name))
                     {
                         bindings.push_back(view->name.substr(view->name.rfind('.') + 1));
-                        if (reading && view->name.contains('.'))
-                            level.push_back(view->name + ".");
+                        if (reading)
+                            level.push_back((view->name.contains('.') ? "" : ".") + view->name + ".");
                     }
                     for (const auto & name : bindings)
                         if (bound.insert(name).second && reading)
@@ -245,9 +245,11 @@ struct FilterNames
                 Strings stripped_first;
                 for (const auto & qualifier : scope.qualifiers)
                 {
-                    if (!name.starts_with(qualifier))
+                    /// .v. is v in any database
+                    const size_t at = qualifier.starts_with('.') ? name.find('.') : 0;
+                    if (at == String::npos || name.compare(at, qualifier.size(), qualifier) != 0)
                         continue;
-                    candidates.push_back(name.substr(qualifier.size()));
+                    candidates.push_back(name.substr(at + qualifier.size()));
                     /// a reader with `analyzer_compatibility_prefer_alias_over_subcolumn` removes a table name or an alias first
                     if (std::ranges::count(qualifier, '.') == 1)
                         stripped_first.push_back(candidates.back());
