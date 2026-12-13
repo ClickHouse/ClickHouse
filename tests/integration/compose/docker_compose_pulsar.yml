@@ -13,7 +13,8 @@ services:
       PULSAR_PREFIX_allowEphemeralPorts: "true"
       # One topic load at a time. The metadata store of the standalone broker (RocksDB) waits 1 s at most for a
       # lock, and each new ledger takes the same lock to get its id. After a restart the broker loads all topics
-      # of a bundle at once, and on a slow disk the last ones fail with `MetaStoreException` (-18).
+      # of a bundle at once, and on a slow disk the last ones fail with `MetaStoreException` (-18). A load that
+      # queues just as the running one ends can wait until another load ends, so a test loads its new topics first.
       PULSAR_PREFIX_maxConcurrentTopicLoadRequest: "1"
     ports:
       - "${PULSAR_EXTERNAL_PORT:-6650}:6650"

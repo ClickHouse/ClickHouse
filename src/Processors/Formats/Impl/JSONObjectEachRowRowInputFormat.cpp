@@ -99,7 +99,7 @@ NamesAndTypesList JSONObjectEachRowSchemaReader::readRowAndGetNamesAndDataTypes(
 NamesAndTypesList JSONObjectEachRowSchemaReader::getStaticNamesAndTypes()
 {
     if (!format_settings.json_object_each_row.column_for_object_name.empty())
-        return {{format_settings.json_object_each_row.column_for_object_name, std::make_shared<DataTypeString>()}};
+        return {{format_settings.json_object_each_row.column_for_object_name, make_intrusive<DataTypeString>()}};
 
     return {};
 }

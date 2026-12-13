@@ -710,7 +710,7 @@ constexpr String getLowerCaseAndRemoveUnderscores(const String & name)
 }
 }
 
-void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors)
+void SystemLogs::flushImpl(const VectorWithMemoryTracking<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors)
 {
     std::vector<std::pair<ISystemLog *, ISystemLog::Index>> logs_to_wait;
 
@@ -819,7 +819,7 @@ void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names,
     }
 }
 
-void SystemLogs::flush(const std::vector<std::pair<String, String>> & names)
+void SystemLogs::flush(const VectorWithMemoryTracking<std::pair<String, String>> & names)
 {
     flushImpl(names, /*should_prepare_tables_anyway=*/ true, /*ignore_errors=*/ false);
 }
@@ -1660,8 +1660,8 @@ ASTPtr SystemLogImpl::getCreateUnionTableQuery()
         ordinary_columns.modify("metrics", [](ColumnDescription & column)
         {
             const auto & map_type = typeid_cast<const DataTypeMap &>(*column.type);
-            column.type = std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), map_type.getValueType());
+            column.type = make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), map_type.getValueType());
         });
 
         /// The per-metric columns of the `bucketed` schema are `ALIAS metrics['...']`, while the rotated

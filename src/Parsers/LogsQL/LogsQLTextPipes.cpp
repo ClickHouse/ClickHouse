@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -87,9 +88,9 @@ String unescapeHTMLEntities(const String & text)
 
 }
 
-std::vector<LogsQLParser::PatternStep> LogsQLParser::parsePatternSteps(const String & pattern)
+VectorWithMemoryTracking<LogsQLParser::PatternStep> LogsQLParser::parsePatternSteps(const String & pattern)
 {
-    std::vector<PatternStep> steps;
+    VectorWithMemoryTracking<PatternStep> steps;
     size_t pos = 0;
     String prefix;
     while (pos < pattern.size())
@@ -139,7 +140,7 @@ std::vector<LogsQLParser::PatternStep> LogsQLParser::parsePatternSteps(const Str
     return steps;
 }
 
-void LogsQLParser::applyComputedFields(Layer & layer, const std::vector<std::pair<String, ASTPtr>> & fields, bool use_replace)
+void LogsQLParser::applyComputedFields(Layer & layer, const VectorWithMemoryTracking<std::pair<String, ASTPtr>> & fields, bool use_replace)
 {
     if (!use_replace)
     {
@@ -209,7 +210,7 @@ void LogsQLParser::parsePipeExtract(Layer & layer, bool is_regexp)
 
     /// Build the regular expression with a capture group per named placeholder.
     String regexp = "(?s)";
-    std::vector<std::pair<String, size_t>> group_of_field;
+    VectorWithMemoryTracking<std::pair<String, size_t>> group_of_field;
 
     if (is_regexp)
     {
@@ -225,7 +226,7 @@ void LogsQLParser::parsePipeExtract(Layer & layer, bool is_regexp)
     }
     else
     {
-        std::vector<PatternStep> steps = parsePatternSteps(pattern_text);
+        VectorWithMemoryTracking<PatternStep> steps = parsePatternSteps(pattern_text);
 
         size_t group = 0;
         size_t named_fields = 0;
@@ -271,7 +272,7 @@ void LogsQLParser::parsePipeExtract(Layer & layer, bool is_regexp)
 
     bool use_replace = keep_original_fields || skip_empty_results || condition != nullptr;
 
-    std::vector<std::pair<String, ASTPtr>> computed;
+    VectorWithMemoryTracking<std::pair<String, ASTPtr>> computed;
     for (const auto & [field, group_index] : group_of_field)
     {
         ASTPtr value = makeASTFunction("arrayElement", make_intrusive<ASTIdentifier>("__logsql_extract"), makeNumber(group_index));
@@ -367,7 +368,7 @@ void LogsQLParser::parsePipeFormat(Layer & layer)
     }
 
     /// Re-parse the pattern keeping the transformer options.
-    std::vector<PatternStep> steps;
+    VectorWithMemoryTracking<PatternStep> steps;
     {
         size_t pos = 0;
         String prefix;
@@ -517,7 +518,7 @@ void LogsQLParser::parsePipeUnpack(Layer & layer, bool is_logfmt)
         source = parseFieldName();
     }
 
-    std::vector<String> fields;
+    VectorWithMemoryTracking<String> fields;
     if (lex.isKeyword("fields"))
     {
         lex.nextToken();
@@ -537,7 +538,7 @@ void LogsQLParser::parsePipeUnpack(Layer & layer, bool is_logfmt)
         lex.nextToken();
     }
 
-    std::vector<String> preserve_keys;
+    VectorWithMemoryTracking<String> preserve_keys;
     if (!is_logfmt && lex.isKeyword("preserve_keys"))
     {
         lex.nextToken();
@@ -586,7 +587,7 @@ void LogsQLParser::parsePipeUnpack(Layer & layer, bool is_logfmt)
 
     bool use_replace = keep_original_fields || skip_empty_results || condition != nullptr;
 
-    std::vector<std::pair<String, ASTPtr>> computed;
+    VectorWithMemoryTracking<std::pair<String, ASTPtr>> computed;
     for (const auto & field : fields)
     {
         ASTPtr value;
@@ -665,7 +666,7 @@ void LogsQLParser::parsePipeJoin(Layer & layer)
     if (!lex.isKeyword("("))
         throwSyntaxError("missing '(' with the 'by' fields of the join pipe");
     lex.nextToken();
-    std::vector<String> by_fields;
+    VectorWithMemoryTracking<String> by_fields;
     while (!lex.isKeyword(")"))
     {
         by_fields.push_back(parseFieldName());
@@ -783,7 +784,7 @@ void LogsQLParser::parsePipeRunningStats(Layer & layer, bool is_total)
     if (lex.isKeyword("by"))
         lex.nextToken();
 
-    std::vector<String> by_fields;
+    VectorWithMemoryTracking<String> by_fields;
     if (lex.isKeyword("("))
     {
         lex.nextToken();
@@ -803,7 +804,7 @@ void LogsQLParser::parsePipeRunningStats(Layer & layer, bool is_total)
         ASTPtr expression;
         String result_name;
     };
-    std::vector<Entry> entries;
+    VectorWithMemoryTracking<Entry> entries;
 
     while (true)
     {
@@ -819,7 +820,7 @@ void LogsQLParser::parsePipeRunningStats(Layer & layer, bool is_total)
         {
             lex.nextToken();
             bool wildcard = false;
-            std::vector<String> args = parseArgsInParens(&wildcard);
+            VectorWithMemoryTracking<String> args = parseArgsInParens(&wildcard);
             if (wildcard || (args.empty() && name != "count"))
                 throwNotImplemented(fmt::format("The running_stats function {}() over all fields", name));
             if (args.size() > 1)
@@ -835,7 +836,7 @@ void LogsQLParser::parsePipeRunningStats(Layer & layer, bool is_total)
         else if (name == "first" || name == "last")
         {
             lex.nextToken();
-            std::vector<String> args = parseArgsInParens();
+            VectorWithMemoryTracking<String> args = parseArgsInParens();
             if (args.size() != 1)
                 throwSyntaxError(fmt::format("{}() of running_stats requires exactly one field", name));
             aggregate = name;
@@ -952,7 +953,7 @@ ASTPtr LogsQLParser::parseFilterPatternMatch(const String & field_name, const St
         return parseFilterPhrase(field_name);
     }
 
-    std::vector<String> args = parseArgsInParens();
+    VectorWithMemoryTracking<String> args = parseArgsInParens();
     if (args.size() != 1)
         throwSyntaxError(fmt::format("unexpected number of args for {}(); got {}; want 1", func_name, args.size()));
 

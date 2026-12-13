@@ -3,6 +3,7 @@
 #include <memory>
 #include <vector>
 
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/Exception.h>
 #include <Common/TypePromotion.h>
@@ -21,7 +22,6 @@ extern const int LOGICAL_ERROR;
 }
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class WriteBuffer;
 
@@ -97,7 +97,7 @@ struct ConvertToASTOptions
 class IQueryTreeNode : public TypePromotion<IQueryTreeNode>
 {
 public:
-    virtual ~IQueryTreeNode() = default;
+    virtual ~IQueryTreeNode();
 
     /// Get query tree node type
     [[nodiscard]] virtual QueryTreeNodeType getNodeType() const = 0;
