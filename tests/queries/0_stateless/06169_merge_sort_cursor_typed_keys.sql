@@ -4,6 +4,7 @@
 
 SET max_threads = 1;
 SET optimize_read_in_order = 1;
+SET optimize_on_insert = 1;
 
 DROP TABLE IF EXISTS t_sort_cursor_typed;
 
