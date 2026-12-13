@@ -308,16 +308,22 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
     if (needle_size == 0)
         return haystack;
 
-    /// The last start from which `needle_code_points` code points remain.
+    /// The last start from which `needle_code_points` code points remain: jump back by the number of code points still
+    /// missing (each takes at least one byte) and count them. Valid UTF-8 has them within 4 bytes each of the end.
     const UInt8 * last_start = haystack_end;
-    for (size_t i = 0; i < needle_code_points; ++i)
+    const UInt8 * const lookback_end = haystack_end - std::min<size_t>(haystack_end - haystack, 4 * needle_code_points);
+    for (size_t missing = needle_code_points; missing > 0;)
     {
-        if (last_start <= haystack)
-            return haystack_end;
-        --last_start;
-        /// A code point has at most 3 continuation bytes: on invalid UTF-8 the walk stays O(needle).
-        for (size_t j = 0; j < 3 && last_start > haystack && UTF8::isContinuationOctet(*last_start); ++j)
-            --last_start;
+        if (static_cast<size_t>(last_start - lookback_end) < missing)
+        {
+            if (lookback_end == haystack)
+                return haystack_end;
+            /// Not valid UTF-8 near the end: no match starts at `lookback_end` or later.
+            last_start = lookback_end - 1;
+            break;
+        }
+        last_start -= missing;
+        missing -= UTF8::countCodePoints(last_start, missing);
     }
 
 #if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
