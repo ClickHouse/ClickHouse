@@ -219,29 +219,39 @@ private:
         auto dst = ColumnVector<Float64>::create(input_rows_count);
         auto & dst_data = dst->getData();
 
+        /// The arguments are converted into the result, unless the kernel reads its arguments after writing the
+        /// result, see `ReadsSrcAfterWritingDst`: then they need a buffer of their own, as for `Decimal` arguments.
+        PODArray<Float64> converted;
+        Float64 * args = dst_data.data();
+        if constexpr (impl_reads_src_after_writing_dst)
+        {
+            converted.resize(input_rows_count);
+            args = converted.data();
+        }
+
         if (const auto * col_uint = checkAndGetColumn<ColumnVector<UInt512>>(&column))
         {
             const auto & src_data = col_uint->getData();
             for (size_t i = 0; i < input_rows_count; ++i)
-                dst_data[i] = static_cast<Float64>(src_data[i]);
+                args[i] = static_cast<Float64>(src_data[i]);
         }
         else if (const auto * col_int = checkAndGetColumn<ColumnVector<Int512>>(&column))
         {
             const auto & src_data = col_int->getData();
             for (size_t i = 0; i < input_rows_count; ++i)
-                dst_data[i] = static_cast<Float64>(src_data[i]);
+                args[i] = static_cast<Float64>(src_data[i]);
         }
         else if (const auto * col_decimal = checkAndGetColumn<ColumnDecimal<Decimal512>>(&column))
         {
             const auto & src_data = col_decimal->getData();
             UInt32 scale = col_decimal->getScale();
             for (size_t i = 0; i < input_rows_count; ++i)
-                dst_data[i] = DecimalUtils::convertTo<Float64>(src_data[i], scale);
+                args[i] = DecimalUtils::convertTo<Float64>(src_data[i], scale);
         }
         else
             return nullptr;
 
-        executeInIterations(dst_data.data(), dst_data.data(), input_rows_count);
+        executeInIterations(args, dst_data.data(), input_rows_count);
         return dst;
     }
 

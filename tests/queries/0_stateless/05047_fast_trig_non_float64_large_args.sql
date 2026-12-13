@@ -30,3 +30,8 @@ SELECT sum(sin(f) = sin(toFloat64(f)) AND cos(f) = cos(toFloat64(f)) AND tan(f) 
 FROM (SELECT toFloat32(number * 1e8 - 5e8) AS f FROM numbers(11));
 SELECT sum(sin(d) = sin(toFloat64(d)) AND cos(d) = cos(toFloat64(d))) = count()
 FROM (SELECT toDecimal64(number * 100000000 - 500000000, 3) AS d FROM numbers(11));
+
+-- 512-bit arguments above the fast-path limit.
+SELECT sin(toUInt512(1000000000)) = sin(1000000000.0);
+SELECT cos(toInt512(-1000000000)) = cos(-1000000000.0);
+SELECT tan(toDecimal512('1000000000', 0)) = tan(1000000000.0);
