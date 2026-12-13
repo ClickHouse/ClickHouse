@@ -16327,8 +16327,9 @@ let download_frame_counter = 0;
 /// The form is submitted into a hidden frame of its own, so a response that is not an attachment
 /// never navigates the page away. That is a response to `EXPLAIN AST ... INTO OUTFILE`, or an error
 /// that the server reports before it knows the query writes a file, such as a syntax error.
-/// `onPageResponse` then receives the text of the response, or `null` when the server is on another
-/// origin and the text cannot be read. A download never loads the frame, so it is left in place:
+/// `onPageResponse` then receives the text of the response, or `null` when the page cannot read it:
+/// the server is on another origin, or the browser shows its own error page instead of the response
+/// (Chrome does so for an error status with `Content-Disposition: attachment`). A download never loads the frame, so it is left in place:
 /// removing it could cancel the download.
 function submitDownload(url, query, onPageResponse)
 {
@@ -16340,7 +16341,8 @@ function submitDownload(url, query, onPageResponse)
     /// document is not mistaken for the response.
     frame.addEventListener('load', () =>
     {
-        /// `contentDocument` is `null` for a document of another origin.
+        /// `contentDocument` is `null` for a document of another origin, including the browser's
+        /// own error page.
         const text = frame.contentDocument?.body?.innerText ?? null;
         frame.remove();
         onPageResponse(text);
@@ -16386,7 +16388,7 @@ function postIntoOutfile(cell, posted_request_num, query, targetResultEl, url, p
         /// was re-run or closed meanwhile.
         if (posted_request_num != tab.reqNum) return;
         targetResultEl.clear();
-        targetResultEl.updateRaw(text ?? 'The server did not return a file, and its response cannot be shown, because the server is on another origin. Run the query without INTO OUTFILE to see it.');
+        targetResultEl.updateRaw(text ?? 'The server did not return the file, and the browser does not let this page read its response. Run the query without INTO OUTFILE to see the error.');
     });
 
     /// Only this message is kept as the result, so a history or tab restore never downloads again.
