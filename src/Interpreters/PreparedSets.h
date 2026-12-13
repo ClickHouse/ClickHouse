@@ -133,7 +133,8 @@ using FutureSetFromStoragePtr = std::shared_ptr<FutureSetFromStorage>;
 class FutureSetFromTuple final : public FutureSet
 {
 public:
-    FutureSetFromTuple(Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits);
+    FutureSetFromTuple(
+        Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits, DataTypes lookup_types_ = {});
 
     SetPtr get() const override { return set; }
     SetPtr buildOrderedSetInplace(const ContextPtr & context) override;
@@ -142,6 +143,7 @@ public:
     bool isMutableDuringQuery() const override { return false; }
 
     DataTypes getTypes() const override;
+    const DataTypes & getLookupTypes() const;
     Hash getHash() const override;
     /// Hash based on actual set element data, computed order-independently so that two IN-clause
     /// sets with the same values (regardless of insertion order or duplicates) hash equal. Lives
@@ -167,6 +169,7 @@ private:
     mutable Hash content_hash{};
     ASTPtr ast;
     SetPtr set;
+    DataTypes lookup_types;
     mutable SetKeyColumns set_key_columns;
     mutable OnceFlag fill_set_elements_once;
     mutable OnceFlag content_hash_once;
@@ -304,7 +307,8 @@ public:
     /// The set lives in a table (`ENGINE = Set`, or `SharedSet` in ClickHouse Cloud), so it is mutable:
     /// both hand over the table's own `Set` object, which an `INSERT` writes into in place.
     FutureSetFromStoragePtr addFromStorage(const Hash & key, ASTPtr ast, SetPtr set_, StorageID storage_id);
-    FutureSetFromTuplePtr addFromTuple(const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings);
+    FutureSetFromTuplePtr addFromTuple(
+        const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings, DataTypes lookup_types = {});
 
     FutureSetFromSubqueryPtr addFromSubquery(
         const Hash & key,

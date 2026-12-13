@@ -1,13 +1,17 @@
+#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <shared_mutex>
 
 #include <Core/Field.h>
 
+#include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
 
+#include <Common/CurrentThread.h>
 #include <Common/Logger.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -19,7 +23,11 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypesBinaryEncoding.h>
+#include <IO/ReadBufferFromMemory.h>
 
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -27,6 +35,7 @@
 
 #include <Interpreters/Set.h>
 #include <Interpreters/SetVariants.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/DiskSet/DiskSet.h>
 #include <Interpreters/DiskSet/Builder.h>
 #include <Interpreters/DiskSet/Keys.h>
@@ -63,6 +72,7 @@ namespace ErrorCodes
     extern const int SET_SIZE_LIMIT_EXCEEDED;
     extern const int TYPE_MISMATCH;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
+    extern const int TIMEOUT_EXCEEDED;
 }
 
 Set::Set(const SizeLimits & limits_, size_t max_elements_to_fill_, bool transform_null_in_)
@@ -561,6 +571,28 @@ bool Set::insertFromColumns(const Columns & columns, SetKeyColumns & holder)
     return insertFromColumnsImpl(columns, holder, std::numeric_limits<size_t>::max(), rows_taken);
 }
 
+void Set::recordDynamicFixedStringWidths(const IColumn & column)
+{
+    const auto & dynamic = assert_cast<const ColumnDynamic &>(column);
+    auto record_width = [&](const DataTypePtr & type)
+    {
+        if (const auto * fixed = typeid_cast<const DataTypeFixedString *>(type.get()))
+            dynamic_fixed_string_widths.insert(fixed->getN());
+    };
+
+    const auto & variants = assert_cast<const DataTypeVariant &>(*dynamic.getVariantInfo().variant_type).getVariants();
+    for (ColumnVariant::Discriminator discriminator = 0; discriminator < variants.size(); ++discriminator)
+        if (!dynamic.getVariantColumn().getVariantByGlobalDiscriminator(discriminator).empty())
+            record_width(variants[discriminator]);
+
+    const auto & shared = dynamic.getSharedVariant();
+    for (size_t row = 0; row < shared.size(); ++row)
+    {
+        ReadBufferFromMemory buffer(shared.getDataAt(row));
+        record_width(decodeDataType(buffer));
+    }
+}
+
 bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder, size_t max_keys, size_t & rows_taken)
 {
     if (data && data->empty())
@@ -587,6 +619,9 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
     ColumnPtr null_map_holder;
     if (!transform_null_in)
         null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
+
+    if (keys_size == 1 && isDynamic(data_types.front()))
+        recordDynamicFixedStringWidths(*holder.key_columns.front());
 
     if (!disk_set_builder && isSpillNeededBeforeInsert(holder.key_columns, rows))
         spillWhileBuilding("the projected growth of the set exceeds the memory left under the spill threshold");
@@ -732,7 +767,11 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
     const DataTypePtr & key_type = data_types[key];
 
     ColumnPtr result;
-    if (canContainNull(*key_type) && !key_type->isNullable() && !probe.type->isNullable())
+    /// A literal `Nullable(String)` set can now retain `FixedString` alternatives in `Dynamic`.
+    /// Keep its NULL probe when `transform_null_in` is enabled.
+    const bool keep_nullable_string_in_dynamic = transform_null_in && !dynamic_fixed_string_widths.empty()
+        && isString(removeNullable(probe.type));
+    if (canContainNull(*key_type) && !key_type->isNullable() && (!probe.type->isNullable() || keep_nullable_string_in_dynamic))
     {
         /// A `Variant` or `Dynamic` key type stores NULLs as its own values, the same way a join compares
         /// such keys, so the NULLs of a `Variant` or `Dynamic` probe convert as they are.
@@ -844,17 +883,17 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_columns);
 
-    if (disk_set)
-    {
-        executeDiskSet(key_columns, vec_res, negative, null_map);
-        return res;
-    }
+    executeKeyColumns(key_columns, vec_res, negative, null_map);
 
-    data->callOnMethod([&](auto & method) { executeImpl(method, key_columns, vec_res, negative, vec_res.size(), null_map); });
+    if (!dynamic_fixed_string_widths.empty() && isString(removeLowCardinalityAndNullable(columns.front().type)))
+    {
+        ColumnPtr probe = columns.front().column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
+        matchDynamicFixedStringKeys(*probe, vec_res, negative, null_map);
+    }
 
     /// The set is usually built before the rest of the query takes its memory, so it also spills while it is
     /// used. Spilling takes the lock exclusively, so this lookup releases its shared lock first.
-    if (isSpillNeededAfterBuild())
+    if (!disk_set && isSpillNeededAfterBuild())
     {
         /// The reason reads the table, which a concurrent spill can replace once the lock is released.
         const auto reason = fmt::format(
@@ -864,6 +903,85 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
         spillAfterBuild(reason);
     }
     return res;
+}
+
+void Set::executeKeyColumns(
+    const ColumnRawPtrs & key_columns, ColumnUInt8::Container & result, bool negative, std::optional<NullMapView> null_map) const
+{
+    if (disk_set)
+        executeDiskSet(key_columns, result, negative, null_map);
+    else
+        data->callOnMethod([&](auto & method) { executeImpl(method, key_columns, result, negative, result.size(), null_map); });
+}
+
+void Set::matchDynamicFixedStringKeys(
+    const IColumn & probe, ColumnUInt8::Container & result, bool negative, std::optional<NullMapView> null_map) const
+{
+    /// Try occupied `FixedString` alternatives using the same hash lookup as the original `String` probe.
+    /// Padding (or dropping only zero bytes beyond the width) implements the mixed-type comparison
+    /// while the original lookup keeps `'a'` and `'a\0'` distinct for `String` alternatives.
+    VectorWithMemoryTracking<size_t> unmatched;
+    for (size_t row = 0; row < result.size(); ++row)
+        if (result[row] == negative && !probe.isNullAt(row) && !(null_map && (*null_map)[row]))
+            unmatched.push_back(row);
+
+    const auto query_context = CurrentThread::tryGetQueryContext();
+    const auto query_status = query_context ? query_context->getProcessListElementSafe() : nullptr;
+    for (size_t width : dynamic_fixed_string_widths)
+    {
+        if (unmatched.empty())
+            break;
+
+        const auto fixed_type = make_intrusive<DataTypeFixedString>(width);
+        /// Keep padding scratch space bounded even for wide alternatives.
+        const size_t batch_size = std::clamp<size_t>((1 << 20) / width, 1, 4096);
+        size_t remaining = 0;
+        for (size_t begin = 0; begin < unmatched.size(); begin += batch_size)
+        {
+            if (query_status && !query_status->checkTimeLimit())
+                throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded while matching Dynamic keys in IN");
+
+            auto fixed = ColumnFixedString::create(width);
+            VectorWithMemoryTracking<size_t> candidates;
+            const size_t end = std::min(begin + batch_size, unmatched.size());
+            candidates.reserve(end - begin);
+            for (size_t i = begin; i < end; ++i)
+            {
+                const size_t row = unmatched[i];
+                const auto bytes = probe.getDataAt(row);
+                if (bytes.size() > width && bytes.find_first_not_of('\0', width) != std::string_view::npos)
+                {
+                    unmatched[remaining++] = row;
+                    continue;
+                }
+
+                fixed->insertData(bytes.data(), std::min(bytes.size(), width));
+                candidates.push_back(row);
+            }
+
+            if (candidates.empty())
+                continue;
+
+            const auto keys = castColumnAccurate({std::move(fixed), fixed_type, ""}, data_types.front(), cast_cache.get());
+            ColumnUInt8::Container matches(candidates.size());
+            executeKeyColumns({keys.get()}, matches, false, std::nullopt);
+            for (size_t i = 0; i < candidates.size(); ++i)
+            {
+                const size_t row = candidates[i];
+                if (matches[i])
+                    result[row] = !negative;
+                else
+                    unmatched[remaining++] = row;
+            }
+        }
+        unmatched.resize(remaining);
+    }
+}
+
+bool Set::hasDynamicFixedStringKeys() const
+{
+    std::shared_lock lock(rwlock);
+    return !dynamic_fixed_string_widths.empty();
 }
 
 bool Set::hasNull() const

@@ -207,6 +207,10 @@ bool traverseDAGFilterSingleColumn(
             return false;
 
         set->checkColumnsNumber(1);
+        /// Zero-padded comparison can match several serialized `String` keys for one set element.
+        if (isString(removeLowCardinalityAndNullable(primary_key_type)) && set->hasDynamicFixedStringKeys())
+            return false;
+
         const auto set_column_ptr = set->getSetElements()[0];
         const auto set_data_type_ptr = set->getElementsTypes()[0];
         const ColumnWithTypeAndName set_column = {set_column_ptr, set_data_type_ptr, ""};

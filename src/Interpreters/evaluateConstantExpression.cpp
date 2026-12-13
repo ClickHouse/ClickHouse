@@ -625,6 +625,10 @@ namespace
         if (!set || !set->hasExplicitSetElements())
             return {};
 
+        /// One `FixedString` alternative can match several `String` sharding keys.
+        if (isString(removeLowCardinalityAndNullable(key->result_type)) && set->hasDynamicFixedStringKeys())
+            return {};
+
         auto elements = set->getSetElements();
         auto types = set->getElementsTypes();
         if (elements.empty())

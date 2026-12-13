@@ -3,12 +3,14 @@
 #include <Core/Block.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -122,6 +124,42 @@ std::optional<ColumnPtr> convertColumnToTypeCheckEnum(
             return std::nullopt;
         throw;
     }
+}
+
+bool isDynamicFixedStringMember(const SetMember & member)
+{
+    if (!isDynamic(member.type))
+        return false;
+
+    const auto & dynamic = assert_cast<const ColumnDynamic &>(*member.column);
+    const auto type = dynamic.getTypeAt(0);
+    return type && isFixedString(type);
+}
+
+ColumnsWithTypeAndName buildStringSetWithDynamicFixedStrings(
+    const SetMembers & members, const DataTypePtr & lhs_type, GetSetElementParams params)
+{
+    DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
+    auto column = dynamic_type->createColumn();
+    column->reserve(members.size());
+    for (const auto & member : members)
+    {
+        if (isDynamicFixedStringMember(member))
+        {
+            column->insertFrom(*member.column, 0);
+            continue;
+        }
+
+        /// Keep the existing literal conversion for other members. Cast the resulting `String`
+        /// with its type so it cannot be inserted into an existing `FixedString` alternative.
+        auto converted = convertColumnToTypeCheckEnum(*member.column, member.type, lhs_type, params.forbid_unknown_enum_values);
+        if (converted && (!(*converted)->isNullAt(0) || (params.transform_null_in && canContainNull(*lhs_type))))
+        {
+            auto dynamic = castColumnAccurate({std::move(*converted), lhs_type, ""}, dynamic_type);
+            column->insertFrom(*dynamic, 0);
+        }
+    }
+    return {{std::move(column), std::move(dynamic_type), ""}};
 }
 
 /// Whether a whole `source`-typed column can be converted to `lhs_type` with one accurate batch cast
@@ -243,6 +281,9 @@ ColumnsWithTypeAndName createBlockFromCollection(
     if (num_elements == 1)
     {
         const auto & lhs_type = lhs_unpacked_types[0];
+
+        if (isString(removeNullable(lhs_type)) && std::ranges::any_of(members, isDynamicFixedStringMember))
+            return buildStringSetWithDynamicFixedStrings(members, lhs_type, params);
 
         /// For `Nullable(Tuple(...))` we process tuple members element-by-element:
         /// - to correctly skip unknown enum literals when `validate_enum_literals_in_operators = 0`

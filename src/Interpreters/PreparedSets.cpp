@@ -137,8 +137,8 @@ SetPtr FutureSetFromStorage::buildOrderedSetInplace(const ContextPtr &)
 
 FutureSetFromTuple::FutureSetFromTuple(
     Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block,
-    bool transform_null_in, SizeLimits size_limits)
-    : hash(hash_), ast(std::move(ast_))
+    bool transform_null_in, SizeLimits size_limits, DataTypes lookup_types_)
+    : hash(hash_), ast(std::move(ast_)), lookup_types(std::move(lookup_types_))
 {
     ColumnsWithTypeAndName header = block;
     for (auto & elem : header)
@@ -169,6 +169,11 @@ FutureSetFromTuple::FutureSetFromTuple(
 }
 
 DataTypes FutureSetFromTuple::getTypes() const { return set->getElementsTypes(); }
+const DataTypes & FutureSetFromTuple::getLookupTypes() const
+{
+    return lookup_types.empty() ? set->getElementsTypes() : lookup_types;
+}
+
 FutureSet::Hash FutureSetFromTuple::getHash() const { return hash; }
 
 void FutureSetFromTuple::fillSetElementsOnce() const
@@ -774,18 +779,19 @@ String PreparedSets::toString(const PreparedSets::Hash & key, const DataTypes & 
     return buf.str();
 }
 
-FutureSetFromTuplePtr PreparedSets::addFromTuple(const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings)
+FutureSetFromTuplePtr PreparedSets::addFromTuple(
+    const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings, DataTypes lookup_types)
 {
     const FutureSetSettings set_settings(settings);
     auto from_tuple = std::make_shared<FutureSetFromTuple>(
         key, std::move(ast), std::move(block),
-        set_settings.transform_null_in, set_settings.size_limits);
+        set_settings.transform_null_in, set_settings.size_limits, std::move(lookup_types));
 
-    const auto & set_types = from_tuple->getTypes();
+    const auto & set_types = from_tuple->getLookupTypes();
     auto & sets_by_hash = sets_from_tuple[key];
 
     for (const auto & set : sets_by_hash)
-        if (equals(set->getTypes(), set_types))
+        if (equals(set->getLookupTypes(), set_types))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Duplicate set: {}", toString(key, set_types));
 
     sets_by_hash.push_back(from_tuple);
@@ -848,7 +854,7 @@ FutureSetFromTuplePtr PreparedSets::findTuple(const Hash & key, const DataTypes 
         return nullptr;
 
     for (const auto & set : it->second)
-        if (equals(set->getTypes(), types))
+        if (equals(set->getLookupTypes(), types))
             return set;
 
     return nullptr;
