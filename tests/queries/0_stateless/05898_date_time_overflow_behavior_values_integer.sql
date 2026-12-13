@@ -210,3 +210,19 @@ SELECT toInt32(a.1) FROM t_nullable_tuple_overflow;
 SET date_time_overflow_behavior = 'throw';
 INSERT INTO t_nullable_tuple_overflow VALUES (toNullable(tuple(toInt64(4000000)))); -- { error VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 DROP TABLE t_nullable_tuple_overflow;
+
+-- With `input_format_null_as_default`, a nested NULL element is replaced with the default of its target type before
+-- the conversion, so it is no longer a value of its source type and must not be read with it as the hint.
+SET input_format_values_deduce_templates_of_expressions = 0;
+SET input_format_null_as_default = 1;
+SET date_time_overflow_behavior = 'ignore';
+DROP TABLE IF EXISTS t_null_hint;
+CREATE TABLE t_null_hint (a Tuple(Time), b Array(Date), m Map(String, Date), n Array(Tuple(Time, Date)), d Tuple(x Date, y Dynamic)) ENGINE = Memory;
+INSERT INTO t_null_hint VALUES (
+    tuple(CAST(NULL AS Nullable(DateTime('Asia/Tokyo')))),
+    [CAST(NULL AS Nullable(DateTime64(3))), toDateTime64('2020-01-02 00:00:00', 3, 'UTC')],
+    map('a', CAST(NULL AS Nullable(DateTime64(3))), 'b', toDateTime64('2020-01-02 00:00:00', 3, 'UTC')),
+    [tuple(CAST(NULL AS Nullable(DateTime('Asia/Tokyo'))), toDate32('2020-01-02')), tuple(toDateTime('1970-01-01 01:00:00', 'Asia/Tokyo'), CAST(NULL AS Nullable(Date32)))],
+    tuple(CAST(NULL AS Nullable(DateTime64(3))), toDateTime64('2020-01-02 00:00:00', 3, 'UTC')));
+SELECT toInt32(a.1), b, m, n, d, dynamicType(d.y) FROM t_null_hint;
+DROP TABLE t_null_hint;

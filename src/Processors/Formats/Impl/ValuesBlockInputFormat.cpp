@@ -12,6 +12,7 @@
 #include <Formats/ParseError.h>
 #include <Core/Block.h>
 #include <base/find_symbols.h>
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/CurrentThread.h>
@@ -391,82 +392,178 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
 
 namespace
 {
-    void tryToReplaceNullFieldsInComplexTypesWithDefaultValues(Field & value, const IDataType & data_type)
+    const IDataType * unwrapNullableAndLowCardinality(const IDataType * type)
+    {
+        while (type)
+        {
+            if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type))
+                type = nullable_type->getNestedType().get();
+            else if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type))
+                type = low_cardinality_type->getDictionaryType().get();
+            else
+                break;
+        }
+        return type;
+    }
+
+    /// One element of a composite value: the element itself, its target type, and its source type.
+    struct CompositeElement
+    {
+        Field & value;
+        const DataTypePtr & type;
+        DataTypePtr source_type;
+    };
+
+    DataTypePtr replaceNullFieldsInComplexTypesWithDefaultValues(
+        Field & value, const DataTypePtr & data_type, const DataTypePtr & source_type, const FormatSettings & format_settings);
+
+    /// Replaces the NULL elements whose target type is not Nullable with its default value, and recurses into the
+    /// others. Returns the type of the value afterwards, which `convertFieldToType` gets as the source hint: when the
+    /// source type of the composite is known (`has_source`), its elements are converted with their source element
+    /// type as the hint. A replaced element is a value of the target type, not of the source type, so that hint would
+    /// misread it: the `Time` default would be read as a `DateTime('Asia/Tokyo')` and get the time zone offset, and
+    /// the `Date` default would be read as a `Decimal64` of a `DateTime64`. So when an element was replaced (also
+    /// inside a nested composite):
+    /// - for a `Tuple` (`per_element_types`), the returned type is a `Tuple` of the types of its elements afterwards:
+    ///   the target type for a replaced element, and the source type for the others;
+    /// - for an `Array` or a `Map`, whose elements share one type, every element is converted here with its own
+    ///   type as the hint, and the target type of the composite is returned.
+    /// Otherwise, `source_type` is returned unchanged.
+    DataTypePtr replaceNullElementsWithDefaultValues(
+        Field & value,
+        std::vector<CompositeElement> & elements,
+        bool has_source,
+        bool per_element_types,
+        const DataTypePtr & data_type,
+        const DataTypePtr & source_type,
+        const FormatSettings & format_settings)
+    {
+        bool hints_changed = false;
+        DataTypes hints;
+        hints.reserve(elements.size());
+        for (auto & element : elements)
+        {
+            if (element.value.isNull() && !element.type->isNullable())
+            {
+                element.value = element.type->getDefault();
+                /// The element is already a value of its target type.
+                hints.push_back(element.type);
+                hints_changed = true;
+            }
+            else
+            {
+                hints.push_back(replaceNullFieldsInComplexTypesWithDefaultValues(element.value, element.type, element.source_type, format_settings));
+                hints_changed |= hints.back() != element.source_type;
+            }
+        }
+
+        if (!has_source || !hints_changed)
+            return source_type;
+
+        if (per_element_types)
+        {
+            const auto & source_tuple = assert_cast<const DataTypeTuple &>(*unwrapNullableAndLowCardinality(source_type.get()));
+            return source_tuple.hasExplicitNames() ? make_intrusive<DataTypeTuple>(hints, source_tuple.getElementNames())
+                                                   : make_intrusive<DataTypeTuple>(hints);
+        }
+
+        bool have_unconvertible_element = false;
+        for (size_t i = 0; i < elements.size(); ++i)
+        {
+            auto & element = elements[i];
+            if (hints[i] != element.type)
+                element.value = convertFieldToType(
+                    element.value, *element.type, hints[i].get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+            /// Like `convertFieldToType` for a composite: an element that is not convertible makes the whole value NULL.
+            if (element.value.isNull() && !canContainNull(*element.type))
+                have_unconvertible_element = true;
+        }
+
+        if (have_unconvertible_element)
+            value = Null();
+        return data_type;
+    }
+
+    /// Replaces the NULL elements of a composite value that cannot be stored in its target type with the default value,
+    /// for `input_format_null_as_default`. Returns the type of the value afterwards, see
+    /// `replaceNullElementsWithDefaultValues`.
+    DataTypePtr replaceNullFieldsInComplexTypesWithDefaultValues(
+        Field & value, const DataTypePtr & data_type, const DataTypePtr & source_type, const FormatSettings & format_settings)
     {
         checkStackSize();
 
-        WhichDataType type(data_type);
+        WhichDataType type(*data_type);
+        const IDataType * source = unwrapNullableAndLowCardinality(source_type.get());
 
         if (type.isTuple() && value.getType() == Field::Types::Tuple)
         {
-            const DataTypeTuple & type_tuple = static_cast<const DataTypeTuple &>(data_type);
+            const DataTypeTuple & type_tuple = static_cast<const DataTypeTuple &>(*data_type);
+            const auto & element_types = type_tuple.getElements();
 
             Tuple & tuple_value = value.safeGet<Tuple>();
 
             size_t src_tuple_size = tuple_value.size();
-            size_t dst_tuple_size = type_tuple.getElements().size();
+            size_t dst_tuple_size = element_types.size();
 
             if (src_tuple_size != dst_tuple_size)
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.",
                     src_tuple_size, dst_tuple_size);
 
+            const auto * source_tuple = typeid_cast<const DataTypeTuple *>(source);
+            if (source_tuple && source_tuple->getElements().size() != src_tuple_size)
+                source_tuple = nullptr;
+
+            std::vector<CompositeElement> elements;
+            elements.reserve(src_tuple_size);
             for (size_t i = 0; i < src_tuple_size; ++i)
-            {
-                const auto & element_type = *(type_tuple.getElements()[i]);
+                elements.push_back({tuple_value[i], element_types[i], source_tuple ? source_tuple->getElements()[i] : nullptr});
 
-                if (tuple_value[i].isNull() && !element_type.isNullable())
-                    tuple_value[i] = element_type.getDefault();
-
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(tuple_value[i], element_type);
-            }
+            return replaceNullElementsWithDefaultValues(value, elements, source_tuple != nullptr, /*per_element_types=*/true, data_type, source_type, format_settings);
         }
         else if (type.isArray() && value.getType() == Field::Types::Array)
         {
-            const DataTypeArray & type_aray = static_cast<const DataTypeArray &>(data_type);
-            const auto & element_type = *(type_aray.getNestedType());
+            const DataTypeArray & type_array = static_cast<const DataTypeArray &>(*data_type);
+            const auto & element_type = type_array.getNestedType();
 
-            if (element_type.isNullable())
-                return;
+            if (element_type->isNullable())
+                return source_type;
+
+            const auto * source_array = typeid_cast<const DataTypeArray *>(source);
+            DataTypePtr element_source_type = source_array ? source_array->getNestedType() : nullptr;
 
             Array & array_value = value.safeGet<Array>();
-            size_t array_value_size = array_value.size();
+            std::vector<CompositeElement> elements;
+            elements.reserve(array_value.size());
+            for (auto & element : array_value)
+                elements.push_back({element, element_type, element_source_type});
 
-            for (size_t i = 0; i < array_value_size; ++i)
-            {
-                if (array_value[i].isNull())
-                    array_value[i] = element_type.getDefault();
-
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(array_value[i], element_type);
-            }
+            return replaceNullElementsWithDefaultValues(value, elements, source_array != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings);
         }
         else if (type.isMap() && value.getType() == Field::Types::Map)
         {
-            const DataTypeMap & type_map = static_cast<const DataTypeMap &>(data_type);
+            const DataTypeMap & type_map = static_cast<const DataTypeMap &>(*data_type);
 
-            const auto & key_type = *type_map.getKeyType();
-            const auto & value_type = *type_map.getValueType();
+            const auto & key_type = type_map.getKeyType();
+            const auto & value_type = type_map.getValueType();
+
+            const auto * source_map = typeid_cast<const DataTypeMap *>(source);
+            DataTypePtr key_source_type = source_map ? source_map->getKeyType() : nullptr;
+            DataTypePtr value_source_type = source_map ? source_map->getValueType() : nullptr;
 
             auto & map = value.safeGet<Map>();
-            size_t map_size = map.size();
-
-            for (size_t i = 0; i < map_size; ++i)
+            std::vector<CompositeElement> elements;
+            elements.reserve(map.size() * 2);
+            for (auto & entry : map)
             {
-                auto & map_entry = map[i].safeGet<Tuple>();
-
-                auto & entry_key = map_entry[0];
-                auto & entry_value = map_entry[1];
-
-                if (entry_key.isNull() && !key_type.isNullable())
-                    entry_key = key_type.getDefault();
-
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(entry_key, key_type);
-
-                if (entry_value.isNull() && !value_type.isNullable())
-                    entry_value = value_type.getDefault();
-
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(entry_value, value_type);
+                auto & map_entry = entry.safeGet<Tuple>();
+                elements.push_back({map_entry[0], key_type, key_source_type});
+                elements.push_back({map_entry[1], value_type, value_source_type});
             }
+
+            return replaceNullElementsWithDefaultValues(value, elements, source_map != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings);
         }
+
+        return source_type;
     }
 }
 
@@ -697,14 +794,18 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     Field & expression_value = value_raw.first;
 
+    /// The type of `expression_value`: the replacement of nested NULL elements with the defaults of the target types
+    /// can change it.
+    DataTypePtr source_type = value_raw.second;
     if (format_settings.null_as_default)
-        tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
+        source_type = replaceNullFieldsInComplexTypesWithDefaultValues(
+            expression_value, header.getByPosition(column_idx).type, source_type, format_settings);
 
     /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
     /// to the nearest representable floating-point value like CAST, consistent with the streaming
     /// literal path and the `values` table function (issue #43144). This is not a pruning/comparison
     /// path, so the lossy float conversion is safe here. See `convert_inexact_floats` in the header.
-    Field value = convertFieldToType(expression_value, type, value_raw.second.get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+    Field value = convertFieldToType(expression_value, type, source_type.get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
 
     /// Check that we are indeed allowed to insert a NULL.
     if (value.isNull() && !canContainNull(type))
@@ -725,8 +826,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Instead try to create a column with single element and cast it to the destination type.
     if (type.hasDynamicStructure())
     {
-        ColumnPtr const_column = value_raw.second->createColumnConst(1, expression_value);
-        auto casted_column = castColumn(ColumnWithTypeAndName(const_column, value_raw.second, ""), type.getPtr(), nullptr);
+        ColumnPtr const_column = source_type->createColumnConst(1, expression_value);
+        auto casted_column = castColumn(ColumnWithTypeAndName(const_column, source_type, ""), type.getPtr(), nullptr);
         column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
     }
     else
