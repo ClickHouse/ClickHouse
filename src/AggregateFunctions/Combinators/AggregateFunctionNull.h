@@ -111,31 +111,6 @@ public:
         return nested_function->getName();
     }
 
-    [[nodiscard]] bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        return nested_function->canMergeStateFromDifferentVariant(*rhs_nested);
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        if constexpr (result_is_nullable)
-            if (getFlag(rhs_place))
-                setFlag(place);
-
-        const size_t rhs_prefix_size = result_is_nullable ? rhs_nested->alignOfData() : 0;
-        nested_function->mergeStateFromDifferentVariant(nestedPlace(place), *rhs_nested, rhs_place + rhs_prefix_size, arena);
-    }
-
     static DataTypePtr createResultType(const AggregateFunctionPtr & nested_function_)
     {
         if constexpr (result_is_nullable)
@@ -191,6 +166,19 @@ public:
                 setFlag(place);
 
         nested_function->merge(nestedPlace(place), nestedPlace(rhs), arena);
+    }
+
+    [[nodiscard]] bool canIntersect() const override { return nested_function->canIntersect(); }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        /// The flag tells whether any non-NULL value was aggregated, i.e. whether the intersection is not empty.
+        /// It is cleared both when an operand had no values and when the operands are disjoint.
+        const bool has_values = nested_function->intersect(nestedPlace(place), nestedPlace(rhs), arena);
+        if constexpr (result_is_nullable)
+            if (!has_values)
+                initFlag(place);
+        return has_values;
     }
 
     [[nodiscard]] bool isAbleToParallelizeMerge() const override { return nested_function->isAbleToParallelizeMerge(); }
@@ -426,7 +414,7 @@ public:
             auto * aggregate_data_is_null_dst_value = b.CreateLoad(b.getInt8Ty(), aggregate_data_dst_ptr);
             auto * aggregate_data_is_null_src_value = b.CreateLoad(b.getInt8Ty(), aggregate_data_src_ptr);
 
-            auto * is_src_null = nativeBoolCast(b, std::make_shared<DataTypeUInt8>(), aggregate_data_is_null_src_value);
+            auto * is_src_null = nativeBoolCast(b, make_intrusive<DataTypeUInt8>(), aggregate_data_is_null_src_value);
             auto * is_null_result_value = b.CreateSelect(is_src_null, llvm::ConstantInt::get(b.getInt8Ty(), 1), aggregate_data_is_null_dst_value);
             b.CreateStore(is_null_result_value, aggregate_data_dst_ptr);
         }
@@ -459,7 +447,7 @@ public:
             b.CreateStore(llvm::ConstantInt::getNullValue(return_type), nullable_value_ptr);
             auto * nullable_value = b.CreateLoad(return_type, nullable_value_ptr);
 
-            b.CreateCondBr(nativeBoolCast(b, std::make_shared<DataTypeUInt8>(), place), if_not_null, if_null);
+            b.CreateCondBr(nativeBoolCast(b, make_intrusive<DataTypeUInt8>(), place), if_not_null, if_null);
 
             b.SetInsertPoint(if_null);
             b.CreateStore(b.CreateInsertValue(nullable_value, b.getInt1(true), {1}), nullable_value_ptr);
@@ -654,47 +642,6 @@ public:
         addBatchImpl<true>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
     }
 
-    void addBatchLookupTable8(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr * map,
-        size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
-        const UInt8 * key,
-        const IColumn ** columns,
-        Arena * arena) const override
-    {
-        const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
-        const UInt8 * null_map = column->getNullMapData().data();
-        const bool has_nulls = !memoryIsZero(null_map, row_begin, row_end);
-        if (has_nulls && hasManyNulls(null_map, row_begin, row_end))
-        {
-            addBatchLookupTable8RowByRow(row_begin, row_end, map, place_offset, std::move(init), key, columns, arena);
-            return;
-        }
-
-        /// The nested addBatchLookupTable8 reorders the rows of a key, which changes order-dependent functions such as deltaSum.
-        PaddedPODArray<AggregateDataPtr> places(row_end);
-        for (size_t i = row_begin; i < row_end; ++i)
-        {
-            AggregateDataPtr & place = map[key[i]];
-            if (unlikely(!place))
-                init(place);
-            places[i] = place;
-        }
-
-        if (!has_nulls)
-        {
-            addBatchWithoutNulls<true>(row_begin, row_end, places.data(), place_offset, &column->getNestedColumn(), arena);
-            return;
-        }
-
-        forEachRangeWithoutNulls(null_map, row_begin, row_end, [&](size_t begin, size_t end)
-        {
-            addBatchWithoutNulls<true>(begin, end, places.data(), place_offset, &column->getNestedColumn(), arena);
-        });
-    }
-
 #if USE_EMBEDDED_COMPILER
 
     void compileAdd(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType & arguments) const override
@@ -788,20 +735,6 @@ private:
         else
             IAggregateFunctionHelper<AggregateFunctionNullUnary>::addBatch(
                 row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
-    }
-
-    NO_INLINE void addBatchLookupTable8RowByRow(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr * map,
-        size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
-        const UInt8 * key,
-        const IColumn ** columns,
-        Arena * arena) const
-    {
-        IAggregateFunctionHelper<AggregateFunctionNullUnary>::addBatchLookupTable8(
-            row_begin, row_end, map, place_offset, std::move(init), key, columns, arena);
     }
 
     template <typename Func>
@@ -997,6 +930,8 @@ public:
         this->nested_function->addBatchSinglePlaceNotNull(
             row_begin, row_end, this->nestedPlace(place), columns, combined_null_map.get(), arena, if_argument_pos);
     }
+
+    [[nodiscard]] bool hasAddBatchLookupTable8() const override { return this->nested_function->hasAddBatchLookupTable8(); }
 
     void addBatchLookupTable8(
         size_t row_begin,

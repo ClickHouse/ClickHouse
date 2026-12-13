@@ -7,14 +7,11 @@
 #include <Core/BlockMissingValues.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
-#include <map>
 #include <memory>
 #include <optional>
 
 namespace DB
 {
-
-using ValueSizeMap = std::map<std::string, double>;
 
 class CompressedReadBufferFromFile;
 struct FormatSettings;

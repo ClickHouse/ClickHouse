@@ -18,7 +18,7 @@ using namespace DB;
 template <typename T>
 void testLowCardinalityNumberInsert(const DataTypePtr & data_type)
 {
-    auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(data_type);
+    auto low_cardinality_type = DB::make_intrusive<DataTypeLowCardinality>(data_type);
     auto column = low_cardinality_type->createColumn();
 
     column->insert(static_cast<T>(15));
@@ -38,28 +38,30 @@ void testLowCardinalityNumberInsert(const DataTypePtr & data_type)
 
 TEST(ColumnLowCardinality, Insert)
 {
-    testLowCardinalityNumberInsert<UInt8>(std::make_shared<DataTypeUInt8>());
-    testLowCardinalityNumberInsert<UInt16>(std::make_shared<DataTypeUInt16>());
-    testLowCardinalityNumberInsert<UInt32>(std::make_shared<DataTypeUInt32>());
-    testLowCardinalityNumberInsert<UInt64>(std::make_shared<DataTypeUInt64>());
-    testLowCardinalityNumberInsert<UInt128>(std::make_shared<DataTypeUInt128>());
-    testLowCardinalityNumberInsert<UInt256>(std::make_shared<DataTypeUInt256>());
+    testLowCardinalityNumberInsert<UInt8>(DB::make_intrusive<DataTypeUInt8>());
+    testLowCardinalityNumberInsert<UInt16>(DB::make_intrusive<DataTypeUInt16>());
+    testLowCardinalityNumberInsert<UInt32>(DB::make_intrusive<DataTypeUInt32>());
+    testLowCardinalityNumberInsert<UInt64>(DB::make_intrusive<DataTypeUInt64>());
+    testLowCardinalityNumberInsert<UInt128>(DB::make_intrusive<DataTypeUInt128>());
+    testLowCardinalityNumberInsert<UInt256>(DB::make_intrusive<DataTypeUInt256>());
+    testLowCardinalityNumberInsert<UInt512>(DB::make_intrusive<DataTypeUInt512>());
 
-    testLowCardinalityNumberInsert<Int8>(std::make_shared<DataTypeInt8>());
-    testLowCardinalityNumberInsert<Int16>(std::make_shared<DataTypeInt16>());
-    testLowCardinalityNumberInsert<Int32>(std::make_shared<DataTypeInt32>());
-    testLowCardinalityNumberInsert<Int64>(std::make_shared<DataTypeInt64>());
-    testLowCardinalityNumberInsert<Int128>(std::make_shared<DataTypeInt128>());
-    testLowCardinalityNumberInsert<Int256>(std::make_shared<DataTypeInt256>());
+    testLowCardinalityNumberInsert<Int8>(DB::make_intrusive<DataTypeInt8>());
+    testLowCardinalityNumberInsert<Int16>(DB::make_intrusive<DataTypeInt16>());
+    testLowCardinalityNumberInsert<Int32>(DB::make_intrusive<DataTypeInt32>());
+    testLowCardinalityNumberInsert<Int64>(DB::make_intrusive<DataTypeInt64>());
+    testLowCardinalityNumberInsert<Int128>(DB::make_intrusive<DataTypeInt128>());
+    testLowCardinalityNumberInsert<Int256>(DB::make_intrusive<DataTypeInt256>());
+    testLowCardinalityNumberInsert<Int512>(DB::make_intrusive<DataTypeInt512>());
 
-    testLowCardinalityNumberInsert<BFloat16>(std::make_shared<DataTypeBFloat16>());
-    testLowCardinalityNumberInsert<Float32>(std::make_shared<DataTypeFloat32>());
-    testLowCardinalityNumberInsert<Float64>(std::make_shared<DataTypeFloat64>());
+    testLowCardinalityNumberInsert<BFloat16>(DB::make_intrusive<DataTypeBFloat16>());
+    testLowCardinalityNumberInsert<Float32>(DB::make_intrusive<DataTypeFloat32>());
+    testLowCardinalityNumberInsert<Float64>(DB::make_intrusive<DataTypeFloat64>());
 }
 
 TEST(ColumnLowCardinality, HasOnlyTypeDefaults)
 {
-    auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUInt64>());
+    auto low_cardinality_type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeUInt64>());
     auto column = low_cardinality_type->createColumn();
 
     ASSERT_TRUE(column->hasOnlyTypeDefaults());
@@ -73,8 +75,8 @@ TEST(ColumnLowCardinality, HasOnlyTypeDefaults)
 
 TEST(ColumnLowCardinality, Clone)
 {
-    auto data_type = std::make_shared<DataTypeInt32>();
-    auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(data_type);
+    auto data_type = DB::make_intrusive<DataTypeInt32>();
+    auto low_cardinality_type = DB::make_intrusive<DataTypeLowCardinality>(data_type);
     auto column = low_cardinality_type->createColumn();
     ASSERT_FALSE(assert_cast<const ColumnLowCardinality &>(*column).nestedIsNullable());
 
@@ -86,8 +88,8 @@ TEST(ColumnLowCardinality, Clone)
 
 TEST(ColumnLowCardinality, CloneNullableKeepsZeroValue)
 {
-    auto data_type = std::make_shared<DataTypeUInt64>();
-    auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(data_type);
+    auto data_type = DB::make_intrusive<DataTypeUInt64>();
+    auto low_cardinality_type = DB::make_intrusive<DataTypeLowCardinality>(data_type);
     auto column = low_cardinality_type->createColumn();
 
     column->insert(static_cast<UInt64>(0));
@@ -141,8 +143,8 @@ TEST(ColumnLowCardinality, EmptyDictionaryEmptyIndexes)
     /// Regression test for bug where check was: if (max_position >= limit)
     /// When num_rows=0, max_position stays 0, and with limit=0, this incorrectly threw
 
-    auto data_type = std::make_shared<DataTypeUInt32>();
-    auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(data_type);
+    auto data_type = DB::make_intrusive<DataTypeUInt32>();
+    auto low_cardinality_type = DB::make_intrusive<DataTypeLowCardinality>(data_type);
     auto column = low_cardinality_type->createColumn();
     auto & lc_column = assert_cast<ColumnLowCardinality &>(*column);
 
@@ -161,7 +163,7 @@ namespace
 
 MutableColumnPtr makeLowCardinality(const DataTypePtr & type, const std::vector<Field> & values)
 {
-    auto column = std::make_shared<DataTypeLowCardinality>(type)->createColumn();
+    auto column = DB::make_intrusive<DataTypeLowCardinality>(type)->createColumn();
     for (const auto & value : values)
         column->insert(value);
     return column;
@@ -233,8 +235,8 @@ void checkShortRangeMatchesRangePath(const IColumn & source, const std::function
 
 TEST(ColumnLowCardinality, ShortRangeFromDifferentDictionaryMatchesRangePath)
 {
-    const auto string_type = std::make_shared<DataTypeString>();
-    const auto nullable_string_type = std::make_shared<DataTypeNullable>(string_type);
+    const auto string_type = DB::make_intrusive<DataTypeString>();
+    const auto nullable_string_type = DB::make_intrusive<DataTypeNullable>(string_type);
 
     std::vector<Field> string_keys{Field(""), Field("a"), Field("b"), Field("c"), Field("d"), Field("e"), Field(std::string(40, 'f'))};
     auto string_source = makeLowCardinality(string_type, makeSourceValues(string_keys, 1));
@@ -275,12 +277,12 @@ TEST(ColumnLowCardinality, ShortRangeFromDifferentDictionaryMatchesRangePath)
         for (size_t row = 0; row < 1000; ++row)
             indexes->insertValue(static_cast<UInt8>(rng() % 5));
         auto source = ColumnLowCardinality::create(dictionary, std::move(indexes), /* is_shared = */ false);
-        auto make_destination = [&] { return makeLowCardinality(std::make_shared<DataTypeFloat64>(), {Field(2.5), Field(1.5)}); };
+        auto make_destination = [&] { return makeLowCardinality(DB::make_intrusive<DataTypeFloat64>(), {Field(2.5), Field(1.5)}); };
         ASSERT_NO_FATAL_FAILURE(checkShortRangeMatchesRangePath(*source, make_destination));
     }
     {
         SCOPED_TRACE("LowCardinality(UInt64), index type grows");
-        const auto uint64_type = std::make_shared<DataTypeUInt64>();
+        const auto uint64_type = DB::make_intrusive<DataTypeUInt64>();
         std::vector<Field> keys;
         for (UInt64 key = 0; key < 300; ++key)
             keys.push_back(Field(key * 10));
