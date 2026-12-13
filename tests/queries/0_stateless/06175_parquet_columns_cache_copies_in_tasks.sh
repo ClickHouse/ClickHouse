@@ -37,8 +37,12 @@ SETTINGS="use_columns_cache = 1, input_format_parquet_prefer_block_bytes = 10000
 QUERY="SELECT uniqExact(blockNumber()), sum(cityHash64(id, a, s)) FROM file('${FILE}') SETTINGS ${SETTINGS}"
 
 # The first read fills the cache with the whole chunk, the second one is served from it.
-read -r _ first_hash < <($CLICKHOUSE_CLIENT -q "${QUERY}")
-read -r blocks second_hash < <($CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_second" -q "${QUERY}")
+# The output is taken when the client has exited: the server writes the query to `system.query_log` after it
+# has sent the result, so a `read` from a process substitution would return before the query is in the log.
+first_result=$($CLICKHOUSE_CLIENT -q "${QUERY}")
+second_result=$($CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_second" -q "${QUERY}")
+read -r _ first_hash <<< "${first_result}"
+read -r blocks second_hash <<< "${second_result}"
 
 echo "same result: $([ "${first_hash}" == "${second_hash}" ] && echo 1 || echo 0)"
 echo "many blocks: $([ "${blocks}" -ge 10 ] && echo 1 || echo 0)"
