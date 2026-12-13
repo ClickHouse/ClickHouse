@@ -3504,6 +3504,20 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     if (node_to_resolve && matcher_node_typed.isUnqualified() && matcher_node_typed.getMatcherType() == MatcherNodeType::COLUMNS_LIST)
         only_column_identifier = node_to_resolve->column;
 
+    /** A qualified matcher of an alias of `tuple(e_1, ..., e_n)` resolves only the element of this column, not the whole tuple:
+      * the other elements can be valid only after the aggregation:
+      *
+      * WITH ((x, y) -> sum(x) + y) AS f, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT f(t.*)
+      * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      */
+    QueryTreeNodePtr qualified_matcher_element;
+    if (node_to_resolve && matcher_node_typed.isQualified())
+    {
+        qualified_matcher_element = tryGetQualifiedMatcherElementAsWritten(matcher_node_typed, node_to_resolve->column, scope);
+        if (qualified_matcher_element)
+            only_column_identifier = node_to_resolve->column;
+    }
+
     /// The index of the matched column among all the columns of the matcher.
     auto get_matched_column_index = [&](size_t matched_node_index)
     {
@@ -3515,7 +3529,14 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     {
         QueryTreeNodesWithNames matched_expression_nodes_with_names;
 
-        if (matcher_node_typed.isQualified())
+        if (qualified_matcher_element)
+        {
+            /// The elements of an unnamed tuple are named by their positions, starting from 1.
+            auto element = qualified_matcher_element->clone();
+            resolveExpressionNode(element, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+            matched_expression_nodes_with_names.emplace_back(std::move(element), toString(*only_column_identifier + 1));
+        }
+        else if (matcher_node_typed.isQualified())
             matched_expression_nodes_with_names = resolveQualifiedMatcher(matcher_node, scope);
         else
             matched_expression_nodes_with_names = resolveUnqualifiedMatcher(matcher_node, scope, only_column_identifier);

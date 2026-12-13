@@ -108,6 +108,9 @@ namespace Setting
     extern const SettingsUInt64 max_bytes_in_set;
     extern const SettingsOverflowMode set_overflow_mode;
     extern const SettingsMap additional_table_filters;
+    extern const SettingsBool prefer_column_name_to_alias;
+    extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
+    extern const SettingsBool enable_named_columns_in_function_tuple;
 }
 
 namespace
@@ -1603,6 +1606,29 @@ NO_INLINE bool QueryAnalyzer::isLambdaCall(const FunctionNode & function_node, I
     return typeid_cast<const ASTCreateSQLFunctionQuery *>(UserDefinedSQLFunctionFactory::instance().tryGet(function_name).get()) != nullptr;
 }
 
+namespace
+{
+
+/// The expression with this alias in the scope or in its parent scopes, or nullptr if there is no such alias,
+/// or an argument of a lambda hides it.
+const IQueryTreeNode * findAliasInScopes(const std::string & name, IdentifierLookupContext lookup_context, IdentifierResolveScope & scope)
+{
+    for (auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
+    {
+        /// An argument of the lambda of the scope hides the aliases of the outer scopes.
+        if (const auto * scope_lambda = alias_scope->scope_node->as<LambdaNode>();
+            scope_lambda && std::ranges::contains(scope_lambda->getArguments().getNames(), name))
+            return nullptr;
+
+        const auto & aliases = alias_scope->aliases.getAliasMap(lookup_context);
+        if (auto it = aliases.find(name); it != aliases.end())
+            return it->second.get();
+    }
+    return nullptr;
+}
+
+}
+
 NO_INLINE QueryTreeNodePtr QueryAnalyzer::tryGetUntupledElementAsWritten(
     const QueryTreeNodePtr & expression, size_t element_index, size_t expanded_size, IdentifierResolveScope & scope)
 {
@@ -1642,6 +1668,55 @@ NO_INLINE QueryTreeNodePtr QueryAnalyzer::tryGetUntupledElementAsWritten(
     return elements.at(element_index)->clone();
 }
 
+NO_INLINE QueryTreeNodePtr QueryAnalyzer::tryGetQualifiedMatcherElementAsWritten(
+    const MatcherNode & matcher_node, size_t element_index, IdentifierResolveScope & scope)
+{
+    /** `t.*`, where `t` is an alias of `tuple(e_1, ..., e_n)`, is resolved into `e_1`, ..., `e_n`, so the matched column
+      * with index `k` is `e_k`. Only the asterisk is supported: it matches every element, and the names of the elements
+      * are not needed to find which of them are matched.
+      *
+      * The qualifier can also name a column or a table, so the settings that make them preferred over an alias,
+      * and the named elements of a tuple, which depend on all of its elements, are not supported.
+      */
+    if (!matcher_node.isQualified() || matcher_node.getMatcherType() != MatcherNodeType::ASTERISK)
+        return {};
+
+    const auto & qualifier = matcher_node.getQualifiedIdentifier();
+    if (!qualifier.isShort())
+        return {};
+
+    const auto & settings = scope.context->getSettingsRef();
+    if (settings[Setting::prefer_column_name_to_alias] || settings[Setting::analyzer_compatibility_prefer_alias_over_subcolumn]
+        || settings[Setting::enable_named_columns_in_function_tuple])
+        return {};
+
+    static constexpr size_t max_followed_aliases = 100;
+
+    const auto * expression = findAliasInScopes(qualifier.getFullName(), IdentifierLookupContext::EXPRESSION, scope);
+    for (size_t followed_aliases = 0; expression && followed_aliases < max_followed_aliases; ++followed_aliases)
+    {
+        const auto * identifier_node = expression->as<IdentifierNode>();
+        if (!identifier_node || !identifier_node->getIdentifier().isShort())
+            break;
+        expression = findAliasInScopes(identifier_node->getIdentifier().getFullName(), IdentifierLookupContext::EXPRESSION, scope);
+    }
+
+    const auto * tuple_function = expression ? expression->as<FunctionNode>() : nullptr;
+    if (!tuple_function || tuple_function->getFunctionName() != "tuple" || !tuple_function->getParameters().getNodes().empty()
+        || tuple_function->hasWindow() || isLambdaCall(*tuple_function, scope))
+        return {};
+
+    const auto & elements = tuple_function->getArguments().getNodes();
+    if (element_index >= elements.size())
+        return {};
+
+    for (const auto & element : elements)
+        if (!isResolvedIntoOneNode(element, scope))
+            return {};
+
+    return elements[element_index]->clone();
+}
+
 NO_INLINE bool QueryAnalyzer::isResolvedIntoOneNode(const QueryTreeNodePtr & expression, IdentifierResolveScope & scope)
 {
     /** An alias of a single-node expression is a single node too, and it is followed to the expression it names:
@@ -1663,20 +1738,9 @@ NO_INLINE bool QueryAnalyzer::isResolvedIntoOneNode(const QueryTreeNodePtr & exp
     /// The arguments of the lambda whose body is `node`.
     const LambdaArgumentsNode * lambda_arguments = nullptr;
 
-    auto find_alias = [&](const std::string & name, IdentifierLookupContext lookup_context) -> const IQueryTreeNode *
+    auto find_alias = [&](const std::string & name, IdentifierLookupContext lookup_context)
     {
-        for (auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
-        {
-            /// An argument of the lambda of the scope hides the aliases of the outer scopes.
-            if (const auto * scope_lambda = alias_scope->scope_node->as<LambdaNode>();
-                scope_lambda && std::ranges::contains(scope_lambda->getArguments().getNames(), name))
-                return nullptr;
-
-            const auto & aliases = alias_scope->aliases.getAliasMap(lookup_context);
-            if (auto it = aliases.find(name); it != aliases.end())
-                return it->second.get();
-        }
-        return nullptr;
+        return findAliasInScopes(name, lookup_context, scope);
     };
 
     for (size_t followed_nodes = 0; followed_nodes <= max_followed_nodes; ++followed_nodes)

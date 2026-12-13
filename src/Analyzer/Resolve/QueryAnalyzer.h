@@ -505,6 +505,11 @@ private:
     QueryTreeNodePtr tryGetUntupledElementAsWritten(
         const QueryTreeNodePtr & expression, size_t element_index, size_t expanded_size, IdentifierResolveScope & scope);
 
+    /** `t.*`, where `t` is an alias of `tuple(e_1, ..., e_n)`, is resolved into the nodes of `e_1`, ..., `e_n`. Returns the element
+      * `e_k` as it is written, or nullptr if the matcher is not such a matcher, or its nodes may not correspond to the elements one to one.
+      */
+    QueryTreeNodePtr tryGetQualifiedMatcherElementAsWritten(const MatcherNode & matcher_node, size_t element_index, IdentifierResolveScope & scope);
+
     /// Whether the expression as it is written is certainly resolved into exactly one node: it is not a matcher,
     /// `untuple`, a call of a lambda, or an alias of any of them.
     bool isResolvedIntoOneNode(const QueryTreeNodePtr & expression, IdentifierResolveScope & scope);

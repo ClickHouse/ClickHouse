@@ -160,3 +160,20 @@ FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 WITH ((x, y) -> sum(x)) AS f
 SELECT f(* APPLY (n -> untuple(tuple(n, arrayMap(((a, b) -> arrayZip([a + 10], [b + 20])[1]) AS tuple, [n], [n])[1].1)), 'p_')) AS r
 FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+
+SELECT 'a qualified matcher of an alias of a tuple';
+WITH ((x, y) -> sum(x) + y) AS f, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid'))) AS t
+SELECT f(t.*) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(x) + y) AS f, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid'))) AS t
+SELECT f(t.*) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH ((x, y) -> sum(x) + y) AS f, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid'))) AS t
+SELECT f(t.*) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH ((x, y) -> sum(x) + y) AS f, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid'))) AS t, t AS u
+SELECT f(u.* REPLACE (number * 10 AS `2`)) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(x) + y) AS f, tuple(number, toUInt64(if(isNullable(number), '1', 'invalid'))) AS t
+SELECT f(t.* APPLY (x -> x + 1)) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
