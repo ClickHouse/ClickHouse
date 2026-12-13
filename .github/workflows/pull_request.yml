@@ -2405,7 +2405,7 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_msan, flaky check)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_amd_debug_flaky_check:
+  stateless_tests_amd_debug_parallelreplicas_s3_storage_flaky_check:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_debug
@@ -2420,8 +2420,8 @@ jobs:
     - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfZGVidWcsIGZsYWt5IGNoZWNrKQ==') }}
-    name: "Stateless tests (amd_debug, flaky check)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfZGVidWcsIFBhcmFsbGVsUmVwbGljYXMsIHMzIHN0b3JhZ2UsIGZsYWt5IGNoZWNrKQ==') }}
+    name: "Stateless tests (amd_debug, ParallelReplicas, s3 storage, flaky check)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -2449,7 +2449,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_debug, flaky check)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_debug, ParallelReplicas, s3 storage, flaky check)' --workflow "PR" --ci --timestamp
 
   stateless_tests_amd_release_flaky_check:
     runs-on: [self-hosted, pr-amd-medium]
@@ -11935,8 +11935,8 @@ jobs:
     - stateless_tests_amd_asan_ubsan_flaky_check
     - stateless_tests_amd_debug_distributed_plan_s3_storage_parallel
     - stateless_tests_amd_debug_distributed_plan_s3_storage_sequential
-    - stateless_tests_amd_debug_flaky_check
     - stateless_tests_amd_debug_parallel
+    - stateless_tests_amd_debug_parallelreplicas_s3_storage_flaky_check
     - stateless_tests_amd_debug_parallelreplicas_s3_storage_parallel
     - stateless_tests_amd_debug_parallelreplicas_s3_storage_sequential
     - stateless_tests_amd_debug_sequential

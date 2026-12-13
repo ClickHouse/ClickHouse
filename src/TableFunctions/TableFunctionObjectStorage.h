@@ -37,6 +37,8 @@ public:
 
     String getName() const override { return name; }
 
+    String getUsedNamedCollectionName() const override { return configuration ? configuration->named_collection_name : String{}; }
+
     bool hasStaticStructure() const override { return configuration->structure != "auto"; }
 
     bool needStructureHint() const override { return configuration->structure == "auto"; }
