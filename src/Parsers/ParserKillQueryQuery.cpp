@@ -3,6 +3,7 @@
 
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -59,9 +60,9 @@ bool ParserKillQueryQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     return true;
 }
 
-std::map<String, Documentation> ParserKillQueryQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserKillQueryQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["KILL"] =
     {

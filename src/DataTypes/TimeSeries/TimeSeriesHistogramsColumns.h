@@ -63,7 +63,7 @@ struct TimeSeriesHistogramsCodecDeclaration
 namespace TimeSeriesHistogramsColumns
 {
     /// All the payload elements in the canonical order.
-    constexpr auto getAll()
+    constexpr auto getPayloadElements()
     {
         return magic_enum::enum_values<TimeSeriesHistogramsColumn>();
     }
@@ -101,6 +101,10 @@ namespace TimeSeriesHistogramsColumns
     /// If `type` is `Array(Tuple(timestamp, <the payload elements>))` (optionally wrapped in `SimpleAggregateFunction`),
     /// returns the type of the timestamps, otherwise null.
     DataTypePtr tryGetTimestampType(const DataTypePtr & type);
+
+    /// The payload elements as one tuple, in the canonical order: `Tuple(is_float Bool, counter_reset_hint Enum8(...), ...,
+    /// custom_values Array(Float64))`, a histogram sample without its timestamp. Built once.
+    const DataTypePtr & getPayloadTupleType();
 
     /// The helpers below render the registry for the documentation of the TimeSeries engine (see `registerStorageTimeSeries`), so that
     /// the names, the types and the descriptions of the histogram columns are written once. The timestamps have the default type.

@@ -162,7 +162,6 @@ PoolWithFailover::PoolWithFailover(
             rw_timeout_,
             default_connections_,
             max_connections_,
-            MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE,
             MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT,
             enable_compression_));
         if (bg_reconnect)

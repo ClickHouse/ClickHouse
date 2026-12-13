@@ -7,6 +7,7 @@ and the `find`, `getMore` and `killCursors` commands.
 
 The collection name of the `find` command selects the reply, see `find`. Some collections make the server
 misbehave in a way that a real server never does: this is what the tests of malformed replies need.
+The filter of `find` is applied only to the collection `dictionary`, the other collections are returned whole.
 
 Every command other than the handshake and the authentication is appended to the log file as a line of JSON,
 together with the role of the server that received it, so that a test can show what the client has sent.
@@ -349,6 +350,48 @@ COLLECTIONS = {
 }
 
 
+class BadValue(Exception):
+    """A filter that a real server refuses."""
+
+
+def filter_value(value):
+    """A value of a filter as the documents of `COLLECTIONS` have it: `decode_document` writes a 64-bit integer
+    in the MongoDB Extended JSON."""
+    if isinstance(value, dict) and list(value) == ["$numberLong"]:
+        return int(value["$numberLong"])
+    return value
+
+
+def same_value(left, right):
+    """The equality of a filter: numbers of different types are equal, and a boolean is not a number."""
+    return isinstance(left, bool) == isinstance(right, bool) and left == right
+
+
+def matches(document, query_filter):
+    """Whether a document satisfies a filter of `find`. It knows what the dictionary source sends: the equality,
+    `$in`, `$and` and `$or`. Every part of the filter is looked at, so that another operator is always noticed."""
+    results = [matches_condition(document, name, condition) for name, condition in query_filter.items()]
+    return all(results)
+
+
+def matches_condition(document, name, condition):
+    if name in ("$and", "$or"):
+        results = [matches(document, item) for item in condition]
+        return all(results) if name == "$and" else any(results)
+    if name.startswith("$"):
+        raise BadValue(f"unknown top level operator: {name}")
+    value = document.get(name)
+    condition = filter_value(condition)
+    if not (isinstance(condition, dict) and next(iter(condition), "").startswith("$")):
+        return same_value(value, condition)
+    results = []
+    for operator, operand in condition.items():
+        if operator != "$in":
+            raise BadValue(f"unknown operator: {operator}")
+        results.append(any(same_value(value, filter_value(item)) for item in operand))
+    return all(results)
+
+
 class Deployment:
     def __init__(self, arguments):
         self.arguments = arguments
@@ -364,10 +407,11 @@ class Deployment:
             with open(self.arguments.log, "a") as f:
                 f.write(json.dumps({"server": role, "command": command}) + "\n")
 
-    def new_cursor(self, collection, position, session):
+    def new_cursor(self, collection, documents, position, session):
+        """A cursor keeps the documents of its `find`, so that `getMore` continues a filtered result."""
         with self.lock:
             self.last_cursor_id += 1
-            self.cursors[self.last_cursor_id] = (collection, position, session)
+            self.cursors[self.last_cursor_id] = (collection, documents, position, session)
             return self.last_cursor_id
 
 
@@ -582,16 +626,25 @@ class Handler(socketserver.StreamRequestHandler):
             "ok": 1.0,
         }
 
-    def cursor_reply(self, collection, position, batch_name):
-        documents, batch_size = COLLECTIONS[collection]
+    def cursor_reply(self, collection, documents, position, batch_name):
+        batch_size = COLLECTIONS[collection][1]
         batch = documents[position : position + batch_size]
         position += len(batch)
-        cursor_id = self.deployment.new_cursor(collection, position, self.session) if position < len(documents) else 0
+        cursor_id = self.deployment.new_cursor(collection, documents, position, self.session) if position < len(documents) else 0
         return {"cursor": {"id": Int64(cursor_id), "ns": f"db.{collection}", batch_name: batch}, "ok": 1.0}
 
-    def find(self, collection, request_id, operation):
+    def find(self, collection, query_filter, request_id, operation):
         if collection in COLLECTIONS:
-            return self.cursor_reply(collection, 0, "firstBatch")
+            documents = COLLECTIONS[collection][0]
+            if collection == "dictionary":
+                # A dictionary with the `DIRECT` layout asks the source for certain keys and expects only those back,
+                # so this collection is filtered as a real server does it. The filters of the other collections
+                # are only logged.
+                try:
+                    documents = [document for document in documents if matches(document, query_filter)]
+                except BadValue as e:
+                    return {"ok": 0.0, "errmsg": str(e), "code": 2, "codeName": "BadValue"}
+            return self.cursor_reply(collection, documents, 0, "firstBatch")
 
         valid = encode_document({"x": 1})
 
@@ -634,7 +687,7 @@ class Handler(socketserver.StreamRequestHandler):
             return {"ok": 1.0}
         if collection == "empty_batches":
             # A cursor that stays open and has nothing to return.
-            return cursor([], self.deployment.new_cursor("empty", 0, self.session))
+            return cursor([], self.deployment.new_cursor("empty", [], 0, self.session))
         if collection == "unknown_flag":
             # A flag from the lower 16 bits, which a client must understand to accept the message.
             self.send(cursor([]), request_id, operation, flags=1 << 5)
@@ -708,21 +761,21 @@ class Handler(socketserver.StreamRequestHandler):
             return {"ok": 0.0, "errmsg": f"command {name} requires authentication", "code": 13, "codeName": "Unauthorized"}
 
         if name == "find":
-            return self.find(command[name], request_id, operation)
+            return self.find(command[name], command.get("filter", {}), request_id, operation)
         if name == "getMore":
             cursor_id = int(command[name]["$numberLong"])
             with self.deployment.lock:
-                collection, position, session = self.deployment.cursors[cursor_id]
+                collection, documents, position, session = self.deployment.cursors[cursor_id]
                 if session == self.session:
                     del self.deployment.cursors[cursor_id]
             if session != self.session:
                 return self.another_session(name, cursor_id)
-            return self.cursor_reply(collection, position, "nextBatch")
+            return self.cursor_reply(collection, documents, position, "nextBatch")
         if name == "killCursors":
             with self.deployment.lock:
                 for cursor in command["cursors"]:
                     cursor_id = int(cursor["$numberLong"])
-                    if cursor_id in self.deployment.cursors and self.deployment.cursors[cursor_id][2] != self.session:
+                    if cursor_id in self.deployment.cursors and self.deployment.cursors[cursor_id][3] != self.session:
                         return self.another_session(name, cursor_id)
                     self.deployment.cursors.pop(cursor_id, None)
             return {"ok": 1.0}

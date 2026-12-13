@@ -1,0 +1,201 @@
+---
+title: 'Valor inesperado no enum (UNKNOWN_ELEMENT_OF_ENUM) após alterar valores de Enum com ALTER'
+sidebarTitle: 'Valor inesperado no enum após ALTER'
+slug: /resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum
+description: 'Por que a leitura de uma coluna Enum falha com o erro 691 depois que um ALTER mudou o número de um valor existente, como tornar os dados legíveis novamente e como renumerar com segurança.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions', 'Data Modelling']
+keywords: ['Enum', 'UNKNOWN_ELEMENT_OF_ENUM', 'Unexpected value in enum', 'ALTER TABLE MODIFY COLUMN', 'ADD ENUM VALUES']
+---
+
+O erro `Unexpected value N in enum` (código 691, `UNKNOWN_ELEMENT_OF_ENUM`) significa que a coluna contém o número `N`, mas a definição atual do `Enum` não tem um nome para ele. A causa mais comum é um `ALTER TABLE ... MODIFY COLUMN` que mudou o número de um membro existente ou removeu um membro em uso. Uma coluna `Enum` armazena os números, e um `ALTER` desse tipo modifica a definição sem converter os números armazenados. Nenhum dado é perdido: basta atribuir novamente um nome a cada número armazenado para que a coluna volte a ser legível.
+
+## Exemplo {#example}
+
+```sql
+CREATE TABLE orders
+(
+    id UInt32,
+    status Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO orders VALUES (1, 'new'), (2, 'shipped'), (3, 'cancelled');
+
+ALTER TABLE orders MODIFY COLUMN status Enum8('new' = 9, 'shipped' = 2, 'cancelled' = 3);
+```
+
+O `ALTER` é aceito, mas a linha armazenada com o número 1 não pode mais ser exibida:
+
+```sql
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+Code: 691. DB::Exception: Unexpected value 1 in enum. (UNKNOWN_ELEMENT_OF_ENUM)
+```
+
+Várias verificações ainda parecem estar normais, por isso o problema pode passar despercebido:
+
+```sql
+SELECT count() FROM orders;
+
+SELECT command, is_done, latest_fail_reason
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'orders';
+```
+
+```text
+   ┌─count()─┐
+1. │       3 │
+   └─────────┘
+   ┌─command───────────────────────────────────────────────────────────────────┬─is_done─┬─latest_fail_reason─┐
+1. │ (MODIFY COLUMN `status` Enum8('new' = 9, 'shipped' = 2, 'cancelled' = 3)) │       1 │                    │
+   └───────────────────────────────────────────────────────────────────────────┴─────────┴────────────────────┘
+```
+
+Consultas que não leem a coluna funcionam normalmente, a mutação iniciada pelo `ALTER` é informada como concluída e um filtro pelo nome renumerado não retorna nenhuma linha em vez de falhar: `SELECT id FROM orders WHERE status = 'new'` retorna um resultado vazio neste caso.
+
+<Note>
+  O ClickHouse rejeita algumas dessas instruções com `CANNOT_CONVERT_TYPE` e uma mensagem como `Enum conversion changes value for element 'shipped' from 2 to 20`, mas a verificação não detecta todos os casos, como mostra o exemplo. Esse problema é acompanhado na [issue #116182](https://github.com/ClickHouse/ClickHouse/issues/116182). Não confie na verificação.
+</Note>
+
+## Descubra quais números estão armazenados {#find-out-which-numbers-are-stored}
+
+Converter a coluna para o seu tipo numérico funciona mesmo quando os nomes não podem ser resolvidos. Use `toInt8` para `Enum8` e `toInt16` para `Enum16`:
+
+```sql
+SELECT
+    toInt8(status) AS stored_value,
+    count() AS rows
+FROM orders
+GROUP BY stored_value
+ORDER BY stored_value;
+
+SELECT type
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'orders' AND name = 'status';
+```
+
+```text
+   ┌─stored_value─┬─rows─┐
+1. │            1 │    1 │
+2. │            2 │    1 │
+3. │            3 │    1 │
+   └──────────────┴──────┘
+   ┌─type─────────────────────────────────────────────┐
+1. │ Enum8('shipped' = 2, 'cancelled' = 3, 'new' = 9) │
+   └──────────────────────────────────────────────────┘
+```
+
+Cada número armazenado que não está presente no tipo é um número que falha na leitura.
+
+## Tornar a coluna legível novamente {#make-the-column-readable-again}
+
+Se nenhuma linha tiver sido inserida após a alteração, restaure a definição anterior:
+
+```sql
+ALTER TABLE orders MODIFY COLUMN status Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3);
+
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status────┐
+1. │  1 │ new       │
+2. │  2 │ shipped   │
+3. │  3 │ cancelled │
+   └────┴───────────┘
+```
+
+As linhas inseridas após a alteração são armazenadas com o novo número, portanto a definição anterior tornaria essas linhas ilegíveis. Nesse caso, a consulta acima mostra os dois números (1 e 9 neste exemplo). Use uma definição que nomeie os dois e, em seguida, faça a mesclagem deles:
+
+```sql
+ALTER TABLE orders
+    MODIFY COLUMN status Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3, 'new_renumbered' = 9);
+
+ALTER TABLE orders UPDATE status = 'new' WHERE status = 'new_renumbered';
+```
+
+Quando a mutação `UPDATE` terminar e nenhuma linha usar mais o nome temporário, você poderá removê-lo da definição.
+
+Assim como a alteração original, cada uma dessas instruções `ALTER TABLE ... MODIFY COLUMN` inicia uma mutação que reescreve a coluna nas partes existentes.
+
+Se um `ALTER` desse tipo for rejeitado com `CANNOT_CONVERT_TYPE`, ainda é possível ler os dados pelo número e copiá-los para uma nova tabela. Em um `SELECT`, funciona fazer um CAST do número armazenado para uma definição que nomeie todos os números:
+
+```sql
+SELECT
+    id,
+    toInt8(status)::Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3, 'new_renumbered' = 9) AS status
+FROM orders;
+```
+
+## Como alterar o número de um membro com segurança {#change-the-number-of-a-member-safely}
+
+Faça a conversão pelo nome, não pelo número. Uma forma de fazer isso é alterar a coluna para `String` e depois voltar ao tipo original. Ambas as etapas são mutações que reescrevem a coluna:
+
+```sql
+ALTER TABLE orders MODIFY COLUMN status String;
+ALTER TABLE orders MODIFY COLUMN status Enum8('new' = 9, 'shipped' = 2, 'cancelled' = 3);
+
+SELECT
+    id,
+    status,
+    toInt8(status) AS stored_value
+FROM orders
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status────┬─stored_value─┐
+1. │  1 │ new       │            9 │
+2. │  2 │ shipped   │            2 │
+3. │  3 │ cancelled │            3 │
+   └────┴───────────┴──────────────┘
+```
+
+A outra forma é copiar os dados para uma nova tabela e fazer a troca das tabelas. A função `toString` retorna o nome de um valor `Enum`, e esse nome é resolvido com base na definição da coluna de destino. Essa é a única opção quando a coluna faz parte da sorting key, pois uma coluna nessas condições não pode ser convertida diretamente para `String` (o `ALTER` falha com `ALTER_OF_COLUMN_IS_FORBIDDEN`):
+
+```sql
+CREATE TABLE orders_new
+(
+    id UInt32,
+    status Enum8('new' = 1, 'shipped' = 20, 'cancelled' = 3)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO orders_new
+SELECT
+    id,
+    toString(status)
+FROM orders;
+
+EXCHANGE TABLES orders AND orders_new;
+```
+
+Interrompa as gravações na tabela antes da cópia e retome-as após o `EXCHANGE TABLES`. A cópia enxerga as linhas existentes no momento em que é iniciada, e a troca não transfere as linhas inseridas depois: uma linha inserida nesse intervalo fica apenas na tabela antiga, que agora se chama `orders_new`.
+
+## Quais alterações são seguras {#which-changes-are-safe}
+
+| Alteração em uma coluna `Enum`                                | Resultado                                                                          |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Adicionar um novo membro                                      | Segura. Apenas a definição da tabela muda; as partes não são reescritas.           |
+| Remover um membro que nunca foi gravado                       | Segura. Executa uma mutação.                                                       |
+| Remover um membro que existe nos dados                        | Aceita, mas depois as leituras dessas linhas falham com `UNKNOWN_ELEMENT_OF_ENUM`. |
+| Alterar o número de um membro existente                       | Rejeitada com `CANNOT_CONVERT_TYPE` ou aceita com o resultado mostrado acima.      |
+| De `Enum8` para `Enum16` ou vice-versa, com os mesmos números | Segura. Executa uma mutação que reescreve a coluna.                                |
+
+Na prática, a regra é apenas adicionar membros ao `Enum` de uma tabela que já contém dados. A partir do ClickHouse 26.6, é possível adicionar membros sem repetir a definição inteira. O número é opcional e, por padrão, recebe o próximo valor livre; assim, aqui `'returned'` recebe o número 22:
+
+```sql
+ALTER TABLE orders MODIFY COLUMN status ADD ENUM VALUES ('refunded' = 21, 'returned');
+```
+
+## Páginas relacionadas {#related-pages}
+
+* [Tipo de dado `Enum`](/pt-BR/reference/data-types/enum)
+* [`MODIFY COLUMN ADD ENUM VALUES`](/pt-BR/reference/statements/alter/column#modify-column-add-enum-values)
+* [`system.mutations`](/pt-BR/reference/system-tables/mutations)

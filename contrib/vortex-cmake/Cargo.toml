@@ -7,8 +7,8 @@ version = "0.1.0"
 [dependencies]
 # Has to stay whatever version `vortex` itself pulls in, or Arrow data would need converting on the
 # way between the two crates.
-arrow-array = "58.4.0"
-arrow-schema = "58.4.0"
+arrow-array = "60.2.0"
+arrow-schema = "60.2.0"
 # The building blocks of the host-driven runtime (see `HostRuntime` in `src/lib.rs`): the tasks the
 # host runs on its own threads, the queues they wait in, and the parking of a thread that drives the
 # runtime itself. All of them are dependencies of `vortex` already.
@@ -25,8 +25,8 @@ kanal = { version = "0.1", features = ["std-mutex"] }
 # database. Without one, as in a container built from `scratch`, every zone but `UTC` is unknown
 # and a file with such a column cannot be read. The bundled copy is used only when the host has no
 # database. Same version as `vortex` uses, so that the feature applies to its copy.
-jiff = { version = "0.2.46", default-features = false, features = ["tzdb-bundle-always"] }
-vortex = { version = "0.84.0", default-features = false, features = ["files", "zstd"] }
+jiff = { version = "1.1.0", default-features = false, features = ["tzdb-bundle-always"] }
+vortex = { version = "0.95.0", default-features = false, features = ["files", "zstd"] }
 
 [build-dependencies]
 # Generates `include/vortex_ffi.h`, see `build.rs`. Pinned exactly: cbindgen formats differently
