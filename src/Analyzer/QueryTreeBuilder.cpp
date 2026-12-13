@@ -3,9 +3,8 @@
 
 #include <unordered_set>
 
-#include <base/scope_guard.h>
-
 #include <Common/FieldVisitorToString.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/SettingSource.h>
 #include <Common/quoteString.h>
 
@@ -131,15 +130,21 @@ public:
 
     [[nodiscard]] std::shared_ptr<TableFunctionNode> buildTableFunction(const ASTPtr & table_function, const ContextPtr & context) const;
 
+    /// Marks the replaced chains of `UNION` of constants that are read in a stream for every row.
+    /// It is called once everything is built, see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
+    void finishUnionsOfConstants() const;
+
 private:
 
-    /// Whether a query that encloses the one being built, or the context the query tree is built in,
+    /// Whether the context the query tree is built in, or the context of any query in it (with its `SETTINGS`),
     /// has a limit on sorting, see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
-    mutable bool enclosing_query_has_limits_on_sorting = false;
+    mutable bool any_query_has_limits_on_sorting = false;
 
-    /// Notes the limits on sorting of the context that a query is built in, which is the context of the query
-    /// that encloses it, for as long as the query is built.
-    [[nodiscard]] scope_guard enterQuery(const ContextPtr & context) const;
+    /// The table functions that replaced chains of `UNION` of constants in the query tree that is built.
+    mutable VectorWithMemoryTracking<std::shared_ptr<TableFunctionNode>> union_of_constants_nodes;
+
+    /// Notes the limits on sorting of a context that a query is built in or with.
+    void noteLimitsOnSorting(const ContextPtr & context) const;
 
     struct CommonTableExpressionData
     {
@@ -211,20 +216,31 @@ QueryTreeNodePtr QueryTreeBuilder::buildQueryTreeNode(ASTPtr query_, ContextPtr 
     else
         query_tree_node = buildExpression(query, context_);
 
+    finishUnionsOfConstants();
     return query_tree_node;
 }
 
-static bool hasLimitsOnSorting(const ContextPtr & context)
+bool hasLimitsOnSorting(const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
     return settings[Setting::max_rows_to_sort] || settings[Setting::max_bytes_to_sort];
 }
 
-scope_guard QueryTreeBuilder::enterQuery(const ContextPtr & context) const
+void QueryTreeBuilder::noteLimitsOnSorting(const ContextPtr & context) const
 {
-    bool previous = enclosing_query_has_limits_on_sorting;
-    enclosing_query_has_limits_on_sorting = previous || hasLimitsOnSorting(context);
-    return [this, previous] { enclosing_query_has_limits_on_sorting = previous; };
+    any_query_has_limits_on_sorting = any_query_has_limits_on_sorting || hasLimitsOnSorting(context);
+}
+
+void QueryTreeBuilder::finishUnionsOfConstants() const
+{
+    /// A limit on sorting of a query applies to the rows of a chain if the query reads them, directly or through
+    /// other queries, and the chain may be read far from where it is written: a common table expression is built
+    /// where it is defined, and every query that refers to it reads a copy of it. A limit anywhere in the query
+    /// is enough for every chain of it to be read as its queries were.
+    if (any_query_has_limits_on_sorting)
+        for (const auto & node : union_of_constants_nodes)
+            node->setUnionOfConstantsReadRowPerStream();
+    union_of_constants_nodes.clear();
 }
 
 QueryTreeNodePtr QueryTreeBuilder::buildSelectOrUnionExpression(
@@ -336,7 +352,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     auto & select_with_union_query_typed = select_with_union_query->as<ASTSelectWithUnionQuery &>();
     auto & select_lists = select_with_union_query_typed.list_of_selects->as<ASTExpressionList &>();
 
-    auto query_scope = enterQuery(context);
+    noteLimitsOnSorting(context);
 
     if (select_lists.children.size() == 1)
         return buildSelectOrUnionExpression(select_lists.children[0], is_subquery, cte_data, aliases, context);
@@ -375,10 +391,11 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     if (!cte_data.is_recursive && (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT))
         values = tryBuildValuesFromUnionOfConstants(select_with_union_query_typed.list_of_selects, updated_context);
 
-    /// A limit on sorting of any query around the chain applies to its rows, even if the chain itself or a query between
-    /// them has no limit, and it is checked for every stream on its own: see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
-    if (values && (enclosing_query_has_limits_on_sorting || hasLimitsOnSorting(updated_context)))
-        values->table_function->as<TableFunctionNode &>().setUnionOfConstantsReadRowPerStream();
+    /// A limit on sorting of any query that reads the rows of the chain applies to them, and it is checked for every stream
+    /// on its own: whether to read a row per stream is decided once the whole query is built, see `finishUnionsOfConstants`.
+    noteLimitsOnSorting(updated_context);
+    if (values)
+        union_of_constants_nodes.push_back(std::static_pointer_cast<TableFunctionNode>(values->table_function));
 
     /// `UNION DISTINCT` has no place in the text of a query if there is only one query,
     /// so the one query is `SELECT DISTINCT`, and the mode is `UNION ALL`.
@@ -468,7 +485,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     /// context every operand is built from and persist it on the `UnionNode` so that it survives
     /// cloning and query-tree comparison (the last operand's `QueryNode` keeps the clause for the
     /// AST round-trip, so `UnionNode::toASTImpl` must not write it back).
-    auto query_scope = enterQuery(context);
+    noteLimitsOnSorting(context);
 
     auto updated_context = Context::createCopy(context);
     SettingsChanges settings_changes;
@@ -480,6 +497,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
         if (auto * set_query = trailing_settings->as<ASTSetQuery>())
             applyQueryLevelSettings(*set_query, updated_context, settings_changes, default_settings, query_parameters);
     }
+    noteLimitsOnSorting(updated_context);
 
     auto union_node = std::make_shared<UnionNode>(
         std::move(updated_context),
@@ -514,7 +532,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     const ContextPtr & context) const
 {
     const auto & select_query_typed = select_query->as<ASTSelectQuery &>();
-    auto query_scope = enterQuery(context);
+    noteLimitsOnSorting(context);
 
     auto updated_context = Context::createCopy(context);
     if (select_query_typed.is_view_inner_query)
@@ -527,6 +545,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     if (select_settings)
         applyQueryLevelSettings(
             select_settings->as<ASTSetQuery &>(), updated_context, settings_changes, default_settings, query_parameters);
+    noteLimitsOnSorting(updated_context);
 
     const auto enable_order_by_all = updated_context->getSettingsRef()[Setting::enable_order_by_all];
     const auto allow_experimental_shuffle_query = updated_context->getSettingsRef()[Setting::allow_experimental_shuffle_query];
@@ -1470,7 +1489,9 @@ QueryTreeNodePtr buildQueryTree(ASTPtr query, ContextPtr context)
 std::shared_ptr<TableFunctionNode> buildTableFunctionQueryTree(ASTPtr query, ContextPtr context)
 {
     QueryTreeBuilder builder;
-    return builder.buildTableFunction(query, context);
+    auto table_function = builder.buildTableFunction(query, context);
+    builder.finishUnionsOfConstants();
+    return table_function;
 }
 
 std::shared_ptr<ConstantNode> buildConstantNodeFromLiteral(const Field & literal, const ContextPtr & context)
