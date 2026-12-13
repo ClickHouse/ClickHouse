@@ -12,6 +12,7 @@
 #include <Common/ThreadWithStackSize.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Interpreters/Context_fwd.h>
+#include <Parsers/IAST_fwd.h>
 #include <base/defines.h>
 #include <base/types.h>
 
@@ -79,6 +80,12 @@ public:
 
     /// Let the model learn a query that has finished in this session.
     void addQuery(const String & query);
+
+    /// The part of the text of a query that the model learns: without the data of an `INSERT` that
+    /// follows the query text, also when the `INSERT` is under `EXPLAIN`. The data is not SQL: in
+    /// a format like `CSV` the lexer would take the values themselves for tokens to predict.
+    /// `parsed_query` is what `query` was parsed to.
+    static std::string_view withoutInsertData(std::string_view query, const IAST & parsed_query);
 
 private:
     /// Reads the history through `connection` into `history`, oldest query first.

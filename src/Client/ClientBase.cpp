@@ -3956,14 +3956,8 @@ void ClientBase::processParsedSingleQuery(
 #endif
     if (learn_query)
     {
-        /// Without the data of an `INSERT` that follows the query text: it is not a part of the
-        /// logged query either, and it is not SQL - in a format like `CSV` the lexer would take
-        /// the values themselves for words to predict.
-        std::string_view query_text = query_;
-        if (const auto * insert = parsed_query->as<ASTInsertQuery>();
-            insert && insert->data && insert->data >= query_.data() && insert->data <= query_.data() + query_.size())
-            query_text = query_.substr(0, insert->data - query_.data());
-        autocomplete->addQuery(String(query_text));
+        /// Without the data of an `INSERT` that follows the query text: it is not SQL.
+        autocomplete->addQuery(String(Autocomplete::withoutInsertData(query_, *parsed_query)));
     }
 }
 

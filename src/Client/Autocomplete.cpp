@@ -16,6 +16,8 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTExplainQuery.h>
+#include <Parsers/ASTInsertQuery.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
@@ -91,7 +93,7 @@ constexpr double NEXT_TOKEN_CONFIDENT_PROBABILITY = 0.8;
 /// recognize the tokens of other dialects (e.g. it takes a double-quoted string of `kusto` for a
 /// quoted identifier), so the model would predict what is not ClickHouse SQL. Without logged
 /// settings, the dialect is unknown, so the client also drops the queries that do not parse as
-/// ClickHouse SQL (see `isClickHouseSQL`).
+/// ClickHouse SQL (see `textOfHistoryQueryToLearn`).
 ///
 /// The model predicts the literals with their values, so a query with a secret (a password, a key
 /// of a storage) is not learned. The server writes `[HIDDEN]` in place of a secret into the query
@@ -120,30 +122,36 @@ String getHistoryQuery()
         QUERY_HISTORY_LIMIT);
 }
 
-/// Whether a query of the history is in ClickHouse SQL. The filter on the logged `dialect` in the
-/// query of the history is not enough: the settings of a query are not logged with
-/// `log_query_settings = 0`, and then a query of e.g. `kusto` looks like one in ClickHouse SQL.
-/// A query that finished successfully in ClickHouse SQL parses as ClickHouse SQL again, while the
-/// queries of other dialects (e.g. `print "literal"` of `kusto`) generally do not.
-bool isClickHouseSQL(const String & query)
+/// What the model learns of a query of the history: nothing, if the query is not in ClickHouse SQL.
+/// The filter on the logged `dialect` in the query of the history is not enough: the settings of
+/// a query are not logged with `log_query_settings = 0`, and then a query of e.g. `kusto` looks
+/// like one in ClickHouse SQL. A query that finished successfully in ClickHouse SQL parses as
+/// ClickHouse SQL again, while the queries of other dialects (e.g. `print "literal"` of `kusto`)
+/// generally do not.
+///
+/// The query log has a plain `INSERT` without its data, but an `INSERT` under `EXPLAIN` with it,
+/// so the data is cut off here, like it is for the queries of the session.
+std::optional<String> textOfHistoryQueryToLearn(const String & query)
 {
     const char * begin = query.data();
     const char * end = query.data() + query.size();
     ParserQuery parser(end, /*allow_settings_after_format_in_insert_=*/ true);
     String error_message;
-    return tryParseQuery(
-               parser,
-               begin,
-               end,
-               error_message,
-               /*hilite=*/ false,
-               "query of the history",
-               /*allow_multi_statements=*/ false,
-               /*max_query_size=*/ 0,
-               DBMS_DEFAULT_MAX_PARSER_DEPTH,
-               DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
-               /*skip_insignificant=*/ true)
-        != nullptr;
+    const ASTPtr parsed_query = tryParseQuery(
+        parser,
+        begin,
+        end,
+        error_message,
+        /*hilite=*/ false,
+        "query of the history",
+        /*allow_multi_statements=*/ false,
+        /*max_query_size=*/ 0,
+        DBMS_DEFAULT_MAX_PARSER_DEPTH,
+        DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
+        /*skip_insignificant=*/ true);
+    if (!parsed_query)
+        return {};
+    return String(Autocomplete::withoutInsertData(query, *parsed_query));
 }
 
 /// The history is unavailable for a reason that needs no message: the model stays empty and still
@@ -274,6 +282,18 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
     return result;
 }
 
+std::string_view Autocomplete::withoutInsertData(std::string_view query, const IAST & parsed_query)
+{
+    /// The same queries as in `ClientBase::analyzeMultiQueryText`, which finds where the data ends.
+    const auto * insert = parsed_query.as<ASTInsertQuery>();
+    if (const auto * explain = parsed_query.as<ASTExplainQuery>(); !insert && explain && explain->getExplainedQuery())
+        insert = explain->getExplainedQuery()->as<ASTInsertQuery>();
+
+    if (insert && insert->data && insert->data >= query.data() && insert->data <= query.data() + query.size())
+        return query.substr(0, insert->data - query.data());
+    return query;
+}
+
 void Autocomplete::addQuery(const String & query)
 {
     std::lock_guard lock(mutex);
@@ -353,9 +373,8 @@ void Autocomplete::fetch(
                 history.reserve(history.size() + rows);
                 for (size_t i = 0; i < rows; ++i)
                 {
-                    String query{column.getDataAt(i)};
-                    if (isClickHouseSQL(query))
-                        history.push_back(std::move(query));
+                    if (auto text = textOfHistoryQueryToLearn(String{column.getDataAt(i)}))
+                        history.push_back(std::move(*text));
                 }
                 continue;
             }
