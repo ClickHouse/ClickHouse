@@ -44,13 +44,14 @@ void connectSocket(Poco::Net::StreamSocket & socket, const Poco::Net::SocketAddr
 
 DataNodeConnection::DataNodeConnection(
     const DatanodeInfo & datanode_,
-    bool use_hostname,
+    const ClientSettings & settings,
     Poco::Timespan connect_timeout,
     Poco::Timespan read_timeout,
     Poco::Timespan write_timeout)
     : datanode(datanode_)
 {
-    const String & host = use_hostname ? datanode.host_name : datanode.ip_address;
+    const String & host = settings.use_datanode_hostname ? datanode.host_name : datanode.ip_address;
+    settings.checkDatanodeAddress(host, datanode.xfer_port);
     const auto address = DNSResolver::instance().resolveAddress(host, static_cast<UInt16>(datanode.xfer_port));
     connectSocket(socket, address, connect_timeout);
     socket.setReceiveTimeout(read_timeout);
