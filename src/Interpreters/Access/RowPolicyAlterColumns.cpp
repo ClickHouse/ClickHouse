@@ -210,8 +210,11 @@ struct FilterNames
                     else if (const auto * view = node->as<ASTFunction>(); view && !TableFunctionFactory::instance().isTableFunctionName(view->name))
                     {
                         bindings.push_back(view->name.substr(view->name.rfind('.') + 1));
+                        /// a quoted dotted name can also be one view of the current database
+                        if (!view->isCompoundName())
+                            bindings.push_back(view->name);
                         if (reading)
-                            level.push_back({view->name + ".", !view->name.contains('.')});
+                            level.push_back({view->name + ".", !view->isCompoundName()});
                     }
                     for (const auto & name : bindings)
                         if (bound.insert(name).second && reading)
