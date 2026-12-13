@@ -163,7 +163,7 @@ public:
 
     /// The parser reads the requested number of cells of each row by position: it fills the cells
     /// missing from a row with defaults and ignores the cells after the last requested column.
-    bool allowVariableNumberOfColumns() const override { return true; }
+    [[nodiscard]] bool allowVariableNumberOfColumns() const override { return true; }
 
     NamesAndTypesList readSchema() override
     {
