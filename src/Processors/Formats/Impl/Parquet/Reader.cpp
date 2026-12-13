@@ -1815,44 +1815,6 @@ void Reader::initColumnsCacheAndPrefetches()
     shared_column_chunks.reset();
 }
 
-bool Reader::columnIndexCanPruneRows() const
-{
-    Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
-    for (const RowGroup & row_group : row_groups)
-    {
-        if (!row_group.need_to_process)
-            continue;
-        for (size_t column_idx = 0; column_idx < primitive_columns.size(); ++column_idx)
-        {
-            const PrimitiveColumnInfo & column_info = primitive_columns[column_idx];
-            const auto & meta = *row_group.columns[column_idx].meta;
-            if (column_info.column_index_conditions.empty()
-                || !meta.__isset.column_index_offset || !meta.__isset.column_index_length
-                || !meta.__isset.offset_index_offset || !meta.__isset.offset_index_length)
-                continue;
-
-            /// The same check as `applyColumnIndex` does for a page, with the range of the whole column chunk
-            /// in place of the range of the page. The range of a page is inside it, so a condition that
-            /// cannot be false for the column chunk is true for every page.
-            /// The conditions of a JOIN runtime filter do not count: the rows that they leave are filtered
-            /// by the JOIN runtime filter itself, which is cheap, so the index is not worth opening the file for.
-            Range & range = hyperrectangle[column_info.idx_in_output_block];
-            range = row_group.hyperrectangle[column_info.idx_in_output_block];
-            const bool can_be_false = std::ranges::any_of(
-                column_info.column_index_conditions,
-                [&](const PrimitiveColumnInfo::ColumnIndexCondition & c)
-                {
-                    return !c.from_join_runtime_filter
-                        && c.condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_false;
-                });
-            range = Range::createWholeUniverse();
-            if (can_be_false)
-                return true;
-        }
-    }
-    return false;
-}
-
 static const parq::SchemaElement & getSchemaElement(const parq::FileMetaData & file_metadata, const Reader::PrimitiveColumnInfo & column_info)
 {
     return file_metadata.schema.at(column_info.schema_idx);
