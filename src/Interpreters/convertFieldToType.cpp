@@ -797,54 +797,42 @@ const IDataType * unknownElementSourceHint(const IDataType * from_type_hint, boo
     return unknown_element_type.get();
 }
 
-/// Whether two types that `equals` each other agree on which of their (nested) parts are `Bool`. `Bool` is `UInt8`
-/// with a custom name, so `equals` does not tell them apart, but a `Bool` holds only 0 or 1.
-bool sameBoolLayout(const IDataType & lhs, const IDataType & rhs)
+/// Whether a type has a `Bool` part (also nested). `Bool` is `UInt8` with a custom name and holds only 0 or 1, but its
+/// constant is not necessarily normalized: `reinterpret(toUInt8(2), 'Bool')` holds 2.
+bool containsBool(const IDataType & type)
 {
-    const auto is_bool = [](const IDataType & type) { return type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type); };
-    if (is_bool(lhs) != is_bool(rhs))
-        return false;
-    if (const auto * lhs_nullable = typeid_cast<const DataTypeNullable *>(&lhs))
-        if (const auto * rhs_nullable = typeid_cast<const DataTypeNullable *>(&rhs))
-            return sameBoolLayout(*lhs_nullable->getNestedType(), *rhs_nullable->getNestedType());
-    if (const auto * lhs_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&lhs))
-        if (const auto * rhs_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&rhs))
-            return sameBoolLayout(*lhs_low_cardinality->getDictionaryType(), *rhs_low_cardinality->getDictionaryType());
-    if (const auto * lhs_array = typeid_cast<const DataTypeArray *>(&lhs))
-        if (const auto * rhs_array = typeid_cast<const DataTypeArray *>(&rhs))
-            return sameBoolLayout(*lhs_array->getNestedType(), *rhs_array->getNestedType());
-    if (const auto * lhs_map = typeid_cast<const DataTypeMap *>(&lhs))
-        if (const auto * rhs_map = typeid_cast<const DataTypeMap *>(&rhs))
-            return sameBoolLayout(*lhs_map->getKeyType(), *rhs_map->getKeyType())
-                && sameBoolLayout(*lhs_map->getValueType(), *rhs_map->getValueType());
-    if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(&lhs))
+    if (type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type))
+        return true;
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+        return containsBool(*nullable->getNestedType());
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return containsBool(*low_cardinality->getDictionaryType());
+    if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
+        return containsBool(*array->getNestedType());
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return containsBool(*map->getKeyType()) || containsBool(*map->getValueType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
     {
-        if (const auto * rhs_tuple = typeid_cast<const DataTypeTuple *>(&rhs))
-        {
-            const auto & lhs_elements = lhs_tuple->getElements();
-            const auto & rhs_elements = rhs_tuple->getElements();
-            if (lhs_elements.size() != rhs_elements.size())
-                return false;
-            for (size_t i = 0; i < lhs_elements.size(); ++i)
-                if (!sameBoolLayout(*lhs_elements[i], *rhs_elements[i]))
-                    return false;
-        }
+        for (const auto & element : tuple->getElements())
+            if (containsBool(*element))
+                return true;
     }
-    return true;
+    return false;
 }
 
 /// Whether a constant of `from_type_hint` is already a value of `type`, so that it is returned as is. A materialization
-/// caller (`convert_inexact_floats`, not `strict`) stores the value, so a `UInt8` (also as an element of a composite,
-/// which gets its source element type as the hint, see `compositeSourceHint`) stored into a `Bool` is not an identity:
-/// it is normalized to 0 or 1 like `CAST`, and `tuple(toUInt8(2))` becomes `(true)` in a `Tuple(Bool)`. An exact caller
-/// keeps comparing the raw value, as before.
+/// caller (`convert_inexact_floats`, not `strict`) stores the value, so a type with a `Bool` part is never an identity
+/// for it: the value is normalized to 0 or 1 like `CAST`. This covers a `UInt8` (also as an element of a composite,
+/// which gets its source element type as the hint, see `compositeSourceHint`) stored into a `Bool`, so that
+/// `tuple(toUInt8(2))` becomes `(true)` in a `Tuple(Bool)`, and a `Bool` holding another byte, such as
+/// `reinterpret(toUInt8(2), 'Bool')`. An exact caller keeps comparing the raw value, as before.
 bool isIdentityConversion(const IDataType * from_type_hint, const IDataType & type, bool strict, bool convert_inexact_floats)
 {
     if (!from_type_hint || !from_type_hint->equals(type))
         return false;
     if (strict || !convert_inexact_floats)
         return true;
-    return sameBoolLayout(*from_type_hint, type);
+    return !containsBool(type);
 }
 
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
