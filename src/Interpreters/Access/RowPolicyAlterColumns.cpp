@@ -71,6 +71,9 @@ Names storageColumns(const String & name, const ColumnsDescription & columns)
 
 bool hasQuery(const IAST & ast)
 {
+    /// a scalar subquery only computes an argument, loop(db, (SELECT 't'))
+    if (ast.as<ASTSubquery>())
+        return false;
     return ast.as<ASTSelectWithUnionQuery>() || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasQuery(*child); });
 }
 
@@ -212,10 +215,11 @@ struct FilterNames
         {
             const auto level = levelScope(*select, scope);
             /// each branch of a union is a level of its own
-            const bool reading = in_reader || readsCheckedTable(*select, scope.ctes);
-            /// the tables of a `SELECT` bind its names before the parameters of a lambda around it
+            const bool reads_here = readsCheckedTable(*select, scope.ctes);
+            const bool reading = in_reader || reads_here;
+            /// own tables bind a name before the lambda parameters around, outer tables after them
             for (const auto & child : ast->children)
-                collect(child, level, {}, reading, reading);
+                collect(child, level, reads_here ? SetWithMemoryTracking<String>{} : bound, reading, reading);
             return;
         }
         if (ast->as<ASTTableIdentifier>())
