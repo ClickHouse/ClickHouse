@@ -10,6 +10,8 @@ namespace DB
 enum class StreamColumn : uint8_t
 {
     TimeAttribute,
+    WindowStart,
+    WindowEnd,
 };
 
 /// Returns whether name is the name that a stream column has in a query plan.

@@ -458,6 +458,36 @@ _time:1h error | stats by (host) count()
 
 원격 서버에서 `GROUP BY` 키 순서대로 집계가 수행되는 경우(`optimize_aggregation_in_order` 참조), 원격 서버는 이 키를 기준으로 정렬된 부분 결과를 전송하고 initiator는 이를 순서대로 머지합니다. 따라서 initiator는 한 번에 집계 상태(aggregation state)의 작은 일부만 메모리에 유지합니다.
 
+## enable_minlz_codec {#enable_minlz_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "실험적 `MinLZ` 압축 코덱을 활성화하는 새로운 설정입니다."}]}]} />
+
+`MinLZ` 압축 코덱을 활성화합니다.
+
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "실험적 `MISA77` 압축 코덱을 활성화하기 위한 새로운 설정"}]}]} />
+
+`MISA77` 압축 코덱을 활성화합니다.
+
+## enable_mssql {#enable_mssql}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "새 설정입니다."}]}]} />
+
+Microsoft SQL Server와 통합할 수 있도록 `MSSQL` 테이블 엔진과 `mssql` 테이블 함수를 활성화합니다.
+
 ## enable_multiple_prewhere_read_steps {#enable_multiple_prewhere_read_steps}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -496,6 +526,16 @@ WHERE의 더 많은 조건을 PREWHERE로 이동하고, AND로 결합된 여러 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "`allow_experimental_object_storage_queue_hive_partitioning` 설정의 별칭이 추가되었습니다."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "새 설정입니다."}]}]} />
 
 `S3Queue`/`AzureQueue` 엔진에서 Hive 파티셔닝을 사용할 수 있습니다.
+
+## enable_oracle {#enable_oracle}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "새 설정입니다."}]}]} />
+
+Oracle Database와의 통합을 위해 `Oracle` 테이블 엔진과 `oracle` 테이블 함수를 활성화합니다.
 
 ## enable_order_by_all {#enable_order_by_all}
 
@@ -681,11 +721,11 @@ SQL의 대안인 PRQL을 활성화합니다.
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "새 설정입니다. 26.10에서는 `parallel_hash` 조인의 해시 테이블이 커지면 Robin Hood 모드를 사용했습니다. 이 방식은 메모리를 절약하지만 대규모 조인이 느려질 수 있습니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "새 설정입니다. 26.10.15 이전의 26.10 버전을 제외하면, 조인의 해시 테이블에 기본적으로 Robin Hood 모드를 사용한 릴리스는 없었습니다."}]}]} />
 
 해시 테이블을 여러 파트로 분할하는 해시 조인(`hash_join_layout` 참조)에서, 집계의 해시 테이블과 마찬가지로 해시 테이블이 커지면 Robin Hood 모드로 전환하도록 합니다. 이 경우 키가 약 800만 개를 초과하는 오른쪽 테이블(right table)의 해시 테이블은 메모리 사용량이 최대 절반까지 줄어들지만, 키에 따라 조인 조회가 느려질 수 있습니다.
 
-이 설정이 활성화되어 있으면 `enable_robin_hood_hash_under_memory_pressure`는 적용되지 않습니다. 따라서 오른쪽 테이블이 더 작은 조인은 Robin Hood 모드를 사용하지 않을 때와 마찬가지로 데이터를 디스크로 내보내거나 실패합니다.
+이 설정이 활성화되어 있으면 `enable_robin_hood_hash_under_memory_pressure`는 적용되지 않습니다. 따라서 오른쪽 테이블이 더 작은 조인은 Robin Hood 모드를 사용하지 않을 때와 마찬가지로 데이터가 디스크 유출(spill)되거나 실패합니다.
 
 ## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
 
@@ -731,6 +771,10 @@ true로 설정하면 스칼라 서브쿼리에서 큰 스칼라 값의 직렬화
 
 활성화하면 단일 쿼리 내의 모든 서브쿼리가 각 테이블에 대해 동일한 StorageSnapshot을 공유합니다.
 따라서 동일한 테이블에 여러 번 접근하더라도 쿼리 전체에서 일관된 데이터 뷰가 보장됩니다.
+
+이 설정은 `MergeTree` 엔진 계열의 테이블에만 적용됩니다.
+`Iceberg` 등 다른 엔진의 테이블은 스냅샷을 공유하지 않습니다.
+따라서 이러한 테이블을 두 번 이상 읽는 쿼리는 읽을 때마다 서로 다른 데이터를 읽을 수 있습니다.
 
 이는 데이터 파트(data part)의 내부 일관성이 중요한 쿼리에서 필요합니다. 예시:
 
@@ -793,6 +837,16 @@ IN 서브쿼리용으로 생성된 Set 객체를 동일한 뮤테이션의 여�
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "`allow_experimental_codecs`를 설정하지 않고도 실험적 `SZ3` 압축 코덱을 개별적으로 활성화할 수 있는 새로운 설정입니다."}]}]} />
 
 `SZ3` 압축 코덱을 활성화합니다.
+
+## enable_t64_codec_mask_variants {#enable_t64_codec_mask_variants}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "`T64` 압축 코덱의 실험적 `byte_mask` 및 `bit_mask` 변형을 활성화하는 새로운 설정입니다."}]}]} />
+
+`T64` 압축 코덱의 실험적 `byte_mask` 및 `bit_mask` 변형을 사용할 수 있게 합니다.
 
 ## enable_table_namespaces {#enable_table_namespaces}
 
