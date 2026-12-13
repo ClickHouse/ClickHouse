@@ -228,8 +228,8 @@ def check_functional_test_cases(files):
                 )  # Combine lines into a single string
 
             # Check if any pattern matches in the concatenated string
-            first_where = file_content.lower().find("where")
-            if first_where >= 0 and event_date_today.search(file_content, first_where):
+            first_where = re.search("where", file_content, re.IGNORECASE)
+            if first_where and event_date_today.search(file_content, first_where.start()):
                 errors.append(
                     f"event_date should be filtered using >=yesterday() in {test_case} (to avoid flakiness)"
                 )

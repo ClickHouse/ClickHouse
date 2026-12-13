@@ -8,7 +8,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 set -o pipefail
 
-MISTER_USER="test_01238_http_$RANDOM"
+MISTER_USER="test_01238_http_${CLICKHOUSE_DATABASE}"
 # Create another user to check limit on the amount of memory reliabily
 ${CLICKHOUSE_CLIENT} --format Null -q "CREATE USER $MISTER_USER"
 

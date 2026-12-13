@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Tags: long
 # shellcheck disable=SC2015
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

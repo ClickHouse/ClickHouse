@@ -65,7 +65,8 @@ function wait_for_row_count()
     local threshold="$1"
     local timeout=120
     local start=$EPOCHSECONDS
-    while [[ $(count) -lt $threshold ]]; do
+    local rows
+    while rows=$(count) || { echo "server is not responding (likely crashed)"; exit 1; }; [[ $rows -lt $threshold ]]; do
         if ((EPOCHSECONDS - start > timeout)); then
             echo "Timeout (${timeout}s) waiting for $threshold rows. Got $(count)."
             exit 1

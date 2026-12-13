@@ -1,4 +1,5 @@
--- Tags: no-fasttest, no-flaky-check
+-- Tags: no-parallel, no-fasttest, no-flaky-check
+-- Tag no-parallel: the objects have fixed names in a bucket that all the tests share
 -- Tag no-fasttest: Depends on AWS
 
 SET send_logs_level = 'fatal';

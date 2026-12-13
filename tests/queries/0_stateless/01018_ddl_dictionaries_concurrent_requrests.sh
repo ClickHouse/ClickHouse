@@ -72,8 +72,8 @@ function thread5()
     while [ $SECONDS -lt "$TIMELIMIT" ]
     do
         $CLICKHOUSE_CLIENT -q "
-            SELECT dictGetString('${CLICKHOUSE_DATABASE_1}.dict1', 'value_column', toUInt64(number)) from numbers(1000) FROM FORMAT Null;
-            SELECT dictGetString('${CLICKHOUSE_DATABASE_1}.dict2', 'value_column', toUInt64(number)) from numbers(1000) FROM FORMAT Null;
+            SELECT dictGetString('${CLICKHOUSE_DATABASE_1}.dict1', 'value_column', toUInt64(number)) from numbers(1000) FORMAT Null;
+            SELECT dictGetString('${CLICKHOUSE_DATABASE_1}.dict2', 'value_column', toUInt64(number)) from numbers(1000) FORMAT Null;
         " ||:
     done
 }
