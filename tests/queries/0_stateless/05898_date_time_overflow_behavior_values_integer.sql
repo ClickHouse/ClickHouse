@@ -182,3 +182,17 @@ INSERT INTO t_overflow_values_nested_ignore SETTINGS input_format_null_as_defaul
 INSERT INTO t_overflow_values_nested_ignore VALUES ([toDate32('2000-01-01')]);
 SELECT * FROM t_overflow_values_nested_ignore;
 DROP TABLE t_overflow_values_nested_ignore;
+
+-- A `UInt8` element stored into a `Bool` element is normalized to 0 or 1 like `CAST`, also when the element gets
+-- its source element type as the hint.
+SET date_time_overflow_behavior = 'ignore';
+SELECT toUInt8(t.1), t.1 = true FROM values('t Tuple(Bool, UInt16)', tuple(toUInt8(2), toUInt8(1)));
+SELECT toUInt8(a[1].1), a[1].1 = true FROM values('a Array(Tuple(Bool, UInt16))', [tuple(toUInt8(2), toUInt8(1))]);
+SET date_time_overflow_behavior = 'saturate';
+SELECT toUInt8(m['k'].1), m['k'].1 = true FROM values('m Map(String, Tuple(Bool, UInt8))', map('k', tuple(toUInt8(3), toUInt8(1))));
+SET input_format_values_deduce_templates_of_expressions = 0;
+DROP TABLE IF EXISTS t_bool_hint;
+CREATE TABLE t_bool_hint (a Tuple(Bool, UInt16)) ENGINE = Memory;
+INSERT INTO t_bool_hint VALUES (tuple(toUInt8(2), toUInt8(1)));
+SELECT toUInt8(a.1), a.1 = true FROM t_bool_hint;
+DROP TABLE t_bool_hint;
