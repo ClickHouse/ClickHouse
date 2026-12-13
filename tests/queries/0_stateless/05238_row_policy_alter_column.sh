@@ -266,6 +266,15 @@ CREATE ROW POLICY pnum ON $DB.tnum FOR SELECT USING id IN (SELECT number FROM nu
 ALTER TABLE tnum DROP COLUMN number;
 SELECT 'numbers policy after drop', arraySort(groupArray(id)) FROM tnum;
 
+-- a parameterized view reads its query whatever its arguments
+CREATE TABLE tpvn (id UInt32, tenant UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tpvn VALUES (1, 1), (2, 2);
+CREATE TABLE apvn ENGINE = Alias(tpvn);
+CREATE VIEW pvn AS SELECT * FROM $DB.tpvn WHERE id >= {n:UInt32} SETTINGS param_n = 0;
+CREATE ROW POLICY ppvn ON $DB.apvn FOR SELECT USING id IN (SELECT id FROM pvn() WHERE tenant = 1) AND id IN (SELECT id FROM pvn(1) WHERE tenant = 1) TO CURRENT_USER;
+ALTER TABLE tpvn DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT 'parameterized view without named arguments policy after a refused drop', arraySort(groupArray(id)) FROM apvn SETTINGS enable_parallel_replicas = 0;
+
 -- a parameterized view qualifies the names of the target with its own name
 CREATE TABLE tal16 (id UInt32, tenant UInt32, misc UInt32, flag UInt32) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tal16 VALUES (1, 1, 0, 1), (2, 2, 0, 1), (3, 1, 0, 1);
@@ -442,7 +451,7 @@ DROP ROW POLICY
     ptt ON $DB.tt, ptl ON $DB.tl, ptl2 ON $DB.tl2, ptr ON $DB.tr, pd ON $DB.td, ps ON $DB.ts,
     psame ON $DB.tsame, ptal ON $DB.tal, pal ON $DB.al, pal2 ON $DB.al2, pal3 ON $DB.al3, pal4 ON $DB.al4,
     pal5 ON $DB.al5, pal6 ON $DB.al6, pal7 ON $DB.al7, pal8 ON $DB.al8, pal9 ON $DB.al9, pal10 ON $DB.al10,
-    pal11 ON $DB.al11, pal12 ON $DB.al12, pal13 ON $DB.al13, pal14 ON $DB.al14, pal15 ON $DB.al15, pal16 ON $DB.al16, pal16x ON $DB.al16x, pqd ON $DB.tqd, pal17 ON \`${DB}.dot\`.al17, pt18 ON \`.${DB}\`.t18, pcap ON $DB.tcap, pnum ON $DB.tnum, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
+    pal11 ON $DB.al11, pal12 ON $DB.al12, pal13 ON $DB.al13, pal14 ON $DB.al14, pal15 ON $DB.al15, pal16 ON $DB.al16, pal16x ON $DB.al16x, pqd ON $DB.tqd, pal17 ON \`${DB}.dot\`.al17, pt18 ON \`.${DB}\`.t18, pcap ON $DB.tcap, pnum ON $DB.tnum, ppvn ON $DB.apvn, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
 DROP FUNCTION $UDF;
 DROP FUNCTION ${UDF}_max;
 DROP FUNCTION ${UDF}_union;
