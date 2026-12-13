@@ -390,6 +390,17 @@ FunctionStability getStabilityOfConversionFunction(const ColumnsWithTypeAndName 
     return getStabilityOfConversionImpl(arguments.front().type, target, time_zone_argument, uses_cast_settings);
 }
 
+FunctionStability getStabilityOfTextOfArguments(const ColumnsWithTypeAndName & arguments)
+{
+    if (arguments.empty())
+        return getStabilityOfConversionFunction({}, ConversionTarget::Text, /*uses_cast_settings=*/ false);
+
+    FunctionStability res = FunctionStability::Stable;
+    for (const auto & argument : arguments)
+        res |= getStabilityOfConversionFunction({argument}, ConversionTarget::Text, /*uses_cast_settings=*/ false);
+    return res;
+}
+
 FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const DataTypePtr & to_type)
 {
     const auto from = removeNullable(removeLowCardinality(from_type));

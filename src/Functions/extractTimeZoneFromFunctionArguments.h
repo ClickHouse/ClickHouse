@@ -69,6 +69,11 @@ enum class ConversionTarget : uint8_t
 /// that is written by its serialization with the session `FormatSettings`, such as an `Array` or a `Bool`.
 FunctionStability getStabilityOfConversionFunction(const ColumnsWithTypeAndName & arguments, ConversionTarget target, bool uses_cast_settings);
 
+/// The stability of the text of the arguments, written by their serializations with the default `FormatSettings`,
+/// as `concat`, `concatWithSeparator` and `format` write the arguments that are not strings. A point in time is written
+/// in its time zone. Empty `arguments` stand for any arguments.
+FunctionStability getStabilityOfTextOfArguments(const ColumnsWithTypeAndName & arguments);
+
 /// The same for a conversion from one type to another, as `CAST` does it. The elements of arrays, tuples and maps
 /// are converted pairwise. The conversion uses the settings of `CAST`, see `getStabilityOfConversionFunction`.
 FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const DataTypePtr & to_type);
