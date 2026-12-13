@@ -34,6 +34,8 @@ void ExpressionStatistics::dump(WriteBuffer & out) const
         << " estimated_bytes_per_row: " << estimated_bytes_per_row;
     if (physical_read_bytes > 0)
         out << " physical_read_bytes: " << physical_read_bytes;
+    if (physical_filter_read_bytes > 0)
+        out << " physical_filter_read_bytes: " << physical_filter_read_bytes;
     out << "\n";
     for (const auto & column : column_statistics)
         out << "`" << column.first << "` NDV : " << column.second.num_distinct_values
@@ -301,6 +303,22 @@ void fillPhysicalReadBytes(ExpressionStatistics & statistics, Float64 physical_s
     /// only the touched columns would change the cost of every read; that is a separate change.
     const Float64 physical_rows = std::max(physical_selected_rows, statistics.estimated_row_count);
     statistics.physical_read_bytes = physical_rows * statistics.estimated_bytes_per_row;
+}
+
+void fillPhysicalFilterReadBytes(ExpressionStatistics & statistics, const ReadFromMergeTree & read_step, Float64 physical_selected_rows)
+{
+    const auto & header = *read_step.getOutputHeader();
+    Float64 filter_row_width = 0;
+    for (const auto & column_name : read_step.getAllColumnNames())
+    {
+        if (header.findByName(column_name))
+            continue;
+        auto column_statistics = statistics.column_statistics.find(column_name);
+        if (column_statistics != statistics.column_statistics.end())
+            filter_row_width += column_statistics->second.avg_bytes;
+    }
+    const Float64 physical_rows = std::max(physical_selected_rows, statistics.estimated_row_count);
+    statistics.physical_filter_read_bytes = physical_rows * filter_row_width;
 }
 
 /// The statistics of the input columns that a step with `actions` passes to its output without a name in the

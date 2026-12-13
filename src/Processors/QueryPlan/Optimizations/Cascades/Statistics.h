@@ -43,6 +43,11 @@ struct ExpressionStatistics
     /// for non-read expressions; only the read cost consults it.
     Float64 physical_read_bytes = 0;
 
+    /// Bytes of the columns that a table-read expression scans only for its filter (`PREWHERE`). These columns
+    /// are not in its output, so `physical_read_bytes` does not have them. Zero when unknown or for non-read
+    /// expressions; only the read cost consults it, with the weight `filter_column_read_weight`.
+    Float64 physical_filter_read_bytes = 0;
+
     /// Statistics for output columns of the expression
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_statistics;
 
@@ -113,6 +118,10 @@ std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node);
 /// surviving granule is read whole. The output estimate acts as a lower bound: stat hints mark
 /// tiny stand-in tables whose physical selection says nothing about the pretended size.
 void fillPhysicalReadBytes(ExpressionStatistics & statistics, Float64 physical_selected_rows);
+
+/// Sets `physical_filter_read_bytes` from the widths of the columns that the read needs and does not output.
+/// Call it after the column widths of the read are in `statistics`.
+void fillPhysicalFilterReadBytes(ExpressionStatistics & statistics, const ReadFromMergeTree & read_step, Float64 physical_selected_rows);
 
 
 }

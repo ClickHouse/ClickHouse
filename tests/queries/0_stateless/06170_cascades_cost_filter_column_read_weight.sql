@@ -1,0 +1,41 @@
+-- The parameter `filter_column_read_weight` of the Cascades cost config.
+-- The query reads the wide column `s` only for its filter, so `s` is not in the output of the read.
+-- With weight 0 the read looks small, and the fixed cost of the exchange keeps the plan in one task.
+-- With weight 1 the bytes of `s` count, and the distributed plan wins. The costs differ by a factor of 5 or more.
+
+SET explain_query_plan_default = 'legacy';
+SET make_distributed_plan = 1;
+SET enable_cascades_optimizer = 1;
+SET distributed_plan_execute_locally = 1;
+SET enable_parallel_replicas = 0;
+SET automatic_parallel_replicas_mode = 0;
+SET max_rows_to_group_by = 0;
+SET use_statistics = 0;
+-- The filter must be in `PREWHERE`, and `s` must not be in the output of the read.
+SET optimize_move_to_prewhere = 1;
+SET query_plan_optimize_prewhere = 1;
+SET apply_string_filters_during_scan = 1;
+SET query_plan_remove_unused_columns = 1;
+SET param__internal_cascades_cluster_node_count = 2;
+
+DROP TABLE IF EXISTS t_cost_filter_column;
+-- A wide part: the size of each column is known, and the width of the filter column comes from it.
+CREATE TABLE t_cost_filter_column (k UInt64, s String) ENGINE = MergeTree ORDER BY k
+    SETTINGS auto_statistics_types = '', index_granularity = 8192, index_granularity_bytes = '10Mi',
+             min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+-- 20000 rows of 1000 bytes: the read of `s` is about 20 MB.
+INSERT INTO t_cost_filter_column SELECT number, repeat('a', 1000) FROM numbers(20000);
+
+SELECT 'weight 0: the bytes of the filter column do not count';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 0}';
+EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%';
+
+SELECT 'weight 1: the bytes of the filter column count';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 1}';
+EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%';
+
+SELECT 'a negative value is not accepted';
+SET param__internal_cascades_cost_config = '{"filter_column_read_weight": -1}';
+EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%'; -- { serverError BAD_ARGUMENTS }
+
+DROP TABLE t_cost_filter_column;

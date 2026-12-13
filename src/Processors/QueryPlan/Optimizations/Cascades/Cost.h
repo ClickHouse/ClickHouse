@@ -68,6 +68,9 @@ struct CostConfig
     /// The cost of the start of one task, in sequential rows. An exchange pays it for each task of its larger
     /// side, so a plan for more nodes has a larger fixed cost.
     Float64 task_start_overhead = 0.0;
+    /// The weight of the bytes of the columns that a read scans only for its filter (`PREWHERE`), relative to
+    /// the bytes of its output columns. With 0, the cost of a read has only the output columns.
+    Float64 filter_column_read_weight = 0.0;
 
     [[nodiscard]] String dump() const;
 };

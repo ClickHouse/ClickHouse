@@ -71,6 +71,7 @@ CostConfig parseCostConfig(const String & json_str)
         read("merge_sequential_cost_per_row", config.merge_sequential_cost_per_row);
         read("row_cost", config.row_cost);
         read("task_start_overhead", config.task_start_overhead);
+        read("filter_column_read_weight", config.filter_column_read_weight);
     }
     catch (const Poco::Exception & e)
     {
@@ -99,6 +100,7 @@ CostConfig parseCostConfig(const String & json_str)
     require(config.merge_sequential_cost_per_row, "merge_sequential_cost_per_row");
     require(config.row_cost, "row_cost");
     require(config.task_start_overhead, "task_start_overhead");
+    require(config.filter_column_read_weight, "filter_column_read_weight");
     return config;
 }
 
@@ -116,6 +118,7 @@ String CostConfig::dump() const
     obj.set("merge_sequential_cost_per_row", merge_sequential_cost_per_row);
     obj.set("row_cost", row_cost);
     obj.set("task_start_overhead", task_start_overhead);
+    obj.set("filter_column_read_weight", filter_column_read_weight);
     std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     obj.stringify(oss);
     return oss.str();
@@ -164,9 +167,11 @@ static Cost fullReadCost(const CostInputs & inputs)
     /// Price the scan volume, not the output volume: a filter the primary key cannot prune
     /// leaves the whole granule selection to scan, and without this a replicated read of such
     /// a table would look orders of magnitude cheaper than the scan it does.
+    /// The columns that only the filter reads are not in the output; they count with their own weight.
+    const Float64 filter_bytes = inputs.config.filter_column_read_weight * inputs.output_stats.physical_filter_read_bytes;
     if (inputs.output_stats.physical_read_bytes > 0)
-        return Cost{.work = inputs.output_stats.physical_read_bytes};
-    return Cost{.work = inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row};
+        return Cost{.work = inputs.output_stats.physical_read_bytes + filter_bytes};
+    return Cost{.work = inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row + filter_bytes};
 }
 
 /// Hash table build + probe + output materialization, divided when each node handles 1/N.
