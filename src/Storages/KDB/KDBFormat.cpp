@@ -353,7 +353,34 @@ Object parseObjectFile(std::string_view content, const String & path)
     if (content.size() < 2 || static_cast<UInt8>(content[0]) != 0xFF || content[1] != 0x01)
         throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is not a serialized kdb+ object", path);
     content.remove_prefix(2);
-    return parseObject(content, 0, path);
+    Object res = parseObject(content, 0, path);
+    if (content.empty())
+        return res;
+
+    /// kdb+ appends to a list in a file without changing the number of the items in its header: the logs of a tickerplant
+    /// are lists of no items by their headers, and so are many lists of symbols (`sym`, `.d`) that kdb+ wrote.
+    /// So what follows the items of a list is more items of it.
+    if (!res.is_atom && res.type == TypeCode::List)
+    {
+        while (!content.empty())
+            res.items.push_back(parseObject(content, 1, path));
+        res.count = res.items.size();
+        return res;
+    }
+
+    if (!res.is_atom && res.type == TypeCode::Symbol)
+    {
+        while (!content.empty())
+            res.symbols.push_back(takeName(content, path));
+        res.count = res.symbols.size();
+        return res;
+    }
+
+    /// Nothing is appended to the other objects this way, so the file is not what kdb+ wrote: it could be written over in part.
+    throw Exception(ErrorCodes::INCORRECT_DATA,
+        "The file {} has {} bytes after the end of the object that it has. Only a list can have more after its items: "
+        "the items that were appended to it",
+        path, content.size());
 }
 
 String serializeSymbolsFile(const Strings & names)

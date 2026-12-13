@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
 # A `CREATE TABLE` query with the `KDB` engine is refused if the table has no files yet and an `INSERT` could not create it:
-# a column of a type that kdb+ tables do not store, or a name that is not a name of a file. Nothing is left of such a query.
+# a column of a type that kdb+ tables do not store, a name that is not a name of a file, or a directory that has something else.
+# Nothing is left of such a query.
 # A table with files can be for reading, so it can declare its columns with other types.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -53,6 +54,28 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     CREATE TABLE for_reading (x Int128, f Decimal(10, 2)) ENGINE = KDB('$DIR/data/t');
     SELECT x, f, toTypeName(x), toTypeName(f) FROM for_reading ORDER BY x;
     SELECT name FROM system.tables WHERE database = currentDatabase() ORDER BY name;
+"
+
+# A table is created only in a directory that does not exist or has nothing.
+mkdir -p "$DIR/other/t" "$DIR/empty" "$DIR/parted/2024.01.02/t"
+touch "$DIR/other/t/unrelated" "$DIR/parted/2024.01.02/t/unrelated"
+
+$CLICKHOUSE_CLIENT --enable_kdb 1 -q "
+    SELECT '--- A directory with something that is not a table';
+    CREATE TABLE bad (x Int64) ENGINE = KDB('$DIR/other', 't'); -- { serverError BAD_ARGUMENTS }
+    CREATE TABLE bad (x Int64) ENGINE = KDB('$DIR/other/t'); -- { serverError BAD_ARGUMENTS }
+    SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'bad';
+
+    SELECT '--- An empty directory is a place for a table';
+    CREATE TABLE in_empty (x Int64) ENGINE = KDB('$DIR/empty');
+    INSERT INTO in_empty VALUES (1);
+    SELECT x FROM in_empty;
+
+    SELECT '--- The directories of a partitioned table are in its partitions: an INSERT checks the ones that it creates';
+    CREATE TABLE by_date (date Date32, x Int64) ENGINE = KDB('$DIR/parted', 't') PARTITION BY date;
+    INSERT INTO by_date VALUES ('2024-01-03', 1);
+    INSERT INTO by_date VALUES ('2024-01-02', 2); -- { serverError BAD_ARGUMENTS }
+    SELECT date, x FROM by_date ORDER BY date;
 "
 
 rm -rf "$DIR"

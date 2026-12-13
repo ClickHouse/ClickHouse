@@ -474,6 +474,10 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
         stored_columns.remove_if([&](const NameAndTypePair & column) { return column.name == partition_column_name; });
     }
     checkColumnsOfNewTable(stored_columns, location.path);
+
+    /// The directory of a table that is not partitioned is known now, so it is checked as the first `INSERT` would check it.
+    if (!configuration.requested_partition_kind)
+        checkDirectoryForNewTable(location.path);
 }
 
 std::optional<PartitionKind> StorageKDB::parsePartitionBy(const ASTPtr & partition_by)
@@ -812,7 +816,7 @@ ENGINE = KDB('/db', 'trade') PARTITION BY date;
 
 A `CREATE TABLE` query with `PARTITION BY` is refused if it does not specify the name of the table, or if the table does not have the column of the partitions among the columns that it stores: nothing could be inserted into such a table. If the table does not exist on disk yet, it is also refused if the type of the column of the partitions is not one that an `INSERT` takes (see below), or if the table stores no other column. A table over the files that exist can be for reading, so it can declare the column of the partitions with another type, or only this column.
 
-A `CREATE TABLE` query finds the table as the queries to it do, so it is refused if the name of the table cannot be a name of a kdb+ table, or if the path is not a place for a table. If the table does not exist on disk yet, only an `INSERT` can use it, so the query is also refused if an `INSERT` could not create the table: a column has a type that is not stored in kdb+ tables or a name that cannot be the name of a file (see "Inserting").
+A `CREATE TABLE` query finds the table as the queries to it do, so it is refused if the name of the table cannot be a name of a kdb+ table, or if the path is not a place for a table. If the table does not exist on disk yet, only an `INSERT` can use it, so the query is also refused if an `INSERT` could not create the table: a column has a type that is not stored in kdb+ tables or a name that cannot be the name of a file, or the directory of the table has something that is not a table (see "Inserting"). The directories of a partitioned table are in its partitions, so they are checked by the `INSERT` that creates them.
 
 An `INSERT` creates the directories of the new partitions and appends rows to the tables in the partitions that exist. The partitions by year are from 0 to 9999, and the partitions by number are from 0 to 2147483647.
 
@@ -919,6 +923,7 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 
 - Only the files of the columns that a query needs are read, and only the partitions that the conditions on the column of the partition allow.
 - A table is read by several threads, and the rows of different parts of it come in any order. Use `ORDER BY`, or [max_threads](/reference/settings/session-settings/max-threads#max_threads) `= 1` to get the rows in the order of the table.
+- kdb+ appends to a list in a file without changing the number of the items in the header of the file: the lists of symbols and the logs of a tickerplant are such files. So in a file with a serialized list, what follows the items of the list is more items of it, and they are read. What follows an object of another kind, such as a table in one file, is not a part of it: the file is incorrect, and the query fails.
 - The files that kdb+ 3 and 4 and KDB-X write are read, compressed or not. The files in the format of kdb+ 2 are not supported, and an enumeration in the format of kdb+ before 3.6 is supported only if the name of its list of symbols is short, as `sym` is.
 
 ## Settings {#settings}

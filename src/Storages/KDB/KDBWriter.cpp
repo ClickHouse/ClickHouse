@@ -334,18 +334,6 @@ void serializeNestedLists(const ColumnKind & kind, const IColumn & lists, UInt64
         unalignedStoreLittleEndian<UInt64>(ends.data() + i * 8, last_end + offsets[i]);
 }
 
-/// A table is created in a directory that has nothing: the files of something else do not become a part of a table,
-/// and what an `INSERT` that was interrupted left is not completed with other rows.
-void checkDirectoryForNewTable(const String & table_path)
-{
-    fs::path directory = pathFromString(table_path);
-    std::error_code ec;
-    if (fs::exists(directory, ec) && (!fs::is_directory(directory, ec) || !fs::is_empty(directory, ec)))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Cannot create a kdb+ table in {}: it is not an empty directory, and it is not a table, because it does not have the file .d",
-            table_path);
-}
-
 void lockFile(int fd, const String & path)
 {
 #if defined(OS_WINDOWS)
@@ -378,6 +366,19 @@ void lockFile(int fd, const String & path)
 #endif
 }
 
+}
+
+
+/// A table is created in a directory that has nothing: the files of something else do not become a part of a table,
+/// and what an `INSERT` that was interrupted left is not completed with other rows.
+void checkDirectoryForNewTable(const String & table_path)
+{
+    fs::path directory = pathFromString(table_path);
+    std::error_code ec;
+    if (fs::exists(directory, ec) && (!fs::is_directory(directory, ec) || !fs::is_empty(directory, ec)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot create a kdb+ table in {}: it is not an empty directory, and it is not a table, because it does not have the file .d",
+            table_path);
 }
 
 
