@@ -65,7 +65,7 @@ namespace
     };
 }
 
-void ReadBuffer::readStrict(char * to, size_t n)
+void ReadBufferFastPath::readStrict(char * to, size_t n)
 {
     size_t read_bytes = read(to, n);
     if (n != read_bytes)
@@ -81,7 +81,12 @@ void ReadBuffer::readBigStrict(char * to, size_t n)
                         "Cannot read all data. Bytes read: {}. Bytes expected: {}.", read_bytes, std::to_string(n));
 }
 
-void ReadBuffer::throwReadAfterEOF()
+NO_INLINE bool ReadBufferFastPath::refill()
+{
+    return static_cast<ReadBuffer &>(*this).next();
+}
+
+void ReadBufferFastPath::throwReadAfterEOF()
 {
     throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "Attempt to read after eof");
 }
