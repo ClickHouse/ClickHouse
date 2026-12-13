@@ -589,7 +589,7 @@ Client → Server.
 | 2 | client_info    | ClientInfo  | universal    | CLIENT_INFO (v54032)                     | See [ClientInfo](#clientinfo) |
 | 3 | settings       | Setting[]   | universal    | always                                   | See [Setting](#setting). **Always present** (terminated by an empty key); only the per-setting *encoding* is version-gated — see the encoding note in [Setting](#setting). A client must not omit this field for negotiated versions below `54429`, where it has to be empty. |
 | 3a | external_roles | String     | universal    | INTERSERVER_EXTERNALLY_GRANTED_ROLES (v54472) | Serialized list of externally-granted role names. Empty list = byte `0x00` (VarUInt 0) wrapped in a String envelope (`[VarUInt 1][0x00]` on the wire). External clients always send empty. |
-| 4 | auth_hash      | String      | inter-server | INTERSERVER_SECRET (v54441)              | Inter-server authentication hash — **not** the raw cluster secret. See [Inter-server authentication](#inter-server-authentication) below. External clients (and any `InitialQuery`) send an empty string. |
+| 4 | auth_hash      | String      | inter-server | INTERSERVER_SECRET (v54441)              | Inter-server authentication hash, **not** the raw cluster secret. See [Inter-server authentication](#inter-server-authentication) below. External clients send an empty string. |
 | 5 | stage          | VarUInt     | universal    | always                                   | Query processing stage. `0` = FetchColumns, `1` = WithMergeableState, `2` = Complete, `3` = WithMergeableStateAfterAggregation, `4` = WithMergeableStateAfterAggregationAndLimit, `7` = QueryPlan. Values `3`/`4` appear in distributed queries; `7` accompanies a serialized query plan. External clients normally send `2`. |
 | 6 | compression    | VarUInt     | universal    | always                                   | 0 = disabled, 1 = enabled |
 | 7 | query_body     | String      | universal    | always                                   | SQL text |
@@ -662,7 +662,7 @@ The Query field 4 (`auth_hash`) is **not** the shared cluster secret on the wire
 
    Since version 26.12 (`INTERSERVER_SECRET_V3`, v54501), the `salt` starts with `hash_v3:`, followed by 24 random bytes.
 2. **Obtain the nonce.** `ServerHello` carries an 8-byte `UInt64` nonce (`INTERSERVER_SECRET_V2`, v54462).
-3. **Compute the hash.** For every non-`InitialQuery` Query packet, the client writes a 32-byte SHA-256 digest into field 4. For an `InitialQuery`, or when no cluster secret is configured, the client writes an empty string instead.
+3. **Compute the hash.** On an inter-server connection, every Query packet carries a 32-byte SHA-256 digest in field 4, an `InitialQuery` included. The server checks it for every query. Without a cluster secret, the client writes an empty string instead.
 
    Since version 26.12, when the negotiated version is at least `INTERSERVER_SECRET_V3` (v54501), the digest covers these fields, in this order: `salt`, `nonce`, `cluster_secret`, `query`, `query_id`, `initial_user`, `external_roles`, `current_roles`. Each field is prefixed with its size in decimal and `:`, for example `5:alice`. `current_roles` is the empty string when the list is absent.
 

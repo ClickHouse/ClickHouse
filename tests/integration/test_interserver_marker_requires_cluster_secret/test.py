@@ -13,6 +13,12 @@ rejection closes the connection without serializing the exception back
 (an unauthenticated peer must not receive anything, not even whether
 the named cluster exists), and is recorded in `system.session_log` as
 a `LoginFailure` so the rejected probes stay visible to operators.
+
+It also covers the per-query secret hash over a cluster with a `<secret>`:
+from protocol revision 54501 each field of the hash is prefixed with its
+size, so moving bytes from `initial_user` into `query_id` no longer keeps
+the hash, and a Hello that lowers the revision of such an initiator is
+refused.
 """
 
 import hashlib

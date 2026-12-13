@@ -127,6 +127,10 @@ TEST(InterserverSecretHash, InitiatorHelloDeclaresV3AndMarksTheSalt)
 {
     Poco::Net::ServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0));
     const Poco::Timespan timeout(10, 0);
+    Connection connection(
+        "127.0.0.1", listener.address().port(), "", "default", "", "notchunked", "notchunked",
+        SSHKey(), /*jwt*/ "", /*quota_key*/ "", /*cluster*/ "test_cluster", /*cluster_secret*/ "secret", "client",
+        Protocol::Compression::Disable, Protocol::Secure::Disable, /*tls_sni_override*/ "", /*bind_host*/ "");
 
     UInt64 revision = 0;
     String user;
@@ -166,10 +170,6 @@ TEST(InterserverSecretHash, InitiatorHelloDeclaresV3AndMarksTheSalt)
         }
     });
 
-    Connection connection(
-        "127.0.0.1", listener.address().port(), "", "default", "", "notchunked", "notchunked",
-        SSHKey(), /*jwt*/ "", /*quota_key*/ "", /*cluster*/ "test_cluster", /*cluster_secret*/ "secret", "client",
-        Protocol::Compression::Disable, Protocol::Secure::Disable, /*tls_sni_override*/ "", /*bind_host*/ "");
     /// The listener closes the connection instead of answering the Hello.
     EXPECT_ANY_THROW(connection.forceConnected(
         ConnectionTimeouts().withConnectionTimeout(timeout).withSendTimeout(timeout).withReceiveTimeout(timeout)
