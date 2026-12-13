@@ -50,7 +50,7 @@ function print_token_cases()
             cases.result_same AS result_same
         FROM VALUES('name String, query_id String, unique_id String, result_same UInt8', $(IFS=,; echo "${CASES[*]}")) AS cases
         LEFT JOIN (SELECT query_id, ProfileEvents AS events FROM system.query_log
-            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type != 'QueryStart'
                 AND current_database = currentDatabase() AND startsWith(query_id, '$CASE_RUN')) AS run ON run.query_id = cases.query_id
         LEFT JOIN (SELECT extract(message, 'uery (\\\\S+) under token') AS unique_id,
                 countIf(message LIKE 'Opened query %') AS entries,
@@ -88,7 +88,7 @@ run_case_with_unique_id "renewed_while_waiting" "SELECT count(), sum(v) FROM t_q
 echo "-- renewed_while_waiting: the query runs longer than its lease of 3 s (longer_than_lease = 1) and nothing expires."
 print_token_cases renewed_while_waiting
 $CLICKHOUSE_CLIENT --query "SELECT query_duration_ms > 3000 AS longer_than_lease FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type = 'QueryFinish'
+    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type = 'QueryFinish'
         AND current_database = currentDatabase() AND query_id = '${CASE_RUN}_2'
     SETTINGS output_format_pretty_row_numbers = 0 FORMAT PrettyCompactMonoBlock"
 
@@ -113,6 +113,6 @@ echo "-- cancel_query_lost: no worker gets cancel_query (cancelled = 0), so the 
 echo "-- (cleaned_up_while_running = opened); the cleanup cancels them, so they stop long before their 25 s (readers_cut_short = 1),"
 echo "-- and each worker drops the query once they have ended (ended_after_cleanup = opened)."
 $CLICKHOUSE_CLIENT --query "SELECT *, (SELECT count() > 0 AND max(query_duration_ms) < 20000 FROM system.query_log
-        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type != 'QueryStart'
             AND initial_query_id = '$LOST_ID' AND query_id != initial_query_id AND query LIKE 'stage_0_%') AS readers_cut_short
     FROM ($LOST_LINES) SETTINGS output_format_pretty_row_numbers = 0 FORMAT PrettyCompactMonoBlock"

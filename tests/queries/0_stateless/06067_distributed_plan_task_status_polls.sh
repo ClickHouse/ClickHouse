@@ -47,7 +47,7 @@ function print_poll_cases()
             cases.result_same AS result_same
         FROM VALUES('name String, query_id String, unique_id String, result_same UInt8', $(IFS=,; echo "${CASES[*]}")) AS cases
         LEFT JOIN (SELECT query_id, ProfileEvents AS events FROM system.query_log
-            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type != 'QueryStart'
                 AND current_database = currentDatabase() AND startsWith(query_id, '$CASE_RUN')) AS run ON run.query_id = cases.query_id
         LEFT JOIN (SELECT extract(message, '(?:uery |Task )([0-9a-f-]{36})') AS unique_id,
                 countIf(message LIKE 'Task %::% ended: %') AS ended,
@@ -101,14 +101,14 @@ $CLICKHOUSE_CLIENT --query "
     SELECT
         (SELECT countIf(message LIKE 'Query $FAILING_UNIQUE_ID under token % expired%') FROM $TEXT_LOG)
             = (SELECT any(ProfileEvents['DistributedPlanQueryOpenRequests']) FROM system.query_log
-                WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+                WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type != 'QueryStart'
                     AND query_id = '$FAILING_ID') AS expired_on_every_worker,
         (SELECT countIf(message LIKE 'Polling query $FAILING_UNIQUE_ID on %, retrying%') > 0 FROM $TEXT_LOG) AS retried,
         (SELECT countIf(message LIKE 'The stateless worker % has not answered the status polls of query $FAILING_UNIQUE_ID for % ms') > 0
             FROM $TEXT_LOG) AS gave_up,
         $([[ $QUERY_FAILED != 0 ]] && echo 1 || echo 0) AS failed,
         (SELECT max(query_duration_ms) < 20000 FROM system.query_log
-            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type != 'QueryStart'
                 AND query_id = '$FAILING_ID') AS failed_before_readers_end
     SETTINGS output_format_pretty_row_numbers = 0
     FORMAT PrettyCompactMonoBlock"
@@ -153,7 +153,7 @@ $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log, text_log"
 $CLICKHOUSE_CLIENT --query "
     SELECT '$ERROR' AS error,
         (SELECT ProfileEvents['DistributedPlanRemoteTasksSent'] = ProfileEvents['DistributedPlanRemoteTasks'] FROM system.query_log
-            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+            WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type != 'QueryStart'
                 AND query_id = '$SCHEDULE_FAULT_ID') AS all_batches_accepted
     SETTINGS output_format_pretty_row_numbers = 0
     FORMAT PrettyCompactMonoBlock"
