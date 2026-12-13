@@ -1874,10 +1874,11 @@ BlockIO InterpreterInsertQuery::execute()
     if (query.returning)
         addReturning(query, table, res);
 
-    /// The rows the SELECT reads are charged to the read quota, as for the SELECT alone.
-    if (query.select && !query.async_insert_flush)
+    /// The rows the SELECT and the RETURNING query read are charged to the read quota, as for a SELECT alone.
+    const bool reads_select = query.select && !query.async_insert_flush;
+    if (reads_select || query.returning)
     {
-        if (!select_ignores_quota)
+        if ((reads_select && !select_ignores_quota) || (query.returning && !returning_ignores_quota))
             res.pipeline.setQuota(context->getQuota());
         res.pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
     }
@@ -1934,6 +1935,7 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
     InterpreterSelectQueryAnalyzer interpreter(query.returning->clone(), select_context, SelectQueryOptions(), inserted_data_storage);
     inserted_data_storage->setPreparedPipeReadAllowed(true);
     res.pipeline = QueryPipelineBuilder::getPipeline(interpreter.buildQueryPipeline());
+    returning_ignores_quota = interpreter.ignoreQuota();
 
     /// If the RETURNING query does not read the table, the data still has to be inserted.
     auto unread_data = inserted_data_storage->extractPreparedPipe();

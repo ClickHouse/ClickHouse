@@ -4,7 +4,7 @@
 # and a refreshable view without APPEND needs a replicated target.
 
 # The rows that the SELECT of an INSERT reads are charged to the read quota, as for the SELECT alone:
-# INSERT ... SELECT, CREATE TABLE ... AS SELECT, POPULATE, INSERT ... RETURNING and the refresh of a refreshable view.
+# INSERT ... SELECT, CREATE TABLE ... AS SELECT, POPULATE, INSERT ... RETURNING (also the reads of the RETURNING query itself) and the refresh of a refreshable view.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -63,13 +63,26 @@ run_as_user "CREATE MATERIALIZED VIEW ${db}.mv ENGINE = Memory POPULATE AS SELEC
 report "POPULATE" 100
 run_as_user "INSERT INTO ${db}.dst RETURNING (SELECT count() FROM ${db}.dst) SELECT n FROM ${db}.src" > /dev/null
 report "RETURNING" 100
+run_as_user "INSERT INTO ${db}.dst RETURNING (SELECT countIf(n % 7 = 3) FROM ${db}.src) VALUES (1)" > /dev/null
+report "RETURNING reads a table, VALUES" 1
+run_as_user "INSERT INTO ${db}.dst RETURNING (SELECT countIf(n % 7 = 3) FROM ${db}.src) SELECT dummy FROM system.one" > /dev/null
+report "RETURNING reads a table, exempt SELECT" 1
+run_as_user "INSERT INTO ${db}.dst SELECT dummy FROM system.one WHERE dummy IN (SELECT n FROM ${db}.src)"
+report "system.one with a subquery" 1
 refresh
 report "refresh" 1
 
-# A read of only `system.one` stays exempt from the quota.
-run_as_user "INSERT INTO ${db}.dst SELECT dummy FROM system.one"
-read -r read_rows written_rows <<< "$(usage)"
-echo -e "exempt system.one\t$(( read_rows == prev_read ))\t$(( written_rows - prev_written == 1 ))"
+# Not charged: a read of only `system.one`, and an insert without a SELECT.
+not_charged()
+{
+    run_as_user "$2"
+    read -r read_rows written_rows <<< "$(usage)"
+    echo -e "$1\t$(( read_rows == prev_read ))\t$(( written_rows - prev_written == 1 ))"
+    prev_read=${read_rows}
+    prev_written=${written_rows}
+}
+not_charged "exempt system.one" "INSERT INTO ${db}.dst SELECT dummy FROM system.one"
+not_charged "VALUES" "INSERT INTO ${db}.dst VALUES (1)"
 
 echo "-- exhausted quota"
 ${CLICKHOUSE_CLIENT} -q "DROP QUOTA ${Q}"
@@ -77,6 +90,7 @@ ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX read_rows =
 run_as_user "SELECT countIf(n % 7 = 3) FROM ${db}.src"
 run_as_user "SELECT countIf(n % 7 = 3) FROM ${db}.src" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 run_as_user "INSERT INTO ${db}.dst SELECT n FROM ${db}.src" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
+run_as_user "INSERT INTO ${db}.dst RETURNING (SELECT countIf(n % 7 = 3) FROM ${db}.src) VALUES (1)" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 refresh 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 
 cleanup
