@@ -255,7 +255,7 @@ void DeleteBitmapStore::dropAllParts(const std::vector<DataPartPtr> & parts)
         entries.clear();
     }
 
-    if (!cache)
+    if (!cache || parts.empty())
         return;
 
     std::unordered_set<String> part_ids;
