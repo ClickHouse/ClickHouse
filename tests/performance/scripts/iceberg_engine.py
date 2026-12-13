@@ -98,6 +98,11 @@ class IcebergRewriteError(Exception):
     pass
 
 
+class RowsAfterInsert(IcebergRewriteError):
+    """The statement is an `INSERT` with its rows after it in a format other than
+    `Values`: `clickhouse format` does not print the rows of such a statement."""
+
+
 def _scan(s, start=0):
     """Yield (index, char, depth) of `s`, skipping string literals and quoted identifiers."""
     depth = 0
@@ -308,6 +313,11 @@ def rewrite_create(query, table_engine, test_name, rewritten_tables=()):
     return result
 
 
+# What `clickhouse format` says about an `INSERT` with its rows after it in a
+# format other than `Values`.
+ROWS_AFTER_INSERT = "Can't format INSERT query with data format"
+
+
 def format_one_line(binary, query):
     """`query` in the canonical one-line format of `clickhouse format`."""
     # The formatted statement is run, so it keeps its credentials (`--show_secrets`).
@@ -318,7 +328,8 @@ def format_one_line(binary, query):
         text=True,
     )
     if result.returncode != 0:
-        raise IcebergRewriteError(f"clickhouse format failed on: {query}\n{result.stderr}")
+        error = RowsAfterInsert if ROWS_AFTER_INSERT in result.stderr else IcebergRewriteError
+        raise error(f"clickhouse format failed on: {query}\n{result.stderr}")
     return result.stdout.strip()
 
 
@@ -356,43 +367,15 @@ SETTING_NAME = re.compile(r"\w+")
 
 CREATE_TABLE = re.compile(r"(?:CREATE (?:OR REPLACE )?(?:TEMPORARY )?|REPLACE )TABLE ")
 
-# A token of a statement as it is written in a test: a literal, a quoted
-# identifier, a comment, a parenthesis, a dot or a word.
-TOKEN = re.compile(r"'(?:[^'\\]|\\.|'')*'|`[^`]*`|\"(?:[^\"\\]|\\.)*\"|--[^\n]*|/\*.*?\*/|[().]|\w+", re.S)
-
-# What follows the table of an `INSERT`: a query, or the rows.
-INSERT_SOURCES = ("SELECT", "VALUES", "FORMAT")
-
 # The head of an `INSERT` in the canonical one-line format, up to the name of
 # the table or of the table function. The name can be the word of a clause.
 INSERT_INTO = re.compile(r"INSERT INTO (?:FUNCTION )?(?:`[^`]+`|\w+)(?:\.(?:`[^`]+`|\w+))?")
 
-
-def _has_inline_rows(query):
-    """Whether a statement as written is an `INSERT` with its rows after it
-    (`VALUES ...`, `FORMAT <name> ...`). `clickhouse format` cannot print such a
-    statement: it keeps only the first line of the rows, or fails."""
-    tokens = [token for token in TOKEN.findall(query) if not token.startswith(("--", "/*"))]
-    words = [token.upper() for token in tokens]
-    if words[:2] != ["INSERT", "INTO"]:
-        return False
-    # `INSERT INTO [TABLE] [FUNCTION] name[.name]`, as the parser of the server reads it.
-    i = 2
-    for keyword in ("TABLE", "FUNCTION"):
-        if words[i:i + 1] == [keyword]:
-            i += 1
-    i += 1
-    while tokens[i:i + 1] == ["."]:
-        i += 2
-    depth = 0
-    for token, word in zip(tokens[i:], words[i:]):
-        if token == "(":
-            depth += 1
-        elif token == ")":
-            depth -= 1
-        elif depth == 0 and word in INSERT_SOURCES:
-            return word != "SELECT"
-    return False
+# What follows the head of an `INSERT` in the canonical one-line format, after
+# the columns and the settings: a query, or the place of the rows. The format
+# puts the `WITH` of a `WITH ... INSERT` there too.
+INSERT_QUERY = ("WITH", "SELECT")
+INSERT_ROWS = ("VALUES", "FORMAT")
 
 
 def _fills_table(query):
@@ -400,9 +383,11 @@ def _fills_table(query):
     rows into a table: an `INSERT ... SELECT`, or a `CREATE TABLE ... AS` with a query
     after the `AS` (`AS SELECT`, `AS WITH`, `AS (SELECT ...)`), not a table or a table function."""
     if insert := INSERT_INTO.match(query):
+        # The first of these words is the source: a later one can be a name
+        # inside the query (`WITH 1 AS format SELECT ...`) or a part of the rows.
         rest = query[insert.end():]
-        positions = [p for keyword in INSERT_SOURCES if (p := _find_keyword(rest, keyword)) != -1]
-        return bool(positions) and rest.startswith("SELECT", min(positions))
+        sources = {p: keyword for keyword in INSERT_QUERY + INSERT_ROWS if (p := _find_keyword(rest, keyword)) != -1}
+        return bool(sources) and sources[min(sources)] in INSERT_QUERY
     if not CREATE_TABLE.match(query):
         return False
     position = _find_keyword(query, "AS")
@@ -420,12 +405,20 @@ def rewrite_setup_settings(query, binary):
     QUERY`, an SQL function), whose clauses belong to the queries that use it
     later, the measured ones too. A fill that reads through such a view or
     function keeps the threads that the stored query sets. An `INSERT` with its
-    rows after it is returned as it is too: it has no query to run in threads."""
-    if not any(name in query for name in SETUP_SETTINGS) or _has_inline_rows(query):
+    rows after it is returned as it is too: it has no query to run in threads.
+
+    The kind of a statement is taken from its canonical format, that is from the
+    parser of the server, not from the text as it is written in the test."""
+    if not any(name in query for name in SETUP_SETTINGS):
         return query
     # `clickhouse format` prints a clause as `SETTINGS name = value, name = value`,
     # at any depth of the statement, and the clause of an `INSERT ... SELECT` twice.
-    canonical = format_one_line(binary, query)
+    # Of the rows after an `INSERT ... VALUES` it prints the first line only, which
+    # is enough to see that the statement is not a fill by a query.
+    try:
+        canonical = format_one_line(binary, query)
+    except RowsAfterInsert:
+        return query
     if not _fills_table(canonical):
         return query
     result, last = [], 0
