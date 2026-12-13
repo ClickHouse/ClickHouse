@@ -725,6 +725,7 @@ const char * getCurrentExceptionName()
     }
     catch (...)
     {
+        /// Ok: not a `DB::Exception`, report the base class like the native protocol does.
         return "DB::Exception";
     }
 }
