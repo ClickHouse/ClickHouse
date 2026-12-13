@@ -374,7 +374,7 @@ echo "$page" | grep -q -F 'is_truncated = res.truncated;' && echo 'live truncati
 [ "$(echo "$page" | grep -c -F 'truncated: !!result.is_truncated,')" -eq 2 ] && echo 'both single-query saves persist it: OK'
 echo "$page" | grep -q -F 'truncated: r ? !!r.is_truncated : false,' && echo 'the multi-statement save persists it: OK'
 echo "$page" | grep -q -F 'truncated: stateData.truncated ?? false,' && echo 'the tab snapshot round-trips it: OK'
-[ "$(echo "$page" | grep -c -E 'renderEventStreamText\(.*\.truncated\);')" -eq 2 ] && echo 'both restore sites replay it: OK'
+[ "$(echo "$page" | grep -c -E 'renderEventStreamText\(.*\.truncated, [a-z]+\.image_mime\);')" -eq 2 ] && echo 'both restore sites replay it: OK'
 
 echo '--- an incompatible explicit format is rejected as a framed exception the page can match'
 # The same request shape the page sends for a framed query.

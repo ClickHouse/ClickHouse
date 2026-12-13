@@ -1326,103 +1326,207 @@ def insert_into_cidb(cidb, info, table, query, data, deadline, token_key=None):
     return reason if hard_error == error else f"{reason}, earlier error: {hard_error}"
 
 
-def run_report_upload(cfg, cidb, info, reference_sha, tested_sha, compare_against_release, deadline):
-    """Upload one entry from REPORT_UPLOADS to the play cluster.
-
-    Silently skips if the source TSV is missing or empty (e.g. because the
-    test stage produced no unstable queries or no skipped tests). Returns
-    None when uploaded, otherwise why the rows were not uploaded.
-    """
-    source_path = Path(cfg["source"])
-    if not source_path.is_file():
-        print(f"Skipping upload to [{cfg['table']}]: [{source_path}] not found")
-        return f"[{source_path}] not found"
-
-    with open(source_path, "r", encoding="utf-8") as f:
-        data = f.read()
-    if not data.strip():
-        print(f"Skipping upload to [{cfg['table']}]: [{source_path}] is empty")
-        return f"[{source_path}] is empty"
-
-    query_template = _make_insert_query(
-        table=cfg["table"],
-        table_columns=cfg["table_columns"],
-        input_schema=cfg["input_schema"],
-        select_exprs=cfg["select_exprs"],
-        where=cfg.get("where"),
-    )
-    insert_metadata = get_insert_metadata(info, compare_against_release)
-    query = query_template.format(
-        EVENT_DATE=utc_now().date().isoformat(),
-        CHECK_START_TIME=get_check_start_time(),
-        PR_NUMBER=info.pr_number,
-        REF_SHA=escape_sql_string(reference_sha),
-        CUR_SHA=escape_sql_string(tested_sha),
-        **insert_metadata,
-    )
-    line_count = data.count("\n")
-    print(f"Do insert into [{cfg['table']}]: >>>\n{query}\n<<<")
-    error = insert_into_cidb(
-        cidb, info, cfg["table"], query, data, deadline, token_key=f"{cfg['table']}/{source_path.name}"
-    )
-    if error is None:
-        print(f"Inserted [{line_count}] rows into [{cfg['table']}]")
-    else:
-        print(f"Inserted [{line_count}] rows into [{cfg['table']}] - failed: {error}")
-    return error
-
-
 def split_into_chunks(data, rows):
     """Split TSV `data` into pieces of at most `rows` lines."""
     lines = data.splitlines(keepends=True)
     return ["".join(lines[i : i + rows]) for i in range(0, len(lines), rows)]
 
 
-def insert_flamegraph_stacks(
-    cidb, info, reference_sha, tested_sha, compare_against_release, deadline, nightly=False
-):
-    """Build and upload the merged flamegraph stacks TSV. A nightly run uploads
-    it in chunks of `CIDB_CHUNK_ROWS`, each with its own dedup token,
-    so that no INSERT outlasts the socket timeout."""
-    if not build_flamegraph_upload_tsv():
-        return True
+# The job writes this manifest of CIDB uploads for the `perf_cidb_upload_hook`
+# post-hook to replay on the host. The job container has no AWS access to resolve
+# the CIDB write secret; the host does. Each descriptor carries the formatted
+# INSERT query and the path of the TSV the job already built with `clickhouse-local`.
+# The dashboard gate sends the shard's measurements to the dashboard directly, so
+# these uploads no longer gate the shard and running them after the job is enough.
+CIDB_UPLOAD_MANIFEST = f"{temp_dir}/cidb_upload_manifest.json"
 
-    with open(flamegraph_upload_path, "r", encoding="utf-8") as f:
-        data = f.read()
-    if not data.strip():
-        print(f"Skipping flamegraph upload: [{flamegraph_upload_path}] is empty")
-        return True
+# Budget for the post-hook's CIDB uploads. The uploads no longer gate the shard,
+# so this only bounds the retries of a transient CIDB failure.
+CIDB_UPLOAD_POSTHOOK_BUDGET_SEC = 1200
 
-    insert_metadata = get_insert_metadata(info, compare_against_release)
-    query = INSERT_FLAMEGRAPH_STACKS.format(
-        FLAMEGRAPH_STACKS_TABLE=FLAMEGRAPH_STACKS_TABLE,
-        EVENT_DATE=utc_now().date().isoformat(),
-        CHECK_START_TIME=get_check_start_time(),
-        PR_NUMBER=info.pr_number,
-        REF_SHA=escape_sql_string(reference_sha),
-        CUR_SHA=escape_sql_string(tested_sha),
-        **insert_metadata,
+
+def _append_upload(uploads, table, query, data_file, chunk, token_key):
+    """Record one CIDB upload in the manifest if its data file has content."""
+    path = Path(data_file)
+    if not path.is_file():
+        print(f"Skipping [{table}] upload: [{data_file}] not found")
+        return
+    if path.stat().st_size == 0:
+        print(f"Skipping [{table}] upload: [{data_file}] is empty")
+        return
+    uploads.append(
+        {
+            "table": table,
+            "query": query,
+            "data_file": str(path),
+            "chunk": chunk,
+            "token_key": token_key,
+        }
     )
-    chunks = split_into_chunks(data, CIDB_CHUNK_ROWS) if nightly else [data]
-    print(f"Do insert flamegraph stacks query: >>>\n{query}\n<<<")
-    ok = True
-    for i, chunk in enumerate(chunks):
-        line_count = chunk.count("\n")
-        error = insert_into_cidb(
-            cidb,
-            info,
+
+
+def prepare_cidb_uploads(info, reference_sha, tested_sha, compare_against_release, nightly):
+    """Build the upload TSVs with `clickhouse-local` (available only in the job
+    container) and write the manifest the `perf_cidb_upload_hook` post-hook
+    replays into CIDB on the host.
+
+    Returns the number of uploads recorded. Best effort: a TSV that fails to
+    build is left out. The raw-metrics TSV is also what the dashboard gate reads,
+    so it is built here, before the gate runs."""
+    uploads = []
+    insert_metadata = get_insert_metadata(info, compare_against_release)
+    check_start_time = get_check_start_time()
+    event_date = utc_now().date().isoformat()
+
+    if build_raw_query_metrics_tsv():
+        query = INSERT_RAW_QUERY_METRICS_DATA.format(
+            RAW_QUERY_METRICS_TABLE=RAW_QUERY_METRICS_TABLE,
+            EVENT_DATE=event_date,
+            CHECK_START_TIME=check_start_time,
+            PR_NUMBER=info.pr_number,
+            REF_SHA=escape_sql_string(reference_sha),
+            CUR_SHA=escape_sql_string(tested_sha),
+            **insert_metadata,
+        )
+        _append_upload(
+            uploads,
+            RAW_QUERY_METRICS_TABLE,
+            query,
+            raw_query_metrics_path,
+            chunk=nightly,
+            token_key=RAW_QUERY_METRICS_TABLE if nightly else None,
+        )
+    else:
+        print("WARNING: Failed to prepare raw query metrics TSV")
+
+    if not compare_against_release:
+        now = utc_now()
+        query = INSERT_HISTORICAL_DATA.format(
+            EVENT_DATE=now.date().isoformat(),
+            EVENT_DATE_TIME=format_utc_date_time(now),
+            PR_NUMBER=info.pr_number,
+            REF_SHA=escape_sql_string(reference_sha),
+            CUR_SHA=escape_sql_string(tested_sha),
+            **insert_metadata,
+        )
+        _append_upload(
+            uploads,
+            HISTORICAL_DATA_TABLE,
+            query,
+            f"{perf_wd}/report/all-query-metrics.tsv",
+            chunk=False,
+            token_key=None,
+        )
+
+    for cfg in REPORT_UPLOADS:
+        query_template = _make_insert_query(
+            table=cfg["table"],
+            table_columns=cfg["table_columns"],
+            input_schema=cfg["input_schema"],
+            select_exprs=cfg["select_exprs"],
+            where=cfg.get("where"),
+        )
+        query = query_template.format(
+            EVENT_DATE=event_date,
+            CHECK_START_TIME=check_start_time,
+            PR_NUMBER=info.pr_number,
+            REF_SHA=escape_sql_string(reference_sha),
+            CUR_SHA=escape_sql_string(tested_sha),
+            **insert_metadata,
+        )
+        _append_upload(
+            uploads,
+            cfg["table"],
+            query,
+            cfg["source"],
+            chunk=False,
+            token_key=f"{cfg['table']}/{Path(cfg['source']).name}",
+        )
+
+    if build_flamegraph_upload_tsv():
+        query = INSERT_FLAMEGRAPH_STACKS.format(
+            FLAMEGRAPH_STACKS_TABLE=FLAMEGRAPH_STACKS_TABLE,
+            EVENT_DATE=event_date,
+            CHECK_START_TIME=check_start_time,
+            PR_NUMBER=info.pr_number,
+            REF_SHA=escape_sql_string(reference_sha),
+            CUR_SHA=escape_sql_string(tested_sha),
+            **insert_metadata,
+        )
+        _append_upload(
+            uploads,
             FLAMEGRAPH_STACKS_TABLE,
             query,
-            chunk,
-            deadline,
-            token_key=f"{FLAMEGRAPH_STACKS_TABLE}/{i}" if nightly else None,
+            flamegraph_upload_path,
+            chunk=nightly,
+            token_key=FLAMEGRAPH_STACKS_TABLE if nightly else None,
         )
-        if error is None:
-            print(f"Inserted [{line_count}] flamegraph stack rows")
-        else:
-            print(f"Inserted [{line_count}] flamegraph stack rows - failed: {error}")
-            ok = False
-    return ok
+
+    # Pin the check-start timestamp for the post-hook: `insert_into_cidb` builds
+    # the `insert_deduplication_token` from `get_check_start_time` on every retry,
+    # and that falls back to a fresh now() when `CHPC_CHECK_START_TIMESTAMP` is
+    # unset (it is not in the host post-hook env), which would give each retry a
+    # different token and defeat deduplication.
+    manifest = {
+        "nightly": nightly,
+        "check_start_timestamp": os.environ.get("CHPC_CHECK_START_TIMESTAMP", ""),
+        "uploads": uploads,
+    }
+    Path(CIDB_UPLOAD_MANIFEST).parent.mkdir(parents=True, exist_ok=True)
+    Path(CIDB_UPLOAD_MANIFEST).write_text(json.dumps(manifest))
+    print(
+        f"Wrote the CIDB upload manifest with [{len(uploads)}] uploads to [{CIDB_UPLOAD_MANIFEST}]"
+    )
+    return len(uploads)
+
+
+def run_cidb_uploads_from_manifest():
+    """Replay the CIDB upload manifest on the host (`perf_cidb_upload_hook`).
+
+    Returns the list of `(table, error)` of the uploads that failed, empty on
+    full success. Does nothing when the manifest is absent (the job did not reach
+    the report stage, or it is a local run)."""
+    manifest_path = Path(CIDB_UPLOAD_MANIFEST)
+    if not manifest_path.is_file():
+        print(f"No CIDB upload manifest at [{CIDB_UPLOAD_MANIFEST}] - nothing to upload")
+        return []
+    manifest = json.loads(manifest_path.read_text())
+    uploads = manifest.get("uploads", [])
+    if not uploads:
+        print("The CIDB upload manifest is empty - nothing to upload")
+        return []
+    # Keep `get_check_start_time` (used for the dedup token) on the job's value,
+    # not a fresh now() per retry - see `prepare_cidb_uploads`.
+    if manifest.get("check_start_timestamp"):
+        os.environ["CHPC_CHECK_START_TIMESTAMP"] = manifest["check_start_timestamp"]
+    info = Info()
+    cidb = CIDBCluster()
+    deadline = time.monotonic() + CIDB_UPLOAD_POSTHOOK_BUDGET_SEC
+    failures = []
+    for upload in uploads:
+        table = upload["table"]
+        try:
+            data = Path(upload["data_file"]).read_text(encoding="utf-8")
+        except OSError as e:
+            print(f"ERROR: cannot read [{upload['data_file']}] for [{table}]: {e}")
+            failures.append((table, f"cannot read [{upload['data_file']}]: {e}"))
+            continue
+        chunks = split_into_chunks(data, CIDB_CHUNK_ROWS) if upload["chunk"] else [data]
+        error = None
+        for i, chunk in enumerate(chunks):
+            token_key = f"{upload['token_key']}/{i}" if upload["chunk"] else upload["token_key"]
+            chunk_error = insert_into_cidb(
+                cidb, info, table, upload["query"], chunk, deadline, token_key=token_key
+            )
+            line_count = chunk.count("\n")
+            if chunk_error is None:
+                print(f"Inserted [{line_count}] rows into [{table}]")
+            else:
+                print(f"Inserted [{line_count}] rows into [{table}] - failed: {chunk_error}")
+                error = error or chunk_error
+        if error is not None:
+            failures.append((table, error))
+    return failures
 
 
 def match_reference_debug_info():
@@ -2302,27 +2406,19 @@ def dashboard_run_links(info, deadline):
 
 
 def perf_dashboard_gate(
-    info, arch, metrics_tsv_path, raw_metrics_path, reference_sha, tested_sha, deadline, missing_inputs
+    info, arch, metrics_tsv_path, raw_metrics_path, reference_sha, tested_sha, deadline
 ):
     """Ask the performance dashboard for its verdict on this shard.
 
-    Fails at once when a table in `missing_inputs` was not uploaded. Otherwise sends the shard's
-    measurements (`read_shard_measurements`) to the dashboard, which judges them together with what
-    other shards of the run have uploaded, against the history it keeps, and stores nothing. Returns
-    the slowdown rows of this shard and arch whose confidence tier is in `DASHBOARD_BLOCKING_TIERS`.
+    Sends the shard's measurements (`read_shard_measurements`) to the dashboard, which judges them
+    together with what other shards of the run have uploaded, against the history it keeps, and stores
+    nothing. Returns the slowdown rows of this shard and arch whose confidence tier is in
+    `DASHBOARD_BLOCKING_TIERS`. The gate no longer depends on this job's CIDB uploads: they happen
+    after the job in the `perf_cidb_upload_hook` post-hook.
     A failed request is repeated until `deadline`, except one the dashboard rejected (`PerfDashboardRejected`).
     Raises `PerfDashboardUnavailable` when no verdict could be obtained because CIDB or the dashboard
     did not answer, and another `PerfDashboardError` for every other reason; the caller fails the check
     on the latter rather than passing a run nobody has judged. No request starts once `deadline` has passed."""
-    if missing_inputs:
-        reasons = missing_inputs.values()
-        unavailable = any(isinstance(r, CIDBUnavailableReason) for r in reasons) and all(
-            isinstance(r, (CIDBUnavailableReason, NotAttemptedReason)) for r in reasons
-        )
-        raise (PerfDashboardUnavailable if unavailable else PerfDashboardError)(
-            "the shard's results were not uploaded to CIDB: "
-            + "; ".join(f"{table} ({reason})" for table, reason in missing_inputs.items())
-        )
     queries = read_shard_measurements(metrics_tsv_path, raw_metrics_path, require_samples=info.pr_number > 0)
     if not queries:
         raise PerfDashboardError(
@@ -3558,8 +3654,8 @@ def main():
     elif info.pr_number > 0 and compare_against_master and not info.is_local_run:
         from ci.jobs.scripts.find_tests import GitHubUnavailableError
         from ci.jobs.scripts.performance_selection import (
-            PerformanceSelection,
             full_suite_reason,
+            load_perf_prehook_selection,
             pr_shards,
         )
         from ci.praktika.cidb import CIDBTimeoutError
@@ -3571,9 +3667,12 @@ def main():
         if reason:
             selection = {"mode": "full", "reason": reason, "selected": test_files}
         else:
-            selector = PerformanceSelection(info)
+            # The selection ran host-side in the `perf_select_tests_hook` pre-hook,
+            # where the privileged CIDB connection is reachable; read its result
+            # here instead of resolving the secret in the container.
             try:
-                test_files, all_query_tests = selector.select(test_files)
+                test_files, selection_diagnostics = load_perf_prehook_selection()
+                all_query_tests = set(test_files)
             except (CIDBTimeoutError, GitHubUnavailableError) as error:
                 message = f"Performance tests were not run: test selection unavailable: {error}"
                 info.add_workflow_warning(message)
@@ -3590,7 +3689,7 @@ def main():
                 # into an expensive full run or a successful empty selection.
                 selection_path.parent.mkdir(parents=True, exist_ok=True)
                 selection_path.write_text(
-                    json.dumps(selector.selection_diagnostics, indent=2) + "\n"
+                    json.dumps(getattr(error, "selection_diagnostics", {}), indent=2) + "\n"
                 )
                 Result(
                     name="Performance test selection",
@@ -3599,7 +3698,7 @@ def main():
                     files=[str(selection_path)],
                 ).complete_job()
                 return
-            selection = {"mode": "selected", **selector.selection_diagnostics}
+            selection = {"mode": "selected", **selection_diagnostics}
         test_files = test_files[batch_num::total_batches]
         selection.update(
             shard=batch_num + 1,
@@ -4197,183 +4296,31 @@ def main():
 
         res = results[-1].is_ok()
 
-    # In `master_head` mode the dashboard gate follows these uploads and
-    # shares their deadline.
-    upload_deadline = None
+    # In `master_head` mode the dashboard gate runs after the report; give it a
+    # budget to send the shard and read the verdict. The CIDB uploads no longer
+    # gate the shard and move to the `perf_cidb_upload_hook` post-hook.
+    dashboard_deadline = None
     if compare_against_master:
         budget = upload_budget(end)
-        print(f"Upload budget: {budget:.0f}s")
-        upload_deadline = time.monotonic() + budget
-    # A dashboard input stays here, with the reason, until its upload succeeds.
-    missing_dashboard_inputs = {}
+        print(f"Dashboard gate budget: {budget:.0f}s")
+        dashboard_deadline = time.monotonic() + budget
 
     if res and not info.is_local_run and JobStages.REPORT in stages:
-
-        def insert_raw_query_metrics_data():
-            missing_dashboard_inputs[RAW_QUERY_METRICS_TABLE] = "the upload step failed"
-            cidb = CIDBCluster()
-            if not build_raw_query_metrics_tsv():
-                print("WARNING: Failed to prepare raw query metrics TSV")
-                missing_dashboard_inputs[RAW_QUERY_METRICS_TABLE] = "failed to prepare the TSV"
-                return not nightly
-
-            check_start_time = get_check_start_time()
-
-            date = utc_now().date().isoformat()
-
-            with open(raw_query_metrics_path, "r", encoding="utf-8") as f:
-                data = f.read()
-
-            insert_metadata = get_insert_metadata(info, compare_against_release)
-            query = INSERT_RAW_QUERY_METRICS_DATA.format(
-                RAW_QUERY_METRICS_TABLE=RAW_QUERY_METRICS_TABLE,
-                EVENT_DATE=date,
-                CHECK_START_TIME=check_start_time,
-                PR_NUMBER=info.pr_number,
-                REF_SHA=escape_sql_string(reference_sha),
-                CUR_SHA=escape_sql_string(tested_sha),
-                **insert_metadata,
+        # Build the upload TSVs (they need `clickhouse-local`) and write the
+        # manifest the `perf_cidb_upload_hook` post-hook replays into CIDB on the
+        # host: the job container has no AWS access to the CIDB write secret. Best
+        # effort - a failed upload does not fail the job, the gate judged the shard
+        # from the measurements it sent the dashboard directly.
+        def prepare_cidb_upload_manifest():
+            prepare_cidb_uploads(
+                info, reference_sha, tested_sha, compare_against_release, nightly
             )
-
-            print(f"Do insert raw query metrics query: >>>\n{query}\n<<<")
-            chunks = split_into_chunks(data, CIDB_CHUNK_ROWS) if nightly else [data]
-            error = None
-            for i, chunk in enumerate(chunks):
-                line_count = chunk.count("\n")
-                chunk_error = insert_into_cidb(
-                    cidb,
-                    info,
-                    RAW_QUERY_METRICS_TABLE,
-                    query,
-                    chunk,
-                    upload_deadline,
-                    token_key=f"{RAW_QUERY_METRICS_TABLE}/{i}" if nightly else None,
-                )
-                if chunk_error is None:
-                    print(f"Inserted [{line_count}] raw query metric lines")
-                else:
-                    print(f"Inserted [{line_count}] raw query metric lines - failed: {chunk_error}")
-                    error = error or chunk_error
-            if error is None:
-                del missing_dashboard_inputs[RAW_QUERY_METRICS_TABLE]
-            else:
-                missing_dashboard_inputs[RAW_QUERY_METRICS_TABLE] = error
-            return error is None or not nightly
+            return True
 
         results.append(
             Result.from_commands_run(
-                name="Insert raw query metrics data",
-                command=insert_raw_query_metrics_data,
-                with_info=True,
-            )
-        )
-
-    if (
-        res
-        and not info.is_local_run
-        and not compare_against_release
-        and JobStages.REPORT in stages
-    ):
-
-        def insert_historical_data():
-            missing_dashboard_inputs[HISTORICAL_DATA_TABLE] = "the upload step failed"
-            cidb = CIDBCluster()
-            now = utc_now()
-            date = now.date().isoformat()
-            date_time = format_utc_date_time(now)
-
-            report_path = f"{perf_wd}/report/all-query-metrics.tsv"
-            with open(report_path, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-                data = "".join(lines)
-
-            insert_metadata = get_insert_metadata(info, compare_against_release)
-            query = INSERT_HISTORICAL_DATA.format(
-                EVENT_DATE=date,
-                EVENT_DATE_TIME=date_time,
-                PR_NUMBER=info.pr_number,
-                REF_SHA=escape_sql_string(reference_sha),
-                CUR_SHA=escape_sql_string(tested_sha),
-                **insert_metadata,
-            )
-
-            print(f"Do insert historical data query: >>>\n{query}\n<<<")
-            error = insert_into_cidb(
-                cidb, info, HISTORICAL_DATA_TABLE, query, data, upload_deadline
-            )
-            if error is None:
-                print(f"Inserted [{len(lines)}] lines")
-                del missing_dashboard_inputs[HISTORICAL_DATA_TABLE]
-            else:
-                print(f"Inserted [{len(lines)}] lines - failed: {error}")
-                missing_dashboard_inputs[HISTORICAL_DATA_TABLE] = error
-            return error is None or not nightly
-
-        results.append(
-            Result.from_commands_run(
-                name="Insert historical data",
-                command=insert_historical_data,
-                with_info=True,
-            )
-        )
-
-    if res and not info.is_local_run and JobStages.REPORT in stages:
-
-        def insert_report_aggregates():
-            """Upload all aggregate report TSVs and the tested-commits summary.
-
-            Each upload is attempted independently; a failure or missing
-            input for one table does not block the others. A failed upload
-            does not fail this step; the dashboard gate fails the check when a
-            table it judges from is missing. A nightly run has no dashboard
-            gate, so it fails this step directly when the test times upload
-            fails.
-            """
-            missing_dashboard_inputs[TEST_TIMES_TABLE] = "the upload step failed"
-            cidb = CIDBCluster()
-            ok = True
-            for cfg in REPORT_UPLOADS:
-                try:
-                    error = run_report_upload(
-                        cfg=cfg,
-                        cidb=cidb,
-                        info=info,
-                        reference_sha=reference_sha,
-                        tested_sha=tested_sha,
-                        compare_against_release=compare_against_release,
-                        deadline=upload_deadline,
-                    )
-                except Exception as e:
-                    traceback.print_exc()
-                    error = repr(e)
-                if cfg["table"] in DASHBOARD_INPUT_TABLES:
-                    if error is None:
-                        missing_dashboard_inputs.pop(cfg["table"], None)
-                    else:
-                        missing_dashboard_inputs[cfg["table"]] = error
-                # A nightly run requires the test times; the other tables stay best effort.
-                if nightly and cfg["table"] == TEST_TIMES_TABLE:
-                    ok = error is None
-
-            try:
-                insert_flamegraph_stacks(
-                    cidb=cidb,
-                    info=info,
-                    reference_sha=reference_sha,
-                    tested_sha=tested_sha,
-                    compare_against_release=compare_against_release,
-                    deadline=upload_deadline,
-                    nightly=nightly,
-                )
-            except Exception:
-                traceback.print_exc()
-
-            return ok
-
-        results.append(
-            Result.from_commands_run(
-                name="Insert report aggregates",
-                command=insert_report_aggregates,
+                name="Prepare CIDB uploads",
+                command=prepare_cidb_upload_manifest,
                 with_info=True,
             )
         )
@@ -4448,7 +4395,7 @@ def main():
                 # many queries crossed their per-shard threshold: a single
                 # 20x regression used to pass as "1 slower".
                 try:
-                    assert upload_deadline is not None
+                    assert dashboard_deadline is not None
                     dashboard_regressions = perf_dashboard_gate(
                         info,
                         get_perf_arch(),
@@ -4456,8 +4403,7 @@ def main():
                         raw_query_metrics_path,
                         reference_sha,
                         tested_sha,
-                        upload_deadline,
-                        missing_dashboard_inputs,
+                        dashboard_deadline,
                     )
                     dashboard_regressions = confirm_dashboard_regressions(
                         dashboard_regressions, info.pr_number, perf_wd, end
