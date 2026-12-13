@@ -14,6 +14,8 @@ namespace Parquet
 {
 struct Reader;
 struct ColumnsCacheOptions;
+struct FileFooter;
+struct SharedFileColumnChunks;
 }
 
 /// Reads data parts in Parquet format. See `MergeTreeDataPartParquet`.
@@ -128,6 +130,13 @@ private:
     Block sample_block;
 
     std::unique_ptr<State> state;
+
+    /// The footer of the file and its column chunks parsed so far. Unlike the state, they are immutable and do not
+    /// depend on the mark ranges, so they are kept for the next states: otherwise every task would read the footer
+    /// and parse the column chunks of all row groups again when `ParquetMetadataCache` is disabled or does not
+    /// retain the entry, and the time to create a state would grow with the size of the part.
+    std::shared_ptr<const Parquet::FileFooter> file_footer;
+    std::shared_ptr<Parquet::SharedFileColumnChunks> file_column_chunks;
 
     /// The ranges of the column chunks loaded from the data file since the last `registerReadRanges`.
     /// Its file key is set at the first flush.

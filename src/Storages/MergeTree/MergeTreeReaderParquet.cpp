@@ -436,7 +436,15 @@ void MergeTreeReaderParquet::initState()
     auto & reader = state->reader;
     reader.prefetcher.init(state->data_buffer.get(), options, /*parser_shared_resources_=*/ nullptr);
 
-    auto load_footer = [&] { return Parquet::Reader::readFileFooter(reader.prefetcher, /*footer_read_size=*/ 0); };
+    /// The footer read by an earlier state is reused on a miss of the metadata cache as well.
+    auto load_footer = [&]
+    {
+        if (!file_footer)
+            file_footer = Parquet::Reader::readFileFooter(reader.prefetcher, /*footer_read_size=*/ 0);
+        return file_footer;
+    };
+    if (!file_column_chunks)
+        file_column_chunks = std::make_shared<Parquet::SharedFileColumnChunks>();
 
     auto metadata_cache = data_part_info_for_read->getContext()->getParquetMetadataCache();
     const auto & checksums = data_part_info_for_read->getChecksums();
@@ -451,11 +459,13 @@ void MergeTreeReaderParquet::initState()
             data_part_storage->getDiskName() + ":" + data_part_storage->getFullPath() + data_file_name,
             getHexUIntLowercase(checksum_it->second.file_hash.high64) + getHexUIntLowercase(checksum_it->second.file_hash.low64));
         std::tie(cache_cell, cache_hit) = metadata_cache->getOrSetMetadata(*cache_key, load_footer);
-        reader.setFileFooter(cache_cell->footer, cache_cell->column_chunks);
+        if (!file_footer)
+            file_footer = cache_cell->footer;
+        reader.setFileFooter(cache_cell->footer, cache_cell->column_chunks, file_column_chunks);
     }
     else
     {
-        reader.setFileFooter(load_footer());
+        reader.setFileFooter(load_footer(), {}, file_column_chunks);
     }
 
     if (sample_block.empty())
