@@ -271,8 +271,17 @@ def python_comments(lines):
 RAW_STRING_START = re.compile(r'(?<![A-Za-z0-9_])(?:u8|[uUL])?R"([^()\\ ]{0,16})\(')
 
 
-REGEX_LITERAL_FOLLOWS = re.compile(r"(^|[(,=:\[!&|?{};]|\breturn)\s*$")
+def regex_literal_follows(line, i):
+    """Whether a `/` at `i` can start a JavaScript regular expression: the line starts before it, or a bracket, an
+    operator or `return` does. It looks back from `i`: a regular expression over `line[:i]` is quadratic in the line."""
+    while i > 0 and line[i - 1].isspace():
+        i -= 1
+    if i == 0 or line[i - 1] in "(,=:[!&|?{};":
+        return True
+    return line.startswith("return", i - 6) and (i == 6 or not (line[i - 7].isalnum() or line[i - 7] == "_"))
 REGEX_LITERAL = re.compile(r"/(?![/*])(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.)*\])+/")
+# The characters at which a literal or a comment can start; the scan skips the others.
+C_LITERAL_SPECIAL = re.compile(r"[/\"'`]|R\"")
 
 
 def c_literal_lines(lines):
@@ -298,6 +307,11 @@ def c_literal_lines(lines):
                 block_comment = False
                 i = position + 2
                 continue
+            special = C_LITERAL_SPECIAL.search(line, i)
+            if special is None:
+                break
+            # The prefix of a raw string (`u8`, `u`, `U` or `L`) is up to two characters in front of its `R`.
+            i = max(i, special.start() - 2) if special.group() == 'R"' else special.start()
             if line.startswith("//", i):
                 break
             if line.startswith("/*", i):
@@ -314,7 +328,7 @@ def c_literal_lines(lines):
                 i = position + len(terminator)
                 continue
             c = line[i]
-            if c == "/" and REGEX_LITERAL_FOLLOWS.search(line[:i]):
+            if c == "/" and regex_literal_follows(line, i):
                 regex = REGEX_LITERAL.match(line, i)  # A JavaScript regular expression may contain quotes.
                 if regex:
                     i = regex.end()
