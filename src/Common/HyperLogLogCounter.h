@@ -803,17 +803,38 @@ private:
             ++counts[max_rank - 1];
         }
 
-        /// Same order of operations as the reference implementation and Redis (hyperloglog.c, hllCount).
+        /// Same result as the reference implementation and Redis (hyperloglog.c, hllCount), whose loop is
+        /// z = m * tau(...); for rank from max_rank - 1 to 1: z = (z + counts[rank]) * 0.5. Here z is scaled by 2^(max_rank - 1)
+        /// instead, which is exact, so every addition rounds as there, without the multiplications. Adding a zero count changes nothing.
         const double m = bucket_count;
-        double z = m * tau((m - counts[max_rank]) / m);
+        double z = tauTerm(counts[max_rank]);
+        double weight = 1.0;
         for (int rank = max_rank - 1; rank >= 1; --rank)
         {
-            z += counts[rank];
-            z *= 0.5;
+            if (counts[rank] != 0)
+                z += counts[rank] * weight;
+            weight += weight;
         }
+        static constexpr double unscale = 1.0 / static_cast<double>(1ULL << (max_rank - 1));
+        z *= unscale;
         z += m * sigma(counts[0] / m);
         /// alpha_inf = 1 / (2 ln 2). An empty counter gives z = inf and the estimate 0.
         return (m / (2 * std::numbers::ln2)) * m / z;
+    }
+
+    /// m * tau((m - count) / m) for `count` registers at `max_rank`. `tau` takes a square root per iteration, but the count changes
+    /// only when a register reaches `max_rank`, which is rare, so the last value is kept, per thread.
+    static double tauTerm(UInt32 count)
+    {
+        static thread_local UInt32 last_count = 0;
+        static thread_local double last_term = 0; /// tau(1) = 0
+        if (count != last_count)
+        {
+            const double m = bucket_count;
+            last_term = m * tau((m - count) / m);
+            last_count = count;
+        }
+        return last_term;
     }
 
     /// sigma(x) = x + sum_{k >= 1} x^(2^k) * 2^(k - 1)
