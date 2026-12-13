@@ -36,7 +36,7 @@ class TrackedMergeFunction : public IAggregateFunctionDataHelper<UInt64, Tracked
 {
 public:
     TrackedMergeFunction(MergeMode mode_, bool throws_)
-        : IAggregateFunctionDataHelper({}, {}, std::make_shared<DataTypeUInt64>()), mode(mode_), throws(throws_)
+        : IAggregateFunctionDataHelper({}, {}, DB::make_intrusive<DataTypeUInt64>()), mode(mode_), throws(throws_)
     {
     }
 
@@ -141,7 +141,7 @@ Aggregator::Params makeAdaptiveParams(const Names & keys, const AggregateDescrip
         /*optimize_group_by_constant_keys_=*/true,
         /*min_hit_rate_to_use_consecutive_keys_optimization_=*/0.5, StatsCollectingParams{},
         /*enable_producing_buckets_out_of_order_in_aggregation_=*/false,
-        /*serialize_string_with_zero_byte_=*/false, /*enable_parallel_single_level_merge_=*/false,
+        /*enable_parallel_single_level_merge_=*/false,
         /*enable_parallel_single_level_merge_by_index_=*/true,
         /*enable_packed_string_keys_=*/true, /*enable_fixed_and_packed_string_keys_=*/true, /*enable_adaptive_aggregator_=*/true,
         /*adaptive_aggregator_freeze_threshold_=*/1, /*adaptive_aggregator_freeze_threshold_bytes_=*/0,
@@ -175,7 +175,7 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
             if (count_first)
                 params.bucket_top_k = 1;
 
-            const auto type = std::make_shared<DataTypeUInt64>();
+            const auto type = DB::make_intrusive<DataTypeUInt64>();
             const Block header({{type->createColumn(), type, "k"}});
             Aggregator aggregator(header, params);
             auto session = aggregator.createAdaptiveSession(3);
@@ -244,9 +244,9 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     MainThreadStatus::getInstance();
     tryRegisterAggregateFunctions();
 
-    const auto number = std::make_shared<DataTypeUInt64>();
-    const auto string = std::make_shared<DataTypeString>();
-    const auto array = std::make_shared<DataTypeArray>(number);
+    const auto number = DB::make_intrusive<DataTypeUInt64>();
+    const auto string = DB::make_intrusive<DataTypeString>();
+    const auto array = DB::make_intrusive<DataTypeArray>(number);
     const AggregateDescriptions aggregates{makeAggregate("count", {}, {}), makeAggregate("sum", {"n"}, {number})};
     const Block header({{string->createColumn(), string, "s"}, {array->createColumn(), array, "k"}, {number->createColumn(), number, "n"}});
     Aggregator aggregator(header, makeAdaptiveParams({"s", "k"}, aggregates));

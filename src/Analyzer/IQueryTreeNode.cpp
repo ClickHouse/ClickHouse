@@ -11,6 +11,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
@@ -177,6 +178,50 @@ private:
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> rhs_table_expressions;
 };
 
+}
+
+IQueryTreeNode::~IQueryTreeNode()
+{
+    /// Destroy a deep tree without recursion and without allocations. A child owned only by this node is not destroyed
+    /// with its children: it goes to the `pending` list, which is linked through the last child of each node.
+    /// The source expression of a constant is not its child, so it takes the place of the constant.
+    QueryTreeNodePtr pending;
+    QueryTreeNodePtr current_owner;
+    QueryTreeNodes * current = &children;
+
+    while (true)
+    {
+        while (!current->empty())
+        {
+            QueryTreeNodePtr child = std::move(current->back());
+            current->pop_back();
+
+            if (!child || child.use_count() != 1)
+                continue;
+
+            if (auto * constant = child->as<ConstantNode>(); constant && constant->hasSourceExpression())
+            {
+                current->push_back(std::move(constant->getSourceExpression()));
+                continue;
+            }
+
+            if (child->children.empty())
+                continue;
+
+            /// Takes the place of `child`, so it does not allocate.
+            current->push_back(std::move(child->children.back()));
+            child->children.back() = std::move(pending);
+            pending = std::move(child);
+        }
+
+        if (!pending)
+            break;
+
+        current_owner = std::move(pending);
+        pending = std::move(current_owner->children.back());
+        current_owner->children.pop_back();
+        current = &current_owner->children;
+    }
 }
 
 bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_options) const
@@ -595,6 +640,8 @@ QueryTreeNodePtr IQueryTreeNode::cloneAndReplace(const TableExpressionNodePtr & 
 
 ASTPtr IQueryTreeNode::toAST(const ConvertToASTOptions & options) const
 {
+    checkStackSize();
+
     auto converted_node = toASTImpl(options);
 
     if (auto * /*ast_with_alias*/ _ = dynamic_cast<ASTWithAlias *>(converted_node.get()))
