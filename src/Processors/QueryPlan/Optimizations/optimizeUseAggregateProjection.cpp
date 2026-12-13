@@ -3,7 +3,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
-#include <Processors/QueryPlan/Optimizations/projectionDayKeys.h>
+#include <Processors/QueryPlan/Optimizations/projectionTimeKeys.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Columns/ColumnConst.h>
@@ -64,7 +64,7 @@ namespace Setting
 {
     extern const SettingsBool force_optimize_projection;
     extern const SettingsMaxThreads max_threads;
-    extern const SettingsBool optimize_use_projection_day_keys;
+    extern const SettingsBool optimize_use_projection_time_keys;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool use_statistics_for_min_max_aggregation;
@@ -550,24 +550,25 @@ static std::optional<ActionsDAG> analyzeAggregateProjection(
         if (!VirtualColumnUtils::isDeterministicInScopeOfQuery(node))
             return {};
 
-    /// A function of a calendar day, such as `CAST(t AS Date)` or `toStartOfMonth(t)`, does not have to be a function of
-    /// the keys as it is written: a key that is the day of `t`, such as `toStartOfDay(t)`, is enough to compute it.
-    FunctionsOfDayFromKeys functions_of_day;
-    if (query_context->getSettingsRef()[Setting::optimize_use_projection_day_keys])
-        functions_of_day = computeFunctionsOfDayFromKeys(*query.dag, matches, info.keys, query_context);
+    /// A function of time, such as `CAST(t AS Date)`, `toStartOfHour(t)` or `toStartOfMonth(t)`, does not have to be a function
+    /// of the keys as it is written: a key that is `t` rounded to the same or to a smaller unit of time, such as
+    /// `toStartOfMinute(t)` or `toStartOfDay(t)`, is enough to compute it.
+    FunctionsOfTimeFromKeys functions_of_time;
+    if (query_context->getSettingsRef()[Setting::optimize_use_projection_time_keys])
+        functions_of_time = computeFunctionsOfTimeFromKeys(*query.dag, matches, info.keys, query_context);
 
     /// Here we want to match query keys with projection keys.
     /// Query key can be any expression depending on projection keys.
-    auto new_inputs = resolveMatchedInputs(matches, proj_key_nodes, query_key_nodes, &functions_of_day.substitutions);
+    auto new_inputs = resolveMatchedInputs(matches, proj_key_nodes, query_key_nodes, &functions_of_time.substitutions);
     if (!new_inputs)
         return {};
 
     for (auto & [_, proj_key_node] : *new_inputs)
         proj_key_node = proj_key_outputs.at(proj_key_node);
 
-    new_inputs->insert(functions_of_day.inputs.begin(), functions_of_day.inputs.end());
+    new_inputs->insert(functions_of_time.inputs.begin(), functions_of_time.inputs.end());
 
-    auto proj_dag = ActionsDAG::foldActionsByProjection(*new_inputs, query_key_nodes, functions_of_day.substitutions);
+    auto proj_dag = ActionsDAG::foldActionsByProjection(*new_inputs, query_key_nodes, functions_of_time.substitutions);
     appendAggregateFunctions(proj_dag, aggregates, *matched_aggregates);
     return proj_dag;
 }

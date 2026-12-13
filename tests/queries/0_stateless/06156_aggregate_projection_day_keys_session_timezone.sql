@@ -13,11 +13,11 @@ INSERT INTO session_day VALUES ('2024-03-01 01:00:00'), ('2024-03-01 12:00:00');
 
 SET session_timezone = 'America/New_York';
 
-SELECT toStartOfDay(t) AS d, count() FROM session_day GROUP BY d ORDER BY d SETTINGS optimize_use_projection_day_keys = 0;
-SELECT toStartOfDay(t) AS d, count() FROM session_day GROUP BY d ORDER BY d SETTINGS optimize_use_projection_day_keys = 1;
+SELECT toStartOfDay(t) AS d, count() FROM session_day GROUP BY d ORDER BY d SETTINGS optimize_use_projection_time_keys = 0;
+SELECT toStartOfDay(t) AS d, count() FROM session_day GROUP BY d ORDER BY d SETTINGS optimize_use_projection_time_keys = 1;
 
 -- In the same time zone as the column, the projection can still be used.
-SELECT toStartOfDay(t, 'UTC') AS d, count() FROM session_day GROUP BY d ORDER BY d SETTINGS optimize_use_projection_day_keys = 1;
+SELECT toStartOfDay(t, 'UTC') AS d, count() FROM session_day GROUP BY d ORDER BY d SETTINGS optimize_use_projection_time_keys = 1;
 
 DROP TABLE session_day;
 
@@ -31,6 +31,6 @@ INSERT INTO session_day_partitioned VALUES ('2024-03-01 01:00:00'), ('2024-03-01
 SET session_timezone = 'America/New_York';
 
 SELECT toStartOfDay(t) AS d, count() FROM session_day_partitioned GROUP BY d ORDER BY d
-SETTINGS optimize_use_implicit_projections = 1, optimize_use_projection_day_keys = 1;
+SETTINGS optimize_use_implicit_projections = 1, optimize_use_projection_time_keys = 1;
 
 DROP TABLE session_day_partitioned;
