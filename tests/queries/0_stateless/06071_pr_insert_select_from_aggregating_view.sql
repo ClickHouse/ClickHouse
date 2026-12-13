@@ -76,6 +76,17 @@ TRUNCATE TABLE t_06071_union_target;
 INSERT INTO t_06071_union_target SELECT * FROM t_06071_as_view SETTINGS parallel_replicas_local_plan = 0;
 SELECT count() FROM t_06071_union_target;
 
+-- An aggregate function hidden in an SQL UDF passes the check of the query text, so the plan has to catch the merge of the
+-- aggregation in a query reading the table directly.
+DROP FUNCTION IF EXISTS f_06071_sum;
+CREATE FUNCTION f_06071_sum AS x -> sum(x);
+TRUNCATE TABLE t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT f_06071_sum(n) FROM t_06071_source SETTINGS parallel_replicas_local_plan = 0;
+SELECT count(), sum(x) FROM t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT f_06071_sum(n) FROM t_06071_source SETTINGS parallel_replicas_local_plan = 1;
+SELECT count(), sum(x) FROM t_06071_union_target;
+
+DROP FUNCTION f_06071_sum;
 DROP TABLE t_06071_as_view;
 DROP TABLE t_06071_alias;
 DROP VIEW v_06071_rows;
