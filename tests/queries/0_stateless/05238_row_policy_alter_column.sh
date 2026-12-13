@@ -230,11 +230,13 @@ ALTER TABLE tal6 DROP COLUMN misc;
 SELECT 'table function policy after drop', arraySort(groupArray(id)) FROM al6 SETTINGS enable_parallel_replicas = 0;
 
 -- or names it in its arguments
-CREATE TABLE tal12 (id UInt32, tenant UInt32, misc UInt32) ENGINE = MergeTree ORDER BY id;
-INSERT INTO tal12 VALUES (1, 1, 0), (2, 2, 0);
+CREATE TABLE tal12 (id UInt32, tenant UInt32, flag UInt32, misc UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tal12 VALUES (1, 1, 1, 0), (2, 2, 0, 0);
 CREATE TABLE al12 ENGINE = Alias(tal12);
-CREATE ROW POLICY pal12 ON $DB.al12 FOR SELECT USING id IN (SELECT id FROM loop('$DB', 'tal12') WHERE tenant = 1 LIMIT 1) TO CURRENT_USER;
+CREATE ROW POLICY pal12 ON $DB.al12 FOR SELECT USING id IN (SELECT id FROM loop('$DB', 'tal12') WHERE tenant = 1 LIMIT 1)
+    AND id IN (SELECT id FROM loop('$DB', (SELECT 'tal12')) WHERE flag = 1 LIMIT 1) TO CURRENT_USER;
 ALTER TABLE tal12 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE tal12 DROP COLUMN flag; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE tal12 RENAME COLUMN tenant TO tenant_id; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE tal12 MODIFY COLUMN tenant String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE tal12 DROP COLUMN misc;
@@ -261,6 +263,17 @@ CREATE ROW POLICY pal13 ON $DB.al13 FOR SELECT USING ${UDF}_union(id) TO CURRENT
 ALTER TABLE tal13 DROP COLUMN active; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE tal13 DROP COLUMN tenant;
 SELECT 'union policy after drop', arraySort(groupArray(id)) FROM al13 SETTINGS enable_parallel_replicas = 0;
+
+-- a parameter binds before the tables of an outer subquery, so x is not the column of tal14
+CREATE TABLE tal14 (id UInt32, x UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tal14 VALUES (1, 9), (2, 9);
+CREATE TABLE other14 (dummy UInt8) ENGINE = MergeTree ORDER BY dummy;
+INSERT INTO other14 VALUES (1);
+CREATE TABLE al14 ENGINE = Alias(tal14);
+CREATE FUNCTION ${UDF}_in AS (x) -> x IN (SELECT x FROM $DB.other14);
+CREATE ROW POLICY pal14 ON $DB.al14 FOR SELECT USING id IN (SELECT id FROM $DB.tal14 WHERE ${UDF}_in(1)) TO CURRENT_USER;
+ALTER TABLE tal14 DROP COLUMN x;
+SELECT 'outer reader parameter policy after drop', arraySort(groupArray(id)) FROM al14 SETTINGS enable_parallel_replicas = 0;
 
 -- a CTE over another table hides the target of the same name
 CREATE TABLE tal10 (id UInt32, tenant UInt32, flag UInt32) ENGINE = MergeTree ORDER BY id;
@@ -358,9 +371,10 @@ DROP ROW POLICY
     ptt ON $DB.tt, ptl ON $DB.tl, ptl2 ON $DB.tl2, ptr ON $DB.tr, pd ON $DB.td, ps ON $DB.ts,
     psame ON $DB.tsame, ptal ON $DB.tal, pal ON $DB.al, pal2 ON $DB.al2, pal3 ON $DB.al3, pal4 ON $DB.al4,
     pal5 ON $DB.al5, pal6 ON $DB.al6, pal7 ON $DB.al7, pal8 ON $DB.al8, pal9 ON $DB.al9, pal10 ON $DB.al10,
-    pal11 ON $DB.al11, pal12 ON $DB.al12, pal13 ON $DB.al13, pcap ON $DB.tcap, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
+    pal11 ON $DB.al11, pal12 ON $DB.al12, pal13 ON $DB.al13, pal14 ON $DB.al14, pcap ON $DB.tcap, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
 DROP FUNCTION $UDF;
 DROP FUNCTION ${UDF}_max;
 DROP FUNCTION ${UDF}_union;
+DROP FUNCTION ${UDF}_in;
 DROP DATABASE ${DB}_2;
 "
