@@ -3,6 +3,10 @@
 -- does not match the merged rows, and the primary key and partition pruning skip matching rows. Such a key is rejected at table
 -- creation and by an ALTER that makes a key use such a column, unless `allow_aggregating_columns_in_partition_or_order_key` is set.
 
+-- Disable force_primary_key_reverse_order: `MODIFY ORDER BY` below keeps the direction of the existing key column, and the result
+-- shows the sorting key.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_sorting;
 DROP TABLE IF EXISTS t_partition;
 DROP TABLE IF EXISTS t_allowed;
