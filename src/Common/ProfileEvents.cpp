@@ -1690,7 +1690,7 @@ The server successfully detected this situation and will download merged part fr
     M(ParallelReplicasUnavailableCount, "Number of replicas which was chosen, but found to be unavailable during query execution with task-based parallel replicas", ValueType::Number) \
     \
     M(DistributedPlanRemoteTasks, "Number of tasks queued for remote workers, which are sent in `start_tasks` batches, when executing a query with make_distributed_plan. A non-zero value means the query was actually executed distributedly.", ValueType::Number) \
-    M(DistributedPlanTaskBatches, "Number of `start_tasks` requests a query sent to stateless workers, each with a batch of its tasks.", ValueType::Number) \
+    M(DistributedPlanTaskBatches, "Number of `start_tasks` batches of a query that stateless workers accepted, each with tasks of one worker.", ValueType::Number) \
     M(DistributedPlanRemoteTasksSent, "Number of tasks of a query in the `start_tasks` batches that stateless workers accepted. Below `DistributedPlanRemoteTasks` when the query ends before all its batches are sent.", ValueType::Number) \
     M(DistributedPlanQueryOpenRequests, "Number of stateless workers a distributed query was opened on (`open_query`), before its first `start_tasks` there.", ValueType::Number) \
     M(DistributedPlanQueryCancelRequests, "Number of `cancel_query` requests a distributed query sent to stateless workers when it was torn down with tasks still unfinished there.", ValueType::Number) \
