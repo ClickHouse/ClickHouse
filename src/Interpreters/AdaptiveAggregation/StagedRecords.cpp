@@ -14,7 +14,8 @@ std::unique_ptr<const AdaptiveArgumentLayout> AdaptiveArgumentLayout::build(
     const Block & header,
     const ColumnNumbers & keys_positions,
     const ColumnNumbersList & aggregates_positions,
-    bool with_multiplicity)
+    bool with_multiplicity,
+    bool key_is_fixed_width)
 {
     auto layout = std::make_unique<AdaptiveArgumentLayout>();
     std::vector<UInt8> staged;
@@ -36,9 +37,10 @@ std::unique_ptr<const AdaptiveArgumentLayout> AdaptiveArgumentLayout::build(
 
             if (values->isFixedAndContiguous())
             {
-                /// A single numeric key stores the argument's exact bytes. Other key layouts may pack
-                /// several fields or null markers, so their arguments need separate storage.
-                if (keys_positions.size() == 1 && position == keys_positions.front() && type->isValueRepresentedByNumber())
+                /// A single numeric key stored as a fixed-width value holds the argument's exact bytes. Other key
+                /// layouts may pack several fields or null markers, so their arguments need separate storage.
+                if (key_is_fixed_width && keys_positions.size() == 1 && position == keys_positions.front()
+                    && type->isValueRepresentedByNumber())
                 {
                     layout->key_field = AdaptiveArgumentLayout::Field{.position = position, .type = std::move(type)};
                     continue;
