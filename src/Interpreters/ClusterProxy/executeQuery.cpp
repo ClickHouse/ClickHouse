@@ -1510,10 +1510,21 @@ bool leafTimeoutRequiresRemoteOnlyLeafReading(const Settings & settings)
             && settings[Setting::timeout_overflow_mode] != settings[Setting::timeout_overflow_mode_leaf]);
 }
 
+bool queryUsesTimeSeriesTags(const ContextPtr & context)
+{
+    return context->hasQueryContext() && context->getQueryContext()->hasTimeSeriesTagsCollector();
+}
+
 bool canUseParallelReplicasOnInitiator(const ContextPtr & context)
 {
     if (!context->canUseParallelReplicasOnInitiator())
         return false;
+
+    if (queryUsesTimeSeriesTags(context))
+    {
+        LOG_DEBUG(getLogger("canUseParallelReplicasOnInitiator"), "Disabling parallel replicas: the query uses time series tags");
+        return false;
+    }
 
     auto cluster = context->getClusterForParallelReplicas();
     const auto scope = getShardScopeForCluster(context, *cluster);
