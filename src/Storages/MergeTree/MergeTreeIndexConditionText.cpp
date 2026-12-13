@@ -411,6 +411,21 @@ bool MergeTreeIndexConditionText::isSupportedFunction(const String & function_na
         || function_name == "multiMatchAny";
 }
 
+bool MergeTreeIndexConditionText::needApplyTokenizer(const String & function_name)
+{
+    return function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+}
+
+bool MergeTreeIndexConditionText::needApplyPreprocessor(const String & function_name)
+{
+    return function_name == "hasToken" || function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+}
+
+bool MergeTreeIndexConditionText::needApplyPostprocessor(const String & function_name)
+{
+    return function_name == "hasToken" || function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+}
+
 bool MergeTreeIndexConditionText::tokenizerArgumentMatchesIndex(const String & function_name, const RPNBuilderTreeNode & node) const
 {
     /// The third argument of hasToken is a start position, not a tokenizer.
