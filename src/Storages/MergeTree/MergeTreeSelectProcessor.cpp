@@ -518,6 +518,12 @@ const ChunkHints::Bounds & MergeTreeSelectProcessor::getBoundsFromStatistics(con
     NameSet names;
     for (const auto & column : result_header)
     {
+        /// The header can have had two columns of one name, one of them removed: a row-level filter by a column
+        /// itself (`CREATE ROW POLICY ... USING a`). Then the name does not find the column that is left,
+        /// and it does not tell what this column is.
+        if (result_header.findByName(column.name) != &column)
+            continue;
+
         const WhichDataType which(column.type);
         if (!(which.isNativeInteger() || which.isDate() || which.isDate32() || which.isDateTime() || which.isEnum()))
             continue;

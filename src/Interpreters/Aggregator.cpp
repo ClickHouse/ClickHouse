@@ -3111,9 +3111,13 @@ bool Aggregator::tryExecuteByRuns(
         return false;
 
     /// A lone `count` has no states: the counts are in the cells of the table.
+    /// The rows of a run are added to a state at once. Not every function allows it, and it is not done for a sparse
+    /// argument: `addBatchSparseSinglePlace` adds the values that are not defaults first and the defaults after them,
+    /// so a function that depends on the order of the rows (e.g. `groupArray`) would get them in another order than
+    /// row by row, as they are added without the runs (see the issue #123817).
     if (!is_simple_count)
         for (const AggregateFunctionInstruction * inst = aggregate_instructions; inst->that; ++inst)
-            if (!inst->can_optimize_equal_keys_ranges)
+            if (!inst->can_optimize_equal_keys_ranges || inst->has_sparse_arguments)
                 return false;
 
     if (!result.speculation)
