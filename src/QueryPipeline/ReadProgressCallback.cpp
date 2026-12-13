@@ -116,8 +116,11 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
 
     if (update_profile_events)
     {
-        ProfileEvents::increment(ProfileEvents::SelectedRows, value.read_rows);
-        ProfileEvents::increment(ProfileEvents::SelectedBytes, value.read_bytes);
+        auto [selected_rows, selected_bytes] = process_list_elem
+            ? process_list_elem->addSelected(read_rows, read_bytes)
+            : std::pair<UInt64, UInt64>{read_rows, read_bytes};
+        ProfileEvents::increment(ProfileEvents::SelectedRows, selected_rows);
+        ProfileEvents::increment(ProfileEvents::SelectedBytes, selected_bytes);
     }
 
     return true;
