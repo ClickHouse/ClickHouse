@@ -20,4 +20,10 @@
     </substitutions>
 
     <query>SELECT {func}({key}) FROM hits_100m_single FORMAT Null</query>
+
+    <!-- Many aggregation states with a few keys each: here the cost of a state matters more than the cost of a row. -->
+    <query>SELECT intHash32(UserID) % 100000 AS g, topK(5)(MobilePhoneModel) FROM hits_10m_single GROUP BY g FORMAT Null</query>
+    <query>SELECT intHash32(UserID) % 100000 AS g, topK(5)(SearchPhrase) FROM hits_10m_single GROUP BY g FORMAT Null</query>
+    <query>SELECT intHash32(UserID) % 100000 AS g, topK(5)(RegionID) FROM hits_10m_single GROUP BY g FORMAT Null</query>
+    <query>SELECT intHash32(UserID) % 100000 AS g, topKWeighted(5)(MobilePhoneModel, ResolutionWidth) FROM hits_10m_single GROUP BY g FORMAT Null</query>
 </test>
