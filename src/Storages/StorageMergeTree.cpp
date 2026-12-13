@@ -118,6 +118,7 @@ namespace FailPoints
     extern const char mt_throw_after_renaming_empty_parts[];
     extern const char mt_alter_settings_pause_before_metadata_commit[];
     extern const char mt_alter_readonly_pause_after_metadata_commit[];
+    extern const char mt_alter_pause_after_durable_metadata_commit[];
     extern const char mt_move_partition_pause_before_commit[];
     extern const char mt_drop_partition_pause_after_merges_stopped[];
     extern const char mt_merge_selecting_task_pause_after_selection[];
@@ -926,6 +927,9 @@ void StorageMergeTree::alter(
             /// durable metadata rollback succeeds, then removes it.
             if (prepared)
                 prepared->entry.is_registered = true;
+
+            /// The new definition is persisted, but not in the in-memory metadata yet.
+            FailPointInjection::pauseFailPoint(FailPoints::mt_alter_pause_after_durable_metadata_commit);
 
             /// Lock declared outside the try so it stays held through the catch handler;
             /// a `lock_guard` would be destroyed during unwinding and leak a race window

@@ -3561,6 +3561,9 @@ void MergeTreeData::applyEngineModification(const ASTPtr & new_engine_ast, const
     /// optimizations for merged parts until the parts are merged again.
     storeEngineChange(/*merge_semantics_changed=*/ !merging_params.hasSameMergeSemantics(new_params));
 
+    /// Before the new engine is persisted, see `engine_modification_started`.
+    engine_modification_started = true;
+
     LOG_INFO(log, "MODIFY ENGINE: merge semantics will change from {} to {} on next table load",
         merging_params.getModeName().empty() ? "MergeTree" : merging_params.getModeName(),
         new_params.getModeName().empty() ? "MergeTree" : new_params.getModeName());
@@ -11922,7 +11925,9 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     TableLockHolder table_lock;
 
     /// The backup has the definition of the table with the new engine, while the parts are written by the old one.
-    const bool has_pending_engine_modification = hasPendingEngineModification();
+    /// The definition is collected before the parts, and `engine_modification_started` is set before the new engine
+    /// is persisted, so it covers an `ALTER` that has not put the new engine into the in-memory metadata yet.
+    const bool has_pending_engine_modification = engine_modification_started || hasPendingEngineModification();
 
     for (const auto & part : data_parts)
     {

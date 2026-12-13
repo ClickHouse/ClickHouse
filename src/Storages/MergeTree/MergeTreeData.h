@@ -2111,6 +2111,14 @@ protected:
     /// are not affected.
     UInt32 max_active_part_level_of_previous_engines = 0;
 
+    /// Set by `applyEngineModification`, before the new engine is written to the definition of the table, and never
+    /// reset until the table is loaded again. `hasPendingEngineModification` sees the new engine only after it is
+    /// in the in-memory metadata, which is later: a `BACKUP` can take the persisted definition with the new engine in
+    /// between, because it does not exclude the `ALTER`, and must then not keep the levels of the old parts. It is not
+    /// reset when the `ALTER` fails: the backup might already have the definition, and the levels of the parts it stores
+    /// as zero cost only the optimizations for merged parts.
+    std::atomic<bool> engine_modification_started = false;
+
     /// The content of the file `ENGINE_CHANGE_FILE_NAME`.
     struct EngineChangeState
     {
