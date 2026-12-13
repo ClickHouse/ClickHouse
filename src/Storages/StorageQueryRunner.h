@@ -1,21 +1,16 @@
 #pragma once
 
-#include <Databases/LoadingStrictnessLevel.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage.h>
 
 namespace DB
 {
 
-class ASTStorage;
 class QueryRunnerDispatcher;
 enum class QueryRunnerMode : uint8_t;
 struct QueryRunnerSettings;
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
-
-/// The `READ`+`WRITE ON REMOTE` check that creating a `QueryRunner` table with a `cluster` requires.
-void checkQueryRunnerTargetAccess(ASTStorage & storage_def, ContextPtr local_context, LoadingStrictnessLevel mode);
 
 class StorageQueryRunner final : public IStorage, WithContext
 {
@@ -36,6 +31,9 @@ public:
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool async_insert) override;
 
     void shutdown(bool is_drop) override;
+    /// Discards the queued jobs, cancels the running cluster ones and waits for the running local ones.
+    void stopBackgroundWrites() override;
+    bool hasBackgroundWrites() const override { return true; }
     void drop() override;
 
     void waitForQueriesToFinish(const QueryStatusPtr & query_status);

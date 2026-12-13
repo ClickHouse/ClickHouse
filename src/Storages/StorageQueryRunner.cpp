@@ -1,6 +1,7 @@
 #include <Storages/StorageQueryRunner.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/Common/AccessRightsElement.h>
 #include <Access/DefinerDependencies.h>
 #include <Client/ConnectionPool.h>
 #include <Client/ConnectionPoolWithFailover.h>
@@ -83,6 +84,7 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int USER_EXPIRED;
 }
@@ -395,7 +397,7 @@ public:
 
     void submit(QueryRunnerJob job)
     {
-        if (pool.trySchedule([this, scheduled_job = std::move(job)] { runJob(scheduled_job); }))
+        if (pool.trySchedule(NamedJob{ThreadName::QUERY_RUNNER, [this, scheduled_job = std::move(job)] { runJob(scheduled_job); }}))
             return;
 
         if (shutdown_called)
@@ -807,7 +809,14 @@ StorageQueryRunner::StorageQueryRunner(
         storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
 
         if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        {
+            if (!storage_metadata.definer)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
+                    "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                    getName(), table_id_.getNameForLogs());
             DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
+        }
     }
 
     setInMemoryMetadata(storage_metadata);
@@ -824,6 +833,11 @@ StorageQueryRunner::StorageQueryRunner(
 StorageQueryRunner::~StorageQueryRunner() = default;
 
 void StorageQueryRunner::shutdown(bool /*is_drop*/)
+{
+    dispatcher->shutdown();
+}
+
+void StorageQueryRunner::stopBackgroundWrites()
 {
     dispatcher->shutdown();
 }
@@ -895,14 +909,14 @@ static void validateColumns(const ColumnsDescription & columns)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A QueryRunner table requires the 'query String' column");
 }
 
-void checkQueryRunnerTargetAccess(ASTStorage & storage_def, ContextPtr local_context, LoadingStrictnessLevel mode)
+/// The cluster mode runs the inserted queries on the hosts of a cluster, like the `remote` table function does.
+/// A repeated setting takes its last value, as when the settings are loaded.
+static AccessRightsElements getQueryRunnerCreateAccess(const SettingsChanges & changes)
 {
-    QueryRunnerSettings settings;
-    settings.loadFromQuery(storage_def);
-
-    const String & cluster_name = settings[QueryRunnerSetting::cluster];
-    if (!cluster_name.empty() && mode <= LoadingStrictnessLevel::CREATE)
-        local_context->checkAccess(AccessType::READ | AccessType::WRITE, toStringSource(AccessTypeObjects::Source::REMOTE));
+    auto last = std::ranges::find_if(changes.rbegin(), changes.rend(), [](const SettingChange & change) { return change.name == "cluster"; });
+    if (last == changes.rend() || (last->value.getType() == Field::Types::String && last->value.safeGet<String>().empty()))
+        return {};
+    return {AccessRightsElement(AccessType::READ | AccessType::WRITE, toStringSource(AccessTypeObjects::Source::REMOTE))};
 }
 
 void registerStorageQueryRunner(StorageFactory & factory);
@@ -927,16 +941,14 @@ void registerStorageQueryRunner(StorageFactory & factory)
         const String & cluster_name = settings[QueryRunnerSetting::cluster];
         const ShardSelector shard_selector = parseShardSelector(settings[QueryRunnerSetting::shard]);
 
-        /// Shared with the `ON CLUSTER` initiator preflight, which never constructs the storage.
-        checkQueryRunnerTargetAccess(*args.storage_def, args.getLocalContext(), args.mode);
-
         if (cluster_name.empty())
         {
             if (settings[QueryRunnerSetting::shard].changed)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'shard' setting of the QueryRunner engine requires the 'cluster' setting");
         }
-        else if (args.mode <= LoadingStrictnessLevel::CREATE)
+        else if (isFreshDefinition(args.mode))
         {
+            args.getLocalContext()->checkAccess(AccessType::READ | AccessType::WRITE, toStringSource(AccessTypeObjects::Source::REMOTE));
             auto cluster = args.getContext()->getCluster(cluster_name);
             if (cluster->getSecret().empty() && args.query.sql_security)
                 throw Exception(
@@ -968,6 +980,7 @@ void registerStorageQueryRunner(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_sql_security = true,
         .has_builtin_setting_fn = QueryRunnerSettings::hasBuiltin,
+        .get_create_access_fn = getQueryRunnerCreateAccess,
     },
     Documentation{.description = R"DOC(A table engine whose write path runs queries instead of storing data. Rows inserted into a `QueryRunner` table are dispatched as queries to be executed (synchronously or asynchronously); it is used to orchestrate and run queries through an `INSERT` interface.)DOC"});
 }

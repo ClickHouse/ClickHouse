@@ -12,7 +12,7 @@ if (ENABLE_FUZZING)
     set (ENABLE_VORTEX OFF)
 endif()
 
-# Data is exchanged with the Rust library through the Arrow C data interface, which the native Arrow IPC code implements.
+# Schema exchange and writing use the Arrow C data interface from the native Arrow IPC code.
 if (NOT ENABLE_VORTEX OR NOT TARGET ch_contrib::arrow_ipc_metadata)
     message(STATUS "Not using vortex")
     return()

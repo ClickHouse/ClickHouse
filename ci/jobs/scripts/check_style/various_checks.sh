@@ -75,7 +75,7 @@ for test_case in "${tests_with_replicated_merge_tree[@]}"; do
         *.gen.*)
             ;;
         *.sh)
-            test_case_zk_prefix="\(\$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX\|{database}\)"
+            test_case_zk_prefix="\(\$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX\|\${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}\|{database}\)"
             grep -q -e "Replicated.*MergeTree[ ]*(.*$test_case_zk_prefix" "$test_case" || echo "Replicated.*MergeTree should contain '$test_case_zk_prefix' in zookeeper path to avoid overlaps ($test_case)"
             ;;
         *.sql|*.sql.j2)
@@ -289,6 +289,12 @@ for ext_shebang in "sh:#!/usr/bin/env bash" "py:#!/usr/bin/env python3" "expect:
     awk -v shebang="${ext_shebang#*:}" 'FNR == 1 && $0 != shebang {print FILENAME ": the first line must be \"" shebang "\""}' \
         "$ROOT_PATH"/tests/queries/0_stateless/*."${ext_shebang%%:*}"
 done
+
+# These hash functions throw `SUPPORT_IS_DISABLED` in the OpenSSL FIPS mode.
+git grep -lP '^(?!\s*(--|#)).*\b(MD4|MD5|SHA1|RIPEMD160|keccak256)\s*\(' -- \
+    "$ROOT_PATH/tests/queries/0_stateless/*.sql" "$ROOT_PATH/tests/queries/0_stateless/*.sh" "$ROOT_PATH/tests/queries/0_stateless/*.j2" |
+    xargs -r grep -L 'no-openssl-fips' |
+    sed 's/$/: calls a hash function that is not available in the OpenSSL FIPS mode. Use another hash (`sipHash128`, `SHA256`) unless the test needs this one, then add the `no-openssl-fips` tag/'
 
 # CLICKHOUSE_URL already includes "?"
 git grep -P 'CLICKHOUSE_URL(|_HTTPS)(}|}/|/|)\?' $ROOT_PATH/tests/queries/0_stateless/*.sh && echo "CLICKHOUSE_URL already includes '?', use '&' to append query parameters"

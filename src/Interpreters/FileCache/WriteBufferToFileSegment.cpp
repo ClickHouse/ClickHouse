@@ -9,10 +9,13 @@
 #include <base/scope_guard.h>
 
 #include <Common/CurrentThread.h>
+#include <Common/ErrnoException.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 
 #include <Core/Settings.h>
+
+#include <cerrno>
 
 namespace DB
 {
@@ -40,6 +43,16 @@ namespace
     }
 }
 
+bool isNoSpaceLeftOnDevice(int err)
+{
+#if defined(EDQUOT)
+    /// A disk quota. The `errno` of the Windows CRT has no notion of one.
+    if (err == EDQUOT)
+        return true;
+#endif
+    return err == ENOSPC;
+}
+
 WriteBufferToFileSegment::WriteBufferToFileSegment(FileSegment * file_segment_, size_t buffer_size)
     : WriteBufferFromFileBase(buffer_size, nullptr, 0)
     , file_segment(file_segment_)
@@ -59,6 +72,12 @@ WriteBufferToFileSegment::WriteBufferToFileSegment(FileSegmentsHolderPtr segment
 
 /// If it throws an exception, the file segment will be incomplete, so you should not use it in the future.
 void WriteBufferToFileSegment::nextImpl()
+{
+    if (auto no_space = tryWriteToFileSegment())
+        throw Exception(std::move(no_space->reason), ErrorCodes::NOT_ENOUGH_SPACE);
+}
+
+std::optional<WriteBufferToFileSegment::NoSpace> WriteBufferToFileSegment::tryWriteToFileSegment(bool stop_on_no_space_left_on_device)
 {
     auto downloader [[maybe_unused]] = file_segment->getOrSetDownloader();
     if (downloader != FileSegment::getCallerId())
@@ -96,13 +115,13 @@ void WriteBufferToFileSegment::nextImpl()
                 toString(kind), ReadableSize(stat.non_releasable_size), ReadableSize(stat.releasable_size));
         }
 
-        throw Exception(ErrorCodes::NOT_ENOUGH_SPACE, "Failed to reserve {} bytes for {}: reason {}, {}(segment info: {})",
+        return NoSpace{PreformattedMessage::create("Failed to reserve {} bytes for {}: reason {}, {}(segment info: {})",
             bytes_to_write,
             file_segment->getKind() == FileSegmentKind::Ephemeral ? "temporary file" : "the file in cache",
             failure_reason,
             reserve_stat_msg,
             file_segment->getInfoForLog()
-        );
+        )};
     }
 
     try
@@ -111,11 +130,29 @@ void WriteBufferToFileSegment::nextImpl()
         file_segment->write(working_buffer.begin(), bytes_to_write, written_bytes);
         written_bytes += bytes_to_write;
     }
+    catch (const ErrnoException & e)
+    {
+        const int code = e.getErrno();
+        if (!stop_on_no_space_left_on_device || !isNoSpaceLeftOnDevice(code))
+        {
+            LOG_WARNING(getLogger("WriteBufferToFileSegment"), "Failed to write to the underlying buffer ({})", file_segment->getInfoForLog());
+            throw;
+        }
+
+        /// The file segment keeps the bytes that were written before the error, and takes no more writes.
+        const size_t downloaded_size = file_segment->getDownloadedSize();
+        chassert(written_bytes <= downloaded_size && downloaded_size <= written_bytes + bytes_to_write);
+        const size_t written_now = std::min(downloaded_size - std::min(downloaded_size, written_bytes), bytes_to_write);
+        written_bytes += written_now;
+        return NoSpace{PreformattedMessage::create("No space left on the filesystem of the cache: {}", e.message()), written_now};
+    }
     catch (...)
     {
         LOG_WARNING(getLogger("WriteBufferToFileSegment"), "Failed to write to the underlying buffer ({})", file_segment->getInfoForLog());
         throw;
     }
+
+    return {};
 }
 
 void WriteBufferToFileSegment::finalizeImpl()
