@@ -6,6 +6,7 @@
 
 #if USE_DELTA_KERNEL_RS
 
+#include <base/clickhouseGetEnv.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
@@ -36,7 +37,7 @@ public:
         Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
 
-        if (const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             Poco::Logger::root().setLevel(test_log_level);
         else
             Poco::Logger::root().setLevel("none");
@@ -308,7 +309,7 @@ class ScopedEnv
 public:
     ScopedEnv(const char * name_, const char * value) : name(name_)
     {
-        if (const char * old = std::getenv(name)) // NOLINT(concurrency-mt-unsafe)
+        if (const char * old = clickhouseGetEnv(name))
             old_value = old;
         if (value)
             setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
