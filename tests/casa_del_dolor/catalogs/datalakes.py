@@ -748,18 +748,6 @@ logger.jetty.level = warn
             else:
                 raise Exception("Unknown storage")
 
-            # ============================================================
-            # FILE FORMAT CONFIGURATIONS
-            # ============================================================
-            # builder.config("spark.sql.sources.default", "parquet")
-            # builder.config(f"spark.sql.catalog.{catalog_name}.write.format.default", "parquet")
-            # builder.config(
-            #    f"spark.sql.catalog.{catalog_name}.write.parquet.compression-codec", "snappy"
-            # )
-            # builder.config(
-            #    f"spark.sql.catalog.{catalog_name}.compression.enabled",
-            #    random.choice(["true", "false"]),
-            # )
             # Support very old dates
             builder.config("spark.sql.parquet.datetimeRebaseModeInWrite", "CORRECTED")
             builder.config("spark.sql.parquet.int96RebaseModeInWrite", "CORRECTED")

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <atomic>
 #include <chrono>
@@ -67,7 +68,7 @@ public:
 
     void SetUp() override
     {
-        if (const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             setupLogs(test_log_level);
         else
             setupLogs(TEST_LOG_LEVEL);
@@ -678,7 +679,6 @@ TEST_F(ReadBufferFromS3Test, HavingZeroBytes)
     const_cast<DB::Settings &>(settings)[DB::Setting::max_read_buffer_size_remote_fs] = 4;
     const_cast<DB::Settings &>(settings)[DB::Setting::filesystem_cache_name] = "cache1";
     const_cast<DB::Settings &>(settings)[DB::Setting::filesystem_cache_prefer_bigger_buffer_size] = false;
-    //const_cast<DB::Settings &>(settings)[DB::Setting::read_from_filesystem_cache_if_exists_otherwise_bypass_cache] = true;
     const_cast<DB::Settings &>(settings)[DB::Setting::remote_read_min_bytes_for_seek] = 0;
 
     DB::FileCacheSettings cache_settings;

@@ -137,10 +137,9 @@ void PushingPipelineExecutor::cancel()
 {
     /// Cancel execution if it wasn't finished.
     if (executor && !finished)
-    {
-        finished = true;
         executor->cancel(IProcessor::CancelReason::CancelledByUser);
-    }
+
+    finish();
 }
 
 }
