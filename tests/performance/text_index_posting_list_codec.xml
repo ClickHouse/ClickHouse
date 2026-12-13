@@ -11,7 +11,6 @@
     </substitutions>
 
     <settings>
-        <use_columns_cache>0</use_columns_cache>
         <use_skip_indexes_on_data_read>1</use_skip_indexes_on_data_read>
         <query_plan_direct_read_from_text_index>1</query_plan_direct_read_from_text_index>
         <use_query_condition_cache>0</use_query_condition_cache>
