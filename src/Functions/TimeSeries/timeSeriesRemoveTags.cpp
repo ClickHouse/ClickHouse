@@ -49,7 +49,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)
@@ -107,9 +107,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
        timeSeriesGroupToTags(empty_group)
         )",
         R"(
-┌─group_of_3─┬─group_of_1─┬─timeSeriesGroupToTags(group_of_1)────┬─empty_group─┬─timeSeriesGroupToTags(empty_group)─┐
-│          1 │          2 │ [('__name__','http_requests_count')] │           0 │ []                                 │
-└────────────┴────────────┴──────────────────────────────────────┴─────────────┴────────────────────────────────────┘
+┌─group_of_3─┬─group_of_1─┬─timeSeriesGroupToTags(group_of_1)──┬─empty_group─┬─timeSeriesGroupToTags(empty_group)─┐
+│          1 │          2 │ {'__name__':'http_requests_count'} │           0 │ {}                                 │
+└────────────┴────────────┴────────────────────────────────────┴─────────────┴────────────────────────────────────┘
         )"
     }
     };

@@ -66,7 +66,7 @@ MultipleFileWriter::MultipleFileWriter(
     Poco::JSON::Array::Ptr schema_,
     FileNamesGenerator & filename_generator_,
     DataFileUploads & data_file_uploads_,
-    const Iceberg::IcebergPathResolver & path_resolver_,
+    std::shared_ptr<const Iceberg::IcebergPathResolver> path_resolver_,
     ObjectStoragePtr object_storage_,
     ContextPtr context_,
     const std::optional<FormatSettings> & format_settings_,
@@ -76,10 +76,9 @@ MultipleFileWriter::MultipleFileWriter(
     , max_data_file_num_bytes(max_data_file_num_bytes_)
     , column_mapper(Iceberg::createColumnMapperFromFields(schema_))
     , required_field_ids(DataFileStatistics::getRequiredFieldIds(schema_))
-    , stats(fieldIdsOfWrittenColumns(*column_mapper, *sample_block_), required_field_ids)
     , filename_generator(filename_generator_)
     , data_file_uploads(data_file_uploads_)
-    , path_resolver(path_resolver_)
+    , path_resolver(std::move(path_resolver_))
     , object_storage(object_storage_)
     , context(context_)
     , format_settings(format_settings_)
@@ -96,7 +95,7 @@ void MultipleFileWriter::startNewFile()
     current_file_stats = std::make_shared<DataFileStatistics>(fieldIdsOfWrittenColumns(*column_mapper, *sample_block), required_field_ids);
     current_file_num_rows = 0;
     auto metadata_path = filename_generator.generateDataFileName();
-    auto storage_path = path_resolver.resolve(metadata_path);
+    auto storage_path = path_resolver->resolve(metadata_path);
 
     data_file_names.push_back(metadata_path);
     buffer = object_storage->writeObject(
@@ -141,7 +140,6 @@ void MultipleFileWriter::consume(const Chunk & chunk)
     output_format->write(sample_block->cloneWithColumns(chunk.getColumns()));
     output_format->flush();
     *current_file_num_rows += chunk.getNumRows();
-    stats.update(chunk);
     current_file_stats->update(chunk);
 }
 
@@ -156,7 +154,6 @@ void MultipleFileWriter::finalize()
         current_file_stats->addColumnSizesOnDisk(column_sizes_on_disk, *sample_block);
         current_file_stats->setSplitOffsets(output_format->getRowGroupOffsets());
     }
-    stats.addColumnSizesOnDisk(column_sizes_on_disk, *sample_block);
 
     /// A finished format can still hold resources: a Parquet one keeps its idle encoder threads.
     output_format.reset();
@@ -182,6 +179,7 @@ void MultipleFileWriter::release()
 
 void MultipleFileWriter::cancel()
 {
+    cancelled = true;
     if (output_format)
         output_format->cancel();
     if (buffer)
@@ -191,7 +189,7 @@ void MultipleFileWriter::cancel()
 void MultipleFileWriter::clearAllDataFiles() const
 {
     for (const auto & metadata_path : data_file_names)
-        object_storage->removeObjectIfExists(StoredObject(path_resolver.resolve(metadata_path)));
+        object_storage->removeObjectIfExists(StoredObject(path_resolver->resolve(metadata_path)));
 }
 
 UInt64 MultipleFileWriter::getResultBytes() const

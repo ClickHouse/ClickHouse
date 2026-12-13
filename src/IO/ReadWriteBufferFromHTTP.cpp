@@ -124,10 +124,7 @@ size_t ReadWriteBufferFromHTTP::getOffset() const
 
 void ReadWriteBufferFromHTTP::prepareRequest(Poco::Net::HTTPRequest & request, std::optional<HTTPRange> range, bool with_request_body) const
 {
-    if (current_uri.getPort())
-        request.setHost(current_uri.getHost(), current_uri.getPort());
-    else
-        request.setHost(current_uri.getHost());
+    request.setHost(current_uri);
 
     if (out_stream_callback && with_request_body)
     {
@@ -988,7 +985,9 @@ off_t ReadWriteBufferFromHTTP::seek(off_t offset_, int whence)
 
 void ReadWriteBufferFromHTTP::setReadUntilPosition(size_t until)
 {
-    until = std::max(until, 1ul);
+    /// Not `1ul`: `unsigned long` is 32-bit on LLP64 (Windows), which fails the `std::max`
+    /// template deduction against `size_t`.
+    until = std::max<size_t>(until, 1);
     if (read_range.end && *read_range.end + 1 == until)
         return;
     read_range.end = until - 1;

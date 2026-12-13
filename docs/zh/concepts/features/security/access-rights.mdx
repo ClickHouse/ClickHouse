@@ -52,6 +52,7 @@ ClickHouse 访问实体包括：
 * 即使数据库和表不存在，你也可以授予相应权限。
 * 如果某个表被删除，与该表对应的所有特权都不会被撤销。这意味着，即使你之后又创建了一个同名的新表，这些特权仍然有效。要撤销与已删除表对应的特权，你需要执行例如 `REVOKE ALL PRIVILEGES ON db.table FROM ALL` 的查询。
 * 特权没有有效期设置。
+* 访问权限的变更 (例如已撤销的特权，以及新增或修改的行策略) 不会作用于已存储在[查询缓存](/zh/concepts/features/performance/caches/query-cache#changes-of-access-rights)中的查询结果。即使运行某个查询所需的特权已被撤销，在相应的缓存条目过期或被移除之前，用户仍可能获取该查询已缓存的结果。
 
 ### 用户账户 {#user-account-management}
 
@@ -114,7 +115,7 @@ ClickHouse 访问实体包括：
 行策略只过滤查询返回的行，并不会隐藏行数：表元数据 (例如 [`system.tables`](/zh/reference/system-tables/tables) 中的 `total_rows` 和 [`system.parts`](/zh/reference/system-tables/parts) 中的 `rows`) 以及查询统计信息 (例如 [`EXPLAIN ESTIMATE`](/zh/reference/statements/explain#explain-estimate)、查询进度中的 `read_rows` 以及 [`max_rows_to_read`](/zh/reference/settings/session-settings/max-rows#max_rows_to_read) 限制) 都可能将被该策略隐藏的行计算在内。
 
 <Note>
-  只有在你拥有只读访问权限时，行策略才有意义。如果你可以修改表，或在表之间复制分区，行策略的限制就会被绕过。
+  只有当用户在整个服务端范围内仅拥有只读访问权限时，才应依赖行策略。写入或 DDL 特权 (即使是针对其他表的特权) 都可能被用来绕过行策略。
 </Note>
 
 管理查询：
