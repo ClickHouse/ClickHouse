@@ -10,5 +10,6 @@ temporary table entries seen by another user, by default, by the owner:
 0
 0
 0
-temporary table entries are in the cache:
-1
+reads of the temporary tables look up the cache:
+0
+0

@@ -79,9 +79,9 @@ bool beginsBefore(const MarkRange & lhs, const MarkRange & rhs)
 /// as absent: this turns off not only the writes but also the read-side probes
 /// (lookups counted as misses) and the prefetch-skipping walk
 /// when the columns cache is fully disabled, making size 0 mean "fully disabled".
-static ColumnsCachePtr getColumnsCacheIfEnabled(const ContextPtr & context, bool use_columns_cache)
+static ColumnsCachePtr getColumnsCacheIfEnabled(const ContextPtr & context, bool use_columns_cache, const StorageSnapshotPtr & storage_snapshot)
 {
-    if (!use_columns_cache)
+    if (!use_columns_cache || !canUseColumnsCacheForTable(storage_snapshot->storage.getStorageID()))
         return nullptr;
 
     ColumnsCachePtr cache = context->getGlobalContext()->getColumnsCache();
@@ -200,16 +200,16 @@ MergeTreeReadPoolBase::MergeTreeReadPoolBase(
           adjustReaderSettingsForColumnsCacheWrites(
               reader_settings_,
               context_,
-              getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache),
+              getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache, storage_snapshot_),
               pool_settings_.use_columns_cache),
           storage_snapshot_,
-          getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache)))
+          getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache, storage_snapshot_)))
     , column_names(column_names_)
     , pool_settings(pool_settings_)
     , block_size_params(block_size_params_)
     , owned_mark_cache(context_->getGlobalContext()->getMarkCache())
     , owned_uncompressed_cache(pool_settings_.use_uncompressed_cache ? context_->getGlobalContext()->getUncompressedCache() : nullptr)
-    , owned_columns_cache(getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache))
+    , owned_columns_cache(getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache, storage_snapshot_))
     , patch_join_cache(std::make_shared<PatchJoinCache>(context_->getSettingsRef()[Setting::apply_patch_parts_join_cache_buckets]))
     , header(storage_snapshot->getSampleBlockForColumns(column_names))
     , ranges_in_patch_parts(context_->getSettingsRef()[Setting::merge_tree_min_read_task_size])
@@ -243,16 +243,16 @@ MergeTreeReadPoolBase::MergeTreeReadPoolBase(
           adjustReaderSettingsForColumnsCacheWrites(
               reader_settings_,
               context_,
-              getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache),
+              getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache, storage_snapshot_),
               pool_settings_.use_columns_cache),
           storage_snapshot_,
-          getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache)))
+          getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache, storage_snapshot_)))
     , column_names(column_names_)
     , pool_settings(pool_settings_)
     , block_size_params(block_size_params_)
     , owned_mark_cache(context_->getGlobalContext()->getMarkCache())
     , owned_uncompressed_cache(pool_settings_.use_uncompressed_cache ? context_->getGlobalContext()->getUncompressedCache() : nullptr)
-    , owned_columns_cache(getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache))
+    , owned_columns_cache(getColumnsCacheIfEnabled(context_, pool_settings_.use_columns_cache, storage_snapshot_))
     , patch_join_cache(std::make_shared<PatchJoinCache>(context_->getSettingsRef()[Setting::apply_patch_parts_join_cache_buckets]))
     , header(storage_snapshot->getSampleBlockForColumns(column_names))
     , ranges_in_patch_parts(context_->getSettingsRef()[Setting::merge_tree_min_read_task_size])

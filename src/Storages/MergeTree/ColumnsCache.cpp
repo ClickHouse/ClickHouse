@@ -14,6 +14,7 @@
 #include <Common/thread_local_rng.h>
 #include <Core/Defines.h>
 #include <IO/UncompressedCache.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/StorageID.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
@@ -151,8 +152,15 @@ ColumnsCacheEntry::~ColumnsCacheEntry()
         column.reset();
 }
 
+bool canUseColumnsCacheForTable(const StorageID & storage_id)
+{
+    return storage_id.database_name != DatabaseCatalog::TEMPORARY_DATABASE;
+}
+
 std::optional<UUID> getColumnsCacheTableUUIDOfExternalFile(const StorageID & storage_id)
 {
+    if (!canUseColumnsCacheForTable(storage_id))
+        return std::nullopt;
     if (storage_id.uuid != UUIDHelpers::Nil)
         return storage_id.uuid;
     /// The database name of the storages created by table functions, see `ITableFunction::getDatabaseName`.

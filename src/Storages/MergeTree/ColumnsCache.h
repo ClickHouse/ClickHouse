@@ -92,8 +92,12 @@ String getColumnsCachePartName(const String & part_name, const String & parent_p
 /// of a table only to a user who may see the table, and the entries of a table function (the nil
 /// UUID) to a user who may read from its source. Returns `std::nullopt` for a table without a UUID
 /// (e.g. in an `Ordinary` database): the provenance of its entries cannot be kept, so it does not
-/// use the cache.
+/// use the cache. Nor does a temporary table, see `canUseColumnsCacheForTable`.
 std::optional<UUID> getColumnsCacheTableUUIDOfExternalFile(const StorageID & storage_id);
+
+/// Whether the reads of the table `storage_id` may use the columns cache. Not those of a temporary table: it belongs
+/// to one session, and `system.columns_cache` cannot hide its entries from other sessions once the table is dropped.
+bool canUseColumnsCacheForTable(const StorageID & storage_id);
 
 /// How the marks of a part are cut into stripes: `stripe_marks` consecutive granules each, the
 /// last stripe shorter. The same for every reader of the part, since it depends only on the
