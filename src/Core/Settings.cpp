@@ -952,6 +952,8 @@ Enables s3 request settings validation.
 Possible values:
 - 1 — validate settings.
 - 0 — do not validate settings.
+
+Even with 0, writes to S3 without `s3_strict_upload_part_size` reject a zero `s3_min_upload_part_size`, an `s3_max_upload_part_size` below it, and a zero `s3_upload_part_size_multiply_factor` or `s3_upload_part_size_multiply_parts_count_threshold`.
 )", 0, \
         {"24.6", true, true, "Allow to disable S3 request settings validation"}) \
     DECLARE(Bool, compatibility_s3_presigned_url_query_in_path, false, R"(
@@ -1816,6 +1818,18 @@ See also:
 
 - [GROUP BY clause](/reference/statements/select/group-by)
 )", 0) \
+    \
+    DECLARE(Bool, group_by_unwrap_nested_tuples, true, R"(
+Unwraps nested tuples of a `GROUP BY` key at every level, so `GROUP BY ((a, b), c)` groups by the keys `a`, `b` and `c`, as `GROUP BY a, b, c` does.
+
+It does not apply to `WITH ROLLUP`, `WITH CUBE` and `GROUPING SETS`, where `(a, b)` stays one key. The element of a one-element `tuple(...)` always stays one key.
+
+Possible values:
+
+- 0 - Only the outer tuple is unwrapped, so `(a, b)` stays one key, as in versions before 26.12.
+- 1 - Tuples are unwrapped at every level.
+)", 0, \
+        {"26.12", false, true, "Nested tuples of a GROUP BY key are unwrapped at every level, except with ROLLUP, CUBE and GROUPING SETS. `compatibility` with an earlier version keeps `(a, b)` of `GROUP BY ((a, b), c)` as one key."}) \
     \
     DECLARE(Bool, skip_unavailable_shards, false, R"(
 Enables or disables silently skipping of unavailable shards.
@@ -9581,7 +9595,7 @@ For the `fair` workload scheduler: once the query has been running (wall-clock) 
 )", 0, \
     {"26.10", 0, 0, "New query setting: wall-clock age threshold after which a query's weight is lowered in the `fair` workload scheduler."}) \
     DECLARE(Double, weight_lowering_cpu_seconds, 0, R"(
-For the `fair` workload scheduler: once the query has attained this many CPU-seconds, its weight is lowered by `weight_lowering_factor`. Applies to CPU resources. `0` (or any negative value) disables the CPU threshold. Attained CPU is the granted scheduler service, charged when a request is granted rather than as CPU is spent, so it leads actual consumption by at most one quantum (`cpu_slot_quantum_ns`) per active slot. This is only meaningful with CPU slot preemption (`cpu_slot_preemption = 1`, the default); without preemption CPU slots carry a fixed per-slot cost rather than real CPU time, so this threshold — like the other `fair` CPU settings — no longer reflects actual CPU consumption.
+For the `fair` workload scheduler: once the query has attained this many CPU-seconds, its weight is lowered by `weight_lowering_factor`. Applies to CPU resources. `0` (or any negative value) disables the CPU threshold. Attained CPU is the granted scheduler service, charged when a request is granted rather than as CPU is spent, so it leads actual consumption by at most one quantum (`cpu_slot_quantum_ns`) per active slot.
 )", 0, \
     {"26.10", 0, 0, "New query setting: attained CPU-seconds threshold after which a query's weight is lowered in the `fair` workload scheduler."}) \
     DECLARE(Double, weight_lowering_io_bytes, 0, R"(
@@ -10346,6 +10360,18 @@ Skip the Parquet row groups and pages of any read from object storage (`s3`, `az
 Requires [enable_join_runtime_filters_index_analysis](#enable_join_runtime_filters_index_analysis). Skipping Iceberg data files also requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning). Row groups also require [input_format_parquet_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_filter_push_down), and pages require it and [input_format_parquet_page_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down).
 )", 0, \
         {"26.11", false, true, "New setting to prune Iceberg data files, Parquet row groups and pages by JOIN runtime filters."}) \
+    DECLARE(Bool, use_iceberg_top_k_file_pruning, true, R"(
+Read the data files of an `ORDER BY ... LIMIT` over an Iceberg table in the order of their manifest bounds of the first `ORDER BY` column. The data files that cannot hold a row of the result are skipped without being opened.
+
+Requires [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering) and a table in the `Parquet` format (the default).
+
+The data files are read in manifest order, as without this setting, when:
+- the read has more than one data manifest, fewer than two data files, or more than 100000 manifest entries,
+- the manifest list does not record the number of files of the manifest,
+- the first `ORDER BY` column has a floating-point type or a collation,
+- the type of the column in the table differs from its type in the Iceberg schema, for example `Int64` for an optional `long` field.
+)", 0, \
+        {"26.12", false, true, "New setting to order and skip Iceberg data files by their manifest bounds for ORDER BY ... LIMIT."}) \
     DECLARE(Bool, use_datalake_metadata_statistics, true, R"(
 With [`use_statistics`](#use_statistics) enabled, estimate a data lake read for join reordering from the table metadata, without reading data. Only Iceberg is supported: the estimate comes from the manifest files of its data files left after partition and min-max pruning by the query filter, the rows from their `record_count`, and the number of distinct values, min/max and NULL fraction of the columns it returns from their identity partition values, value bounds and NULL counts. The filter, `PREWHERE` and row policy of the read are estimated on these statistics, as for MergeTree tables with column statistics; if no requested column has statistics, a filter that prunes no file gives no estimate, as for MergeTree tables without them. The row estimate is exact without a filter and without delete files. Pruning by the filter requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning) to be enabled.
 )", 0, \
@@ -10460,7 +10486,7 @@ The automatic threshold of bytes to read per replica (`automatic_parallel_replic
 )", 0, \
         {"26.12", 16_MiB, 16_MiB, "New setting"}) \
     DECLARE(Bool, automatic_parallel_replicas_ignore_thresholds, false, R"(
-For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the cap on how many threads a read can usefully occupy (derived from `merge_tree_min_bytes_per_task_for_remote_reading`), which clamps both sides of the comparison to the same value for a read too small to occupy `max_threads`. The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
+For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the requirement that a read has at least one task for every thread of every replica (`max_threads` times the number of replicas; a task is the fewest marks a stream reads at a time, see `merge_tree_min_read_task_size` and `merge_tree_min_rows_for_concurrent_read`). The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
 
 It does not change read task sizing, or suppress the recollection of statistics that have drifted.
 )", 0, \
@@ -11452,11 +11478,6 @@ Possible values:
 - negative integer - never.
 )", 0, \
         {"25.11", -1, 256, "Replace with scalar and use hash as a name for large constants (size is estimated by name length)"}) \
-    DECLARE(Bool, serialize_string_in_memory_with_zero_byte, true, R"(
-Serialize String values during aggregation with zero byte at the end. Enable to keep compatibility when querying cluster of incompatible versions.
-)", 0, \
-        {"25.12", true, true, "New setting"}, \
-        {"25.8", true, true, "New setting"}) \
     DECLARE(UInt64, s3_path_filter_limit, 1000, R"(
 Maximum number of `_path` values that can be extracted from query filters to use for file iteration
 instead of glob listing. 0 means disabled.
@@ -12508,6 +12529,42 @@ Enable table function `eval`.
 )", EXPERIMENTAL, allow_experimental_eval_table_function, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
+    DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
+Compute a `GROUP BY` over a `MergeTree` table on a CUDA GPU: the compressed blocks of the columns are sent to the device,
+which decompresses them, evaluates the `PREWHERE`, computes the aggregated expressions and groups the rows, and only the
+groups are sent back. `EXPLAIN` shows `ReadFromGPUCompressedColumns` and `GPUAggregating` when the device is used.
+
+The device takes `sum`, `min`, `max`, `count` and `avg` (the last two only with `GROUP BY`) of numeric columns, or of
+expressions of them, grouped by integer or `String` columns, over wide parts. The rest - other aggregate functions,
+`Nullable`, `Decimal` and `LowCardinality` columns, sums of `Float32`, `min` and `max` of floats, `ROLLUP`, `CUBE`,
+`GROUPING SETS`, `FINAL`, sampling, mutations not yet materialized, distributed queries - is aggregated on the CPU, so the
+setting changes where a query is computed, not what it returns. A sum of floats adds the values in another order than
+the CPU, so its last bits can differ.
+
+Requires a build with `-DENABLE_GPU=1`. A query the device takes fails on a machine without a usable device.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting to compute supported aggregations on a GPU."}) \
+    DECLARE(UInt64, gpu_aggregation_batch_bytes, 256 * 1024 * 1024, R"(
+The most compressed bytes of the columns that a reader of `allow_experimental_gpu_aggregation` sends to the device at
+once, as one batch it decompresses and groups. Batches are smaller where those of all the readers would take more than
+an eighth of the memory of the device.
+)", EXPERIMENTAL, \
+        {"26.12", 268435456, 268435456, "New experimental setting, the batch size of the GPU aggregation."}) \
+    DECLARE(Bool, gpu_aggregation_hash_table, true, R"(
+Whether a `GROUP BY` that `allow_experimental_gpu_aggregation` runs over keys of integers, at most 8 bytes together, goes
+into one hash table on the device (`CucoGroupBy`), which the batches of every stream add to at once, rather than through
+cuDF, which groups each batch apart and merges them.
+)", EXPERIMENTAL, \
+        {"26.12", true, true, "New experimental setting, a `GROUP BY` on the GPU of integer keys in one hash table."}) \
+    DECLARE(UInt64, gpu_aggregation_readers, 0, R"(
+How many threads read the parts of a `GROUP BY` that `allow_experimental_gpu_aggregation` runs. 0 takes as many as the
+read of the parts on the CPU would have, see `max_threads`.
+
+The threads take the parts in tasks of a few batches, whichever is free first. A thread copies the compressed blocks of a
+task into pinned host memory, and its batches are decompressed and grouped on the device as it reads them, with as many
+grouping lanes on the device as there are readers, up to eight.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New experimental setting, the number of threads that read parts for a GPU aggregation; 0 takes as many as the read on the CPU would have."}) \
     \
     /* ####################################################### */ \
     /* ############ END OF EXPERIMENTAL FEATURES ############# */ \
@@ -12791,6 +12848,10 @@ Enable table function `eval`.
     MAKE_OBSOLETE(M, Bool, enable_adaptive_memory_spill_scheduler, false, \
         {"26.12", false, false, "Obsolete: the adaptive memory spill scheduler has been removed. Memory reservations of workloads spill processors to disk under memory pressure instead."}, \
         {"25.2", false, false, "New setting. Enable spill memory data into external storage adaptively."}) \
+    MAKE_OBSOLETE(M, Bool, serialize_string_in_memory_with_zero_byte, false, \
+        {"26.12", true, false, "Obsolete: the `String` values inside the keys of `GROUP BY` are always serialized in memory without a zero byte at the end. The byte was kept for clusters with servers of the versions before 25.8."}, \
+        {"25.12", true, true, "New setting"}, \
+        {"25.8", true, true, "New setting"}) \
     MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_env, false, \
         {"26.12", false, false, "Obsolete setting: `from_env` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
         {"26.5", false, false, "New setting to allow `from_env` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default for security."}) \

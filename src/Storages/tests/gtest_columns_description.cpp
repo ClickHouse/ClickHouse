@@ -7,6 +7,7 @@
 #include <Common/StringUtils.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/tests/gtest_global_register.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <Poco/Logger.h>
 #include <Poco/AutoPtr.h>
@@ -32,7 +33,7 @@ public:
         Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
 
-        if (const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             Poco::Logger::root().setLevel(test_log_level);
         else
             Poco::Logger::root().setLevel("none");
