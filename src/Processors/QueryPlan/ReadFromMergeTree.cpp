@@ -447,6 +447,7 @@ namespace MergeTreeSetting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
     extern const int INCOMPATIBLE_COLUMNS;
     extern const int INCORRECT_DATA;
@@ -928,7 +929,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
         query_condition_cache_read_ranges,
         createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
-    setEvaluateSkipIndexesPerTask(index_build_context, /*parallel_replicas=*/ true);
+    setEvaluateSkipIndexesPerTask(index_build_context);
 
     /// Default mode needs the announcement response only for the analyzed ranges, so it is requested only by a follower
     /// whose read-time skip-index reader would otherwise evaluate over whole parts.
@@ -972,14 +973,16 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
 }
 
 
-void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context, bool parallel_replicas) const
+void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const
 {
     const auto & settings = context->getSettingsRef();
-    /// Bit 1 of the setting is for reads with parallel replicas, bit 2 for the others.
-    const UInt64 mode_bit = parallel_replicas ? 1 : 2;
+    if (settings[Setting::use_skip_indexes_on_data_read_per_task] > 1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Value {} of setting `use_skip_indexes_on_data_read_per_task` is not supported yet, only 0 and 1 are",
+            settings[Setting::use_skip_indexes_on_data_read_per_task].value);
     /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
     /// part. A read with `FINAL` reads some parts by the pool, but merges others in order.
-    if (!index_build_context || !(settings[Setting::use_skip_indexes_on_data_read_per_task] & mode_bit)
+    if (!index_build_context || !settings[Setting::use_skip_indexes_on_data_read_per_task]
         || settings[Setting::use_indexes_refiner_in_read_pools] || isQueryWithFinal() || output_each_partition_through_separate_port)
         return;
 
@@ -990,8 +993,8 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
     index_build_context->evaluate_skip_indexes_per_task = true;
     /// A granule of an index of `GRANULARITY 1` is one mark, read by one task whatever its size. A coarser granule spans
     /// marks of several tasks, each of which reads it, so a task evaluates the indexes itself only if it reads many such
-    /// granules. The task decides when it starts: the coordinator sets the size of the tasks from the initiator's
-    /// analysis, so no size known here bounds it from below.
+    /// granules. Whether it does is decided per task, when it starts (see `PartEvaluatedPerTask`): the size of the tasks
+    /// is not known here (under parallel replicas the coordinator chooses it).
     index_build_context->min_marks_to_evaluate_skip_indexes_per_task = max_granularity == 1 ? 0 : 8 * max_granularity;
     if (index_build_context->min_marks_to_evaluate_skip_indexes_per_task)
         for (const auto & [part_index, _] : index_build_context->read_ranges)
@@ -1000,6 +1003,8 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
     /// Every task evaluating the indexes over its own ranges needs no ranges of the whole part.
     if (max_granularity == 1)
         index_build_context->needs_analyzed_ranges = false;
+    LOG_DEBUG(log, "Skip indexes are evaluated per read task (tasks of at least {} marks)",
+        index_build_context->min_marks_to_evaluate_skip_indexes_per_task);
 }
 
 Pipe ReadFromMergeTree::readFromPool(
@@ -1037,8 +1042,6 @@ Pipe ReadFromMergeTree::readFromPool(
         all_parts_are_local &= !is_remote;
         all_parts_are_remote &= is_remote;
     }
-
-    setEvaluateSkipIndexesPerTask(index_build_context, /*parallel_replicas=*/ false);
 
     MergeTreeReadPoolPtr pool;
 
