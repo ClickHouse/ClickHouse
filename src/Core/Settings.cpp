@@ -2420,7 +2420,7 @@ Possible values:
         {"26.1", false, true, "Default enable"}, \
         {"25.9", false, false, "New setting"}) \
     DECLARE(UInt64, use_skip_indexes_on_data_read_per_task, 1, R"(
-In reads with parallel replicas, lets the read tasks evaluate the skip indexes applied at data reading time (`use_skip_indexes_on_data_read`) over the marks they read, instead of one thread evaluating them over the whole part while the other threads that read the part wait. Has no effect on reads in order of the sorting key, reads with `FINAL` or with `use_indexes_refiner_in_read_pools`, and queries that prune by top-K, runtime filters or a projection index.
+In reads with parallel replicas, lets the read tasks evaluate the skip indexes applied at data reading time (`use_skip_indexes_on_data_read`) over the marks they read, instead of one thread evaluating them over the whole part while the other threads that read the part wait. Has no effect on reads with `FINAL` or with `use_indexes_refiner_in_read_pools`, and queries that prune by top-K, runtime filters or a projection index.
 
 Possible values:
 

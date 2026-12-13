@@ -58,10 +58,10 @@ SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle'
 SETTINGS use_indexes_refiner_in_read_pools = 0;
 SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0, parallel_replicas_mark_segment_size = 128, max_threads = 2;
--- A read in order evaluates the indexes per part: only its result is checked.
+-- A read in order evaluates the indexes per task too.
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100)
-SETTINGS use_indexes_refiner_in_read_pools = 0;
+SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_order';
 
 SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
@@ -72,14 +72,14 @@ WITH (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND
 SELECT
     i.log_comment,
     i.log_comment = '06138_parts' OR sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks,
-    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment = '06138_tasks', marks, 0)
+    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment = '06138_parts', 0, marks)
 FROM system.query_log AS q
 INNER JOIN
 (
     SELECT query_id, log_comment
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-        AND log_comment IN ('06138_tasks', '06138_parts')
+        AND log_comment IN ('06138_tasks', '06138_parts', '06138_in_order')
 ) AS i ON q.initial_query_id = i.query_id
 WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
 GROUP BY i.log_comment
