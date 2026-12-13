@@ -143,6 +143,7 @@ public:
     static std::pair<MarkRanges, RangesInDataPartReadHints> filterMarksUsingIndex(
         MergeTreeIndexPtr index_helper,
         MergeTreeIndexConditionPtr condition,
+        const IndexReadTask * index_read_task,
         const KeyCondition * key_condition_rpn_template,
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const MarkRanges & ranges,
@@ -153,6 +154,7 @@ public:
         VectorSimilarityIndexCache * vector_similarity_index_cache,
         bool use_skip_indexes_for_disjunctions,
         PartialDisjunctionResult & partial_disjunction_result,
+        const QueryStatusPtr & query_status,
         LoggerPtr log);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
@@ -319,6 +321,7 @@ public:
         const SelectQueryInfo & query_info;
         const ContextPtr & context;
         const ReadFromMergeTree::Indexes & indexes;
+        const IndexReadTasks & index_read_tasks;
         const std::optional<TopKFilterInfo> & top_k_filter_info;
         const MergeTreeReaderSettings & reader_settings;
         LoggerPtr log;
@@ -385,6 +388,8 @@ public:
         bool stop_at_first_match = false;
 
         const UsefulSkipIndexes & skip_indexes;
+        /// The read tasks of the indexes whose virtual columns the query reads, by index name.
+        const IndexReadTasks & index_read_tasks;
         const ConditionTemplate<KeyCondition> * key_condition_rpn_template = nullptr;
         /// The result of `useSkipIndexesForDisjunctions`.
         bool use_skip_indexes_for_disjunctions = false;
@@ -393,6 +398,7 @@ public:
         MarkCache * mark_cache = nullptr;
         UncompressedCache * uncompressed_cache = nullptr;
         VectorSimilarityIndexCache * vector_similarity_index_cache = nullptr;
+        QueryStatusPtr query_status;
     };
 
     /// References into the caller's per-part state.

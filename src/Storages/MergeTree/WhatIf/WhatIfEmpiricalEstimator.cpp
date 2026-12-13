@@ -66,7 +66,9 @@ MarkRanges skipIndexWindowsOverlapping(const MarkRanges & baseline, size_t granu
 
 size_t windowsInRange(const MarkRange & range, size_t granularity)
 {
-    return (range.end - range.begin + granularity - 1) / granularity;
+    /// no sum with the granularity, which wraps when it is close to the maximum of size_t
+    const size_t marks = range.getNumberOfMarks();
+    return marks / granularity + (marks % granularity != 0);
 }
 
 size_t countWindows(const MarkRanges & windows, size_t granularity)

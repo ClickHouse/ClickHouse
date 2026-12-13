@@ -42,11 +42,7 @@ public:
 
     /// The alias holds no metadata of its own, so the answer is the target's. Without this a
     /// unique-key table read through an alias would look unconstrained to the planner.
-    bool hasUniqueKey() const override
-    {
-        auto target = tryGetTargetTable();
-        return target && target->hasUniqueKey();
-    }
+    bool hasUniqueKey() const override;
 
     /// Get the target storage this alias points to
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
@@ -138,7 +134,12 @@ public:
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override { getTargetTable()->checkMutationIsPossible(commands, settings); }
 
-    void checkInsertIsAllowed(ContextPtr local_context) const override { getTargetTable()->checkInsertIsAllowed(local_context); }
+    /// `write` checks the grant on the target table. With asynchronous inserts, the sink is created in a background flush,
+    /// so the check is repeated here, before the data is queued.
+    void checkInsertIsAllowed(ContextPtr local_context) const override
+    {
+        getTargetTable(TargetAccess{local_context, AccessType::INSERT})->checkInsertIsAllowed(local_context);
+    }
 
     /// Mutate target table
     void mutate(
@@ -147,6 +148,8 @@ public:
 
     /// Lightweight update on target table
     QueryPipeline updateLightweight(const MutationCommands & commands, ContextPtr local_context) override;
+
+    void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr local_context) override;
 
     CancellationCode killMutation(const String & mutation_id) override;
     void waitForMutation(const String & mutation_id, bool wait_for_another_mutation) override;
@@ -174,6 +177,7 @@ public:
     bool supportsFinal() const override { return getTargetTable()->supportsFinal(); }
     bool supportsSubcolumns() const override { return getTargetTable()->supportsSubcolumns(); }
     bool supportsColumnsWithDynamicStructure() const override { return getTargetTable()->supportsColumnsWithDynamicStructure(); }
+    bool supportsQuantizedCodec() const override { return getTargetTable()->supportsQuantizedCodec(); }
     bool supportsPrewhere() const override { return getTargetTable()->supportsPrewhere(); }
     std::optional<NameSet> supportedPrewhereColumns() const override { return getTargetTable()->supportedPrewhereColumns(); }
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return getTargetTable()->supportedPrewhereColumnsIncludeSubcolumns(); }
