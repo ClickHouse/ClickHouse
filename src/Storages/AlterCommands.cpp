@@ -1397,12 +1397,11 @@ void AlterCommand::apply(
             else
                 renameColumnInStoredExpression(expression, data);
         };
+        renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay);
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
             {
-                if (column_to_modify.default_desc.expression)
-                    rename_in(column_to_modify.default_desc.expression, rename_data);
                 if (column_to_modify.ttl)
                     rename_in(column_to_modify.ttl, rename_data);
             });

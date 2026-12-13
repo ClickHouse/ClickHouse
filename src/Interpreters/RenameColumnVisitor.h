@@ -45,10 +45,15 @@ using RenameColumnVisitor = InDepthNodeVisitor<RenameColumnMatcher, true>;
 /// replicas of a table and the other versions store, so it stays as it is. But inside a lambda a name can be the argument
 /// of the lambda: a rename of the column `c` to `x` makes `x -> x + x` out of `x -> x + c`, where the column has become
 /// the argument. This function throws an exception if a name of the expression refers to another argument of a lambda
-/// after the rename than before it, or to an argument instead of the column, or the other way around.
+/// after the rename than before it, or to an argument instead of the column, or the other way around. It also throws if
+/// the rename changes a name inside a subquery, or an expression with an alias with the old or the new name of the column:
+/// `(a AS x) + x` out of `(a AS x) + c`, where the column has become the alias.
 ///
 /// It is for the query that decides whether the rename is allowed. A query that runs again a DDL that its initiator has
 /// committed (`isSecondaryDDLReplay`) has to make what the initiator has made, and the visitor is what it uses.
 void renameColumnInStoredExpression(ASTPtr & ast, RenameColumnData & data);
+
+/// The same for the defaults of all columns, which share their aliases. Without `check` it only renames.
+void renameColumnInColumnDefaults(ColumnsDescription & columns, RenameColumnData & data, bool check);
 
 }
