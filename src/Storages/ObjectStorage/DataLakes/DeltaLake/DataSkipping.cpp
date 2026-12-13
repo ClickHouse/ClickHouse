@@ -27,6 +27,7 @@
 #endif
 
 #include <cmath>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace DeltaLake
@@ -426,12 +427,20 @@ DataSkipper::DataSkipper(
             candidates.push_back(Candidate{.leaf = std::move(leaf), .is_partition_column = false});
     }
 
+    /// A top-level column with a dot in its name (`a.b`) and a field of a struct (`a` -> `b`), or two such fields
+    /// inside structs, can have the same name of the subcolumn. The filter cannot tell which of them it refers to,
+    /// so such columns are not used: binding the condition to the statistics of the wrong one would skip the files
+    /// with matching rows.
+    std::unordered_map<std::string_view, size_t> name_counts;
+    for (const auto & candidate : candidates)
+        ++name_counts[candidate.leaf.name];
+
     const DB::ActionsDAGWithInversionPushDown inverted_dag(filter.getOutputs().front(), context, /* boolean_context */ true);
 
     DB::NamesAndTypesList joint_key;
     for (auto & [leaf, is_partition_column] : candidates)
     {
-        if (!filter_columns.contains(leaf.name))
+        if (!filter_columns.contains(leaf.name) || name_counts[leaf.name] > 1)
             continue;
 
         const auto type = DB::removeNullable(leaf.type);
