@@ -322,8 +322,26 @@ bool declaredTypeMatchesInferred(const DataTypePtr & declared, const DataTypePtr
     return declared_core->equals(*inferred_core);
 }
 
-/// The columns a user declared (in CREATE TABLE) or requested must match the BigQuery schema.
-void checkColumnMatchesSchema(const NameAndTypePair & column, const BigQueryFields & fields)
+/// A column a user declared (in CREATE TABLE) or requested must have the type its BigQuery field maps to.
+///
+/// The values of a field are encoded and decoded by the type of the field (see `insertBigQueryValue` and
+/// `bigQueryJSONValue`), which take the column for a column of the mapped type without checking it. So
+/// `field` must be the very field whose values are read into the column or written from it, and every
+/// place that pairs a column with a field must pass that pair here first.
+void checkColumnMatchesField(const NameAndTypePair & column, const BigQueryField & field)
+{
+    /// Accept the exact inferred type, or one that differs only by a Nullable dropped directly around a
+    /// RECORD's Tuple (see declaredTypeMatchesInferred) - e.g. a plain `Tuple` for an inferred `Nullable(Tuple)`.
+    if (!declaredTypeMatchesInferred(column.type, field.data_type))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Column '{}' is declared as {}, but the BigQuery table schema maps it to {}. "
+            "Declare the column with the exact type (conversions can be done in the query)",
+            column.name, column.type->getName(), field.data_type->getName());
+}
+
+/// The field of the BigQuery schema that a declared or requested column refers to, checked to match the column.
+const BigQueryField & getFieldOfColumn(const NameAndTypePair & column, const BigQueryFields & fields)
 {
     const auto * field = findBigQueryField(fields, column.name);
     if (!field)
@@ -333,14 +351,8 @@ void checkColumnMatchesSchema(const NameAndTypePair & column, const BigQueryFiel
             column.name,
             fmt::join(std::ranges::views::transform(fields, [](const auto & f) { return f.name; }), ", "));
 
-    /// Accept the exact inferred type, or one that differs only by a Nullable dropped directly around a
-    /// RECORD's Tuple (see declaredTypeMatchesInferred) - e.g. a plain `Tuple` for an inferred `Nullable(Tuple)`.
-    if (!declaredTypeMatchesInferred(column.type, field->data_type))
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Column '{}' is declared as {}, but the BigQuery table schema maps it to {}. "
-            "Declare the column with the exact type (conversions can be done in the query)",
-            column.name, column.type->getName(), field->data_type->getName());
+    checkColumnMatchesField(column, *field);
+    return *field;
 }
 
 /// A column that maps to a BigQuery RANGE is read-only: `tabledata.insertAll` expects a `RANGE<T>`
@@ -504,8 +516,7 @@ void StorageBigQuery::read(
     selected.reserve(column_names.size());
     for (const auto & name : column_names)
     {
-        checkColumnMatchesSchema(columns.getPhysical(name), analyzed_fields);
-        const auto & analyzed_field = *findBigQueryField(analyzed_fields, name);
+        const auto & analyzed_field = getFieldOfColumn(columns.getPhysical(name), analyzed_fields);
         const auto * field = findBigQueryField(current_fields, name);
         if (!field || !bigQueryFieldsIdentical(*field, analyzed_field))
             throw Exception(
@@ -570,14 +581,16 @@ Pipe StorageBigQuery::read(
         if (!requested.contains(field.name))
             continue;
         auto column = columns.getPhysical(field.name);
-        checkColumnMatchesSchema(column, all_fields);
+        /// The cell at this position of every row is decoded as a value of `field` into the column, so the
+        /// column is checked against this field itself, not against a field found by the name of the column.
+        checkColumnMatchesField(column, field);
         sample.insert(ColumnWithTypeAndName(column.type->createColumn(), column.type, column.name));
         selected.push_back(field);
     }
 
     for (const auto & name : column_names)
         if (!sample.has(name))
-            checkColumnMatchesSchema(columns.getPhysical(name), all_fields);    /// throws with a proper message
+            getFieldOfColumn(columns.getPhysical(name), all_fields);    /// throws with a proper message
 
     /// Build the explicit list of requested columns to send as `selectedFields` (see below for why the
     /// read is always pinned to this list).
@@ -726,13 +739,12 @@ SinkToStoragePtr StorageBigQuery::write(
     for (const auto & column : sample_block)
     {
         /// The declared column must match the *live* remote type, not just the analyzed one.
-        checkColumnMatchesSchema(NameAndTypePair{column.name, column.type}, current_fields);
+        const auto & field = getFieldOfColumn(NameAndTypePair{column.name, column.type}, current_fields);
 
         /// As on the read side, the analyzed and the live field are compared as BigQuery schema nodes
         /// (recursively, including the RECORD children), because `bigQueryJSONValue` encodes a value from
         /// that metadata: a `STRUCT<name STRING>` that became a `STRUCT<name BYTES>` keeps mapping to the
         /// same `Tuple(name String)` while the child would now be base64-encoded on the wire.
-        const auto & field = *findBigQueryField(current_fields, column.name);
         const auto * analyzed_field = findBigQueryField(analyzed_fields, column.name);
         if (!analyzed_field || !bigQueryFieldsIdentical(*analyzed_field, field))
             throw Exception(
