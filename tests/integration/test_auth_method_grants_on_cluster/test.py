@@ -141,10 +141,12 @@ def set_dictionaries_use_sql_security(value):
 def create_user_u3(node):
     node.query(
         "CREATE USER u3 IDENTIFIED WITH plaintext_password BY 'full', "
-        "plaintext_password BY 'token' GRANTS (CREATE DICTIONARY ON d3.*, dictGet ON d3.*, CLUSTER ON *.*, READ ON DISK)"
+        "plaintext_password BY 'token' GRANTS (CREATE DICTIONARY ON d3.*, dictGet ON d3.*, CLUSTER ON *.*, READ ON DISK, "
+        "CREATE NAMED COLLECTION ON *, DROP NAMED COLLECTION ON *, NAMED COLLECTION ON *)"
     )
     node.query("GRANT CREATE DICTIONARY, dictGet, SELECT ON d3.* TO u3")
     node.query("GRANT CLUSTER ON *.*, READ ON DISK TO u3")
+    node.query("GRANT CREATE NAMED COLLECTION, DROP NAMED COLLECTION, NAMED COLLECTION ON * TO u3")
 
 
 def test_dictionary_on_cluster_of_limited_session_needs_set_definer(started_cluster):
@@ -153,6 +155,8 @@ def test_dictionary_on_cluster_of_limited_session_needs_set_definer(started_clus
     # without the clause whose source it finds local.
     backup = f"Disk('backups', 'd3_dict_{uuid.uuid4().hex}')"
     backup_remote = f"Disk('backups', 'd3_dict_remote_{uuid.uuid4().hex}')"
+    backup_nc = f"Disk('backups', 'd3_nc_{uuid.uuid4().hex}')"
+    create_nc = "CREATE DICTIONARY d3.{} (id UInt64, v String) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME {})) LAYOUT(FLAT()) LIFETIME(0)"
     restore = "RESTORE DICTIONARY d3.dict AS d3.{} ON CLUSTER node3_cluster FROM " + backup
     # The source is another server for `node3` and this server for `node4`.
     create_remote = (
@@ -175,6 +179,16 @@ def test_dictionary_on_cluster_of_limited_session_needs_set_definer(started_clus
         node3.query(create_remote.format("dict_remote", ""))
         assert "SQL SECURITY" not in node3.query("SHOW CREATE DICTIONARY d3.dict_remote")
         node3.query(f"BACKUP DICTIONARY d3.dict_remote TO {backup_remote}")
+        node3.query("CREATE NAMED COLLECTION nc3_local AS host = 'localhost', port = 9000, db = 'd3', table = 'secret'")
+        node3.query("CREATE NAMED COLLECTION nc3_remote AS host = 'node4', port = 9000, db = 'd3', table = 'secret'")
+        node3.query(create_nc.format("dict_ncl", "nc3_local"))
+        node3.query(create_nc.format("dict_ncr", "nc3_remote"))
+        node3.query(f"BACKUP TABLE system.named_collections, DICTIONARY d3.dict_ncl, DICTIONARY d3.dict_ncr TO {backup_nc}")
+        node3.query("DROP DICTIONARY d3.dict_ncl SYNC")
+        node3.query("DROP DICTIONARY d3.dict_ncr SYNC")
+        # Now `nc3_remote` exists only in the backup, and `nc3_local` names credentials only on the server.
+        node3.query("DROP NAMED COLLECTION nc3_remote")
+        node3.query("ALTER NAMED COLLECTION nc3_local SET user = 'default', password = ''")
         set_dictionaries_use_sql_security(True)
 
         create_user_u3(node3)
@@ -209,6 +223,26 @@ def test_dictionary_on_cluster_of_limited_session_needs_set_definer(started_clus
         assert "SET DEFINER" in error
         assert node3.query("EXISTS DICTIONARY d3.dict_local_token") == "0\n"
 
+        # `RESTORE` replaces `nc3_local` with the copy in the backup, which names no credentials, before the hosts create the
+        # dictionary, so the initiator does not read the collection.
+        error = node3.query_and_get_error(
+            f"RESTORE TABLE system.named_collections, DICTIONARY d3.dict_ncl AS d3.dict_ncl_token ON CLUSTER node3_cluster "
+            f"FROM {backup_nc} SETTINGS create_named_collection = 'replace'",
+            user="u3",
+            password="token",
+            settings=settings,
+        )
+        assert "SET DEFINER" in error
+        assert node3.query("EXISTS DICTIONARY d3.dict_ncl_token") == "0\n"
+
+        # A local `RESTORE` checks a dictionary where it creates it, after it restored `nc3_remote`.
+        node3.query(
+            f"RESTORE TABLE system.named_collections, DICTIONARY d3.dict_ncr AS d3.dict_ncr_local FROM {backup_nc}",
+            user="u3",
+            password="token",
+        )
+        assert "SQL SECURITY" not in node3.query("SHOW CREATE DICTIONARY d3.dict_ncr_local")
+
         # `node4` finds the source local and would make `u3` the definer of a dictionary created by the limited session.
         error = node3.query_and_get_error(create_on_cluster, user="u3", password="token", settings=settings)
         assert "SET DEFINER" in error
@@ -233,6 +267,10 @@ def test_dictionary_on_cluster_of_limited_session_needs_set_definer(started_clus
         node3.query("DROP DICTIONARY IF EXISTS d3.dict_token SYNC")
         node3.query("DROP DICTIONARY IF EXISTS d3.dict_remote_local SYNC")
         node3.query("DROP DICTIONARY IF EXISTS d3.dict_local_token SYNC")
+        for name in ["dict_ncl", "dict_ncr", "dict_ncl_token", "dict_ncr_local"]:
+            node3.query(f"DROP DICTIONARY IF EXISTS d3.{name} SYNC")
+        node3.query("DROP NAMED COLLECTION IF EXISTS nc3_local")
+        node3.query("DROP NAMED COLLECTION IF EXISTS nc3_remote")
         for node in [node3, node4]:
             node.query("DROP DICTIONARY IF EXISTS d3.dict_c SYNC")
             node.query("DROP DICTIONARY IF EXISTS d3.dict_remote_token SYNC")

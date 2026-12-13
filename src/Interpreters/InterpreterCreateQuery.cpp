@@ -2084,15 +2084,15 @@ namespace
     }
 
     /// Whether `prepareSQLSecurityOfDictionary` writes `DEFINER = CURRENT_USER SQL SECURITY DEFINER` into a dictionary without the
-    /// clause: on this host, or with `on_any_host` on some host, as each host decides for itself whether the source is local.
+    /// clause: on this host, or with `on_any_host` possibly on some host, which decides by its own named collections.
     bool dictionaryGetsDefaultSQLSecurity(
         const ASTCreateQuery & create, const ContextPtr & context, const String & database_name, bool on_any_host = false)
     {
         if (!isClickHouseDictionarySourceWithoutCredentials(create) || !context->getUserID()
             || !context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
             return false;
-        const auto endpoint = getClickHouseDictionarySourceEndpoint(create, context, database_name);
-        return on_any_host ? !endpoint.has_credentials : endpoint.readsFromThisServerWithoutCredentials();
+        return on_any_host
+            || getClickHouseDictionarySourceEndpoint(create, context, database_name).readsFromThisServerWithoutCredentials();
     }
 
     /// The SQL security of a dictionary says who runs the queries of its `ClickHouse` source when the source is
@@ -4939,12 +4939,12 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(
 
     /// The same defaults as `execute` and `processSQLSecurityOption` apply where the view is created.
     const auto * sql_security = create.sql_security ? &create.sql_security->as<const ASTSQLSecurity &>() : nullptr;
-    /// Where the hosts create it as the user, a dictionary without the clause gets `DEFINER = CURRENT_USER` on each host that
-    /// finds the source local, which only a session limited by `GRANTS` needs `SET DEFINER` for. With `on_any_host` the initiator
-    /// cannot tell which.
-    const bool dictionary_gets_default = !sql_security && create.is_dictionary && !created_without_user
+    /// Where the hosts of `ON CLUSTER` create it as the user, a dictionary without the clause gets `DEFINER = CURRENT_USER` on each
+    /// host that finds its source local, which only a session limited by `GRANTS` needs `SET DEFINER` for. Elsewhere the creation
+    /// checks it, after `RESTORE` restored the named collections.
+    const bool dictionary_gets_default = on_any_host && !sql_security && create.is_dictionary && !created_without_user
         && context_->getAuthenticationGrants()
-        && dictionaryGetsDefaultSQLSecurity(create, context_, create.getDatabase(), on_any_host);
+        && dictionaryGetsDefaultSQLSecurity(create, context_, create.getDatabase(), /* on_any_host= */ true);
     if (!sql_security && !dictionary_gets_default
         && (!create.supportSQLSecurity()
             || (!create.refresh_strategy && context_->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query])))

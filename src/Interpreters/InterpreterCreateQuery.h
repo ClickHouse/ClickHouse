@@ -130,7 +130,8 @@ public:
     /// The grants that the stated `SQL SECURITY` of a view requires, checked where the query is not executed by the user
     /// (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
     /// `created_without_user`: the hosts create the view without a user, as for `RESTORE ... ON CLUSTER`.
-    /// `on_any_host`: the hosts of `ON CLUSTER` create it, each deciding for itself whether the source of a dictionary is local.
+    /// `on_any_host`: the hosts of `ON CLUSTER` create it, each deciding for itself whether the source of a dictionary is local;
+    /// otherwise a dictionary without the clause is checked where it is created.
     static AccessRightsElements getSQLSecurityAccess(
         const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false, bool on_any_host = true);
 
