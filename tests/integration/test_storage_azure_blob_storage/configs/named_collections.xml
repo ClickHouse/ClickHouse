@@ -19,6 +19,10 @@
                 <shard_id>1</shard_id>
             </metadata>
         </azure_conf_metadata>
+        <azure_conf_container>
+            <container>cont</container>
+            <format>CSV</format>
+        </azure_conf_container>
         <azure_conf_bad_metadata>
             <container>cont</container>
             <blob_path>test_bad_metadata.csv</blob_path>

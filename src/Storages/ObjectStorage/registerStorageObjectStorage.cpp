@@ -286,7 +286,7 @@ Since version 26.12, a [named collection](/concepts/features/configuration/serve
 </clickhouse>
 ```
 
-Entries can also be added or overridden in the engine or table function arguments:
+Entries can also be added or overridden in the engine or table function arguments. If the collection already defines `metadata`, any `metadata.*` argument changes a stored key and requires the `SHOW NAMED COLLECTIONS SECRETS` privilege, as overrides of other stored keys do:
 
 ```sql
 INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
