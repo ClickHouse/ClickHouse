@@ -31,6 +31,9 @@ trap '${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS ${TABLE_NAME}"' EXIT
 
 # Keep only a prefix of every granule so that `MergeTreeRangeReader::ReadResult::shrink`
 # rebuilds the `LowCardinality` column through `cloneEmpty` and `insertRangeFrom`.
+# The outer `count` removes the unused aggregate functions of the inner query, so its aggregation
+# is keys-only, and a keys-only aggregation whose index-keyed table could become two-level is done
+# by value. Pin the two-level thresholds, which the CI randomizes.
 CLICKHOUSE_CLIENT_TRACE=$(echo "${CLICKHOUSE_CLIENT}" | sed "s/--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}/--send_logs_level=trace/g")
 ${CLICKHOUSE_CLIENT_TRACE} --query_id="05045_${CLICKHOUSE_DATABASE}" -q "
     SELECT count()
@@ -44,5 +47,7 @@ ${CLICKHOUSE_CLIENT_TRACE} --query_id="05045_${CLICKHOUSE_DATABASE}" -q "
     SETTINGS
         max_threads = 1,
         max_block_size = 256,
-        optimize_read_in_order = 0;
+        optimize_read_in_order = 0,
+        group_by_two_level_threshold = 0,
+        group_by_two_level_threshold_bytes = 0;
 " 2>&1 >/dev/null | grep -F -c 'Aggregation method: low_cardinality_single_dictionary'
