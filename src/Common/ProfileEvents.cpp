@@ -487,11 +487,16 @@
     M(ZooKeeperOtherExceptions, "Number of exceptions while working with ZooKeeper other than ZooKeeperUserExceptions and ZooKeeperHardwareExceptions.", ValueType::Number) \
     M(ZooKeeperWaitMicroseconds, "Number of microseconds spent waiting for responses from ZooKeeper after creating a request, summed across all the requesting threads.", ValueType::Microseconds) \
     M(ZooKeeperBytesSent, "Number of bytes send over network while communicating with ZooKeeper.", ValueType::Bytes) \
+    M(ZooKeeperCoalescedRequests, "Number of ZooKeeper requests that were sent with the same flush of the socket as an earlier request, on a connection with pipelined requests.", ValueType::Number) \
     M(ZooKeeperBytesReceived, "Number of bytes received over network while communicating with ZooKeeper.", ValueType::Bytes) \
     \
     M(DistributedConnectionTries, "Total count of distributed connection attempts.", ValueType::Number) \
     M(DistributedConnectionUsable, "Total count of successful distributed connections to a usable server (with required table, but maybe stale).", ValueType::Number) \
     M(DistributedConnectionFailTry, "Total count when distributed connection fails with retry.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesRemoved, "Number of temporary files of distributed queries that were removed.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesRemovedByQuery, "Number of temporary files of distributed queries that a query removed itself, because the background removal was off or had too many files to remove.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesRemoveFailed, "Number of temporary files of distributed queries that could not be removed.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesNotRemovedAtShutdown, "Number of temporary files of distributed queries that waited for removal when the server stopped.", ValueType::Number) \
     M(DistributedConnectionMissingTable, "Number of times we rejected a replica from a distributed query, because it did not contain a table needed for the query.", ValueType::Number) \
     M(ParallelReplicasExcludedReplicaWithChangedTableSchema, "Number of times a replica of plan-based parallel replicas was excluded from a query, because its table had a different schema from the one in the shipped plan.", ValueType::Number) \
     M(DistributedConnectionStaleReplica, "Number of times we rejected a replica from a distributed query, because some table needed for a query had replication lag higher than the configured threshold.", ValueType::Number) \
@@ -533,6 +538,8 @@
     M(GPUAggregationRows, "Number of rows aggregated on a GPU by the experimental GPU aggregation.", ValueType::Number) \
     M(GPUAggregationBatches, "Number of batches of rows sent to a GPU by the experimental GPU aggregation. One batch is one transfer and one reduction or grouping.", ValueType::Number) \
     M(GPUAggregationMicroseconds, "Total time spent transferring batches of rows to a GPU and aggregating them there.", ValueType::Microseconds) \
+    M(GPUDecompressionBytes, "Compressed bytes sent to a GPU to be expanded there by the experimental GPU aggregation.", ValueType::Bytes) \
+    M(GPUDecompressionHostBytes, "Bytes the host expanded for the experimental GPU aggregation, of blocks of a codec the GPU does not expand, as a part written before an `ALTER` of the codec of a column holds.", ValueType::Bytes) \
     M(ExternalJoinWritePart, "Number of times a temporary file was written to disk for JOIN in external memory.", ValueType::Number) \
     M(ExternalJoinMerge, "Number of times temporary files were merged for JOIN in external memory.", ValueType::Number) \
     M(ExternalJoinCompressedBytes, "Number of compressed bytes written for JOIN in external memory.", ValueType::Bytes) \
@@ -570,6 +577,7 @@
     M(IcebergVersionHintUsed, "Number of times version-hint.text has been used.", ValueType::Number) \
     M(IcebergMinMaxIndexPrunedFiles, "Number of skipped files by using MinMax index in Iceberg", ValueType::Number) \
     M(IcebergRuntimeFilterPrunedFiles, "Number of Iceberg data files skipped because their manifest bounds cannot contain a key of a JOIN runtime filter", ValueType::Number) \
+    M(IcebergTopKPrunedFiles, "Number of Iceberg data files of an ORDER BY ... LIMIT read skipped without being opened, because their manifest bound of the sort column was beyond the top-K threshold", ValueType::Number) \
     M(JoinBuildTableRowCount, "Total number of rows in the build table for a JOIN operation.", ValueType::Number) \
     M(JoinProbeTableRowCount, "Total number of rows in the probe table for a JOIN operation.", ValueType::Number) \
     M(JoinResultRowCount, "Total number of rows in the result of a JOIN operation.", ValueType::Number) \
@@ -670,6 +678,8 @@
     M(GatheredColumns, "Number of columns gathered during the vertical stage of merges.", ValueType::Number) \
     M(MergedProjections, "Number of projections merged (not rebuilt) during MergeTree merges.", ValueType::Number) \
     M(RebuiltProjections, "Number of projections rebuilt from scratch during MergeTree merges.", ValueType::Number) \
+    M(MergedTextIndexes, "Number of text indexes merged (not rebuilt) during MergeTree merges.", ValueType::Number) \
+    M(RebuiltTextIndexes, "Number of text indexes rebuilt from scratch during MergeTree merges.", ValueType::Number) \
     M(MergedUncompressedBytes, "Uncompressed bytes (for columns as they stored in memory) that was read for background merges. This is the number before merge.", ValueType::Bytes) \
     M(MergeWrittenRows, "Number of rows written during the merge.", ValueType::Number) \
     M(MergeTotalMilliseconds, "Total time spent for background merges", ValueType::Milliseconds) \
@@ -1267,7 +1277,6 @@ The server successfully detected this situation and will download merged part fr
     M(AggregationTopKKeysEvicted, "How many grouping keys were evicted from the bounded top-K heap during aggregation (see `enable_group_by_top_k_optimization`).", ValueType::Number) \
     M(AggregationTopKKeysPruned, "How many evicted grouping keys were also erased from the intermediate hash table, with their aggregate states destroyed (see `enable_group_by_top_k_optimization`). Lower than `AggregationTopKKeysEvicted` when the aggregation method cannot erase keys, or when only a prefix of the key is ranked: the heap then still skips rows, but the hash table keeps every admitted group.", ValueType::Number) \
     M(AggregationTopKHeapsFrozen, "How many top-K aggregation heaps were frozen, falling back to regular aggregation. Either the heap rejected almost nothing within its observation window (e.g. the number of distinct grouping keys does not exceed the LIMIT), or a tie-set at the heap's boundary - which can never be evicted - overgrew it (see `enable_group_by_top_k_optimization`).", ValueType::Number) \
-    M(TopKDynamicFilterInstalled, "Number of reads of `MergeTree` tables whose PREWHERE got the `__topKFilter` of `ORDER BY ... LIMIT` when the query plan was optimized (see `use_top_k_dynamic_filtering`). With parallel replicas, each replica counts the filter it installs in its own read.", ValueType::Number) \
     M(TopKGranulesSkippedByPrimaryKey, "Number of granules skipped while reading because the primary index shows that all their rows lie beyond the running top-K threshold, published by the aggregation (see `enable_group_by_top_k_dynamic_filtering`) or by the sorting (see `use_top_k_dynamic_filtering`).", ValueType::Number) \
     M(DistinctTransformsAbandonedDeduplication, "How many deduplication transforms dropped their hash table and stopped deduplicating because the observed input was almost entirely unique and a consumer downstream deduplicates anyway: the preliminary `DISTINCT` (see `allow_preliminary_distinct_abandoning`) and the per-stream pre-deduplication in front of an `IN`-subquery set fill.", ValueType::Number) \
     M(DistinctTransformsSwitchedToPassThrough, "How many preliminary `DISTINCT` transforms freed their hash table and started passing every row through because query memory exceeded the spill threshold of the operator that follows them, or projected hashing allocations would exceed the remaining threshold budget. Before a `DISTINCT`, the threshold is `max_bytes_before_external_distinct`, and the final `DISTINCT`, which spills to disk, resolves the duplicates instead. Before a set of `IN`, it is the spill threshold of the set (see `max_bytes_before_external_set`), and the set resolves them.", ValueType::Number) \
@@ -1348,6 +1357,7 @@ The server successfully detected this situation and will download merged part fr
     \
     M(KeeperPacketsSent, "Packets sent by keeper server", ValueType::Number) \
     M(KeeperPacketsReceived, "Packets received by keeper server", ValueType::Number) \
+    M(KeeperHandlerBufferedRequests, "Requests that the Keeper connection handler read from a pipelined connection without a poll of the socket in between, because they were already buffered", ValueType::Number) \
     M(KeeperRequestTotal, "Total requests number on keeper server", ValueType::Number) \
     M(KeeperRequestTotalWithSubrequests, "Total requests number on keeper server, counting each subrequest within a multi request", ValueType::Number) \
     M(KeeperLatency, "Keeper latency", ValueType::Milliseconds) \
@@ -1976,6 +1986,7 @@ The server successfully detected this situation and will download merged part fr
     M(ParquetReadMinMaxFromStatistics, "The number of parquet files whose `min` / `max` were computed from column chunk statistics instead of reading the data (see `optimize_min_max_from_files`)", ValueType::Number) \
     M(ParquetReadPages, "The total number of Parquet data pages read", ValueType::Number) \
     M(ParquetPrunedPages, "The total number of pages pruned from parquet data via column index", ValueType::Number) \
+    M(ParquetTopKPrunedPages, "The number of Parquet pages skipped because the column index showed that the `ORDER BY ... LIMIT` sort column values of the page are beyond the top-K threshold (see `use_top_k_dynamic_filtering`). Since version 26.12.", ValueType::Number) \
     M(ParquetColumnChunksPagesLocatedFromHeaders, "Number of Parquet column chunks without an offset index whose pages holding the rows read by lazy materialization were located from their page headers, so that only those pages were read", ValueType::Number) \
     M(ParquetDecodingTasks, "Tasks issued by parquet reader", ValueType::Number) \
     M(ParquetDecodingTaskBatches, "Task groups sent to a thread pool by parquet reader", ValueType::Number) \
@@ -1990,6 +2001,7 @@ The server successfully detected this situation and will download merged part fr
     M(VortexTopKFilterPushdown, "Number of Vortex scans that compare the running threshold of `ORDER BY ... LIMIT`, skipping the zones and rows beyond it", ValueType::Number) \
     M(VortexScanSplits, "Number of splits delivered by Vortex scans", ValueType::Number) \
     M(VortexScanEmptySplits, "Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it", ValueType::Number) \
+    M(VortexScanSkippedBuckets, "Number of buckets (ranges of 65536 rows) of Vortex files that the reader did not read, because the query condition cache knows that they have no row of the condition", ValueType::Number) \
     M(VortexReadRequests, "Number of read requests a Vortex scan issued through the ClickHouse read buffer", ValueType::Number) \
     M(VortexReadBytes, "Number of bytes a Vortex scan read through the ClickHouse read buffer", ValueType::Bytes) \
     M(VortexConvertMicroseconds, "Time spent exporting decoded Vortex splits into ClickHouse chunks", ValueType::Microseconds) \

@@ -97,7 +97,7 @@ bigquery(named_collection[, key = value, ...])
 * BigQuery 将读取拆分为多个流，流的数量最多等于查询的线程数 ([`max_threads`](/zh/reference/settings/session-settings/max-threads#max_threads)) ，这些流会并行读取。流的实际数量由 BigQuery 决定，通常少于请求的数量。
 * 行以 [Arrow](https://arrow.apache.org/) 记录批次的形式传输，并直接解码为列。嵌套数据 (`REPEATED` 和 `RECORD` 字段) 同样以列式形式传输。
 * 仅读取查询用到的列。
-* `WHERE` 中 BigQuery 与 ClickHouse 求值方式相同的条件会下推到 BigQuery，由 BigQuery 仅返回满足这些条件的行，并跳过不含此类行的分区和聚簇块。这类条件指列与常量之间的比较 (`=`、`!=`、`<`、`<=`、`>`、`>=`、`IN`、`NOT IN`、`IS NULL`、`IS NOT NULL`) ，适用于 `INT64`、`FLOAT64`、`BOOL`、`STRING` (不带排序规则) 、`DATE`、`DATETIME`、`TIMESTAMP`、`NUMERIC` 和 `BIGNUMERIC` 类型的列，并可通过 `AND`、`OR` 和 `NOT` 组合。如果列名包含拉丁字母、数字位和下划线以外的字符，则该列上的条件不会被发送。完整的条件仍会由 ClickHouse 求值，因此条件未发送只意味着需要传输更多的行。`EXPLAIN actions = 1` 会将发送的条件显示为 `Row restriction`，通过设置 `bigquery_storage_read_api_filter_push_down` 可禁用条件发送。
+* `WHERE` 中 BigQuery 与 ClickHouse 求值方式相同的条件会下推到 BigQuery，由 BigQuery 仅返回满足这些条件的行，并跳过不含此类行的分区和聚簇块。这类条件指列与常量之间的比较 (`=`、`!=`、`<`、`<=`、`>`、`>=`、`IN`、`NOT IN`、`IS NULL`、`IS NOT NULL`) ，适用于 `INT64`、`FLOAT64`、`BOOL`、`STRING` (不带排序规则) 、`DATE`、`DATETIME` (在具有固定偏移量的时区中声明，例如 `UTC`) 、`TIMESTAMP`、`NUMERIC` 和 `BIGNUMERIC` 类型的列，并可通过 `AND`、`OR` 和 `NOT` 组合。如果列名包含拉丁字母、数字位和下划线以外的字符，则该列上的条件不会被发送。完整的条件仍会由 ClickHouse 求值，因此条件未发送只意味着需要传输更多的行。`EXPLAIN actions = 1` 会将发送的条件显示为 `Row restriction`，通过设置 `bigquery_storage_read_api_filter_push_down` 可禁用条件发送。
 
 ```sql
 SELECT user_id, count() AS c

@@ -63,7 +63,7 @@ struct Step
 
     static Block makeHeader(const String & column_name)
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = DB::make_intrusive<DataTypeUInt64>();
         return Block(
             {ColumnWithTypeAndName(type->createColumn(), type, column_name),
              ColumnWithTypeAndName(type->createColumn(), type, column_name + "2")});
@@ -104,7 +104,7 @@ struct Step
     Step & onNull()
     {
         join_operator.expression.clear();
-        DataTypePtr type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+        DataTypePtr type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeNothing>());
         ColumnConstPtr constant = type->createColumnConstWithDefaultValue(1);
         join_operator.expression.emplace_back(
             &expression_actions.getActionsDAG()->addColumn(std::move(constant), type, "NULL"), expression_actions);

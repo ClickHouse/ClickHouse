@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 #include <string_view>
 
 #include <Columns/ColumnArray.h>
@@ -101,7 +102,7 @@ public:
     /// Rows where null_map[i] != 0 are skipped and emitted as empty strings.
     /// For FixedString, getDataAt returns the value with null-byte padding; trimRight removes it.
     /// For String, trailing zero bytes are valid data and must not be trimmed.
-    MutableColumnPtr stemColumn(const IColumn & col, size_t input_rows_count, const NullMap * null_map = nullptr)
+    MutableColumnPtr stemColumn(const IColumn & col, size_t input_rows_count, std::optional<NullMapView> null_map = std::nullopt)
     {
         /// upper_bound is only an initial estimate: some stemmers lengthen a word (e.g. Turkish maps
         /// the ASCII 'i' to the 2-byte 'ı'), so the loop grows res_data when the output overflows it.
@@ -195,7 +196,7 @@ public:
         if (const auto * nullable_nested = checkAndGetColumn<ColumnNullable>(&array_data))
         {
             auto stemmed_inner = stemmer.stemColumn(
-                nullable_nested->getNestedColumn(), nested_rows, &nullable_nested->getNullMapData());
+                nullable_nested->getNestedColumn(), nested_rows, nullable_nested->getNullMapData());
             stemmed = ColumnNullable::create(std::move(stemmed_inner), nullable_nested->getNullMapColumn().clone());
         }
         else
