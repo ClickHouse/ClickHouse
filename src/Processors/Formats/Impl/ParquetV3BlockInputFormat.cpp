@@ -197,9 +197,9 @@ void ParquetV3BlockInputFormat::prefetch()
         {
             if (!prefetched_count)
             {
-                /// Several footers are read ahead at once, so a small tail; a longer footer takes a second request.
-                size_t footer_read_size = read_options.format.parquet.footer_read_size;
-                prefetched_count = readCount(footer_read_size ? footer_read_size : 64 << 10);
+                /// Several footers are read ahead at once, so the tail is no longer than the longest footer read so far.
+                const size_t max_footer_bytes = getSharedResourcesExt().max_footer_bytes.load(std::memory_order_relaxed);
+                prefetched_count = readCount(read_options.format.parquet.footer_read_size, std::max<size_t>(max_footer_bytes, 64 << 10));
             }
             return;
         }
@@ -239,14 +239,7 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
                     parser_shared_resources->parsing_runner.initThreadPool(
                         getFormatParsingThreadPool().get(), parser_shared_resources->max_parsing_threads, ThreadName::PARQUET_DECODER, CurrentThread::getGroup());
             });
-        parser_shared_resources->initOpaqueOnce([&]
-            {
-                auto ext = std::make_shared<Parquet::SharedResourcesExt>();
-
-                ext->total_memory_low_watermark = format_settings.parquet.memory_low_watermark;
-                ext->total_memory_high_watermark = format_settings.parquet.memory_high_watermark;
-                parser_shared_resources->opaque = ext;
-            });
+        getSharedResourcesExt();
 
         auto new_reader = std::make_unique<Parquet::ReadManager>();
         new_reader->reader.prefetcher.init(in, read_options, parser_shared_resources);
@@ -361,20 +354,41 @@ std::shared_ptr<const Parquet::FileFooter> ParquetV3BlockInputFormat::readFileFo
     return Parquet::Reader::readFileFooter(prefetcher, read_options.format.parquet.footer_read_size);
 }
 
-std::shared_ptr<const Parquet::FileFooter> ParquetV3BlockInputFormat::getFileFooter(Parquet::Prefetcher & prefetcher, size_t footer_read_size) const
+std::shared_ptr<const Parquet::FileFooter> ParquetV3BlockInputFormat::getFileFooter(
+    Parquet::Prefetcher & prefetcher, size_t footer_read_size, size_t max_adaptive_read_size) const
 {
-    auto read_footer = [&] { return Parquet::Reader::readFileFooter(prefetcher, footer_read_size); };
+    auto read_footer = [&] { return Parquet::Reader::readFileFooter(prefetcher, footer_read_size, max_adaptive_read_size); };
     if (auto cache_key = getMetadataCacheKey())
         return metadata_cache->getOrSetMetadata(*cache_key, read_footer).first->footer;
     return read_footer();
 }
 
-std::pair<size_t, size_t> ParquetV3BlockInputFormat::readCount(size_t footer_read_size) const
+Parquet::SharedResourcesExt & ParquetV3BlockInputFormat::getSharedResourcesExt() const
+{
+    parser_shared_resources->initOpaqueOnce([&]
+        {
+            auto ext = std::make_shared<Parquet::SharedResourcesExt>();
+
+            ext->total_memory_low_watermark = format_settings.parquet.memory_low_watermark;
+            ext->total_memory_high_watermark = format_settings.parquet.memory_high_watermark;
+            parser_shared_resources->opaque = ext;
+        });
+    return *static_cast<Parquet::SharedResourcesExt *>(parser_shared_resources->opaque.get());
+}
+
+std::pair<size_t, size_t> ParquetV3BlockInputFormat::readCount(size_t footer_read_size, size_t max_adaptive_read_size) const
 {
     /// Don't init Reader and ReadManager if we only need file metadata.
     Parquet::Prefetcher temp_prefetcher;
     temp_prefetcher.init(in, read_options, parser_shared_resources);
-    auto footer = getFileFooter(temp_prefetcher, footer_read_size);
+    auto footer = getFileFooter(temp_prefetcher, footer_read_size, max_adaptive_read_size);
+
+    auto & max_footer_bytes = getSharedResourcesExt().max_footer_bytes;
+    const size_t footer_bytes = footer->serialized.size() + 8;
+    size_t seen = max_footer_bytes.load(std::memory_order_relaxed);
+    while (seen < footer_bytes && !max_footer_bytes.compare_exchange_weak(seen, footer_bytes, std::memory_order_relaxed))
+    {
+    }
 
     size_t num_rows = size_t(footer->metadata.num_rows);
     size_t first_row = 0;

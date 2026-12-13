@@ -163,9 +163,11 @@ private:
     std::optional<ParquetMetadataCacheKey> getMetadataCacheKey() const;
     std::shared_ptr<const Parquet::FileFooter> readFileFooter(Parquet::Prefetcher & prefetcher) const;
     /// For count(), which needs no column chunks.
-    std::shared_ptr<const Parquet::FileFooter> getFileFooter(Parquet::Prefetcher & prefetcher, size_t footer_read_size) const;
+    std::shared_ptr<const Parquet::FileFooter> getFileFooter(Parquet::Prefetcher & prefetcher, size_t footer_read_size, size_t max_adaptive_read_size) const;
     /// For count(): the number of rows to report and the number of the first of them.
-    std::pair<size_t, size_t> readCount(size_t footer_read_size) const;
+    std::pair<size_t, size_t> readCount(size_t footer_read_size, size_t max_adaptive_read_size = 0) const;
+    /// Initializes `parser_shared_resources->opaque` if no reader has.
+    Parquet::SharedResourcesExt & getSharedResourcesExt() const;
 
     /// Only a cell found in the cache keeps statistics: counting them moves the cell, which only a hit may do.
     ParquetMetadataCache::MappedPtr metadata_cache_cell;
