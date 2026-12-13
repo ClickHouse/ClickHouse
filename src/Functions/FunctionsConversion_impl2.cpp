@@ -37,6 +37,7 @@ template class FunctionConvertFromString<DataTypeDecimal<Decimal512>, NameToDeci
 template class FunctionConvertFromString<DataTypeUUID, NameToUUIDOrNull, ConvertFromStringExceptionMode::Null>;
 template class FunctionConvertFromString<DataTypeIPv4, NameToIPv4OrNull, ConvertFromStringExceptionMode::Null>;
 template class FunctionConvertFromString<DataTypeIPv6, NameToIPv6OrNull, ConvertFromStringExceptionMode::Null>;
+template class FunctionConvertFromString<DataTypeMacAddress, NameToMacAddressOrNull, ConvertFromStringExceptionMode::Null>;
 
 }
 

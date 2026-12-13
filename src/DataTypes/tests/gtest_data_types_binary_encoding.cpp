@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
+#include <DataTypes/DataTypeMacAddress.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeDynamic.h>
@@ -117,6 +118,7 @@ GTEST_TEST(DataTypesBinaryEncoding, EncodeAndDecode)
     check(DataTypeFactory::instance().get("Map(String, Map(String, Map(String, UInt32)))"));
     check(make_intrusive<DataTypeIPv4>());
     check(make_intrusive<DataTypeIPv6>());
+    check(make_intrusive<DataTypeMacAddress>());
     check(DataTypeFactory::instance().get("Variant(String, UInt32, Date32)"));
     check(make_intrusive<DataTypeDynamic>());
     check(make_intrusive<DataTypeDynamic>(10));

@@ -785,6 +785,9 @@ buildField(
             case TypeIndex::IPv4:
                 make_int(32, false);
                 break;
+            case TypeIndex::MacAddress:
+                make_int(64, false);
+                break;
             case TypeIndex::UUID:
             case TypeIndex::IPv6:
             case TypeIndex::Int128:
@@ -1211,6 +1214,7 @@ DataTypePtr writerTypeOfUnionChild(const DataTypePtr & inferred, const String & 
         || (width == 32 && (name == "Int256" || name == "UInt256"))
         || (width == 64 && (name == "Int512" || name == "UInt512"))
         || (which.isUInt32() && (name == "IPv4" || name == "DateTime"))
+        || (which.isUInt64() && name == "MacAddress")
         || (which.isUInt16() && name == "Date");
     return stored_as ? DataTypeFactory::instance().get(name) : nullptr;
 }
