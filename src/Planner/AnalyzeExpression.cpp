@@ -267,7 +267,8 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     const NamesAndTypesList & available_columns,
     const ContextPtr & context,
     bool build_subquery_sets,
-    const std::optional<Names> & identifier_typo_hint_columns = {})
+    const std::optional<Names> & identifier_typo_hint_columns = {},
+    bool keep_functions_apart_from_input_columns = false)
 {
     /// Ensure the AST is an expression list, because QueryNode projection expects a ListNode.
     ASTPtr expr_list_ast = expression_ast;
@@ -451,7 +452,8 @@ static CoreAnalysisResult buildExpressionCoreDAG(
         {},
         planner_context,
         empty_correlated_columns_set,
-        false /* use_column_identifier_as_action_node_name */);
+        /*use_column_identifier_as_action_node_name=*/false,
+        keep_functions_apart_from_input_columns ? makeIsStorageColumnName(fake_table_expression) : IsInputColumnName{});
     /// The actions would expect the result of a correlated subquery as an input, which the block
     /// they are executed on does not have.
     correlated_subtrees.assertEmpty("in standalone expressions");
@@ -765,9 +767,12 @@ ActionsDAG analyzeExpressionToActionsDAG(
     bool add_aliases,
     bool project_result,
     bool build_subquery_sets,
-    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets)
+    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets,
+    bool keep_functions_apart_from_input_columns)
 {
-    auto core = buildExpressionCoreDAG(expression_ast, available_columns, context, build_subquery_sets);
+    auto core = buildExpressionCoreDAG(
+        expression_ast, available_columns, context, build_subquery_sets, /*identifier_typo_hint_columns=*/{},
+        keep_functions_apart_from_input_columns);
     if (unbuilt_subquery_sets)
         *unbuilt_subquery_sets = std::move(core.unbuilt_subquery_sets);
     auto & actions = core.actions;

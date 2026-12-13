@@ -22,6 +22,8 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnConst.h>
@@ -111,15 +113,46 @@ bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
     return false;
 }
 
+NameSet collectLambdaArgumentNames(const QueryTreeNodePtr & expression_node)
+{
+    NameSet result;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process{expression_node.get()};
+
+    while (!nodes_to_process.empty())
+    {
+        const auto * node = nodes_to_process.back();
+        nodes_to_process.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (const auto * lambda_node = node->as<LambdaNode>())
+        {
+            const auto & argument_names = lambda_node->getArguments().getNames();
+            result.insert(argument_names.begin(), argument_names.end());
+        }
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_process.push_back(child.get());
+    }
+
+    return result;
+}
+
 class ActionNodeNameHelper
 {
 public:
     ActionNodeNameHelper(QueryTreeNodeToName & node_to_name_,
         const PlannerContext & planner_context_,
-        bool use_column_identifier_as_action_node_name_)
+        bool use_column_identifier_as_action_node_name_,
+        IsInputColumnName is_input_column_name_ = {},
+        NameSet all_lambda_argument_names_ = {})
         : node_to_name(node_to_name_)
         , planner_context(planner_context_)
         , use_column_identifier_as_action_node_name(use_column_identifier_as_action_node_name_)
+        , is_input_column_name(std::move(is_input_column_name_))
+        , all_lambda_argument_names(std::move(all_lambda_argument_names_))
     {
     }
 
@@ -385,7 +418,7 @@ public:
                     buffer << ')';
                 }
 
-                result = buffer.str();
+                result = nameApartFromInputColumns(buffer.str());
                 break;
             }
             case QueryTreeNodeType::LAMBDA:
@@ -442,6 +475,22 @@ public:
 
         return result;
     }
+
+    String nameApartFromInputColumns(String name) const
+    {
+        if (!is_input_column_name || !is_input_column_name(name))
+            return name;
+
+        /// Lambda arguments share the actions namespace with input columns.
+        auto is_taken = [this](const String & candidate) { return is_input_column_name(candidate) || all_lambda_argument_names.contains(candidate); };
+        String prefix = "__FUNCTION";
+        for (size_t i = 1; is_taken(prefix + "." + name); ++i)
+            prefix = "__FUNCTION" + std::to_string(i);
+        return prefix + "." + name;
+    }
+
+    const IsInputColumnName & getIsInputColumnName() const { return is_input_column_name; }
+    const NameSet & getAllLambdaArgumentNames() const { return all_lambda_argument_names; }
 
     static String calculateConstantActionNodeName(const Field & constant_literal, const DataTypePtr & constant_type)
     {
@@ -544,6 +593,8 @@ private:
     std::unordered_map<QueryTreeNodePtr, std::string> & node_to_name;
     const PlannerContext & planner_context;
     bool use_column_identifier_as_action_node_name = true;
+    IsInputColumnName is_input_column_name;
+    NameSet all_lambda_argument_names;
 };
 
 class ActionsScopeNode
@@ -725,7 +776,9 @@ public:
         ActionsDAG & actions_dag,
         const PlannerContextPtr & planner_context_,
         const ColumnNodePtrWithHashSet & correlated_columns_set_,
-        bool use_column_identifier_as_action_node_name_);
+        bool use_column_identifier_as_action_node_name_,
+        IsInputColumnName is_input_column_name_,
+        NameSet all_lambda_argument_names_);
 
     std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> visit(QueryTreeNodePtr expression_node);
 
@@ -801,11 +854,14 @@ PlannerActionsVisitorImpl::PlannerActionsVisitorImpl(
     ActionsDAG & actions_dag,
     const PlannerContextPtr & planner_context_,
     const ColumnNodePtrWithHashSet & correlated_columns_set_,
-    bool use_column_identifier_as_action_node_name_
+    bool use_column_identifier_as_action_node_name_,
+    IsInputColumnName is_input_column_name_,
+    NameSet all_lambda_argument_names_
 )
     : planner_context(planner_context_)
     , correlated_columns_set(correlated_columns_set_)
-    , action_node_name_helper(node_to_node_name, *planner_context, use_column_identifier_as_action_node_name_)
+    , action_node_name_helper(node_to_node_name, *planner_context, use_column_identifier_as_action_node_name_,
+        std::move(is_input_column_name_), std::move(all_lambda_argument_names_))
     , use_column_identifier_as_action_node_name(use_column_identifier_as_action_node_name_)
 {
     actions_stack.emplace_back(actions_dag, nullptr);
@@ -1059,7 +1115,11 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     /// it itself when it rebuilds the lambda from the serialized plan.
     auto compile_lambda_expression = planner_context->mayBeSerializedForRemoteExecution() ? CompileExpressions::no : CompileExpressions::yes;
     auto expression_actions_settings = ExpressionActionsSettings(planner_context->getQueryContext(), compile_lambda_expression);
-    auto lambda_node_name = calculateActionNodeName(node, *planner_context);
+    QueryTreeNodeToName lambda_node_to_name;
+    ActionNodeNameHelper lambda_name_helper(lambda_node_to_name, *planner_context,
+        /*use_column_identifier_as_action_node_name_=*/ true, action_node_name_helper.getIsInputColumnName(),
+        action_node_name_helper.getAllLambdaArgumentNames());
+    auto lambda_node_name = action_node_name_helper.nameApartFromInputColumns(lambda_name_helper.calculateActionNodeName(node));
     auto function_capture = std::make_shared<FunctionCaptureOverloadResolver>(
         std::move(lambda_actions_dag), expression_actions_settings, captured_column_names, lambda_arguments_names_and_types, lambda_node.getExpression()->getResultType(), lambda_expression_node_name, true);
 
@@ -1168,7 +1228,8 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto & index_hint_actions_dag_outputs = index_hint_actions_dag.getOutputs();
     std::unordered_set<std::string_view> index_hint_actions_dag_output_node_names;
     ColumnNodePtrWithHashSet empty_correlated_columns_set;
-    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set);
+    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set,
+        /*use_column_identifier_as_action_node_name_=*/ true, action_node_name_helper.getIsInputColumnName());
 
     for (const auto & argument : function_node.getArguments())
     {
@@ -1475,10 +1536,12 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 PlannerActionsVisitor::PlannerActionsVisitor(
     const PlannerContextPtr & planner_context_,
     const ColumnNodePtrWithHashSet & correlated_columns_set_,
-    bool use_column_identifier_as_action_node_name_)
+    bool use_column_identifier_as_action_node_name_,
+    IsInputColumnName is_input_column_name_)
     : planner_context(planner_context_)
     , correlated_columns_set(correlated_columns_set_)
     , use_column_identifier_as_action_node_name(use_column_identifier_as_action_node_name_)
+    , is_input_column_name(std::move(is_input_column_name_))
 {}
 
 std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> PlannerActionsVisitor::visit(ActionsDAG & actions_dag, QueryTreeNodePtr expression_node)
@@ -1487,7 +1550,9 @@ std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> PlannerActionsVisito
         actions_dag,
         planner_context,
         correlated_columns_set,
-        use_column_identifier_as_action_node_name);
+        use_column_identifier_as_action_node_name,
+        is_input_column_name,
+        is_input_column_name ? collectLambdaArgumentNames(expression_node) : NameSet{});
     return actions_visitor_impl.visit(expression_node);
 }
 
