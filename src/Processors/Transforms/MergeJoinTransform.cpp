@@ -202,16 +202,39 @@ ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, Padded
 {
     auto new_col = column->cloneEmpty();
     new_col->reserve(indices.size());
-    for (size_t idx : indices)
+    const size_t rows = column->size();
+    const size_t count = indices.size();
+    /// Insert the runs of defaults, of repeated rows and of consecutive rows at once.
+    for (size_t i = 0; i < count;)
     {
+        const UInt64 idx = indices[i];
+        size_t j = i + 1;
         /// Rows where a default should be inserted have index == size. Fill them through the
         /// data type: types whose default is not all-zero (e.g. Enum, whose default is the
         /// first member) must not get a raw zero. Every non-joined-row fill in this file goes
         /// through the data type for the same reason.
-        if (idx < column->size())
-            new_col->insertFrom(*column, idx);
+        if (idx >= rows)
+        {
+            while (j < count && indices[j] >= rows)
+                ++j;
+            type->insertManyDefaultsInto(*new_col, j - i);
+        }
+        else if (j < count && indices[j] == idx)
+        {
+            while (j < count && indices[j] == idx)
+                ++j;
+            new_col->insertManyFrom(*column, idx, j - i);
+        }
         else
-            type->insertDefaultInto(*new_col);
+        {
+            while (j < count && indices[j] == indices[j - 1] + 1 && indices[j] < rows)
+                ++j;
+            if (j - i == 1)
+                new_col->insertFrom(*column, idx);
+            else
+                new_col->insertRangeFrom(*column, idx, j - i);
+        }
+        i = j;
     }
     return new_col;
 }
