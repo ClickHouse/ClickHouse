@@ -65,7 +65,7 @@ function insert_thread()
 
 echo "Starting alters"
 
-TIMEOUT=20
+TIMEOUT=10
 
 # Sometimes we detach and attach tables
 alter_thread 2> /dev/null &

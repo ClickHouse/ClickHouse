@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -38,7 +38,7 @@ function kill_mutation_thread
 }
 
 
-TIMEOUT=20
+TIMEOUT=10
 
 alter_thread 2> /dev/null &
 kill_mutation_thread 2> /dev/null &

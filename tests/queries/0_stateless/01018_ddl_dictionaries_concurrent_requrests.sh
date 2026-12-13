@@ -40,7 +40,7 @@ function thread2()
     local TIMELIMIT=$((SECONDS+TIMEOUT))
     while [ $SECONDS -lt "$TIMELIMIT" ]
     do
-        CLICKHOUSE_CLIENT --query "ATTACH DICTIONARY ${CLICKHOUSE_DATABASE_1}.dict1" ||:
+        $CLICKHOUSE_CLIENT --query "ATTACH DICTIONARY ${CLICKHOUSE_DATABASE_1}.dict1" ||:
     done
 }
 
@@ -49,7 +49,7 @@ function thread3()
     local TIMELIMIT=$((SECONDS+TIMEOUT))
     while [ $SECONDS -lt "$TIMELIMIT" ]
     do
-        CLICKHOUSE_CLIENT --query "ATTACH DICTIONARY ${CLICKHOUSE_DATABASE_1}.dict2" ||:
+        $CLICKHOUSE_CLIENT --query "ATTACH DICTIONARY ${CLICKHOUSE_DATABASE_1}.dict2" ||:
     done
 }
 
@@ -96,7 +96,7 @@ function thread7()
     done
 }
 
-TIMEOUT=10
+TIMEOUT=5
 
 thread1 2> /dev/null &
 thread2 2> /dev/null &

@@ -58,16 +58,16 @@ while clickhouse_test_time_left; do
     "
 
     insert_query_id="insert-$(random_str 10)"
-    # 20 seconds sleep
-    $CLICKHOUSE_CLIENT --function_sleep_max_microseconds_per_block 20000000 --max_bytes_before_external_group_by 0 --max_bytes_ratio_before_external_group_by 0 --query_id "$insert_query_id" -q "INSERT INTO ${CLICKHOUSE_DATABASE}_ordinary.data_02352 SELECT sleepEachRow(1) FROM numbers(20) GROUP BY number" &
+    # 10 seconds sleep
+    $CLICKHOUSE_CLIENT --function_sleep_max_microseconds_per_block 10000000 --max_bytes_before_external_group_by 0 --max_bytes_ratio_before_external_group_by 0 --query_id "$insert_query_id" -q "INSERT INTO ${CLICKHOUSE_DATABASE}_ordinary.data_02352 SELECT sleepEachRow(1) FROM numbers(10) GROUP BY number" &
     if ! wait_query_by_id_started "$insert_query_id"; then
         wait
         continue
     fi
 
     drop_query_id="drop-$(random_str 10)"
-    # 10 second wait
-    $CLICKHOUSE_CLIENT --query_id "$drop_query_id" -q "DROP TABLE ${CLICKHOUSE_DATABASE}_ordinary.data_02352 SYNC" --lock_acquire_timeout 10 > >(
+    # 5 second wait
+    $CLICKHOUSE_CLIENT --query_id "$drop_query_id" -q "DROP TABLE ${CLICKHOUSE_DATABASE}_ordinary.data_02352 SYNC" --lock_acquire_timeout 5 > >(
         grep -m1 -o 'WRITE locking attempt on ".*" has timed out'
     ) 2>&1 &
     if ! wait_query_by_id_started "$drop_query_id"; then
@@ -81,10 +81,10 @@ while clickhouse_test_time_left; do
     fi
 
     # NOTE: we need to run SELECT after DROP and
-    # if the bug is there, then the query will wait 20 seconds (INSERT), instead of 10 (DROP) and will fail
+    # if the bug is there, then the query will wait 10 seconds (INSERT), instead of 5 (DROP) and will fail
     #
-    # 11 seconds wait (DROP + 1 second lag)
-    $CLICKHOUSE_CLIENT -q "SELECT * FROM ${CLICKHOUSE_DATABASE}_ordinary.data_02352" --lock_acquire_timeout 11
+    # 6 seconds wait (DROP + 1 second lag)
+    $CLICKHOUSE_CLIENT -q "SELECT * FROM ${CLICKHOUSE_DATABASE}_ordinary.data_02352" --lock_acquire_timeout 6
 
     # wait DROP and INSERT
     wait
