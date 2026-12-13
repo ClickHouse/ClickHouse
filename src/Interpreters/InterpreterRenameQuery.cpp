@@ -9,8 +9,13 @@
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/QueryLog.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/AccessControl.h>
+#include <Access/Common/RowPolicyDefs.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Access/RowPolicy.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Databases/DatabaseReplicated.h>
@@ -26,6 +31,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
     extern const int UNFINISHED;
@@ -34,6 +40,53 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char rename_table_pause_after_locks[];
+}
+
+namespace
+{
+
+/// A row policy belongs to the name of a table. A table that gets another name is left without the row policies of
+/// the old name, so a user for whom a row policy restricts the rows of a table would read all of them after renaming
+/// the table. So such a user is not allowed to rename the table.
+void checkNoRowPolicyForRenamedTables(const ASTRenameQuery & rename, const String & default_database, const ContextPtr & context)
+{
+    const auto check = [&](const String & database_name, const String & table_name)
+    {
+        auto row_policy_filter = context->getRowPolicyFilter(database_name, table_name, RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot rename {} because a row policy applies to it. "
+                "A row policy belongs to the name of the table, so the rows of the renamed table would not be filtered",
+                table_name == RowPolicyName::ANY_TABLE_MARK
+                    ? fmt::format("the tables of database {}", backQuoteIfNeed(database_name))
+                    : fmt::format("table {}.{}", backQuoteIfNeed(database_name), backQuoteIfNeed(table_name)));
+    };
+
+    for (const auto & elem : rename.getElements())
+    {
+        if (rename.database)
+        {
+            /// All the tables of the database get other names. The names to check are taken from the row policies,
+            /// not from the tables: the initiator of an `ON CLUSTER` query may have no such database.
+            const String database_name = elem.from.getDatabase();
+            const auto & access_control = context->getAccessControl();
+            for (const auto & id : access_control.findAll<RowPolicy>())
+            {
+                auto policy = access_control.tryRead<RowPolicy>(id);
+                if (policy && policy->getDatabase() == database_name)
+                    check(database_name, policy->getTableName());
+            }
+            continue;
+        }
+
+        check(elem.from.database ? elem.from.getDatabase() : default_database, elem.from.getTable());
+        /// The two tables get the names of each other.
+        if (rename.exchange)
+            check(elem.to.database ? elem.to.getDatabase() : default_database, elem.to.getTable());
+    }
+}
+
 }
 
 InterpreterRenameQuery::InterpreterRenameQuery(const ASTPtr & query_ptr_, ContextPtr context_)
@@ -50,11 +103,19 @@ BlockIO InterpreterRenameQuery::execute()
     {
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable);
+        /// The hosts run the entry without the user, so the row policies are checked here before the entry is enqueued.
+        params.additional_access_check = [query = query_ptr, context = getContext()](const String & default_database, bool)
+        {
+            checkNoRowPolicyForRenamedTables(query->as<const ASTRenameQuery &>(), default_database, context);
+        };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
 
     if (!skip_access_check)
+    {
         getContext()->checkAccess(getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable));
+        checkNoRowPolicyForRenamedTables(rename, getContext()->getCurrentDatabase(), getContext());
+    }
 
     String current_database = getContext()->getCurrentDatabase();
 
