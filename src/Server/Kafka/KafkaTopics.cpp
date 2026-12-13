@@ -426,6 +426,26 @@ Int64 makeEndOffset(UInt64 block_number, UInt64 end_offset)
     return makeOffset(block_number, end_offset - 1) + 1;
 }
 
+namespace
+{
+
+/// A topic name `database.table` means the table in another database, if the database exists. The database is only looked up
+/// if the user is allowed to know about it (has any grant on it), otherwise the name is the table in `kafka_protocol.database`:
+/// so the resolution, and the error of a request, does not depend on the existence of a database hidden from the user.
+StorageID topicTableId(const String & name, const BrokerSettings & settings, const ContextPtr & context)
+{
+    if (auto dot = name.find('.'); dot != String::npos && dot > 0 && dot + 1 < name.size())
+    {
+        String database = name.substr(0, dot);
+        if (context->getAccess()->isGranted(AccessType::SHOW_DATABASES, database)
+            && DatabaseCatalog::instance().isDatabaseExist(database))
+            return StorageID(std::move(database), name.substr(dot + 1));
+    }
+    return StorageID(settings.database, name);
+}
+
+}
+
 TopicResolution resolveTopic(const String & name, const BrokerSettings & settings, ContextPtr context)
 {
     TopicResolution res;
@@ -436,10 +456,7 @@ TopicResolution resolveTopic(const String & name, const BrokerSettings & setting
         return res;
     }
 
-    StorageID table_id(settings.database, name);
-    if (auto dot = name.find('.'); dot != String::npos && dot > 0 && dot + 1 < name.size()
-        && DatabaseCatalog::instance().isDatabaseExist(name.substr(0, dot)))
-        table_id = StorageID(name.substr(0, dot), name.substr(dot + 1));
+    StorageID table_id = topicTableId(name, settings, context);
 
     if (!context->getAccess()->isGranted(AccessType::SHOW_TABLES, table_id.database_name, table_id.table_name))
     {
@@ -1129,10 +1146,8 @@ void createTopic(
     if (num_partitions <= 0)
         throw Error(ErrorCode::INVALID_PARTITIONS, ErrorCodes::BAD_ARGUMENTS, "The number of partitions must be positive");
 
-    StorageID table_id(settings.database, name);
-    if (auto dot = name.find('.'); dot != String::npos && dot > 0 && dot + 1 < name.size()
-        && DatabaseCatalog::instance().isDatabaseExist(name.substr(0, dot)))
-        table_id = StorageID(name.substr(0, dot), name.substr(dot + 1));
+    auto context = make_context();
+    StorageID table_id = topicTableId(name, settings, context);
 
     String ttl;
     for (const auto & [config_name, config_value] : configs)
@@ -1182,12 +1197,12 @@ void createTopic(
         throw Error(ErrorCode::INVALID_CONFIG, ErrorCodes::BAD_ARGUMENTS,
             "The table engine {} of `kafka_protocol.topic_engine` is not an engine of the `MergeTree` family", engine);
 
-    auto context = make_context();
-
     if (validate_only)
     {
         /// The other checks of the real creation that do not create anything: the grants and the database.
         context->checkAccess(AccessType::CREATE_TABLE, table_id.database_name, table_id.table_name);
+        /// Checked by `CREATE TABLE` as well (it is only required with `table_engines_require_grant`).
+        context->checkAccess(AccessType::TABLE_ENGINE, engine);
         auto database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
 
         /// The arguments of a `Replicated*MergeTree` engine (the path in Keeper and the replica name, from the engine

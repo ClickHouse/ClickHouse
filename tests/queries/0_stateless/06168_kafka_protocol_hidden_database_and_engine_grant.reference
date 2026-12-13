@@ -1,0 +1,8 @@
+A table in a database with grants
+0
+A database without grants
+the same error: 1
+CreateTopics with validate_only without the TABLE ENGINE grant
+True
+CreateTopics with validate_only with the TABLE ENGINE grant
+0
