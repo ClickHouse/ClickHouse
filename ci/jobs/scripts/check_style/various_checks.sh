@@ -8,16 +8,11 @@ tests_with_query_log=( $(
     find $ROOT_PATH/tests/queries -iname '*.sql' -or -iname '*.sh' -or -iname '*.py' -or -iname '*.j2' |
         xargs grep --with-filename -e system.query_log -e system.query_thread_log | cut -d: -f1 | sort -u
 ) )
-for test_case in "${tests_with_query_log[@]}"; do
-    {
-        grep -qE database.*currentDatabase "$test_case" || grep -qE database.*current_database "$test_case" || grep -qE 'database.*\$CLICKHOUSE_DATABASE' "$test_case"
-    } || {
-        # log_comment also includes database, and it is sometimes more convenient, since for remote queries current_database is not set
-        grep -qE 'log_comment.*currentDatabase' "$test_case" || grep -qE 'log_comment.*\$CLICKHOUSE_DATABASE' "$test_case"
-    } || {
-        echo "Query to system.query_log/system.query_thread_log does not have current_database = currentDatabase() condition in $test_case"
-    }
-done
+# log_comment also includes database, and it is sometimes more convenient, since for remote queries current_database is not set
+printf '%s\0' "${tests_with_query_log[@]}" |
+    xargs -0 -r grep -LE -e 'database.*currentDatabase' -e 'database.*current_database' -e 'database.*\$CLICKHOUSE_DATABASE' \
+        -e 'log_comment.*currentDatabase' -e 'log_comment.*\$CLICKHOUSE_DATABASE' |
+    sed 's|^|Query to system.query_log/system.query_thread_log does not have current_database = currentDatabase() condition in |'
 
 # Queries to system.text_log should have an event_time condition: the table is large on CI servers,
 # and a full scan exceeds max_rows_to_read of the test profile. A test that must scan it all sets max_rows_to_read = 0.
@@ -25,9 +20,9 @@ tests_with_text_log=( $(
     find $ROOT_PATH/tests/queries -iname '*.sql' -or -iname '*.sh' -or -iname '*.py' -or -iname '*.j2' |
         xargs grep --with-filename -E 'system\.text_log\b' | grep -vE '^[^:]*:\s*(--|#)' | cut -d: -f1 | sort -u
 ) )
-for test_case in "${tests_with_text_log[@]}"; do
-    grep -qiE '\bevent_time(_microseconds)?\s*(>|<|=|BETWEEN\b)|max_rows_to_read\s*=\s*0' "$test_case" || echo "Query to system.text_log does not have an event_time condition in $test_case"
-done
+printf '%s\0' "${tests_with_text_log[@]}" |
+    xargs -0 -r grep -LiE '\bevent_time(_microseconds)?\s*(>|<|=|BETWEEN\b)|max_rows_to_read\s*=\s*0' |
+    sed 's|^|Query to system.text_log does not have an event_time condition in |'
 
 grep -iE 'SYSTEM STOP MERGES;?$' -R $ROOT_PATH/tests/queries && echo "Merges cannot be disabled globally in fast/stateless tests, because it will break concurrently running queries"
 
@@ -53,16 +48,10 @@ tests_with_database_column=( $(
         grep -v -e '--[a-zA-Z-]*system[a-zA-Z-]*' |
         cut -d: -f1 | sort -u
 ) )
-for test_case in "${tests_with_database_column[@]}"; do
-    grep -qE database.*currentDatabase "$test_case" || {
-        grep -qE 'database.*\$CLICKHOUSE_DATABASE' "$test_case"
-    } || {
-        # explicit database
-        grep -qE "database[ ]*=[ ]*'" "$test_case"
-    } || {
-        echo "Queries to ${tables_with_database_column[*]} does not have database = currentDatabase()/\$CLICKHOUSE_DATABASE condition in $test_case"
-    }
-done
+# The last pattern is an explicit database.
+printf '%s\0' "${tests_with_database_column[@]}" |
+    xargs -0 -r grep -LE -e 'database.*currentDatabase' -e 'database.*\$CLICKHOUSE_DATABASE' -e "database[ ]*=[ ]*'" |
+    sed "s|^|Queries to ${tables_with_database_column[*]} does not have database = currentDatabase()/\\\$CLICKHOUSE_DATABASE condition in |"
 
 # Queries with ReplicatedMergeTree
 # NOTE: it is not that accurate, but at least something.
@@ -297,7 +286,7 @@ git grep -lP '^(?!\s*(--|#)).*\b(MD4|MD5|SHA1|RIPEMD160|keccak256)\s*\(' -- \
     sed 's/$/: calls a hash function that is not available in the OpenSSL FIPS mode. Use another hash (`sipHash128`, `SHA256`) unless the test needs this one, then add the `no-openssl-fips` tag/'
 
 # CLICKHOUSE_URL already includes "?"
-git grep -P 'CLICKHOUSE_URL(|_HTTPS)(}|}/|/|)\?' $ROOT_PATH/tests/queries/0_stateless/*.sh && echo "CLICKHOUSE_URL already includes '?', use '&' to append query parameters"
+git grep -P 'CLICKHOUSE_URL(|_HTTPS)(}|}/|/|)\?' -- "$ROOT_PATH/tests/queries/0_stateless/*.sh" && echo "CLICKHOUSE_URL already includes '?', use '&' to append query parameters"
 
 # Large files checked into git.
 # Every byte committed is cloned by every contributor forever and cannot be removed without history rewriting.
@@ -353,7 +342,9 @@ git ls-files -z "$ROOT_PATH" | xargs -0 stat "$STAT_FMT_FLAG" "$STAT_FMT" 2>/dev
 analyzer_wording_files=$(
     git ls-files $ROOT_PATH/src $ROOT_PATH/base $ROOT_PATH/programs $ROOT_PATH/utils $ROOT_PATH/docs $ROOT_PATH/tests |
         grep -E '\.(md|mdx|cpp|h|sql|sh|py|j2)$' |
-        grep -vE '(^|/)changelogs/(.+/)?v?[0-9][^/]*$|(^|/)private-changelogs/|(^|/)changelog\.mdx?$'
+        grep -vE '(^|/)changelogs/(.+/)?v?[0-9][^/]*$|(^|/)private-changelogs/|(^|/)changelog\.mdx?$' |
+        # Both passes below need the word: a fixed-string search spares them from reading the other files.
+        xargs grep -liF analyzer 2>/dev/null
 )
 {
     # Adjacent forms on a single line, reported with the file name and line number.
