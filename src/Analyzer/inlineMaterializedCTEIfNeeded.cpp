@@ -13,6 +13,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/InterpolateNode.h>
 #include <Analyzer/traverseQueryTree.h>
 #include <Analyzer/Utils.h>
 
@@ -501,7 +502,28 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
     if (query_node->hasQualify())
         find_column(query_node->getQualify());
     if (query_node->hasInterpolate())
-        find_column(query_node->getInterpolate());
+    {
+        /// The interpolation of a column is discarded together with the column, so only the interpolations of other
+        /// used columns count, e.g. not `INTERPOLATE (unused AS unused + 1)` of this or another unused column.
+        const auto & projection_columns = query_node->getProjectionColumns();
+        for (const auto & interpolate_node : query_node->getInterpolate()->as<ListNode &>().getNodes())
+        {
+            const auto & target_name = interpolate_node->as<InterpolateNode &>().getExpressionName();
+            bool is_target_used = false;
+            for (size_t other_index = 0; other_index < projection_columns.size(); ++other_index)
+            {
+                if (other_index != column_index && other_index < is_column_used.size() && is_column_used[other_index]
+                    && projection_columns[other_index].name == target_name)
+                {
+                    is_target_used = true;
+                    break;
+                }
+            }
+
+            if (is_target_used)
+                find_column(interpolate_node);
+        }
+    }
 
     return !is_used_elsewhere;
 }
