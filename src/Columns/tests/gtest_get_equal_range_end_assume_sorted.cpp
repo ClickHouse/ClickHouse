@@ -256,6 +256,20 @@ ColumnPtr makeSortedLowCardinality(const RunLengths & runs)
     return col;
 }
 
+/// A run of 1 with `NaN` at `nan_offsets`, then a run of 2.
+template <typename T>
+ColumnPtr makeFloatRunWithNaNs(size_t run, const std::vector<size_t> & nan_offsets)
+{
+    auto col = ColumnVector<T>::create();
+    auto & data = col->getData();
+    data.resize_fill(run, T(1));
+    for (size_t offset : nan_offsets)
+        data[offset] = std::numeric_limits<T>::quiet_NaN();
+    for (size_t i = 0; i < 50; ++i)
+        data.push_back(T(2));
+    return col;
+}
+
 template <typename T>
 void runVectorTests(const char * name)
 {
@@ -534,6 +548,18 @@ TEST(SortedEqualRuns, ColumnVectorFloatsWithNaN)
 
     auto f32_nan_last = makeSortedFloatWithNaN<Float32>({2, 300}, 4, false);
     checkAgainstOracle(*f32_nan_last, 1, "vector<Float32> NaN-last");
+}
+
+TEST(SortedEqualRuns, ColumnVectorFloatsNaNInsideRunHintZero)
+{
+    /// With `nan_direction_hint = 0` a `NaN` equals every value, so a run of 1 continues through the `NaN`s in it:
+    /// in the first 16 values, in the blocks after them and far away.
+    for (size_t run : {40, 100, 300, 1500})
+    {
+        const std::vector<size_t> nan_offsets{5, 20, 37, run / 2, run - 1};
+        checkAgainstOracle(*makeFloatRunWithNaNs<Float32>(run, nan_offsets), 0, "vector<Float32> NaN inside run hint=0");
+        checkAgainstOracle(*makeFloatRunWithNaNs<Float64>(run, nan_offsets), 0, "vector<Float64> NaN inside run hint=0");
+    }
 }
 
 TEST(SortedEqualRuns, ColumnVectorFloatsWithInfinities)

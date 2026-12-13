@@ -154,6 +154,10 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     size_t key_end = 0;
     size_t key_begin = 0;
 
+    /// Allocated before the states of the first key are created below, which nothing destroys if an exception is thrown
+    /// before the result columns own them.
+    SortedKeyRuns key_runs(group_by_description.size());
+
     /// If we don't have a block we create it and fill with first key
     if (!cur_block_size)
     {
@@ -197,7 +201,6 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     /// Only the first row of the chunk may start a new key; afterwards `key_begin` is always the row
     /// the current key was taken from.
     bool key_begin_is_current_key = equalsCurrentKey(key_columns, key_begin, group_by_description.size());
-    SortedKeyRuns key_runs(group_by_description.size());
 
     /// Will split block into segments with the same key
     while (key_end != rows)
