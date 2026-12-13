@@ -706,6 +706,12 @@ std::shared_ptr<ParquetFullyCachedInputFormat> ParquetFullyCachedInputFormat::tr
         reader.setFileFooter(cell->footer, cell->column_chunks);
         reader.init(read_options, sample, format_filter_info);
         reader.prefilterAndInitRowGroups(rowGroupSelectionOf(parquet_buckets), /*only_by_statistics=*/ true);
+        /// The column index is in the file, which is not opened here. A row group that it can leave only a part of
+        /// is left to the ordinary reader: it reads the index (or takes it from the metadata cache), and serves the
+        /// remaining rows from the columns cache. E.g. a lookup of one value in a sorted column filtered a million
+        /// rows of every row group that has the value instead of one page of it.
+        if (reader.columnIndexCanPruneRows())
+            return nullptr;
         if (!reader.serveFromColumnsCacheOnly())
             return nullptr;
     }
