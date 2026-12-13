@@ -139,12 +139,13 @@ struct MergeListElement : boost::noncopyable
     std::atomic<Float64> * parent_progress{nullptr};
 
     ThreadGroupPtr thread_group;
-    CurrentMetrics::Increment num_parts_metric_increment;
 
+    /// `thread_group_` is the group of the task that runs the merge or mutation. If it is null, a new group is created.
     MergeListElement(
         const StorageID & table_id_,
         FutureMergedMutatedPartPtr future_part,
-        const ContextPtr & context);
+        const ContextPtr & context,
+        ThreadGroupPtr thread_group_ = nullptr);
 
     MergeInfo getInfo() const;
 
@@ -212,6 +213,10 @@ public:
             (*entry)->is_cancelled = true;
         return entry;
     }
+
+    /// The `MergeParts` metric counts the source parts of the listed merges only (those shown in `system.merges`).
+    void onEntryCreate(const Entry & entry) override;
+    void onEntryDestroy(const Entry & entry) override;
 
     void cancelInPartition(const StorageID & table_id, const String & partition_id, Int64 delimiting_block_number)
     {

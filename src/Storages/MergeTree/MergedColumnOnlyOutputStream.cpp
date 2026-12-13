@@ -87,6 +87,9 @@ MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(M
     NameSet checksums_to_remove;
     writer->fillChecksums(checksums, checksums_to_remove);
 
+    for (const auto & [index_name, stats] : writer->getSkipIndexWriteStats())
+        new_part->addSkipIndexWriteStats(index_name, stats);
+
     for (const auto & filename : checksums_to_remove)
         all_checksums.files.erase(filename);
 
@@ -104,7 +107,7 @@ MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(M
 
     for (const String & removed_file : removed_files)
     {
-        new_part->getDataPartStorage().removeFileIfExists(removed_file);
+        files_to_remove_after_finish.insert(removed_file);
         all_checksums.files.erase(removed_file);
     }
 
@@ -115,6 +118,10 @@ MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(M
 void MergedColumnOnlyOutputStream::finish(bool sync)
 {
     writer->finish(sync);
+
+    /// Only after the writer finishes: a disk transaction registers a written file when its buffer is finalized.
+    for (const auto & file : files_to_remove_after_finish)
+        data_part_storage->removeFileIfExists(file);
 }
 
 void MergedColumnOnlyOutputStream::cancel() noexcept

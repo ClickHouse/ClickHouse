@@ -386,7 +386,8 @@ bool CSVFormatReader::readField(
     /// A field is empty if it is followed by the field delimiter or the end of the row.
     /// The row can end before the last file column with `input_format_csv_allow_variable_number_of_columns`.
     const bool is_empty_field = buf->eof() || *buf->position() == format_settings.csv.delimiter
-        || *buf->position() == '\n' || *buf->position() == '\r';
+        || *buf->position() == '\n'
+        || (*buf->position() == '\r' && (format_settings.csv.allow_cr_end_of_line || isCRAtEndOfRow(*buf)));
 
     /// Note: Tuples are serialized in CSV as separate columns, but with empty_as_default or null_as_default
     /// only one empty or NULL column will be expected
@@ -496,7 +497,8 @@ bool CSVFormatReader::checkForSuffix()
 bool CSVFormatReader::checkForEndOfRow()
 {
     skipWhitespacesAndTabs(*buf, format_settings.csv.allow_whitespace_or_tab_as_delimiter);
-    return buf->eof() || *buf->position() == '\n' || *buf->position() == '\r';
+    return buf->eof() || *buf->position() == '\n'
+        || (*buf->position() == '\r' && (format_settings.csv.allow_cr_end_of_line || isCRAtEndOfRow(*buf)));
 }
 
 CSVSchemaReader::CSVSchemaReader(ReadBuffer & in_, bool with_names_, bool with_types_, const FormatSettings & format_settings_)
@@ -936,6 +938,13 @@ void registerCSVSchemaReader(FormatFactory & factory)
         {
             String result = getAdditionalFormatInfoByEscapingRule(settings, FormatSettings::EscapingRule::CSV);
             result += fmt::format(", skip_first_lines={}", settings.csv.skip_first_lines);
+            /// These decide how the CSV text is split into rows and values, so they change the schema, the row count, or whether the file can be read at all.
+            /// The ones that every CSV field reader depends on are in getAdditionalFormatInfoByEscapingRule.
+            result += fmt::format(
+                ", allow_variable_number_of_columns={}, skip_trailing_empty_lines={}, allow_whitespace_or_tab_as_delimiter={}",
+                settings.csv.allow_variable_number_of_columns,
+                settings.csv.skip_trailing_empty_lines,
+                settings.csv.allow_whitespace_or_tab_as_delimiter);
             if (!with_names)
                 result += fmt::format(", column_names_for_schema_inference={}, try_detect_header={}", settings.column_names_for_schema_inference, settings.csv.try_detect_header);
             return result;

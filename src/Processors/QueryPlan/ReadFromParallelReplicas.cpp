@@ -40,10 +40,12 @@
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 #include <Processors/QueryPlan/DistributedCreateLocalPlan.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/Sources/DelayedSource.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -100,6 +102,7 @@ ReadFromParallelReplicasStep::ReadFromParallelReplicasStep(
     ParallelReplicasReadingCoordinatorPtr coordinator_,
     ContextPtr context_,
     VectorWithMemoryTracking<ConnectionPoolPtr> pools_to_use_,
+    std::shared_ptr<const StorageLimitsList> storage_limits_,
     std::optional<size_t> exclude_pool_index_,
     ConnectionPoolWithFailoverPtr connection_pool_with_failover_)
     : ISourceStep(query_plan_->getRootNode()->step->getOutputHeader())
@@ -107,8 +110,7 @@ ReadFromParallelReplicasStep::ReadFromParallelReplicasStep(
     , cluster(cluster_)
     , coordinator(std::move(coordinator_))
     , context(context_)
-    // , scalars(scalars_)
-    // , storage_limits(std::move(storage_limits_))
+    , storage_limits(std::move(storage_limits_))
     , log(getLogger("ReadFromParallelReplicas"))
     , pools_to_use(std::move(pools_to_use_))
     , exclude_pool_index(exclude_pool_index_)
@@ -131,14 +133,21 @@ ReadFromParallelReplicasStep::ReadFromParallelReplicasStep(
     setStepDescription(std::move(description), context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
 }
 
+void ReadFromParallelReplicasStep::enableGroupByTopK(size_t top_k_limit)
+{
+    auto new_context = Context::createCopy(context);
+    new_context->setSetting("distributed_group_by_top_k", top_k_limit);
+    context = std::move(new_context);
+}
+
 void ReadFromParallelReplicasStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     Pipes pipes = addPipes(output_header);
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
 
-    // for (const auto & processor : pipe.getProcessors())
-    //     processor->setStorageLimits(storage_limits);
+    for (const auto & processor : pipe.getProcessors())
+        processor->setStorageLimits(storage_limits);
 
     pipeline.init(std::move(pipe));
 }
@@ -177,7 +186,8 @@ Pipes ReadFromParallelReplicasStep::addPipes(const SharedHeader & out_header)
             pools_to_use[i]->getAddress());
 
         const size_t parallel_marshalling_threads
-            = (context->getSettingsRef()[Setting::max_threads] + pools_to_use.size() - 1) / pools_to_use.size();
+            = context->getSettingsRef()[Setting::max_threads] / pools_to_use.size()
+            + (context->getSettingsRef()[Setting::max_threads] % pools_to_use.size() != 0);
         Pipe pipe = createPipeForSingeReplica(pools_to_use[i], replica_info, out_header, parallel_marshalling_threads);
         remote_sources.emplace(replica_info.number_of_current_replica, pipe.getProcessors().front());
         pipes.emplace_back(std::move(pipe));
@@ -237,28 +247,64 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
             add_agg_info = !agg->getFinal();
     }
 
+    /// The fragment is what lies below the `ParallelReplicasSplitStep`, which is moved up the plan but never above a
+    /// `TotalsHavingStep`. So when an aggregation is divided between the replicas and the initiator, its totals are
+    /// computed on the initiator, after the merge, and a fragment has totals only in a part that every replica reads
+    /// whole, e.g. the broadcast side of a join with `WITH TOTALS`. Every replica then computes the same totals.
+    /// With a local plan (`exclude_pool_index`), the local branch runs this fragment too and produces those totals,
+    /// so the ones the replicas send are not used: the totals of the result have that single source.
     bool add_totals = false;
+    if (const auto * root = query_plan->getRootNode(); root && !exclude_pool_index.has_value())
+    {
+        VectorWithMemoryTracking<const QueryPlan::Node *> stack{root};
+        while (!stack.empty() && !add_totals)
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            const auto * step = node->step.get();
+            add_totals = typeid_cast<const TotalsHavingStep *>(step) != nullptr;
+            /// An aggregation drops the totals of its input, so a `WITH TOTALS` below it does not reach the output.
+            if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step))
+                continue;
+            for (const auto * child : node->children)
+                stack.push_back(child);
+        }
+    }
+
     bool add_extremes = false;
     bool async_read = context->getSettingsRef()[Setting::async_socket_for_remote];
     bool async_query_sending = context->getSettingsRef()[Setting::async_query_sending_for_remote];
 
     chassert(output_header);
 
+    /// Only the shard scalars: scalar subquery values are already constants in the plan.
+    /// `_shard_num` of an enclosing distributed query is needed: without it a follower assumes the initiator
+    /// runs a local plan (see `canUseLocalPlanForParallelReplicas`) and skips its own index analysis.
+    Scalars scalars;
+    if (context->hasQueryContext())
+    {
+        for (const auto * name : {"_shard_num", "_shard_count"})
+            if (context->getQueryContext()->hasScalar(name))
+                scalars.emplace(name, context->getQueryContext()->getScalar(name));
+    }
+
+    const size_t replica_number = replica_info.number_of_current_replica;
     auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
         pool,
         dumpQueryPlanShape(*query_plan),
         out_header,
         context,
         getThrottler(context),
-        /// Carries `_shard_num` of an enclosing distributed query: without it a follower assumes the initiator
-        /// runs a local plan (see `canUseLocalPlanForParallelReplicas`) and skips its own index analysis.
-        context->hasQueryContext() ? context->getQueryContext()->getScalars() : Scalars{},
+        scalars,
         context->getExternalTables(),
         QueryProcessingStage::QueryPlan,
-        RemoteQueryExecutor::Extension{.parallel_reading_coordinator = coordinator, .replica_info = std::move(replica_info)},
+        RemoteQueryExecutor::Extension{
+            .parallel_reading_coordinator = coordinator, .replica_info = std::move(replica_info), .skip_replica_that_cannot_read_table = true},
         connection_pool_with_failover,
         query_plan);
 
+    /// For the attributes of the fragment span, as `ReadFromParallelRemoteReplicasStep` does.
+    remote_query_executor->setShardScope({.cluster = cluster->getName(), .replica_num = replica_number});
     remote_query_executor->setLogger(log);
     remote_query_executor->setDistributedFanout(pools_to_use.size() - (exclude_pool_index.has_value() ? 1 : 0));
 
