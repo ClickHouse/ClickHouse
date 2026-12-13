@@ -85,6 +85,10 @@ public:
 
     static ServerConnectionPtr createConnection(const ConnectionParameters & parameters, ContextPtr context);
 
+    /// Throws for a replay without a user (`ClientInfo::is_restricted_replay`): over an interserver secret it would run
+    /// with full access on the receiving server.
+    static void checkCanSendOverClusterSecret(const ClientInfo & client_info);
+
     /// Tell the connection which address of the host is already known to accept connections, so that it is
     /// tried first. The host can resolve to several addresses and connecting to them is sequential, so an
     /// unresponsive address in front of the list delays the connection by a whole connection timeout.

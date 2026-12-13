@@ -296,7 +296,7 @@ bool canOptimizeToExpectedSubcolumn(
 /// which is the same as the result of `length`, `empty` and `notEmpty` for these rows.
 DataTypePtr getStringSizesSubcolumnType(const ColumnContext & ctx)
 {
-    DataTypePtr type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr type = make_intrusive<DataTypeUInt64>();
     if (ctx.column.type->isNullable())
         return makeNullable(type);
     return type;
@@ -340,7 +340,7 @@ void optimizeFunctionLength(QueryTreeNodePtr & node, FunctionNode &, ColumnConte
     /// Replace `length(argument)` with `argument.size0`.
     /// `argument` may be Array or Map.
 
-    NameAndTypePair column{ctx.column.name + ".size0", std::make_shared<DataTypeUInt64>()};
+    NameAndTypePair column{ctx.column.name + ".size0", make_intrusive<DataTypeUInt64>()};
     if (sourceHasColumn(ctx.column_source, column.name)
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationArray::isArraySizesSubcolumn, column.type))
         return;
@@ -355,7 +355,7 @@ void optimizeFunctionEmpty(QueryTreeNodePtr &, FunctionNode & function_node, Col
     /// Replace `notEmpty(argument)` with `notEquals(argument.size0, 0)` if not positive.
     /// `argument` may be Array or Map.
 
-    NameAndTypePair column{ctx.column.name + ".size0", std::make_shared<DataTypeUInt64>()};
+    NameAndTypePair column{ctx.column.name + ".size0", make_intrusive<DataTypeUInt64>()};
     if (sourceHasColumn(ctx.column_source, column.name)
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationArray::isArraySizesSubcolumn, column.type))
         return;
@@ -586,7 +586,7 @@ void optimizeElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function
 void optimizeDistinctJSONPaths(QueryTreeNodePtr & node, FunctionNode &, ColumnContext & ctx)
 {
     /// Replace distinctJSONPaths(json) to arraySort(groupUniqArrayArray(json.__special_subcolumn_name_for_distinct_paths_calculation))
-    NameAndTypePair column{ctx.column.name + "." + DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION, std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())};
+    NameAndTypePair column{ctx.column.name + "." + DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION, make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())};
 
     if (sourceHasColumn(ctx.column_source, column.name)
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationObjectDistinctPaths::isDistinctPathsSubcolumn, column.type))
@@ -610,7 +610,7 @@ bool optimizeMapFunctionToKeys(FunctionNode & function_node, ColumnContext & ctx
 
     /// No case-insensitive check here: a format reader that binds names up to case is asked for the whole map `m` and `m.keys` is
     /// extracted from it (see filterTupleColumnsToRead), so a top-level `M.keys` cannot shadow it. Other storages are case-sensitive.
-    NameAndTypePair column{ctx.column.name + ".keys", std::make_shared<DataTypeArray>(data_type_map.getKeyType())};
+    NameAndTypePair column{ctx.column.name + ".keys", make_intrusive<DataTypeArray>(data_type_map.getKeyType())};
     if (sourceHasColumn(ctx.column_source, column.name)
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationMap::isKeysSubcolumn, column.type))
         return false;
@@ -688,7 +688,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         || WhichDataType(pattern_type).isNullable())
         return;
 
-    auto subcolumn_type = std::make_shared<DataTypeArray>(map_element_type);
+    auto subcolumn_type = make_intrusive<DataTypeArray>(map_element_type);
 
     NameAndTypePair subcolumn{ctx.column.name + (map_element == 0 ? ".keys" : ".values"), subcolumn_type};
     /// Case-sensitive check only, for the same reason as in optimizeMapFunctionToKeys.
@@ -712,7 +712,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     like_function->getArguments().getNodes() = {std::move(lambda_element), function_arguments_nodes[1]};
     resolveOrdinaryFunctionNodeByName(*like_function, "like", ctx.context);
 
-    auto lambda_type = std::make_shared<DataTypeFunction>(DataTypes{map_element_type}, like_function->getResultType());
+    auto lambda_type = make_intrusive<DataTypeFunction>(DataTypes{map_element_type}, like_function->getResultType());
     auto lambda = std::make_shared<LambdaNode>(std::move(lambda_arguments), std::move(like_function), true, std::move(lambda_type));
 
     auto array_exists = std::make_shared<FunctionNode>("arrayExists");
@@ -757,7 +757,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         {
             /// Replace `mapKeys(map_argument)` with `map_argument.keys`
             const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
-            auto key_type = std::make_shared<DataTypeArray>(data_type_map.getKeyType());
+            auto key_type = make_intrusive<DataTypeArray>(data_type_map.getKeyType());
 
             NameAndTypePair column{ctx.column.name + ".keys", key_type};
             if (sourceHasColumn(ctx.column_source, column.name)
@@ -772,7 +772,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         {
             /// Replace `mapValues(map_argument)` with `map_argument.values`
             const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
-            auto value_type = std::make_shared<DataTypeArray>(data_type_map.getValueType());
+            auto value_type = make_intrusive<DataTypeArray>(data_type_map.getValueType());
 
             NameAndTypePair column{ctx.column.name + ".values", value_type};
             if (sourceHasColumn(ctx.column_source, column.name)
@@ -798,7 +798,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
             const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
 
             /// Case-sensitive check only, for the same reason as in optimizeMapFunctionToKeys.
-            NameAndTypePair column{ctx.column.name + ".values", std::make_shared<DataTypeArray>(data_type_map.getValueType())};
+            NameAndTypePair column{ctx.column.name + ".values", make_intrusive<DataTypeArray>(data_type_map.getValueType())};
             if (sourceHasColumn(ctx.column_source, column.name)
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationMap::isValuesSubcolumn, column.type))
                 return;
@@ -821,7 +821,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         [](QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx)
         {
             /// Replace `count(nullable_argument)` with `sum(not(nullable_argument.null))`
-            NameAndTypePair column{ctx.column.name + ".null", std::make_shared<DataTypeUInt8>()};
+            NameAndTypePair column{ctx.column.name + ".null", make_intrusive<DataTypeUInt8>()};
             if (sourceHasColumn(ctx.column_source, column.name)
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationNullable::isNullMapSubcolumn, column.type))
                 return;
@@ -846,7 +846,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
             /// Replace `isNull(nullable_argument)` with `nullable_argument.null != 0`. The subcolumn
             /// cannot stand in for the function on its own, because a null map byte only has to be
             /// non-zero to mean NULL while `isNull` returns 0 or 1.
-            NameAndTypePair column{ctx.column.name + ".null", std::make_shared<DataTypeUInt8>()};
+            NameAndTypePair column{ctx.column.name + ".null", make_intrusive<DataTypeUInt8>()};
             if (sourceHasColumn(ctx.column_source, column.name)
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationNullable::isNullMapSubcolumn, column.type))
                 return;
@@ -864,7 +864,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         [](QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx)
         {
             /// Replace `isNotNull(nullable_argument)` with `not(nullable_argument.null)`
-            NameAndTypePair column{ctx.column.name + ".null", std::make_shared<DataTypeUInt8>()};
+            NameAndTypePair column{ctx.column.name + ".null", make_intrusive<DataTypeUInt8>()};
             if (sourceHasColumn(ctx.column_source, column.name)
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationNullable::isNullMapSubcolumn, column.type))
                 return;
