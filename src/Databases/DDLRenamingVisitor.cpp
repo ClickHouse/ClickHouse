@@ -277,6 +277,39 @@ namespace
         }
     }
 
+    /// Throws if a qualified table name in a specified function's argument would be renamed.
+    /// It is used for an argument which cannot be renamed consistently with the other arguments:
+    /// keeping it as is would silently keep it bound to the source database.
+    void throwIfTableNameInArgumentIsRenamed(const ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx)
+    {
+        if (!function.arguments || function.arguments->children.size() <= arg_idx)
+            return;
+
+        const auto & arg = function.arguments->as<ASTExpressionList>()->children[arg_idx];
+        std::optional<QualifiedTableName> qualified_name;
+        if (const auto * literal = arg->as<ASTLiteral>())
+        {
+            if (literal->value.getType() == Field::Types::String)
+                qualified_name = QualifiedTableName::tryParseFromString(literal->value.safeGet<String>());
+        }
+        else if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(arg.get()))
+        {
+            if (auto table_identifier = identifier->createTable())
+                qualified_name = QualifiedTableName{table_identifier->getDatabaseName(), table_identifier->shortName()};
+        }
+
+        if (!qualified_name || qualified_name->database.empty() || qualified_name->table.empty())
+            return;
+
+        auto new_qualified_name = data.renaming_map.getNewTableName(*qualified_name);
+        if (new_qualified_name != *qualified_name)
+            throw Exception(
+                ErrorCodes::WRONG_DDL_RENAMING_SETTINGS,
+                "Cannot rename table {} in the arguments of the table engine {} to {}: "
+                "the database argument of this engine is not a plain database name, so it cannot be renamed consistently",
+                qualified_name->getFullName(), function.name, new_qualified_name.getFullName());
+    }
+
     /// Replaces a qualified database name in a specified function's argument.
     void replaceDatabaseNameInArguments(const ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx)
     {
@@ -314,12 +347,16 @@ namespace
             /// We'll try to replace the database name but we can do nothing to 'tables_regexp'.
             /// A qualified 'table_to_write' must follow the renamed database, otherwise it no longer matches 'db_name'.
             /// It is renamed only together with a plain 'db_name' literal: a 'REGEXP(...)' is not renamed,
-            /// so renaming 'table_to_write' would make it stop matching the regular expression.
+            /// so renaming 'table_to_write' would make it stop matching the regular expression,
+            /// and keeping it would make the renamed table write into the source database: refuse such a renaming.
             /// An unqualified name and 'auto' are left as is.
             const auto & engine_args = storage.engine->arguments;
             const auto * db_name_literal = engine_args && !engine_args->children.empty()
                 ? engine_args->children[0]->as<ASTLiteral>() : nullptr;
             bool db_name_is_plain_literal = db_name_literal && db_name_literal->value.getType() == Field::Types::String;
+
+            if (!db_name_is_plain_literal)
+                throwIfTableNameInArgumentIsRenamed(*storage.engine, data, 2);
 
             replaceDatabaseNameInArguments(*storage.engine, data, 0);
             if (db_name_is_plain_literal)
