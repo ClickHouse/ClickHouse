@@ -1,6 +1,6 @@
 -- Tags: no-fasttest
 -- The functions over time series tags share the tags collector of the query context, which other replicas do not have,
--- so query-based parallel replicas keep a query that uses them local too:
+-- so query-based parallel replicas and parallel replicas with a custom key keep a query that uses them local too:
 -- https://github.com/ClickHouse/ClickHouse/issues/136090
 
 SET allow_experimental_time_series_table = 1;
@@ -22,5 +22,11 @@ SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_tot
 
 SELECT countIf(explain ILIKE '%ReadFromRemoteParallelReplicas%')
 FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000));
+
+-- Parallel replicas with a custom key.
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
+SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'sipHash64(id)';
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
+SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)';
 
 DROP TABLE t_06168;
