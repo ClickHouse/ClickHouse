@@ -150,9 +150,11 @@ struct FilterNames
     {
         if (const auto * table = ast.as<ASTTableIdentifier>())
             return reads(*table, ctes);
-        /// loop(db, 't') can name any table, numbers(1) none, a function over a query is decided by the query
+        /// loop(db, 't') can name any table, numbers(1) none, a parameterized view v() reads its own query, a function
+        /// over a query is decided by the query
         if (const auto * function = ast.as<ASTFunction>(); function && function->getKind() == ASTFunction::Kind::TABLE_FUNCTION && !hasQuery(*function))
-            return function->arguments && !std::ranges::all_of(function->arguments->children, isNumber);
+            return !TableFunctionFactory::instance().isTableFunctionName(function->name)
+                || (function->arguments && !std::ranges::all_of(function->arguments->children, isNumber));
         auto children_read = [&](const Ctes & level, bool from)
         {
             return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return (from || !child->as<ASTSubquery>()) && readsCheckedTable(*child, level); });
