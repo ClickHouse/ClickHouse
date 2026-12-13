@@ -4,6 +4,7 @@
 #include <Access/RowPolicy.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
@@ -81,11 +82,20 @@ bool hasQuery(const IAST & ast)
 /// the CTEs a `SELECT` level sees, by name, and if each reads a checked table, `c AS (SELECT ... FROM t)`
 using Ctes = MapWithMemoryTracking<String, bool>;
 
+/// any_database for v. of an unqualified view, it also follows the database part of a name
+struct Qualifier
+{
+    String prefix;
+    bool any_database = false;
+
+    auto operator<=>(const Qualifier &) const = default;
+};
+
 /// what a `SELECT` level binds: the qualifiers of its names and the CTEs, so that `FROM c` reads t in the level and
 /// in the subqueries inside it, and a CTE over another table hides the table of its name
 struct Scope
 {
-    Strings qualifiers;
+    VectorWithMemoryTracking<Qualifier> qualifiers;
     Ctes ctes;
 
     auto operator<=>(const Scope &) const = default;
@@ -171,7 +181,7 @@ struct FilterNames
     [[nodiscard]] Scope levelScope(const ASTSelectQuery & select, const Scope & outer) const
     {
         const auto ctes = levelCtes(select, outer.ctes);
-        Strings level;
+        VectorWithMemoryTracking<Qualifier> level;
         NameSet bound;
         if (auto from = select.tables())
         {
@@ -194,23 +204,23 @@ struct FilterNames
                         bindings.push_back(table->shortName());
                         for (const auto & checked : tables)
                             if (reading && binds(*table, checked))
-                                level.push_back(checked.database_name + "." + checked.table_name + ".");
+                                level.push_back({checked.database_name + "." + checked.table_name + "."});
                     }
                     /// a parameterized view binds its name like a table
                     else if (const auto * view = node->as<ASTFunction>(); view && !TableFunctionFactory::instance().isTableFunctionName(view->name))
                     {
                         bindings.push_back(view->name.substr(view->name.rfind('.') + 1));
                         if (reading)
-                            level.push_back((view->name.contains('.') ? "" : ".") + view->name + ".");
+                            level.push_back({view->name + ".", !view->name.contains('.')});
                     }
                     for (const auto & name : bindings)
                         if (bound.insert(name).second && reading)
-                            level.push_back(name + ".");
+                            level.push_back({name + "."});
                 }
             }
         }
         for (const auto & qualifier : outer.qualifiers)
-            if (!bound.contains(qualifier.substr(0, qualifier.find('.'))))
+            if (qualifier.any_database || !bound.contains(qualifier.prefix.substr(0, qualifier.prefix.find('.'))))
                 level.push_back(qualifier);
         return {std::move(level), ctes};
     }
@@ -243,15 +253,14 @@ struct FilterNames
             {
                 Strings candidates{name};
                 Strings stripped_first;
-                for (const auto & qualifier : scope.qualifiers)
+                for (const auto & [qualifier, any_database] : scope.qualifiers)
                 {
-                    /// .v. is v in any database
-                    const size_t at = !qualifier.starts_with('.') ? 0 : identifier->compound() ? identifier->name_parts.front().size() : String::npos;
+                    const size_t at = !any_database ? 0 : identifier->compound() ? identifier->name_parts.front().size() + 1 : String::npos;
                     if (at == String::npos || name.compare(at, qualifier.size(), qualifier) != 0)
                         continue;
                     candidates.push_back(name.substr(at + qualifier.size()));
                     /// a reader with `analyzer_compatibility_prefer_alias_over_subcolumn` removes a table name or an alias first
-                    if (std::ranges::count(qualifier, '.') == 1)
+                    if (!any_database && std::ranges::count(qualifier, '.') == 1)
                         stripped_first.push_back(candidates.back());
                 }
                 if (!stripped_first.empty())
@@ -394,7 +403,7 @@ void checkRowPoliciesBeforeAlter(const StoragePtr & table, const ColumnsDescript
                     continue;
                 ParserExpression parser;
                 filter_names.collect(parseQuery(parser, filter, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
-                    {{candidate.table_name + ".", candidate.database_name + "." + candidate.table_name + "."}, {}});
+                    {{{candidate.table_name + "."}, {candidate.database_name + "." + candidate.table_name + "."}}, {}});
             }
 
             for (const auto & command : commands)
