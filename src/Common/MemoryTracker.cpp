@@ -16,12 +16,7 @@
 #include <Common/IMemoryReleasableCache.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
-#if !defined(OS_WINDOWS)
-/// The memory profiler's samples travel to `trace_log` through `TraceSender`, which rides on the
-/// signal-handler pipe and is not built on Windows. There is nothing to send them to there, so
-/// the sends below are left out rather than routed somewhere that discards them.
 #include <Common/TraceSender.h>
-#endif
 #include <Common/UntrackedMemoryRegistry.h>
 #include <Common/VariableContext.h>
 #include <Common/formatReadable.h>
@@ -29,7 +24,6 @@
 #include <Common/setThreadName.h>
 #include <Common/thread_local_rng.h>
 #include <base/defines.h>
-#include <base/scope_guard.h>
 
 #include "config.h"
 
@@ -114,36 +108,32 @@ bool shouldTrackAllocation(Float64 probability, void * ptr)
 
 }
 
-void AllocationTrace::onAllocImpl(void * ptr, [[maybe_unused]] size_t size) const
+void AllocationTrace::onAllocImpl(void * ptr, size_t size) const
 {
     if (sample_probability < 1 && !shouldTrackAllocation(sample_probability, ptr))
         return;
 
-    [[maybe_unused]] auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
+    auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
     MemoryTrackerBlockerInThread untrack_lock(VariableContext::Global);
-#if !defined(OS_WINDOWS)
     DB::TraceSender::send(DB::TraceType::MemorySample, StackTrace(), {
         .size = Int64(size),
         .ptr = ptr,
         .memory_blocked_context = memory_blocked_context,
     });
-#endif
 }
 
-void AllocationTrace::onFreeImpl(void * ptr, [[maybe_unused]] size_t size) const
+void AllocationTrace::onFreeImpl(void * ptr, size_t size) const
 {
     if (sample_probability < 1 && !shouldTrackAllocation(sample_probability, ptr))
         return;
 
-    [[maybe_unused]] auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
+    auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
     MemoryTrackerBlockerInThread untrack_lock(VariableContext::Global);
-#if !defined(OS_WINDOWS)
     DB::TraceSender::send(DB::TraceType::MemorySample, StackTrace(), {
         .size = -Int64(size),
         .ptr = ptr,
         .memory_blocked_context = memory_blocked_context,
     });
-#endif
 }
 
 namespace ProfileEvents
@@ -294,12 +284,10 @@ static void incrementAllocationWithoutCheck(Int64 size) noexcept
 
     if (size > threshold)
     {
-#if !defined(OS_WINDOWS)
         DB::TraceSender::send(DB::TraceType::MemoryAllocatedWithoutCheck, StackTrace(), DB::TraceSender::Extras{
             .size = size,
             .memory_blocked_context = MemoryTrackerBlockerInThread::getLevel(),
         });
-#endif
     }
 }
 
@@ -307,13 +295,7 @@ void MemoryTracker::setMinAllocationSizeToLogStackTrace(UInt64 value)
 {
     /// Capturing a stack costs an unwind and the trace is delivered through the TraceCollector
     /// pipe, so without a collector the setting could only throw work away.
-#if defined(OS_WINDOWS)
-    /// There is no `TraceSender` on Windows, hence never a collector to deliver the trace to.
-    const bool collecting = false;
-#else
-    const bool collecting = DB::TraceSender::isCollecting();
-#endif
-    if (value && !collecting)
+    if (value && !DB::TraceSender::isCollecting())
     {
         static std::once_flag warned;
         std::call_once(warned, []
@@ -340,7 +322,7 @@ UInt64 MemoryTracker::getMinAllocationSizeToLogStackTrace()
     return min_allocation_size_to_log_stack_trace.load(std::memory_order_relaxed);
 }
 
-void MemoryTracker::traceLargeAllocation([[maybe_unused]] Int64 size) noexcept
+void MemoryTracker::traceLargeAllocation(Int64 size) noexcept
 {
     /// Tracing the collector's own allocations would feed the diagnostic with itself. Deliberately
     /// narrower than MemoryTrackerUntrackedAllocationsBlockerInThread, which also covers system-log
@@ -355,13 +337,11 @@ void MemoryTracker::traceLargeAllocation([[maybe_unused]] Int64 size) noexcept
 
     /// Unsymbolized: StackTrace::toString takes the symbolizer cache mutex and allocates, neither of
     /// which may happen inside an allocation. TraceCollector symbolizes instead.
-#if !defined(OS_WINDOWS)
     DB::TraceSender::send(DB::TraceType::MemoryLargeAllocation, StackTrace(), DB::TraceSender::Extras{
         .size = size,
         .memory_context = level,
         .memory_blocked_context = MemoryTrackerBlockerInThread::getLevel(),
     });
-#endif
 }
 
 AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, MemoryTracker * query_tracker, double _sample_probability)
@@ -503,9 +483,6 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
         /// otherwise all allocations may get slow when above memory limit.
         if (memoryTrackerCanThrow(level, false) && enforce_memory_limit)
         {
-            refusing_amount.fetch_add(size, std::memory_order_relaxed);
-            SCOPE_EXIT(refusing_amount.fetch_sub(size, std::memory_order_relaxed));
-
             OvercommitResult overcommit_result = OvercommitResult::NONE;
 
             /// Try to shrink the userspace page cache.
@@ -656,27 +633,20 @@ void MemoryTracker::commitAllocation(Int64 size, Int64 will_be, bool memory_limi
     bool allocation_traced = false;
     if (unlikely(current_profiler_limit && will_be > current_profiler_limit))
     {
-        [[maybe_unused]] auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
-#if !defined(OS_WINDOWS)
+        auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
         DB::TraceSender::send(DB::TraceType::Memory, StackTrace(), {
             .size = size,
             .memory_context = level,
             .memory_blocked_context = memory_blocked_context,
         });
-#endif
         const auto step = profiler_step.load(std::memory_order_relaxed);
         setOrRaiseProfilerLimit((will_be + step - 1) / step * step);
         allocation_traced = true;
     }
 
-    /// An allocation over the limit without a check is real memory, but `will_be` may include the allocations that are
-    /// being refused, and `refusing_amount` read later may not match them. Both are read now, so that the peak excludes the
-    /// allocations being refused at this moment. A refusal that ends between the two loads makes the peak slightly off,
-    /// which is close enough for a peak, and much closer than ignoring these allocations.
-    const Int64 peak_candidate = memory_limit_exceeded_ignored
-        ? amount.load(std::memory_order_relaxed) - refusing_amount.load(std::memory_order_relaxed)
-        : will_be;
-    const bool peak_updated = updatePeak(peak_candidate, enforce_memory_limit);
+    bool peak_updated = false;
+    if (!memory_limit_exceeded_ignored)
+        peak_updated = updatePeak(will_be, enforce_memory_limit);
 
     if (memory_limit_exceeded_ignored || !enforce_memory_limit)
         incrementAllocationWithoutCheck(size);
@@ -687,14 +657,12 @@ void MemoryTracker::commitAllocation(Int64 size, Int64 will_be, bool memory_limi
 
     if (peak_updated && allocation_traced)
     {
-        [[maybe_unused]] auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
-#if !defined(OS_WINDOWS)
+        auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
         DB::TraceSender::send(DB::TraceType::MemoryPeak, StackTrace(), {
             .size = will_be,
             .memory_context = level,
             .memory_blocked_context = memory_blocked_context,
         });
-#endif
     }
 }
 
@@ -745,18 +713,6 @@ void MemoryTracker::settleDriftOnQueryEnd()
 
     ProfileEvents::increment(ProfileEvents::QueryMemoryDriftSettled);
     ProfileEvents::increment(ProfileEvents::QueryMemoryDriftSettledBytes, std::abs(settled));
-}
-
-
-void MemoryTracker::handOverToServer(Int64 size)
-{
-    for (auto * tracker = this; size > 0 && tracker && tracker->level != VariableContext::Global;
-         tracker = tracker->parent.load(std::memory_order_relaxed))
-    {
-        /// A thread's tracker counts what the thread allocated, not what the query holds.
-        if (tracker->level != VariableContext::Thread)
-            size = tracker->adjustLocally(size);
-    }
 }
 
 

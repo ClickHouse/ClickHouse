@@ -1,9 +1,6 @@
 #include "config.h"
 #include <Common/Config/YAMLParser.h>
 #include <Common/Exception.h>
-#include <base/pathToString.h>
-
-#include <fstream>
 
 namespace DB::ErrorCodes
 {
@@ -50,7 +47,7 @@ namespace
             case YAML::NodeType::Scalar:
             {
                 std::string value = node.as<std::string>();
-                Poco::AutoPtr<Poco::XML::Text> xml_value = xml_document->createTextNode(toXMLString(value));
+                Poco::AutoPtr<Poco::XML::Text> xml_value = xml_document->createTextNode(value);
                 parent_xml_node.appendChild(xml_value);
                 break;
             }
@@ -107,7 +104,7 @@ namespace
                         /// we use substr(1) here to remove YAML_ATTRIBUTE_PREFIX from key
                         auto attribute_name = key.substr(1);
                         std::string value = value_node.as<std::string>();
-                        parent_xml_node.setAttribute(toXMLString(attribute_name), toXMLString(value));
+                        parent_xml_node.setAttribute(attribute_name, value);
                     }
                     else
                     {
@@ -119,12 +116,12 @@ namespace
                                                     "YAMLParser has encountered node with several text nodes "
                                                     "and cannot continue parsing of the file");
                             std::string value = value_node.as<std::string>();
-                            Poco::AutoPtr<Poco::XML::Text> xml_value = xml_document->createTextNode(toXMLString(value));
+                            Poco::AutoPtr<Poco::XML::Text> xml_value = xml_document->createTextNode(value);
                             parent_xml_node.appendChild(xml_value);
                         }
                         else
                         {
-                            Poco::AutoPtr<Poco::XML::Element> xml_key = xml_document->createElement(toXMLString(key));
+                            Poco::AutoPtr<Poco::XML::Element> xml_key = xml_document->createElement(key);
                             parent_xml_node.appendChild(xml_key);
                             processNode(value_node, *xml_key);
                         }
@@ -185,21 +182,20 @@ namespace
 
 Poco::AutoPtr<Poco::XML::Document> YAMLParser::parse(const String& path)
 {
-    /// Not `YAML::LoadFile`: it opens the file by the narrow byte string, which on Windows goes
-    /// through the active code page and so misses any path outside it. Opening the stream
-    /// ourselves through `pathFromString` keeps the path UTF-8 end to end.
-    std::ifstream file(pathFromString(path));
-    if (!file.is_open())
-        throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Unable to open YAML configuration file {}", path);
     YAML::Node node_yml;
     try
     {
-        node_yml = YAML::Load(file);
+        node_yml = YAML::LoadFile(path);
     }
     catch (const YAML::ParserException& e)
     {
         /// yaml-cpp cannot parse the file because its contents are incorrect
         throw Exception(ErrorCodes::CANNOT_PARSE_YAML, "Unable to parse YAML configuration file {}, {}", path, e.what());
+    }
+    catch (const YAML::BadFile&)
+    {
+        /// yaml-cpp cannot open the file even though it exists
+        throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Unable to open YAML configuration file {}", path);
     }
     return buildXMLFromYAMLNode(node_yml);
 }

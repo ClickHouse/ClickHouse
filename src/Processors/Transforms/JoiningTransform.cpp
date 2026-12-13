@@ -66,7 +66,7 @@ JoiningTransform::JoiningTransform(
         set_spillables.add(actions->getActionsDAG());
 
     if (!join->isFilled())
-        build_finished_input = &inputs.emplace_back(Block(), this); // Wait for FillingRightJoinSideTransform
+        inputs.emplace_back(Block(), this); // Wait for FillingRightJoinSideTransform
 }
 
 JoiningTransform::~JoiningTransform() = default;
@@ -77,20 +77,15 @@ OutputPort & JoiningTransform::getFinishedSignal()
     return outputs.back();
 }
 
-InputPort & JoiningTransform::addDelayedBlocksInput()
-{
-    if (delayed_blocks_input)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Delayed blocks input was already added to JoiningTransform");
-
-    delayed_blocks_input = &inputs.emplace_back(outputs.front().getHeader(), this);
-    return *delayed_blocks_input;
-}
-
 IProcessor::Status JoiningTransform::prepare()
 {
     /// Check if we can fully skip reading left side when right side is empty
-    if (build_finished_input && build_finished_input->isFinished() && !stream_probe_empty && join->alwaysReturnsEmptySet() && !on_totals)
-        stop_reading = true;
+    if (inputs.size() > 1)
+    {
+        auto & last_in = inputs.back();
+        if (last_in.isFinished() && join->alwaysReturnsEmptySet() && !on_totals)
+            stop_reading = true;
+    }
 
     auto & output = outputs.front();
     auto & on_finish_output = outputs.back();
@@ -121,54 +116,17 @@ IProcessor::Status JoiningTransform::prepare()
         return Status::PortFull;
     }
 
-    if (build_finished_input && !build_finished_input->isFinished())
+    if (inputs.size() > 1)
     {
-        /// A set-operation join reads a row of its left side before it asks for the right side. INNER and LEFT output
-        /// nothing for an empty left side, so then the right side, which may be unbounded, is not read. RIGHT ANTI
-        /// outputs the right rows, so it always reads them.
-        const bool probe_first = join->getTableJoin().setOperation() != JoinSetOperation::None && !isRight(join->getTableJoin().kind())
-            && !on_totals;
-        if (probe_first && !has_input)
+        auto & last_in = inputs.back();
+        if (!last_in.isFinished())
         {
-            auto & probe = inputs.front();
-            probe.setNeeded();
-            if (!probe.isFinished())
-            {
-                if (!probe.hasData())
-                    return Status::NeedData;
-                input_chunk = probe.pull(true);
-                has_virtual_row = isVirtualRow(input_chunk);
-                has_input = input_chunk.hasRows() || has_virtual_row;
-                if (!has_input)
-                    return Status::NeedData;
-            }
-            else
-            {
-                build_finished_input->close();
-                stream_probe_empty = true;
-                /// Other streams may still need the spilled buckets, until the last one tells whether all left sides were empty.
-                if (finish_counter)
-                    finish_counter->addEmptyProbeStream();
-                else if (delayed_blocks_input)
-                    delayed_blocks_input->close();
-                delayed_blocks_checked = true;
-            }
-        }
-
-        if (!stream_probe_empty)
-        {
-            build_finished_input->setNeeded();
-            if (build_finished_input->hasData())
+            last_in.setNeeded();
+            if (last_in.hasData())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "No data is expected from second JoiningTransform port");
+
             return Status::NeedData;
         }
-    }
-
-    if (delayed_blocks_input && !delayed_blocks_checked)
-    {
-        delayed_blocks_checked = true;
-        if (!join->isDelayedBlocksProcessingEnabled())
-            delayed_blocks_input->close();
     }
 
     if (has_input)
@@ -182,7 +140,7 @@ IProcessor::Status JoiningTransform::prepare()
             is_drained = true;
             if (match_counter)
                 match_counter->add(matched_right_rows);
-            if (finish_counter->isLast() && !finish_counter->allProbeStreamsEmpty())
+            if (finish_counter->isLast())
             {
                 is_last_drained = true;
                 join->onProbePhaseFinish(match_counter ? match_counter->get() : std::optional<size_t>(0));
@@ -192,22 +150,8 @@ IProcessor::Status JoiningTransform::prepare()
         /// There is a big assumption here: if join supports parallel non-joined block processing, then it is
         /// assumed the query pipeline contains the appropriate `NonJoinedBlocksTransform` processors and we can
         /// safely skip processing non-joined blocks depending on `isParallelNonJoinedProcessingEnabled()`.
-        if (process_non_joined && !stream_probe_empty && !(join->supportParallelNonJoinedBlocksProcessing() && join->isParallelNonJoinedProcessingEnabled()))
+        if (process_non_joined && !(join->supportParallelNonJoinedBlocksProcessing() && join->isParallelNonJoinedProcessingEnabled()))
             return Status::Ready;
-
-        /// When every stream abandoned the build, no spilled buckets will come.
-        if (delayed_blocks_input && finish_counter && finish_counter->allProbeStreamsEmpty())
-            delayed_blocks_input->close();
-
-        if (delayed_blocks_input && !delayed_blocks_input->isFinished())
-        {
-            delayed_blocks_input->setNeeded();
-            if (!delayed_blocks_input->hasData())
-                return Status::NeedData;
-
-            output.pushData(delayed_blocks_input->pullData(true));
-            return Status::PortFull;
-        }
 
         output.finish();
         on_finish_output.finish();
@@ -498,10 +442,8 @@ void FillingRightJoinSideTransform::work()
 
 DelayedJoinedBlocksWorkerTransform::DelayedJoinedBlocksWorkerTransform(
     SharedHeader output_header_,
-    NonJoinedStreamBuilder non_joined_stream_builder_,
-    size_t stream_)
+    NonJoinedStreamBuilder non_joined_stream_builder_)
     : IProcessor(InputPorts{Block()}, OutputPorts{output_header_})
-    , stream(stream_)
     , non_joined_stream_builder(std::move(non_joined_stream_builder_))
 {
 }
@@ -515,14 +457,6 @@ IProcessor::Status DelayedJoinedBlocksWorkerTransform::prepare()
     {
         input.close();
         return Status::Finished;
-    }
-
-    /// A worker that has taken a build does its steps whatever the state of its output port, because a build
-    /// gives no output. It takes a task, a build as well, only when the output can be pushed to (see below).
-    if (task && task->build)
-    {
-        input.setNotNeeded();
-        return Status::Ready;
     }
 
     if (!output.canPush())
@@ -570,9 +504,6 @@ IProcessor::Status DelayedJoinedBlocksWorkerTransform::prepare()
         input.setNotNeeded();
     }
 
-    if (task->build)
-        return Status::Ready;
-
     // When delayed_blocks is nullptr, it means that all buckets have been joined.
     if (!task->delayed_blocks)
     {
@@ -588,16 +519,6 @@ void DelayedJoinedBlocksWorkerTransform::work()
 {
     if (!task)
         return;
-
-    if (task->build)
-    {
-        /// One step at a time, so that the executor can stop or reschedule this worker between the steps.
-        /// When nothing is left for this stream, the worker is idle again: `DelayedJoinedBlocksTransform`
-        /// sends the delayed blocks when every worker is.
-        if (!task->build->step(stream))
-            resetTask();
-        return;
-    }
 
     Block block;
     /// All joined and non-joined rows from left stream are emitted, only right non-joined rows are left
@@ -663,15 +584,6 @@ void DelayedJoinedBlocksTransform::work()
     if (finished)
         return;
 
-    /// The build of the next delayed blocks goes to the workers first, when the join has one for them to share.
-    if (!build_done)
-    {
-        build = join->getDelayedBlocksBuild(outputs.size());
-        if (build)
-            return;
-    }
-
-    build_done = false;
     delayed_blocks = join->getDelayedBlocks();
     finished = finished || delayed_blocks == nullptr;
 }
@@ -708,21 +620,6 @@ IProcessor::Status DelayedJoinedBlocksTransform::prepare()
         }
 
         return Status::Finished;
-    }
-
-    if (build)
-    {
-        /// Every worker gets the build. A worker is idle again when no step of the build is left for it,
-        /// so the build is complete when all the outputs can be pushed to again.
-        for (auto & output : outputs)
-        {
-            Chunk chunk;
-            chunk.getChunkInfos().add(std::make_shared<DelayedBlocksTask>(build));
-            output.push(std::move(chunk));
-        }
-        build = nullptr;
-        build_done = true;
-        return Status::PortFull;
     }
 
     if (delayed_blocks)

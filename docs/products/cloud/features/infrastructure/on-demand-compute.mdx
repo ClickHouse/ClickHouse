@@ -9,6 +9,7 @@ doc_type: 'guide'
 ---
 
 import { PrivatePreviewBadge } from "/snippets/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
+import { Image } from "/snippets/components/Image.jsx";
 
 <PrivatePreviewBadge/>
 
@@ -83,7 +84,7 @@ Query id: c1c96ede-0c4c-414f-b103-f27f0b7d34c7
 Elapsed: 0.992 sec.
 
 Received exception from server (version 26.9.1):
-Code: 344. DB::Exception: Received from HOSTNAME.eu-west-1.aws.clickhouse.cloud:9440. DB::Exception: make_distributed_plan cannot distribute this query: it contains the step ReadFromPreparedSource which could not execute remotely. (SUPPORT_IS_DISABLED)
+Code: 344. DB::Exception: Received from nuqae0jhz5.eu-west-1.aws.clickhouse-staging.com:9440. DB::Exception: make_distributed_plan cannot distribute this query: it contains the step ReadFromPreparedSource which could not execute remotely. (SUPPORT_IS_DISABLED)
 ```
 
 To make sure queries fallback to local execution you can use the following setting `distributed_plan_fallback_to_local_execution`:
@@ -251,15 +252,7 @@ Nothing about how you reach ClickHouse changes. Clients still connect to your se
 
 While a worker is leased to your service, the platform permits network traffic between that worker and your service, and blocks everything else. The restriction is applied at the network layer rather than in the query engine, so it does not depend on the query, its settings, or the plan the optimizer produces.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Network isolation explanation diagram](/images/cloud/reference/on-demand-compute-worker-isolation.svg)
-
-</Frame>
-
-</div>
+<Image img="/images/cloud/reference/on-demand-compute-worker-isolation.svg" size="lg" alt="Network isolation explanation diagram" />
 
 - **Only your service can reach your workers.** The path exists for the worker's current lease, and for that one service.
 - **Unassigned workers are unreachable.** A worker waiting in the pool has no network path to or from any service until it is leased.

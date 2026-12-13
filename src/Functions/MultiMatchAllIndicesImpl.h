@@ -40,12 +40,12 @@ struct MultiMatchAllIndicesImpl
 
     static auto getReturnType()
     {
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
     }
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
@@ -59,8 +59,8 @@ struct MultiMatchAllIndicesImpl
     }
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
@@ -107,6 +107,15 @@ struct MultiMatchAllIndicesImpl
 
         MultiRegexps::ScratchPtr smart_scratch(scratch);
 
+        auto on_match = [](unsigned int id,
+                           unsigned long long /* from */, // NOLINT
+                           unsigned long long /* to */, // NOLINT
+                           unsigned int /* flags */,
+                           void * context) -> int
+        {
+            static_cast<PaddedPODArray<ResultType>*>(context)->push_back(id);
+            return 0;
+        };
         UInt64 offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -115,12 +124,14 @@ struct MultiMatchAllIndicesImpl
             if (length > std::numeric_limits<UInt32>::max())
                 throw Exception(ErrorCodes::TOO_MANY_BYTES, "Too long string to search");
             /// scan, check, update the offsets array and the offset of haystack.
-            err = MultiRegexps::scan(
+            err = hs_scan(
                 regexps->getDB(),
                 reinterpret_cast<const char *>(haystack_data.data()) + offset,
                 static_cast<unsigned>(length),
+                0,
                 smart_scratch.get(),
-                [&](unsigned int id) { res.push_back(id); });
+                on_match,
+                &res);
             if (err != HS_SUCCESS)
                 throw Exception(ErrorCodes::HYPERSCAN_CANNOT_SCAN_TEXT, "Failed to scan with vectorscan");
             offsets[i] = res.size();
@@ -142,10 +153,10 @@ struct MultiMatchAllIndicesImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const IColumn & needles_data,
-        ColumnArray::OffsetsView needles_offsets,
+        const ColumnArray::Offsets & needles_offsets,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
         bool allow_hyperscan,
@@ -158,10 +169,10 @@ struct MultiMatchAllIndicesImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const IColumn & needles_data,
-        ColumnArray::OffsetsView needles_offsets,
+        const ColumnArray::Offsets & needles_offsets,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
         std::optional<UInt32> edit_distance,
@@ -194,7 +205,7 @@ struct MultiMatchAllIndicesImpl
 
             if (needles.empty())
             {
-                offsets[i] = (i == 0) ? 0 : offsets[static_cast<ssize_t>(i) - 1];
+                offsets[i] = (i == 0) ? 0 : offsets[i-1];
                 prev_haystack_offset = haystack_offsets[i];
                 prev_needles_offset = needles_offsets[i];
                 continue;
@@ -220,6 +231,16 @@ struct MultiMatchAllIndicesImpl
 
             MultiRegexps::ScratchPtr smart_scratch(scratch);
 
+            auto on_match = [](unsigned int id,
+                               unsigned long long /* from */, // NOLINT
+                               unsigned long long /* to */, // NOLINT
+                               unsigned int /* flags */,
+                               void * context) -> int
+            {
+                static_cast<PaddedPODArray<ResultType>*>(context)->push_back(id);
+                return 0;
+            };
+
             const size_t cur_haystack_length = haystack_offsets[i] - prev_haystack_offset;
 
             /// vectorscan restriction.
@@ -227,12 +248,14 @@ struct MultiMatchAllIndicesImpl
                 throw Exception(ErrorCodes::TOO_MANY_BYTES, "Too long string to search");
 
             /// scan, check, update the offsets array and the offset of haystack.
-            err = MultiRegexps::scan(
+            err = hs_scan(
                 regexps->getDB(),
                 reinterpret_cast<const char *>(haystack_data.data()) + prev_haystack_offset,
                 static_cast<unsigned>(cur_haystack_length),
+                0,
                 smart_scratch.get(),
-                [&](unsigned int id) { res.push_back(id); });
+                on_match,
+                &res);
             if (err != HS_SUCCESS)
                 throw Exception(ErrorCodes::HYPERSCAN_CANNOT_SCAN_TEXT, "Failed to scan with vectorscan");
 
