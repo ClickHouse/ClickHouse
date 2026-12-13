@@ -380,11 +380,11 @@ def test_change_protocol_host(cluster, initial_host):
         instance.query("SYSTEM RELOAD CONFIG")
 
 
-def protocol_type_config(endpoint):
+def protocol_type_config(endpoint, probe_type="tcp"):
     return (
         "<clickhouse><protocols>"
         "<probe_http><type>http</type></probe_http>"
-        "<probe_tcp><type>tcp</type></probe_tcp>"
+        f"<probe><type>{probe_type}</type></probe>"
         f"<reload_probe>{endpoint}<port>9010</port></reload_probe>"
         "</protocols></clickhouse>"
     )
@@ -420,12 +420,19 @@ def test_change_protocol_type(cluster):
         instance.query("SYSTEM RELOAD CONFIG")
         assert instance.http_query("SELECT 1", port=9010) == "1\n"
 
-        # Only the module the endpoint references changes.
+        # The endpoint references another module.
         instance.replace_config(
-            PROTOCOLS_CONFIG, protocol_type_config("<impl>probe_tcp</impl>")
+            PROTOCOLS_CONFIG, protocol_type_config("<impl>probe</impl>")
         )
         instance.query("SYSTEM RELOAD CONFIG")
         assert_native_protocol(cluster, url)
+
+        # Only the type of the referenced module changes.
+        instance.replace_config(
+            PROTOCOLS_CONFIG, protocol_type_config("<impl>probe</impl>", "http")
+        )
+        instance.query("SYSTEM RELOAD CONFIG")
+        assert instance.http_query("SELECT 1", port=9010) == "1\n"
     finally:
         instance.replace_config(PROTOCOLS_CONFIG, "<clickhouse/>")
         instance.query("SYSTEM RELOAD CONFIG")
