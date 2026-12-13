@@ -88,13 +88,34 @@ NativeReader::NativeReader(ReadBuffer & istr_, UInt64 server_revision_,
         return;
 
     index_column_it = index_block_it->columns.begin();
+    setHeaderFromIndex();
+}
 
-    /// Initialize header from the index.
-    for (const auto & column : index_block_it->columns)
+void NativeReader::setHeaderFromIndex()
+{
+    /// The blocks of a file with an index do not always have the same types of columns: for example, the data file
+    /// of a `StripeLog` table can contain blocks restored from a backup of a table with another definition,
+    /// and the backup of a `Memory` table contains its blocks as they are. So the header describes the current block,
+    /// and the reader of the file converts the blocks to the types it needs.
+    const auto & index_columns = index_block_it->columns;
+
+    bool is_same = header.columns() == index_columns.size();
+    for (size_t i = 0; is_same && i < index_columns.size(); ++i)
+    {
+        const auto & header_column = header.getByPosition(i);
+        is_same = header_column.name == index_columns[i].name && header_column.type->getName() == index_columns[i].type;
+    }
+
+    if (is_same)
+        return;
+
+    Block new_header;
+    for (const auto & column : index_columns)
     {
         auto type = DataTypeFactory::instance().get(column.type);
-        header.insert(ColumnWithTypeAndName{ type, column.name });
+        new_header.insert(ColumnWithTypeAndName{ type, column.name });
     }
+    header = std::move(new_header);
 }
 
 void NativeReader::resetParser()
@@ -202,6 +223,7 @@ Block NativeReader::read()
     }
     else
     {
+        setHeaderFromIndex();
         columns = index_block_it->num_columns;
         rows = index_block_it->num_rows;
     }
