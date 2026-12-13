@@ -252,8 +252,8 @@ NO_SANITIZE_UNDEFINED void convertDecimalsBatch(
 
     if (scale_to > scale_from)
     {
-        const MaxNativeType multiplier = DecimalUtils::scaleMultiplier<MaxNativeType>(scale_to - scale_from);
-        const DecimalScaleBounds<MaxNativeType> bounds(multiplier);
+        const DecimalScaleBounds<MaxNativeType> bounds = DecimalScaleBounds<MaxNativeType>::ofScale(scale_to - scale_from);
+        const MaxNativeType multiplier = bounds.multiplier;
         for (size_t i = 0; i < size; ++i)
         {
             MaxNativeType converted_value;
