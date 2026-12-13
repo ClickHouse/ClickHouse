@@ -15,11 +15,12 @@ class ByteRangeSet;
 
 static constexpr auto DEFAULT_PREFETCH_PRIORITY = Priority{0};
 
-/// The inline fast paths of `ReadBuffer`, in a class without virtual functions.
+/// The inline fast paths of `ReadBuffer`, in a class without virtual functions. It exists only as the base of a `ReadBuffer`.
 class ReadBufferFastPath : public BufferBase
 {
 public:
-    using BufferBase::BufferBase;
+    ReadBufferFastPath(const ReadBufferFastPath &) = delete;
+    ReadBufferFastPath & operator=(const ReadBufferFastPath &) = delete;
 
     void nextIfAtEnd()
     {
@@ -128,6 +129,9 @@ public:
     void readStrict(char * to, size_t n);
 
 protected:
+    ReadBufferFastPath(Position ptr, size_t size, size_t offset) : BufferBase(ptr, size, offset) {}
+    ~ReadBufferFastPath() = default;
+
     NO_INLINE bool refill();
 
     [[noreturn]] static void throwReadAfterEOF();
