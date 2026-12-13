@@ -10,8 +10,10 @@
 #
 # A view or a materialized view with SQL SECURITY DEFINER or NONE runs its query as the definer (or with
 # no user), not as the user who reads it. The creator's check of such a view took the `ELSE` branch, and
-# reading the view then returned the source rows under the definer's grants. The function cannot be used
-# in such a query: creating the view is refused, and so is running the query when it is reached otherwise.
+# reading the view then returned the source rows under the definer's grants. A materialized view without
+# SQL security runs its query as the user who inserts and keeps the rows for its readers. The function
+# cannot be used in such a query: creating the view is refused, and so is running the query when it is
+# reached otherwise.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -128,7 +130,7 @@ creator="creator_05060_${CLICKHOUSE_DATABASE}_$RANDOM"
 definer="definer_05060_${CLICKHOUSE_DATABASE}_$RANDOM"
 G="${db}.src_05060"
 E="null('secret_a UInt64')"
-MSG="cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE"
+MSG="cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE"
 
 # Prints the result of a query, or the reason it was refused.
 run() {
@@ -199,11 +201,41 @@ run --query "ALTER TABLE ${db}.mv_ok_05060 MODIFY QUERY SELECT o.secret_a AS sec
 run --query "INSERT INTO ${db}.own_05060 SETTINGS materialized_views_ignore_errors = 0, async_insert = 0 VALUES (2)"
 run --query "SELECT count() FROM ${db}.sink_05060"
 
+${CLICKHOUSE_CLIENT} --query "
+CREATE TABLE ${db}.own2_05060 (secret_a UInt64) ENGINE = MergeTree ORDER BY secret_a;
+CREATE TABLE ${db}.sink2_05060 (secret_a UInt64) ENGINE = MergeTree ORDER BY secret_a;
+GRANT SELECT ON ${db}.own2_05060 TO $creator, $definer;
+GRANT INSERT ON ${db}.own2_05060 TO $definer;
+GRANT SELECT, INSERT ON ${db}.sink2_05060 TO $creator;
+GRANT SELECT ON ${db}.v_plain_05060 TO $creator, $definer;"
+
+echo "--- a view without SQL security still falls back to ELSE for each reader ---"
+run --user "$creator" --query "CREATE VIEW ${db}.v_plain_05060 AS SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E)"
+run --user "$creator" --query "SELECT count() FROM ${db}.v_plain_05060"
+run --user "$definer" --query "SELECT count() FROM ${db}.v_plain_05060"
+
+echo "--- a materialized view without SQL security runs as the user who inserts: refused too ---"
+run --user "$creator" --query "CREATE MATERIALIZED VIEW ${db}.mv_plain_05060 TO ${db}.sink2_05060 AS SELECT o.secret_a AS secret_a FROM ${db}.own2_05060 AS o INNER JOIN viewIfPermitted(SELECT secret_a FROM $G ELSE $E) AS v ON o.secret_a = v.secret_a"
+run --query "EXISTS TABLE ${db}.mv_plain_05060"
+run --user "$definer" --query "INSERT INTO ${db}.own2_05060 SETTINGS materialized_views_ignore_errors = 0, async_insert = 0 VALUES (0)"
+run --user "$creator" --query "SELECT count() FROM ${db}.sink2_05060"
+
+echo "--- so is a refreshable one without a SQL security clause ---"
+run --query "CREATE MATERIALIZED VIEW ${db}.rmv_default_05060 REFRESH EVERY 1 YEAR APPEND TO ${db}.sink_05060 EMPTY AS SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E)"
+
+echo "--- one changed by MODIFY QUERY is attached again and fails when it runs ---"
+run --query "CREATE MATERIALIZED VIEW ${db}.mv_plain_ok_05060 TO ${db}.sink2_05060 AS SELECT secret_a FROM ${db}.own2_05060"
+run --query "ALTER TABLE ${db}.mv_plain_ok_05060 MODIFY QUERY SELECT o.secret_a AS secret_a FROM ${db}.own2_05060 AS o INNER JOIN viewIfPermitted(SELECT secret_a FROM $G ELSE $E) AS v ON o.secret_a = v.secret_a"
+run --query "DETACH TABLE ${db}.mv_plain_ok_05060"
+run --query "ATTACH TABLE ${db}.mv_plain_ok_05060"
+run --user "$definer" --query "INSERT INTO ${db}.own2_05060 SETTINGS materialized_views_ignore_errors = 0, async_insert = 0 VALUES (1)"
+run --user "$creator" --query "SELECT count() FROM ${db}.sink2_05060"
+
 echo "--- CREATE TABLE ... AS SELECT still falls back to ELSE, it runs as its creator ---"
 run --user "$creator" --query "CREATE TABLE ${db}.ctas_05060 ENGINE = Memory AS SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E)"
 run --query "SELECT count() FROM ${db}.ctas_05060"
 
-for t in mv_bad_05060 rmv_bad_05060 mv_ok_05060 v_outer_05060 v_direct_05060 v_wrapped_05060 v_none_05060 v_cols_05060 v_nested_05060 v_inv_05060 ctas_05060 own_05060 sink_05060; do
+for t in mv_bad_05060 rmv_bad_05060 mv_ok_05060 v_outer_05060 v_direct_05060 v_wrapped_05060 v_none_05060 v_cols_05060 v_nested_05060 v_inv_05060 ctas_05060 mv_plain_05060 mv_plain_ok_05060 rmv_default_05060 v_plain_05060 own2_05060 sink2_05060 own_05060 sink_05060; do
     ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${db}.$t"
 done
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS $creator, $definer"

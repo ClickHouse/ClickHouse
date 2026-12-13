@@ -60,10 +60,10 @@ TableFunctionPtr TableFunctionFactory::get(
         throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown table function {}", table_function->name);
     }
 
-    if (context->runsWithOverriddenSQLSecurity())
+    if (context->runsForAnotherUser())
     {
-        res->checkCanBeUsedWithOverriddenSQLSecurity();
-        checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(ast_function, context);
+        res->checkCanBeUsedInQueryForAnotherUser();
+        checkNestedTableFunctionsCanBeUsedInQueryForAnotherUser(ast_function, context);
     }
 
     res->setReplayedDefinition(is_replayed_definition);
@@ -195,10 +195,10 @@ void forEachNestedTableFunction(
     }
 }
 
-void checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(const ASTPtr & ast, const ContextPtr & context)
+void checkNestedTableFunctionsCanBeUsedInQueryForAnotherUser(const ASTPtr & ast, const ContextPtr & context)
 {
     forEachNestedTableFunction(
-        ast, context, [](const ASTFunction &, const ITableFunction & table_function) { table_function.checkCanBeUsedWithOverriddenSQLSecurity(); });
+        ast, context, [](const ASTFunction &, const ITableFunction & table_function) { table_function.checkCanBeUsedInQueryForAnotherUser(); });
 }
 
 }

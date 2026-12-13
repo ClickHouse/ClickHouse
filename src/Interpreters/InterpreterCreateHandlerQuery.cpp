@@ -334,7 +334,7 @@ void validateHandlerQuery(ASTCreateHandlerQuery & handler, const ContextPtr & co
     for (ASTPtr * statement_ptr : getExecutedStatements(handler.query))
     {
         if (runs_as_definer)
-            checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(*statement_ptr, context);
+            checkNestedTableFunctionsCanBeUsedInQueryForAnotherUser(*statement_ptr, context);
 
         ASTPtr & statement = *statement_ptr;
         const bool is_select = isSelectShapedStatement(*statement);

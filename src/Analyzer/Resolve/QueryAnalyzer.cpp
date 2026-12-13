@@ -6592,11 +6592,11 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown table function {}", table_function_name);
     }
 
-    if (scope_context->runsWithOverriddenSQLSecurity())
+    if (scope_context->runsForAnotherUser())
     {
-        table_function_ptr->checkCanBeUsedWithOverriddenSQLSecurity();
+        table_function_ptr->checkCanBeUsedInQueryForAnotherUser();
         const auto & original_ast = table_function_node_typed.getOriginalAST();
-        checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(
+        checkNestedTableFunctionsCanBeUsedInQueryForAnotherUser(
             original_ast ? original_ast : table_function_node_typed.toAST(), scope_context);
     }
 

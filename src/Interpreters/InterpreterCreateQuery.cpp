@@ -2871,10 +2871,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
     /// The query of such a view would refuse these table functions when it runs.
-    if (create.select && create.isView() && isFreshDefinition(mode) && create.sql_security)
-        if (const auto type = create.sql_security->as<ASTSQLSecurity &>().type;
-            type == SQLSecurityType::DEFINER || type == SQLSecurityType::NONE)
-            checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(create.select->ptr(), getContext());
+    if (create.select && create.isView() && isFreshDefinition(mode))
+    {
+        const auto * sql_security = create.sql_security ? &create.sql_security->as<ASTSQLSecurity &>() : nullptr;
+        if (create.is_materialized_view
+            || (sql_security && (sql_security->type == SQLSecurityType::DEFINER || sql_security->type == SQLSecurityType::NONE)))
+            checkNestedTableFunctionsCanBeUsedInQueryForAnotherUser(create.select->ptr(), getContext());
+    }
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);

@@ -125,8 +125,8 @@ public:
     /// credentials, so the branch that must depend on the reader's grants cannot be decided.
     virtual bool dependsOnCurrentUserGrants() const { return false; }
 
-    /// Throws if the function cannot be used in a query that runs with SQL SECURITY DEFINER or NONE.
-    virtual void checkCanBeUsedWithOverriddenSQLSecurity() const {}
+    /// Throws if the function cannot be used in a query that runs for another user (see Context::runsForAnotherUser).
+    virtual void checkCanBeUsedInQueryForAnotherUser() const {}
 
     /// Whether two reads of the returned storage within one query may produce different rows
     /// (e.g. `generateRandom`). Counterpart of `IFunction::isDeterministicInScopeOfQuery`.

@@ -219,10 +219,10 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
             throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown table function {}", table_function_name);
     }
 
-    if (current_context->runsWithOverriddenSQLSecurity())
+    if (current_context->runsForAnotherUser())
     {
-        table_function_ptr->checkCanBeUsedWithOverriddenSQLSecurity();
-        checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(table_expression.table_function, current_context);
+        table_function_ptr->checkCanBeUsedInQueryForAnotherUser();
+        checkNestedTableFunctionsCanBeUsedInQueryForAnotherUser(table_expression.table_function, current_context);
     }
 
     table_function_ptr->parseArguments(table_expression.table_function, current_context);

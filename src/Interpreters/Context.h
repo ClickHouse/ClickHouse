@@ -714,8 +714,8 @@ protected:
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
     bool is_sql_security_overridden_body = false;
-    /// Set for the query of a view or a handler that runs with SQL SECURITY DEFINER or NONE; contexts derived from it keep it.
-    bool runs_with_overridden_sql_security = false;
+    /// Set for the query of a materialized view, and of a view or a handler with SQL SECURITY DEFINER or NONE: it runs as another user than the one who gets its result.
+    bool runs_for_another_user = false;
     /// Which join statistics EXPLAIN ANALYZE needs. It is a context field rather than a setting on
     /// purpose: only Interpreter may turn it on, but it must reach every join of the
     /// query, including joins in nested plans, which EXPLAIN also prints.
@@ -2223,8 +2223,8 @@ public:
 
     bool isSQLSecurityOverriddenBody() const { return is_sql_security_overridden_body; }
     void setSQLSecurityOverriddenBody(bool value) { is_sql_security_overridden_body = value; }
-    bool runsWithOverriddenSQLSecurity() const { return runs_with_overridden_sql_security; }
-    void setRunsWithOverriddenSQLSecurity(bool value) { runs_with_overridden_sql_security = value; }
+    bool runsForAnotherUser() const { return runs_for_another_user; }
+    void setRunsForAnotherUser(bool value) { runs_for_another_user = value; }
     /// Turns off in the body of a `SQL SECURITY DEFINER` / `NONE` view the parallel replicas modes that would hand its reads
     /// to other replicas. Called once the settings of the body are applied, and again after each `SETTINGS` clause inside it.
     void restrictParallelReplicasInSQLSecurityOverriddenBody();

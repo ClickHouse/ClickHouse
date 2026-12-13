@@ -107,7 +107,7 @@ private:
 void forEachNestedTableFunction(
     const ASTPtr & ast, const ContextPtr & context, const std::function<void(const ASTFunction &, const ITableFunction &)> & visit);
 
-/// Throws if a table function below `ast` cannot be used in a query that runs with SQL SECURITY DEFINER or NONE.
-void checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(const ASTPtr & ast, const ContextPtr & context);
+/// Throws if a table function below `ast` cannot be used in a query that runs for another user (see Context::runsForAnotherUser).
+void checkNestedTableFunctionsCanBeUsedInQueryForAnotherUser(const ASTPtr & ast, const ContextPtr & context);
 
 }

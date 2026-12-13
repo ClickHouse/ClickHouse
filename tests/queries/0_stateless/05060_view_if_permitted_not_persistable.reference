@@ -36,27 +36,39 @@ leaked: [Decimal FixedString salary secret_a secret_b ssn]
 --- a DEFINER view over a table its creator cannot read is refused ---
 ACCESS_DENIED
 --- so is the same view through viewIfPermitted, and nothing is left to read ---
-cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
 UNKNOWN_TABLE
 --- also with SQL SECURITY NONE, an explicit column list, or nested in a subquery ---
-cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE
-cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE
-cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
 --- also in a materialized view and in a refreshable one ---
-cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE
-cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
 --- an SQL SECURITY INVOKER view still falls back to ELSE for each reader ---
 0
 3
 --- but not when a view with SQL SECURITY DEFINER reads it ---
-cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
 --- nor once it is changed to SQL SECURITY DEFINER ---
-cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
 --- a materialized view whose query is changed to use it fails when it runs ---
-cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
 0
 --- also when it is nested in view(...) inside remote(...), which the other server resolves ---
-cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
+0
+--- a view without SQL security still falls back to ELSE for each reader ---
+0
+3
+--- a materialized view without SQL security runs as the user who inserts: refused too ---
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
+0
+0
+--- so is a refreshable one without a SQL security clause ---
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
+--- one changed by MODIFY QUERY is attached again and fails when it runs ---
+cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY DEFINER or NONE
 0
 --- CREATE TABLE ... AS SELECT still falls back to ELSE, it runs as its creator ---
 0

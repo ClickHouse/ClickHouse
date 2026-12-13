@@ -63,12 +63,13 @@ public:
     /// then decided under the connection's credentials instead of the reader's grants.
     bool dependsOnCurrentUserGrants() const override { return true; }
 
-    void checkCanBeUsedWithOverriddenSQLSecurity() const override
+    void checkCanBeUsedInQueryForAnotherUser() const override
     {
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "Table function '{}' cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE, "
-            "because which query it runs would not depend on the user who reads it",
+            "Table function '{}' cannot be used in the query of a materialized view, of a view or a handler with SQL SECURITY "
+            "DEFINER or NONE, or of a view that such a query reads, because the query it chooses would not depend on the user "
+            "who reads the result",
             getName());
     }
 
