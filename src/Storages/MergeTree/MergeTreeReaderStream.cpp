@@ -365,7 +365,7 @@ void MergeTreeReaderStream::adjustRightMark(size_t right_mark)
     }
 }
 
-ReadBuffer * MergeTreeReaderStream::getDataBuffer()
+void MergeTreeReaderStream::initAndSeek()
 {
     init();
     if (deferred_seek)
@@ -374,7 +374,37 @@ ReadBuffer * MergeTreeReaderStream::getDataBuffer()
         deferred_seek.reset();
         seekToMarkAndColumn(row_index, column_position);
     }
+}
+
+ReadBuffer * MergeTreeReaderStream::getDataBuffer()
+{
+    initAndSeek();
     return data_buffer;
+}
+
+MarkInCompressedFile MergeTreeReaderStream::getMark(size_t row_index, size_t column_position)
+{
+    /// All marks of an empty file point to its beginning, so don't load them.
+    if (file_size == 0)
+        return MarkInCompressedFile{0, 0};
+
+    loadMarks();
+    return marks_getter->getMark(row_index, column_position);
+}
+
+std::optional<CompressedReadBufferBase::CompressedBlock> MergeTreeReaderStream::readCompressedBlock()
+{
+    /// A seek to a mark before the first read is deferred, and the first block is the one at the mark.
+    initAndSeek();
+
+    /// The cached buffer gives decompressed blocks of the cache, and has no compressed block to give.
+    if (!compressed_data_buffer || uncompressed_cache)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Compressed blocks are read from stream {} that is not compressed or is read through the uncompressed cache",
+            path_prefix);
+
+    return compressed_data_buffer->readCompressedBlock();
 }
 
 ReadRangesRegistry::ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatisticsBlock> block_, bool duplicated_)
