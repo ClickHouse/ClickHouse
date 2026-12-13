@@ -168,17 +168,21 @@ public:
             for (size_t j = 0; j < cuts.size();)
             {
                 auto [begin, end] = cuts[j++];
-                const size_t first_cut_end = end;
+                bool last_cut_overlaps = false;
                 while (j < cuts.size() && cuts[j].first <= end)
                 {
-                    end = std::max(end, cuts[j].second);
-                    ++j;
+                    const auto & [next_begin, next_end] = cuts[j++];
+                    if (next_end > end)
+                    {
+                        last_cut_overlaps = next_begin < end;
+                        end = next_end;
+                    }
                 }
 
-                /// The last parameter in a merged suffix shares its preceding '&' with the previous cut.
-                /// Remove the separator before the entire suffix, preserving any '&' already at the end.
-                if (end > first_cut_end && begin > prev_cut_end && data[prev_offset + begin - 1] == '&'
-                    && data[prev_offset + end - 1] != '&' && (end == cur_len || data[prev_offset + end] == '#'))
+                /// Only an overlapping final cut shares its preceding '&' with the previous cut.
+                /// Cuts that merely touch can consume distinct separators around an empty parameter.
+                if (last_cut_overlaps && begin > prev_cut_end && data[prev_offset + begin - 1] == '&' && data[prev_offset + end - 1] != '&'
+                    && (end == cur_len || data[prev_offset + end] == '#'))
                     --begin;
 
                 size_t copy_size = begin - prev_cut_end;
