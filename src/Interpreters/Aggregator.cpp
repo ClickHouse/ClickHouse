@@ -2745,6 +2745,7 @@ bool Aggregator::prepareNarrowKeys(
             narrow_keys->max_packed_bits = 8;
         narrow_keys->prefer_8_bits = params.aggregates_size == 1;
         VectorWithMemoryTracking<IntegerRangeHint> ranges(num_keys);
+        size_t num_hinted_ranges = 0;
         for (size_t i = 0; i < num_keys; ++i)
         {
             auto & key = narrow_keys->keys[i];
@@ -2756,18 +2757,30 @@ bool Aggregator::prepareNarrowKeys(
             key.value_size = static_cast<UInt8>(key_columns[i]->sizeOfValueIfFixed());
             narrow_keys->key_column_samples.push_back(key_columns[i]->cloneEmpty());
 
-            /// The bounds from the hints are for all the rows that this source is going to produce (e.g. for a data
-            /// part), so if they are too wide, the keys of this block may fit, but the next blocks will not.
+            /// The bounds from the hints are for more rows than this block (e.g. for a data part), so a layout
+            /// for them also serves the next blocks without repacking.
             if (const auto * hint = hinted_range(i))
             {
                 ranges[i] = *hint;
-                ProfileEvents::increment(ProfileEvents::AggregationKeyRangesFromBlockHints);
+                ++num_hinted_ranges;
             }
             else
                 ranges[i] = calculateIntegerRange(*key_columns[i], key_begin, key_end);
         }
 
-        if (!narrow_keys->setLayout(ranges))
+        bool has_layout = narrow_keys->setLayout(ranges);
+        if (has_layout)
+            ProfileEvents::increment(ProfileEvents::AggregationKeyRangesFromBlockHints, num_hinted_ranges);
+        else if (num_hinted_ranges)
+        {
+            /// Bounds that are too wide do not tell that the keys of the blocks are: the values of sorted data
+            /// are in a narrow range in every block, and in a wide one in the data part. The hints only save work.
+            for (size_t i = 0; i < num_keys; ++i)
+                ranges[i] = calculateIntegerRange(*key_columns[i], key_begin, key_end);
+            has_layout = narrow_keys->setLayout(ranges);
+        }
+
+        if (!has_layout)
         {
             speculation.narrow_keys_rejected = true;
             return false;
