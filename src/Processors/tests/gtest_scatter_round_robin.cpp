@@ -26,7 +26,7 @@ struct TestChunkInfo : public ChunkInfoCloneable<TestChunkInfo>
 SharedHeader makeHeader()
 {
     return std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x")});
 }
 
 Chunk makeChunk(size_t rows)

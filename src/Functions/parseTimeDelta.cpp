@@ -131,7 +131,7 @@ namespace
 
         [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         }
 
         /// A `LowCardinality` dictionary always holds the type's default value at index 0, even when no

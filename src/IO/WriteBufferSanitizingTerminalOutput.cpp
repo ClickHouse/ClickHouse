@@ -53,7 +53,7 @@ bool isReplacedControl(unsigned char byte)
 /// Writes `text` to `out` with the controls made visible. A sequence that the text ends in the
 /// middle of is not written: the number of the bytes before it is returned, or the size of the
 /// text if it does not end that way.
-size_t writeSanitized(std::string_view text, WriteBuffer & out, bool keep_sgr)
+size_t writeSanitized(std::string_view text, WriteBuffer & out)
 {
     if (!needsSanitizingForTerminal(text))
     {
@@ -76,7 +76,7 @@ size_t writeSanitized(std::string_view text, WriteBuffer & out, bool keep_sgr)
         const auto byte = static_cast<unsigned char>(*pos);
         if (byte < 0x80)
         {
-            if (byte == 0x1B && keep_sgr)
+            if (byte == 0x1B)
             {
                 size_t sgr_size = 0;
                 const auto sgr = UTF8::matchSGRSequence(reinterpret_cast<const UInt8 *>(pos), end - pos, sgr_size);
@@ -193,24 +193,22 @@ bool needsSanitizingForTerminal(std::string_view text)
     return false;
 }
 
-String sanitizeTerminalOutput(std::string_view text, bool keep_sgr)
+String sanitizeTerminalOutput(std::string_view text)
 {
     String result;
     {
         WriteBufferFromString out(result);
         /// Nothing follows the text, so a sequence that it ends in the middle of stays incomplete.
-        const size_t written = writeSanitized(text, out, keep_sgr);
+        const size_t written = writeSanitized(text, out);
         writeIncompleteSequence(text.substr(written), out);
         out.finalize();
     }
     return result;
 }
 
-WriteBufferSanitizingTerminalOutput::WriteBufferSanitizingTerminalOutput(WriteBuffer & out_, bool keep_sgr_, bool flush_out_)
+WriteBufferSanitizingTerminalOutput::WriteBufferSanitizingTerminalOutput(WriteBuffer & out_)
     : BufferWithOwnMemory<WriteBuffer>(buffer_size)
     , out(out_)
-    , keep_sgr(keep_sgr_)
-    , flush_out(flush_out_)
 {
 }
 
@@ -223,7 +221,7 @@ WriteBufferSanitizingTerminalOutput::~WriteBufferSanitizingTerminalOutput()
 void WriteBufferSanitizingTerminalOutput::process(const char * begin, const char * end)
 {
     const std::string_view chunk(begin, end - begin);
-    const size_t written = writeSanitized(chunk, out, keep_sgr);
+    const size_t written = writeSanitized(chunk, out);
     if (written != chunk.size())
     {
         /// The chunk ends in the middle of a sequence: it is judged once the rest arrives. A UTF-8
@@ -250,9 +248,6 @@ void WriteBufferSanitizingTerminalOutput::nextImpl()
     {
         process(begin, end);
     }
-
-    if (flush_out)
-        out.next();
 }
 
 void WriteBufferSanitizingTerminalOutput::finalizeImpl()
@@ -260,8 +255,6 @@ void WriteBufferSanitizingTerminalOutput::finalizeImpl()
     next();
     writeIncompleteSequence({pending, pending_size}, out);
     pending_size = 0;
-    if (flush_out)
-        out.next();
 }
 
 }

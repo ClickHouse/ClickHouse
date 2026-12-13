@@ -42,7 +42,7 @@ static ColumnPtr castColumn(
         arg,
         {
             DataTypeString().createColumnConst(arg.column->size(), to_name),
-            std::make_shared<DataTypeString>(),
+            make_intrusive<DataTypeString>(),
             ""
         }
     };
@@ -154,7 +154,7 @@ ColumnPtr CastColumnToType::operator()(const ColumnWithTypeAndName & arg)
 
     const size_t rows = arg.column->size();
     if (!type_name.column || type_name.column->size() != rows)
-        type_name = {DataTypeString().createColumnConst(rows, type->getName()), std::make_shared<DataTypeString>(), ""};
+        type_name = {DataTypeString().createColumnConst(rows, type->getName()), make_intrusive<DataTypeString>(), ""};
 
     ColumnsWithTypeAndName arguments{arg, type_name};
     PreparedCast & cast = casts[arg.type->getName()];

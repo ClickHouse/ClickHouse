@@ -1285,6 +1285,25 @@ Si se establece como true, el final de línea en formato TSV será \r\n en lugar
 
 Si es true, se escapa &#39; como &#39;&#39;; de lo contrario, se entrecomilla con \&#39;
 
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "Nueva configuración para escribir archivos `Vortex` con el preajuste compacto del compresor, que además usa Zstd para cadenas y Pco para números."}]}]} />
+
+Preajuste del compresor con el que se escriben los archivos `Vortex`. Valores posibles:
+
+* `default` — el preajuste predeterminado de Vortex: solo codificaciones ligeras, rápidas de escribir y de decodificar.
+* `compact` — además prueba Zstd para cadenas y datos binarios, y Pco para enteros y números de coma flotante. Los archivos son más pequeños, pero más lentos de escribir y de decodificar. Un filtro o una lectura puntual sobre una columna de este tipo descomprime primero el bloque, por lo que este preajuste es adecuado para archivos que se almacenan durante mucho tiempo o que se leen a través de la red.
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "Nueva configuración para seleccionar el preajuste del compresor `Vortex` para columnas individuales."}]}]} />
+
+Sobrescribe el preajuste de compresión de `Vortex` para columnas de salida top-level concretas. Las claves son los nombres exactos de las columnas de salida, incluidos los alias. Los valores pueden ser `default` o `compact`. Las columnas que no figuran en el mapa usan [output&#95;format&#95;vortex&#95;compression](/es/reference/settings/formats/output-format#output_format_vortex_compression).
+
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -304,6 +304,9 @@ A restrição é verificada para cada fragmento de dados processado, aplicada ap
 expressão de tabela mais profunda e, ao ler de um servidor remoto, verificada apenas no
 servidor remoto.
 
+Para uma consulta `STREAM` sobre `MergeTree`, o limite contabiliza partes de origem inteiras antes que sejam lidas,
+assim como `max_rows_to_read`; o valor é estimado a partir do tamanho não comprimido das partes de origem.
+
 ## max_bytes_to_read_leaf {#max_bytes_to_read_leaf}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
