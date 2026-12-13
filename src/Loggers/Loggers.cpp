@@ -16,6 +16,7 @@
 #include <Poco/ConsoleChannel.h>
 #include <Poco/Logger.h>
 #include <Poco/Net/RemoteSyslogChannel.h>
+#include <Poco/RegularExpression.h>
 #include <Poco/SyslogChannel.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -117,6 +118,47 @@ Poco::AutoPtr<OwnPatternFormatter> getFormatForChannel(Poco::Util::AbstractConfi
         return new OwnJSONPatternFormatter(config, config_prefix);
     else
         return new OwnPatternFormatter(color);
+}
+
+std::shared_ptr<const DB::RegexpFilterRules> Loggers::buildFilterRules(const Poco::Util::AbstractConfiguration & config)
+{
+    const std::string global_pos = config.getString("logger.log_line_regexp", "");
+    const std::string global_neg = config.getString("logger.log_line_regexp_exclude", "");
+
+    auto compile = [](const std::string & pattern) -> std::shared_ptr<const Poco::RegularExpression>
+    {
+        if (pattern.empty())
+            return nullptr;
+        return std::make_shared<const Poco::RegularExpression>(pattern, /*options=*/0, /*study=*/true);
+    };
+
+    auto rules = std::make_shared<DB::RegexpFilterRules>();
+    rules->global_rule.positive = compile(global_pos);
+    rules->global_rule.negative = compile(global_neg);
+
+    bool has_any_rule = rules->global_rule.positive || rules->global_rule.negative;
+
+    Poco::Util::AbstractConfiguration::Keys keys;
+    config.keys("logger.log_line_regexps", keys);
+    rules->by_logger.reserve(keys.size());
+    for (const auto & key : keys)
+    {
+        if (key != "logger" && !key.starts_with("logger["))
+            continue;
+
+        const std::string name = config.getString("logger.log_line_regexps." + key + ".name");
+        DB::RegexpFilterRule rule;
+        rule.positive = compile(config.getString("logger.log_line_regexps." + key + ".log_line_regexp", global_pos));
+        rule.negative = compile(config.getString("logger.log_line_regexps." + key + ".log_line_regexp_exclude", global_neg));
+
+        has_any_rule = has_any_rule || rule.positive || rule.negative;
+
+        auto [it, inserted] = rules->by_logger.try_emplace(name, std::move(rule));
+        if (!inserted)
+            it->second = std::move(rule);
+    }
+
+    return has_any_rule ? rules : nullptr;
 }
 
 /// NOLINTBEGIN(readability-static-accessed-through-instance)
@@ -319,6 +361,15 @@ void Loggers::buildLoggers(
     }
 
     split->open();
+
+    /// Plain formatter, never JSON: the match must not depend on `logger.formatting.type`.
+    Poco::AutoPtr<OwnPatternFormatter> filter_formatter = new OwnPatternFormatter(/*color_=*/false);
+
+    std::shared_ptr<const DB::RegexpFilterRules> filter_rules = buildFilterRules(config);
+
+    split->setFilterFormatter(filter_formatter);
+    split->setFilterRules(std::move(filter_rules));
+
     logger.close();
 
     logger.setChannel(split);
@@ -456,6 +507,10 @@ void Loggers::updateLevels(Poco::Util::AbstractConfiguration & config, Poco::Log
             }
         }
     }
+
+    /// Validated before `config().replace` on reload (Server.cpp / Keeper.cpp) and already compiled
+    /// at startup by `buildLoggers`, so this does not throw for current callers.
+    split->setFilterRules(buildFilterRules(config));
 }
 
 /// NOLINTEND(readability-static-accessed-through-instance)

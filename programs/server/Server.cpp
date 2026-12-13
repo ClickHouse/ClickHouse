@@ -2865,6 +2865,10 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
 
+            /// Validate before `config().replace`: `updateLevels` installs the rules afterwards,
+            /// so a bad pattern would otherwise half-apply the config.
+            Loggers::buildFilterRules(*reload_config);
+
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
             ServerSettings new_server_settings;
