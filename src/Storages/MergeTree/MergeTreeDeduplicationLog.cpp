@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <filesystem>
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
@@ -79,13 +80,13 @@ std::string getLogPath(const std::string & prefix, size_t number)
 {
     std::filesystem::path path(prefix);
     path /= std::filesystem::path(std::string{"deduplication_log_"} + std::to_string(number) + ".txt");
-    return path;
+    return pathToGenericString(path);
 }
 
 size_t getLogNumber(const std::string & path_str)
 {
     std::filesystem::path path(path_str);
-    std::string filename = path.stem();
+    std::string filename = pathToGenericString(path.stem());
     Strings filename_parts;
     boost::split(filename_parts, filename, boost::is_any_of("_"));
 
@@ -381,7 +382,7 @@ std::vector<MergeTreeDeduplicationLog::AddPartResult> MergeTreeDeduplicationLog:
     return {};
 }
 
-void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk)
+void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk, bool include_covered_parts)
 {
     ServerOwnedMemoryScope table_state_not_charged_to_the_query;
     ScopedJemallocThreadArena table_state_arena_scope(JemallocMergeTreeArena::getArenaIndex());
@@ -415,7 +416,7 @@ void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_inf
         const auto & part_info = itr->value;
         /// Part is covered by dropped part, let's remove it from
         /// deduplication history
-        if (drop_part_info.contains(part_info))
+        if (include_covered_parts ? drop_part_info.contains(part_info) : drop_part_info == part_info)
         {
             prepareToWrite();
 

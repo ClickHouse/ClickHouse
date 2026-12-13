@@ -217,17 +217,17 @@ void TableFunctionTraceView::parseArguments(const ASTPtr & ast_function, Context
 ColumnsDescription TableFunctionTraceView::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     return ColumnsDescription{
-        {"span", std::make_shared<DataTypeString>()},
-        {"kind", std::make_shared<DataTypeString>()},
-        {"host", std::make_shared<DataTypeString>()},
-        {"status", std::make_shared<DataTypeString>()},
-        {"status_message", std::make_shared<DataTypeString>()},
-        {"start_offset_us", std::make_shared<DataTypeUInt64>()},
-        {"duration_us", std::make_shared<DataTypeUInt64>()},
-        {"duration", std::make_shared<DataTypeString>()},
-        {"self_pct", std::make_shared<DataTypeFloat64>()},
-        {"timeline", std::make_shared<DataTypeString>()},
-        {"attribute", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())},
+        {"span", make_intrusive<DataTypeString>()},
+        {"kind", make_intrusive<DataTypeString>()},
+        {"host", make_intrusive<DataTypeString>()},
+        {"status", make_intrusive<DataTypeString>()},
+        {"status_message", make_intrusive<DataTypeString>()},
+        {"start_offset_us", make_intrusive<DataTypeUInt64>()},
+        {"duration_us", make_intrusive<DataTypeUInt64>()},
+        {"duration", make_intrusive<DataTypeString>()},
+        {"self_pct", make_intrusive<DataTypeFloat64>()},
+        {"timeline", make_intrusive<DataTypeString>()},
+        {"attribute", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>())},
     };
 }
 
@@ -592,7 +592,7 @@ VectorWithMemoryTracking<size_t> replicasWithTable(const Cluster & replicas, con
     auto probe_context = ClusterProxy::updateSettingsForCluster(replicas, context, context->getSettingsRef(), table_id);
     const String query = "EXISTS TABLE " + table_id.getFullTableName();
     /// The result of `EXISTS TABLE`.
-    auto header = std::make_shared<const Block>(Block{{ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "result"}});
+    auto header = std::make_shared<const Block>(Block{{ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), "result"}});
 
     VectorWithMemoryTracking<std::unique_ptr<RemoteQueryExecutor>> probes(shards.size());
     for (size_t i = 0; i < shards.size(); ++i)

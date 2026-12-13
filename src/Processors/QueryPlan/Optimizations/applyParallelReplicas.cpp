@@ -137,15 +137,6 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     if (typeid_cast<const StorageFromMergeTreeProjection *>(&read.getStorageSnapshot()->storage))
         return false;
 
-    /// Top-K filtering puts an internal `__topKFilter` function into the read's PREWHERE and shares a runtime
-    /// `TopKThresholdTracker` with the sorting step. The function is created on demand and is not registered
-    /// in `FunctionFactory`, so a replica deserializing the fragment fails with `Unknown function
-    /// __topKFilter`. Keeping such a read local is what `tryOptimizeTopK` does for `make_distributed_plan`,
-    /// except that the decision has to be made here: enabling plan-based parallel replicas does not by itself
-    /// mean the plan gets shipped, so suppressing Top-K up front would lose it for queries that stay local.
-    if (read.isSelectedForTopKFilterOptimization())
-        return false;
-
     /// Direct read from a text index (`query_plan_direct_read_from_text_index`) rewrites the text-search
     /// functions of the read's PREWHERE into `__text_index_*` virtual columns, which only this read's
     /// index read tasks materialize. `ReadFromMergeTree::serialize` does not carry that task map, so a
@@ -825,7 +816,7 @@ private:
         if (plan_fragment->getCurrentHeader()->columns() == 0)
         {
             auto adding_dummy = ActionsDAG::makeAddingConstantColumnActions(
-                String(fragment_dummy_result_name), std::make_shared<DataTypeUInt8>(), Field(0));
+                String(fragment_dummy_result_name), make_intrusive<DataTypeUInt8>(), Field(0));
             auto dummy_step = std::make_unique<ExpressionStep>(plan_fragment->getCurrentHeader(), std::move(adding_dummy));
             dummy_step->setStepDescription("Materialize dummy column of a distributed plan fragment");
             plan_fragment->addStep(std::move(dummy_step));

@@ -185,8 +185,8 @@ private:
     using RefDefaultMap = std::reference_wrapper<const UnorderedMapWithMemoryTracking<String, ColumnPtr>>;
     using DefaultMapOrFilter = std::variant<RefDefaultMap, RefFilter>;
     UnorderedMapWithMemoryTracking<String, ColumnPtr> match(
-        const ColumnString::Chars & keys_data,
-        const ColumnString::Offsets & keys_offsets,
+        ColumnString::CharsView keys_data,
+        ColumnString::OffsetsView keys_offsets,
         const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
         DefaultMapOrFilter default_or_filter,
         std::optional<size_t> collect_values_limit) const;
