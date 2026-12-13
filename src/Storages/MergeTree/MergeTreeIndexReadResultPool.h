@@ -98,14 +98,14 @@ public:
         const NameSet & value_updated_columns,
         SkipIndexReadersOfPart * readers_of_part = nullptr);
 
-    /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
+    /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per result, of a part or of a task, fail-open,
     /// so its result must not be built before the build side has published the filters.
     bool hasRuntimeFilters() const;
 
-    /// The largest `GRANULARITY` of the skip indexes `read` evaluates, if it evaluates nothing else: no top-K pruning,
-    /// which also drops marks while the part is read, and no JOIN runtime filters. Otherwise 0. Such a result over some
-    /// ranges can be built again for other ranges of the part.
-    size_t getMaxGranularityOfPlainSkipIndexes() const;
+    /// The largest `GRANULARITY` of the skip indexes `read` evaluates: the useful ones, the `minmax` index of top-K pruning
+    /// and those of JOIN runtime filters; 0 without any. `read` looks at each mark of its input on its own, so a result
+    /// over some ranges of a part can be built again for other ranges of it.
+    size_t getMaxGranularityOfSkipIndexes() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
     /// while reading (see `TopKThresholdTracker`): the threshold column is the primary key column at
@@ -400,10 +400,10 @@ public:
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }
 
-    /// See `MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes`; 0 also with a projection index.
-    size_t getMaxGranularityOfPlainSkipIndexes() const
+    /// See `MergeTreeSkipIndexReader::getMaxGranularityOfSkipIndexes`; 0 also with a projection index.
+    size_t getMaxGranularityOfSkipIndexes() const
     {
-        return skip_index_reader && !projection_index_reader ? skip_index_reader->getMaxGranularityOfPlainSkipIndexes() : 0;
+        return skip_index_reader && !projection_index_reader ? skip_index_reader->getMaxGranularityOfSkipIndexes() : 0;
     }
 
     /// Whether index read results depend on JOIN runtime filters (see MergeTreeSkipIndexReader::hasRuntimeFilters).
