@@ -484,7 +484,7 @@ String appendFilenameToNamedCollectionURL(const String & url, const String & fil
 {
     if (filename.starts_with('/'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The file name '{}' must be relative to the `url` of the named collection", filename);
-    return std::filesystem::path(url) / filename;
+    return (std::filesystem::path(url) / filename).string();
 }
 
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection)
