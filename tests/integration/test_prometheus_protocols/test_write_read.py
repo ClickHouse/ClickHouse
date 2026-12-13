@@ -113,7 +113,7 @@ def execute_query_in_prometheus(query, timestamp):
 # Executes a prometheus query in ClickHouse
 def execute_query_in_clickhouse(query, timestamp):
     return node.query(
-        f"SELECT * FROM prometheusQuery(prometheus, '{query}', {timestamp})"
+        f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery(prometheus, '{query}', {timestamp})"
     )
 
 
@@ -325,6 +325,30 @@ def test_remote_write_truncated_request(content_encoding):
     assert response.status_code == requests.codes.bad_request, response.text
     assert "Cannot parse WriteRequest" in response.text
     assert node.query("SELECT count() FROM timeSeriesTags(prometheus) WHERE metric_name = 'truncated_data'") == "0\n"
+
+
+@pytest.mark.parametrize("end", [2, -1], ids=["header", "final_byte"])
+def test_remote_write_truncated_zstd_frame(end):
+    time_series = [
+        ({"__name__": "truncated_zstd_frame"}, {1724117000: 1.0}),
+    ]
+    serialized = convert_time_series_to_protobuf(time_series).SerializeToString()
+    compressed = compress_remote_write_request(serialized, "zstd")
+    response = requests.post(
+        f"http://{node.ip_address}:9093/write",
+        data=compressed[:end],
+        headers={
+            "Content-Encoding": "zstd",
+            "Content-Type": "application/x-protobuf",
+            "User-Agent": requests.utils.default_user_agent(),
+            "X-Prometheus-Remote-Write-Version": "0.1.0",
+        },
+    )
+    assert response.status_code == requests.codes.bad_request, response.text
+    assert "Cannot decode the request body" in response.text
+    assert node.query(
+        "SELECT count() FROM timeSeriesTags(prometheus) WHERE metric_name = 'truncated_zstd_frame'"
+    ) == "0\n"
 
 
 def test_remote_read_undecodable_body():

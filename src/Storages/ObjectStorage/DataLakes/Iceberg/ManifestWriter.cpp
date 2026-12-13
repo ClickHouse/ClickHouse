@@ -261,6 +261,26 @@ std::vector<uint8_t> dumpFieldToBytes(const Field & field, DataTypePtr type)
     }
 }
 
+bool canWritePartitionValue(const Field & value)
+{
+    /// Must agree with `make_value_datum` in `Iceberg::ManifestEntry::serialize`.
+    switch (value.getType())
+    {
+        case Field::Types::Null:
+        case Field::Types::Int64:
+        case Field::Types::UInt64:
+        case Field::Types::String:
+        case Field::Types::Float64:
+        case Field::Types::Decimal32:
+        case Field::Types::Decimal64:
+        case Field::Types::Decimal128:
+        case Field::Types::Decimal256:
+            return true;
+        default:
+            return false;
+    }
+}
+
 namespace
 {
 
@@ -463,6 +483,14 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
         set_fields(stats.nan_value_counts, Iceberg::f_nan_value_counts, [](Int32, Int64 value) { return value; });
         set_fields(stats.lower_bounds, Iceberg::f_lower_bounds, to_bytes);
         set_fields(stats.upper_bounds, Iceberg::f_upper_bounds, to_bytes);
+        if (stats.split_offsets && data_file.hasField(Iceberg::f_split_offsets))
+        {
+            auto & split_offsets_field = data_file.field(Iceberg::f_split_offsets);
+            split_offsets_field.selectBranch(1);
+            auto & split_offsets_array = split_offsets_field.value<avro::GenericArray>().value();
+            for (Int64 offset : *stats.split_offsets)
+                split_offsets_array.push_back(avro::GenericDatum(offset));
+        }
     }
     else if (effective_statistics)
     {
@@ -592,6 +620,8 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                     return avro::GenericDatum(value);
                 }
                 case Field::Types::Float64:
+                    if (value_schema->type() == avro::AVRO_FLOAT)
+                        return avro::GenericDatum(static_cast<Float32>(partition_values[i].safeGet<Float64>()));
                     return avro::GenericDatum(partition_values[i].safeGet<Float64>());
                 case Field::Types::Decimal32:
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal32>().getValue());

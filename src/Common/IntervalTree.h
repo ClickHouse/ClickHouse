@@ -105,12 +105,19 @@ public:
 
     IntervalTree() { nodes.resize(1); }
 
+    /// An interval with the left bound above the right one has no points. An interval with a bound that is a NaN
+    /// has no points either, and it cannot be in the tree: it is not ordered with the other intervals.
+    static bool isValid(const Interval & interval)
+    {
+        return interval.left <= interval.right;
+    }
+
     template <typename TValue = Value>
     requires std::is_same_v<Value, IntervalTreeVoidValue>
     ALWAYS_INLINE bool emplace(Interval interval)
     {
         chassert(!tree_is_built);
-        if (unlikely(interval.left > interval.right))
+        if (unlikely(!isValid(interval)))
             return false;
 
         sorted_intervals.emplace_back(interval);
@@ -124,7 +131,7 @@ public:
     ALWAYS_INLINE bool emplace(Interval interval, Args &&... args)
     {
         chassert(!tree_is_built);
-        if (unlikely(interval.left > interval.right))
+        if (unlikely(!isValid(interval)))
             return false;
 
         sorted_intervals.emplace_back(
@@ -456,7 +463,8 @@ private:
                 {
                     auto & interval_with_value_right_sorted_desc = sorted_intervals[start];
                     auto & interval_right_sorted_desc = getInterval(interval_with_value_right_sorted_desc);
-                    if (interval_right_sorted_desc.right < point)
+                    /// A point that is a NaN is here as well, and no interval has it.
+                    if (!(point <= interval_right_sorted_desc.right))
                         break;
 
                     bool should_continue = callCallback(interval_with_value_right_sorted_desc, callback);

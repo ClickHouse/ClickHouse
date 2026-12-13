@@ -1,5 +1,7 @@
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupUtils.h>
+#include <Backups/IBackup.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -8,7 +10,10 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSQLSecurity.h>
+#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Core/SettingsEnums.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -18,12 +23,18 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
 #include <ranges>
 
+
+namespace DB::ErrorCodes
+{
+    extern const int BACKUP_DAMAGED;
+}
 
 namespace DB::BackupUtils
 {
@@ -206,7 +217,7 @@ AccessRightsElements getRequiredAccessToBackup(
     return required_access;
 }
 
-bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context)
+bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name)
 {
     auto adjust_before_comparison = [&](const IAST & query) -> boost::intrusive_ptr<ASTCreateQuery>
     {
@@ -222,6 +233,25 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
         return true;
 
+    /// A dictionary that reads from this server without credentials gets the default SQL security when it is created,
+    /// and so when it is restored, if `access_control_improvements.dictionaries_without_credentials_use_sql_security`
+    /// is enabled (see `InterpreterCreateQuery`): the user who restores it becomes its definer. The backup can be older
+    /// than that, or made with the setting disabled. Only the clause that this `RESTORE` writes is ignored: an existing
+    /// dictionary with another definer, or with `SQL SECURITY NONE`, reads its source as somebody else.
+    if (query1->is_dictionary && query2->is_dictionary && query1->sql_security && !query2->sql_security
+        && !restoring_user_name.empty()
+        && global_context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
+    {
+        const auto & sql_security = query1->sql_security->as<const ASTSQLSecurity &>();
+        if (sql_security.type == SQLSecurityType::DEFINER && sql_security.definer
+            && sql_security.definer->toString() == restoring_user_name)
+        {
+            query1->reset(query1->sql_security);
+            if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
+                return true;
+        }
+    }
+
     if (query1->is_time_series_table && query2->is_time_series_table)
     {
         /// Normally queries are stored already normalized in a backup,
@@ -230,6 +260,8 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
         {
             /// Use the same mode as InterpreterCreateQuery uses during RESTORE.
             normalizeTimeSeriesDefinition(query, global_context, LoadingStrictnessLevel::RESTORE, /*is_restore_from_backup=*/true);
+            /// Compare as stored: a definition of version 0 is stored without `version`, which the normalization appends.
+            removeTimeSeriesVersionIfZero(query);
         };
         normalize_time_series(*query1);
         normalize_time_series(*query2);
@@ -401,6 +433,16 @@ bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_qu
 
     auto policy = context->tryGetStoragePolicy(policy_name->safeGet<String>());
     return policy && policy->isBackupMetadataOnly();
+}
+
+void openBaseBackups(const IBackup & backup)
+{
+    UnorderedSetWithMemoryTracking<UUID> opened{backup.getUUID()};
+    for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+    {
+        if (!opened.insert(base_backup->getUUID()).second)
+            throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup.getNameForLogging());
+    }
 }
 
 }

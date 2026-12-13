@@ -34,8 +34,14 @@ using HTTPSessionPtr = std::shared_ptr<Poco::Net::HTTPClientSession>;
 class HTTPRequestBodyWriteBuffer : public WriteBuffer
 {
 public:
+    /// The body is sent while the connection is watched for a response (RFC 9112, 9.5). An error
+    /// status stops the body, also when it arrived before a failed send; a success is finished after
+    /// the body. `receiveHTTPResponse` finishes the parse of the response.
     HTTPRequestBodyWriteBuffer(
         Poco::Net::HTTPClientSession & session_, Poco::Net::HTTPClientSession::BodyInfo body_info_, size_t buf_size);
+
+    /// The server answered with an error before the end of the body, and the rest of it was dropped.
+    [[nodiscard]] bool stoppedByResponse() const { return stopped; }
 
     ~HTTPRequestBodyWriteBuffer() override;
 
@@ -48,10 +54,33 @@ protected:
     void finalizeImpl() override;
 
 private:
+    /// Sends `data` with one request to the send data hooks, which the workload scheduler implements.
+    void writeBody(const char * data, size_t size);
+    /// Sends without blocking through `scope` while it watches for a response. An error response stops the body.
+    void sendBody(Poco::Net::HTTPSession::SendNowScope & scope, const char * data, size_t size);
+    /// What the response bytes that have arrived so far say.
+    enum class EarlyResponse
+    {
+        /// No whole header yet: the body and the watching go on.
+        None,
+        /// The whole header of an error: the body stops.
+        Error,
+        /// The whole header of a success: the body goes on, and the response is read after it.
+        Success,
+    };
+    /// Gives the response bytes that have arrived to the parser.
+    [[nodiscard]] EarlyResponse readEarlyResponse();
+    /// After a send error, reads what has arrived.
+    [[nodiscard]] EarlyResponse readEarlyResponseAfterSendError();
+
     Poco::Net::HTTPClientSession & session;
     const Poco::Net::HTTPClientSession::BodyEncoding encoding;
     const UInt64 content_length;
     UInt64 bytes_written = 0;
+    /// The server answered with an error before the end of the body.
+    bool stopped = false;
+    /// A response that is not an error is complete; the rest of it is read after the body.
+    bool response_header_complete = false;
 
     Memory<> memory;
 };
@@ -132,8 +161,8 @@ private:
 /// of `Poco::Net::HTTPClientSession::sendRequest`, which returns an `std::ostream` that copies
 /// the data through an 8 KiB buffer and sends it in 8 KiB pieces.
 ///
-/// The header of the response is checked against `response_header_limits`: the response parser
-/// of the session starts with them.
+/// The header of the response is checked against `response_header_limits`. They are given here,
+/// because the response is parsed from the moment the body starts to be sent.
 std::unique_ptr<HTTPRequestBodyWriteBuffer> sendHTTPRequest(
     Poco::Net::HTTPClientSession & session,
     Poco::Net::HTTPRequest & request,
@@ -158,14 +187,6 @@ std::unique_ptr<HTTPResponseReadBuffer> receiveHTTPResponse(
 
 /// Same, but the returned buffer keeps the session alive.
 std::unique_ptr<HTTPResponseReadBuffer> receiveHTTPResponse(
-    HTTPSessionPtr session, Poco::Net::HTTPResponse & response, size_t buf_size = DBMS_DEFAULT_BUFFER_SIZE);
-
-/// Reads the response that the server has sent before reading the whole request body, after
-/// writing the body failed: a server may answer a request it rejects right after its headers and
-/// close the connection with the body unread. The caller checks that data is pending on the socket.
-/// Returns `nullptr` if no response header can be read. The request stays incomplete, so the
-/// connection is not reused. The returned buffer keeps the session alive.
-std::unique_ptr<HTTPResponseReadBuffer> receiveEarlyHTTPResponse(
     HTTPSessionPtr session, Poco::Net::HTTPResponse & response, size_t buf_size = DBMS_DEFAULT_BUFFER_SIZE);
 
 }
