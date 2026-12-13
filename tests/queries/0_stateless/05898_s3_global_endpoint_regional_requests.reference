@@ -1,0 +1,11 @@
+http://bucket.s3.amazonaws.com/data.csv
+HEAD bucket.s3.amazonaws.com /
+HEAD bucket.s3.us-west-2.amazonaws.com /data.csv
+PUT bucket.s3.us-west-2.amazonaws.com /data.csv
+http://s3.amazonaws.com/bucket/data.csv
+HEAD s3.amazonaws.com /bucket
+HEAD s3.us-west-2.amazonaws.com /bucket/data.csv
+PUT s3.us-west-2.amazonaws.com /bucket/data.csv
+http://bucket.s3.eu-central-1.amazonaws.com/data.csv
+HEAD bucket.s3.eu-central-1.amazonaws.com /data.csv
+PUT bucket.s3.eu-central-1.amazonaws.com /data.csv

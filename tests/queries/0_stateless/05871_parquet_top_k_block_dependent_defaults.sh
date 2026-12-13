@@ -13,7 +13,7 @@ trap 'rm -rf "${DIR}"' EXIT
 # set by the first row group, drops rows of the second one and skips the rest by their statistics.
 DATA="SELECT intDiv(number, 2000) * 10 + number % 10 AS k, number AS v FROM numbers(20000)"
 SETTINGS="max_threads = 1, max_parsing_threads = 1, max_block_size = 1000, use_query_condition_cache = 0, max_rows_to_group_by = 0,
-    input_format_parquet_use_native_reader_v3 = 1, input_format_parquet_preserve_order = 1,
+    input_format_parquet_preserve_order = 1,
     enable_group_by_top_k_optimization = 1, group_by_top_k_optimization_observation_rows = 0"
 ON="enable_group_by_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering = 1"
 OFF="enable_group_by_top_k_dynamic_filtering = 0, use_top_k_dynamic_filtering = 0"
@@ -60,6 +60,17 @@ ${CLICKHOUSE_CLIENT} --query "
 for schema in "${schemas[@]}"; do
     echo "${schema}"
     ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t; CREATE TABLE t (${schema}) ENGINE = S3(s3_conn, filename = '${S3_PATH}', format = Parquet)"
+    ${CLICKHOUSE_CLIENT} --format JSON --query "${ROWS_READ_QUERY}" | skipped
+    diff \
+        <(${CLICKHOUSE_CLIENT} --query "$(queries "${ON}")") \
+        <(${CLICKHOUSE_CLIENT} --query "$(queries "${OFF}")") \
+        && echo "OK"
+done
+
+echo "-- url"
+for schema in "${schemas[@]}"; do
+    echo "${schema}"
+    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t; CREATE TABLE t (${schema}) ENGINE = URL('http://localhost:11111/test/${S3_PATH}', Parquet)"
     ${CLICKHOUSE_CLIENT} --format JSON --query "${ROWS_READ_QUERY}" | skipped
     diff \
         <(${CLICKHOUSE_CLIENT} --query "$(queries "${ON}")") \
