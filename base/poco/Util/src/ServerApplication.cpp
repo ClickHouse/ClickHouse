@@ -100,10 +100,7 @@ void ServerApplication::waitForTerminationRequest()
 #if POCO_OS != POCO_OS_ANDROID
 	sigset_t sset;
 	sigemptyset(&sset);
-	if (!std::getenv("POCO_ENABLE_DEBUGGER"))
-	{
-		sigaddset(&sset, SIGINT);
-	}
+	sigaddset(&sset, SIGINT);
 	sigaddset(&sset, SIGQUIT);
 	sigaddset(&sset, SIGTERM);
 	sigprocmask(SIG_BLOCK, &sset, NULL);
