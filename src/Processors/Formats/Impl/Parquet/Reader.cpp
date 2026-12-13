@@ -2351,8 +2351,12 @@ void Reader::preparePrewhere()
     for (size_t i = first_prewhere_step; i < steps.size(); ++i)
     {
         steps[i].is_query_filter = true;
-        /// Otherwise the step could not be left out, see `prepareFilterPassCondition`.
-        chassert(!filter_pass_condition || (steps[i].filter_column_name.has_value() && steps[i].idxs_in_output_block.empty()));
+        /// Otherwise the step could not be left out, see `prepareFilterPassCondition`. An intermediate slot is read
+        /// only by the later steps of the same PREWHERE, which are left out with it.
+        chassert(!filter_pass_condition
+            || (steps[i].filter_column_name.has_value()
+                && std::ranges::all_of(steps[i].idxs_in_output_block,
+                    [&](const auto & output) { return output.second >= extended_sample_block.columns(); })));
     }
 
     /// Assert that we found all columns of the sample block, either in the file or in prewhere outputs.
