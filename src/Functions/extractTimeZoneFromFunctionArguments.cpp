@@ -182,6 +182,8 @@ FunctionStability getStabilityOfTimeZoneOfType(const IDataType & type)
 }
 
 /// The least stable time zone of the points in time inside a type: its values are written and read as text with them.
+/// A `Dynamic` and the dynamic paths of a `JSON` have no declared children: they can hold a point in time without
+/// a time zone, which is written in the default time zone, as for a `Dynamic` at the top (see `getStabilityOfConversionImpl`).
 FunctionStability getStabilityOfTimeZonesInTypeTree(const IDataType & type)
 {
     FunctionStability res = FunctionStability::Stable;
@@ -189,6 +191,8 @@ FunctionStability getStabilityOfTimeZonesInTypeTree(const IDataType & type)
     {
         if (isDateTimeOrDateTime64(nested))
             res |= getStabilityOfTimeZoneOfType(nested);
+        else if (isDynamic(nested) || isObject(nested))
+            res |= FunctionStability::DependsOnDefaultTimeZone;
     });
     return res;
 }
