@@ -1,5 +1,4 @@
 #include <Storages/System/StorageSystemFailPoints.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
@@ -15,9 +14,9 @@ namespace DB
 ColumnsDescription StorageSystemFailPoints::getColumnsDescription()
 {
     return ColumnsDescription{
-        {"name", make_intrusive<DataTypeString>(), "Name of the failpoint."},
+        {"name", std::make_shared<DataTypeString>(), "Name of the failpoint."},
         {"type",
-         make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
+         std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
              {"once", 0},
              {"regular", 1},
              {"pauseable_once", 2},
@@ -27,7 +26,7 @@ ColumnsDescription StorageSystemFailPoints::getColumnsDescription()
          "'regular' fires every time, "
          "'pauseable_once' blocks execution once, "
          "'pauseable' blocks execution every time until resumed."},
-        {"enabled", make_intrusive<DataTypeUInt8>(), "Whether the failpoint is currently enabled (1) or disabled (0)."},
+        {"enabled", std::make_shared<DataTypeUInt8>(), "Whether the failpoint is currently enabled (1) or disabled (0)."},
     };
 }
 
@@ -48,6 +47,3 @@ void StorageSystemFailPoints::fillData(
 }
 
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemFailPoints) }

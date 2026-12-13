@@ -35,14 +35,9 @@ struct JoinFeatures
 
     /// Whether we need to store flags for rows from the right table table
     /// that indicates if they have matches in the left table.
-    static constexpr bool need_flags = MapGetter<KIND, STRICTNESS, mapsKindOf<Map>()>::flagged;
+    static constexpr bool need_flags = MapGetter<KIND, STRICTNESS, std::is_same_v<std::decay_t<Map>, HashJoin::MapsAll>>::flagged;
 
     static constexpr bool is_maps_all = std::is_same_v<std::decay_t<Map>, HashJoin::MapsAll>;
-
-    /// Whether the maps are only built for a join of one clause: INNER ANY on a set map needs one disjunct, and RIGHT ANTI
-    /// on one row per key is used for `EXCEPT DISTINCT`, which always has a single clause.
-    static constexpr bool one_clause_only = (inner && is_any_join && SetJoinMaps<Map>)
-        || (right && is_anti_join && std::is_same_v<std::decay_t<Map>, HashJoin::MapsOne>);
 };
 
 }

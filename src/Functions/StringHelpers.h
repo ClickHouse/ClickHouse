@@ -2,7 +2,6 @@
 
 #include <Columns/ColumnString.h>
 #include <Common/memcpySmall.h>
-#include <Common/Exception.h>
 
 
 namespace DB
@@ -64,7 +63,7 @@ template <typename Extractor>
 struct ExtractSubstringImpl
 {
     static void vector(
-        ColumnString::CharsView data, ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data, const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
     {
@@ -75,8 +74,8 @@ struct ExtractSubstringImpl
         size_t res_offset = 0;
 
         /// Matched part.
-        Pos start = nullptr;
-        size_t length = 0;
+        Pos start;
+        size_t length;
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -93,13 +92,13 @@ struct ExtractSubstringImpl
     static void constant(const std::string & data,
         std::string & res_data)
     {
-        Pos start = nullptr;
-        size_t length = 0;
+        Pos start;
+        size_t length;
         Extractor::execute(data.data(), data.size(), start, length);
         res_data.assign(start, length);
     }
 
-    static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
+    static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column of type FixedString is not supported by this function");
     }
@@ -112,7 +111,7 @@ template <typename Extractor>
 struct CutSubstringImpl
 {
     static void vector(
-        ColumnString::CharsView data, ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data, const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
     {
@@ -123,8 +122,8 @@ struct CutSubstringImpl
         size_t res_offset = 0;
 
         /// Matched part.
-        Pos start = nullptr;
-        size_t length = 0;
+        Pos start;
+        size_t length;
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -147,15 +146,15 @@ struct CutSubstringImpl
     static void constant(const std::string & data,
         std::string & res_data)
     {
-        Pos start = nullptr;
-        size_t length = 0;
+        Pos start;
+        size_t length;
         Extractor::execute(data.data(), data.size(), start, length);
         res_data.reserve(data.size() - length);
         res_data.append(data.data(), start);
         res_data.append(start + length, data.data() + data.size());
     }
 
-    static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
+    static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column of type FixedString is not supported by this function");
     }

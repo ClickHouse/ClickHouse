@@ -2,7 +2,6 @@
 
 #include <Columns/ColumnString.h>
 #include <Common/StringSearcher.h>
-#include <Common/StringUtils.h>
 #include <Core/ColumnNumbers.h>
 
 
@@ -25,14 +24,13 @@ struct HasTokenImpl
 
     static constexpr bool use_default_implementation_for_constants = true;
     static constexpr bool supports_start_pos = false;
-    static constexpr bool is_boolean_valued = true;
     static constexpr auto name = Name::name;
 
     static ColumnNumbers getArgumentsThatAreAlwaysConstant() { return {1, 2}; }
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const std::string & pattern,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt8> & res,
@@ -90,7 +88,7 @@ struct HasTokenImpl
             if (pos + pattern_size <= begin + haystack_offsets[i])
             {
                 /// Now check that this is a token
-                if ((pos == begin + haystack_offsets[static_cast<ssize_t>(i) - 1] || isTokenSeparator(pos[-1]))
+                if ((pos == begin + haystack_offsets[i - 1] || isTokenSeparator(pos[-1]))
                     && (pos + pattern_size == begin + haystack_offsets[i] || isTokenSeparator(pos[pattern_size])))
                 {
                     res[i] = !negate;
@@ -141,6 +139,11 @@ struct HasTokenImpl
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Function '{}' doesn't support FixedString haystack argument", name);
     }
 
+private:
+    static bool isTokenSeparator(UInt8 c)
+    {
+        return isASCII(c) && !isAlphaNumericASCII(c);
+    }
 };
 
 }
