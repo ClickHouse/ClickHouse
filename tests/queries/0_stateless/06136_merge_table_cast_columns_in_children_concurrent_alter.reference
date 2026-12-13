@@ -1,0 +1,10 @@
+-- a child loses a column the Merge table declares
+INCOMPATIBLE_COLUMNS
+-- retried
+1	11
+2	1
+-- a child changes the type of a column the query casts to its Merge type
+INCOMPATIBLE_COLUMNS
+-- retried
+1	10	10
+2	20	20
