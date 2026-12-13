@@ -160,3 +160,38 @@ TEST(LimitReadBuffer, PartialReadLeavesNestedBufferAtTheConsumedOffset)
     }
     EXPECT_EQ(readAll(nested), "456789abc");
 }
+
+TEST(LimitReadBuffer, ReadNoLessBelowReadNoMoreReadsUpToReadNoMore)
+{
+    ReadBufferFromString nested(std::string_view("0123456789abc"));
+    LimitReadBuffer limited(nested, {.read_no_less = 3, .read_no_more = 10});
+    EXPECT_EQ(readAll(limited), "0123456789");
+}
+
+TEST(LimitReadBuffer, ReadNoLessBelowReadNoMoreAcceptsAStreamBetweenTheBounds)
+{
+    ReadBufferFromString nested(std::string_view("01234"));
+    LimitReadBuffer limited(nested, {.read_no_less = 3, .read_no_more = 10});
+    EXPECT_EQ(readAll(limited), "01234");
+}
+
+namespace
+{
+
+class NeverReadyBuffer : public ReadBufferFromMemory
+{
+public:
+    using ReadBufferFromMemory::ReadBufferFromMemory;
+    bool poll(size_t) override { return false; }
+};
+
+}
+
+TEST(LimitReadBuffer, PollIsReadyAtTheLimit)
+{
+    NeverReadyBuffer nested(std::string_view("0123456789abc"));
+    LimitReadBuffer limited(nested, {.read_no_more = 10});
+    limited.ignore(10);
+    EXPECT_TRUE(limited.poll(0));
+    EXPECT_TRUE(limited.eof());
+}
