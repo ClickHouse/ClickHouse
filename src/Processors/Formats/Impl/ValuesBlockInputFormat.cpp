@@ -14,6 +14,7 @@
 #include <base/find_symbols.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
@@ -431,7 +432,7 @@ namespace
     /// Otherwise, `source_type` is returned unchanged.
     DataTypePtr replaceNullElementsWithDefaultValues(
         Field & value,
-        std::vector<CompositeElement> & elements,
+        VectorWithMemoryTracking<CompositeElement> & elements,
         bool has_source,
         bool per_element_types,
         const DataTypePtr & data_type,
@@ -513,7 +514,7 @@ namespace
             if (source_tuple && source_tuple->getElements().size() != src_tuple_size)
                 source_tuple = nullptr;
 
-            std::vector<CompositeElement> elements;
+            VectorWithMemoryTracking<CompositeElement> elements;
             elements.reserve(src_tuple_size);
             for (size_t i = 0; i < src_tuple_size; ++i)
                 elements.push_back({tuple_value[i], element_types[i], source_tuple ? source_tuple->getElements()[i] : nullptr});
@@ -532,7 +533,7 @@ namespace
             DataTypePtr element_source_type = source_array ? source_array->getNestedType() : nullptr;
 
             Array & array_value = value.safeGet<Array>();
-            std::vector<CompositeElement> elements;
+            VectorWithMemoryTracking<CompositeElement> elements;
             elements.reserve(array_value.size());
             for (auto & element : array_value)
                 elements.push_back({element, element_type, element_source_type});
@@ -551,7 +552,7 @@ namespace
             DataTypePtr value_source_type = source_map ? source_map->getValueType() : nullptr;
 
             auto & map = value.safeGet<Map>();
-            std::vector<CompositeElement> elements;
+            VectorWithMemoryTracking<CompositeElement> elements;
             elements.reserve(map.size() * 2);
             for (auto & entry : map)
             {
