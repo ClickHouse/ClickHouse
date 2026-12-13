@@ -180,7 +180,6 @@ Cette approche résout la principale limite de la Quantification traditionnelle.
 Voici comment créer une colonne QBit :
 
 ```sql
-SET allow_experimental_qbit_type = 1;
 CREATE TABLE fruit_animal
 (
   word String,
@@ -196,6 +195,10 @@ INSERT INTO fruit_animal VALUES
 ('dog',    [0.72138876, 1.55757105, 2.10953259, -0.33961248, -0.62217325]),
 ('horse',  [-0.61435682, 0.48542571, 1.21091247, -0.62530446, -1.33082533]);
 ```
+
+<Note>
+  Dans les versions 25.10 à 25.12, activez le type `QBit` avec `SET allow_experimental_qbit_type = 1;` avant de créer la table.
+</Note>
 
 <div className="ch-image-md">
   <Frame>
@@ -293,9 +296,7 @@ Float64 est toutefois une tout autre histoire. Il utilise un exposant sur 11 bit
 
 Voyons QBit à l’œuvre à travers un exemple concret utilisant le jeu de données DBpedia, qui contient 1 million d’articles de Wikipédia représentés par des embeddings Float32.
 
-<div id="setup">
-  ### Configuration {#setup}
-</div>
+### Configuration {#setup}
 
 Commencez par créer la table
 
@@ -309,7 +310,7 @@ CREATE TABLE dbpedia
 ) ENGINE = MergeTree ORDER BY (id);
 ```
 
-Insérez les données en ligne de commande :
+Insérez les données en ligne de commande :
 
 ```bash
 for i in $(seq 0 25); do
@@ -333,7 +334,7 @@ INSERT INTO dbpedia SELECT _id, title, text, "text-embedding-3-large-1536-embedd
 INSERT INTO dbpedia SELECT _id, title, text, "text-embedding-3-large-1536-embedding" FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/25.parquet') SETTINGS max_http_get_redirects=5,enable_url_encoding=0;
 ```
 
-Vérifiez qu’un million de lignes sont présentes dans la table dbpedia :
+Vérifiez qu’un million de lignes sont présentes dans la table dbpedia :
 
 ```sql
 SELECT count(*)
@@ -346,15 +347,17 @@ FROM dbpedia
 └─────────┘
 ```
 
-Ensuite, ajoutez une colonne QBit :
+Ensuite, ajoutez une colonne QBit :
 
 ```sql
-SET allow_experimental_qbit_type = 1;
-
 -- Assuming you have a table with Float32 embeddings
 ALTER TABLE dbpedia ADD COLUMN qbit QBit(Float32, 1536);
 ALTER TABLE dbpedia UPDATE qbit = vector WHERE 1;
 ```
+
+<Note>
+  Dans les versions 25.10 à 25.12, activez le type `QBit` avec `SET allow_experimental_qbit_type = 1;` avant d’ajouter la colonne.
+</Note>
 
 <div id="search-query">
   ### Requête de recherche {#search-query}

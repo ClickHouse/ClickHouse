@@ -30,7 +30,7 @@ expect_after {
 # that was saved there with `? login`. `config` is the configuration directory of the session.
 proc start_client {config} {
     global basedir history_file spawn_id
-    spawn bash -c "source $basedir/../shell_config.sh ; unset OPENAI_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN GOOGLE_API_KEY GEMINI_API_KEY ; export XDG_CONFIG_HOME=$config ; opts=\${CLICKHOUSE_CLIENT_EXPECT_OPT/--highlight 0/} ; \$CLICKHOUSE_CLIENT_BINARY \$opts --history_file=$history_file"
+    spawn bash -c "source $basedir/../shell_config.sh ; unset OPENAI_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN GOOGLE_API_KEY GEMINI_API_KEY AWS_BEARER_TOKEN_BEDROCK ; export XDG_CONFIG_HOME=$config ; opts=\${CLICKHOUSE_CLIENT_EXPECT_OPT/--highlight 0/} ; \$CLICKHOUSE_CLIENT_BINARY \$opts --history_file=$history_file"
     expect ":) "
 }
 
@@ -64,7 +64,13 @@ start_client $empty_config
 send -- "?"
 expect -ex ":?"
 expect "login"
-send -- "lo"
+# A key acts only on the hints of the text as it was drawn, so every letter is awaited in the hint
+# that is drawn after it: Tab that arrives before the line with `lo` is drawn does not accept the
+# hint. Waiting for `gin` after both letters is not enough: it is also the end of `ogin`, the hint
+# that is drawn after `l`.
+send -- "l"
+expect "ogin"
+send -- "o"
 expect "gin"
 send -- "\t"
 # The accepted command is awaited in its echo before it is submitted, so that the `\r` arrives in

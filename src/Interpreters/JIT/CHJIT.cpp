@@ -536,7 +536,7 @@ CHJIT::CHJIT()
 
 CHJIT::~CHJIT() = default;
 
-CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> compile_function)
+CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> compile_function, bool slp_vectorization)
 {
     std::lock_guard lock(jit_lock);
 
@@ -560,7 +560,7 @@ CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> 
         return new_module;
     });
 
-    auto module_info = compileModule(std::move(module));
+    auto module_info = compileModule(std::move(module), slp_vectorization);
 
     ++current_module_key;
     return module_info;
@@ -575,7 +575,7 @@ std::unique_ptr<llvm::Module> CHJIT::createModuleForCompilation(llvm::LLVMContex
     return module;
 }
 
-CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module)
+CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module, bool slp_vectorization)
 {
     /// Single scope around the back-to-back pure-LLVM calls (optimization passes → assembly print
     /// → codegen → object parsing). `buffer` is declared at function scope because the parsed
@@ -584,7 +584,7 @@ CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module)
     std::unique_ptr<llvm::MemoryBuffer> buffer;
     auto object = JITAllocationScope::run([&]
     {
-        runOptimizationPassesOnModule(*module);
+        runOptimizationPassesOnModule(*module, slp_vectorization);
         setStackProtectionAttributes(*module);
         setBranchProtectionAttributes(*module);
 
@@ -683,7 +683,7 @@ std::string CHJIT::getMangledName(const std::string & name_to_mangle) const
     return mangled_name;
 }
 
-void CHJIT::runOptimizationPassesOnModule(llvm::Module & module) const
+void CHJIT::runOptimizationPassesOnModule(llvm::Module & module, bool slp_vectorization) const
 {
     llvm::LoopAnalysisManager lam;
     llvm::FunctionAnalysisManager fam;
@@ -691,7 +691,7 @@ void CHJIT::runOptimizationPassesOnModule(llvm::Module & module) const
     llvm::ModuleAnalysisManager mam;
 
     llvm::PipelineTuningOptions pto;
-    pto.SLPVectorization = true;
+    pto.SLPVectorization = slp_vectorization;
 
     /// Pass the actual TargetMachine so that all optimization passes
     /// (including target-specific ones) have proper target information.
