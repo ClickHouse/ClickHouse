@@ -696,6 +696,7 @@
                 "ar/reference/functions/aggregate-functions/timeSeriesIncreaseToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesInstantDeltaToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesInstantRateToGrid",
+                "ar/reference/functions/aggregate-functions/timeSeriesIntegralToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesLastToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesLastTwoSamples",
                 "ar/reference/functions/aggregate-functions/timeSeriesLimitKMasks",

@@ -696,6 +696,7 @@
                 "ko/reference/functions/aggregate-functions/timeSeriesIncreaseToGrid",
                 "ko/reference/functions/aggregate-functions/timeSeriesInstantDeltaToGrid",
                 "ko/reference/functions/aggregate-functions/timeSeriesInstantRateToGrid",
+                "ko/reference/functions/aggregate-functions/timeSeriesIntegralToGrid",
                 "ko/reference/functions/aggregate-functions/timeSeriesLastToGrid",
                 "ko/reference/functions/aggregate-functions/timeSeriesLastTwoSamples",
                 "ko/reference/functions/aggregate-functions/timeSeriesLimitKMasks",
