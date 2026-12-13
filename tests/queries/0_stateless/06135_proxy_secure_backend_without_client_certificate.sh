@@ -24,7 +24,9 @@ free_port()
     python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()"
 }
 
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/server.key" -out "$DIR/server.crt" -days 1 -subj /CN=localhost 2>/dev/null
+# `openssl` uses the real clock, while the proxy may run with the clocks shifted up to 2080 (`MUSL_CLOCK_REALTIME_OFFSET`, the
+# `clock offset` CI job), so the certificate must stay valid long enough.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/server.key" -out "$DIR/server.crt" -days 36500 -subj /CN=localhost 2>/dev/null
 
 # A TLS echo backend. It listens on 127.0.0.2, so that the free-port probes of other tests on 127.0.0.1 cannot reach it.
 cat > "$DIR/backend.py" <<'EOF'
