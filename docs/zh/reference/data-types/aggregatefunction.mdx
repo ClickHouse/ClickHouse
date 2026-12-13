@@ -101,6 +101,18 @@ SELECT uniq(UserID) FROM table
 SELECT uniqMerge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
 ```
 
+使用 `-Merge` 组合器时，不必重复写出聚合函数的名称。
+聚合函数 [`merge`](/zh/reference/functions/aggregate-functions/merge) 会从状态的类型中获取函数及其参数。
+如果将某个状态作为聚合函数的唯一参数传入，该聚合函数也会合并其自身的状态
+(参见 [`implicit_merge_of_aggregate_function_states`](/zh/reference/settings/session-settings#implicit_merge_of_aggregate_function_states) 设置) 。
+因此，以下两个查询同样会返回相同的结果：
+
+```sql
+SELECT merge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+
+SELECT uniq(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+```
+
 ## 使用示例 {#usage-example}
 
 请参阅 [AggregatingMergeTree](/zh/reference/engines/table-engines/mergetree-family/aggregatingmergetree) 引擎的说明。

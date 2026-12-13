@@ -51,7 +51,7 @@ public:
 
         FunctionArgumentDescriptors args{
             {"haystack", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"},
-            {"pattern", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"},
+            {"pattern", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
         };
 
         if (arguments.size() >= 3)
@@ -61,18 +61,18 @@ public:
         if (arguments.size() >= 5)
             args.emplace_back(FunctionArgumentDescriptor{"return_option", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isInteger), nullptr, "Integer"});
         if (arguments.size() >= 6)
-            args.emplace_back(FunctionArgumentDescriptor{"flags", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"});
+            args.emplace_back(FunctionArgumentDescriptor{"flags", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"});
         if (arguments.size() >= 7)
             args.emplace_back(FunctionArgumentDescriptor{"subexpression", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isInteger), nullptr, "Integer"});
 
         validateFunctionArguments(*this, arguments, args);
 
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

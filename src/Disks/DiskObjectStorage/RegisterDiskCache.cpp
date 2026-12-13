@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/FileCache/FileCache.h>
@@ -6,6 +7,7 @@
 #include <Common/assert_cast.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Disks/getDiskConfigurationFromAST.h>
 #include <Disks/DiskFactory.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 
@@ -36,10 +38,10 @@ static std::pair<FileCachePtr, FileCacheSettings> getCache(
     /// The key has to be looked up inside the section of the disk: for a disk defined in a query
     /// the section is the whole configuration, but a disk from the server configuration file lives
     /// in `storage_configuration.disks.<name>`, where the key was not found before.
-    const String cache_name_key = config_prefix + ".cache_name";
-    auto predefined_configuration = config.has(cache_name_key)
-        ? NamedCollectionFactory::instance().tryGet(config.getString(cache_name_key))
-        : nullptr;
+    const String predefined_cache_name = getCacheNameOfDisk(config, config_prefix);
+    auto predefined_configuration = predefined_cache_name.empty()
+        ? nullptr
+        : NamedCollectionFactory::instance().tryGet(predefined_cache_name, context);
 
     std::string cache_path_prefix_if_relative;
     std::string cache_path_prefix_if_absolute;
@@ -63,11 +65,11 @@ static std::pair<FileCachePtr, FileCacheSettings> getCache(
                     "in server configuration file");
             }
             /// Compatibility prefix.
-            cache_path_prefix_if_relative = fs::path(context->getPath()) / "caches";
+            cache_path_prefix_if_relative = pathToGenericString(pathFromString(context->getPath()) / "caches");
         }
         else
         {
-            cache_path_prefix_if_relative = cache_path_prefix_if_absolute = fs::path(custom_cached_disk_path_prefix);
+            cache_path_prefix_if_relative = cache_path_prefix_if_absolute = pathToGenericString(pathFromString(custom_cached_disk_path_prefix));
         }
     }
     else if (!config_fs_caches_dir.empty())
@@ -76,7 +78,7 @@ static std::pair<FileCachePtr, FileCacheSettings> getCache(
     }
     else
     {
-        cache_path_prefix_if_relative =  fs::path(context->getPath()) / "caches";
+        cache_path_prefix_if_relative =  pathToGenericString(pathFromString(context->getPath()) / "caches");
     }
 
     if (predefined_configuration)

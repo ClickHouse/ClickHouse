@@ -65,22 +65,23 @@
                     {
                       "group": "November",
                       "pages": [
-                        "clickstack/demo-days/2026/2026-11-12"
+                        "clickstack/observability/demo-days/2026/2026-11-20",
+                        "clickstack/observability/demo-days/2026/2026-11-12"
                       ]
                     },
                     {
                       "group": "October",
                       "pages": [
-                        "clickstack/demo-days/2026/2026-10-22",
-                        "clickstack/demo-days/2026/2026-10-15",
-                        "clickstack/demo-days/2026/2026-10-08",
-                        "clickstack/demo-days/2026/2026-10-01"
+                        "clickstack/observability/demo-days/2026/2026-10-22",
+                        "clickstack/observability/demo-days/2026/2026-10-15",
+                        "clickstack/observability/demo-days/2026/2026-10-08",
+                        "clickstack/observability/demo-days/2026/2026-10-01"
                       ]
                     },
                     {
                       "group": "September",
                       "pages": [
-                        "clickstack/demo-days/2026/2026-09-24",
+                        "clickstack/observability/demo-days/2026/2026-09-24",
                         "clickstack/observability/demo-days/2026/2026-09-17",
                         "clickstack/observability/demo-days/2026/2026-09-10",
                         "clickstack/observability/demo-days/2026/2026-09-04"
@@ -236,6 +237,7 @@
             "clickstack/observability/integration-partners/index",
             "clickstack/observability/integration-partners/bindplane",
             "clickstack/observability/integration-partners/bitdrift",
+            "clickstack/observability/integration-partners/encore",
             "clickstack/observability/integration-partners/odigos",
             "clickstack/observability/integration-partners/telflo"
           ]
@@ -359,6 +361,7 @@
           "group": "Onboarding guides",
           "hidden": true,
           "pages": [
+            "clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless",
             "clickstack/managed-onboarding/instrument-application-serverless",
             "clickstack/managed-onboarding/instrument-application",
             "clickstack/managed-onboarding/managed-getting-started",
@@ -370,6 +373,7 @@
             "clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless",
             "clickstack/managed-onboarding/setting-up-your-opentelemetry-collector",
             "clickstack/managed-onboarding/tuning-clickstack-schema",
+            "clickstack/managed-onboarding/using-the-mcp-server-serverless",
             "clickstack/observability/managed-onboarding/instrument-application",
             "clickstack/observability/managed-onboarding/monitoring-aws-cloudwatch-logs",
             "clickstack/observability/managed-onboarding/monitoring-kubernetes",
@@ -482,6 +486,7 @@
                     {
                       "group": "November",
                       "pages": [
+                        "clickstack/demo-days/2026/2026-11-20",
                         "clickstack/demo-days/2026/2026-11-12"
                       ]
                     },
@@ -601,6 +606,7 @@
                     "clickstack/integration-examples/jvm-metrics",
                     "clickstack/integration-examples/kafka-metrics",
                     "clickstack/integration-examples/kubernetes",
+                    "clickstack/integration-examples/loom",
                     "clickstack/integration-examples/mysql",
                     "clickstack/integration-examples/nodejs-traces",
                     "clickstack/integration-examples/postgres-logs",
