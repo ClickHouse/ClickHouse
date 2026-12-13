@@ -412,7 +412,7 @@ namespace Setting
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
     extern const SettingsBool use_skip_indexes_if_final_exact_mode;
     extern const SettingsBool use_skip_indexes_on_data_read;
-    extern const SettingsBool use_skip_indexes_on_data_read_per_task;
+    extern const SettingsUInt64 use_skip_indexes_on_data_read_per_task;
     extern const SettingsBool use_index_for_in_with_subqueries;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsBool use_indexes_refiner_in_read_pools;
@@ -928,7 +928,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
         query_condition_cache_read_ranges,
         createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
-    setEvaluateSkipIndexesPerTask(index_build_context);
+    setEvaluateSkipIndexesPerTask(index_build_context, /*parallel_replicas=*/ true);
 
     /// Default mode needs the announcement response only for the analyzed ranges, so it is requested only by a follower
     /// whose read-time skip-index reader would otherwise evaluate over whole parts.
@@ -972,12 +972,14 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
 }
 
 
-void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const
+void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context, bool parallel_replicas) const
 {
     const auto & settings = context->getSettingsRef();
+    /// Bit 1 of the setting is for reads with parallel replicas, bit 2 for the others.
+    const UInt64 mode_bit = parallel_replicas ? 1 : 2;
     /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
     /// part. A read with `FINAL` reads some parts by the pool, but merges others in order.
-    if (!index_build_context || !settings[Setting::use_skip_indexes_on_data_read_per_task]
+    if (!index_build_context || !(settings[Setting::use_skip_indexes_on_data_read_per_task] & mode_bit)
         || settings[Setting::use_indexes_refiner_in_read_pools] || isQueryWithFinal() || output_each_partition_through_separate_port)
         return;
 
@@ -1035,6 +1037,8 @@ Pipe ReadFromMergeTree::readFromPool(
         all_parts_are_local &= !is_remote;
         all_parts_are_remote &= is_remote;
     }
+
+    setEvaluateSkipIndexesPerTask(index_build_context, /*parallel_replicas=*/ false);
 
     MergeTreeReadPoolPtr pool;
 
