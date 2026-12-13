@@ -360,7 +360,7 @@ DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus
 
 }
 
-void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
+void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     auto operation = params.get("operation");
     if (operation == "open_query")

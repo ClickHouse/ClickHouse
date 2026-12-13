@@ -222,11 +222,11 @@ Paramètres de compression des données pour les tables utilisant le moteur [Mer
 
 Configure une commande permettant d&#39;obtenir une clé à utiliser avec les [codecs de chiffrement](/fr/reference/statements/create/table/codec#encryption-codecs). La ou les clés doivent être écrites dans des variables d&#39;environnement ou définies dans le fichier de configuration.
 
-Les clés peuvent être hexadécimales ou prendre la forme de chaînes de 16 octets.
+Les clés peuvent être hexadécimales ou prendre la forme de chaînes de 16 octets.
 
 **Exemple**
 
-Chargement depuis la configuration :
+Chargement depuis la configuration :
 
 ```xml
 <encryption_codecs>
@@ -240,7 +240,7 @@ Chargement depuis la configuration :
   Il est déconseillé de stocker les clés dans le fichier de configuration. Ce n’est pas sûr. Vous pouvez déplacer les clés vers un fichier de configuration distinct sur un disque sécurisé, puis placer un lien symbolique vers ce fichier dans le dossier `config.d/`.
 </Note>
 
-Chargement depuis le fichier de configuration, lorsque la clé est au format hexadécimal :
+Chargement depuis le fichier de configuration, lorsque la clé est au format hexadécimal :
 
 ```xml
 <encryption_codecs>
@@ -250,7 +250,7 @@ Chargement depuis le fichier de configuration, lorsque la clé est au format hex
 </encryption_codecs>
 ```
 
-Chargement de la clé à partir de la variable d’environnement :
+Chargement de la clé à partir de la variable d’environnement :
 
 ```xml
 <encryption_codecs>
@@ -262,7 +262,7 @@ Chargement de la clé à partir de la variable d’environnement :
 
 Ici, `current_key_id` définit la clé actuellement utilisée pour le chiffrement, et toutes les clés indiquées peuvent servir au déchiffrement.
 
-Chacune de ces méthodes peut être appliquée à plusieurs clés :
+Chacune de ces méthodes peut être appliquée à plusieurs clés :
 
 ```xml
 <encryption_codecs>
@@ -276,7 +276,7 @@ Chacune de ces méthodes peut être appliquée à plusieurs clés :
 
 Ici, `current_key_id` indique la clé actuellement utilisée pour le chiffrement.
 
-Les utilisateurs peuvent également ajouter un nonce, qui doit faire 12 octets de long (par défaut, les processus de chiffrement et de déchiffrement utilisent un nonce composé d’octets nuls) :
+Les utilisateurs peuvent également ajouter un nonce, qui doit faire 12 octets de long (par défaut, les processus de chiffrement et de déchiffrement utilisent un nonce composé d’octets nuls) :
 
 ```xml
 <encryption_codecs>
@@ -286,18 +286,18 @@ Les utilisateurs peuvent également ajouter un nonce, qui doit faire 12 octets 
 </encryption_codecs>
 ```
 
-Ou il peut être indiqué en hexadécimal :
+Ou il peut être indiqué en hexadécimal, sous la forme de 24 chiffres hexadécimaux :
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```
 
 <Note>
-  Tout ce qui est mentionné ci-dessus s’applique à `aes_256_gcm_siv` (mais la clé doit comporter 32 octets).
+  Tout ce qui est mentionné ci-dessus s’applique à `aes_256_gcm_siv` (mais la clé doit comporter 32 octets).
 </Note>
 
 ## error_log {#error_log}

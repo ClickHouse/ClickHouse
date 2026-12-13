@@ -1148,7 +1148,7 @@ void BackupImpl::readBackupMetadata()
         throw;
     }
 
-    /// Callbacks must not throw through expat; a captured exception is rethrown here.
+    /// Callbacks do not throw through the parser; a captured exception is rethrown here.
     if (handler.saved_exception)
         std::rethrow_exception(handler.saved_exception);
 
