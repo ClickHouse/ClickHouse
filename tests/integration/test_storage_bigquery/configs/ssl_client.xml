@@ -1,9 +1,0 @@
-<clickhouse>
-    <!-- The CA of the certificate of the mock of the BigQuery Storage Read API, which the system does not know.
-         It is trusted in addition to the CA certificates of the system. -->
-    <openSSL>
-        <client>
-            <caConfig>/etc/clickhouse-server/config.d/storage_mock_ca.pem</caConfig>
-        </client>
-    </openSSL>
-</clickhouse>

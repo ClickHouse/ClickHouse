@@ -7,6 +7,8 @@ doc_type: 'guide'
 keywords: ['clickstack', 'search', 'logs', 'observability', 'full-text search']
 ---
 
+import { Image } from "/snippets/components/Image.jsx";
+
 import Tagging from '/snippets/_clickstack_tagging.mdx';
 
 ClickStack allows you to do a full-text search on your events (logs and traces). You can get started searching by just typing keywords that match your events. For example, if your log contains "Error", you can find it by just typing in "Error" in the search bar.
@@ -30,15 +32,7 @@ as well.
   `Error OR Exception`)
 - Exact matches can be done via double quotes (ex. `"Error tests not found"`)
 
-<div className="ch-image-md">
-
-<Frame>
-
-![Search](/images/use-cases/observability/hyperdx-27.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/use-cases/observability/hyperdx-27.webp" alt="Search" size="md"/>
 
 #### Column/property search {#column-search}
 
@@ -58,28 +52,6 @@ as well.
 - Time range will always be converted into the parsed time range upon search for
   easy debugging of time queries.
 - You can highlight a histogram bar to zoom into a specific time range as well.
-- Times on search and dashboards are shown and entered in the time zone set under **User preferences → Time zone**.
-- To use another time zone on one page only, choose it under **Time zone** in the time picker.
-- With **Live tail ranges** turned on in the time picker, live tail can start from any preset up to **Last 6 hours**.
-
-### Histogram {#histogram}
-
-The histogram above the results shows event volume over time.
-
-To break the volume down, use the **Group by** control above the histogram:
-
-- **Fields**: pick one or more string fields, including the keys of `Map` columns such as `LogAttributes`.
-- **SQL**: enter a SQL expression, for a field that isn't listed or a computed value.
-
-Click **Apply** to update the histogram. To remove the grouping, click **Clear**, then **Apply**. **Reset to default** restores the source's default grouping.
-
-### Filter sidebar {#filter-sidebar}
-
-The filter sidebar lists fields and their values. Select a value to filter on it.
-
-- By default, the sidebar suggests values without applying the current search or filters, so a value you select can return no results. To base the suggestions on them, open **Filter Settings** (the gear icon) and clear **Show All Values**.
-- `Map` columns, such as `LogAttributes` and `ResourceAttributes`, are grouped under their column name. Large groups have their own **Search keys...** box.
-- Each `Map` column fetches its own keys, so one large column doesn't crowd out the others. To see more keys per column, raise **Filter Keys Fetch Limit** in [ClickHouse client settings](/clickstack/managing/config#clickhouse-client-settings) (not available in Local Mode).
 
 ### SQL search syntax {#sql-syntax}
 
@@ -93,37 +65,15 @@ To specify the columns to display in the search results, you can use the `SELECT
 input. This is a SQL SELECT expression for the columns to select in the search page.
 Aliases aren't supported at this time (ex. you can not use `column as "alias"`).
 
-### Copying and exporting rows {#copy-export-rows}
-
-Select rows in the results table with the checkboxes that appear when you hover over a row, and `Shift`-click a checkbox to select a range. Then open the selection menu above the table (for example **3 selected**) and choose **Download CSV**, **Copy as CSV**, **Copy as JSON**, or **Clear selection**.
-
-The export contains only the selected rows and the columns currently shown. Selecting rows turns live tail off. Export before you run the search again or change the time range or sort order, because that can clear the selection.
-
 ## Saved searches {#saved-searches}
 
 You can save your searches for quick access later. Once saved, your searches will appear on the `Saved Searches` page, making it easy to revisit frequently used search queries without having to reconstruct them.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Saved Search Listing Page](/images/use-cases/observability/clickstack-saved-search-listing.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/use-cases/observability/clickstack-saved-search-listing.webp" alt="Saved Search Listing Page" size="lg" />
 
 To save a search, simply configure your search query and click the save button. You can give your saved search a descriptive name to help identify it later.
 
-<div className="ch-image-md">
-
-<Frame>
-
-![Saving a Search](/images/use-cases/observability/clickstack-saved-search.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/use-cases/observability/clickstack-saved-search.webp" alt="Saving a Search" size="md" />
 
 ### Adding alerts to saved searches {#alerts-on-saved-searches}
 

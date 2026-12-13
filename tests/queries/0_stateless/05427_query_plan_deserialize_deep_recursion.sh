@@ -32,7 +32,7 @@ CLIENT_NAME = "query plan deep recursion poc"
 REVISION = 54482
 
 # Plan serialization version gates for header fields (see Core/ProtocolDefines.h).
-WITH_EXECUTION_LIMITS = 11  # max_threads + concurrency_control
+WITH_EXECUTION_LIMITS = 10  # max_threads + concurrency_control
 WITH_STEP_VERSIONS = 19     # per-step version
 
 # ActionsDAG::ActionType (Interpreters/ActionsDAG.h)
@@ -193,11 +193,7 @@ def sendQuery(s, query, stage):
     writeVarUInt(1, ba)  # Query
     writeStringBinary(query_id, ba)
     serializeClientInfo(ba, query_id)
-    # The test reads only the first packet; without this, the server sends ProfileEvents while it waits for the plan.
-    writeStringBinary("send_profile_events", ba)
-    writeVarUInt(1, ba)  # is_important
-    writeStringBinary("0", ba)
-    writeStringBinary("", ba)  # end of per-query settings
+    writeStringBinary("", ba)  # empty per-query settings
     writeStringBinary("", ba)  # interserver externally granted roles
     writeStringBinary("", ba)  # interserver secret
     writeVarUInt(stage, ba)  # query processing stage

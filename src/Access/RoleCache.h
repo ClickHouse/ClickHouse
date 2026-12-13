@@ -29,9 +29,9 @@ public:
 
 private:
     void ensureSubscribed() TSA_REQUIRES(mutex);
-    void collectEnabledRolesIfNeeded(EnabledRoles::Notifications & notifications) TSA_REQUIRES(mutex);
-    void collectEnabledRoles(EnabledRoles::Notifications & notifications) TSA_REQUIRES(mutex);
-    void collectEnabledRoles(EnabledRoles & enabled_roles, EnabledRoles::Notifications & notifications) TSA_REQUIRES(mutex);
+    void collectEnabledRolesIfNeeded(scope_guard * notifications) TSA_REQUIRES(mutex);
+    void collectEnabledRoles(scope_guard * notifications) TSA_REQUIRES(mutex);
+    void collectEnabledRoles(EnabledRoles & enabled_roles, scope_guard * notifications) TSA_REQUIRES(mutex);
     RolePtr getRole(const UUID & role_id) TSA_REQUIRES(mutex);
     void roleChanged(const UUID & role_id, const RolePtr & changed_role) TSA_REQUIRES(mutex);
     void roleRemoved(const UUID & role_id) TSA_REQUIRES(mutex);
