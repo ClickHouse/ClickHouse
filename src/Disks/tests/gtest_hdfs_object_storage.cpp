@@ -57,13 +57,9 @@ const Poco::Util::AbstractConfiguration & unreachableConfig()
     static const Poco::AutoPtr<Poco::Util::MapConfiguration> config = []
     {
         Poco::AutoPtr<Poco::Util::MapConfiguration> result(new Poco::Util::MapConfiguration());
-        /// Only the negative control reaches the NameNode, and it is expected to fail. Every connect
-        /// attempt sleeps a second before giving up (`contrib/libhdfs3/src/rpc/RpcChannel.cpp:328`), so
-        /// cap the attempts at the minimum the setting accepts; the default is 10
-        /// (`contrib/libhdfs3/src/common/SessionConfig.cpp:90`). `_` becomes `.` in
-        /// `HDFSBuilderWrapper::loadFromConfig`. Two attempts remain, because the probe RPC that
-        /// finishes the connection is idempotent and so is retried once
-        /// (`RpcChannel.cpp:441-442`), which is what the control's ~2s consists of.
+        /// Only the negative control reaches the NameNode, and it is expected to fail. The attempts to
+        /// connect are a second apart, so cap them at the minimum the setting accepts; the default is 10
+        /// (`HDFS::ClientSettings`). `_` becomes `.` in `createHDFSClient`.
         result->setString("hdfs.rpc_client_connect_retry", "1");
         return result;
     }();

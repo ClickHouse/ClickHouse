@@ -53,6 +53,10 @@ public:
 
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
 
+    [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
+    ReplacedColumns
+    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
+
     /// `transformPipeline` decides on its own whether the parallel evaluation is also safe,
     /// so this may be set on any expression.
     void setParallelizeSingleStream() { parallelize_single_stream = true; }

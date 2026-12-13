@@ -62,7 +62,7 @@ template <bool multithreaded>
 ColumnsDescription TableFunctionNumbers<multithreaded>::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     /// NOTE: https://bugs.llvm.org/show_bug.cgi?id=47418
-    return ColumnsDescription{{{"number", std::make_shared<DataTypeUInt64>()}}};
+    return ColumnsDescription{{{"number", make_intrusive<DataTypeUInt64>()}}};
 }
 
 template <bool multithreaded>
@@ -112,7 +112,7 @@ UInt64 TableFunctionNumbers<multithreaded>::evaluateArgument(ContextPtr context,
     if (!isNativeNumber(type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
-    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
     if (!converted)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,

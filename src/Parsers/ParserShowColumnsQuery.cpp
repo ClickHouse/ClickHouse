@@ -55,6 +55,11 @@ bool ParserShowColumnsQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
         if (!ParserExpressionWithOptionalAlias(false).parse(pos, query->limit_length, expected))
             return false;
 
+    if (query->where_expression)
+        query->children.push_back(query->where_expression);
+    if (query->limit_length)
+        query->children.push_back(query->limit_length);
+
     if (like)
     {
         query->like = like->as<ASTLiteral &>().value.safeGet<String>();
