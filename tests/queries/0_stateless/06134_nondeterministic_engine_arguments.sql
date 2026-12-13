@@ -52,12 +52,16 @@ CREATE TABLE t_compatibility (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/'
 SET compatibility = '';
 SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE t_kv_allowed (p UInt8, x UInt8) ENGINE = S3('http://127.0.0.1:1/test/{_partition_id}.json', 'NOSIGN', 'JSONEachRow', partition_strategy = if(getSetting('use_hive_partitioning'), 'wildcard', 'none')) PARTITION BY p;
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3(concat('http://127.0.0.1:1/', toString(getSetting('max_threads'))));
 SET allow_nondeterministic_engine_arguments = 0;
 
 -- A stored definition keeps loading.
 DETACH TABLE t_kv_allowed;
 ATTACH TABLE t_kv_allowed;
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 't_kv_allowed';
+DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+SELECT count() FROM system.databases WHERE name = {CLICKHOUSE_DATABASE_1:String};
 
 -- A backup is user input: RESTORE checks it like CREATE.
 BACKUP TABLE t_kv_allowed TO Memory('b') FORMAT Null;
