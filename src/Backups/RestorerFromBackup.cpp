@@ -720,10 +720,13 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         const bool hosts_replace_table_function_to_null
                             = replaced_to_null(Setting::restore_replace_external_table_functions_to_null, REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING)
                             && !(properties && properties->allow_readonly);
+                        /// The hosts parse the structure with the setting that `createTable` enables.
+                        auto table_function_context = Context::createCopy(context);
+                        table_function_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
                         if (hosts_replace_table_function_to_null)
                             required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
                         else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-                                     create.as_table_function->ptr(), context, /*is_replayed_definition=*/ false))
+                                     create.as_table_function->ptr(), table_function_context, /*is_replayed_definition=*/ false))
                             required_access.push_back(std::move(*access));
                     }
 

@@ -4,3 +4,5 @@ AggregateFunction(sumMap, Array(UInt8), Array(UInt8))
 ([1],[2])
 2
 ([1],[2])
+2
+1

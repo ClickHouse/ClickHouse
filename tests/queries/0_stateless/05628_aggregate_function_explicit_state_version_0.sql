@@ -22,6 +22,8 @@ SELECT CAST(sumMapState([1::UInt8], [2::UInt8]), 'AggregateFunction(0, sumMap, A
 SELECT * FROM format(RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))', ''); -- { serverError BAD_ARGUMENTS }
 CREATE VIEW v_refused AS SELECT * FROM format(RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))', ''); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE tf_refused AS file(currentDatabase() || '_05628_default.rb', RowBinary, 's String DEFAULT toTypeName(CAST(unhex(''00''), ''AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))''))'); -- { serverError BAD_ARGUMENTS }
+-- A temporary table is not created by a DDL worker, also in a `Replicated` database.
+CREATE TEMPORARY TABLE t_ttl_refused (s String, d DateTime) ENGINE = MergeTree ORDER BY tuple() TTL d + INTERVAL 1 YEAR DELETE WHERE arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2)) = 7; -- { serverError BAD_ARGUMENTS }
 
 -- The default version, and version 0 of a function whose default state version is 0.
 CREATE TABLE t_allowed (a AggregateFunction(sumMap, Array(UInt8), Array(UInt8)), b AggregateFunction(1, sumMap, Array(UInt8), Array(UInt8)), c AggregateFunction(0, uniq, UInt64), d AggregateFunction(0, quantileDeterministic, UInt64, UInt64), e AggregateFunction(0, groupBitmap, UInt32)) ENGINE = Memory;
@@ -41,6 +43,10 @@ ENGINE = MergeTree PARTITION BY arraySum(tupleElement(finalizeAggregation(CAST(s
 INSERT INTO t_expr (s) VALUES (unhex('00'));
 CREATE TABLE t_default (s String, x UInt64 DEFAULT arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2))) ENGINE = Memory;
 BACKUP TABLE t_v0 TO Memory('b_05628') FORMAT Null;
+CREATE TABLE t_ttl (s String, d DateTime DEFAULT now(), x UInt64 DEFAULT 1 TTL d + toIntervalDay(arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2)) + 365)) ENGINE = MergeTree ORDER BY tuple() TTL d + INTERVAL 1 YEAR DELETE WHERE arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2)) = 7;
+ALTER TABLE t_ttl MODIFY TTL d + toIntervalDay(arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2)) + 365) SETTINGS materialize_ttl_after_modify = 0;
+INSERT INTO t_ttl (s) VALUES (unhex('00'));
+BACKUP TABLE t_ttl TO Memory('b_05628_ttl') FORMAT Null;
 
 SET allow_suspicious_aggregate_function_version_0 = 0;
 DETACH TABLE t;
@@ -71,6 +77,13 @@ ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tr_full (k UInt8, s AggregateFun
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 RESTORE TABLE t_v0 AS t_v0_restored FROM Memory('b_05628') FORMAT Null;
 SELECT sumMapMerge(s) FROM t_v0_restored;
+DETACH TABLE t_ttl;
+ATTACH TABLE t_ttl;
+INSERT INTO t_ttl (s) VALUES (unhex('00'));
+OPTIMIZE TABLE t_ttl FINAL;
+SELECT count() FROM t_ttl;
+RESTORE TABLE t_ttl AS t_ttl_restored FROM Memory('b_05628_ttl') FORMAT Null;
+SELECT count() FROM t_ttl_restored;
 
 DROP TABLE t;
 DROP TABLE t_allowed;
@@ -81,3 +94,5 @@ DROP TABLE tr;
 DROP TABLE t_v0_restored;
 DROP TABLE t_expr;
 DROP TABLE t_default;
+DROP TABLE t_ttl;
+DROP TABLE t_ttl_restored;
