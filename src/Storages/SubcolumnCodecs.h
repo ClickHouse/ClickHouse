@@ -30,13 +30,10 @@ ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substr
 
 /// Gives a column of a projection or a patch part (`part_column`) the codecs declared for the table column it stores,
 /// adapted to the type of the part column. The writer of such a part keeps only their generic and encryption codecs.
-void setPartColumnCodecs(ColumnDescription & part_column, const ColumnDescription & table_column);
+/// `default_codec` is the default codec of the part, nullptr if unknown.
+void setPartColumnCodecs(ColumnDescription & part_column, const ColumnDescription & table_column, const CompressionCodecPtr & default_codec);
 
 /// The same for every column of `part_columns` that has a table column of the same name.
 void setPartColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns);
-
-/// The first encryption codec of the codec chain `codec`, in any alternative of `FirstApplicable` and in `default_codec`
-/// for `Default`; nullptr if there is none.
-CompressionCodecPtr findEncryptionCodec(const ASTPtr & codec, const CompressionCodecPtr & default_codec);
 
 }

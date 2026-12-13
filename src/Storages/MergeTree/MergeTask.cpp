@@ -221,7 +221,8 @@ namespace
   * here than with the version 0 the merged patch had before.
   */
 StorageMetadataPtr getMergedPatchMetadata(
-    const FutureMergedMutatedPart & future_part, const StorageMetadataPtr & table_metadata, const MergeTreeData & data, const ContextPtr & context)
+    const FutureMergedMutatedPart & future_part, const StorageMetadataPtr & table_metadata, const MergeTreeData & data, const ContextPtr & context,
+    size_t total_size_bytes_compressed, time_t time_of_merge)
 {
     int32_t metadata_version = std::numeric_limits<int32_t>::max();
     for (const auto & part : future_part.parts)
@@ -235,12 +236,14 @@ StorageMetadataPtr getMergedPatchMetadata(
         {.metadata_version = table_metadata->getMetadataVersion(), .min_part_metadata_version = metadata_version});
     AlterConversions renames(
         table_mutations_snapshot->getOnFlyMutationCommandsForPart(future_part.parts.front()), PatchPartsForReader{}, context);
+    /// A patch part has no TTL, so its default codec depends only on its size and the settings.
+    const auto default_codec = data.getCompressionCodecForPart(patch_metadata, total_size_bytes_compressed, {}, time_of_merge).codec;
     const auto & table_columns = table_metadata->getColumns();
     for (const auto & name : patch_metadata->columns.getAll().getNames())
     {
         const auto * table_column = table_columns.tryGet(renames.columnHasNewName(name) ? renames.getColumnNewName(name) : name);
         if (table_column)
-            patch_metadata->columns.modify(name, [&](ColumnDescription & column) { setPartColumnCodecs(column, *table_column); });
+            patch_metadata->columns.modify(name, [&](ColumnDescription & column) { setPartColumnCodecs(column, *table_column, default_codec); });
     }
 
     return patch_metadata;
@@ -700,7 +703,9 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         data_part_storage->setTemporaryDataForTransaction(global_ctx->context->getTempDataOnDisk(), max_bytes_to_buffer);
 
     if (global_ctx->future_part->isResultPatch())
-        global_ctx->metadata_snapshot = getMergedPatchMetadata(*global_ctx->future_part, global_ctx->metadata_snapshot, *global_ctx->data, global_ctx->context);
+        global_ctx->metadata_snapshot = getMergedPatchMetadata(
+            *global_ctx->future_part, global_ctx->metadata_snapshot, *global_ctx->data, global_ctx->context,
+            global_ctx->merge_list_element_ptr->total_size_bytes_compressed, global_ctx->time_of_merge);
 
     global_ctx->storage_snapshot = std::make_shared<StorageSnapshot>(*global_ctx->data, global_ctx->metadata_snapshot);
     global_ctx->storage_columns = global_ctx->metadata_snapshot->getColumns().getAllPhysical();
