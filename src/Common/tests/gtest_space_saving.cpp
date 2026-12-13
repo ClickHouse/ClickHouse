@@ -1,101 +1,187 @@
+#include <base/scope_guard.h>
+#include <Common/FailPoint.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SpaceSaving.h>
+#include <Common/VectorWithMemoryTracking.h>
 
-#include <set>
+#include <array>
+#include <limits>
 #include <string>
 
 #include <gtest/gtest.h>
 
-#include <base/scope_guard.h>
-#include <Common/FailPoint.h>
 
 namespace DB::FailPoints
 {
 extern const char space_saving_copy_arena_throw[];
 }
 
-using namespace DB;
-
-/// Collect the key strings from a topK result into a std::set for comparison.
-static std::set<std::string> collectKeys(const std::vector<SpaceSaving<std::string_view, StringViewHash>::Counter> & counters)
+namespace DB
 {
-    std::set<std::string> keys;
-    for (const auto & c : counters)
-        keys.emplace(c.key);
+
+using StringSpaceSaving = SpaceSaving<std::string_view, StringViewHash>;
+using StringKeySet = SetWithMemoryTracking<std::string>;
+
+static StringKeySet collectKeys(const StringSpaceSaving & state)
+{
+    StringKeySet keys;
+    for (const auto & counter : state.topK(state.size()))
+        keys.emplace(counter.key);
     return keys;
 }
 
-/// Test that SpaceSaving<std::string_view> merge into empty destination
-/// correctly deep-copies keys into the destination arena.
-TEST(SpaceSaving, StringViewMergeIntoEmptyCorrectness)
+TEST(SpaceSaving, ZeroCapacityEviction)
 {
-    SpaceSaving<std::string_view, StringViewHash> src(10);
-    src.insert("alpha");
-    src.insert("beta");
-    src.insert("gamma");
-    ASSERT_EQ(src.size(), 3);
-
-    SpaceSaving<std::string_view, StringViewHash> dst(10);
-    dst.merge(src); /// triggers operator= since dst is empty
-
-    auto src_top = src.topK(10);
-    auto dst_top = dst.topK(10);
-    ASSERT_EQ(src_top.size(), 3);
-    ASSERT_EQ(dst_top.size(), 3);
-
-    /// Verify the actual key values match between source and destination.
-    auto src_keys = collectKeys(src_top);
-    auto dst_keys = collectKeys(dst_top);
-    ASSERT_EQ(src_keys, dst_keys);
-    ASSERT_TRUE(dst_keys.count("alpha"));
-    ASSERT_TRUE(dst_keys.count("beta"));
-    ASSERT_TRUE(dst_keys.count("gamma"));
-
-    /// dst should be independently usable (keys owned by its own arena).
-    dst.insert("delta");
-    ASSERT_EQ(dst.topK(10).size(), 4);
+    StringSpaceSaving state(0);
+    EXPECT_THROW(
+        {
+            for (size_t i = 0; i < 64; ++i)
+                state.insert(std::to_string(i));
+        },
+        Exception);
 }
 
-/// Test that operator= is exception-safe: no double-free on partial copy.
-///
-/// Without the fix, the destination destructor frees keys that still belong
-/// to the source arena, causing a double-free. This reliably crashes under
-/// ASan (heap-use-after-free / double-free) or manifests as a SEGFAULT in
-/// jemalloc's prof_free path in production builds.
-///
-/// Uses a ONCE failpoint that throws after the first key is emplaced, so
-/// copied=1 and keys [1..n) still reference the source arena. The catch
-/// block in operator= truncates counter_list to the copied prefix.
-///
-/// The fix is index-independent (try/catch + resize), so testing the
-/// first-key boundary is sufficient to validate the invariant that
-/// counter_list only contains locally-owned keys after an exception.
-TEST(SpaceSaving, StringViewCopyAssignmentExceptionSafety)
+TEST(SpaceSaving, StringViewMergeIntoEmptyCorrectness)
 {
-    SpaceSaving<std::string_view, StringViewHash> src(10);
-    src.insert("hello");
-    src.insert("world");
-    src.insert("test_key_long_enough");
-    ASSERT_EQ(src.size(), 3);
-
+    /// Exercise inline storage, the compact block and the index.
+    for (size_t count : {3, 10, 100})
     {
-        SpaceSaving<std::string_view, StringViewHash> dst(10);
+        StringSpaceSaving src(100);
+        StringKeySet expected;
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto key = std::to_string(i);
+            src.insert(key);
+            expected.insert(key);
+        }
 
-        FailPointInjection::enableFailPoint(
-            FailPoints::space_saving_copy_arena_throw);
-        SCOPE_EXIT({ FailPointInjection::disableFailPoint(
-            FailPoints::space_saving_copy_arena_throw); });
+        StringSpaceSaving dst(100);
+        dst.merge(src);
+        src.clear();
+        src.resize(100);
+        src.insert("replacement");
+        EXPECT_EQ(collectKeys(dst), expected);
+        EXPECT_EQ(collectKeys(src), StringKeySet{"replacement"});
 
-        /// merge calls operator= since dst is empty; should throw
-        ASSERT_THROW(dst.merge(src), Exception);
+        dst.insert("delta");
+        expected.insert("delta");
+        EXPECT_EQ(collectKeys(dst), expected);
+    }
+}
 
-        /// dst is destroyed here -- must not double-free / SEGFAULT
+TEST(SpaceSaving, StringViewMergeExceptionSafety)
+{
+    /// Throw after the first copy. Destroying the partial copy must leave the source intact.
+    for (size_t count : {3, 10, 100})
+    {
+        StringSpaceSaving src(100);
+        for (size_t i = 0; i < count; ++i)
+            src.insert(std::to_string(i));
+        const auto expected = collectKeys(src);
+        {
+            StringSpaceSaving dst(100);
+            FailPointInjection::enableFailPoint(FailPoints::space_saving_copy_arena_throw);
+            SCOPE_EXIT({ FailPointInjection::disableFailPoint(FailPoints::space_saving_copy_arena_throw); });
+            ASSERT_THROW(dst.merge(src), Exception);
+        }
+        EXPECT_EQ(collectKeys(src), expected);
+    }
+}
+
+TEST(SpaceSaving, StringBatchOwnsSurvivingKeys)
+{
+    StringSpaceSaving state(5);
+    VectorWithMemoryTracking<std::string> input;
+    for (size_t i = 0; i < 2048; ++i)
+        input.push_back(std::to_string(i));
+
+    input[100].clear();
+    input[200] = std::string(70000, 'a');
+    auto key = [&](size_t i) -> std::string_view { return input[i]; };
+    auto weight = [](size_t i) -> UInt64 { return i == 200 ? 20000 : (i == 100 ? 10000 : 1); };
+    auto skip = [](size_t) { return false; };
+    state.insertBatch(0, input.size(), key, weight, skip);
+
+    /// Overwrite the input before the next batch touches the retained keys.
+    input[200].assign(70000, 'b');
+    const auto top = collectKeys(state);
+    EXPECT_TRUE(top.contains(""));
+    EXPECT_TRUE(top.contains(std::string(70000, 'a')));
+
+    /// The next batch adds one key. Keep the large key in place and copy the new key before the input changes.
+    const auto original = state.topK(1).front().key;
+    ASSERT_EQ(original.size(), 70000u);
+    const auto * original_address = &original.front();
+    std::string added = "another key";
+    state.insertBatch(0, input.size(), [&](size_t) -> std::string_view { return added; }, [](size_t) { return 1; }, skip);
+    added.front() = 'x';
+    const auto current = state.topK(1).front().key;
+    ASSERT_EQ(current.size(), original.size());
+    EXPECT_EQ(&current.front(), original_address);
+    EXPECT_TRUE(collectKeys(state).contains("another key"));
+
+    auto fail = [&](size_t i) -> UInt64
+    {
+        if (i == 201)
+            throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Injected failure in a string batch");
+        return weight(i);
+    };
+    ASSERT_THROW(state.insertBatch(0, input.size(), key, fail, skip), Exception);
+    input.clear();
+    state.resize(5);
+    state.insert("new");
+    EXPECT_EQ(collectKeys(state), StringKeySet{"new"});
+}
+
+TEST(SpaceSaving, ShortStringFingerprints)
+{
+    StringSpaceSaving state(128);
+    for (size_t i = 0; i < 64; ++i)
+        state.insert(std::to_string(i));
+
+    /// End each view at the allocation boundary so ASan can detect an overread.
+    /// Vary every byte in turn, including the bytes before trailing zeros.
+    std::array<char, 8> bytes{};
+    for (size_t length = 0; length <= bytes.size(); ++length)
+    {
+        const std::string_view key(bytes.data() + bytes.size() - length, length);
+        state.insert(key);
+        for (size_t i = bytes.size() - length; i < bytes.size(); ++i)
+        {
+            bytes[i] = 'x';
+            state.insert(key);
+            bytes[i] = 0;
+        }
     }
 
-    /// src should still be intact after the failed merge
-    auto top = src.topK(10);
-    ASSERT_EQ(top.size(), 3);
-    auto keys = collectKeys(top);
-    ASSERT_TRUE(keys.count("hello"));
-    ASSERT_TRUE(keys.count("world"));
-    ASSERT_TRUE(keys.count("test_key_long_enough"));
+    /// Nine zero-filled strings and 1 + 2 + ... + 8 single-byte changes.
+    EXPECT_EQ(state.size(), 64 + 9 + 36);
+}
+
+TEST(SpaceSaving, IndexGrowthAfterCollisions)
+{
+    /// Start each probe at the last slot. The chain wraps around and moves when the index grows.
+    struct ConstantHash
+    {
+        size_t operator()(UInt64) const { return std::numeric_limits<size_t>::max(); }
+    };
+
+    constexpr size_t keys = 200;
+    SpaceSaving<UInt64, ConstantHash> state(keys);
+    for (UInt64 key = 0; key < keys; ++key)
+    {
+        state.insert(key, key + 1);
+        state.insert(key);
+    }
+    for (UInt64 key = 0; key < keys; ++key)
+        state.insert(key);
+
+    ASSERT_EQ(state.size(), keys);
+    for (const auto & counter : state.topK(keys))
+    {
+        EXPECT_EQ(counter.count, counter.key + 3);
+        EXPECT_EQ(counter.error, 0);
+    }
+}
+
 }

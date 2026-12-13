@@ -20,4 +20,25 @@
     </substitutions>
 
     <query>SELECT {func}({key}) FROM hits_100m_single FORMAT Null</query>
+
+    <!-- Exercise eviction with array, tuple, and fixed-length string keys. -->
+    <query>SELECT topK(10)([number % 1000, 7]) FROM numbers_mt(30000000) FORMAT Null</query>
+    <query>SELECT topK(10)((number % 1000, 'a')) FROM numbers_mt(30000000) FORMAT Null</query>
+    <query>SELECT topK(10)(toFixedString(toString(number % 1000), 4)) FROM numbers_mt(30000000) FORMAT Null</query>
+
+    <!-- Group by site and day to cover many states with different key lengths and cardinalities. -->
+    <query>SELECT topK(5)(PageCharset) FROM hits_10m_single GROUP BY CounterID, EventDate FORMAT Null</query>
+    <query>SELECT topK(5)(SearchPhrase) FROM hits_10m_single GROUP BY CounterID, EventDate FORMAT Null</query>
+    <query>SELECT topK(5)(RegionID) FROM hits_10m_single GROUP BY CounterID, EventDate FORMAT Null</query>
+    <query>
+        SELECT topKWeighted(5)(MobilePhoneModel, hits)
+        FROM
+        (
+            SELECT CounterID, EventDate, MobilePhoneModel, count() AS hits
+            FROM hits_10m_single
+            GROUP BY CounterID, EventDate, MobilePhoneModel
+        )
+        GROUP BY CounterID
+        FORMAT Null
+    </query>
 </test>

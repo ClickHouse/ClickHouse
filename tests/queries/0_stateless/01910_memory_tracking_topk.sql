@@ -1,6 +1,5 @@
 -- Tags: no-replicated-database
 
--- Memory limit must correctly apply, triggering an exception:
-
+-- Insert enough distinct keys to exceed the limit even when the state allocates counters on demand.
 SET max_memory_usage = '100M';
-SELECT length(topK(5592405)(tuple(number))) FROM numbers(10) GROUP BY number; -- { serverError MEMORY_LIMIT_EXCEEDED }
+SELECT length(topK(1000000, 1)(tuple(number))) FROM numbers(2000000); -- { serverError MEMORY_LIMIT_EXCEEDED }
