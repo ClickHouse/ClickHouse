@@ -1,3 +1,4 @@
+#include <Columns/ColumnLowCardinality.h>
 #include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <Core/callOnTypeIndex.h>
@@ -38,6 +39,17 @@ template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>>
 SortCursorImpl::SortValueColumn makeSortValueColumn(const IColumn * column, const UInt8 * null_map)
 {
     SortCursorImpl::SortValueColumn result{.column = column, .null_map = null_map};
+    if (const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(column))
+    {
+        const auto & dictionary = low_cardinality_column->getDictionary();
+        result.values = low_cardinality_column->getIndexes().getRawData().data();
+        result.values_type = TypeIndex::LowCardinality;
+        result.index_size = static_cast<UInt8>(low_cardinality_column->getSizeOfIndexType());
+        result.dictionary_has_null = dictionary.nestedColumnIsNullable();
+        result.dictionary_values = dictionary.getNestedNotNullableColumn().get();
+        return result;
+    }
+
     auto set_values = [&]<typename T>()
     {
         if (const auto * vector_column = typeid_cast<const ColumnVector<T> *>(column))

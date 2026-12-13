@@ -42,10 +42,16 @@ struct SortCursorImpl
     {
         const IColumn * column = nullptr;
         const UInt8 * null_map = nullptr;
-        /// The data of `column` if it is a `ColumnVector` of an integer or floating point type of at most 64 bits, with
-        /// that type. Otherwise nullptr and `TypeIndex::Nothing`.
+        /// For a `ColumnVector` of `UInt8`-`UInt64`, `Int8`-`Int64`, `Float32` or `Float64`: its data and the type of the
+        /// values. For a `ColumnLowCardinality`: the data of its indexes and `TypeIndex::LowCardinality`. Otherwise nullptr
+        /// and `TypeIndex::Nothing`.
         const void * values = nullptr;
         TypeIndex values_type = TypeIndex::Nothing;
+        /// For a `ColumnLowCardinality`: the size of an index, the values of the dictionary without the null map, and
+        /// whether the dictionary is of a `Nullable` type (then index 0 is NULL).
+        UInt8 index_size = 0;
+        bool dictionary_has_null = false;
+        const IColumn * dictionary_values = nullptr;
     };
     VectorWithMemoryTracking<SortValueColumn> sort_value_columns;
 
@@ -61,12 +67,16 @@ struct SortCursorImpl
 
         if (lhs.values_type == rhs.values_type)
         {
+            if (lhs.values_type == TypeIndex::UInt64)
+                return compare.template operator()<UInt64>();
+
             switch (lhs.values_type)
             {
+                case TypeIndex::LowCardinality:
+                    return compareLowCardinalityValues(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
                 case TypeIndex::UInt8: return compare.template operator()<UInt8>();
                 case TypeIndex::UInt16: return compare.template operator()<UInt16>();
                 case TypeIndex::UInt32: return compare.template operator()<UInt32>();
-                case TypeIndex::UInt64: return compare.template operator()<UInt64>();
                 case TypeIndex::Int8: return compare.template operator()<Int8>();
                 case TypeIndex::Int16: return compare.template operator()<Int16>();
                 case TypeIndex::Int32: return compare.template operator()<Int32>();
@@ -77,6 +87,41 @@ struct SortCursorImpl
             }
         }
         return lhs.column->compareAt(lhs_pos, rhs_pos, *rhs.column, nan_direction_hint);
+    }
+
+    [[nodiscard]] static ALWAYS_INLINE size_t lowCardinalityIndexAt(const SortValueColumn & values, size_t pos)
+    {
+        switch (values.index_size)
+        {
+            case sizeof(UInt8): return static_cast<const UInt8 *>(values.values)[pos];
+            case sizeof(UInt16): return static_cast<const UInt16 *>(values.values)[pos];
+            case sizeof(UInt32): return static_cast<const UInt32 *>(values.values)[pos];
+            default: return static_cast<const UInt64 *>(values.values)[pos];
+        }
+    }
+
+    /// As `ColumnLowCardinality::compareAt`.
+    [[nodiscard]] static ALWAYS_INLINE int compareLowCardinalityValues(
+        const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos, int nan_direction_hint)
+    {
+        const size_t lhs_index = lowCardinalityIndexAt(lhs, lhs_pos);
+        const size_t rhs_index = lowCardinalityIndexAt(rhs, rhs_pos);
+        if (lhs.dictionary_values == rhs.dictionary_values && lhs_index == rhs_index)
+            return 0;
+
+        if (lhs.dictionary_has_null)
+        {
+            const bool lhs_is_null = lhs_index == 0;
+            const bool rhs_is_null = rhs_index == 0;
+            if (lhs_is_null || rhs_is_null)
+            {
+                if (lhs_is_null && rhs_is_null)
+                    return 0;
+                return lhs_is_null ? nan_direction_hint : -nan_direction_hint;
+            }
+        }
+
+        return lhs.dictionary_values->compareAt(lhs_index, rhs_index, *rhs.dictionary_values, nan_direction_hint);
     }
 
     ColumnRawPtrs all_columns;
