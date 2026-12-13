@@ -14,8 +14,6 @@
 #include <Columns/ColumnNullable.h>
 #include <Common/Logger_fwd.h>
 
-#include <optional>
-
 
 namespace DB
 {
@@ -120,7 +118,6 @@ public:
 
     /// Returns false, if some limit was exceeded and no need to insert more data.
     bool insertFromColumns(const Columns & columns);
-    bool insertFromColumns(const Columns & columns, size_t max_keys, size_t & rows_taken);
     bool insertFromBlock(const ColumnsWithTypeAndName & columns);
 
     void fillSetElements();
@@ -167,10 +164,6 @@ public:
     /// Returns null for a multi-column (tuple) set, which has no single-column range representation.
     std::shared_ptr<const PlainRanges> getPlainRanges() const;
 
-    /// The explicit elements sorted by their columns in order (ascending, NULLs last), as `MergeTreeSetIndex` orders them.
-    /// The copy is shared while someone holds it; the set keeps it only weakly.
-    std::shared_ptr<const Columns> getSortedSetElements() const;
-
     void checkColumnsNumber(size_t num_key_columns) const;
     bool areTypesEqual(size_t set_type_idx, const DataTypePtr & other_type) const;
     void checkTypesEqual(size_t set_type_idx, const DataTypePtr & other_type) const;
@@ -210,7 +203,7 @@ private:
     mutable std::unique_ptr<DiskSet> disk_set;
 
     /// Computes the disk keys of key columns. It is selected when the set spills.
-    using ComputeDiskSetKeys = ColumnPtr (*)(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+    using ComputeDiskSetKeys = ColumnPtr (*)(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
     mutable ComputeDiskSetKeys compute_disk_set_keys = nullptr;
 
     /// Set by the first lookup that finds that the set has to spill while it is used, and never reset. Only
@@ -230,10 +223,6 @@ private:
     /// Do we need to additionally store all elements of the set in explicit form for subsequent use for index.
     bool fill_set_elements = false;
 
-    /// Whether `insertFromColumns` finds the keys a block adds with a filter of all its rows, which is cheaper when most of
-    /// them are new, or with the numbers of the rows that add a key. Decided by the previous block.
-    bool find_new_set_elements_by_filter = true;
-
     /// Check if set contains all the data.
     std::atomic<bool> is_created = false;
 
@@ -247,9 +236,6 @@ private:
     mutable std::shared_ptr<const PlainRanges> plain_ranges;
     mutable OnceFlag plain_ranges_once;
 
-    mutable std::mutex sorted_set_elements_mutex;
-    mutable std::weak_ptr<const Columns> sorted_set_elements;
-
     /// Protects the keys of the set. `insertFromBlock` takes it exclusively and `execute` shares it; they
     /// run at the same time only for `StorageSet`, whose inserts can run while queries use the set.
     /// Scheduler spills also take it exclusively while building, including explicit-element updates.
@@ -260,7 +246,7 @@ private:
     /// for every call to `execute`
     mutable std::unique_ptr<InternalCastFunctionCache> cast_cache;
 
-    bool insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder, size_t max_keys, size_t & rows_taken);
+    bool insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder);
     ProcessorMemoryStats getMemoryStatsUnlocked() const;
 
     /// Casts the probe `column` to the type of the key `key` as the set stores it, see `insertFromColumns`,
@@ -270,26 +256,22 @@ private:
     ColumnPtr castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const;
 
     template <typename Method>
-    size_t insertFromBlockImpl(
+    void insertFromBlockImpl(
         Method & method,
         const ColumnRawPtrs & key_columns,
         size_t rows,
         SetVariants & variants,
-        std::optional<NullMapView> null_map,
-        ColumnUInt8::Container * out_filter,
-        ColumnUInt64::Container * out_new_rows,
-        size_t max_keys);
+        ConstNullMapPtr null_map,
+        ColumnUInt8::Container * out_filter);
 
-    template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows>
-    size_t insertFromBlockImplCase(
+    template <typename Method, bool has_null_map, bool build_filter>
+    void insertFromBlockImplCase(
         Method & method,
         const ColumnRawPtrs & key_columns,
         size_t rows,
         SetVariants & variants,
-        std::optional<NullMapView> null_map,
-        ColumnUInt8::Container * out_filter,
-        ColumnUInt64::Container * out_new_rows,
-        size_t max_keys);
+        ConstNullMapPtr null_map,
+        ColumnUInt8::Container * out_filter);
 
     template <typename Method>
     void executeImpl(
@@ -298,7 +280,7 @@ private:
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        std::optional<NullMapView> null_map) const;
+        ConstNullMapPtr null_map) const;
 
     template <typename Method, bool has_null_map>
     void executeImplCase(
@@ -307,7 +289,7 @@ private:
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        std::optional<NullMapView> null_map) const;
+        ConstNullMapPtr null_map) const;
 
     /// Returns whether the keys of the set, its table and arena, take at least the smallest run of its
     /// builder (see `DiskSetBuilder::getMinBytesInRun`). Spilling fewer keys would release less
@@ -366,7 +348,7 @@ private:
     std::unique_ptr<DiskSetBuilder> createDiskSetBuilderWithKeys(
         const Method & method, const SizeLimits & builder_limits, bool requested) const;
 
-    void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const;
+    void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, ConstNullMapPtr null_map) const;
 };
 
 using SetPtr = std::shared_ptr<Set>;
@@ -388,8 +370,7 @@ public:
         std::vector<FunctionBasePtr> functions;
     };
 
-    MergeTreeSetIndex(
-        const Columns & set_elements, std::vector<KeyTuplePositionMapping> && indexes_mapping_, const Set * source_set = nullptr);
+    MergeTreeSetIndex(const Columns & set_elements, std::vector<KeyTuplePositionMapping> && indexes_mapping_);
 
     [[nodiscard]] size_t size() const { return ordered_set.at(0)->size(); }
 
@@ -451,7 +432,7 @@ private:
     using FieldValueRanges = std::vector<FieldValueRange>;
 
     /// Buffer reused across checkInRange calls (which run once per mark during index analysis)
-    /// to avoid per-call column allocations. For fixed-width key types (and tuples of them) it is a per-thread cache
+    /// to avoid per-call column allocations. For fixed-width key types it is a per-thread cache
     /// (invalidated by the next call on the same thread) whose retained size is small and bounded.
     /// Variable-width key types (e.g. String) could pin arbitrarily large reserved capacity in
     /// thread-local storage after the query ends, so for them the given query-scoped scratch
@@ -461,11 +442,9 @@ private:
     // If all arguments in tuple are key columns, we can optimize NOT IN when there is only one element.
     bool has_all_keys;
     Columns ordered_set;
-    /// Keeps the sorted copy shared with the source set alive while this index uses it.
-    std::shared_ptr<const Columns> shared_ordered_set;
     std::vector<KeyTuplePositionMapping> indexes_mapping;
     const UInt64 instance_id;
-    /// Whether all key columns have fixed-width values (or tuples of them), making the ranges buffer cacheable.
+    /// Whether all key columns have fixed-width values, making the ranges buffer cacheable.
     bool cache_ranges = false;
 };
 

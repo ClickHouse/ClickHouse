@@ -485,29 +485,23 @@ def test_parallel_replicas_order_by(start_cluster, max_parallel_replicas):
 
 
 def _remote_replicas_subplan(plan):
-    """The part of an `EXPLAIN distributed=1, description=0` output nested under
-    the read from the other replicas, i.e. the plan the follower replicas run, and
-    whether it is the shipped plan fragment of plan-based parallel replicas
-    (`ReadFromParallelReplicas`) rather than the query of query-based ones
-    (`ReadFromRemoteParallelReplicas`). The initiator's local fragment is printed
-    beside that step, not under it."""
+    """The part of an `EXPLAIN distributed=1` output nested under
+    `ReadFromRemoteParallelReplicas`, i.e. the plan the follower replicas run.
+    The initiator's local fragment is printed beside that step, not under it."""
     lines = plan.splitlines()
     for i, line in enumerate(lines):
-        step = line.strip()
-        if step not in ("ReadFromParallelReplicas", "ReadFromRemoteParallelReplicas"):
-            continue
-        indent = len(line) - len(line.lstrip())
-        subplan = []
-        for nested in lines[i + 1 :]:
-            if nested.strip() and len(nested) - len(nested.lstrip()) <= indent:
-                break
-            subplan.append(nested)
-        return "\n".join(subplan), step == "ReadFromParallelReplicas"
-    raise AssertionError(f"no read from the other replicas in:\n{plan}")
+        if line.lstrip().startswith("ReadFromRemoteParallelReplicas"):
+            indent = len(line) - len(line.lstrip())
+            subplan = []
+            for nested in lines[i + 1 :]:
+                if nested.strip() and len(nested) - len(nested.lstrip()) <= indent:
+                    break
+                subplan.append(nested)
+            return "\n".join(subplan)
+    raise AssertionError(f"no ReadFromRemoteParallelReplicas step in:\n{plan}")
 
 
-@pytest.mark.parametrize("parallel_replicas_plan_based", [0, 1])
-def test_remote_partial_aggregation_top_k(start_cluster, parallel_replicas_plan_based):
+def test_remote_partial_aggregation_top_k(start_cluster):
     """EXPLAIN must advertise the `Top-K` the followers actually run: on the
     text-planned path (`serialize_query_plan = 0`) the annotation comes from
     the follower planning the query text, on the serialized path from the
@@ -518,7 +512,7 @@ def test_remote_partial_aggregation_top_k(start_cluster, parallel_replicas_plan_
     table = "t_pr"
     _create_replicated_shards(table)
     query = (
-        "EXPLAIN distributed=1, actions=1, description=0 "
+        "EXPLAIN distributed=1, actions=1 "
         f"SELECT k, sum(v) FROM {table} GROUP BY k ORDER BY k ASC LIMIT 10"
     )
     settings_base = {
@@ -526,7 +520,6 @@ def test_remote_partial_aggregation_top_k(start_cluster, parallel_replicas_plan_
         "max_parallel_replicas": 2,
         "cluster_for_parallel_replicas": "one_shard_two_replicas",
         "parallel_replicas_local_plan": 1,
-        "parallel_replicas_plan_based": parallel_replicas_plan_based,
         "query_plan_max_limit_for_top_k_optimization": 1000,
     }
     for serialize in (0, 1):
@@ -543,13 +536,12 @@ def test_remote_partial_aggregation_top_k(start_cluster, parallel_replicas_plan_
                 assert "Top-K:" in plan, (
                     f"serialize_query_plan={serialize}, opt={opt}\nFull plan:\n{plan}"
                 )
-                followers_plan, plan_based = _remote_replicas_subplan(plan)
+                followers_plan = _remote_replicas_subplan(plan)
                 assert "Top-K:" in followers_plan, (
                     f"serialize_query_plan={serialize}: the followers' plan has no Top-K\n"
                     f"Full plan:\n{plan}"
                 )
-                # Plan-based parallel replicas always ship the plan, whatever `serialize_query_plan` is.
-                if serialize and not plan_based:
+                if serialize:
                     assert "ReadFromTable" in followers_plan, (
                         "serialize_query_plan=1: the followers did not get a serialized plan\n"
                         f"Full plan:\n{plan}"
@@ -725,9 +717,8 @@ def test_remote_partial_aggregation_no_top_k_with_having(start_cluster):
     )
 
 
-@pytest.mark.parametrize("parallel_replicas_plan_based", [0, 1])
 def test_remote_partial_aggregation_no_top_k_with_post_aggregation_clauses(
-    start_cluster, parallel_replicas_plan_based
+    start_cluster,
 ):
     """QUALIFY, window functions (inline and via a named WINDOW clause) and
     DISTINCT all consume the full set of groups on the coordinator, so the
@@ -759,23 +750,15 @@ def test_remote_partial_aggregation_no_top_k_with_post_aggregation_clauses(
             f"WINDOW w AS (ORDER BY k ASC) ORDER BY k ASC LIMIT 10",
             f"SELECT k, count() FROM {table} GROUP BY k ORDER BY k ASC LIMIT 10",
         ),
-        # DISTINCT between aggregation and ORDER BY / LIMIT that drops rows: the smallest
-        # groups may give fewer than LIMIT distinct rows. A DISTINCT over all the grouping
-        # keys drops nothing and is removed (`query_plan_remove_redundant_distinct`), after
-        # which plan-based parallel replicas apply the heap, correctly.
+        # DISTINCT between aggregation and ORDER BY / LIMIT
         (
-            f"SELECT DISTINCT k FROM {table} GROUP BY k, v % 2 "
+            f"SELECT DISTINCT k, sum(v) FROM {table} GROUP BY k "
             f"ORDER BY k ASC LIMIT 10",
-            f"SELECT k FROM {table} GROUP BY k, v % 2 ORDER BY k ASC LIMIT 10",
+            f"SELECT k, sum(v) FROM {table} GROUP BY k ORDER BY k ASC LIMIT 10",
         ),
     ]
     for query, control_query in queries:
-        _assert_guard_blocks_top_k(
-            node1,
-            query,
-            control_query,
-            settings={"parallel_replicas_plan_based": parallel_replicas_plan_based},
-        )
+        _assert_guard_blocks_top_k(node1, query, control_query)
 
 
 def test_remote_partial_aggregation_no_top_k_with_exact_rows_before_limit(

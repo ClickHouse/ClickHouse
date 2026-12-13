@@ -1,7 +1,6 @@
 #include <Columns/ColumnSparse.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <DataTypes/IDataType.h>
@@ -259,21 +258,17 @@ void NegativeLimitByTransform::consume(Chunk chunk)
         key_columns.push_back(normalized_cols.back().get());
     }
 
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    replaceNegativeZeros(key_columns, normalized_cols);
-
-    /// The table is of the method that `chooseMethod` returned and stays of it: single-level and not of
-    /// `Aggregator::mergeBlocks`, so the row loop is not compiled for the other variants.
     switch (data.type)
     {
-#define M(NAME) \
+#define M(NAME, IS_TWO_LEVEL) \
     case AggregatedDataVariants::Type::NAME: \
         consumeImpl(*data.NAME, key_columns, columns_ptr, num_rows); \
         break;
-        APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
+        APPLY_FOR_AGGREGATED_VARIANTS(M)
 #undef M
 
-        default:
+        case AggregatedDataVariants::Type::EMPTY:
+        case AggregatedDataVariants::Type::without_key:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected AggregatedDataVariants type in NegativeLimitByTransform::consume");
     }
 }

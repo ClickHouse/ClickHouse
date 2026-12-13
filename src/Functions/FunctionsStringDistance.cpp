@@ -16,8 +16,6 @@
 #include <algorithm>
 #include <bit>
 #include <climits>
-#include <optional>
-#include <base/sanitizer_defs.h>
 
 #ifdef __SSE4_2__
 #    include <nmmintrin.h>
@@ -45,10 +43,10 @@ struct FunctionStringDistanceImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
     {
@@ -57,51 +55,33 @@ struct FunctionStringDistanceImpl
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             res[i] = Op::process(
-                haystack + haystack_offsets[static_cast<ssize_t>(i) - 1],
-                haystack_offsets[i] - haystack_offsets[static_cast<ssize_t>(i) - 1],
-                needle + needle_offsets[static_cast<ssize_t>(i) - 1],
-                needle_offsets[i] - needle_offsets[static_cast<ssize_t>(i) - 1]);
+                haystack + haystack_offsets[i - 1],
+                haystack_offsets[i] - haystack_offsets[i - 1],
+                needle + needle_offsets[i - 1],
+                needle_offsets[i] - needle_offsets[i - 1]);
         }
     }
 
     static void constantVector(
         const String & haystack,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
+        const ColumnString::Chars & needle_data,
+        const ColumnString::Offsets & needle_offsets,
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
     {
-        /// Detected by name, so a hook with a mismatched signature fails to compile instead of being skipped.
-        if constexpr (requires { &Op::constantVector; })
+        const char * haystack_data = haystack.data();
+        size_t haystack_size = haystack.size();
+        const char * needle = reinterpret_cast<const char *>(needle_data.data());
+        for (size_t i = 0; i < input_rows_count; ++i)
         {
-            Op::constantVector(haystack, needle_data, needle_offsets, res, input_rows_count);
-        }
-        else
-        {
-            const char * haystack_data = haystack.data();
-            size_t haystack_size = haystack.size();
-            const char * needle = reinterpret_cast<const char *>(needle_data.data());
-            /// The result for an empty row depends only on the constant, and can take a pass over all of it.
-            std::optional<ResultType> empty_row_result;
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                const char * row = needle + needle_offsets[static_cast<ssize_t>(i) - 1];
-                const size_t row_size = needle_offsets[i] - needle_offsets[static_cast<ssize_t>(i) - 1];
-                if (row_size == 0)
-                {
-                    if (!empty_row_result)
-                        empty_row_result = Op::process(haystack_data, haystack_size, row, 0);
-                    res[i] = *empty_row_result;
-                }
-                else
-                    res[i] = Op::process(haystack_data, haystack_size, row, row_size);
-            }
+            res[i] = Op::process(haystack_data, haystack_size,
+                needle + needle_offsets[i - 1], needle_offsets[i] - needle_offsets[i - 1]);
         }
     }
 
     static void vectorConstant(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         const String & needle,
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
@@ -176,42 +156,71 @@ void parseUTF8String(const char * __restrict data, size_t size, UTF8Consumer && 
 template <bool is_utf8>
 struct ByteJaccardIndexImpl
 {
-    /// The distinct symbols of one string: bytes as flags, or the code points of UTF8 in a hash set.
-    struct SetASCII
+
+    /// For byte strings (and ASCII chars of UTF8) use an array
+    struct ScratchASCII
     {
+        using CalcType = UInt8;
         constexpr static size_t max_size = std::numeric_limits<unsigned char>::max() + 1;
-        UInt8 has[max_size]{};
+        UInt8 haystack_set[max_size]{};
+        UInt8 needle_set[max_size]{};
     };
-    using SetUTF8 = HashSet<UInt32, DefaultHash<UInt32>>;
-    using Set = std::conditional_t<is_utf8, SetUTF8, SetASCII>;
+
+    /// For UTF8 use a hash set for wider codepoints
+    struct ScratchUTF8
+    {
+        using CalcType = UInt32;
+        using Set = HashSet<UInt32, DefaultHash<UInt32>>;
+        Set haystack_utf8_set;
+        Set needle_utf8_set;
+    };
+
+    using ScratchType = std::conditional_t<is_utf8, ScratchUTF8, ScratchASCII>;
 
     using ResultType = Float64;
-
-    static void fill(const char * __restrict data, size_t size, Set & set)
+    static ResultType process(
+        const char * __restrict haystack, size_t haystack_size, const char * __restrict needle, size_t needle_size)
     {
+        if (haystack_size == 0 || needle_size == 0)
+            return 0;
+
+        const char * haystack_end = haystack + haystack_size;
+        const char * needle_end = needle + needle_size;
+
+        ScratchType scratch;
+
         if constexpr (is_utf8)
         {
-            parseUTF8String(data, size, [&](UInt32 code_point) { set.insert(code_point); });
+            parseUTF8String(
+                haystack,
+                haystack_size,
+                [&](UInt32 data) { scratch.haystack_utf8_set.insert(data); });
+            parseUTF8String(
+                needle, needle_size, [&](UInt32 data) { scratch.needle_utf8_set.insert(data); });
         }
         else
         {
-            const char * end = data + size;
-            for (; data < end; ++data)
-                set.has[static_cast<unsigned char>(*data)] = 1;
+            while (haystack < haystack_end)
+            {
+                scratch.haystack_set[static_cast<unsigned char>(*haystack)] = 1;
+                ++haystack;
+            }
+            while (needle < needle_end)
+            {
+                scratch.needle_set[static_cast<unsigned char>(*needle)] = 1;
+                ++needle;
+            }
         }
-    }
 
-    static ResultType index(const Set & haystack_set, const Set & needle_set)
-    {
-        using CalcType = UInt32;
+        using CalcType = typename ScratchType::CalcType;
 
         CalcType intersection = 0;
         CalcType union_size = 0;
 
         if constexpr (is_utf8)
         {
-            const auto & small = (haystack_set.size() < needle_set.size()) ? haystack_set : needle_set;
-            const auto & large = (haystack_set.size() < needle_set.size()) ? needle_set : haystack_set;
+            const auto & small = (scratch.haystack_utf8_set.size() < scratch.needle_utf8_set.size()) ? scratch.haystack_utf8_set : scratch.needle_utf8_set;
+            const auto & large = (scratch.haystack_utf8_set.size() < scratch.needle_utf8_set.size()) ? scratch.needle_utf8_set : scratch.haystack_utf8_set;
 
             for (auto it = small.begin(); it != small.end(); ++it)
             {
@@ -219,67 +228,18 @@ struct ByteJaccardIndexImpl
                 if (large.has(key))
                     ++intersection;
             }
-            union_size = static_cast<UInt32>(haystack_set.size() + needle_set.size() - intersection);
+            union_size = static_cast<UInt32>(scratch.haystack_utf8_set.size() + scratch.needle_utf8_set.size() - intersection);
         }
         else
         {
-            /// A half sums to at most 128, so UInt8 partial sums keep the loop on 8-bit vector lanes.
-            constexpr size_t half = SetASCII::max_size / 2;
-            for (size_t begin = 0; begin < SetASCII::max_size; begin += half)
+            for (size_t i = 0; i < ScratchType::max_size; ++i)
             {
-                UInt8 half_intersection = 0;
-                UInt8 half_union = 0;
-                for (size_t i = begin; i < begin + half; ++i)
-                {
-                    half_intersection += (haystack_set.has[i] & needle_set.has[i]);
-                    half_union += (haystack_set.has[i] | needle_set.has[i]);
-                }
-                intersection += half_intersection;
-                union_size += half_union;
+                intersection += (scratch.haystack_set[i] & scratch.needle_set[i]);
+                union_size += (scratch.haystack_set[i] | scratch.needle_set[i]);
             }
         }
 
         return static_cast<ResultType>(intersection) / static_cast<ResultType>(union_size);
-    }
-
-    static ResultType process(
-        const char * __restrict haystack, size_t haystack_size, const char * __restrict needle, size_t needle_size)
-    {
-        if (haystack_size == 0 || needle_size == 0)
-            return 0;
-
-        Set haystack_set;
-        Set needle_set;
-        fill(haystack, haystack_size, haystack_set);
-        fill(needle, needle_size, needle_set);
-        return index(haystack_set, needle_set);
-    }
-
-    /// The set of a constant is built once, at the first non-empty row, because an empty row reads neither string.
-    static void constantVector(
-        const String & haystack,
-        ColumnString::CharsView needle_data,
-        ColumnString::OffsetsView needle_offsets,
-        PaddedPODArray<ResultType> & res,
-        size_t input_rows_count)
-    {
-        std::optional<Set> haystack_set;
-        const char * needle = reinterpret_cast<const char *>(needle_data.data());
-        for (size_t i = 0; i < input_rows_count; ++i)
-        {
-            const char * row = needle + needle_offsets[static_cast<ssize_t>(i) - 1];
-            const size_t row_size = needle_offsets[i] - needle_offsets[static_cast<ssize_t>(i) - 1];
-            if (haystack.empty() || row_size == 0)
-            {
-                res[i] = 0;
-                continue;
-            }
-            if (!haystack_set)
-                fill(haystack.data(), haystack.size(), haystack_set.emplace());
-            Set row_set;
-            fill(row, row_size, row_set);
-            res[i] = index(*haystack_set, row_set);
-        }
     }
 };
 
@@ -302,7 +262,6 @@ struct ByteEditDistanceMyersImpl
 
     using ScratchT = std::conditional_t<is_utf8, ScratchUTF8, ScratchASCII>;
 
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     static UInt32 distance(const SymbolT* __restrict haystack, UInt32 haystack_len, const SymbolT* __restrict needle, UInt32 needle_len)
     {
         ScratchT scratch;
@@ -434,8 +393,7 @@ struct BlockMyersEditDistance
     static constexpr size_t W = sizeof(Word) * 8;
 
     // Requires haystack_len and needle_len > 0
-    /// Myers' bit-parallel algorithm detects its carries from the wraparound of `Word`.
-    static UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW distance(
+    static UInt32 distance(
         const SymbolT * __restrict haystack, UInt32 haystack_len,
         const SymbolT * __restrict needle,   UInt32 needle_len)
     {
@@ -788,8 +746,6 @@ struct LongestCommonSubsequenceImpl
     static constexpr size_t W = sizeof(Word) * 8;
 
     /// Requires needle_len > 0
-    /// The bit-parallel algorithm adds multi-word integers with a carry, which wraps around on purpose.
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     static UInt32 length(const SymbolT * __restrict haystack, UInt32 haystack_len, const SymbolT * __restrict needle, UInt32 needle_len)
     {
         using PatternMasks = std::conditional_t<is_utf8,

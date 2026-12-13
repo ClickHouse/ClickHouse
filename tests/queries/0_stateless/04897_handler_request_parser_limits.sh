@@ -32,7 +32,7 @@ ${CLICKHOUSE_CLIENT} --query "
 
 echo "=== the request parse limits are in effect for an ordinary query ==="
 ${CLICKHOUSE_CURL} -sS "${BASE}/?max_parser_depth=10" -d "SELECT length(${DEEP}[1])" 2>&1 | grep -o -m1 "TOO_DEEP_RECURSION"
-${CLICKHOUSE_CURL} -sS "${BASE}/?max_parser_backtracks=2" -d "SELECT length(${DEEP}[1]) FROM system.one" 2>&1 | grep -o -m1 "TOO_SLOW_PARSING"
+${CLICKHOUSE_CURL} -sS "${BASE}/?max_parser_backtracks=2" -d "SELECT length(${DEEP}[1])" 2>&1 | grep -o -m1 "TOO_SLOW_PARSING"
 ${CLICKHOUSE_CURL} -sS "${BASE}/?max_query_size=10" -d "SELECT length(${DEEP}[1])" 2>&1 | grep -o -m1 "Max query size exceeded"
 
 echo "=== invoked over HTTP with the same request settings ==="

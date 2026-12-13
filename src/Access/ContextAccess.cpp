@@ -356,27 +356,13 @@ ContextAccess::ContextAccess(const AccessControl & access_control_, const Params
 ContextAccess::~ContextAccess() = default;
 
 
-namespace
-{
-    /// The rights that a replay has only as `ContextAccessParams::replay_named_collection_rights` list them.
-    const AccessFlags replay_named_collection_flags
-        = AccessFlags{AccessType::NAMED_COLLECTION} | AccessType::SHOW_NAMED_COLLECTIONS | AccessType::SHOW_NAMED_COLLECTIONS_SECRETS;
-}
-
-
 void ContextAccess::initialize()
 {
     std::lock_guard lock{mutex};
 
     if (params.full_access)
     {
-        auto rights = AccessRights::getFullAccess();
-        if (params.replay_named_collection_rights)
-        {
-            rights.revoke(replay_named_collection_flags);
-            rights.grant(*params.replay_named_collection_rights);
-        }
-        access = std::make_shared<AccessRights>(std::move(rights));
+        access = std::make_shared<AccessRights>(AccessRights::getFullAccess());
         access_with_implicit = access;
         return;
     }
@@ -788,14 +774,6 @@ std::shared_ptr<const AccessRights> ContextAccess::getAccessRights() const
 }
 
 
-AccessRights ContextAccess::getGrantableRights() const
-{
-    if (params.full_access)
-        return AccessRights::getFullAccess();
-    return getAccessRights()->getGrantableRights();
-}
-
-
 std::shared_ptr<const AccessRights> ContextAccess::getAccessRightsWithImplicit() const
 {
     std::lock_guard lock{mutex};
@@ -820,14 +798,7 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
     }
 
     if (params.full_access)
-    {
-        /// The other rights of a replay are not checked, as for any full access: the settings that restrict a user
-        /// (`readonly`, `allow_introspection_functions`) do not apply. Nor is the grant option: the initiator checks the
-        /// grants it gives (`GRANT ... ON CLUSTER`).
-        if (!params.replay_named_collection_rights || grant_option || !(flags & replay_named_collection_flags))
-            return true;
-        flags &= replay_named_collection_flags;
-    }
+        return true;
 
     auto access_granted = [&]
     {

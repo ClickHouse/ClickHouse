@@ -212,7 +212,7 @@ GRANT ALTER VIEW MODIFY QUERY ON db.mv TO alice;
 GRANT SET DEFINER ON bob TO alice;
 ```
 
-## عبارة ALTER TABLE ... MODIFY REFRESH {#alter-table--modify-refresh-statement}
+## تعليمة ALTER TABLE ... MODIFY REFRESH {#alter-table--modify-refresh-statement}
 
 تُغيّر `ALTER TABLE ... MODIFY REFRESH` مَعلمات التحديث الخاصة بـ [العرض المادي القابل للتحديث](/ar/reference/statements/create/view#refreshable-materialized-view)، بما في ذلك الجدول الزمني، والتبعيات، والعشوائية، و[إعدادات التحديث](/ar/reference/statements/create/view#refresh-settings).
 
@@ -220,11 +220,11 @@ GRANT SET DEFINER ON bob TO alice;
 ALTER TABLE [db.]name MODIFY REFRESH EVERY|AFTER ... [RANDOMIZE FOR ...] [DEPENDS ON ...] [SETTINGS ...]
 ```
 
-الجدول الزمني (`EVERY` أو `AFTER`) إلزامي: إذ تستبدل العبارة *جميع* معلمات التحديث دفعةً واحدة. وأي عبارة لا تُحدَّد — `RANDOMIZE FOR` أو `DEPENDS ON` أو `SETTINGS` — تُزال أو تُعاد إلى قيمها الافتراضية. ولتغيير إعدادات التحديث فقط، أعِد استخدام الجدول الزمني الحالي.
+الجدول الزمني (`EVERY` أو `AFTER`) إلزامي: إذ تستبدل التعليمة *جميع* معلمات التحديث دفعةً واحدة. وأي عبارة لا تُحدَّد — `RANDOMIZE FOR` أو `DEPENDS ON` أو `SETTINGS` — تُزال أو تُعاد إلى قيمها الافتراضية. ولتغيير إعدادات التحديث فقط، أعِد استخدام الجدول الزمني الحالي.
 
-يُحدِّث الأمر تكوين التحديث للعرض الحالي في موضعه، دون إعادة إنشاء العرض المادي أو جدول الهدف الخاص به، أو مسح بيانات الهدف الحالية، أو إلغاء تحديث قيد التشغيل بالفعل. وتستمر عمليات القراءة من جدول الهدف الحالي أثناء تغيير التكوين.
+يُحدِّث الأمر تكوين التحديث للعرض الحالي في موضعه، دون إعادة إنشاء العرض المادي أو جدول الهدف الخاص به، أو مسح بيانات الهدف الحالية، أو إلغاء تحديث قيد التشغيل بالفعل. وتستمر عمليات القراءة من جدول الهدف الحالي أثناء تغيير التكوين.
 
-تكرار الأمر باستخدام مواصفة `REFRESH` الكاملة نفسها آمن. احرص على تكرار كل عبارة ينبغي أن تظل مُكوَّنة، لأن كل تنفيذ يستبدل جميع معلمات التحديث كما هو موضح أعلاه.
+تكرار الأمر باستخدام مواصفة `REFRESH` الكاملة نفسها آمن. احرص على تكرار كل عبارة ينبغي أن تظل مُكوَّنة، لأن كل تنفيذ يستبدل جميع معلمات التحديث كما هو موضح أعلاه.
 
 ```sql
 -- Change the schedule.
@@ -241,16 +241,11 @@ ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR DEPENDS ON other_rmv;
 
 -- Drop the dependency by omitting `DEPENDS ON`.
 ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR;
-
--- Do not refresh the view on any replica.
-ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR SETTINGS allow_refresh = 0;
 ```
-
-إن تنفيذ `MODIFY REFRESH` لاحقًا دون `SETTINGS allow_refresh = 0` يُعيد ضبط هذا الإعداد إلى قيمته الافتراضية، فتعود كل نسخة متماثلة إلى تحديث العرض من جديد.
 
 القيود:
 
-* ‏`ALTER TABLE ... MODIFY SETTING` غير مدعوم في العروض المادية، باستثناء [`MODIFY SETTING ... ON LOCAL GROUP`](/ar/reference/statements/alter/setting#on-local-group) في ClickHouse Cloud. وفيما عدا ذلك، لا يمكن تغيير إعدادات التحديث إلا عبر `MODIFY REFRESH`.
+* ‏`ALTER TABLE ... MODIFY SETTING` غير مدعوم في العروض المادية؛ ولا يمكن تغيير إعدادات التحديث إلا عبر `MODIFY REFRESH`.
 * لا يدعم إضافة `APPEND` أو إزالته.
 * لا يمكن تغيير إعداد التحديث `all_replicas` بعد إنشاء العرض.
 

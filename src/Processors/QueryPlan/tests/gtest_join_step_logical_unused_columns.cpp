@@ -20,7 +20,7 @@ SharedHeader makeHeader(const Names & names)
     Block header;
     for (const auto & name : names)
     {
-        auto type = DB::make_intrusive<DataTypeUInt64>();
+        auto type = std::make_shared<DataTypeUInt64>();
         header.insert({type->createColumn(), type, name});
     }
     return std::make_shared<const Block>(std::move(header));
@@ -38,7 +38,7 @@ std::unique_ptr<JoinStepLogical> makeJoin(const Names & left_inputs, const Names
 
     JoinExpressionActions expression_actions(*makeHeader(left_inputs), *right_header);
     for (const auto & name : appended_left_inputs)
-        expression_actions.addInput(name, DB::make_intrusive<DataTypeUInt64>(), 0);
+        expression_actions.addInput(name, std::make_shared<DataTypeUInt64>(), 0);
 
     auto actions_dag = expression_actions.getActionsDAG();
     for (const auto * input : actions_dag->getInputs())

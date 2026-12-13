@@ -25,6 +25,10 @@ protected:
 };
 
 template <typename Derived>
-using ArraySinkVisitorImpl = VisitorImpl<Derived, ArraySinkVisitor>;
+class ArraySinkVisitorImpl : public VisitorImpl<Derived, ArraySinkVisitor>
+{
+protected:
+    ~ArraySinkVisitorImpl() = default;
+};
 
 }

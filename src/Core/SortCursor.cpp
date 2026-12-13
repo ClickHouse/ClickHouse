@@ -23,20 +23,6 @@ namespace ErrorCodes
 extern const int LOGICAL_ERROR;
 }
 
-namespace
-{
-
-/// Whether `SortQueueVariants` has the queues of the cursors that are specialized for this type of a column.
-/// It does not have them for the 512-bit types, see the comment at `SortQueueVariants::QueueVariants`.
-template <typename ColumnType>
-constexpr bool has_specialized_sort_queue = true;
-
-template <> constexpr bool has_specialized_sort_queue<ColumnVector<UInt512>> = false;
-template <> constexpr bool has_specialized_sort_queue<ColumnVector<Int512>> = false;
-template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>> = false;
-
-}
-
 void SortCursorImpl::reset(const Block & block, IColumnPermutation * perm)
 {
     if (block.getColumns().empty())
@@ -48,7 +34,6 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
 {
     all_columns.clear();
     sort_columns.clear();
-    sort_value_columns.clear();
 #if USE_EMBEDDED_COMPILER
     raw_sort_columns_data.clear();
 #endif
@@ -63,11 +48,6 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
         auto & column_desc = desc[j];
         size_t column_number = block.getPositionByName(column_desc.column_name);
         sort_columns.push_back(columns[column_number].get());
-
-        if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(sort_columns.back()))
-            sort_value_columns.push_back({&nullable_column->getNestedColumn(), nullable_column->getNullMapData().data()});
-        else
-            sort_value_columns.push_back({sort_columns.back(), nullptr});
 
 #if USE_EMBEDDED_COMPILER
         if (desc.compiled_sort_description)
@@ -113,9 +93,8 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                     using ColumnDataType = typename Types::LeftType;
                     using ColumnType = typename ColumnDataType::ColumnType;
 
-                    if constexpr (has_specialized_sort_queue<ColumnType>)
-                        initializeQueues<SpecializedSingleColumnSortCursor<ColumnType>>();
-                    return has_specialized_sort_queue<ColumnType>;
+                    initializeQueues<SpecializedSingleColumnSortCursor<ColumnType>>();
+                    return true;
                 });
         }
         else
@@ -130,9 +109,8 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                     using ColumnDataType = typename Types::LeftType;
                     using ColumnType = typename ColumnDataType::ColumnType;
 
-                    if constexpr (has_specialized_sort_queue<ColumnType>)
-                        initializeQueues<SpecializedSingleNullableColumnSortCursor<ColumnType>>();
-                    return has_specialized_sort_queue<ColumnType>;
+                    initializeQueues<SpecializedSingleNullableColumnSortCursor<ColumnType>>();
+                    return true;
                 });
         }
 

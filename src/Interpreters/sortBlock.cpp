@@ -13,7 +13,6 @@
 #include <Common/BitHelpers.h>
 #include <Common/PODArray.h>
 #include <Common/iota.h>
-#include <base/arithmeticOverflow.h>
 
 namespace DB
 {
@@ -242,7 +241,7 @@ void getBlockSortPermutationImpl(
 
 }
 
-bool isIdentityPermutation(IColumn::PermutationView permutation, size_t limit)
+bool isIdentityPermutation(const IColumn::Permutation & permutation, size_t limit)
 {
     static_assert(sizeof(permutation[0]) == sizeof(UInt64), "Invalid permutation value size");
 
@@ -268,8 +267,7 @@ bool isIdentityPermutation(IColumn::PermutationView permutation, size_t limit)
         UInt64 different = base ^ i;
 
         for (size_t j = 0; j < block_size; ++j)
-            /// A value below `base` wraps, which is what makes `different` non-zero for it.
-            different |= common::subIgnoreOverflow(permutation[i + j], base) ^ j;
+            different |= (permutation[i + j] - base) ^ j;
 
         if (different)
             return false;
@@ -315,7 +313,7 @@ bool isAlreadySortedImpl(size_t rows, Comparator compare)
 
 #ifndef NDEBUG
 template <typename Comparator>
-void checkSortedWithPermutationImpl(size_t rows, Comparator compare, UInt64 limit, IColumn::PermutationView permutation)
+void checkSortedWithPermutationImpl(size_t rows, Comparator compare, UInt64 limit, const IColumn::Permutation & permutation)
 {
     if (limit && limit < rows)
         rows = limit;
@@ -333,7 +331,7 @@ void checkSortedWithPermutationImpl(size_t rows, Comparator compare, UInt64 limi
     }
 }
 
-void checkSortedWithPermutation(const Block & block, const SortDescription & description, UInt64 limit, IColumn::PermutationView permutation)
+void checkSortedWithPermutation(const Block & block, const SortDescription & description, UInt64 limit, const IColumn::Permutation & permutation)
 {
     if (block.empty())
         return;
@@ -411,20 +409,11 @@ void sortBlock(Block & block, const SortDescription & description, UInt64 limit,
     block.setColumns(columns);
 }
 
-void sortBlockAndLimitGroupRows(
-    Block & block, const SortDescription & description, size_t group_limit, IColumn::PermutationSortStability stability)
+void sortBlockAndDeduplicate(Block & block, const SortDescription & description, IColumn::PermutationSortStability stability)
 {
-    chassert(group_limit > 0);
 #ifndef NDEBUG
     block.checkNumberOfRows();
 #endif
-    /// No group can hold more rows than the whole block, so no equal ranges are needed.
-    if (group_limit >= block.rows())
-    {
-        sortBlock(block, description, /*limit=*/ 0, stability);
-        return;
-    }
-
     IColumn::Permutation permutation;
     EqualRanges equal_ranges;
     getBlockSortPermutationImpl(block, description, stability, /*limit=*/ 0, permutation, &equal_ranges);
@@ -438,26 +427,23 @@ void sortBlockAndLimitGroupRows(
     /// No non-constant sort column: every row is equal to the first one.
     if (permutation.empty())
     {
-        if (block.rows() > group_limit)
+        if (block.rows() > 1)
         {
-            transformColumnsWithSharedIndex(columns, [group_limit](const ColumnPtr & col) { return col->cut(0, group_limit); });
+            transformColumnsWithSharedIndex(columns, [](const ColumnPtr & col) { return col->cut(0, 1); });
             block.setColumns(columns);
         }
         return;
     }
 
-    /// Keep the first `group_limit` positions of each equal range. The write position never passes the read
-    /// position, so retained entries can be compacted in the existing permutation. Without a range longer
-    /// than `group_limit`, every row stays, and only the order may change.
-    auto is_longer_than_limit = [group_limit](const EqualRange & range) { return range.size() > group_limit; };
-    if (std::ranges::any_of(equal_ranges, is_longer_than_limit))
+    if (!equal_ranges.empty())
     {
+        /// Keep the first position of each equal range. The write position never passes the read
+        /// position, so retained entries can be compacted in the existing permutation.
         size_t read_pos = 0;
         size_t write_pos = 0;
         for (const auto & range : equal_ranges)
         {
-            const size_t kept_end = range.from + std::min(range.size(), group_limit);
-            while (read_pos < kept_end)
+            while (read_pos <= range.from)
                 permutation[write_pos++] = permutation[read_pos++];
             read_pos = range.to;
         }

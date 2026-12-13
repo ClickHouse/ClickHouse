@@ -4,8 +4,6 @@
 
 #include <Parsers/IAST_fwd.h>
 
-#include <Common/IntervalKind.h>
-
 #include <chrono>
 
 namespace DB
@@ -25,28 +23,14 @@ public:
 using WatermarkSettingsPtr = std::shared_ptr<WatermarkSettings>;
 
 ///////////////////////////////////////////////////////////////////////////////////
-struct WindowSettings
-{
-    IntervalKind size_kind = IntervalKind::Kind::Second;
-    UInt64 size = 0;
-
-    IntervalKind slide_kind = IntervalKind::Kind::Second;
-    UInt64 slide = 0;
-
-public:
-    [[nodiscard]] std::shared_ptr<WindowSettings> clone() const;
-    bool operator==(const WindowSettings & rhs) const;
-};
-using WindowSettingsPtr = std::shared_ptr<WindowSettings>;
-
-///////////////////////////////////////////////////////////////////////////////////
 struct StreamSettings
 {
+    /// If true, read only the first snapshot and then finish (do not subscribe for updates).
     bool subscribe_for_updates = true;
+    /// If true, do not sort each snapshot by cursor; ordering holds only between snapshots.
     bool unordered = false;
     CursorTreeNodePtr cursor;
     WatermarkSettingsPtr watermark;
-    WindowSettingsPtr window;
 
 public:
     [[nodiscard]] std::shared_ptr<StreamSettings> clone() const;
