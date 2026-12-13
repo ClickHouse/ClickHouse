@@ -100,7 +100,10 @@
     <query>SELECT sum(pointX(geometryTransform(p, 4326, 3857))) FROM postgis_points</query>
     <query>SELECT sum(pointX(geometryTransform(p, 4326, 3035))) FROM postgis_points</query>
     <query>SELECT sum(pointX(geometryTranslate(p, 1, 2))) FROM postgis_points SETTINGS max_threads = 1</query>
-    <query>SELECT sum(length({writer}(p))) FROM postgis_points</query>
+    <!-- The writers over points take a few tens of nanoseconds a point: in many threads they ran for tens of
+         milliseconds, with times that wandered and grew from run to run. In one thread over a million points they
+         do the same work in every run. -->
+    <query>SELECT sum(length({writer}(p))) FROM (SELECT p FROM postgis_points LIMIT 1000000) SETTINGS max_threads = 1</query>
     <query>SELECT sum(length(geoHash(p))) FROM postgis_points</query>
 
     <!-- Polygons of 100 points. -->
