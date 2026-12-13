@@ -106,6 +106,19 @@ _, body, _ = http(query)
 check(body, query, 456)
 print('HTTP original parameterized query: OK')
 
+# The `name` field carries the concrete exception class, as the native protocol does.
+query = "SELECT * FROM remote('127.0.0.1:1', system.one)"
+remote_settings = {'connect_timeout_with_failover_ms': 100, 'connections_with_failover_max_tries': 1}
+for extra in ({}, {'http_wait_end_of_query': 1}, {'framing_output_format': 'JSONEachPacketString', 'http_wait_end_of_query': 1}):
+    _, body, _ = http(query, {**remote_settings, **extra})
+    if 'framing_output_format' in extra:
+        obj = next(p['exception'] for p in map(json.loads, body.splitlines()) if p['packet'] == 'exception')
+    else:
+        obj = json.loads(body)
+    assert obj['name'] == 'DB::NetException', obj
+    assert obj['formatted_message'].startswith('Code: ' + str(obj['code']) + '. DB::NetException: '), obj
+print('HTTP derived exception class: OK')
+
 query = 'SELECT missing_structured_exception_column'
 _, body, _ = http(query, {'http_write_exception_in_output_format': 1, 'default_format': 'JSON'})
 check(body, query)

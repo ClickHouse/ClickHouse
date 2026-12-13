@@ -1565,7 +1565,9 @@ void HTTPHandler::processQuery(
                 {
                     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
                     used_output.exception_query_info.code_name = ErrorCodes::getName(status.code);
-                    status.message = formatExceptionJSON(status.code, "DB::Exception", used_output.exception_query_info, status.message);
+                    used_output.exception_query_info.name = getCurrentExceptionName();
+                    status.message = formatExceptionJSON(
+                        status.code, used_output.exception_query_info.name, used_output.exception_query_info, status.message);
                 }
 
                 drainRequestIfNeeded(request, response);
@@ -1810,7 +1812,7 @@ try
         used_output.exception_writer(
             *used_output.out_maybe_compressed,
             exception_code,
-            structured_exception ? formatExceptionJSON(exception_code, "DB::Exception", *structured_exception, message) : message);
+            structured_exception ? formatExceptionJSON(exception_code, structured_exception->name, *structured_exception, message) : message);
         return true;
     }
 
@@ -1982,6 +1984,7 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         {
             LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
             used_output.exception_query_info.code_name = ErrorCodes::getName(status.code);
+            used_output.exception_query_info.name = getCurrentExceptionName();
         }
         auto error_sent = trySendExceptionToClient(status.code, status.message, request, response, used_output);
 

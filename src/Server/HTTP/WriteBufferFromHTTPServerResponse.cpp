@@ -292,7 +292,7 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
 
             auto & out = use_compression_buffer ? *compression_buffer : *this;
             const std::string body
-                = structured_exception ? formatExceptionJSON(exception_code_, "DB::Exception", *structured_exception, message) : message;
+                = structured_exception ? formatExceptionJSON(exception_code_, structured_exception->name, *structured_exception, message) : message;
             writeString(body, out);
             if (!body.ends_with('\n'))
                 writeChar('\n', out);
@@ -385,7 +385,7 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
             /// A JSON exception is fitted into the block by shortening its longest fields, so that it stays a valid object.
             /// If that is not enough, it is cut like a plain text message: the tag and the length still delimit it.
             std::string limited_message = structured_exception
-                ? formatExceptionJSON(exception_code_, "DB::Exception", *structured_exception, message, max_exception_message_size)
+                ? formatExceptionJSON(exception_code_, structured_exception->name, *structured_exception, message, max_exception_message_size)
                 : message;
             if (limited_message.size() > max_exception_message_size)
                 limited_message = limited_message.substr(0, max_exception_message_size);

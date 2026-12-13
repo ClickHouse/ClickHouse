@@ -36,6 +36,9 @@ struct ExceptionQueryInfo
     String query;
     String code_name;
     String query_id;
+    /// The class name of the exception (e.g. `DB::NetException`), used only for the JSON exception format over HTTP.
+    /// The native protocol carries it in the `Exception` packet itself.
+    String name = "DB::Exception";
 };
 
 /// Format an exception as a JSON object. If `max_size` is not zero and the object would be larger, the longest of
@@ -43,6 +46,10 @@ struct ExceptionQueryInfo
 /// exceed `max_size` if the other fields alone do not fit.
 String formatExceptionJSON(
     int code, std::string_view name, const ExceptionQueryInfo & query_info, std::string_view formatted_message, size_t max_size = 0);
+
+/// The class name of the current exception, as the native protocol reports it: `name` of a `DB::Exception`
+/// (or of a derived class), and `DB::Exception` for any other exception (it is converted to `DB::Exception`).
+const char * getCurrentExceptionName();
 
 /// This flag can be set for testing purposes - to check that no exceptions are thrown.
 extern bool terminate_on_any_exception;

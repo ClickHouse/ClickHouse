@@ -710,6 +710,25 @@ PreformattedMessage getCurrentExceptionMessageAndPattern(
 }
 
 
+const char * getCurrentExceptionName()
+{
+    if (!std::current_exception())
+        return "DB::Exception";
+
+    try
+    {
+        throw;
+    }
+    catch (const Exception & e)
+    {
+        return e.name();
+    }
+    catch (...)
+    {
+        return "DB::Exception";
+    }
+}
+
 int getCurrentExceptionCode()
 {
     if (!std::current_exception())

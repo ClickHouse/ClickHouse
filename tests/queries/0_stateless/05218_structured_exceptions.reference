@@ -2,6 +2,7 @@ HTTP GET and POST: OK
 HTTP full query, escaping and compression: OK
 HTTP syntax error: OK
 HTTP original parameterized query: OK
+HTTP derived exception class: OK
 HTTP output format and stack trace: OK
 HTTP framed errors: OK
 HTTP late and buffered execution errors: OK
