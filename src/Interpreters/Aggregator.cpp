@@ -479,7 +479,6 @@ Aggregator::Params::Params(
     float min_hit_rate_to_use_consecutive_keys_optimization_,
     const StatsCollectingParams & stats_collecting_params_,
     bool enable_producing_buckets_out_of_order_in_aggregation_,
-    bool serialize_string_with_zero_byte_,
     bool enable_parallel_single_level_merge_,
     bool enable_parallel_single_level_merge_by_index_,
     bool enable_packed_string_keys_,
@@ -522,7 +521,6 @@ Aggregator::Params::Params(
     , enable_producing_buckets_out_of_order_in_aggregation(enable_producing_buckets_out_of_order_in_aggregation_)
     , enable_parallel_single_level_merge(enable_parallel_single_level_merge_)
     , enable_parallel_single_level_merge_by_index(enable_parallel_single_level_merge_by_index_)
-    , serialize_string_with_zero_byte(serialize_string_with_zero_byte_)
     , enable_packed_string_keys(enable_packed_string_keys_)
     , enable_fixed_and_packed_string_keys(enable_fixed_and_packed_string_keys_)
 {
@@ -541,7 +539,6 @@ Aggregator::Params::Params(
     size_t max_threads_,
     size_t max_block_size_,
     float min_hit_rate_to_use_consecutive_keys_optimization_,
-    bool serialize_string_with_zero_byte_,
     bool enable_packed_string_keys_,
     bool enable_fixed_and_packed_string_keys_)
     : keys(keys_)
@@ -553,7 +550,6 @@ Aggregator::Params::Params(
     , max_block_size(max_block_size_)
     , only_merge(true)
     , min_hit_rate_to_use_consecutive_keys_optimization(min_hit_rate_to_use_consecutive_keys_optimization_)
-    , serialize_string_with_zero_byte(serialize_string_with_zero_byte_)
     , enable_packed_string_keys(enable_packed_string_keys_)
     , enable_fixed_and_packed_string_keys(enable_fixed_and_packed_string_keys_)
 {
@@ -1086,7 +1082,6 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
 
     HashMethodContext::Settings cache_settings;
     cache_settings.max_threads = params.max_threads;
-    cache_settings.serialize_string_with_zero_byte = params.serialize_string_with_zero_byte;
     cache_settings.enable_prefetch = params.enable_prefetch;
     cache_settings.min_bytes_for_prefetch = min_bytes_for_prefetch;
     cache_settings.simple_count = is_simple_count;
@@ -3928,12 +3923,10 @@ public:
         Method & method,
         OutputBlockColumns && columns_,
         const Sizes & key_sizes,
-        bool serialize_string_with_zero_byte,
         bool keep_sample)
         : columns(std::move(columns_))
         , shuffled_key_sizes(method.shuffleKeyColumns(columns.raw_key_columns, key_sizes))
         , key_sizes_ref(shuffled_key_sizes ? *shuffled_key_sizes : key_sizes)
-        , serialization_settings{.serialize_string_with_zero_byte = serialize_string_with_zero_byte}
     {
         /// `shuffleKeyColumns` may hand the raw pointers back in the packing order, so the owning
         /// column of a raw one - which the sample and the rebuild below need - is found by identity.
@@ -3965,7 +3958,7 @@ public:
     template <typename Key>
     void add(Method & method, const Key & key)
     {
-        method.insertKeyIntoColumns(key, columns.raw_key_columns, key_sizes_ref, &serialization_settings);
+        method.insertKeyIntoColumns(key, columns.raw_key_columns, key_sizes_ref);
         takeRow(columns.raw_key_columns.size());
     }
 
@@ -4067,7 +4060,6 @@ private:
     OutputBlockColumns columns;
     std::optional<Sizes> shuffled_key_sizes;
     const Sizes & key_sizes_ref;
-    IColumn::SerializationSettings serialization_settings;
     std::vector<size_t> owner_of_raw;
     std::vector<size_t> scratch_bytes;
     MutableColumns sample_columns;
@@ -4297,7 +4289,6 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             prepareOutputBlockColumns(
                 params, aggregate_functions, key_types, aggregate_state_types, pools_for_output, /*final=*/true, /*rows=*/1),
             key_sizes,
-            params.serialize_string_with_zero_byte,
             /*keep_sample=*/true);
     const auto account_key_bytes = [&](const auto & key)
     {
@@ -4431,8 +4422,6 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
 
     auto shuffled_key_sizes = method.shuffleKeyColumns(out_cols.raw_key_columns, key_sizes);
     const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-    IColumn::SerializationSettings serialization_settings{
-        .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
 
     PaddedPODArray<AggregateDataPtr> places;
     places.reserve(keep);
@@ -4441,7 +4430,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         if (candidate.mapped == null_key_place)
             out_cols.key_columns[0]->insertDefault();
         else
-            method.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref, &serialization_settings);
+            method.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref);
         if (inline_count)
             assert_cast<ColumnUInt64 &>(*out_cols.final_aggregate_columns[0]).getData().push_back(candidate.value);
         else
@@ -4626,8 +4615,6 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
     auto out_cols = prepareOutputBlockColumns(params, aggregate_functions, key_types, aggregate_state_types, pools_for_output, /*final=*/true, keep);
     auto shuffled_key_sizes = method.shuffleKeyColumns(out_cols.raw_key_columns, key_sizes);
     const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-    IColumn::SerializationSettings serialization_settings{
-        .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
 
     PaddedPODArray<AggregateDataPtr> places;
     places.reserve(keep);
@@ -4636,7 +4623,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
         if (candidate.mapped == null_key_place)
             out_cols.key_columns[0]->insertDefault();
         else
-            method.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref, &serialization_settings);
+            method.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref);
         places.push_back(*candidate.mapped); // NOLINT(clang-analyzer-core.NonNullParamChecker): `mapped` points into the table
     }
 
@@ -5564,7 +5551,6 @@ Aggregator::convertToBlockImpl(
                 prepareOutputBlockColumns(
                     params, aggregate_functions, key_types, aggregate_state_types, aggregates_pools, final, /*rows=*/1),
                 key_sizes,
-                params.serialize_string_with_zero_byte,
                 /*keep_sample=*/true);
             /// `init_out_cols` has already emitted the NULL group, if there is one, as a default key.
             if (rows_in_current_block != 0)
@@ -5589,9 +5575,7 @@ Aggregator::convertToBlockImpl(
                 init_out_cols();
 
             const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-            IColumn::SerializationSettings serialization_settings{
-                .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
-            method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref, &serialization_settings);
+            method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref);
 
             if constexpr (is_final)
             {
@@ -5873,9 +5857,7 @@ Chunks Aggregator::convertToBlockImplKeysOnly(
                 init_out_cols();
 
             const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-            IColumn::SerializationSettings serialization_settings{
-                .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
-            method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref, &serialization_settings);
+            method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref);
 
             ++rows_in_current_block;
             if (!return_single_block && rows_in_current_block >= max_block_size)
@@ -5953,7 +5935,6 @@ Chunks Aggregator::convertToBlockImplFinal(
             prepareOutputBlockColumns(
                 params, aggregate_functions, key_types, aggregate_state_types, aggregates_pools, final, /*rows=*/1),
             key_sizes,
-            params.serialize_string_with_zero_byte,
             /*keep_sample=*/true);
         if (has_null_key_data)
             key_bytes_meter->addDefaultKey();
@@ -5993,14 +5974,12 @@ Chunks Aggregator::convertToBlockImplFinal(
             init_out_cols();
 
         const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-        IColumn::SerializationSettings serialization_settings{
-            .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
         if (unlikely(places.size() == 1))
             fiu_do_on(FailPoints::aggregator_convert_queued_states_throw,
             {
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault while converting the states of a block");
             });
-        method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref, &serialization_settings);
+        method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref);
         places.emplace_back(mapped);
 
         /// Mark the cell as destroyed so it will not be destroyed in destructor.
@@ -6098,9 +6077,7 @@ Aggregator::convertToBlockImplNotFinal(Method & method, Table & data, Arenas & a
                 init_out_cols();
 
             const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-            IColumn::SerializationSettings serialization_settings{
-                .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
-            method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref, &serialization_settings);
+            method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref);
 
             /// reserved, so push_back does not throw exceptions
             for (size_t i = 0; i < params.aggregates_size; ++i)
