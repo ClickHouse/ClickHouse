@@ -23,8 +23,7 @@ namespace ErrorCodes
 
 struct EnabledQuota::Impl
 {
-    /// Part of the usage is reported by remote servers and can be arbitrarily large, so a counter saturates:
-    /// one that wrapped around would be under its limit again.
+    /// Part of the usage is reported by remote servers and can be arbitrarily large, so counters saturate instead of wrapping.
     static QuotaValue addSaturating(std::atomic<QuotaValue> & counter, QuotaValue value)
     {
         QuotaValue old_value = counter.load();

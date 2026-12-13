@@ -317,8 +317,7 @@ public:
     /// Returns the sum of the excluded profile events, if any were added.
     std::optional<ProfileEvents::Counters::Snapshot> getExcludedProfileEvents() const;
 
-    /// Adds read progress to `selected_rows` / `selected_bytes` saturating, and returns how much of it was added: the
-    /// progress of a remote server can be arbitrarily large, and these profile events are charged to the quotas.
+    /// Adds read progress to `selected_rows` / `selected_bytes` saturating, and returns how much of it was added.
     std::pair<UInt64, UInt64> addSelected(UInt64 rows, UInt64 bytes);
 
     /// See `executed_non_exempt_scalar_subquery`.

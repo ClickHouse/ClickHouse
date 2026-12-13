@@ -1106,14 +1106,12 @@ void QueryStatus::addRemoteProfileEvents(const Block & block, bool from_insert)
 
         if (!remote_profile_events)
             remote_profile_events = std::make_unique<ProfileEvents::Counters>(VariableContext::Process, /* parent = */ nullptr);
-        /// Saturates, so that what one remote server reports cannot cancel what the others report.
         ProfileEvents::Count headroom = std::numeric_limits<ProfileEvents::Count>::max() - (*remote_profile_events)[*event];
         remote_profile_events->incrementNoTrace(*event, std::min(static_cast<ProfileEvents::Count>(values[row]), headroom));
     }
 }
 
 
-/// Adds to `total` as much of `value` as keeps it from wrapping around, and returns that amount.
 static UInt64 addUpToMax(std::atomic<UInt64> & total, UInt64 value)
 {
     UInt64 old_total = total.load(std::memory_order_relaxed);
