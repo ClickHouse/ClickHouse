@@ -17,7 +17,6 @@
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -81,16 +80,8 @@ bool hasQuery(const IAST & ast)
     return ast.as<ASTSelectWithUnionQuery>() || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasQuery(*child); });
 }
 
-/// arithmetic over numbers cannot name a table, another function can: toString(1), 1 || 2
-bool isNumber(const ASTPtr & ast)
-{
-    if (const auto * literal = ast->as<ASTLiteral>())
-        return isInt64OrUInt64FieldType(literal->value.getType());
-    static constexpr std::string_view arithmetic[] = {"plus", "minus", "multiply", "divide", "intDiv", "modulo", "negate"};
-    const auto * function = ast->as<ASTFunction>();
-    return function && function->arguments && std::ranges::contains(arithmetic, function->name)
-        && std::ranges::all_of(function->arguments->children, isNumber);
-}
+/// the table functions that only generate rows, numbers(1 + 0) cannot read a table whatever its arguments
+constexpr std::string_view generators[] = {"numbers", "numbers_mt", "zeros", "zeros_mt", "generateSeries", "generate_series", "primes"};
 
 /// the CTEs a `SELECT` level sees, by name, and if each reads a checked table, `c AS (SELECT ... FROM t)`
 using Ctes = MapWithMemoryTracking<String, bool>;
@@ -155,11 +146,10 @@ struct FilterNames
     {
         if (const auto * table = ast.as<ASTTableIdentifier>())
             return reads(*table, ctes);
-        /// loop(db, 't') can name any table, numbers(1) none, a parameterized view v() reads its own query, a function
-        /// over a query is decided by the query
+        /// loop(db, 't') can name any table, also loop(1 + 0, 1 - 0) with lambdas named plus and minus, a parameterized view
+        /// v() reads its own query, a function over a query is decided by the query
         if (const auto * function = ast.as<ASTFunction>(); function && function->getKind() == ASTFunction::Kind::TABLE_FUNCTION && !hasQuery(*function))
-            return !TableFunctionFactory::instance().isTableFunctionName(function->name)
-                || (function->arguments && !std::ranges::all_of(function->arguments->children, isNumber));
+            return !std::ranges::contains(generators, function->name);
         auto children_read = [&](const Ctes & level, bool from)
         {
             return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return (from || !child->as<ASTSubquery>()) && readsCheckedTable(*child, level); });
