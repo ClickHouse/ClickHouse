@@ -255,7 +255,7 @@ void CompressedReadBufferFromFile::ignoreBig(size_t n)
             if (!new_size_compressed)
                 throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "Attempt to read after eof");
             if (ranges_read)
-                ranges_read->emplace_back(block_offset, block_offset + new_size_compressed);
+                recordBlockRead(block_offset, block_offset + new_size_compressed);
 
             if (first_block)
             {
