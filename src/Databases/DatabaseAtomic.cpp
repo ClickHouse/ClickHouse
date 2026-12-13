@@ -880,7 +880,7 @@ DatabaseCatalog::RecomputedDependenciesByTable DatabaseAtomic::getRecomputedDepe
     for (auto it = getTablesIterator(query_context, /*filter_by_table_name*/ {}, /*skip_not_loaded*/ false); it->isValid(); it->next())
     {
         if (auto recomputed = DatabaseCatalog::getDependenciesRecomputedForNewName(
-                *this, it->name(), it->table(), QualifiedTableName{new_name, it->name()}, query_context))
+                *this, it->name(), it->table(), QualifiedTableName{new_name, it->name()}, query_context, /*is_database_rename*/ true))
             result.emplace(it->name(), std::move(*recomputed));
     }
     return result;

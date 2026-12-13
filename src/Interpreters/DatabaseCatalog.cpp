@@ -1115,7 +1115,8 @@ std::optional<DatabaseCatalog::RecomputedDependencies> DatabaseCatalog::getDepen
     const String & table_name,
     const StoragePtr & table,
     const QualifiedTableName & new_name,
-    ContextPtr query_context)
+    ContextPtr query_context,
+    bool is_database_rename)
 {
     bool is_ordinary_view = dynamic_cast<const StorageView *>(table.get()) != nullptr;
     const auto * alias = dynamic_cast<const StorageAlias *>(table.get());
@@ -1147,11 +1148,12 @@ std::optional<DatabaseCatalog::RecomputedDependencies> DatabaseCatalog::getDepen
     /// current name, so that a reference to the destination stays visible and is rejected below.
     QualifiedTableName name_to_erase = is_ordinary_view ? QualifiedTableName{database.getDatabaseName(), table_name} : new_name;
     /// The names which are resolved in the context of the query that runs the view (e.g. of `joinGet`) do not follow
-    /// the view into the new database. They are resolved against the current database, as on the `CREATE` and `ALTER` paths.
-    const String execution_database = query_context->getCurrentDatabase();
+    /// the view into the new database. They are resolved against a placeholder database here, which no real database
+    /// can be named like, and then bound as they were bound before the move, see `bind_execution_time_names` below.
+    const String unbound_database("\0unbound", 8);
     auto dependencies = getDependenciesFromCreateQuery(
         global_context, name_to_erase, ast, new_name.database, /*can_throw*/ false, /*validate_current_database*/ false,
-        /*max_expanded_ast_elements*/ 0, execution_database);
+        /*max_expanded_ast_elements*/ 0, unbound_database);
 
     /// The dependencies count a name which is a table only in a session with `enable_global_with_statement` disabled,
     /// e.g. the reference of a recursive common table expression to itself, which is named like the view. The view
@@ -1159,8 +1161,72 @@ std::optional<DatabaseCatalog::RecomputedDependencies> DatabaseCatalog::getDepen
     auto self_reference_dependencies = is_ordinary_view
         ? getDependenciesFromCreateQuery(
               global_context, name_to_erase, ast, new_name.database, /*can_throw*/ false, /*validate_current_database*/ false,
-              /*max_expanded_ast_elements*/ 0, execution_database, /*enable_global_with_statement*/ true).dependencies
+              /*max_expanded_ast_elements*/ 0, unbound_database, /*enable_global_with_statement*/ true).dependencies
         : TableNamesSet{};
+
+    auto has_unbound_names = [&](const TableNamesSet & names)
+    {
+        return std::ranges::any_of(names, [&](const QualifiedTableName & name) { return name.database == unbound_database; });
+    };
+
+    if (has_unbound_names(dependencies.dependencies) || has_unbound_names(dependencies.plain_view_dependencies)
+        || has_unbound_names(self_reference_dependencies))
+    {
+        /// An execution-time name was bound to the current database of the query which created or altered the view,
+        /// and the session which renames it may have another current database. So the binding is taken from the edges
+        /// recorded under the current name: an edge to a table named like the unbound name, preferably one which
+        /// the definition does not explain by a name bound to the database of the view or written with a database.
+        const String & old_database = database.getDatabaseName();
+        auto old_dependencies = getDependenciesFromCreateQuery(
+            global_context, name_to_erase, ast, old_database, /*can_throw*/ false, /*validate_current_database*/ false,
+            /*max_expanded_ast_elements*/ 0, unbound_database);
+
+        auto & catalog = instance();
+        const StorageID old_id{old_database, table_name};
+        const auto old_referential_edges = catalog.getReferentialDependencies(old_id);
+        const auto old_plain_view_edges = catalog.getPlainViewSources(old_id);
+        const String & current_database = query_context->getCurrentDatabase();
+
+        auto bind_execution_time_names = [&](TableNamesSet & names, const std::vector<StorageID> & old_edges, const TableNamesSet & old_names)
+        {
+            TableNamesSet result;
+            for (const auto & name : names)
+            {
+                if (name.database != unbound_database)
+                {
+                    result.insert(name);
+                    continue;
+                }
+
+                TableNamesSet unexplained;
+                TableNamesSet explained;
+                for (const auto & edge : old_edges)
+                {
+                    auto edge_name = edge.getQualifiedName();
+                    if (edge_name.table != name.table)
+                        continue;
+                    /// When the whole database is renamed, no session can have the old name as its current database anymore.
+                    bool is_explained = old_names.contains(edge_name);
+                    if (is_database_rename && edge_name.database == old_database)
+                        edge_name.database = new_name.database;
+                    (is_explained ? explained : unexplained).insert(std::move(edge_name));
+                }
+
+                if (!unexplained.empty())
+                    result.insert(unexplained.begin(), unexplained.end());
+                else if (!explained.empty())
+                    result.insert(explained.begin(), explained.end());
+                else
+                    /// No edge is recorded for it (e.g. it named the view itself), so bind it as `CREATE` would.
+                    result.insert(QualifiedTableName{current_database, name.table});
+            }
+            names = std::move(result);
+        };
+
+        bind_execution_time_names(dependencies.dependencies, old_referential_edges, old_dependencies.dependencies);
+        bind_execution_time_names(self_reference_dependencies, old_referential_edges, old_dependencies.dependencies);
+        bind_execution_time_names(dependencies.plain_view_dependencies, old_plain_view_edges, old_dependencies.plain_view_dependencies);
+    }
 
     if (is_ordinary_view && self_reference_dependencies.contains(new_name))
         throw Exception(
@@ -1519,6 +1585,12 @@ void DatabaseCatalog::removePlainViewDependencies(const StorageID & view_id)
     StorageID view_by_name{view_id.database_name, view_id.table_name};
     for (const auto & source : plain_view_dependencies.getDependents(view_by_name))
         plain_view_dependencies.removeDependency(source, view_by_name, /* remove_isolated_tables= */ true);
+}
+
+std::vector<StorageID> DatabaseCatalog::getPlainViewSources(const StorageID & view_id) const
+{
+    std::lock_guard lock{databases_mutex};
+    return plain_view_dependencies.getDependents(StorageID{view_id.database_name, view_id.table_name});
 }
 
 std::vector<StorageID> DatabaseCatalog::getAllDependentViews(const StorageID & source_table_id) const

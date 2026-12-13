@@ -239,7 +239,8 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
                 elem.from_table_name,
                 database->tryGetTable(elem.from_table_name, getContext()),
                 to_table_id.getQualifiedName(),
-                getContext());
+                getContext(),
+                /*is_database_rename*/ false);
 
             if (exchange_tables)
             {
@@ -249,7 +250,8 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
                     elem.to_table_name,
                     to_database->tryGetTable(elem.to_table_name, getContext()),
                     from_table_id.getQualifiedName(),
-                    getContext());
+                    getContext(),
+                    /*is_database_rename*/ false);
             }
         }
 

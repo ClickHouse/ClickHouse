@@ -1,0 +1,24 @@
+-- after CREATE VIEW
+reader.j: ['view_1.v']
+reader.pv: ['view_1.v']
+view_2.j: []
+view_2.pv: []
+current.j: []
+current.pv: []
+-- after RENAME TABLE to another database
+reader.j: ['view_2.v']
+reader.pv: ['view_2.v']
+view_2.j: []
+view_2.pv: []
+current.j: []
+current.pv: []
+a reader in the reader database: reader	1
+drop of reader.j: blocked
+drop of reader.pv: blocked
+-- after RENAME DATABASE
+reader.j: ['view_3.v']
+reader.pv: ['view_3.v']
+current.j: []
+current.pv: []
+drop of reader.j: blocked
+drop of reader.pv: blocked

@@ -172,12 +172,14 @@ public:
 
     /// Dependencies of `table` recomputed from its stored definition as if it were named `new_name`, for ordinary views
     /// and `Alias` tables with a target written without a database. `std::nullopt` for the other tables.
+    /// `is_database_rename` is true when the whole database of `table` is renamed to `new_name.database`.
     static std::optional<RecomputedDependencies> getDependenciesRecomputedForNewName(
         const IDatabase & database,
         const String & table_name,
         const StoragePtr & table,
         const QualifiedTableName & new_name,
-        ContextPtr query_context);
+        ContextPtr query_context,
+        bool is_database_rename);
 
     void updateDatabaseName(
         const String & old_name,
@@ -229,6 +231,8 @@ public:
 
     void addPlainViewDependencies(const QualifiedTableName & table_name, const TableNamesSet & new_plain_view_dependencies);
     void removePlainViewDependencies(const StorageID & view_id);
+    /// The source tables recorded for an ordinary view in the plain-view graph, looked up by name.
+    std::vector<StorageID> getPlainViewSources(const StorageID & view_id) const;
     std::vector<StorageID> getAllDependentViews(const StorageID & source_table_id) const;
 
     /// Detach all source-side plain-view edges of a source table and return the dependent views.
