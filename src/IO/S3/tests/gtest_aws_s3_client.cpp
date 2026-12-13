@@ -925,6 +925,64 @@ TEST(IOTestAwsS3Client, CopyObjectIsNotRetriedAfterTheAdaptiveTimeout)
     EXPECT_GE(watch.elapsedMilliseconds(), static_cast<UInt64>(server_side_copy_delay.count()));
 }
 
+namespace
+{
+
+DB::AWS::HTTPResponse makeSuccessfulResponseWithBody(const String & body)
+{
+    DB::AWS::HTTPResponse response;
+    response.status = 200;
+    response.body = std::make_unique<DB::ReadBufferFromOwnString>(body);
+    return response;
+}
+
+template <typename ResultType>
+void expectErrorDocumentIsAnError()
+{
+    auto response = makeSuccessfulResponseWithBody(
+        R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>fail</Message>)"
+        R"(<RequestId>request-id</RequestId></Error>)");
+    auto outcome = ResultType::parse(response);
+    ASSERT_FALSE(outcome.has_value());
+    EXPECT_EQ(outcome.error().code, "InternalError");
+    EXPECT_EQ(outcome.error().message, "fail");
+    EXPECT_EQ(outcome.error().request_id, "request-id");
+    EXPECT_EQ(outcome.error().http_status, 200);
+    EXPECT_TRUE(outcome.error().retryable);
+}
+
+}
+
+/// S3 can answer `CompleteMultipartUpload` and copies with `200 OK` and an `<Error>` document:
+/// it must not look like a successful write with an empty `ETag`.
+TEST(IOTestAwsS3Client, ErrorDocumentWithSuccessfulStatusIsAnError)
+{
+    expectErrorDocumentIsAnError<DB::S3::CompleteMultipartUploadResult>();
+    expectErrorDocumentIsAnError<DB::S3::CopyObjectResult>();
+    expectErrorDocumentIsAnError<DB::S3::UploadPartCopyResult>();
+    expectErrorDocumentIsAnError<DB::S3::CreateMultipartUploadResult>();
+    expectErrorDocumentIsAnError<DB::S3::DeleteObjectsResult>();
+    expectErrorDocumentIsAnError<DB::S3::GetObjectTaggingResult>();
+    expectErrorDocumentIsAnError<DB::S3::ListObjectsV2Result>();
+
+    /// The errors of single objects inside of `<DeleteResult>` are the result, not an error of the request.
+    auto response = makeSuccessfulResponseWithBody(
+        R"(<?xml version="1.0" encoding="UTF-8"?><DeleteResult><Error><Key>k</Key><Code>AccessDenied</Code>)"
+        R"(<Message>denied</Message></Error></DeleteResult>)");
+    auto outcome = DB::S3::DeleteObjectsResult::parse(response);
+    ASSERT_TRUE(outcome.has_value());
+    ASSERT_EQ(outcome->errors.size(), 1u);
+    EXPECT_EQ(outcome->errors[0].key, "k");
+    EXPECT_EQ(outcome->errors[0].code, "AccessDenied");
+
+    /// A successful document is still a result.
+    response = makeSuccessfulResponseWithBody(
+        R"(<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult><ETag>"copy-etag"</ETag></CopyObjectResult>)");
+    auto copy_outcome = DB::S3::CopyObjectResult::parse(response);
+    ASSERT_TRUE(copy_outcome.has_value());
+    EXPECT_EQ(copy_outcome->etag, "\"copy-etag\"");
+}
+
 TEST(IOTestAwsS3Client, DetectRegionFromS3ExpressEndpoint)
 {
     DB::RemoteHostFilter remote_host_filter;

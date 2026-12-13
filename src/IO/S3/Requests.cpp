@@ -345,26 +345,6 @@ String openRootElement(std::string_view name)
     return res;
 }
 
-/// The document of the body of a response. `document` stays nullptr if the body is empty:
-/// a request whose result is a document can still be answered without one.
-std::optional<Error> readXMLBody(AWS::HTTPResponse & response, AWS::XML::DocumentPtr & document)
-{
-    String body = response.readBody();
-    if (body.empty())
-        return {};
-
-    document = AWS::XML::tryParse(body);
-    if (!document)
-    {
-        Error error(ErrorType::UNKNOWN, "Xml Parse Error", "Cannot parse the response as an XML document", false);
-        error.http_status = response.status;
-        error.headers = response.headers;
-        error.remote_address = response.remote_address;
-        return error;
-    }
-    return {};
-}
-
 /// The error of a response that has a successful status but not the document that is expected of it.
 Error makeUnexpectedDocumentError(const AWS::HTTPResponse & response, String message)
 {
@@ -387,6 +367,32 @@ Error makeErrorFromErrorDocument(const AWS::HTTPResponse & response, const AWS::
     return error;
 }
 
+/// The document of the body of a successful response. `document` stays nullptr if the body is empty:
+/// a request whose result is a document can still be answered without one.
+/// S3 can answer with a successful status and a top-level `<Error>` (for example, `CompleteMultipartUpload` and `CopyObject`
+/// that fail after the status is sent): it is an error, as it was in the AWS SDK, not a result without the expected fields.
+std::optional<Error> readXMLBody(AWS::HTTPResponse & response, AWS::XML::DocumentPtr & document)
+{
+    String body = response.readBody();
+    if (body.empty())
+        return {};
+
+    document = AWS::XML::tryParse(body);
+    if (!document)
+    {
+        Error error(ErrorType::UNKNOWN, "Xml Parse Error", "Cannot parse the response as an XML document", false);
+        error.http_status = response.status;
+        error.headers = response.headers;
+        error.remote_address = response.remote_address;
+        return error;
+    }
+
+    const auto * root = AWS::XML::getRoot(document);
+    if (root && AWS::XML::getName(root) == "Error")
+        return makeErrorFromErrorDocument(response, root);
+    return {};
+}
+
 /// The root of a document that must be there and must have this name: a response without it is not a valid result.
 /// For example, an empty listing is still a `ListBucketResult`, and a listing without one must not look like the end of the list.
 std::optional<Error> checkRoot(const AWS::HTTPResponse & response, const AWS::XML::DocumentPtr & document, std::string_view name)
@@ -395,9 +401,8 @@ std::optional<Error> checkRoot(const AWS::HTTPResponse & response, const AWS::XM
     if (!root)
         return makeUnexpectedDocumentError(response, fmt::format("The response has no document, but `{}` is expected", name));
 
+    /// A top-level `<Error>` is already rejected by `readXMLBody`.
     const String root_name = AWS::XML::getName(root);
-    if (root_name == "Error")
-        return makeErrorFromErrorDocument(response, root);
     if (root_name != name)
         return makeUnexpectedDocumentError(response, fmt::format("The response has the document `{}`, but `{}` is expected", root_name, name));
     return {};
@@ -876,11 +881,9 @@ Outcome<DeleteObjectsResult> DeleteObjectsResult::parse(AWS::HTTPResponse & resp
     if (auto error = readXMLBody(response, document))
         return std::unexpected(std::move(*error));
 
-    /// S3 can answer with a successful status and a top-level `<Error>` (for example, `MalformedXML`): then nothing is deleted,
-    /// and the errors of the objects, which are `<Error>` elements inside of `<DeleteResult>`, are not there.
+    /// A top-level `<Error>` (for example, `MalformedXML`), when nothing is deleted, is rejected by `readXMLBody`.
+    /// The errors of the objects are `<Error>` elements inside of `<DeleteResult>`.
     const auto * root = AWS::XML::getRoot(document);
-    if (root && AWS::XML::getName(root) == "Error")
-        return std::unexpected(makeErrorFromErrorDocument(response, root));
 
     DeleteObjectsResult result;
     for (const auto * node : AWS::XML::getChildren(root, "Error"))
