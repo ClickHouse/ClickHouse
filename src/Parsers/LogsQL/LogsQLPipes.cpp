@@ -2681,7 +2681,7 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc(const Layer & layer, const 
                     make_intrusive<ASTLiteral>(Field()),
                     exact);
 
-                ASTPtr result = chooseByColumnType(first_column->clone(), "^U?Int(8|16)$", std::move(exact), std::move(generic));
+                ASTPtr result = chooseByColumnType(first_column->clone(), "^U?Int(8|16)$", "Nullable(Float64)", std::move(exact), std::move(generic));
 
                 /// The field is a column of 8-bit or 16-bit integers plus a constant (see `Layer::math_fields`):
                 /// its sum is the sum of the column plus the constant multiplied by the number of rows. It is
@@ -2705,7 +2705,7 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc(const Layer & layer, const 
                         make_intrusive<ASTLiteral>(Field()),
                         from_column);
 
-                    result = chooseByColumnType(math_column, "^U?Int(8|16)$", std::move(from_column), std::move(result));
+                    result = chooseByColumnType(math_column, "^U?Int(8|16)$", "Nullable(Float64)", std::move(from_column), std::move(result));
                 }
 
                 return result;

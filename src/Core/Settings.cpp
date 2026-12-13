@@ -7914,6 +7914,10 @@ Rewrite `has` functions to `IN` when the first argument is a constant array. For
 Rewrite `tupleElement(dictGet('dict', ('a', 'b', 'c'), key), 2)` into `dictGet('dict', 'b', key)` to avoid fetching unnecessary dictionary attributes. Supports positional (`.1`, `.2`, ...) and named (`.b`) access, and also applies to `dictGetOrDefault` when the default argument is a constant tuple or a `tuple(...)` of constants.
 )", 0, \
         {"26.5", false, true, "Rewrite tupleElement(dictGet(..., tuple_of_attrs, ...), N) into a single-attribute dictGet call."}) \
+    DECLARE(Bool, optimize_tuple_element_of_tuple, true, R"(
+Replace `tupleElement((a, b, c), 2)` with `b`, so that the other elements of the tuple are not calculated and the optimizations of `b` apply. Only for a constant positive index, and only if the other elements are made of columns, constants, and deterministic functions.
+)", 0, \
+        {"26.12", false, true, "New setting"}) \
     DECLARE(Bool, optimize_rewrite_like_perfect_affix, true, R"(
 Rewrite LIKE expressions with perfect prefix or suffix (e.g. `col LIKE 'ClickHouse%'`) to startsWith or endsWith functions (e.g. `startsWith(col, 'ClickHouse')`).
 )", 0, \

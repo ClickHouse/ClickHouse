@@ -35,6 +35,7 @@
 #include <Analyzer/Passes/IfTransformStringsToEnumPass.h>
 #include <Analyzer/Passes/InjectRandomOrderIfNoOrderByPass.h>
 #include <Analyzer/Passes/DictGetTupleElementPass.h>
+#include <Analyzer/Passes/TupleElementOfTuplePass.h>
 #include <Analyzer/Passes/InverseDictionaryLookupPass.h>
 #include <Analyzer/Passes/DistanceTransposedPartialReadsPass.h>
 #include <Analyzer/Passes/LikePerfectAffixRewritePass.h>
@@ -305,6 +306,8 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<PruneArrayJoinColumnsPass>());
 
     manager.addPass(std::make_unique<DictGetTupleElementPass>());
+    /// Before the passes that need the element itself, such as a column for `FunctionToSubcolumnsPass`.
+    manager.addPass(std::make_unique<TupleElementOfTuplePass>());
     manager.addPass(std::make_unique<ConvertEmptyStringComparisonToFunctionPass>());
     /// Before the passes that match the aggregate functions by name.
     manager.addPass(std::make_unique<AggregateFunctionIfConstantConditionPass>());
