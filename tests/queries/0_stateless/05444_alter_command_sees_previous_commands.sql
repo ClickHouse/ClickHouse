@@ -275,6 +275,13 @@ ALTER TABLE t_alter_previous_commands_clear CLEAR COLUMN q, ADD COLUMN s UInt32 
 SELECT * FROM t_alter_previous_commands_clear;
 DROP TABLE t_alter_previous_commands_clear;
 
+-- The same for the members of a cleared Nested group.
+CREATE TABLE t_alter_previous_commands_clear_group (id UInt64, n Nested(a UInt32, b UInt32)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_alter_previous_commands_clear_group VALUES (1, [11], [42]);
+ALTER TABLE t_alter_previous_commands_clear_group CLEAR COLUMN n, RENAME COLUMN `n.a` TO `n.c`; -- { serverError NOT_IMPLEMENTED }
+SELECT * FROM t_alter_previous_commands_clear_group;
+DROP TABLE t_alter_previous_commands_clear_group;
+
 -- A column dropped and added again by the same ALTER is not stored in the part, so a later drop or clear of it does not
 -- remove the offsets that the remaining column of the Nested still uses.
 CREATE TABLE t_alter_previous_commands_nested (id UInt64, n Nested(a UInt32, b UInt32)) ENGINE = MergeTree ORDER BY id SETTINGS min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
