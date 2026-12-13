@@ -142,7 +142,8 @@ ASTPtr ident(const String & name)
 /// `sqrt -1`, `0%0`, `avg 0#0.0`.
 ASTPtr nanAsNull(ASTPtr value)
 {
-    return fn("if", fn("isNaN", value->clone()), lit(Field()), std::move(value));
+    ASTPtr is_nan = fn("isNaN", value->clone());
+    return fn("if", std::move(is_nan), lit(Field()), std::move(value));
 }
 
 ASTPtr ratio(ASTPtr dividend, ASTPtr divisor)
@@ -437,6 +438,16 @@ QValue simpleAggregate(Call & call, const String & function, std::optional<QType
         [&](ASTPtr column) { return fn(function, std::move(column)); },
         [&](ASTPtr list) { return fn("arrayReduce", lit(Field(function)), std::move(list)); },
         false, qtype, fold_atom);
+}
+
+/// A statistical aggregate of floats (`var`, `dev`, and their sample variants): ClickHouse gives a NaN where q gives
+/// its null, as for the variance of nothing (`var 0#1f`), so the NaN is made the q null, as in `nanAsNull`.
+QValue floatAggregate(Call & call, const String & function, bool fold_atom)
+{
+    return aggregate(call,
+        [&](ASTPtr column) { return nanAsNull(fn(function, std::move(column))); },
+        [&](ASTPtr list) { return nanAsNull(fn("arrayReduce", lit(Field(function)), std::move(list))); },
+        false, QType::Float, fold_atom);
 }
 
 /// The identity of `min` (positive infinity) or `max` (negative infinity) of q: the result for nothing but nulls, which
@@ -778,7 +789,8 @@ ASTPtr qRound(ASTPtr number)
 {
     ASTPtr truncated = fn("trunc", number->clone());
     ASTPtr is_half = fn("equals", fn("abs", fn("minus", number->clone(), truncated->clone())), lit(Field(0.5)));
-    return fn("if", std::move(is_half), fn("plus", std::move(truncated), fn("sign", number->clone())), fn("round", std::move(number)));
+    ASTPtr away_from_zero = fn("plus", std::move(truncated), fn("sign", number->clone()));
+    return fn("if", std::move(is_half), std::move(away_from_zero), fn("round", std::move(number)));
 }
 
 /// q rounds a number when it converts it to an integer or to a count of units.
@@ -1790,10 +1802,21 @@ QValue castOrCond(Call & call)
             /// The branches may be lists of strings, like `$[c;("abc";"de");("f";"gh")]`: their items keep being strings.
             all_strings &= branch->is_string && branch->depth == branches.front()->depth;
         }
+        bool all_numbers = std::all_of(branches.begin(), branches.end(),
+            [](const QValue * branch) { return !branch->is_string && branch->qtype && isNumberType(*branch->qtype); });
         if (same_qtype)
         {
             result.qtype = branches.front()->qtype;
             result.qtype_is_exact = all_exact;
+        }
+        else if (all_numbers)
+        {
+            /// Numbers of different types are promoted by `multiIf` as by arithmetic: `$[c;x*0.5;x+y]` is a float.
+            QType promoted = *branches.front()->qtype;
+            for (const auto * branch : branches)
+                promoted = promoteNumbers(promoted, *branch->qtype);
+            result.qtype = promoted;
+            result.qtype_is_exact = false;
         }
         if (all_strings)
             result.is_string = true;
@@ -1829,7 +1852,7 @@ QValue movingWindow(Call & call, const String & function)
     /// maximum skips the nulls, like `max` does: `2 mmax 1 0N 0N` is `1 1 0N`, as `mmax` is `{(x-1)|':/y}` in q.
     bool null_is_minimum = function == "min";
     auto null_if_any = [](ASTPtr nulls, ASTPtr value) { return fn("if", fn("greater", nulls, lit(Field(static_cast<UInt64>(0)))), lit(Field()), value); };
-    return uniform(call,
+    QValue moving = uniform(call,
         [&](ASTPtr column)
         {
             ASTPtr result = call.compiler.makeWindowFunction(function, {column}, call.scope, size - 1, 0);
@@ -1859,6 +1882,21 @@ QValue movingWindow(Call & call, const String & function)
             }
             return result;
         });
+    /// Only the moving extremes keep the type of the items: the sums of booleans are ints (`2 msum 11b` is `1 2i`),
+    /// the averages and the deviations are floats, and the counts are longs.
+    if (function == "sum")
+        moving.qtype = sumType(moving.qtype);
+    else if (function == "avg" || function == "stddevPop")
+    {
+        moving.qtype = QType::Float;
+        moving.is_string = false;
+    }
+    else if (function == "count")
+    {
+        moving.qtype = QType::Long;
+        moving.is_string = false;
+    }
+    return moving;
 }
 
 QValue xbar(Call & call)
@@ -2405,7 +2443,13 @@ const std::unordered_map<String, Handler> & handlers()
             };
         }
 
-        h["neg"] = [](Call & c) { return unary(c, "negate", std::nullopt, true); };
+        h["neg"] = [](Call & c)
+        {
+            /// The negation of a boolean, a byte, or a short is an int, as their arithmetic: `neg 1b` is `-1i`.
+            QValue result = unary(c, "negate", std::nullopt, true);
+            result.qtype = sumType(result.qtype);
+            return result;
+        };
         h["not"] = [](Call & c) { return negation(c); };
         h["abs"] = [](Call & c) { return unary(c, "abs", std::nullopt, true); };
         h["sqrt"] = [](Call & c) { return floatUnary(c, "sqrt"); };
@@ -2658,10 +2702,10 @@ const std::unordered_map<String, Handler> & handlers()
                 [](ASTPtr list) { return fn("arrayReduce", lit(Field(String("quantileExactInclusive(0.5)"))), std::move(list)); },
                 false, QType::Float);
         };
-        h["dev"] = [](Call & c) { return simpleAggregate(c, "stddevPop", QType::Float, /* fold_atom = */ true); };
-        h["sdev"] = [](Call & c) { return simpleAggregate(c, "stddevSamp", QType::Float, /* fold_atom = */ true); };
-        h["var"] = [](Call & c) { return simpleAggregate(c, "varPop", QType::Float, /* fold_atom = */ true); };
-        h["svar"] = [](Call & c) { return simpleAggregate(c, "varSamp", QType::Float, /* fold_atom = */ true); };
+        h["dev"] = [](Call & c) { return floatAggregate(c, "stddevPop", /* fold_atom = */ true); };
+        h["sdev"] = [](Call & c) { return floatAggregate(c, "stddevSamp", /* fold_atom = */ true); };
+        h["var"] = [](Call & c) { return floatAggregate(c, "varPop", /* fold_atom = */ true); };
+        h["svar"] = [](Call & c) { return floatAggregate(c, "varSamp", /* fold_atom = */ true); };
         h["prd"] = [](Call & c)
         {
             c.expectArgs(1);
@@ -2754,6 +2798,10 @@ const std::unordered_map<String, Handler> & handlers()
             QValues sum_args{product};
             Call sum_call{c.compiler, c.name, sum_args, c.env, c.scope, c.offset};
             QValue result = simpleAggregate(sum_call, "sum");
+            /// The sum of nothing but nulls is zero, as for `sum`: `0N 0N wsum 1 2` is 0. The product of two atoms is
+            /// not summed, and stays a null.
+            if (result.ast != product.ast && result.depth == 0)
+                result.ast = fn("ifNull", result.ast, lit(Field(0.0)));
             result.qtype = QType::Float;
             return result;
         };
@@ -2766,14 +2814,17 @@ const std::unordered_map<String, Handler> & handlers()
                 QValue y = c.scalarArg(1);
                 if (x.kind == QValueKind::Column && y.kind == QValueKind::Column)
                 {
-                    QValue result = QCompiler::scalar(fn(function, c.compiler.columnForAggregation(x, c.scope), c.compiler.columnForAggregation(y, c.scope)));
+                    /// A NaN (as the correlation of a constant series, `1 1 1 cor 1 3 9`) is the q null.
+                    QValue result = QCompiler::scalar(nanAsNull(
+                        fn(function, c.compiler.columnForAggregation(x, c.scope), c.compiler.columnForAggregation(y, c.scope))));
                     result.aggregated = true;
                     result.qtype = QType::Float;
                     return result;
                 }
                 if (x.isList() && y.isList())
                 {
-                    QValue result = QCompiler::scalar(fn("arrayReduce", ASTs{lit(Field(function)), x.ast, y.ast}), x.depth - 1);
+                    ASTPtr reduced = fn("arrayReduce", ASTs{lit(Field(function)), x.ast, y.ast});
+                    QValue result = QCompiler::scalar(x.depth == 1 ? nanAsNull(std::move(reduced)) : std::move(reduced), x.depth - 1);
                     result.aggregated = x.aggregated || y.aggregated;
                     result.qtype = QType::Float;
                     return result;
@@ -3040,9 +3091,11 @@ const std::unordered_map<String, Handler> & handlers()
             /// `minus` of ClickHouse does not take two dates, and a month is a date there: the differences of dates and
             /// of months are the differences of their counts of days and months, as for `-` of two of them.
             /// The differences of timestamps are timespans: the first one is the timespan since 2000.01.01, the origin of q.
+            /// The differences of datetimes are floats, the counts of days, as for `-` of two datetimes.
             std::optional<QType> qtype = c.scalarArg(0).qtype;
             bool timestamps = qtype == QType::Timestamp;
-            bool counts = qtype == QType::Date || qtype == QType::Month || timestamps;
+            bool datetimes = qtype == QType::Datetime;
+            bool counts = qtype == QType::Date || qtype == QType::Month || timestamps || datetimes;
             auto number = [&](ASTPtr value) { return counts ? temporalToNumber(std::move(value), *qtype, c) : value; };
             auto difference = [&](ASTPtr difference_of_numbers)
             {
@@ -3065,7 +3118,7 @@ const std::unordered_map<String, Handler> & handlers()
                         [&](ASTPtr item, ASTPtr index) { return difference(fn("minus", item, previousItem(list, index, zero()))); });
                 });
             if (counts && (result.kind == QValueKind::Column || result.depth > 0))
-                result.qtype = timestamps ? QType::Timespan : QType::Int;
+                result.qtype = timestamps ? QType::Timespan : (datetimes ? QType::Float : QType::Int);
             return result;
         };
         /// `__qprior[first; x]`: the predecessors of the items of `x`, with `first` (an atom) as the predecessor of the first

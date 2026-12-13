@@ -292,6 +292,8 @@ private:
 
     /// Applies the where phrase of a select: returns the filtered table.
     QTable applyWhere(const QTable & source, const VectorWithMemoryTracking<QNodePtr> & where, QEnvironment & env);
+    /// The table with the virtual column `i`, the index of the row, numbered before a filter removes any rows.
+    QTable withRowIndex(const QTable & table);
 
     /// The where phrase of `update` and `delete`, which keep the rows that do not pass it: returns the condition that
     /// tells whether a row passes all the constraints (null if there are none). It is an expression of the columns of

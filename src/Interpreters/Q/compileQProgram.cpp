@@ -2499,19 +2499,32 @@ QValue QCompiler::compileExec(const QSQLTemplate & sql, const QTable & source, Q
 
     /// `exec (a;b) from t` is the list of the values of the phrases `a` and `b`: for columns, a list of two lists,
     /// not a list of the pairs of each row.
+    /// The where phrase is applied once, before the items, so that its assignments happen once, and the items are
+    /// evaluated from the last to the first, as the items of any list of q: `a:0; exec (a;a:1) from t` is `(1 1;1 1)`.
     const QNodePtr & phrase = sql.columns.front().expression;
     if (!sql.has_by && phrase && phrase->kind == QNodeKind::List && !phrase->children.empty())
     {
-        ASTs items;
+        QTable filtered = source;
+        QSQLTemplate items_sql = sql;
+        if (!sql.where.empty())
+        {
+            /// The virtual column `i` is the index of the row before the filter, as in `compileSelect`.
+            if (!source.columns.contains("i") && usesRowIndex(sql))
+                filtered = withRowIndex(source);
+            filtered = applyWhere(filtered, sql.where, env);
+            items_sql.where.clear();
+        }
+        ASTs items(phrase->children.size());
         std::optional<QValue> first;
         bool same_type = true;
-        for (const auto & child : phrase->children)
+        for (size_t i = phrase->children.size(); i-- > 0;)
         {
+            const auto & child = phrase->children[i];
             if (!child)
                 throwQError(ErrorCodes::SYNTAX_ERROR, offset, "An empty item of the list in 'exec'");
-            QSQLTemplate item_sql = sql;
+            QSQLTemplate item_sql = items_sql;
             item_sql.columns = {QColumn{"", child}};
-            QValue item = compileExec(item_sql, source, env, offset);
+            QValue item = compileExec(item_sql, filtered, env, offset);
             if (item.kind != QValueKind::Scalar)
                 throwQError(ErrorCodes::NOT_IMPLEMENTED, child->offset, "An item of the list in 'exec' must be a column or an atom");
             if (!first)
@@ -2521,7 +2534,7 @@ QValue QCompiler::compileExec(const QSQLTemplate & sql, const QTable & source, Q
                     "The items of the list in 'exec' must be all columns or all atoms of one kind");
             else
                 same_type &= item.qtype == first->qtype;
-            items.push_back(item.ast);
+            items[i] = item.ast;
         }
         auto array = make_intrusive<ASTFunction>();
         array->name = "array";
@@ -2568,6 +2581,25 @@ QValue QCompiler::compileExec(const QSQLTemplate & sql, const QTable & source, Q
     return result;
 }
 
+QTable QCompiler::withRowIndex(const QTable & table)
+{
+    QSelectBuilder numbered;
+    numbered.from = table.table_expression;
+    for (const auto & column : table.columns)
+        numbered.select.push_back(makeIdentifier(column.name));
+    /// A window function, not `rowNumberInAllBlocks`: a filter is not moved below it, and the rows are numbered
+    /// before the where phrase removes any of them.
+    auto number = makeASTFunction("row_number");
+    auto definition = make_intrusive<ASTWindowDefinition>();
+    number->setIsWindowFunction(true);
+    number->window_definition = definition;
+    number->children.push_back(definition);
+    numbered.select.push_back(withAlias(makeASTFunction("toUInt64", makeASTFunction("minus", number, makeLiteral(Field(static_cast<UInt64>(1))))), "i"));
+    QTypes qtypes = table.qtypes;
+    qtypes["i"] = QType::Long;
+    return *makeTable(numbered.build(), table.keys, qtypes).table;
+}
+
 QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & table, QEnvironment & env, bool * single_atom)
 {
     /// The virtual column `i` is the index of the row in the table being queried, not among the rows that the where
@@ -2577,21 +2609,7 @@ QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & table, 
     bool row_index_added = false;
     if ((!sql.where.empty() || sql.limit || !sql.order_column.empty()) && !table.columns.contains("i") && usesRowIndex(sql))
     {
-        QSelectBuilder numbered;
-        numbered.from = table.table_expression;
-        for (const auto & column : table.columns)
-            numbered.select.push_back(makeIdentifier(column.name));
-        /// A window function, not `rowNumberInAllBlocks`: a filter is not moved below it, and the rows are numbered
-        /// before the where phrase removes any of them.
-        auto number = makeASTFunction("row_number");
-        auto definition = make_intrusive<ASTWindowDefinition>();
-        number->setIsWindowFunction(true);
-        number->window_definition = definition;
-        number->children.push_back(definition);
-        numbered.select.push_back(withAlias(makeASTFunction("toUInt64", makeASTFunction("minus", number, makeLiteral(Field(static_cast<UInt64>(1))))), "i"));
-        QTypes qtypes = table.qtypes;
-        qtypes["i"] = QType::Long;
-        source = *makeTable(numbered.build(), table.keys, qtypes).table;
+        source = withRowIndex(table);
         row_index_added = true;
     }
 
