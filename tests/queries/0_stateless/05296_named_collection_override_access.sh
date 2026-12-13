@@ -30,7 +30,7 @@ cleanup
 ${CLICKHOUSE_CLIENT} --multiquery --query "
     CREATE NAMED COLLECTION $nc AS
         url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1',
-        format = 'TSV' OVERRIDABLE;
+        format = 'TSV';
     CREATE NAMED COLLECTION $remote_nc AS
         host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = '${CLICKHOUSE_DATABASE}',
         user = 'default', password = '';
@@ -51,7 +51,7 @@ ${CLICKHOUSE_CLIENT} --user "$user" --multiquery --query "
     SELECT * FROM url($nc);
     SELECT * FROM url($nc, structure = 'value UInt64');
     SELECT * FROM url($nc, structure = 'value UInt8', structure = 'value UInt64');
-    SELECT * FROM url($nc, structure = 'value UInt64', headers('Accept' = 'text/plain'));
+    SELECT * FROM url($nc, structure = 'value UInt64', headers('Accept' = 'text/plain')); -- { serverError ACCESS_DENIED }
     SELECT * FROM url($nc, url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+2', structure = 'value UInt64'); -- { serverError ACCESS_DENIED }
     SELECT * FROM url($nc, format = 'CSV', structure = 'value UInt64'); -- { serverError ACCESS_DENIED }
     SELECT * FROM url($header_nc, structure = 'value UInt64', headers('Accept' = 'text/csv')); -- { serverError ACCESS_DENIED }
