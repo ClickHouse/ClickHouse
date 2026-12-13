@@ -91,18 +91,15 @@ static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanCom
     const auto * child = arguments[function_index]->as<FunctionNode>();
     if (!child)
         return {};
+    const auto child_function = child->getFunction();
+    /// A Nullable `f` keeps its wrapper: `IS TRUE` and `nullIn` turn NULL into 0, and text index direct read drops the NULLs of a bare `f`.
+    if (!child_function || !child_function->isBooleanValued() || isNullableOrLowCardinalityNullable(child->getResultType()))
+        return {};
     /// `RPNBuilder` splits `and`/`or`/`not`, which hides an index on the whole expression, and a `Bool` `f` would turn
     /// the UInt8 result into `Bool`: only `f = 0/1` is removed around them.
     const auto & child_name = child->getFunctionName();
     if (name != "equals"
         && (child_name == "and" || child_name == "or" || child_name == "not" || isBool(removeLowCardinality(child->getResultType()))))
-        return {};
-    if (isNullableOrLowCardinalityNullable(child->getResultType()))
-    {
-        if (name != "equals" || !isBooleanFunction(child->getFunctionName()))
-            return {};
-    }
-    else if (!isBooleanFunction(child->getFunctionName(), /*with_index_functions=*/ true))
         return {};
     return std::pair{arguments[function_index], (*constant == 0) != (name == "notEquals")};
 }
@@ -1230,7 +1227,7 @@ static void convertNotEqualsChainToNotIn(
         /// Carry the resolved constant types over: deriving them from the `Field` values instead
         /// would collapse `DateTime` to `UInt32`, an Enum to its underlying integer and so on, and
         /// the resulting `notIn` would compare different values than the notEquals it replaces.
-        auto rhs_node = std::make_shared<ConstantNode>(std::move(args), std::make_shared<DataTypeTuple>(std::move(tuple_element_types)));
+        auto rhs_node = std::make_shared<ConstantNode>(std::move(args), make_intrusive<DataTypeTuple>(std::move(tuple_element_types)));
 
         auto not_in_function = std::make_shared<FunctionNode>(*not_in_function_name);
         not_in_function->markAsOperator();
@@ -1910,6 +1907,7 @@ class LogicalExpressionOptimizerVisitor : public InDepthQueryTreeVisitorWithCont
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<LogicalExpressionOptimizerVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
 
     enum class Mode : uint8_t
     {
@@ -2110,7 +2108,8 @@ public:
         if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN)
         {
             auto * function_node = node->as<FunctionNode>();
-            if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain])
+            if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
+                && !chainReadsGroupByKey(*function_node, node))
                 tryOptimizeAndCompareChain(node);
         }
     }
@@ -2120,6 +2119,10 @@ public:
         auto * function_node = node->as<FunctionNode>();
 
         if (!function_node)
+            return;
+
+        /// also skips the redundant equals rewrite: (k = 1) and x must not become k and x
+        if (chainReadsGroupByKey(*function_node, node))
             return;
 
         if (function_node->getFunctionName() == "or")
@@ -2184,6 +2187,16 @@ public:
     }
 
 private:
+    /// and/or rewrites flatten nested and/or, so look into those too
+    [[nodiscard]] bool chainReadsGroupByKey(const FunctionNode & function, const QueryTreeNodePtr & node) const
+    {
+        return readsGroupByKey(node) || std::ranges::any_of(function.getArguments().getNodes(), [&](const auto & argument)
+        {
+            const auto * nested = argument->template as<FunctionNode>();
+            return nested && nested->getFunctionName() == function.getFunctionName() && chainReadsGroupByKey(*nested, argument);
+        });
+    }
+
     /** Optimize AND chains by analyzing comparison conditions on the same expression.
       * This method performs two things in a single pass:
       *
@@ -3041,7 +3054,7 @@ private:
                 continue;
             }
 
-            auto rhs_node = std::make_shared<ConstantNode>(std::move(args), std::make_shared<DataTypeTuple>(std::move(tuple_element_types)));
+            auto rhs_node = std::make_shared<ConstantNode>(std::move(args), make_intrusive<DataTypeTuple>(std::move(tuple_element_types)));
 
             auto in_function = std::make_shared<FunctionNode>(*in_function_name);
             in_function->markAsOperator();
@@ -3075,10 +3088,10 @@ private:
               */
             if (is_any_nullable && !result_type->isNullable())
             {
-                DataTypePtr new_result_type = std::make_shared<DataTypeNullable>(result_type);
+                DataTypePtr new_result_type = make_intrusive<DataTypeNullable>(result_type);
                 if (type_low_cardinality)
                 {
-                    new_result_type = std::make_shared<DataTypeLowCardinality>(new_result_type);
+                    new_result_type = make_intrusive<DataTypeLowCardinality>(new_result_type);
                 }
                 auto in_function_nullable = createCastFunction(std::move(in_function), std::move(new_result_type), getContext());
                 or_operands.push_back(std::move(in_function_nullable));

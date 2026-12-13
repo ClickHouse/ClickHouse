@@ -39,7 +39,7 @@ void checkWrittenType(const FFI_VortexColumnView & view, const DataTypePtr & typ
 
     DataTypePtr expected = type;
     if (const auto * date_time = typeid_cast<const DataTypeDateTime64 *>(type.get()))
-        expected = std::make_shared<DataTypeDateTime64>(date_time->getScale());
+        expected = make_intrusive<DataTypeDateTime64>(date_time->getScale());
 
     const auto written = DataTypeFactory::instance().get(view.clickhouse_type);
     if (!written->equals(*expected))
@@ -131,7 +131,7 @@ struct ColumnExporter
             case TypeKind::BinaryView:
             case TypeKind::Utf8View:
             {
-                checkWrittenType(view, std::make_shared<DataTypeString>(), path);
+                checkWrittenType(view, make_intrusive<DataTypeString>(), path);
 
                 auto strings = ColumnString::create();
                 strings->getOffsets().resize(view.rows);

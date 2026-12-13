@@ -744,9 +744,9 @@ auto func(const E<G> & e) // auto による戻り値の型推論 (C++14)
 
 ただし、ほかの条件が同じであれば、クロスプラットフォームなコード、つまり移植性の高いコードが望まれます。
 
-**2.** 言語: C++20 (利用可能な [C++20 の機能](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B20_features) の一覧を参照) 。
+**2.** 言語: C++23 (利用可能な [C++23 の機能](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B23_features) の一覧を参照) 。
 
-**3.** コンパイラ: `clang`。本稿執筆時点 (2025年3月) では、コードは clang バージョン 19 以上でコンパイルされています。
+**3.** コンパイラ: `clang`、バージョン 22 以上 (`cmake/tools.cmake` 内の `CLANG_MINIMUM_VERSION` で強制されます) 。CI では clang 23 でビルドしています。
 
 標準ライブラリには `libc++` を使用します。
 
@@ -792,7 +792,7 @@ CPU 命令セットは、当社サーバーでサポートされる最小構成�
 
 ## ライブラリ {#libraries}
 
-**1.** C++20 の標準ライブラリを使用します (Experimental な拡張は許可されます) 。また、`boost` および `Poco` フレームワークも使用します。
+**1.** C++23 の標準ライブラリを使用します (Experimental な拡張は許可されます) 。また、`boost` および `Poco` フレームワークも使用します。
 
 **2.** OS パッケージのライブラリは使用できません。あらかじめインストールされているライブラリも使用できません。すべてのライブラリは `contrib` ディレクトリにソースコードとして配置し、ClickHouse と一緒にビルドする必要があります。詳しくは、[新しいサードパーティライブラリの追加に関するガイドライン](/ja/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries)を参照してください。
 

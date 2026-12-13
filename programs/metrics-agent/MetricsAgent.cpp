@@ -11,6 +11,7 @@
 #include <Common/logger_useful.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/getFQDNOrHostName.h>
 
 #include <Poco/ConsoleChannel.h>
@@ -113,7 +114,7 @@ struct Options
 
 std::string getEnv(const char * name)
 {
-    const char * value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * value = clickhouseGetEnv(name);
     return value ? value : "";
 }
 
