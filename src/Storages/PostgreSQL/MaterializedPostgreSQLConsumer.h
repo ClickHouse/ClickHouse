@@ -188,7 +188,7 @@ private:
 
     std::string current_lsn, final_lsn;
 
-    /// current_lsn converted from String to Int64 via getLSNValue().
+    /// `_version` of the changes of the current transaction: the LSN of its commit record, from the `Begin` message.
     UInt64 lsn_value;
 
     size_t max_block_size;
