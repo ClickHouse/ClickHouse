@@ -952,6 +952,8 @@ Enables s3 request settings validation.
 Possible values:
 - 1 — validate settings.
 - 0 — do not validate settings.
+
+Even with 0, writes to S3 without `s3_strict_upload_part_size` reject a zero `s3_min_upload_part_size`, an `s3_max_upload_part_size` below it, and a zero `s3_upload_part_size_multiply_factor` or `s3_upload_part_size_multiply_parts_count_threshold`.
 )", 0, \
         {"24.6", true, true, "Allow to disable S3 request settings validation"}) \
     DECLARE(Bool, compatibility_s3_presigned_url_query_in_path, false, R"(
