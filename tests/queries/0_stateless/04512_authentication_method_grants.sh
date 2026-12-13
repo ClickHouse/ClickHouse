@@ -52,7 +52,7 @@ function cleanup()
     admin "DROP USER IF EXISTS ${user}, ${user2}, ${user3}, ${user4}, ${user5}, ${user6}, ${user7}, ${user8}, ${user9}, ${user10}, ${user11}, ${user12}, ${victim}"
     admin "DROP ROLE IF EXISTS ${role}, ${role2}, ${role2}_x, ${role3}"
     # The user cannot be dropped while it is the definer of an object.
-    admin "DROP TABLE IF EXISTS v13_invoker, v13_inv_named, v13_def, v13_def2, runner13, mv13, v13_full, v13_restored, v13_granted"
+    admin "DROP TABLE IF EXISTS v13_invoker, v13_inv_named, v13_def, v13_def2, runner13, v13_att, mv13, v13_full, v13_restored, v13_granted"
     admin "DROP USER IF EXISTS ${user13}"
 }
 trap cleanup EXIT
@@ -299,6 +299,9 @@ function login13_expect_error()
     login13 "$password" "$@" 2>&1 | grep -m1 -o "$error" | head -n 1
 }
 
+db_engine13=$(admin "SELECT engine FROM system.databases WHERE name = currentDatabase()")
+uuid_clause13() { [ "${db_engine13}" = "Ordinary" ] || echo "UUID '$(admin "SELECT generateUUIDv4()")'"; }
+
 backup13="04512_definer_${CLICKHOUSE_DATABASE}"
 admin "CREATE TABLE secret13 (s String) ENGINE = MergeTree ORDER BY s"
 admin "INSERT INTO secret13 VALUES ('hidden')"
@@ -328,6 +331,7 @@ login13_expect_error "token13" "SET DEFINER" "CREATE VIEW v13_def2 (s String) DE
 login13_expect_error "token13" "SET DEFINER" "CREATE TABLE runner13 (query String, database String) ENGINE = QueryRunner SETTINGS mode = 'synchronous', threads = 1 DEFINER = CURRENT_USER SQL SECURITY DEFINER"
 login13_expect_error "token13" "SET DEFINER" "ALTER TABLE v13_invoker MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER"
 login13_expect_error "token13" "SET DEFINER" "ALTER TABLE v13_inv_named MODIFY SQL SECURITY DEFINER"
+login13_expect_error "token13" "SET DEFINER" "ATTACH VIEW v13_att $(uuid_clause13) (s String) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM secret13"
 
 echo "-- A limited session cannot rewrite the query of a materialized view that runs as its own user without SET DEFINER"
 login13 "full13" "CREATE MATERIALIZED VIEW mv13 TO sink13 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM allowed13"
@@ -349,5 +353,5 @@ login13 "definer13" "CREATE VIEW v13_granted (s String) DEFINER = CURRENT_USER S
 login13 "definer13" "SELECT s FROM v13_granted"
 
 echo "-- The refused statements created and rewrote nothing"
-admin "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('v13_def', 'v13_def2', 'runner13', 'v13_restored')"
+admin "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('v13_def', 'v13_def2', 'runner13', 'v13_att', 'v13_restored')"
 admin "SELECT as_select LIKE '%rewritten%' FROM system.tables WHERE database = currentDatabase() AND name = 'mv13'"

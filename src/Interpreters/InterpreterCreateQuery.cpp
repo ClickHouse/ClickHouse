@@ -2083,12 +2083,16 @@ namespace
         create_query.reset(create_query.sql_security);
     }
 
-    /// Whether `prepareSQLSecurityOfDictionary` writes `DEFINER = CURRENT_USER SQL SECURITY DEFINER` into a dictionary without the clause.
-    bool dictionaryGetsDefaultSQLSecurity(const ASTCreateQuery & create, const ContextPtr & context, const String & database_name)
+    /// Whether `prepareSQLSecurityOfDictionary` writes `DEFINER = CURRENT_USER SQL SECURITY DEFINER` into a dictionary without the
+    /// clause: on this host, or with `on_any_host` on some host, as each host decides for itself whether the source is local.
+    bool dictionaryGetsDefaultSQLSecurity(
+        const ASTCreateQuery & create, const ContextPtr & context, const String & database_name, bool on_any_host = false)
     {
-        return isClickHouseDictionarySourceWithoutCredentials(create) && context->getUserID()
-            && context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity()
-            && getClickHouseDictionarySourceEndpoint(create, context, database_name).readsFromThisServerWithoutCredentials();
+        if (!isClickHouseDictionarySourceWithoutCredentials(create) || !context->getUserID()
+            || !context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
+            return false;
+        const auto endpoint = getClickHouseDictionarySourceEndpoint(create, context, database_name);
+        return on_any_host ? !endpoint.has_credentials : endpoint.readsFromThisServerWithoutCredentials();
     }
 
     /// The SQL security of a dictionary says who runs the queries of its `ClickHouse` source when the source is
@@ -4633,13 +4637,19 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check = [captured_query_ptr = query_ptr, context = getContext()](const String &, bool throw_if_unresolved)
     {
+        const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
+
+        /// The hosts that run the query as this user, without the limit of its credential, give a dictionary without the clause
+        /// `DEFINER = CURRENT_USER` where they find its source local.
+        if (!throw_if_unresolved && captured_create.is_dictionary && !captured_create.sql_security)
+            context->checkAccess(getSQLSecurityAccess(captured_create, context));
+
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
-        const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 
@@ -4928,10 +4938,11 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
 
     /// The same defaults as `execute` and `processSQLSecurityOption` apply where the view is created.
     const auto * sql_security = create.sql_security ? &create.sql_security->as<const ASTSQLSecurity &>() : nullptr;
-    /// Where the hosts create it as the user, a dictionary without the clause gets `DEFINER = CURRENT_USER`, which only a session
-    /// limited by `GRANTS` needs `SET DEFINER` for.
+    /// Where the hosts create it as the user, a dictionary without the clause gets `DEFINER = CURRENT_USER` on each host that
+    /// finds the source local, which only a session limited by `GRANTS` needs `SET DEFINER` for. The initiator cannot tell which.
     const bool dictionary_gets_default = !sql_security && create.is_dictionary && !created_without_user
-        && context_->getAuthenticationGrants() && dictionaryGetsDefaultSQLSecurity(create, context_, create.getDatabase());
+        && context_->getAuthenticationGrants()
+        && dictionaryGetsDefaultSQLSecurity(create, context_, create.getDatabase(), /* on_any_host= */ true);
     if (!sql_security && !dictionary_gets_default
         && (!create.supportSQLSecurity()
             || (!create.refresh_strategy && context_->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query])))

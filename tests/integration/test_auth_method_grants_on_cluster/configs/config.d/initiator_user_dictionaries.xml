@@ -12,6 +12,20 @@
                 </replica>
             </shard>
         </node3_cluster>
+        <node34_cluster>
+            <shard>
+                <replica>
+                    <host>node3</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+            <shard>
+                <replica>
+                    <host>node4</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </node34_cluster>
     </remote_servers>
     <storage_configuration>
         <disks>

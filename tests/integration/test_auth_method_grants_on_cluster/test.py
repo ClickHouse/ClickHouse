@@ -37,6 +37,13 @@ node3 = cluster.add_instance(
     with_zookeeper=True,
     stay_alive=True,
 )
+node4 = cluster.add_instance(
+    "node4",
+    main_configs=["configs/config.d/initiator_user_dictionaries.xml"],
+    user_configs=["configs/users.d/users.xml"],
+    with_zookeeper=True,
+    stay_alive=True,
+)
 
 all_nodes = [node1, node2]
 
@@ -122,19 +129,37 @@ def test_interserver_secret_does_not_apply_authentication_method_grants(started_
 
 def set_dictionaries_use_sql_security(value):
     flag = "<dictionaries_without_credentials_use_sql_security>{}</dictionaries_without_credentials_use_sql_security>"
-    node3.replace_in_config(
-        "/etc/clickhouse-server/config.d/initiator_user_dictionaries.xml",
-        flag.format(str(not value).lower()),
-        flag.format(str(value).lower()),
+    for node in [node3, node4]:
+        node.replace_in_config(
+            "/etc/clickhouse-server/config.d/initiator_user_dictionaries.xml",
+            flag.format(str(not value).lower()),
+            flag.format(str(value).lower()),
+        )
+        node.restart_clickhouse()
+
+
+def create_user_u3(node):
+    node.query(
+        "CREATE USER u3 IDENTIFIED WITH plaintext_password BY 'full', "
+        "plaintext_password BY 'token' GRANTS (CREATE DICTIONARY ON d3.*, dictGet ON d3.*, CLUSTER ON *.*, READ ON DISK)"
     )
-    node3.restart_clickhouse()
+    node.query("GRANT CREATE DICTIONARY, dictGet, SELECT ON d3.* TO u3")
+    node.query("GRANT CLUSTER ON *.*, READ ON DISK TO u3")
 
 
-def test_restore_on_cluster_dictionary_of_limited_session_needs_set_definer(started_cluster):
-    # `node3` executes `ON CLUSTER` queries as their initiator, so its hosts restore as `u3` but without the `GRANTS`
-    # clause of the credential, and they write `DEFINER = CURRENT_USER` into a dictionary that has no clause.
+def test_dictionary_on_cluster_of_limited_session_needs_set_definer(started_cluster):
+    # `node3` and `node4` execute `ON CLUSTER` queries as their initiator, so their hosts create and restore as `u3` but
+    # without the `GRANTS` clause of the credential, and each of them writes `DEFINER = CURRENT_USER` into a dictionary
+    # without the clause whose source it finds local.
     backup = f"Disk('backups', 'd3_dict_{uuid.uuid4().hex}')"
+    backup_remote = f"Disk('backups', 'd3_dict_remote_{uuid.uuid4().hex}')"
     restore = "RESTORE DICTIONARY d3.dict AS d3.{} ON CLUSTER node3_cluster FROM " + backup
+    # The source is another server for `node3` and this server for `node4`.
+    create_remote = (
+        "CREATE DICTIONARY d3.{} {}(id UInt64, v String) PRIMARY KEY id "
+        "SOURCE(CLICKHOUSE(HOST 'node4' PORT 9000 TABLE 'secret' DB 'd3')) LAYOUT(FLAT()) LIFETIME(0)"
+    )
+    create_on_cluster = create_remote.format("dict_c", "ON CLUSTER node34_cluster ")
     settings = {"distributed_ddl_entry_format_version": 8}
     try:
         node3.query("CREATE DATABASE d3")
@@ -147,20 +172,43 @@ def test_restore_on_cluster_dictionary_of_limited_session_needs_set_definer(star
         )
         assert "SQL SECURITY" not in node3.query("SHOW CREATE DICTIONARY d3.dict")
         node3.query(f"BACKUP DICTIONARY d3.dict TO {backup}")
+        node3.query(create_remote.format("dict_remote", ""))
+        assert "SQL SECURITY" not in node3.query("SHOW CREATE DICTIONARY d3.dict_remote")
+        node3.query(f"BACKUP DICTIONARY d3.dict_remote TO {backup_remote}")
         set_dictionaries_use_sql_security(True)
 
-        node3.query(
-            "CREATE USER u3 IDENTIFIED WITH plaintext_password BY 'full', "
-            "plaintext_password BY 'token' GRANTS (CREATE DICTIONARY ON d3.*, dictGet ON d3.*, CLUSTER ON *.*, READ ON DISK)"
-        )
-        node3.query("GRANT CREATE DICTIONARY, dictGet, SELECT ON d3.* TO u3")
-        node3.query("GRANT CLUSTER ON *.*, READ ON DISK TO u3")
+        create_user_u3(node3)
+        node4.query("CREATE DATABASE d3")
+        node4.query("CREATE TABLE d3.secret (id UInt64, v String) ENGINE = MergeTree ORDER BY id")
+        node4.query("INSERT INTO d3.secret VALUES (1, 'hidden')")
+        create_user_u3(node4)
 
         error = node3.query_and_get_error(
             restore.format("dict_token"), user="u3", password="token", settings=settings
         )
         assert "SET DEFINER" in error
         assert node3.query("EXISTS DICTIONARY d3.dict_token") == "0\n"
+
+        # The initiator cannot tell whether a host finds the source local, so its own locality does not decide.
+        error = node3.query_and_get_error(
+            f"RESTORE DICTIONARY d3.dict_remote AS d3.dict_remote_token ON CLUSTER node3_cluster FROM {backup_remote}",
+            user="u3",
+            password="token",
+            settings=settings,
+        )
+        assert "SET DEFINER" in error
+        assert node3.query("EXISTS DICTIONARY d3.dict_remote_token") == "0\n"
+
+        # `node4` finds the source local and would make `u3` the definer of a dictionary created by the limited session.
+        error = node3.query_and_get_error(create_on_cluster, user="u3", password="token", settings=settings)
+        assert "SET DEFINER" in error
+        for node in [node3, node4]:
+            assert node.query("EXISTS DICTIONARY d3.dict_c") == "0\n"
+
+        # The unlimited credential creates it: `node4` makes its user the definer, `node3` reads the source remotely.
+        node3.query(create_on_cluster, user="u3", password="full", settings=settings)
+        assert "DEFINER = u3 SQL SECURITY DEFINER" in node4.query("SHOW CREATE DICTIONARY d3.dict_c")
+        assert "SQL SECURITY" not in node3.query("SHOW CREATE DICTIONARY d3.dict_c")
 
         # The unlimited credential restores it with its own user as the definer, without any grant.
         node3.query(restore.format("dict_full"), user="u3", password="full", settings=settings)
@@ -173,6 +221,9 @@ def test_restore_on_cluster_dictionary_of_limited_session_needs_set_definer(star
     finally:
         node3.query("DROP DICTIONARY IF EXISTS d3.dict_full SYNC")
         node3.query("DROP DICTIONARY IF EXISTS d3.dict_token SYNC")
-        node3.query("DROP USER IF EXISTS u3")
-        node3.query("DROP DATABASE IF EXISTS d3 SYNC")
+        for node in [node3, node4]:
+            node.query("DROP DICTIONARY IF EXISTS d3.dict_c SYNC")
+            node.query("DROP DICTIONARY IF EXISTS d3.dict_remote_token SYNC")
+            node.query("DROP USER IF EXISTS u3")
+            node.query("DROP DATABASE IF EXISTS d3 SYNC")
         set_dictionaries_use_sql_security(False)
