@@ -49,6 +49,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `poll_directory_watch_events_backoff_max` - 表的流式任务的最大休眠时间。在 macOS 上，该值同时也是目录监视线程的最大休眠时间。默认值：`32000`。
 * `poll_directory_watch_events_backoff_factor` - 退避速度，默认采用指数退避。默认值：`2`。
 * `handle_error_mode` — FileLog 引擎 的错误处理方式。可选值：default (若某条记录解析失败，直接执行的 `SELECT` 会抛出异常；而当表以流式方式写入物化视图时，该记录会被跳过，错误则写入服务器日志) ，stream (异常消息和原始记录将保存在虚拟列 `_error` 和 `_raw_record` 中) 。
+* 格式设置 (例如 `format_csv_delimiter`) 也可以在 `SETTINGS` 子句中指定。
 
 ## 说明 {#description}
 
