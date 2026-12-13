@@ -1,7 +1,5 @@
 #pragma once
 
-#include <span>
-
 #include <cstdint>
 #include <functional>
 #include <optional>
