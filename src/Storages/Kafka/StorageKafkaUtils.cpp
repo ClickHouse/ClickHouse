@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
 #include <Formats/FormatFactory.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -1184,6 +1185,12 @@ String validateBrokerList(const String & broker_list, const ContextPtr & context
     }
 
     return boost::algorithm::join(canonical_brokers, ",");
+}
+
+void checkBrokerAddress(const RemoteHostFilter & remote_host_filter, const String & host, UInt16 port)
+{
+    /// The name of a host has no colon, so a host with a colon is an IPv6 address.
+    remote_host_filter.checkHostAndPort(host.contains(':') ? "[" + host + "]" : host, toString(port));
 }
 
 SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const String & schema_name)
