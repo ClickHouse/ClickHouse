@@ -16,10 +16,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 RULE="rule_bg_parser_limits_${CLICKHOUSE_DATABASE}"
 
 # The submitted query fits into each limit below, the result of the rule does not.
+# Two-argument calls: the parser backtracks on each of them, unlike on single-argument calls.
 NESTED="42"
 for _ in $(seq 1 40)
 do
-    NESTED="abs(${NESTED})"
+    NESTED="plus(${NESTED}, 0)"
 done
 RESULT="INSERT INTO ${CLICKHOUSE_DATABASE}.t SELECT ${NESTED}"
 
