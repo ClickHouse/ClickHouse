@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
 # no-parallel: the failpoint is server-wide.
 # no-fasttest: failpoints are not available in the fast test build.
+# no-random-detach: the second `INSERT` would reattach `buf` while the first one is paused in the failpoint holding it, and wait for
+# it forever; the test then times out with the server-wide `infinite_sleep` failpoint enabled, hanging later tests that sleep.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
