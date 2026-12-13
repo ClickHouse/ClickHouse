@@ -3577,6 +3577,7 @@ static bool maskFailoverURLCredentials(String & url)
     return masked;
 }
 
+/// `headers` is a destination: a `Host` header chooses the virtual host that receives the credentials in the url.
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)
 {
     return {.custom = [url_offset](FunctionSecretArgumentsFinder & finder)
@@ -3650,7 +3651,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
             /// evaluate here; hide it whole rather than leak (fail closed).
             finder.markSecretArgument(url_offset);
         }
-    }, .destination_keys = {"url"}};
+    }, .destination_keys = {"url", "headers"}};
 }
 
 void registerStorageURL(StorageFactory & factory);

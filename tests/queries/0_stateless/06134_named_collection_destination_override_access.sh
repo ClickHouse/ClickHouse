@@ -23,6 +23,7 @@ function cleanup()
         DROP NAMED COLLECTION IF EXISTS ${nc}_headers;
         DROP NAMED COLLECTION IF EXISTS ${nc}_url;
         DROP NAMED COLLECTION IF EXISTS ${nc}_url_overridable;
+        DROP NAMED COLLECTION IF EXISTS ${nc}_url_plain;
         DROP NAMED COLLECTION IF EXISTS ${nc}_remote_overridable;
         DROP NAMED COLLECTION IF EXISTS ${nc}_s3;
         DROP NAMED COLLECTION IF EXISTS ${nc}_s3_url;
@@ -48,6 +49,7 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
         url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1', \`headers.header.name\` = 'X-Secret', \`headers.header.value\` = 'secret';
     CREATE NAMED COLLECTION ${nc}_url_overridable AS
         url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1' OVERRIDABLE, \`headers.header.name\` = 'X-Secret', \`headers.header.value\` = 'secret';
+    CREATE NAMED COLLECTION ${nc}_url_plain AS url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1';
     CREATE NAMED COLLECTION ${nc}_remote_overridable AS
         host = '127.0.0.1' OVERRIDABLE, user = 'default', password = '', table = 'one', database = 'system';
     CREATE NAMED COLLECTION ${nc}_s3 AS access_key_id = 'key', secret_access_key = 'secret', format = 'TSV', structure = 'x UInt8';
@@ -73,12 +75,14 @@ while IFS= read -r query; do
 done <<EOF
 SELECT * FROM url(${nc}_headers, url = 'http://127.0.0.1:1/')
 SELECT * FROM s3(${nc}_s3, url = 'http://127.0.0.1:1/bucket/data')
+SELECT * FROM url(${nc}_url_plain, headers('Host' = 'example.com'), format = 'TSV', structure = 'x UInt8')
 SELECT * FROM remote(${nc}_remote, addresses_expr = '127.0.0.1:1')
 SELECT * FROM remote(${nc}_remote, host = '127.0.0.1')
 SELECT * FROM remote(${nc}_remote, hostname = '127.0.0.1', port = 1)
 SELECT * FROM remote(${nc}_remote_overridable, port = 1)
 SELECT * FROM mysql(${nc}_remote_overridable, addresses_expr = '127.0.0.1:1')
 CREATE DICTIONARY dict_destination (x UInt8) PRIMARY KEY x SOURCE(HTTP(NAME ${nc}_headers URL 'http://127.0.0.1:1/' FORMAT 'TSV')) LAYOUT(FLAT()) LIFETIME(0)
+CREATE DICTIONARY dict_destination (x UInt8) PRIMARY KEY x SOURCE(HTTP(NAME ${nc}_url_plain FORMAT 'TSV' headers(header(name 'Host' value 'example.com')))) LAYOUT(FLAT()) LIFETIME(0)
 CREATE DICTIONARY dict_destination (dummy UInt8) PRIMARY KEY dummy SOURCE(CLICKHOUSE(NAME ${nc}_remote secure 1)) LAYOUT(FLAT()) LIFETIME(0)
 CREATE DICTIONARY dict_destination (x UInt8) PRIMARY KEY x SOURCE(POSTGRESQL(NAME ${nc}_pg replica(host '127.0.0.1' port 5432 priority 1) TABLE 't')) LAYOUT(FLAT()) LIFETIME(0)
 CREATE TABLE kafka_destination (payload String) ENGINE = Kafka(${nc}_kafka, \`kafka.sasl.oauthbearer.token.endpoint.url\` = 'http://127.0.0.1:1/token') SETTINGS kafka_broker_list = 'broker:9092', kafka_topic_list = 'topic', kafka_group_name = 'group', kafka_format = 'JSONEachRow'

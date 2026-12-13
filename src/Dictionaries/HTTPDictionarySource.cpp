@@ -402,7 +402,8 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
                 {"endpoint", maskQuotedURLCredentials},
             },
             .is_secret_source_key = isNamedCollectionHeaderValueKey,
-            .destination_keys = {"url", "endpoint"},
+            /// A `Host` header chooses the virtual host that receives the stored credentials.
+            .destination_keys = {"url", "endpoint", "headers"},
         },
         Documentation{
         .description = R"DOCS_MD(
