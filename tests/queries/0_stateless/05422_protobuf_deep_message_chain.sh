@@ -78,9 +78,10 @@ SETTINGS format_schema_source = 'string', format_schema = '$SHALLOW_SCHEMA', for
 
 # A chain of schema files, each importing the next one, is loaded by the protobuf library recursively,
 # so a long chain used to exhaust the thread stack. It must be rejected, and the process must keep working.
+# A small stack makes a short chain enough.
 SCHEMA_DIR="$PWD/imports"
 mkdir "$SCHEMA_DIR"
-IMPORT_DEPTH=40000
+IMPORT_DEPTH=5000
 python3 - "${SCHEMA_DIR}" "${IMPORT_DEPTH}" <<'PY'
 import sys
 schema_dir, depth = sys.argv[1], int(sys.argv[2])
@@ -95,7 +96,7 @@ for i in (1, 2):
 PY
 
 # Twice in one process (the second query reuses the cached importer), then a query that must still work.
-OUTPUT=$(${CLICKHOUSE_LOCAL} --ignore-error --query "
+OUTPUT=$(ulimit -s 1024; ${CLICKHOUSE_LOCAL} --ignore-error --query "
 DESC format(Protobuf, '') SETTINGS format_schema = '${SCHEMA_DIR}/deep_${IMPORT_DEPTH}.proto:D${IMPORT_DEPTH}';
 DESC format(Protobuf, '') SETTINGS format_schema = '${SCHEMA_DIR}/deep_${IMPORT_DEPTH}.proto:D${IMPORT_DEPTH}';
 SELECT 'alive';
