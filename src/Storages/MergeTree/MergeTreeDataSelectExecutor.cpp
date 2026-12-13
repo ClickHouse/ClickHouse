@@ -1618,7 +1618,9 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
         PartialDisjunctionResult partial_eval_results;
         if (rpn_template_for_part)
             partial_eval_results.init(
-                0, part.getIndexGranularity().getMarksCountWithoutFinal(), rpn_template_for_part->getRPN().size());
+                /*first_mark=*/ 0,
+                part.getIndexGranularity().getMarksCountWithoutFinal(),
+                rpn_template_for_part->getRPN().size());
 
         /// in a disjunction the indexes exclude granules together in the merge below
         std::vector<size_t> indexes_without_own_drops;

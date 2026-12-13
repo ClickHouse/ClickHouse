@@ -40,11 +40,6 @@ INSERT INTO t_skip_per_task_coarse SELECT * FROM t_skip_per_task;
 SET enable_parallel_replicas = 0, optimize_read_in_order = 1;
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle');
 SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle');
--- With `use_skip_indexes_on_data_read_per_task = 2` local reads evaluate per task too.
-SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
-SETTINGS use_skip_indexes_on_data_read_per_task = 2, use_indexes_refiner_in_read_pools = 0, max_threads = 4;
-SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle')
-SETTINGS use_skip_indexes_on_data_read_per_task = 3, use_indexes_refiner_in_read_pools = 0, max_threads = 4;
 -- The limit is above the number of rows found, so the read in order reads every mark.
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100);
@@ -57,6 +52,8 @@ SET parallel_replicas_local_plan = 0, parallel_replicas_mark_segment_size = 16;
 
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_tasks';
+SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
+SETTINGS use_indexes_refiner_in_read_pools = 0, use_skip_indexes_on_data_read_per_task = 0, log_comment = '06138_parts';
 SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0;
 SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle')
@@ -69,18 +66,20 @@ SETTINGS use_indexes_refiner_in_read_pools = 0;
 SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
 
--- Every mark is evaluated once, by the task that reads it. The replicas log their own queries.
+-- Per task, every mark is evaluated once, by the task that reads it; per part, no task evaluates any. The replicas log
+-- their own queries.
+WITH (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active) AS marks
 SELECT
     i.log_comment,
-    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks'])
-        = (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active)
+    i.log_comment = '06138_parts' OR sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks,
+    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment = '06138_tasks', marks, 0)
 FROM system.query_log AS q
 INNER JOIN
 (
     SELECT query_id, log_comment
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-        AND log_comment = '06138_tasks'
+        AND log_comment IN ('06138_tasks', '06138_parts')
 ) AS i ON q.initial_query_id = i.query_id
 WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
 GROUP BY i.log_comment

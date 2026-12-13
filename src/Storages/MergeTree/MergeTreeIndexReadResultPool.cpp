@@ -30,6 +30,7 @@ namespace ProfileEvents
     extern const Event FilteringMarksWithSecondaryKeysMicroseconds;
     extern const Event SelectedMarks;
     extern const Event SkipIndexesOnDataReadEvaluatedMarks;
+    extern const Event SkipIndexesOnDataReadEvaluatedMarksPerTask;
     extern const Event SelectedRanges;
     extern const Event RuntimeFilterGranulesConsidered;
     extern const Event RuntimeFilterGranulesDropped;
@@ -169,6 +170,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     auto ranges = input.ranges;
     size_t total_granules = ranges.getNumberOfMarks();
     ProfileEvents::increment(ProfileEvents::SkipIndexesOnDataReadEvaluatedMarks, total_granules);
+    if (readers_of_part)
+        ProfileEvents::increment(ProfileEvents::SkipIndexesOnDataReadEvaluatedMarksPerTask, total_granules);
 
     /// index analysis lists only the indexes that it applies itself
     auto add_used_index = [&](const String & index_name)
