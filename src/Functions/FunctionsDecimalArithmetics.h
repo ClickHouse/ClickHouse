@@ -390,8 +390,8 @@ public:
                             "must be integer in range [0, {}]", this->getName(), max_scale);
 
         if (is_512_bit)
-            return std::make_shared<DataTypeDecimal512>(DecimalUtils::max_precision<Decimal512>, scale);
-        return std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, scale);
+            return make_intrusive<DataTypeDecimal512>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), scale);
+        return make_intrusive<DataTypeDecimal256>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), scale);
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
@@ -425,7 +425,7 @@ private:
             /// which keeps its scale and its value.
             auto widen = [](const ColumnWithTypeAndName & argument)
             {
-                auto wide_type = std::make_shared<DataTypeDecimal512>(DecimalUtils::max_precision<Decimal512>, getDecimalScale(*argument.type));
+                auto wide_type = make_intrusive<DataTypeDecimal512>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), getDecimalScale(*argument.type));
                 return ColumnWithTypeAndName{castColumn(argument, wide_type), wide_type, argument.name};
             };
 
