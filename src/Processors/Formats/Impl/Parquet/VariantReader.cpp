@@ -533,7 +533,7 @@ VectorWithMemoryTracking<ConvertedTypedValue> & getOrPrepareTypedValueRows(
 /// Casts `column` to `to_type` like `castColumn`, but converts only the rows that are not `NULL`. A `CAST` to
 /// `Nullable` turns a value that does not convert (e.g. the string `abc` to `Int64`) into `NULL`, which would
 /// hide the error, and the default nested value of a `NULL` row may not convert either.
-static ColumnPtr castColumnOfPresentRows(const ColumnPtr & column, const DataTypePtr & from_type, const DataTypePtr & to_type, const String & name)
+ColumnPtr castColumnOfPresentRows(const ColumnPtr & column, const DataTypePtr & from_type, const DataTypePtr & to_type, const String & name)
 {
     const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
     const auto * nullable_from_type = typeid_cast<const DataTypeNullable *>(from_type.get());
@@ -548,7 +548,7 @@ static ColumnPtr castColumnOfPresentRows(const ColumnPtr & column, const DataTyp
 
     auto present_values = nullable_column->getNestedColumn().filter(present_rows, -1);
     auto casted = IColumn::mutate(castColumn(
-        {std::move(present_values), nullable_from_type->getNestedType(), name}, nullable_to_type->getNestedType())->convertToFullColumnIfConst());
+        {present_values, nullable_from_type->getNestedType(), name}, nullable_to_type->getNestedType())->convertToFullColumnIfConst());
     casted->expand(null_map, /* inverted = */ true);
     return ColumnNullable::create(std::move(casted), nullable_column->getNullMapColumnPtr());
 }

@@ -1380,7 +1380,7 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
 /// use the narrowest signed primitive that holds it. When the `Variant` carrier has no arm of the stored
 /// signed type, put the value into an integer arm that holds it: a wider signed arm first, then an
 /// unsigned arm (the one that the writer narrowed from).
-static std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToIntegerVariantArm(
+std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToIntegerVariantArm(
     const DataTypeVariant & variant_type, const DataTypePtr & source_type, const ColumnPtr & source_column)
 {
     const auto source_type_id = source_type->getTypeId();

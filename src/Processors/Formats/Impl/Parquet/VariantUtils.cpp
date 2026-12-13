@@ -345,11 +345,11 @@ DataTypePtr getParquetVariantScalarType(VariantPrimitiveType primitive_type, std
             switch (getVariantDecimalCarrierWidth(primitive_type, decimal_scale))
             {
                 case 4:
-                    return make_intrusive<DataTypeDecimal<Decimal32>>(DataTypeDecimal<Decimal32>::maxPrecision(), decimal_scale);
+                    return make_intrusive<DataTypeDecimal<Decimal32>>(static_cast<UInt32>(DataTypeDecimal<Decimal32>::maxPrecision()), decimal_scale);
                 case 8:
-                    return make_intrusive<DataTypeDecimal<Decimal64>>(DataTypeDecimal<Decimal64>::maxPrecision(), decimal_scale);
+                    return make_intrusive<DataTypeDecimal<Decimal64>>(static_cast<UInt32>(DataTypeDecimal<Decimal64>::maxPrecision()), decimal_scale);
                 default:
-                    return make_intrusive<DataTypeDecimal<Decimal128>>(DataTypeDecimal<Decimal128>::maxPrecision(), decimal_scale);
+                    return make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DataTypeDecimal<Decimal128>::maxPrecision()), decimal_scale);
             }
         }
         case VariantPrimitiveType::Null:
