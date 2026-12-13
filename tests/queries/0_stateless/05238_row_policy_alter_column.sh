@@ -259,10 +259,10 @@ CREATE ROW POLICY pal15 ON $DB.al15 FOR SELECT USING id IN (SELECT id FROM viewI
 ALTER TABLE tal15 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 SELECT 'viewIfPermitted policy after a refused drop', arraySort(groupArray(id)) FROM al15 SETTINGS enable_parallel_replicas = 0;
 
--- a table function with only numbers as arguments names no table
+-- a table function with only numbers or arithmetic over numbers as arguments names no table
 CREATE TABLE tnum (id UInt32, number UInt32) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tnum VALUES (0, 5), (1, 6);
-CREATE ROW POLICY pnum ON $DB.tnum FOR SELECT USING id IN (SELECT number FROM numbers(1)) TO CURRENT_USER;
+CREATE ROW POLICY pnum ON $DB.tnum FOR SELECT USING id IN (SELECT number FROM numbers(1)) AND id IN (SELECT number FROM numbers(1 + 0)) TO CURRENT_USER;
 ALTER TABLE tnum DROP COLUMN number;
 SELECT 'numbers policy after drop', arraySort(groupArray(id)) FROM tnum;
 
