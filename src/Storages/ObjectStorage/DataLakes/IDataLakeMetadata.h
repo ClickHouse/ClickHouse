@@ -123,8 +123,9 @@ public:
     /// Whether current metadata object is updateable (instead of recreation from scratch)
     /// to the latest version of table state in data lake.
     [[nodiscard]] virtual bool supportsUpdate() const { return false; }
-    /// Update metadata to the latest version.
-    virtual void update(const ContextPtr &) { }
+    /// Update metadata to the latest version. Returns false if the table was replaced by another one, so
+    /// the metadata object cannot be updated and must be created anew.
+    virtual bool update(const ContextPtr &) { return true; }
 
     virtual void setExplicitMetadataFilePath(const String & /*path*/) { }
 
