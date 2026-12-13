@@ -1667,6 +1667,11 @@ NO_INLINE bool QueryAnalyzer::isResolvedIntoOneNode(const QueryTreeNodePtr & exp
     {
         for (auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
         {
+            /// An argument of the lambda of the scope hides the aliases of the outer scopes.
+            if (const auto * scope_lambda = alias_scope->scope_node->as<LambdaNode>();
+                scope_lambda && std::ranges::contains(scope_lambda->getArguments().getNames(), name))
+                return nullptr;
+
             const auto & aliases = alias_scope->aliases.getAliasMap(lookup_context);
             if (auto it = aliases.find(name); it != aliases.end())
                 return it->second.get();
@@ -1687,12 +1692,13 @@ NO_INLINE bool QueryAnalyzer::isResolvedIntoOneNode(const QueryTreeNodePtr & exp
             if (!isLambdaCall(*function, scope))
                 return true;
 
-            /** A SQL user defined function is not followed. An alias of a lambda is followed to the lambda:
+            /** An alias of a lambda is followed to the lambda:
               *
               * WITH (x -> x) AS g, g AS h, ((x, y) -> sum(x) + y) AS f SELECT f(untuple((h(number), toUInt64(if(isNullable(number), '1', 'invalid')))))
               * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
               */
-            const auto * lambda = find_alias(function->getFunctionName(), IdentifierLookupContext::FUNCTION);
+            const auto & function_name = function->getFunctionName();
+            const auto * lambda = find_alias(function_name, IdentifierLookupContext::FUNCTION);
             while (lambda && followed_nodes < max_followed_nodes)
             {
                 const auto * lambda_identifier = lambda->as<IdentifierNode>();
@@ -1701,6 +1707,17 @@ NO_INLINE bool QueryAnalyzer::isResolvedIntoOneNode(const QueryTreeNodePtr & exp
                 lambda = find_alias(lambda_identifier->getIdentifier().getFullName(), IdentifierLookupContext::FUNCTION);
                 ++followed_nodes;
             }
+
+            /** A SQL user defined function is followed to its lambda, if there is no lambda with this name in the scope,
+              * the same as `resolveFunction` does:
+              *
+              * CREATE FUNCTION g AS x -> x;
+              * WITH ((x, y) -> sum(x) + y) AS f SELECT f(untuple((g(number), toUInt64(if(isNullable(number), '1', 'invalid')))))
+              * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+              */
+            if (!lambda && !tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier)
+                lambda = tryGetLambdaFromUserDefinedSQLFunctions(UserDefinedSQLFunctionFactory::instance().tryGet(function_name), scope.context).get();
+
             const auto * lambda_node = lambda ? lambda->as<LambdaNode>() : nullptr;
             if (!lambda_node)
                 return false;

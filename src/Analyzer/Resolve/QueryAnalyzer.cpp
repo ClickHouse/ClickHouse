@@ -3445,7 +3445,19 @@ QueryTreeNodePtr QueryAnalyzer::tryGetTransformerOfNeededNode(
         if (argument_name == "untuple" || argument_name == "tuple")
             return transformer;
 
-    auto element = tryGetUntupledElementAsWritten(lambda.getExpression(), node_to_resolve->node, node_to_resolve->nodes_count, scope);
+    /** The body is checked in a scope with the aliases of the lambda: an alias of the body can be a lambda
+      * with the name of a function, which is called instead of the function:
+      *
+      * WITH ((x, y) -> sum(x)) AS f SELECT f(* APPLY (n -> untuple(tuple(n, arrayMap(((a, b) -> arrayZip([a + 10], [b + 20])[1]) AS tuple,
+      * [n], [n])[1].1)), 'p_')) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      */
+    auto lambda_to_check = apply_transformer->getExpressionNode()->clone();
+    auto & lambda_scope = createIdentifierResolveScope(lambda_to_check, /*parent_scope=*/&scope);
+    QueryExpressionsAliasVisitor visitor(lambda_scope.aliases, lambda_scope.context);
+    visitor.visit(lambda_to_check->as<LambdaNode &>().getExpression());
+
+    auto element = tryGetUntupledElementAsWritten(
+        lambda_to_check->as<LambdaNode &>().getExpression(), node_to_resolve->node, node_to_resolve->nodes_count, lambda_scope);
     if (!element)
         return transformer;
 
