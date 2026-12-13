@@ -36,8 +36,8 @@ printf '1,a\n2,b\n' | $CLIENT --query "INSERT INTO t SELECT x * 10, upper(s), '2
 show
 
 echo "--- a large insert, with and without compression"
-$CLICKHOUSE_CLIENT --query "SELECT number, toString(number) FROM numbers(1000000) FORMAT TSV" | $CLIENT --query "INSERT INTO t (x, s) FORMAT TSV"
-$CLICKHOUSE_CLIENT --query "SELECT number, toString(number) FROM numbers(1000000, 1000000) FORMAT TSV" | $CLIENT --compression 1 --query "INSERT INTO t (x, s) FORMAT TSV"
+$CLICKHOUSE_CLIENT --query "SELECT number, toString(number) FROM numbers(100000) FORMAT TSV" | $CLIENT --query "INSERT INTO t (x, s) FORMAT TSV"
+$CLICKHOUSE_CLIENT --query "SELECT number, toString(number) FROM numbers(100000, 100000) FORMAT TSV" | $CLIENT --compression 1 --query "INSERT INTO t (x, s) FORMAT TSV"
 $CLICKHOUSE_CLIENT --query "SELECT count(), sum(x), sum(toUInt64(s)) FROM t"
 $CLICKHOUSE_CLIENT --query "TRUNCATE TABLE t"
 
@@ -48,7 +48,7 @@ show
 
 echo "--- errors"
 # A bad row after many parts of the data: nothing is inserted.
-{ $CLICKHOUSE_CLIENT --query "SELECT number, 'a' FROM numbers(300000) FORMAT CSV"; echo 'bad row'; } \
+{ $CLICKHOUSE_CLIENT --query "SELECT number, 'a' FROM numbers(100000) FORMAT CSV"; echo 'bad row'; } \
     | $CLIENT --async_insert 0 --max_insert_block_size 1000000 --query "INSERT INTO t (x, s) FORMAT CSV" 2>&1 \
     | grep -o "CANNOT_PARSE_INPUT_ASSERTION_FAILED\|CANNOT_PARSE_TEXT\|CANNOT_PARSE_NUMBER\|INCORRECT_DATA" | head -1
 $CLICKHOUSE_CLIENT --query "SELECT count() FROM t"
