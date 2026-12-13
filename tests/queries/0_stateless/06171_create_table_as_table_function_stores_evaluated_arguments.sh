@@ -4,7 +4,8 @@
 # the query. The definition is parsed again when the table is attached, with full access and with nobody's
 # grants to check. So it has to keep the values, not the expressions: an expression can give another value
 # there, e.g. a `file://` URL, which makes a `File` table that the user was never allowed.
-# `06173_create_table_as_table_function_stores_evaluated_arguments_on_cluster` is about the hosts of `ON CLUSTER`.
+# `06173_create_table_as_table_function_stores_evaluated_arguments_on_cluster` is about the hosts of `ON CLUSTER`,
+# `06186_create_table_as_table_function_with_named_collection_stores_evaluated_arguments` about a named collection.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -15,23 +16,19 @@ data_file="${CLICKHOUSE_USER_FILES_UNIQUE}/data.csv"
 echo "canary" > "${data_file}"
 
 user="u_${CLICKHOUSE_DATABASE}"
-collection="nc_${CLICKHOUSE_DATABASE}"
 
 function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${user}"
-    $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${collection}"
     rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
 }
 trap cleanup EXIT
 
 # The user may use the URL source and nothing else.
 $CLICKHOUSE_CLIENT -q "
-    CREATE NAMED COLLECTION ${collection} AS url = 'http://127.0.0.1:1/', format = 'CSV', structure = 'x String';
     CREATE USER ${user} IDENTIFIED WITH no_password;
     GRANT CREATE TABLE, SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${user};
     GRANT READ, WRITE ON URL TO ${user};
-    GRANT NAMED COLLECTION, SHOW NAMED COLLECTIONS SECRETS ON ${collection} TO ${user};
 "
 
 # For the user the expression is an HTTP URL, for anybody else it is the file.
@@ -65,11 +62,5 @@ describe with_headers
 reattach with_headers
 describe with_headers
 
-echo "--- and an argument given by name"
-$CLICKHOUSE_CLIENT --user "${user}" -q "CREATE TABLE named AS url(${collection}, url = ${url})"
-describe named
-reattach named
-describe named
-
 echo "--- the tables read what the user may read"
-$CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM attached UNION ALL SELECT * FROM with_headers UNION ALL SELECT * FROM named"
+$CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM attached UNION ALL SELECT * FROM with_headers"
