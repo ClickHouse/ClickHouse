@@ -23,3 +23,11 @@ s	String
 x	UInt8
 s	String
 0
+-- some of the columns, in another order, from a Native file written without rows
+0	0	0
+0	0	0
+-- a File(Native) table with an empty INSERT between two others
+10	1
+30	3
+x
+z

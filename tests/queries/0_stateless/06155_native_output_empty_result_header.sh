@@ -49,4 +49,19 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION file('$file', 'Native', 'x UI
 ${CLICKHOUSE_CLIENT} --query "DESCRIBE file('$file') SETTINGS describe_compact_output = 1"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM file('$file')"
 
+echo "-- some of the columns, in another order, from a Native file written without rows"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION file('$file', 'Native', 'a UInt8, b String, c UInt16') SELECT 1, 'x', 2 WHERE 0 SETTINGS engine_file_truncate_on_insert = 1"
+${CLICKHOUSE_CLIENT} --query "SELECT count(), any(c), any(a) FROM file('$file')"
+${CLICKHOUSE_CLIENT} --query "SELECT count(), any(d), any(c) FROM file('$file', 'Native', 'a UInt8, b String, c UInt16, d UInt8')"
+
+echo "-- a File(Native) table with an empty INSERT between two others"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS native_empty_insert"
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE native_empty_insert (a UInt8, b String, c UInt16) ENGINE = File(Native)"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO native_empty_insert VALUES (1, 'x', 10)"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO native_empty_insert SELECT 2, 'y', 20 WHERE 0"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO native_empty_insert VALUES (3, 'z', 30)"
+${CLICKHOUSE_CLIENT} --query "SELECT c, a FROM native_empty_insert ORDER BY a"
+${CLICKHOUSE_CLIENT} --query "SELECT b FROM native_empty_insert ORDER BY b"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE native_empty_insert"
+
 rm -f "$out"
