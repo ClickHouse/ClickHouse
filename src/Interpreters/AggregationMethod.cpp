@@ -154,8 +154,7 @@ template <typename TData>
 void AggregationMethodSingleLowCardinalityDictionaryIndex<TData>::insertKeyIntoColumns(
     const Key & key,
     std::vector<IColumn *> & key_columns_low_cardinality,
-    const Sizes &,
-    const IColumn::SerializationSettings *) const
+    const Sizes &) const
 {
     if (!dictionary)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Single-dictionary aggregation method has no dictionary");

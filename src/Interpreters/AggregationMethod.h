@@ -397,8 +397,7 @@ struct AggregationMethodSingleLowCardinalityDictionaryIndex
     void insertKeyIntoColumns(
         const Key & key,
         std::vector<IColumn *> & key_columns_low_cardinality,
-        const Sizes & key_sizes,
-        const IColumn::SerializationSettings * settings) const;
+        const Sizes & key_sizes) const;
 };
 
 /// For the case where all keys are of fixed length, and they fit in N (for example, 128) bits.
