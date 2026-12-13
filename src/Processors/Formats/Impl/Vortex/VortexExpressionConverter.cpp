@@ -33,6 +33,13 @@ namespace
 /// a scan that prunes nothing costs more than the reapplied filter alone.
 constexpr size_t MAX_PUSHED_DOWN_SET_SIZE = 2048;
 
+/// Vortex looks up integers, floating-point numbers and strings in a set of their own, but compares
+/// the values of the other types (dates, timestamps, `Bool`) with a generic comparator, which is
+/// slower than the reapplied filter alone. Their `IN` set becomes a chain of equalities instead, and
+/// each element costs a comparison of every row of every zone that is not pruned: a larger set costs
+/// more than the pushdown saves.
+constexpr size_t MAX_PUSHED_DOWN_EQUALITY_CHAIN_SIZE = 64;
+
 /// The scale a `DateTime64` header must have for its ticks to be the file's ticks. A coarser or
 /// finer scale would make the decoder rescale the values, and a comparison on the raw ticks would
 /// then mean something else.
@@ -853,8 +860,10 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
     auto built_set = future_set->get();
     if (!built_set)
         return nullptr;
+    const FileType file_type = fileType(column->field->type);
+    const bool use_list = file_type != FileType::Date32 && file_type != FileType::Timestamp && file_type != FileType::Bool;
     const size_t set_size = built_set->getTotalRowCount();
-    if (set_size == 0 || set_size > MAX_PUSHED_DOWN_SET_SIZE)
+    if (set_size == 0 || set_size > (use_list ? MAX_PUSHED_DOWN_SET_SIZE : MAX_PUSHED_DOWN_EQUALITY_CHAIN_SIZE))
         return nullptr;
 
     auto prepared_set = future_set->buildOrderedSetInplace(node.getContext());
@@ -895,6 +904,7 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
         literals.push_back(std::move(literal));
     };
     bool has_float_zero = false;
+    VortexExpressionPtr result;
     for (size_t i = 0, elements_size = elements.size(); i < elements_size; ++i)
     {
         const Field element = elements[i];
@@ -906,6 +916,14 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
         auto literal = makeLiteral(column->field->type, column->cmp_type, element, set_types.front(), &literal_is_float_zero);
         if (!literal)
             return nullptr;
+        if (!use_list)
+        {
+            auto equals = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get());
+            if (!equals)
+                return nullptr;
+            result = result ? buildVortexExpression(vortex_ffi_expr_or, result.get(), equals.get()) : std::move(equals);
+            continue;
+        }
         if (!literal_is_float_zero)
         {
             add_to_list(std::move(literal));
@@ -926,8 +944,9 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
         add_to_list(std::move(literal));
         add_to_list(std::move(negative_zero));
     }
-    VortexExpressionPtr result = buildVortexExpression(
-        vortex_ffi_expr_list_contains, column->expr.get(), elements_of_list.data(), elements_of_list.size());
+    if (use_list)
+        result = buildVortexExpression(
+            vortex_ffi_expr_list_contains, column->expr.get(), elements_of_list.data(), elements_of_list.size());
     if (!result)
         return nullptr;
     if (negated)
