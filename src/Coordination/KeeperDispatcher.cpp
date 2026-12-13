@@ -508,6 +508,15 @@ bool KeeperDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr & requ
         return dispatcher->putRequest(request, session_id, use_xid_64);
 }
 
+PutRequestResult KeeperDispatcher::tryPutRequest(
+    const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry)
+{
+    if (dispatcher_old)
+        return dispatcher_old->putRequest(request, session_id, use_xid_64) ? PutRequestResult::Queued : PutRequestResult::ShuttingDown;
+    else
+        return dispatcher->tryPutRequest(request, session_id, use_xid_64, is_retry);
+}
+
 void KeeperDispatcher::forceRecovery()
 {
     server->forceRecovery();
