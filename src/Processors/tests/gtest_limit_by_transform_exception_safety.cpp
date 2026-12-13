@@ -35,8 +35,8 @@ void runTransform(ISimpleTransform & transform, Chunk & chunk)
 SharedHeader makeHeader()
 {
     Block header{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "value"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "value"),
     };
     return std::make_shared<const Block>(std::move(header));
 }

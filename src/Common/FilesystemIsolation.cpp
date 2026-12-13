@@ -907,6 +907,27 @@ DynamicEntries getDynamicEntries(const std::string & path)
     return entries;
 }
 
+/// Whether the file is an ELF file of the class, the byte order and the architecture of the server. The dynamic loader
+/// skips a library that is not, such as a 32-bit one in `/lib/i386-linux-gnu`, and looks in the next directory.
+bool isLibraryForThisArchitecture(const std::string & path)
+{
+    ElfW(Ehdr) header{};
+    std::ifstream in(path, std::ios::binary);
+    if (!in.read(reinterpret_cast<char *>(&header), sizeof(header)) || memcmp(header.e_ident, ELFMAG, SELFMAG) != 0)
+        return false;
+
+    static const ElfW(Ehdr) server_header = []
+    {
+        ElfW(Ehdr) result{};
+        std::ifstream executable("/proc/self/exe", std::ios::binary);
+        executable.read(reinterpret_cast<char *>(&result), sizeof(result));
+        return result;
+    }();
+    return header.e_ident[EI_CLASS] == server_header.e_ident[EI_CLASS]
+        && header.e_ident[EI_DATA] == server_header.e_ident[EI_DATA]
+        && header.e_machine == server_header.e_machine;
+}
+
 /// The directories where the dynamic loader finds the shared libraries: the directories of the mapped libraries,
 /// such as the one of the C library, the directories of `/etc/ld.so.conf`, from which `ldconfig` builds
 /// `/etc/ld.so.cache`, and the default directories.
@@ -1012,7 +1033,7 @@ std::vector<std::string> findLibraries(
         for (const auto & path : candidates)
         {
             std::error_code error;
-            if (!fs::exists(path, error))
+            if (!fs::exists(path, error) || !isLibraryForThisArchitecture(path))
                 continue;
             if (!seen.insert(path).second)
                 break;

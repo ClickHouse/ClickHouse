@@ -369,8 +369,8 @@ VirtualColumnsDescription StorageElasticsearch::createVirtuals()
 {
     VirtualColumnsDescription virtual_columns;
 
-    virtual_columns.addEphemeral("_id", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    virtual_columns.addEphemeral("_index", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    virtual_columns.addEphemeral("_id", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    virtual_columns.addEphemeral("_index", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     return virtual_columns;
 }
@@ -379,7 +379,7 @@ ColumnsDescription StorageElasticsearch::getDefaultColumns()
 {
     NamesAndTypesList names_and_types;
 
-    names_and_types.emplace_back("document", std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
+    names_and_types.emplace_back("document", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
     return ColumnsDescription(std::move(names_and_types));
 }
 
@@ -425,6 +425,7 @@ void registerStorageElasticsearch(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::ELASTICSEARCH,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = ElasticsearchSettings::hasBuiltin,
         },
         Documentation{
