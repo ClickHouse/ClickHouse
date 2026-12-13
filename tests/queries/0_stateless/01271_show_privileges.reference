@@ -226,6 +226,7 @@ SYSTEM RESET FILELOG	['RESET FILELOG']	TABLE	SYSTEM	0
 SYSTEM	[]	\N	ALL	0
 dictGet	['dictHas','dictGetHierarchy','dictGetRoot','dictGetChildren','dictGetDescendants','dictIsIn']	DICTIONARY	ALL	0
 displaySecretsInShowAndSelect	[]	GLOBAL	ALL	0
+INHERIT TABLE SECRETS	[]	TABLE	ALL	0
 addressToLine	[]	GLOBAL	INTROSPECTION	0
 addressToLineWithInlines	[]	GLOBAL	INTROSPECTION	0
 addressToSymbol	[]	GLOBAL	INTROSPECTION	0
