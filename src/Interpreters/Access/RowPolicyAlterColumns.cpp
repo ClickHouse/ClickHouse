@@ -17,6 +17,7 @@
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -77,6 +78,13 @@ bool hasQuery(const IAST & ast)
     if (ast.as<ASTSubquery>())
         return false;
     return ast.as<ASTSelectWithUnionQuery>() || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasQuery(*child); });
+}
+
+/// only a string, an identifier or an expression can name a table
+bool isNumber(const ASTPtr & ast)
+{
+    const auto * literal = ast->as<ASTLiteral>();
+    return literal && isInt64OrUInt64FieldType(literal->value.getType());
 }
 
 /// the CTEs a `SELECT` level sees, by name, and if each reads a checked table, `c AS (SELECT ... FROM t)`
@@ -142,9 +150,9 @@ struct FilterNames
     {
         if (const auto * table = ast.as<ASTTableIdentifier>())
             return reads(*table, ctes);
-        /// loop(db, 't') can name any table, a function over a query is decided by the query
+        /// loop(db, 't') can name any table, numbers(1) none, a function over a query is decided by the query
         if (const auto * function = ast.as<ASTFunction>(); function && function->getKind() == ASTFunction::Kind::TABLE_FUNCTION && !hasQuery(*function))
-            return true;
+            return function->arguments && !std::ranges::all_of(function->arguments->children, isNumber);
         auto children_read = [&](const Ctes & level, bool from)
         {
             return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return (from || !child->as<ASTSubquery>()) && readsCheckedTable(*child, level); });
