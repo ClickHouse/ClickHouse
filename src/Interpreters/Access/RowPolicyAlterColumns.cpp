@@ -27,6 +27,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageProxy.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 #include <algorithm>
 #include <tuple>
@@ -194,6 +195,13 @@ struct FilterNames
                         for (const auto & checked : tables)
                             if (reading && binds(*table, checked))
                                 level.push_back(checked.database_name + "." + checked.table_name + ".");
+                    }
+                    /// a parameterized view binds its name like a table
+                    else if (const auto * view = node->as<ASTFunction>(); view && !TableFunctionFactory::instance().isTableFunctionName(view->name))
+                    {
+                        bindings.push_back(view->name.substr(view->name.rfind('.') + 1));
+                        if (reading && view->name.contains('.'))
+                            level.push_back(view->name + ".");
                     }
                     for (const auto & name : bindings)
                         if (bound.insert(name).second && reading)
