@@ -23,6 +23,9 @@ void checkSchemaTree(const parq::FileMetaData & file_metadata);
 /// Whether the schema has a primitive column with this path, the names of its elements joined with '.'.
 bool schemaHasLeaf(const parq::FileMetaData & file_metadata, std::string_view path);
 
+/// The index in `FileMetaData::schema` of the first element, a primitive column or a group, with this path.
+std::optional<size_t> findSchemaElement(const parq::FileMetaData & file_metadata, std::string_view path);
+
 /// Converting parquet schema to clickhouse schema + information for decoding.
 /// Used both for schema inference and for reading.
 struct SchemaConverter
@@ -59,6 +62,9 @@ struct SchemaConverter
     /// The key is the parquet column name, without ColumnMapper.
     UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
 
+    /// Indexed like `file_metadata.schema`: the field ids an Iceberg name mapping assigns; empty without a mapping.
+    VectorWithMemoryTracking<std::optional<Int64>> name_mapped_field_ids;
+
     /// If precomputed_geo_columns has a value it is used directly (including the empty-map case)
     /// and the constructor skips parsing the "geo" key-value metadata. This ensures that a
     /// failed parse caught by the caller (which leaves an empty map) does not cause
@@ -69,6 +75,11 @@ struct SchemaConverter
 
     void prepareForReading();
     NamesAndTypesList inferSchema();
+
+    /// Fills `name_mapped_field_ids`; called by `prepareForReading`, or before it by a caller that needs the field ids.
+    void assignFieldIdsFromNameMapping();
+    /// The field id of the element in the file, or the one the name mapping assigns to it.
+    [[nodiscard]] std::optional<Int64> getFieldId(const parq::SchemaElement & element) const;
 
 private:
     /// If we interpret the parquet schema tree in a straightforward way, ignoring List/Map type
@@ -201,9 +212,9 @@ private:
         /// The path of the field in the ColumnMapper (`m.key`, `m.value`, `l.element`) and its field id.
         String field;
         Int64 field_id = 0;
-        /// The field in its place.
+        /// The field in its place and its field id in the file or in the name mapping.
         String name_in_file;
-        Int64 field_id_in_file = 0;
+        std::optional<Int64> field_id_in_file;
         /// The column of the map or list, for exception messages.
         String column_name;
         bool required = false;
@@ -227,6 +238,10 @@ private:
     VectorWithMemoryTracking<AbsentListElement> absent_list_elements;
 
     void checkHasColumns();
+
+    /// Adds the field id of `element` to the ids of its level; an element without one leaves the ids unknown, unless the
+    /// name mapping is used: then the element is not in the table.
+    void addFieldIdOfLevel(const parq::SchemaElement & element, std::optional<UnorderedSetWithMemoryTracking<Int64>> & level_field_ids) const;
 
     void processSubtree(TraversalNode & node);
 
@@ -285,6 +300,8 @@ private:
     /// column names with dots (e.g. `integer.col` in Iceberg).
     std::string_view useColumnMapperIfNeeded(
         const parq::SchemaElement & element, const String & current_path, bool & out_not_in_schema) const;
+    /// `subnode` is the element of a list, at `schema_idx`.
+    void setListElementColumnMapperPath(TraversalNode & subnode) const;
 
     /// Whether a requested name matches the name of `element` case-insensitively: not if the column mapper names the element by its
     /// field id, because names that differ only by case are different fields in the data lake schema.
