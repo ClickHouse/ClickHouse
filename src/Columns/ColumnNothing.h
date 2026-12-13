@@ -27,7 +27,7 @@ public:
 
     bool structureEquals(const IColumn & rhs) const override
     {
-        return typeidEquals(typeid(rhs), typeid(ColumnNothing));
+        return typeid(rhs) == typeid(ColumnNothing);
     }
 };
 

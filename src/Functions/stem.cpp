@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <optional>
 #include <string_view>
 
 #include <Columns/ColumnArray.h>
@@ -35,6 +34,21 @@ namespace ErrorCodes
 
 namespace
 {
+
+bool isValidStemWordType(const IDataType & type)
+{
+    if (isStringOrFixedString(type))
+        return true;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+    {
+        const IDataType & nested = *array_type->getNestedType();
+        if (isStringOrFixedString(nested))
+            return true;
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&nested))
+            return isStringOrFixedString(*nullable_type->getNestedType());
+    }
+    return false;
+}
 
 /// Snowball keeps the length, the capacity and all offsets of a word as `int`, without overflow checks:
 /// it takes the input length as `int`, adds a small constant to it when it allocates its buffer,
@@ -102,7 +116,7 @@ public:
     /// Rows where null_map[i] != 0 are skipped and emitted as empty strings.
     /// For FixedString, getDataAt returns the value with null-byte padding; trimRight removes it.
     /// For String, trailing zero bytes are valid data and must not be trimmed.
-    MutableColumnPtr stemColumn(const IColumn & col, size_t input_rows_count, std::optional<NullMapView> null_map = std::nullopt)
+    MutableColumnPtr stemColumn(const IColumn & col, size_t input_rows_count, const NullMap * null_map = nullptr)
     {
         /// upper_bound is only an initial estimate: some stemmers lengthen a word (e.g. Turkish maps
         /// the ASCII 'i' to the 2-byte 'ı'), so the loop grows res_data when the output overflows it.
@@ -160,21 +174,39 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionStem>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 2; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return
-            "(StringOrFixedString, const String) -> String"
-            " OR (Array(StringOrFixedString), const String) -> Array(String)"
-            " OR (Array(Nullable(StringOrFixedString)), const String) -> Array(Nullable(String))";
+        FunctionArgumentDescriptors args{
+            {"word", &isValidStemWordType, nullptr, "String, FixedString, Array(String), Array(FixedString), Array(Nullable(String)), or Array(Nullable(FixedString))"},
+            {"language", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"},
+        };
+        validateFunctionArguments(*this, arguments, args);
+
+        const IDataType & arg0 = *arguments[0].type;
+
+        if (isStringOrFixedString(arg0))
+            return std::make_shared<DataTypeString>();
+
+        const auto & array_type = assert_cast<const DataTypeArray &>(arg0);
+        const IDataType & nested = *array_type.getNestedType();
+
+        if (isStringOrFixedString(nested))
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+
+        /// Array(Nullable(String/FixedString))
+        const auto & nullable_type = assert_cast<const DataTypeNullable &>(nested);
+        chassert(isStringOrFixedString(*nullable_type.getNestedType()));
+        return std::make_shared<DataTypeArray>(
+            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnConst * language_col = checkAndGetColumn<ColumnConst>(arguments[1].column.get());
         chassert(language_col);
@@ -196,7 +228,7 @@ public:
         if (const auto * nullable_nested = checkAndGetColumn<ColumnNullable>(&array_data))
         {
             auto stemmed_inner = stemmer.stemColumn(
-                nullable_nested->getNestedColumn(), nested_rows, nullable_nested->getNullMapData());
+                nullable_nested->getNestedColumn(), nested_rows, &nullable_nested->getNullMapData());
             stemmed = ColumnNullable::create(std::move(stemmed_inner), nullable_nested->getNullMapColumn().clone());
         }
         else
