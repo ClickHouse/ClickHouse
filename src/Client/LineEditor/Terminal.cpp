@@ -4,6 +4,7 @@
 #include <Client/LineEditor/Unicode.h>
 #include <Common/ErrnoException.h>
 #include <Common/UTF8Helpers.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <fmt/format.h>
 
@@ -46,7 +47,7 @@ namespace
 /// The terminals that do not understand the control sequences.
 bool isUnsupportedTerminal()
 {
-    const char * term = std::getenv("TERM"); // NOLINT(concurrency-mt-unsafe)
+    const char * term = clickhouseGetEnv("TERM");
     if (!term)
         return false;
     for (const char * unsupported : {"dumb", "cons25", "emacs"})
