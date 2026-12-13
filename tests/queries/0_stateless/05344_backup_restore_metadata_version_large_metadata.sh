@@ -15,16 +15,17 @@ $CLICKHOUSE_CLIENT -q "CREATE TABLE t (id UInt64) ENGINE = ReplicatedMergeTree('
 $CLICKHOUSE_CLIENT -q "INSERT INTO t SELECT number FROM numbers(10)"
 
 alters=""
-for i in {1..49}; do
+for i in {1..11}; do
     alters+="ALTER TABLE t ADD COLUMN c$i UInt8; "
 done
 $CLICKHOUSE_CLIENT -q "$alters"
 
-# A constraint of about 240 KB, which is stored in the `metadata` znode. Only the last ALTER adds it, because ALTERs of
-# a table with a large `metadata` are slow, while RESTORE repeats the current value for every version anyway. Fifty
-# versions of it in one transaction exceed `max_request_size` of Keeper in tests (10 MB). The query is too long to be
-# passed as an argument.
-$CLICKHOUSE_CLIENT -q "SELECT concat('ALTER TABLE t ADD CONSTRAINT c CHECK length(''', repeat('a', 240000), ''') > 0') FORMAT TSVRaw" | $CLICKHOUSE_CLIENT
+# A constraint of about 950 KB, which is stored in the `metadata` znode. Only the last ALTER adds it, because ALTERs of
+# a table with a large `metadata` are slow, while RESTORE repeats the current value for every version anyway. Twelve
+# versions of it in one transaction exceed `max_request_size` of Keeper in tests (10 MB). Few versions with a large
+# value keep the test fast: each ALTER and each transaction of RESTORE waits for the replication queue. The query is
+# too long to be passed as an argument, and longer than the default `max_query_size`.
+$CLICKHOUSE_CLIENT -q "SELECT concat('ALTER TABLE t ADD CONSTRAINT c CHECK length(''', repeat('a', 950000), ''') > 0') FORMAT TSVRaw" | $CLICKHOUSE_CLIENT --max_query_size 2000000
 $CLICKHOUSE_CLIENT -q "SELECT metadata_version FROM system.tables WHERE database = currentDatabase() AND name = 't'"
 
 $CLICKHOUSE_CLIENT -q "BACKUP TABLE t TO Disk('backups', '$BACKUP_NAME') FORMAT Null"
