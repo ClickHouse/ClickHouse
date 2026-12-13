@@ -873,7 +873,7 @@ static void registerStorageHDFS(StorageFactory & factory)
         auto configuration = std::make_shared<StorageHDFSConfiguration>();
         return createStorageObjectStorage(args, configuration);
     },
-    SecretArgumentsSpec{},
+    hdfsSecretArguments(),
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
@@ -1795,7 +1795,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             auto configuration = std::make_shared<StorageHDFSIcebergConfiguration>(storage_settings);
             return createStorageObjectStorage(args, configuration);
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
+        DataLake::withSecretSettings(hdfsSecretArguments()),
         {
             .supports_settings = true,
             .supports_sort_order = true,
@@ -2252,10 +2252,10 @@ The `Paimon` table engine auto-detects the storage backend from the `disk` setti
 |DOUBLE     |Float64      |
 |STRING,VARCHAR,BYTES,VARBINARY     |String      |
 |DATE     |Date32      |
-|TIME(p),TIME     |Time('UTC')      |
-|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64      |
-|TIMESTAMP(p)     |DateTime64('UTC')      |
-|CHAR     |FixedString(1)      |
+|TIME(p),TIME     |Int64      |
+|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
+|TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
+|CHAR(n)     |FixedString(n)      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |
@@ -2395,7 +2395,7 @@ Data types supported in Paimon partition keys:
             expandPaimonKeeperMacrosIfNeeded(args, storage_settings);
             return createStorageObjectStorage(args, configuration);
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
+        DataLake::withSecretSettings(hdfsSecretArguments()),
         {
             .supports_settings = true,
             .supports_schema_inference = true,

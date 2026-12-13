@@ -226,8 +226,8 @@ public:
                 getName(),
                 arguments[1]->getName());
 
-        return std::make_shared<DataTypeTuple>(
-            DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()});
+        return make_intrusive<DataTypeTuple>(
+            DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()});
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

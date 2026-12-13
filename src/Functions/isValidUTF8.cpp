@@ -109,10 +109,10 @@ Checks if the set of bytes constitutes valid UTF-8-encoded text.
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",
-        R"(SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid)",
+        R"(SELECT isValidUTF8('\xc3\xb1') AS valid, isValidUTF8('\xc3\x28') AS invalid)",
         R"(
 ┌─valid─┬─invalid─┐
-│     1 │       1 │
+│     1 │       0 │
 └───────┴─────────┘
         )"
     }

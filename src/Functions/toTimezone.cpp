@@ -124,10 +124,10 @@ public:
         String time_zone_name = extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, allow_nonconst_timezone_arguments);
 
         if (which_type.isDateTime())
-            return std::make_shared<DataTypeDateTime>(time_zone_name);
+            return make_intrusive<DataTypeDateTime>(time_zone_name);
 
         const auto * date_time64 = assert_cast<const DataTypeDateTime64 *>(arguments[0].type.get());
-        return std::make_shared<DataTypeDateTime64>(date_time64->getScale(), time_zone_name);
+        return make_intrusive<DataTypeDateTime64>(date_time64->getScale(), time_zone_name);
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
