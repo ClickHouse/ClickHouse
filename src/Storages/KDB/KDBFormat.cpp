@@ -184,7 +184,13 @@ ColumnFileInfo readColumnFileInfo(FileReader & file)
         throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is too short for a kdb+ file", path);
 
     ColumnFileInfo info;
-    std::string_view head = file.viewUpTo(0, file_header_size);
+
+    /// The header is read by itself, and not as a part of a page of the file (`view`): every thread of a query opens
+    /// the files of the columns that it reads, and the values of most columns are then read right to their place.
+    char head_buffer[file_header_size];
+    size_t head_size = std::min<UInt64>(size, file_header_size);
+    file.read(0, head_buffer, head_size);
+    std::string_view head(head_buffer, head_size);
     UInt8 first = static_cast<UInt8>(head[0]);
     UInt8 second = static_cast<UInt8>(head[1]);
 
@@ -229,10 +235,13 @@ ColumnFileInfo readColumnFileInfo(FileReader & file)
         if (size < file_page_size)
             throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is too short for a kdb+ file", path);
 
-        std::string_view name_area(file.view(file_header_size, 256), 256);
+        char page[file_page_size];
+        file.read(0, page, file_page_size);
+
+        std::string_view name_area(page + file_header_size, 256);
         String name(name_area.substr(0, name_area.find('\0')));
 
-        const char * description = file.view(file_page_description_offset, 16);
+        const char * description = page + file_page_description_offset;
         UInt8 flag = static_cast<UInt8>(description[1]);
         UInt8 type = static_cast<UInt8>(description[2]);
 
@@ -280,7 +289,9 @@ ColumnFileInfo readColumnFileInfo(FileReader & file)
         info.attribute = static_cast<UInt8>(head[11]);
         info.attribute_offset = 11;
         info.count_offset = file_header_size;
-        info.header_count = unalignedLoadLittleEndian<UInt64>(file.view(file_header_size, 8));
+        char count_buffer[8];
+        file.read(file_header_size, count_buffer, sizeof(count_buffer));
+        info.header_count = unalignedLoadLittleEndian<UInt64>(count_buffer);
         info.data_offset = file_header_size + 8;
         info.rows = countRows(file, info);
         return info;

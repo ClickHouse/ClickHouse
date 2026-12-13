@@ -52,6 +52,12 @@ public:
     /// The same, with the size of the level below at the end of the array told by the caller.
     void finishArray(size_t level, UInt64 size_below);
 
+    /// Makes room for the bytes of the strings that are going to be appended, if the values are strings.
+    /// Otherwise the bytes of a column are moved to a larger place again and again while its rows are appended.
+    void reserveStringBytes(size_t bytes);
+    /// How many bytes the strings that were appended take.
+    [[nodiscard]] size_t getStringBytes() const;
+
     /// Returns what is built and starts from scratch.
     ColumnPtr finish();
 
@@ -147,6 +153,9 @@ private:
     ColumnPtr serialized_column;
 
     PODArray<char> buffer;
+
+    /// How many bytes per row the strings of the rows that were read last took. The next rows take about as many.
+    double string_bytes_per_row = 0;
 };
 
 

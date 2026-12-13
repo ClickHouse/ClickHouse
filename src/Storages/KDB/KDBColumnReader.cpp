@@ -274,6 +274,18 @@ void ColumnBuilder::finishArray(size_t level, UInt64 size_below)
     offsets[level]->getData().push_back(size_below);
 }
 
+void ColumnBuilder::reserveStringBytes(size_t bytes)
+{
+    if (auto * strings = typeid_cast<ColumnString *>(values.get()))
+        strings->getChars().reserve(bytes);
+}
+
+size_t ColumnBuilder::getStringBytes() const
+{
+    const auto * strings = typeid_cast<const ColumnString *>(values.get());
+    return strings ? strings->getChars().size() : 0;
+}
+
 ColumnPtr ColumnBuilder::finish()
 {
     ColumnPtr res = std::move(values);
@@ -375,8 +387,10 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
         case ColumnLayout::AnyMap:
         {
             companion.emplace(path + "#");
-            std::string_view head = companion->viewUpTo(0, 2);
-            if (companion->size() < file_page_size || static_cast<UInt8>(head[0]) != 0xFD || head[1] != 0x20)
+            char head[2] = {};
+            if (companion->size() >= file_page_size)
+                companion->read(0, head, sizeof(head));
+            if (static_cast<UInt8>(head[0]) != 0xFD || head[1] != 0x20)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} has an incorrect header", companion->getPath());
 
             if (fs::exists(pathFromString(path + "##")))
@@ -386,12 +400,21 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
             /// and they are read as the empty lists of that kind. An empty vector has a type, so a column of strings
             /// or of arrays of numbers is told by its first row, whatever it is, and only a column of empty lists without a type
             /// is looked through to its end. It matters: the kind is asked for by every query, and by every block of an insert.
+            /// The references of the rows are read by pieces that grow, and not by the pages of the file: the first row
+            /// tells the kind in almost every column, and every thread of a query opens the column.
             std::optional<ColumnKind> inferred;
             HashSet<UInt64> lists_without_kind;
-            for (UInt64 i = 0; i < num_rows && !inferred; ++i)
+            PODArray<UInt64> slots;
+            UInt64 piece = 8;
+            for (UInt64 row = 0; row < num_rows && !inferred;)
             {
-                UInt64 slot = unalignedLoadLittleEndian<UInt64>(file.view(info.data_offset + i * 8, 8));
-                inferred = inferArenaKind(slot, 0, lists_without_kind);
+                UInt64 count = std::min(piece, num_rows - row);
+                slots.resize(count);
+                file.read(info.data_offset + row * 8, reinterpret_cast<char *>(slots.data()), count * 8);
+                for (UInt64 i = 0; i < count && !inferred; ++i)
+                    inferred = inferArenaKind(unalignedLoadLittleEndian<UInt64>(&slots[i]), 0, lists_without_kind);
+                row += count;
+                piece = std::min<UInt64>(piece * 2, 1ULL << 15);
             }
             /// If all rows are empty lists without a type, they can be anything.
             kind = inferred ? *inferred : getKindOfEmptyLists(hint);
@@ -560,6 +583,7 @@ ColumnPtr ColumnReader::readNested(UInt64 offset, UInt64 count)
     ColumnBuilder builder(kind);
     if (kind.type == TypeCode::Char)
     {
+        builder.reserveStringBytes(values.size());
         for (size_t i = 0; i < count; ++i)
             builder.appendString({values.data() + (ends[i] - start), ends[i + 1] - ends[i]});
     }
@@ -764,8 +788,11 @@ ColumnPtr ColumnReader::readAnyMap(UInt64 offset, UInt64 count, UInt64 max_repea
         arena_budget = companion->size() + max_repeated_objects_size;
 
     ColumnBuilder builder(kind);
+    builder.reserveStringBytes(static_cast<size_t>(string_bytes_per_row * static_cast<double>(count)));
     for (size_t i = 0; i < count; ++i)
         appendArenaObject(builder, unalignedLoadLittleEndian<UInt64>(&slots[i]), 0);
+    if (count)
+        string_bytes_per_row = static_cast<double>(builder.getStringBytes()) / static_cast<double>(count);
     return builder.finish();
 }
 
