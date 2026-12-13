@@ -5225,7 +5225,12 @@ size_t ReadFromMergeTree::skipRowsForOffset(size_t offset, const SortDescription
     /// the part was written) on the blocks it reads, and a default like `rowNumberInBlock()` would give other values
     /// for the trimmed ranges. Such a default is in no step above the read, so the optimization does not see it.
     /// A pending `DROP COLUMN` or `CLEAR COLUMN` makes the reader ignore the values a part still has and compute
-    /// the default too, and so may a pending conversion of the column, so with any of them the optimization gives up.
+    /// the default too, so with either of them the optimization gives up. So does a part that stores the column in
+    /// another type than the table has: the reader converts it with the default at hand, which replaces the `NULL`s
+    /// of a `Nullable` column converted to a non-`Nullable` one, see `IMergeTreeReader::performRequiredConversions`.
+    /// The type stored in the part is checked rather than the pending mutations, because the mutations snapshot does
+    /// not list a pending conversion when the mutations are not applied on the fly, and a killed conversion leaves the
+    /// old type in the part without any mutation.
     const auto & metadata_columns = metadata->getColumns();
     if (metadata_columns.hasDefaults())
     {
@@ -5237,14 +5242,21 @@ size_t ReadFromMergeTree::skipRowsForOffset(size_t offset, const SortDescription
             const auto column = metadata_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
             if (!column)
                 continue;
-            const auto column_default = metadata_columns.getDefault(column->getNameInStorage());
+            const String name_in_storage = column->getNameInStorage();
+            const auto column_default = metadata_columns.getDefault(name_in_storage);
             if (!column_default || column_default->kind == ColumnDefaultKind::Alias)
                 continue;
             if (has_pending_column_changes)
                 return 0;
+            const auto table_column = metadata_columns.tryGetPhysical(name_in_storage);
+            if (!table_column)
+                return 0;
             for (const auto & part : result.parts_with_ranges)
-                if (!part.data_part->tryGetColumn(column->getNameInStorage()))
+            {
+                const auto part_column = part.data_part->tryGetColumn(name_in_storage);
+                if (!part_column || !part_column->type->equals(*table_column->type))
                     return 0;
+            }
         }
     }
 
