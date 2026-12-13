@@ -24,7 +24,6 @@ namespace ColumnsHashing
 struct HashMethodContextSettings
 {
     size_t max_threads{};
-    bool serialize_string_with_zero_byte = false;
 
     /// Whether software prefetching of hash-table buckets is enabled for this run.
     /// Controls the precomputed-hash prefetch path in `HashMethodSerialized<prealloc=true>`
@@ -372,7 +371,10 @@ public:
         else
         {
             auto key_holder = static_cast<Derived &>(*this).getKeyHolder(row, pool);
-            return findKeyImpl(keyHolderGetKey(key_holder), data);
+            auto result = findKeyImpl(keyHolderGetKey(key_holder), data);
+            /// A lookup inserts nothing, so a key that the holder serialized into the arena is released at once.
+            keyHolderDiscardKey(key_holder);
+            return result;
         }
     }
 

@@ -736,6 +736,12 @@ int SecureSocketImpl::readNow(NonBlockingFilterBIO& filter, void* buffer, int le
 }
 
 
+Poco::UInt64 SecureSocketImpl::bytesSentNow() const
+{
+	return _pSocket->bytesSentNow();
+}
+
+
 void SecureSocketImpl::throwHeldSendError()
 {
 	ScopedLock lock(*_mutex);
@@ -1053,6 +1059,17 @@ void SecureSocketImpl::setPeerHostName(const std::string& peerHostName)
 {
 	ScopedLock lock(*_mutex);
 	_peerHostName = peerHostName;
+}
+
+
+std::string SecureSocketImpl::getServerNameIndication() const
+{
+	ScopedLock lock(*_mutex);
+	if (!_pSSL)
+		return {};
+
+	const char * serverName = SSL_get_servername(_pSSL, TLSEXT_NAMETYPE_host_name);
+	return serverName ? std::string(serverName) : std::string();
 }
 
 

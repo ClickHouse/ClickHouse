@@ -106,13 +106,7 @@ import VectorSampleData from '/snippets/zh/_vector_sample_data.mdx';
       </Step>
 
       <Step title="转到可观测性 UI" id="navigate-to-clickstack-ui-self-configured">
-        进入您的 Self-managed ClickHouse Observability 服务，然后在左侧菜单中选择 &quot;ClickStack&quot;。如果您已完成 onboarding，系统将在新选项卡中打开可观测性 UI，并自动完成身份验证。如果尚未完成，您可以继续 onboarding 流程，在选择 Vector 作为输入 source 后，点击 “Launch ClickStack”。
-
-        <div className="ch-image-lg">
-          <Frame>
-            ![为 Vector 启动 ClickStack](/images/clickstack/launch-clickstack-vector.webp)
-          </Frame>
-        </div>
+        进入您的 Self-managed ClickHouse Observability 服务，点击 ClickHouse 徽标旁的网格图标，然后选择 &quot;Observability&quot;。如果控制台左侧菜单中显示的是 &quot;ClickStack&quot;，则改为选择该项。随后将打开该服务的可观测性 UI，系统会自动为您完成身份验证。
       </Step>
 
       <Step title="创建数据源" id="create-a-datasource-managed-self-configured">
@@ -148,7 +142,7 @@ import VectorSampleData from '/snippets/zh/_vector_sample_data.mdx';
 
     下面我们使用一个 **Nginx 日志文件** 作为更完整的示例。
 
-    本指南假定您已创建 Self-managed ClickHouse Observability 服务并记录了服务凭证。如果尚未完成，请按照 Self-managed ClickHouse Observability 的[入门指南](/zh/clickstack/self-configured/getting-started/managed)进行操作，直到提示您配置 Vector 为止。
+    本指南假定您已创建 Self-managed ClickHouse Observability 服务并记录了服务凭证。如果尚未完成，请按照 Self-managed ClickHouse Observability 的[入门指南](/zh/clickstack/self-configured/getting-started/managed)进行操作，直到出现配置 Vector 的提示为止。
 
     <Steps>
       <Step title="安装 Vector" id="installing-vector-self-configured">
@@ -252,14 +246,8 @@ import VectorSampleData from '/snippets/zh/_vector_sample_data.mdx';
         ```
       </Step>
 
-      <Step title="进入可观测性 UI" id="navigate-to-clickstack-ui-nginx-managed-self-configured">
-        进入你的 Self-managed ClickHouse Observability 服务，然后在左侧菜单中选择 &quot;ClickStack&quot;。如果你已完成 onboarding，系统会在新选项卡中打开可观测性 UI，并自动完成身份验证。如果尚未完成，可以继续进行 onboarding，在选择 Vector 作为输入 source 后，点击“Launch ClickStack”。
-
-        <div className="ch-image-lg">
-          <Frame>
-            ![为 Vector 启动 ClickStack](/images/clickstack/launch-clickstack-vector.webp)
-          </Frame>
-        </div>
+      <Step title="转到可观测性 UI" id="navigate-to-clickstack-ui-nginx-managed-self-configured">
+        进入您的 Self-managed ClickHouse Observability 服务，点击 ClickHouse 徽标旁的网格图标，然后选择 &quot;Observability&quot;。如果您的控制台左侧菜单中显示的是 &quot;ClickStack&quot;，则改为选择该项。随后将打开该服务的可观测性 UI，系统会自动为您完成身份验证。
       </Step>
 
       <Step title="创建数据源" id="create-a-datasource-nginx-managed-self-configured">

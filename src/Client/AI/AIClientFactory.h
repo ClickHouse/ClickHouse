@@ -4,6 +4,9 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <Client/AI/AIConfiguration.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <string_view>
 
 namespace DB
 {
@@ -15,14 +18,17 @@ struct AIClientResult
     bool inferred_from_env = false;
     std::string provider;
     bool no_configuration_found = false;
-    /// When the provider was inferred from the environment and the API key of another
-    /// provider is also set, the name of that other environment variable. Used to tell
-    /// the user how to switch when the automatic choice is not the one they meant.
-    std::string unused_environment_key;
+    /// When the provider was inferred from the environment and the credentials of other
+    /// providers are also set, the names of those other environment variables: for each of
+    /// the other providers, the one that would be used. Used to tell the user how to switch
+    /// when the automatic choice is not the one they meant.
+    VectorWithMemoryTracking<std::string> unused_environment_keys;
     /// The environment variable the credential is taken from, when `inferred_from_env`.
     std::string environment_variable;
     /// Where the requests go, when it is not the default endpoint of the provider.
     std::string base_url;
+    /// The AWS Region of the `bedrock` provider.
+    std::string aws_region;
 };
 
 /// Factory for creating AI provider clients
@@ -32,20 +38,42 @@ public:
     /// Create an AI client based on configuration
     static AIClientResult createClient(const AIConfiguration & config);
 
+    /// Whether the environment has a credential that `createClient` uses when no provider is
+    /// configured. Nothing is created and nothing is contacted.
+    static bool hasCredentialInEnvironment();
+
     /// Load AI configuration from Poco configuration
     static AIConfiguration loadConfiguration(const Poco::Util::AbstractConfiguration & config);
 
-    /// Take what selects a provider - its name, its credential, its base URL, its API and its model - from
-    /// `provider`, and keep the rest of `config`. Used for a provider that was not set in the
-    /// client configuration but chosen interactively (see `AIProviderSetup`).
+    /// Take what selects a provider - its name, its credential, its base URL, its AWS Region, its
+    /// API and its model - from `provider`, and keep the rest of `config`. Used for a provider
+    /// that was not set in the client configuration but chosen interactively (see
+    /// `AIProviderSetup`).
     static void applyProvider(AIConfiguration & config, const AIConfiguration & provider);
+
+    /// Whether the client is built with the `bedrock` provider: it needs the AWS SDK.
+    static bool hasBedrock();
+
+    /// The AWS Region of the `AWS_REGION` or of the `AWS_DEFAULT_REGION` environment variable.
+    /// Empty if there is none.
+    static std::string getAWSRegionFromEnvironment();
+
+    /// The AWS Region that the `bedrock` provider uses when `ai.aws_region` does not name one:
+    /// of the environment, or else of the profile of the shared configuration file of AWS,
+    /// where `aws configure` writes it. Empty if there is none.
+    static std::string getDefaultAWSRegion();
+
+    /// Whether `region` can be the name of an AWS Region: lowercase letters, digits and hyphens
+    /// (`us-east-1`, `us-gov-west-1`). The name becomes a part of the host name of the endpoint.
+    static bool isValidAWSRegion(std::string_view region);
 
     /// The base URL in the form the SDK takes it. The SDK appends the path of the API with its
     /// version (`/v1/chat/completions`, `/v1/messages`) to the base URL, while a base URL is
     /// commonly written with the version (the API of OpenRouter is documented as `.../api/v1`, and
     /// the `OPENAI_BASE_URL` environment variable holds it this way). So a trailing `/v1` is
-    /// removed, instead of sending the requests to `/v1/v1/...`.
-    static std::string normalizeBaseURL(std::string base_url);
+    /// removed, instead of sending the requests to `/v1/v1/...`. `version` is that part of the
+    /// path for the provider: the Gemini API of the `google` provider is under `/v1beta`.
+    static std::string normalizeBaseURL(std::string base_url, std::string_view version = "/v1");
 
     /// Whether the base URL of the `openai` provider (normalized; empty by default) is the API of
     /// OpenAI itself, and not of a compatible service, a model server or a gateway.
@@ -64,6 +92,16 @@ public:
     /// OpenAI itself only: a compatible service at another address may refuse a parameter that it
     /// does not know.
     static bool asksNotToStore(const std::string & provider, const std::string & base_url);
+
+    /// Whether the models of `provider` (the name the SDK gives its client) tie the reasoning of
+    /// a turn to the conversation that it was made in. The current Claude models do: the signature
+    /// of a block of reasoning records the system prompt, the tools and every message before the
+    /// block, and a request that sends the block back after any of them has changed can be
+    /// refused: it is, by default, for the newest models and for the accounts that are new.
+    /// Amazon Bedrock serves these models, and says the same of its own API: the signature is "a
+    /// hash of all the messages in the conversation". The API of Anthropic is named here as well,
+    /// though the SDK does not return the reasoning of its turns yet: it is the same models.
+    static bool bindsReasoningToConversation(const std::string & provider);
 
     struct CommandResult
     {
