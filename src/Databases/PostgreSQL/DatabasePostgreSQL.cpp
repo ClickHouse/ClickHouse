@@ -886,7 +886,7 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
         /// which rejects a database whose definition differs from the one in the backup, and not a full `ATTACH DATABASE` of a
         /// detached database, whose metadata file `InterpreterCreateQuery::createDatabase` keeps instead of writing the
         /// definition, so the values would be shown but not stored.
-        const bool keeps_metadata_file = args.create_query.attach
+        const bool keeps_metadata_file = expectsExistingState(args.mode)
             && args.context->getDatabaseDisk()->existsFile(DatabaseCatalog::getMetadataFilePath(args.database_name));
         const bool is_new_definition = !is_stored_definition && !args.is_restore_from_backup && !keeps_metadata_file;
         postgresql_settings.loadFromQueryContext(*args.context, engine_define->settings, is_new_definition ? engine_define : nullptr);
