@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: zookeeper
-# In a `Replicated` database the entry of a `TRUNCATE` runs on the initiator with the access rights of the user.
+# In a `Replicated` database the entry of a `TRUNCATE` or `DROP` runs on the initiator with the access rights of the user.
 # So a table that forwards `TRUNCATE` to another table, as an `Alias` does, requires the grant on that table,
 # also when it stands in place of the inner table of a materialized view.
 
@@ -71,6 +71,12 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM victim"
 $CLICKHOUSE_CLIENT -q "INSERT INTO victim VALUES (1), (2)"
 result -q "TRUNCATE TABLE $db.alias"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM victim"
+
+echo "--- DROP runs as the user, and the inner table is dropped without a grant on it"
+$CLICKHOUSE_CLIENT -q "GRANT DROP VIEW ON $db.mv_plain TO $user"
+result --distributed_ddl_output_mode none -q "DROP TABLE $db.src"
+result --distributed_ddl_output_mode none -q "DROP TABLE $db.mv_plain SYNC"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = '$db' AND (name = 'mv_plain' OR name LIKE '.inner%') AND name != '$inner_name'"
 
 $CLICKHOUSE_CLIENT --multiline --distributed_ddl_output_mode none -q "
     DROP DATABASE $db SYNC;

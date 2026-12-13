@@ -304,9 +304,13 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             query_to_send.if_empty = false;
 
             /// A table may forward `TRUNCATE` to another table (an `Alias` truncates its target), and that table is
-            /// authorized when the query runs. The DDL worker runs the entry without the user, so the initiator
-            /// runs its copy of the entry as the user, as it would run the query in a database that is not replicated.
-            const bool run_as_submitting_user = query.kind == ASTDropQuery::Kind::Truncate;
+            /// authorized when the query runs. `DROP` of a materialized view or a `TimeSeries` table drops its inner
+            /// tables, which run further with the access rights of the query. The DDL worker runs the entry without
+            /// the user, so the initiator runs its copy of the entry as the user, as it would run the query in a
+            /// database that is not replicated. Not for an internal query with `no_access_check`: the flag is not
+            /// serialized into the entry, and the user may have no grant on the table itself.
+            const bool run_as_submitting_user = !query.no_access_check
+                && (query.kind == ASTDropQuery::Kind::Truncate || query.kind == ASTDropQuery::Kind::Drop);
             return database->tryEnqueueReplicatedDDL(
                 new_query_ptr, context_, QueryFlags{ .internal = internal, .run_as_submitting_user = run_as_submitting_user }, std::move(ddl_guard));
         }
@@ -1018,6 +1022,10 @@ void InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind kind, ContextPtr 
         auto drop_context = Context::createCopy(current_context);
         /// The caller has already reported that the query started.
         drop_context->setQueryExecutionStartedCallback({});
+        /// The owned table is dropped outside of the caller's transaction, as it was when the query ran in a context
+        /// without a user: e.g. an inner `ReplicatedMergeTree` table, which does not support transactions, of a
+        /// materialized view dropped with `implicit_transaction`.
+        drop_context->resetCurrentTransactionOfCopy();
 
         if (ignore_sync_setting)
             drop_context->setSetting("database_atomic_wait_for_drop_and_detach_synchronously", false);

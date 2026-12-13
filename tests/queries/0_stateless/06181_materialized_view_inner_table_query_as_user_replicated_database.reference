@@ -12,3 +12,7 @@ OK
 0
 OK
 0
+--- DROP runs as the user, and the inner table is dropped without a grant on it
+(ACCESS_DENIED)
+OK
+0
