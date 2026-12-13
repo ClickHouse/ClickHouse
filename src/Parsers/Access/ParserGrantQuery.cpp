@@ -128,6 +128,7 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
 
     AccessRightsElements elements;
+    Strings unknown_access_types;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 
     bool current_grants = false;
@@ -139,7 +140,9 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
     else
     {
-        if (!parseAccessRightsElementsWithoutOptions(pos, expected, elements) && !parseRoles(pos, expected, is_revoke, attach_mode, roles))
+        bool parsed_elements = attach_mode ? parseStoredAccessRightsElements(pos, expected, is_revoke, elements, unknown_access_types)
+                                           : parseAccessRightsElementsWithoutOptions(pos, expected, elements);
+        if (!parsed_elements && !parseRoles(pos, expected, is_revoke, attach_mode, roles))
             return false;
     }
 
@@ -209,6 +212,7 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     query->replace_access = replace_access;
     query->replace_granted_roles = replace_role;
     query->current_grants = current_grants;
+    query->unknown_access_types = std::move(unknown_access_types);
 
     return true;
 }
