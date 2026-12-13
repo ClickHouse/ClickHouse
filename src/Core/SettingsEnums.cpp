@@ -327,12 +327,28 @@ IMPLEMENT_SETTING_ENUM(ArrowUnsupportedTypes, ErrorCodes::BAD_ARGUMENTS,
      {"text", FormatSettings::ArrowUnsupportedTypes::TEXT},
      {"binary", FormatSettings::ArrowUnsupportedTypes::BINARY}})
 
+IMPLEMENT_SETTING_ENUM(ChartType, ErrorCodes::BAD_ARGUMENTS,
+    {{"auto", FormatSettings::ChartType::Auto},
+     {"line", FormatSettings::ChartType::Line},
+     {"bar", FormatSettings::ChartType::Bar},
+     {"scatter", FormatSettings::ChartType::Scatter},
+     {"heatmap", FormatSettings::ChartType::Heatmap}})
+
+IMPLEMENT_SETTING_ENUM(ChartOutput, ErrorCodes::BAD_ARGUMENTS,
+    {{"auto", FormatSettings::ChartOutput::Auto},
+     {"unicode", FormatSettings::ChartOutput::Unicode},
+     {"svg", FormatSettings::ChartOutput::SVG}})
+
 IMPLEMENT_SETTING_ENUM(ORCCompression, ErrorCodes::BAD_ARGUMENTS,
     {{"none", FormatSettings::ORCCompression::NONE},
      {"snappy", FormatSettings::ORCCompression::SNAPPY},
      {"zstd", FormatSettings::ORCCompression::ZSTD},
      {"zlib", FormatSettings::ORCCompression::ZLIB},
      {"lz4", FormatSettings::ORCCompression::LZ4}})
+
+IMPLEMENT_SETTING_ENUM(VortexCompression, ErrorCodes::BAD_ARGUMENTS,
+    {{"default", FormatSettings::VortexCompression::DEFAULT},
+     {"compact", FormatSettings::VortexCompression::COMPACT}})
 
 IMPLEMENT_SETTING_ENUM(ObjectStorageQueueMode, ErrorCodes::BAD_ARGUMENTS,
                        {{"ordered", ObjectStorageQueueMode::ORDERED},

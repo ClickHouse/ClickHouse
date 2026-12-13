@@ -6,7 +6,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/FindCoordinator.h>
 #include <Storages/Kafka/Clients/SASLAuthentication.h>
 
-#include <config.h>
+#include "config.h"
 
 #include <Common/logger_useful.h>
 #include <Common/re2.h>

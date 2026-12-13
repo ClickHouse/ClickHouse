@@ -535,11 +535,11 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
     if (kind == ASTExplainQuery::ExplainKind::QueryEstimates)
     {
         auto cols = NamesAndTypes{
-            {"database", std::make_shared<DataTypeString>()},
-            {"table", std::make_shared<DataTypeString>()},
-            {"parts", std::make_shared<DataTypeUInt64>()},
-            {"rows", std::make_shared<DataTypeUInt64>()},
-            {"marks", std::make_shared<DataTypeUInt64>()},
+            {"database", make_intrusive<DataTypeString>()},
+            {"table", make_intrusive<DataTypeString>()},
+            {"parts", make_intrusive<DataTypeUInt64>()},
+            {"rows", make_intrusive<DataTypeUInt64>()},
+            {"marks", make_intrusive<DataTypeUInt64>()},
         };
         return Block({
             {cols[0].type->createColumn(), cols[0].type, cols[0].name},
@@ -553,7 +553,7 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
     Block res;
     ColumnWithTypeAndName col;
     col.name = "explain";
-    col.type = std::make_shared<DataTypeString>();
+    col.type = make_intrusive<DataTypeString>();
     col.column = col.type->createColumn();
     res.insert(col);
     return res;

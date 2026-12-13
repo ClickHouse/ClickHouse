@@ -3,10 +3,12 @@
 #include <array>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <tuple>
 #include <base/defines.h>
+#include <Common/SettingsChanges.h>
 #include <Common/AggregatedMetrics.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/SimpleIncrement.h>
@@ -638,6 +640,7 @@ public:
     bool supportsStatistics() const override { return true; }
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
     bool supportsSparseSerialization() const override { return true; }
     bool supportsPinnedSnapshot() const override { return true; }
 
@@ -1262,6 +1265,11 @@ public:
     /// With `old_metadata`, only an element that it does not have already is refused.
     static void checkKeyExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
+    /// Throws if a table or column TTL rule has a part with the name of a stored column, so that evaluating it would use
+    /// one in place of the other (`TTLDescription::columns_named_like_expressions`). With `old_metadata`, only a pair that
+    /// it does not have already is refused.
+    static void checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
+
     /// The expressions stored in the metadata (keys, TTL, skip indices, projections) are built with the global context,
     /// which has full access, and are executed in the background. Builds them again with a copy of the query context,
     /// which checks the user's access to their functions and rejects functions that are not executed in the background.
@@ -1298,6 +1306,13 @@ public:
         const ASTPtr & new_settings,
         AlterLockHolder & table_lock_holder,
         bool run_sanity_checks = true);
+
+    /// Settings applied on top of the definition settings at runtime only, never stored in the metadata.
+    /// Engaged also when empty for a storage that has such settings, so that removed ones are reverted.
+    virtual std::optional<SettingsChanges> getRuntimeSettingsOverrides() const { return {}; }
+
+    /// Checks that the settings can change from `current_changes` to `new_changes`, both full lists of the changed settings.
+    void checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const;
 
     std::pair<String, bool> getNewImplicitStatisticsTypes(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const;
     static void verifySortingKey(const KeyDescription & sorting_key);
@@ -2165,6 +2180,11 @@ protected:
         ContextPtr local_context,
         const MergeTreeSettings * alter_effective_settings = nullptr) const;
 
+    /// The `allow_nullable_key` value that `checkProperties` gets on this table's own paths.
+    bool allowNullableKey() const { return allow_nullable_key; }
+
+    void checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
+
     /// Runs the same metadata validation as `setProperties` but without publishing
     /// `new_metadata`. Lets `alter()` validate against freshly changed settings before
     /// the durable commit.
@@ -2666,7 +2686,6 @@ private:
         SelectQueryInfo & query_info) const;
 
     void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
-    void checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
 
     bool isReadonlySetting(const std::string & setting_name) const;
 

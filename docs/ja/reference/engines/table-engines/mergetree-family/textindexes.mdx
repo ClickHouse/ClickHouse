@@ -7,6 +7,7 @@ title: 'テキスト索引による全文検索'
 doc_type: 'reference'
 ---
 
+import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
 import { CloudNotSupportedBadge } from "/snippets/ja/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
 テキスト索引 ([転置索引](https://en.wikipedia.org/wiki/Inverted_index) とも呼ばれます) を使用すると、テキストデータに対して高速な全文検索が可能になります。
@@ -93,13 +94,13 @@ CREATE TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
-                                [, position_increment_gap = G ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 )
 ENGINE = MergeTree
@@ -135,13 +136,13 @@ ALTER TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
-                                [, position_increment_gap = G ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 
 ```
@@ -616,26 +617,16 @@ ORDER BY tuple();
 
 ⁵ *互換性のあるトークナイザー* カラムでは、`Map` カラム向けの特殊なトークナイザーである [`keyValuePairs`](#tokenizer-key-value-pairs) トークナイザーは対象外としています。
 
-**実験的: フレーズ検索サポートの引数 (任意)**。
+**フレーズ検索のサポート (任意)**。
 
-実験的なパラメータ `support_phrase_search` (デフォルト: `0`) は、索引にトークン位置を保存するかどうかを制御します。
+<BetaBadge />
+
+パラメータ `support_phrase_search` (デフォルト: `0`) は、索引にトークン位置を保存するかどうかを制御します。
 `1` に設定すると、索引は位置データ (`.pos` ファイル内) も追加で保存し、これにより [`hasPhrase`](#functions-example-hasphrase) 関数で direct read を介した完全なフレーズ一致が可能になります。
 位置情報を保存すると、索引のディスク上のサイズと書き込みコストが増加するため、これはオプトインです。
-ディスク上フォーマットはまだ stable ではないため、このパラメータは 実験的 であり、将来の release で変更される可能性があります。
-そのため、`support_phrase_search = 1` を指定して索引を作成するには、MergeTree 設定 [`allow_experimental_text_index_phrase_search`](/ja/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) を有効にする必要があります。
+`support_phrase_search = 1` を指定して索引を作成するには、MergeTree 設定 `enable_text_index_phrase_search` (デフォルトで有効) が必要です。
 ポスティングリストのみの保存を維持するには `support_phrase_search = 0` (デフォルト) を設定してください。この引数を指定せずに作成されたテキスト索引には位置情報は含まれません。
 保存された位置情報は、テーブル関数 [mergeTreeTextIndex](/ja/reference/functions/table-functions/mergeTreeTextIndex) の `positions` カラムで確認できます。
-
-`Array` カラム上の索引では、1 行内のすべての要素のトークンが 1 つの位置シーケンスを共有します。実験的なパラメータ `position_increment_gap` (デフォルト: `63`、`1` から `127` の範囲) は、要素と要素の間に空ける位置の数を設定します。
-このギャップによって、[`hasPhrase`](#functions-example-hasphrase) の要件どおりフレーズが 1 つの要素内に収まるため、この関数は索引からの direct read で処理できます。
-ギャップを大きくすると、位置情報のサイズが増加します。
-トークンを持たない要素 (空文字列、`NULL`) ではギャップは追加されません。
-このパラメータを使用するには `support_phrase_search = 1` が必要です。各要素が 1 つのトークンとなる `array` トークナイザーの場合も含め、フレーズが 2 つの要素にまたがることはありません。
-
-<Warning>
-  この引数は 実験的 であり、テスト用途でのみ使用してください。
-  位置情報の保存を有効にするには、MergeTree 設定 [`allow_experimental_text_index_phrase_search`](/ja/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) を設定してください。
-</Warning>
 
 <details markdown="1">
   <summary>任意の詳細パラメータ</summary>
@@ -653,7 +644,7 @@ ORDER BY tuple();
 
   * `none` - ポスティングリストは追加の圧縮を行わずに保存されます。
   * `bitpacking` - [差分 (delta) 符号化](https://en.wikipedia.org/wiki/Delta_encoding) を適用した後、[bit-packing](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70) を適用します (いずれも固定サイズのブロック内で実行されます) 。SELECT クエリが遅くなるため、現時点では推奨されません。
-  * `pfor` - 差分 (delta) 符号化を適用した後、PFor による bit-packing を適用します (いずれも固定サイズのブロック内で実行されます) 。`bitpacking` と似ていますが、ブロックごとのビット幅は合計サイズが最小になるように選択され、収まらない値はパッチ例外として個別に保存されるため、1 つの大きなギャップによってブロック全体が拡大することはなくなります。差分がすべて等しいブロックは定数に縮約されます。
+  * `pfor` (大文字と小文字は区別されないため、`PFOR` や `PFor` も指定可能) - 差分 (delta) 符号化を適用した後、PFor による bit-packing を適用します (いずれも固定サイズのブロック内で実行されます) 。`bitpacking` と似ていますが、ブロックごとのビット幅は合計サイズが最小になるように選択され、収まらない値はパッチ例外として個別に保存されるため、1 つの大きなギャップによってブロック全体が拡大することはなくなります。差分がすべて等しいブロックは定数に縮約されます。
 
   上記の詳細パラメータは、対応する MergeTree 設定を通じてテーブルレベルで設定することもできます: [`text_index_dictionary_block_size`](/ja/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size), [`text_index_dictionary_block_frontcoding_compression`](/ja/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression), [`text_index_posting_list_block_size`](/ja/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size), および [`text_index_posting_list_codec`](/ja/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec)。
   これらは、パラメータを明示的に指定していない、そのテーブル内のすべてのテキスト索引に適用されます。
@@ -674,6 +665,13 @@ ORDER BY tuple();
   ORDER BY tuple()
   SETTINGS text_index_posting_list_codec = 'none';
   ```
+
+  任意のパラメータ `position_increment_gap` (デフォルト: `63`、`1` から `127` の範囲) は、`support_phrase_search = 1` が指定された `Array` カラムの索引に適用されます。
+  1 行内のすべての要素のトークンは 1 つの位置シーケンスを共有し、このパラメータは要素間に設ける空き位置の数を指定します。
+  このギャップにより、[`hasPhrase`](#functions-example-hasphrase) の要件どおりフレーズが 1 つの要素内に収まるため、この関数は索引からの direct read で評価できます。
+  ギャップを大きくすると、位置情報のサイズが増加します。
+  トークンを持たない要素 (空文字列、`NULL`) ではギャップは追加されません。
+  すべての要素が 1 つのトークンとなる `array` トークナイザーを使用する場合も含め、フレーズが 2 つの要素にまたがることはありません。
 </details>
 
 *インデックス粒度。*
@@ -708,7 +706,7 @@ SHOW CREATE TABLE table;
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-この巨大なインデックス粒度により、テキスト索引はパート全体に対して作成されます。
+この巨大なインデックス粒度により、テキスト索引はパーツ全体に対して作成されます。
 明示的に指定されたインデックス粒度は無視されます。
 
 ## テキスト索引の使用 {#using-a-text-index}

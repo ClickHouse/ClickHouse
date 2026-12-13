@@ -612,7 +612,8 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     // using parallel replicas in this context is unnecessary
     /// Not only on the initiator: a follower or a `*Cluster` worker executing a forwarded INSERT would otherwise
     /// start a coordinated read in a materialized view, and nothing coordinates it.
-    if (context->canUseTaskBasedParallelReplicas())
+    /// Inside a transaction parallel replicas are not used either, but forced ones would make the view fail.
+    if (context->canUseTaskBasedParallelReplicas() || context->getCurrentTransaction())
     {
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("enable_parallel_replicas", Field{0});
@@ -983,6 +984,8 @@ static bool isInsertSelectTrivialEnoughForDistributedExecution(const ASTInsertQu
 /// Whether the analyzed query reads a subquery, including one the analysis folded into a constant or `__getScalar`.
 static bool hasSubqueryAfterAnalysis(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (isQueryOrUnionNode(node))
         return true;
     if (const auto * function = node->as<FunctionNode>())
@@ -1115,7 +1118,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     // using parallel replicas in this context is unnecessary
     /// Not only on the initiator: a follower or a `*Cluster` worker executing a forwarded INSERT would otherwise
     /// start a coordinated read in a materialized view, and nothing coordinates it.
-    if (context->canUseTaskBasedParallelReplicas())
+    /// Inside a transaction parallel replicas are not used either, but forced ones would make the view fail.
+    if (context->canUseTaskBasedParallelReplicas() || context->getCurrentTransaction())
     {
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("enable_parallel_replicas", Field{0});
