@@ -22,3 +22,9 @@ QUOTA_EXCEEDED
 -- 7: the rows read by a peer, added to the rows read locally in the same query, wrap around
 18446744073709551615	100
 QUOTA_EXCEEDED
+-- 8: the bytes of two progress packets of a peer wrap around
+QUOTA_EXCEEDED
+18446744073709551615	1000
+-- 9: the bytes read by a peer, added to the bytes read locally in the same query, wrap around
+18446744073709551615	1000
+QUOTA_EXCEEDED

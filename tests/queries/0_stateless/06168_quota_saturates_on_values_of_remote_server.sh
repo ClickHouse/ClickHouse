@@ -99,6 +99,8 @@ SCENARIOS = {
     "near_max": [profile_events(b"Query", MAX_INT64), profile_events(b"Query", MAX_INT64)],
     "read_rows": [progress(MAX_UINT64, 1)],
     "read_rows_split": [progress(MAX_UINT64, 1), progress(1, 1)],
+    "read_bytes": [progress(1, MAX_UINT64)],
+    "read_bytes_split": [progress(1, MAX_UINT64), progress(1, 1)],
 }
 
 
@@ -179,7 +181,7 @@ cleanup()
 {
     kill $PEER_PID 2>/dev/null
     rm -f "$PEER_SCRIPT" "$PEER_PORT_FILE"
-    for i in {1..7}; do
+    for i in {1..9}; do
         ${CLICKHOUSE_CLIENT} -q "DROP QUOTA IF EXISTS ${Q}_$i"
         ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${U}_$i"
     done
@@ -195,7 +197,7 @@ PEER_PORT=$(cat "$PEER_PORT_FILE")
 
 # The structure of the tables is specified, so that the server does not ask the peer for it, and
 # the remote table is a table function, so that the server does not ask for its status either.
-for scenario in honest wrap near_max read_rows read_rows_split; do
+for scenario in honest wrap near_max read_rows read_rows_split read_bytes read_bytes_split; do
     echo "CREATE TABLE peer_${scenario} (x UInt8)
         AS remote('127.0.0.1:${PEER_PORT}', view(SELECT 1 AS x), '${scenario}');"
 done | $CLICKHOUSE_CLIENT
@@ -230,6 +232,8 @@ usage()
 QUERY_USAGE="profile_events['Query'], max_profile_events['Query']"
 READ_ROWS_USAGE="read_rows, max_read_rows"
 SELECTED_ROWS_USAGE="profile_events['SelectedRows'], max_profile_events['SelectedRows']"
+READ_BYTES_USAGE="read_bytes, max_read_bytes"
+SELECTED_BYTES_USAGE="profile_events['SelectedBytes'], max_profile_events['SelectedBytes']"
 
 echo "-- 1: an honest peer: the local and the remote query are charged"
 create_user 1 "Query = 1"
@@ -276,3 +280,15 @@ create_user 7 "SelectedRows = 100"
 query 7 "SELECT sum(number) FROM (SELECT number FROM numbers(60) UNION ALL SELECT x FROM peer_read_rows)"
 usage 7 "$SELECTED_ROWS_USAGE"
 refused_query 7 "SELECT sum(number) FROM numbers(1)"
+
+echo "-- 8: the bytes of two progress packets of a peer wrap around"
+create_user 8 "read_bytes = 1000"
+query 8 "SELECT sum(number) FROM numbers(60)"
+refused_query 8 "SELECT * FROM peer_read_bytes_split"
+usage 8 "$READ_BYTES_USAGE"
+
+echo "-- 9: the bytes read by a peer, added to the bytes read locally in the same query, wrap around"
+create_user 9 "SelectedBytes = 1000"
+query 9 "SELECT sum(number) FROM (SELECT number FROM numbers(60) UNION ALL SELECT x FROM peer_read_bytes)"
+usage 9 "$SELECTED_BYTES_USAGE"
+refused_query 9 "SELECT sum(number) FROM numbers(1)"
