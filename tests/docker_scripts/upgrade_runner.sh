@@ -243,9 +243,11 @@ echo "Restart the server if the stress phase left detached databases or tables"
 # not be attached again. Its failed load at the restart below would fail every query over the tables of its database
 # (`ASYNC_LOAD_WAIT_FAILED`), so mark every leftover of these tables detached permanently, as the tests do on master.
 # Removable once the previous release's copies of the tests do it.
+# Not in a `Replicated` database: Keeper still lists the table, so the replica would fail to recreate it at every start.
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
     \( -name kafka_altered_table.sql -o -name kafka_altered_null_table.sql \
-    -o -name kafka_a.sql -o -name kafka_b.sql -o -name kafka_c_renamed.sql \) -exec touch {}.detached \; ||:
+    -o -name kafka_a.sql -o -name kafka_b.sql -o -name kafka_c_renamed.sql \) \
+    -exec sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh {} \; ||:
 
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
