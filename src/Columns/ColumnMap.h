@@ -47,15 +47,7 @@ public:
     using Base = COWHelper<IColumnHelper<ColumnMap>, ColumnMap>;
 
     static Ptr create(const ColumnPtr & keys, const ColumnPtr & values, const ColumnPtr & offsets, const StatisticsPtr & statistics_ = {});
-    static Ptr create(const ColumnPtr & column, const StatisticsPtr & statistics_ = {})
-    {
-        /// Per the doc comment above, callers may keep their own immutable reference — the
-        /// underlying column may be shared. `assumeMutable` would `chassert(use_count() == 1)`
-        /// and abort. Bypass the assertion via `const_cast` + `getPtr` — equivalent to the old
-        /// `assumeMutable` fast path. The result is returned as `Ptr` (immutable), and any
-        /// mutation must go through `IColumn::mutate`, which deep-clones shared sub-columns.
-        return ColumnMap::create(const_cast<IColumn *>(column.get())->getPtr(), statistics_);
-    }
+    static Ptr create(const ColumnPtr & column, const StatisticsPtr & statistics_ = {}) { return ColumnMap::create(column->assumeMutable(), statistics_); }
     static Ptr create(ColumnPtr && arg, const StatisticsPtr & statistics_ = {}) { return create(arg, statistics_); }
 
     static MutablePtr create(MutableColumnPtr && nested_, const StatisticsPtr & statistics_ = {}) { return Base::create(std::move(nested_), statistics_); }
@@ -102,13 +94,13 @@ public:
     void doInsertRangeFrom(const IColumn & src, size_t start, size_t length) override;
 #endif
 
-    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
-    void filter(FilterView filt) override;
-    void expand(FilterView mask, bool inverted) override;
-    ColumnPtr permute(PermutationView perm, size_t limit) const override;
+    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
+    void filter(const Filter & filt) override;
+    void expand(const Filter & mask, bool inverted) override;
+    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
-    ColumnPtr replicate(OffsetsView offsets) const override;
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
+    ColumnPtr replicate(const Offsets & offsets) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint) const override;
 #else
@@ -137,15 +129,7 @@ public:
     void forEachSubcolumn(ColumnCallback callback) const override;
     void forEachSubcolumnRecursively(RecursiveColumnCallback callback) const override;
     bool structureEquals(const IColumn & rhs) const override;
-    void finalize() override
-    {
-        /// `nested` can be shared by a row-input format serializer that retains a `ColumnPtr` to it
-        /// between rows of the same chunk; the format then calls `finalize()` on the owning column
-        /// while the borrowed reference is still alive. Go through the const dereference so that
-        /// `WrappedPtr` does not trigger its `use_count() == 1` assertion in this safe case.
-        const auto & nested_ref = nested;
-        const_cast<IColumn &>(*nested_ref).finalize();
-    }
+    void finalize() override { nested->finalize(); }
     bool isFinalized() const override { return nested->isFinalized(); }
 
     const ColumnArray & getNestedColumn() const;

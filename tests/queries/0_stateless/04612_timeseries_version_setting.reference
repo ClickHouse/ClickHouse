@@ -1,8 +1,8 @@
 --- the version survives DETACH/ATTACH ---
-13
+8
 --- the version cannot be altered ---
 --- altering another setting does not drop the version or other settings from the metadata ---
-13	1	1	1
+8	1	1	1
 --- PromQL works on tables of every supported version ---
 0
 0
@@ -12,16 +12,3 @@
 0
 0
 0
-0
-0
-0
---- a table of version 0 is stored without the setting, as the servers before the setting wrote it ---
-
-	1
-
-time_series
-1
---- a stored definition without the setting is formatted as version 0 ---
-ATTACH TABLE ts ENGINE = TimeSeries METRICS db.m
-ATTACH TABLE ts ENGINE = TimeSeries SETTINGS version = 4 METRIC FAMILIES db.m
-CREATE TABLE ts ENGINE = TimeSeries METRIC FAMILIES db.m

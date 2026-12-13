@@ -54,17 +54,16 @@ QueryPlanStepRegistry & stepRegistry()
 
 SharedHeader makeHeader()
 {
-    auto type = make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({
         ColumnWithTypeAndName(type->createColumn(), type, "a"),
         ColumnWithTypeAndName(type->createColumn(), type, "b")}));
 }
 
-std::unique_ptr<AggregatingStep> makeStep(
-    std::optional<Aggregator::Params::TopKParams> top_k, bool in_order = false, GroupingSetsParamsList grouping_sets_params = {})
+std::unique_ptr<AggregatingStep> makeStep(std::optional<Aggregator::Params::TopKParams> top_k, bool in_order = false)
 {
     /// Merge-only constructor.
-    Aggregator::Params merge_only_params(
+    Aggregator::Params params(
         Names{"a", "b"},
         AggregateDescriptions{},
         /*overflow_row=*/false,
@@ -72,12 +71,7 @@ std::unique_ptr<AggregatingStep> makeStep(
         /*max_block_size=*/65536,
         /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
         /*serialize_string_with_zero_byte=*/false,
-        /*enable_packed_string_keys=*/true,
-        /*enable_fixed_and_packed_string_keys=*/true);
-    /// A merge-only step with grouping sets is rejected on read before its top-K is looked at.
-    Aggregator::Params params = grouping_sets_params.empty()
-        ? std::move(merge_only_params)
-        : merge_only_params.cloneWithKeys(merge_only_params.keys, /*only_merge_=*/false);
+        /*enable_packed_string_keys=*/true);
     params.top_k = std::move(top_k);
 
     /// Input sorted by `a`, aggregated in order over `GROUP BY a, b`.
@@ -93,7 +87,7 @@ std::unique_ptr<AggregatingStep> makeStep(
     return std::make_unique<AggregatingStep>(
         makeHeader(),
         std::move(params),
-        std::move(grouping_sets_params),
+        GroupingSetsParamsList{},
         /*final=*/false,
         /*max_block_size=*/65536,
         /*aggregation_in_order_max_block_bytes=*/0,
@@ -108,7 +102,7 @@ std::unique_ptr<AggregatingStep> makeStep(
         /*explicit_sorting_required_for_aggregation_in_order=*/false);
 }
 
-Aggregator::Params::TopKParams makeTopK(size_t key_columns, VectorWithMemoryTracking<int> directions, VectorWithMemoryTracking<int> nulls_directions)
+Aggregator::Params::TopKParams makeTopK(size_t key_columns, std::vector<int> directions, std::vector<int> nulls_directions)
 {
     Aggregator::Params::TopKParams top_k;
     top_k.k = 7;
@@ -236,32 +230,6 @@ TEST(AggregatingStepTopKSerialization, MoreRankedColumnsThanKeysIsRejected)
 
     const UInt64 version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
     const String bytes = serializeStep(*makeStep(makeTopK(3, {1, 1, 1}, {1, 1, 1})), version);
-
-    try
-    {
-        deserializeStep(bytes, version);
-        FAIL() << "expected INCORRECT_DATA";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
-    }
-}
-
-/// The aggregation of each grouping set has only that set's keys, fewer than the heap would rank.
-TEST(AggregatingStepTopKSerialization, TopKOnGroupingSetsIsRejected)
-{
-    tryRegisterFunctions();
-    tryRegisterAggregateFunctions();
-
-    const UInt64 version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-    const GroupingSetsParamsList grouping_sets{GroupingSetsParams({"a"}, {"b"}), GroupingSetsParams({"a", "b"}, {})};
-
-    /// The same step without top-K reads back, so the rejection below is the top-K one.
-    auto restored = deserializeStep(serializeStep(*makeStep(std::nullopt, /*in_order=*/false, grouping_sets), version), version);
-    EXPECT_TRUE(restored->isGroupingSets());
-
-    const String bytes = serializeStep(*makeStep(makeTopK(2, {1, 1}, {1, 1}), /*in_order=*/false, grouping_sets), version);
 
     try
     {

@@ -3,7 +3,11 @@
 #include "config.h"
 
 #if USE_HDFS
-#include <Storages/ObjectStorage/HDFS/Client/Client.h>
+#include <memory>
+#include <type_traits>
+#include <vector>
+
+#include <hdfs/hdfs.h>
 #include <base/types.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
@@ -12,38 +16,100 @@
 namespace DB
 {
 
-/// Creates a client of HDFS for the URI `hdfs://[user@]host[:port]/...`. Without the port, `host` is a nameservice
-/// of the namenode HA, defined in the file `hdfs.libhdfs3_conf`. The configuration of the client is taken from that file,
-/// then from the `hdfs` section of the server configuration, then from the `hdfs_<user>` section, with `_` instead of `.`
-/// in the names of the parameters, for example `<rpc_client_connect_timeout>`.
-/// With Kerberos, obtains a ticket with `hadoop_kerberos_keytab` and `hadoop_kerberos_principal`.
-HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::AbstractConfiguration & config);
-
-struct HDFSKerberosParameters
+namespace detail
 {
-    String keytab;
-    String principal;
-    String ticket_cache_path;
-    bool need_kinit = false;
+    struct HDFSFsDeleter
+    {
+        void operator()(hdfsFS fs_ptr)
+        {
+            hdfsDisconnect(fs_ptr);
+        }
+    };
+}
+
+
+struct HDFSFileInfo
+{
+    hdfsFileInfo * file_info;
+    int length;
+
+    HDFSFileInfo() : file_info(nullptr) , length(0) {}
+
+    HDFSFileInfo(const HDFSFileInfo & other) = delete;
+    HDFSFileInfo(HDFSFileInfo && other) = default;
+    HDFSFileInfo & operator=(const HDFSFileInfo & other) = delete;
+    HDFSFileInfo & operator=(HDFSFileInfo && other) = default;
+    ~HDFSFileInfo();
 };
 
-/// The parameters of a client of HDFS, as `createHDFSClient` reads them from the configuration.
-/// Reading them does not connect anywhere, does not run `kinit` and does not read the cache of the Kerberos tickets,
-/// so a disk can read them when it is created, while its configuration is available, and create the client at the first use.
-struct HDFSClientParameters
+
+class HDFSBuilderWrapper
 {
-    String host;
-    UInt16 port = 0;
-    /// The user of the URI, or of `dfs.default.uri`.
-    String user;
-    HDFS::Configuration configuration;
-    HDFSKerberosParameters kerberos;
+
+friend HDFSBuilderWrapper createHDFSBuilder(const String & uri_str, const Poco::Util::AbstractConfiguration &);
+
+static const String CONFIG_PREFIX;
+
+public:
+    HDFSBuilderWrapper() : hdfs_builder(hdfsNewBuilder()) {}
+
+    ~HDFSBuilderWrapper() { hdfsFreeBuilder(hdfs_builder); }
+
+    HDFSBuilderWrapper(const HDFSBuilderWrapper &) = delete;
+    HDFSBuilderWrapper & operator=(const HDFSBuilderWrapper &) = delete;
+
+    HDFSBuilderWrapper(HDFSBuilderWrapper && other) noexcept
+    {
+        *this = std::move(other);
+    }
+
+    HDFSBuilderWrapper & operator=(HDFSBuilderWrapper && other) noexcept
+    {
+        std::swap(hdfs_builder, other.hdfs_builder);
+        config_stor = std::move(other.config_stor);
+    #if USE_KRB5
+        hadoop_kerberos_keytab = std::move(other.hadoop_kerberos_keytab);
+        hadoop_kerberos_principal = std::move(other.hadoop_kerberos_principal);
+        hadoop_security_kerberos_ticket_cache_path = std::move(other.hadoop_security_kerberos_ticket_cache_path);
+        need_kinit = std::move(other.need_kinit);
+    #endif
+        return *this;
+    }
+
+    hdfsBuilder * get() const { return hdfs_builder; }
+
+    #if USE_KRB5
+    void runKinit() const;
+    #endif // USE_KRB5
+
+private:
+    void loadFromConfig(const Poco::Util::AbstractConfiguration & config, const String & prefix, bool isUser = false);
+
+    // hdfs builder relies on an external config data storage
+    std::pair<String, String>& keep(const String & k, const String & v)
+    {
+        return config_stor.emplace_back(std::make_pair(k, v));
+    }
+
+    hdfsBuilder * hdfs_builder = nullptr;
+    std::vector<std::pair<String, String>> config_stor;
+
+    #if USE_KRB5
+    String hadoop_kerberos_keytab;
+    String hadoop_kerberos_principal;
+    String hadoop_security_kerberos_ticket_cache_path;
+    bool need_kinit{false};
+    #endif // USE_KRB5
 };
 
-HDFSClientParameters loadHDFSClientParameters(const String & uri_str, const Poco::Util::AbstractConfiguration & config);
+using HDFSFSPtr = std::unique_ptr<std::remove_pointer_t<hdfsFS>, detail::HDFSFsDeleter>;
 
-/// Runs `kinit` if it is needed, and creates the client. The client connects to the namenode at the first request.
-HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters);
+
+// set read/connect timeout, default value in libhdfs3 is about 1 hour, and too large
+/// TODO Allow to tune from query Settings.
+HDFSBuilderWrapper createHDFSBuilder(const String & uri_str, const Poco::Util::AbstractConfiguration &);
+HDFSFSPtr createHDFSFS(hdfsBuilder * builder);
+
 
 String getNameNodeUrl(const String & hdfs_url);
 String getNameNodeCluster(const String & hdfs_url);

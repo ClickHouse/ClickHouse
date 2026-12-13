@@ -369,7 +369,7 @@ extractAllGroupsHorizontal(s, regexp)
 **Argumentos**
 
 * `s` — Cadena de entrada de la que se extrae. [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring)
-* `regexp` — Expresión regular con la que se realiza la coincidencia. Debe contener entre 1 y 127 grupos de captura. [`const String`](/es/reference/data-types/string) o [`const FixedString`](/es/reference/data-types/fixedstring)
+* `regexp` — Expresión regular con la que se realiza la coincidencia. [`const String`](/es/reference/data-types/string) o [`const FixedString`](/es/reference/data-types/fixedstring)
 
 **Valor devuelto**
 
@@ -407,7 +407,7 @@ extractGroups(s, regexp)
 **Argumentos**
 
 * `s` — Cadena de entrada de la que se extrae. [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring)
-* `regexp` — Expresión regular. Debe contener entre 1 y 127 grupos de captura. Constante. [`const String`](/es/reference/data-types/string) o [`const FixedString`](/es/reference/data-types/fixedstring)
+* `regexp` — Expresión regular. Debe contener al menos un grupo de captura. Constante. [`const String`](/es/reference/data-types/string) o [`const FixedString`](/es/reference/data-types/fixedstring)
 
 **Valor devuelto**
 
@@ -430,68 +430,6 @@ SELECT extractGroups(s, '< ([\\w\\-]+): ([^\\r\\n]+)');
 ['Server','nginx']
 ```
 
-## fullMatch {#fullMatch}
-
-Introducido en: v26.11.0
-
-Comprueba si una cadena dada coincide en su totalidad con el patrón de expresión regular proporcionado.
-
-A diferencia de [`match`](#match), que busca una coincidencia en cualquier parte de la cadena, esta función
-devuelve `1` solo si el patrón coincide con toda la cadena, como si el patrón estuviera anclado en
-ambos extremos con `^` y `$`. Esto corresponde a `RE2::FullMatch` de la biblioteca RE2, a
-`re.fullmatch` en Python y a `regexp_full_match` en DuckDB.
-
-Esta función utiliza la biblioteca de expresiones regulares RE2. Consulta [re2](https://github.com/google/re2/wiki/Syntax) para ver la sintaxis admitida.
-
-La coincidencia funciona asumiendo UTF-8; por ejemplo, `¥` usa dos bytes internamente, pero la coincidencia lo trata como un único punto de código.
-La expresión regular no debe contener bytes NULL.
-Si el haystack o el patrón no son UTF-8 válidos, el comportamiento no está definido.
-
-A diferencia del comportamiento predeterminado de re2, `.` coincide con los saltos de línea. Para desactivarlo, antepón `(?-s)` al patrón.
-
-**Sintaxis**
-
-```sql
-fullMatch(haystack, pattern)
-```
-
-**Alias**: `regexp_full_match`
-
-**Argumentos**
-
-* `haystack` — Cadena en la que se busca el patrón. [`String`](/es/reference/data-types/string)
-* `pattern` — Patrón de expresión regular. Puede ser una constante o provenir de una columna. [`String`](/es/reference/data-types/string)
-
-**Valor devuelto**
-
-Devuelve `1` si el patrón coincide con toda la cadena, `0` en caso contrario. [`UInt8`](/es/reference/data-types/int-uint)
-
-**Ejemplos**
-
-**Coincidencia con toda la cadena**
-
-```sql title=Query
-SELECT fullMatch('abcde', 'a.*e'), fullMatch('abcde', 'b.*d'), match('abcde', 'b.*d')
-```
-
-```response title=Response
-┌─fullMatch('abcde', 'a.*e')─┬─fullMatch('abcde', 'b.*d')─┬─match('abcde', 'b.*d')─┐
-│                          1 │                          0 │                      1 │
-└────────────────────────────┴────────────────────────────┴────────────────────────┘
-```
-
-**Patrón con una alternancia de nivel superior**
-
-```sql title=Query
-SELECT fullMatch('gold-1', 'zzz|gold.*'), fullMatch('app-gold-1', 'zzz|gold.*')
-```
-
-```response title=Response
-┌─fullMatch('gold-1', 'zzz|gold.*')─┬─fullMatch('app-gold-1', 'zzz|gold.*')─┐
-│                                 1 │                                     0 │
-└───────────────────────────────────┴───────────────────────────────────────┘
-```
-
 ## hasAllTokens {#hasAllTokens}
 
 Introducido en: v25.10.0
@@ -511,14 +449,15 @@ Antes de realizar la búsqueda, la función tokeniza
   Si la columna no tiene definido ningún índice de texto, se usa en su lugar el tokenizador `splitByNonAlpha`.
   Si el argumento `needle` es de tipo [Array(String)](/es/reference/data-types/array), cada elemento del array se trata como un token; no se realiza ninguna tokenización adicional.
   Si el índice de texto tiene configurada una expresión de [preprocesador](/es/reference/engines/table-engines/mergetree-family/textindexes#preprocessor-argument-optional), el preprocesador se aplica a needle (si se proporciona como `String`) antes de la tokenización.
-  Si el índice de texto tiene configurada una expresión de [posprocesamiento](/es/reference/engines/table-engines/mergetree-family/textindexes#postprocessor-argument-optional), el posprocesamiento se aplica a los tokens de needle y a los tokens de entrada (es decir, a ambos después de la tokenización).
+  Si el índice de texto tiene configurada una expresión de [postprocesador](/es/reference/engines/table-engines/mergetree-family/textindexes#postprocessor-argument-optional), el postprocesador se aplica a los tokens de needle y a los tokens de entrada (es decir, a ambos después de la tokenización).
 
 Los tokens duplicados se ignoran.
 Por ejemplo, needles = [&#39;ClickHouse&#39;, &#39;ClickHouse&#39;] se trata igual que [&#39;ClickHouse&#39;].
 
 <Note>
   Cuando un índice de texto define un [preprocesador](/es/reference/engines/table-engines/mergetree-family/textindexes#creating-a-text-index) (por ejemplo, `lowerUTF8`), `hasAllTokens` lo aplica a `input` y, cuando `needles` es un [String](/es/reference/data-types/string), a `needles` antes de la tokenización. Cuando `needles` es un [Array(String)](/es/reference/data-types/array), sus elementos se pasan tal cual y no se les aplica el preprocesador.
-  El preprocesador forma parte de la definición del índice, por lo que se aplica allí donde se evalúe la función: en el filtro `WHERE`/`PREWHERE`, en la lista `SELECT` e independientemente de si se lee o no el índice (p. ej., `SETTINGS use_skip_indexes = 0`).
+  El preprocesador solo se aplica en la ruta del índice de texto, por lo que los resultados pueden diferir entre las consultas que usan el índice de texto y las que no lo usan (p. ej., `SETTINGS use_skip_indexes = 0`).
+  Esta inconsistencia se tolera para mejorar la usabilidad de la búsqueda de texto completo.
 </Note>
 
 **Sintaxis**
@@ -541,7 +480,7 @@ Devuelve 1 si todos los needles coinciden. 0 en caso contrario. [`UInt8`](/es/re
 
 **Ejemplos**
 
-**Uso básico con un needle de tipo cadena**
+**Uso básico con una aguja de tipo cadena**
 
 ```sql title=Query
 DROP TABLE IF EXISTS doc;
@@ -737,7 +676,7 @@ SELECT count() FROM log WHERE hasAllTokens(mapValues(attributes), ['192.0.0.1', 
 
 Introducido en: v25.10.0
 
-Devuelve 1 si al menos un token en la cadena o array `needle` coincide con la cadena `input`, y 0 en caso contrario. Si `input` es una columna, devuelve todas las filas que cumplan esta condición.
+Devuelve 1 si al menos un token en la cadena o matriz `needle` coincide con la cadena `input`, y 0 en caso contrario. Si `input` es una columna, devuelve todas las filas que cumplan esta condición.
 
 <Note>
   La columna `input` debe tener definido un [índice de texto](/es/reference/engines/table-engines/mergetree-family/textindexes) para un rendimiento óptimo.
@@ -759,7 +698,8 @@ Por ejemplo, [&#39;ClickHouse&#39;, &#39;ClickHouse&#39;] se trata igual que [&#
 
 <Note>
   Cuando un índice de texto define un [preprocesador](/es/reference/engines/table-engines/mergetree-family/textindexes#creating-a-text-index) (por ejemplo, `lowerUTF8`), `hasAnyTokens` lo aplica a `input` y, cuando `needles` es un [String](/es/reference/data-types/string), a `needles` antes de la tokenización. Cuando `needles` es un [Array(String)](/es/reference/data-types/array), sus elementos se pasan tal cual y no se les aplica el preprocesador.
-  El preprocesador forma parte de la definición del índice, por lo que se aplica allí donde se evalúe la función: en el filtro `WHERE`/`PREWHERE`, en la lista `SELECT`, e independientemente de si se lee o no el índice (p. ej., `SETTINGS use_skip_indexes = 0`).
+  El preprocesador solo se aplica en la ruta del índice de texto, por lo que los resultados pueden diferir entre las consultas que usan el índice de texto y las que no lo usan (p. ej., `SETTINGS use_skip_indexes = 0`).
+  Esta inconsistencia se tolera para mejorar la usabilidad de la búsqueda de texto completo.
 </Note>
 
 **Sintaxis**
@@ -768,7 +708,7 @@ Por ejemplo, [&#39;ClickHouse&#39;, &#39;ClickHouse&#39;] se trata igual que [&#
 hasAnyTokens(input, needles[, tokenizer])
 ```
 
-**Alias**: `hasAnyToken`
+**Aliases**: `hasAnyToken`
 
 **Argumentos**
 
@@ -806,7 +746,7 @@ SELECT count() FROM doc WHERE hasAnyTokens(msg, 'a\\d()');
 └─────────┘
 ```
 
-**Especificar needles que se buscarán TAL CUAL (sin tokenización) en un array**
+**Especifique las cadenas (needles) que se buscarán TAL CUAL (sin tokenización) en un array**
 
 ```sql title=Query
 DROP TABLE IF EXISTS doc;
@@ -977,13 +917,14 @@ Antes de realizar la búsqueda, la función tokeniza `input` y, cuando es de tip
 Si la columna no tiene definido ningún índice de texto, se usará en su lugar el tokenizador `splitByNonAlpha`, a menos que se proporcione un tokenizador como tercer argumento opcional.
 El argumento `tokenizer` debe ser uno de `splitByNonAlpha`, `splitByString`, `splitByRegexp`, `array`, `ngrams`, `asciiCJK` o `icu`.
 
-Si `input` es un [Array(String)](/es/reference/data-types/array), sus elementos se tokenizan como cualquier otra entrada y una frase debe estar contenida dentro de un único elemento. Con el tokenizador `array`, cada elemento es un token, por lo que solo puede coincidir una frase de un único token que sea igual a un elemento.
+Si `input` es un [Array(String)](/es/reference/data-types/array), sus elementos se tokenizan como cualquier otra entrada y sus tokens forman una única secuencia por fila, por lo que una frase puede abarcar dos elementos. Con el tokenizador `array`, cada elemento es un token; así es como se busca en una columna de valores ya tokenizados.
 Si `phrase` es un [Array(String)](/es/reference/data-types/array), sus elementos son los tokens que se deben buscar, en orden e
 incluyendo los duplicados. Los elementos vacíos de la frase se ignoran, ya que ningún tokenizador produce un token vacío.
 
 <Note>
   Cuando un índice de texto define un [preprocesador](/es/reference/engines/table-engines/mergetree-family/textindexes#creating-a-text-index) (por ejemplo, `lowerUTF8`), `hasPhrase` lo aplica tanto a `input` como a `phrase` antes de la tokenización.
-  El preprocesador forma parte de la definición del índice, por lo que se aplica allí donde se evalúe la función: en el filtro `WHERE`/`PREWHERE`, en la lista `SELECT` e independientemente de si se lee o no el índice (p. ej., `SETTINGS use_skip_indexes = 0`).
+  El preprocesador solo se aplica en la ruta del índice de texto, por lo que los resultados pueden diferir entre las consultas que usan el índice de texto y las que no lo usan (p. ej., `SETTINGS use_skip_indexes = 0`).
+  Esta inconsistencia se tolera para mejorar la usabilidad de la búsqueda de texto completo.
 </Note>
 
 A diferencia de [`hasToken`](#hasToken), [`hasAnyTokens`](#hasAnyTokens) y [`hasAllTokens`](#hasAllTokens), `hasPhrase` requiere que los tokens aparezcan en el mismo orden
@@ -1034,28 +975,28 @@ SELECT hasPhrase('the quick brown fox jumps', 'quick fox')
 └─────────────────────────────────────────────────────┘
 ```
 
-**Con el tokenizador `array`, cada elemento es un token**
+**Secuencia de tokens como arrays**
 
 ```sql title=Query
-SELECT hasPhrase(['quick brown', 'fox'], 'quick brown', 'array')
+SELECT hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'])
 ```
 
 ```response title=Response
-┌─hasPhrase(['quick brown', 'fox'], 'quick brown', 'array')─┐
+┌─hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'])─┐
+│                                                               1 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+**Frase que abarca dos elementos**
+
+```sql title=Query
+SELECT hasPhrase(['the quick', 'brown fox'], ['quick', 'brown'])
+```
+
+```response title=Response
+┌─hasPhrase(['the quick', 'brown fox'], ['quick', 'brown'])─┐
 │                                                         1 │
 └───────────────────────────────────────────────────────────┘
-```
-
-**Una frase no abarca dos elementos**
-
-```sql title=Query
-SELECT hasPhrase(['the quick', 'brown fox'], 'quick brown')
-```
-
-```response title=Response
-┌─hasPhrase(['the quick', 'brown fox'], 'quick brown')─┐
-│                                                    0 │
-└──────────────────────────────────────────────────────┘
 ```
 
 ## hasSubsequence {#hasSubsequence}
@@ -1596,7 +1537,7 @@ Si el haystack o el patrón no son UTF-8 válidos, el comportamiento no está de
 
 A diferencia del comportamiento predeterminado de re2, `.` coincide con los saltos de línea. Para desactivarlo, antepón `(?-s)` al patrón.
 
-El patrón no está anclado. Para hacer coincidir toda la cadena, ancla tú mismo el patrón con `^` y `$`, o usa la función [`fullMatch`](#fullMatch).
+El patrón no está anclado. Para hacer coincidir toda la cadena, ancla tú mismo el patrón con `^` y `$`.
 
 Si solo quieres buscar subcadenas, puedes usar en su lugar las funciones [`like`](#like) o [`position`](#position), que son mucho más rápidas que esta función.
 
@@ -1608,7 +1549,7 @@ Sintaxis alternativa del operador: `haystack REGEXP pattern` o `haystack ~ patte
 match(haystack, pattern)
 ```
 
-**Alias**: `REGEXP_MATCHES`, `REGEXP_LIKE`
+**Alias**: `REGEXP_MATCHES`
 
 **Argumentos**
 

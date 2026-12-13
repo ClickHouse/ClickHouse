@@ -87,15 +87,9 @@ WorkloadResourceManager::Resource::~Resource()
 
 void WorkloadResourceManager::Resource::createNode(const NodeInfo & info)
 {
-    // The node of the root workload entity is the implicit root, which always exists. It has no parent, priority or
-    // precedence, so `updateNode` sets its settings in place.
     if (info.name.empty())
-    {
-        NodeInfo defaults = info;
-        defaults.settings = {};
-        updateNode(defaults, info);
-        return;
-    }
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Workload must have a name in resource '{}'",
+            resource_name);
 
     if (info.name == info.parent)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Self-referencing workload '{}' is not allowed in resource '{}'",
@@ -118,19 +112,11 @@ void WorkloadResourceManager::Resource::createNode(const NodeInfo & info)
         node_for_workload[info.name] = workload_node;
 
         updateCurrentVersion();
-    }, /* modifies_hierarchy = */ true);
+    });
 }
 
 void WorkloadResourceManager::Resource::deleteNode(const NodeInfo & info)
 {
-    if (info.name.empty())
-    {
-        NodeInfo defaults = info;
-        defaults.settings = {};
-        updateNode(info, defaults);
-        return;
-    }
-
     if (!node_for_workload.contains(info.name))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Node for removing workload '{}' does not exist in resource '{}'",
             info.name, resource_name);
@@ -165,7 +151,7 @@ void WorkloadResourceManager::Resource::deleteNode(const NodeInfo & info)
         // destroyed when the lambda itself is destroyed — which happens in the
         // caller's thread after `executeInSchedulerThread` returns, not here.
         n.reset();
-    }, /* modifies_hierarchy = */ true);
+    });
 }
 
 void WorkloadResourceManager::Resource::updateNode(const NodeInfo & old_info, const NodeInfo & new_info)
@@ -211,7 +197,7 @@ void WorkloadResourceManager::Resource::updateNode(const NodeInfo & old_info, co
             node_for_workload[new_info.parent]->attachWorkloadChild(node);
         updateCurrentVersion();
         SCHED_DBG("WorkloadResourceManager -- [end] updateNode(resource={}, workload={})", resource_name, old_info.name);
-    }, /* modifies_hierarchy = */ true);
+    });
 }
 
 void WorkloadResourceManager::Resource::updateCurrentVersion()
@@ -365,9 +351,6 @@ void WorkloadResourceManager::deleteResource(const String & resource_name)
     std::unique_lock lock{mutex};
     if (auto resource_iter = resources.find(resource_name); resource_iter != resources.end())
     {
-        // Running queries keep their classifiers, which reference this resource. They must not get its links any longer:
-        // a resource recreated under the same name may have another cost unit, and consumers expect the new one.
-        resource_iter->second->markDropped();
         resources.erase(resource_iter);
     }
     else // Resource to be deleted does not exist -- do nothing, throwing exceptions from a subscription is pointless
@@ -438,40 +421,39 @@ std::future<void> WorkloadResourceManager::Resource::detachClassifier(VersionPtr
     return future;
 }
 
-const WorkloadResourceManager::Classifier::Attachment * WorkloadResourceManager::Classifier::findAttachment(const String & resource_name) const
-{
-    auto iter = attachments.find(resource_name);
-    if (iter == attachments.end() || iter->second.resource->isDropped())
-        return nullptr;
-    return &iter->second;
-}
-
 bool WorkloadResourceManager::Classifier::has(const String & resource_name)
 {
     std::unique_lock lock{mutex};
-    return findAttachment(resource_name) != nullptr;
+    return attachments.contains(resource_name);
 }
 
 ResourceLink WorkloadResourceManager::Classifier::get(const String & resource_name)
 {
     std::unique_lock lock{mutex};
-    if (const auto * attachment = findAttachment(resource_name))
+    if (auto iter = attachments.find(resource_name); iter != attachments.end())
     {
-        ResourceLink link = attachment->link;
+        ResourceLink link = iter->second.link;
         link.scheduling_context = scheduling_context.get();
         return link;
     }
-    // The workload existed when the query started, so a resource dropped since then is unlimited rather than an error
-    if (settings.throw_on_unknown_workload && !attachments.contains(resource_name))
-        throw Exception(ErrorCodes::RESOURCE_ACCESS_DENIED, "Could not access resource '{}'. Please check `throw_on_unknown_workload` setting", resource_name);
-    return ResourceLink{}; // unlimited access
+    else
+    {
+        if (settings.throw_on_unknown_workload)
+            throw Exception(ErrorCodes::RESOURCE_ACCESS_DENIED, "Could not access resource '{}'. Please check `throw_on_unknown_workload` setting", resource_name);
+        else
+            return ResourceLink{}; // unlimited access
+    }
 }
 
 WorkloadSettings WorkloadResourceManager::Classifier::getWorkloadSettings(const String & resource_name) const
 {
     std::unique_lock lock{mutex};
-    if (const auto * attachment = findAttachment(resource_name))
-        return attachment->settings;
+    auto iter = attachments.find(resource_name);
+    if (iter != attachments.end())
+    {
+        // Extract settings from the attached resource
+        return iter->second.settings;
+    }
     return {};
 }
 
@@ -479,9 +461,7 @@ void WorkloadResourceManager::Classifier::attach(const ResourcePtr & resource, c
 {
     std::unique_lock lock{mutex};
     chassert(!attachments.contains(resource->getName()));
-    ResourceLink link = node.getLink();
-    link.unit = resource->getUnit();
-    attachments[resource->getName()] = Attachment{.resource = resource, .version = version, .link = link, .settings = node.getSettings()};
+    attachments[resource->getName()] = Attachment{.resource = resource, .version = version, .link = node.getLink(), .settings = node.getSettings()};
 }
 
 void WorkloadResourceManager::Classifier::finalizeResourceStates()
@@ -604,8 +584,7 @@ void WorkloadResourceManager::topologicallySortedWorkloadsImpl(Workload * worklo
     if (!parent.empty())
     {
         auto parent_iter = workloads.find(parent);
-        if (parent_iter == workloads.end())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Parent workload '{}' of workload '{}' does not exist", parent, getEntityName(workload->workload_entity));
+        chassert(parent_iter != workloads.end()); // validations check that all parents exist
         topologicallySortedWorkloadsImpl(parent_iter->second.get(), visited, sorted_workloads);
     }
 

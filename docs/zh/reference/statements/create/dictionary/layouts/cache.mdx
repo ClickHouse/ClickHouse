@@ -1,7 +1,7 @@
 ---
 slug: /sql-reference/statements/create/dictionary/layouts/cache
-title: '缓存 字典布局'
-sidebarTitle: '缓存'
+title: 'cache 字典布局'
+sidebarTitle: 'cache'
 description: '将字典存储在固定大小的内存缓存中。'
 doc_type: 'reference'
 ---
@@ -35,15 +35,13 @@ SELECT count() FROM cache_dict WHERE id IN (1, 2, 3);
 3
 ```
 
-因此，缓存 字典应通过字典函数访问。如果需要让任意键的查找始终访问 source，请将 `dictGet` 与 [direct](/zh/reference/statements/create/dictionary/layouts/direct) 布局配合使用；该布局会在每次查找时查询 source，不会缓存任何数据。请注意，对 `direct` 字典进行表读取同样不是按键拉取：`SELECT ... FROM <dictionary> WHERE key IN (...)` 会加载整个 source，然后再进行过滤，因为 ClickHouse 不会将键过滤器下推到字典中。若要将字典作为表读取，请使用可容纳全部数据的布局，例如 [flat](/zh/reference/statements/create/dictionary/layouts/flat) 或 [hashed](/zh/reference/statements/create/dictionary/layouts/hashed)。
+因此，cache 字典应通过字典函数访问。如果需要让任意键的查找始终访问 source，请将 `dictGet` 与 [direct](/zh/reference/statements/create/dictionary/layouts/direct) 布局配合使用；该布局会在每次查找时查询 source，不会缓存任何数据。请注意，对 `direct` 字典进行表读取同样不是按键拉取：`SELECT ... FROM <dictionary> WHERE key IN (...)` 会加载整个 source，然后再进行过滤，因为 ClickHouse 不会将键过滤器下推到字典中。若要将字典作为表读取，请使用可容纳全部数据的布局，例如 [flat](/zh/reference/statements/create/dictionary/layouts/flat) 或 [hashed](/zh/reference/statements/create/dictionary/layouts/hashed)。
 
 如果在字典中找不到键，则会创建缓存更新任务并将其加入更新队列。更新队列的属性可通过 `max_update_queue_size`、`update_queue_push_timeout_milliseconds`、`query_wait_timeout_milliseconds`、`max_threads_for_updates` 这些设置来控制。
 
-设置 `max_threads_for_updates` 用于限制单个字典可同时运行的更新数量。所有 缓存 字典的更新线程都来自同一个线程池，其总数由服务器设置 `max_cache_dictionary_update_thread_pool_size` 限制。字典仅在有键需要向 source 请求时才会占用线程。当线程池中的所有线程均处于忙碌状态，且该字典没有正在运行的更新时，需要从 source 获取键的查找会在等待 `update_queue_push_timeout_milliseconds` 后失败，并报 `CANNOT_SCHEDULE_TASK` 错误。读取已过期键的查找同样如此。
+对于 cache 字典，可以设置缓存中数据的过期 [lifetime](/zh/reference/statements/create/dictionary/lifetime)。如果某个单元中的数据自加载以来经过的时间超过了 `lifetime`，则该单元的值将不再使用，该键也会变为过期状态。下次需要使用该键时，会重新发起请求。此行为可通过 `allow_read_expired_keys` 设置进行配置。
 
-对于缓存字典，可以设置缓存中数据的过期[生命周期](/zh/reference/statements/create/dictionary/lifetime)。如果某个单元中的数据自加载以来经过的时间超过 `lifetime`，则不会使用该单元的值，对应的键即视为已过期。下次需要使用该键时，会重新请求它。可以通过设置 `allow_read_expired_keys` 配置此行为。
-
-这是所有字典存储方式中效率最低的一种。缓存的速度在很大程度上取决于设置是否正确以及具体的使用场景。缓存 类型的字典只有在命中率足够高 (建议达到 99% 及以上) 时才能表现良好。你可以在 [system.dictionaries](/zh/reference/system-tables/dictionaries) 表中查看平均命中率。
+这是所有字典存储方式中效率最低的一种。缓存的速度在很大程度上取决于设置是否正确以及具体的使用场景。cache 类型字典只有在命中率足够高时才能获得良好性能 (建议达到 99% 或更高) 。你可以在 [system.dictionaries](/zh/reference/system-tables/dictionaries) 表中查看平均命中率。
 
 如果将 `allow_read_expired_keys` 设为 1 (默认值为 0) ，字典就能支持异步更新。如果客户端请求的键都在缓存中，但其中部分键已过期，字典会向客户端返回这些过期的键，并异步向 source 请求这些键。
 
@@ -74,7 +72,7 @@ SELECT count() FROM cache_dict WHERE id IN (1, 2, 3);
             <update_queue_push_timeout_milliseconds>10</update_queue_push_timeout_milliseconds>
             <!-- 等待更新任务完成的最大超时时间（毫秒）。 -->
             <query_wait_timeout_milliseconds>60000</query_wait_timeout_milliseconds>
-            <!-- 该字典可同时运行的最大更新数。 -->
+            <!-- cache 字典更新的最大线程数。 -->
             <max_threads_for_updates>4</max_threads_for_updates>
         </cache>
     </layout>

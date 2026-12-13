@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/AsynchronousMetricsWithContext.h>
+#include <Common/AsynchronousMetrics.h>
 #include <IO/ReadBufferFromFile.h>
 #include <Interpreters/Context_fwd.h>
 
@@ -10,7 +10,7 @@
 namespace DB
 {
 
-class ServerAsynchronousMetrics : WithContext, public AsynchronousMetricsWithContext
+class ServerAsynchronousMetrics : WithContext, public AsynchronousMetrics
 {
 public:
     ServerAsynchronousMetrics(

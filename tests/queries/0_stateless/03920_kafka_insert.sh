@@ -46,7 +46,8 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 # Insert data via ClickHouse (ClickHouse as Kafka producer)
-$CLICKHOUSE_CLIENT -q "
+# --send_logs_level=error: suppress librdkafka's "sasl.kerberos.kinit.cmd configuration parameter is ignored" warning
+$CLICKHOUSE_CLIENT --send_logs_level=error -q "
     INSERT INTO ${CLICKHOUSE_TEST_UNIQUE_NAME}_producer VALUES (1, 'hello'), (2, 'world'), (3, 'test');
 "
 

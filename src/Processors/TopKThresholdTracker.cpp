@@ -2,14 +2,10 @@
 #include <shared_mutex>
 #include <Processors/TopKThresholdTracker.h>
 #include <Columns/Collator.h>
-#include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Core/CompareHelper.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
-#include <Common/findExtreme.h>
-#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -28,51 +24,6 @@ constexpr T sentinel(int direction)
         return direction == 1 ? std::numeric_limits<T>::max() : std::numeric_limits<T>::min();
 }
 
-/// The first row that sorts first, for the column types `findExtreme*Index` supports; nullopt for others.
-template <typename... ColumnTypes>
-std::optional<size_t> findBestRowOfNumbers(const IColumn & column, int direction)
-{
-    std::optional<size_t> best_row;
-    auto try_column = [&]<typename ColumnType>(std::type_identity<ColumnType>)
-    {
-        const auto * typed_column = typeid_cast<const ColumnType *>(&column);
-        if (!typed_column)
-            return false;
-        const auto * data = typed_column->getData().data();
-        best_row = direction > 0 ? findExtremeMinIndex(data, 0, typed_column->size())
-                                 : findExtremeMaxIndex(data, 0, typed_column->size());
-        return true;
-    };
-    (try_column(std::type_identity<ColumnTypes>{}) || ...);
-    return best_row;
-}
-
-}
-
-int ITopKThresholdTracker::compareRows(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const
-{
-    const int res = sort_desc.collator
-        ? lhs.compareAtWithCollation(lhs_row, rhs_row, rhs, sort_desc.nulls_direction, *sort_desc.collator)
-        : lhs.compareAt(lhs_row, rhs_row, rhs, sort_desc.nulls_direction);
-    return sort_desc.direction * res;
-}
-
-size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
-{
-    chassert(!column.empty());
-    if (!sort_desc.collator)
-    {
-        if (auto best_row = findBestRowOfNumbers<
-                ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64, ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64,
-                ColumnDecimal<Decimal32>, ColumnDecimal<Decimal64>, ColumnDecimal<DateTime64>>(column, sort_desc.direction))
-            return *best_row;
-    }
-
-    size_t best_row = 0;
-    for (size_t row = 1; row < column.size(); ++row)
-        if (compareRows(column, row, column, best_row) < 0)
-            best_row = row;
-    return best_row;
 }
 
 template <typename T>
@@ -98,24 +49,16 @@ void TopKThresholdTrackerNumeric<T>::testAndSet(const Field & value)
 
     if (sort_desc.direction == 1)
     {
-        while (CompareHelper<T>::less(candidate, current, sort_desc.nulls_direction))
+        while (CompareHelper<T>::less(candidate, current, sort_desc.nulls_direction)
+            && !threshold.compare_exchange_weak(current, candidate, std::memory_order_relaxed))
         {
-            if (threshold.compare_exchange_weak(current, candidate, std::memory_order_relaxed))
-            {
-                version.fetch_add(1, std::memory_order_relaxed);
-                break;
-            }
         }
     }
     else
     {
-        while (CompareHelper<T>::greater(candidate, current, sort_desc.nulls_direction))
+        while (CompareHelper<T>::greater(candidate, current, sort_desc.nulls_direction)
+            && !threshold.compare_exchange_weak(current, candidate, std::memory_order_relaxed))
         {
-            if (threshold.compare_exchange_weak(current, candidate, std::memory_order_relaxed))
-            {
-                version.fetch_add(1, std::memory_order_relaxed);
-                break;
-            }
         }
     }
 }
@@ -161,17 +104,15 @@ void TopKThresholdTrackerGeneric::testAndSet(const Field & value)
     if (!is_set)
     {
         threshold = value;
-        version.fetch_add(1, std::memory_order_relaxed);
         is_set = true;
         return;
     }
 
     int cmp = compareFields(value, threshold);
-    if ((sort_desc.direction == 1 && cmp < 0) || (sort_desc.direction == -1 && cmp > 0))
-    {
+    if (sort_desc.direction == 1 && cmp < 0)
         threshold = value;
-        version.fetch_add(1, std::memory_order_relaxed);
-    }
+    else if (sort_desc.direction == -1 && cmp > 0)
+        threshold = value;
 }
 
 bool TopKThresholdTrackerGeneric::isValueInsideThreshold(const Field & value) const
