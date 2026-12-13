@@ -1795,7 +1795,8 @@ void RefreshTask::doScheduling(bool is_shutdown)
         execution.admission_exception = nullptr;
         try
         {
-            if (view->getContext()->getUseQuerySlotToRefreshMaterializedView())
+            /// Not when interrupted while writing to Keeper above: the execution reports the cancellation.
+            if (view->getContext()->getUseQuerySlotToRefreshMaterializedView() && !execution.interrupt_execution.load())
             {
                 ASTPtr select_query;
                 auto admission_context = view->createRefreshContext("refresh workload admission", select_query);
