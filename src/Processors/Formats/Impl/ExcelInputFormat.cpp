@@ -231,13 +231,14 @@ private:
 String getAdditionalInfoForSchemaCache(const FormatSettings & settings)
 {
     return fmt::format(
-        "sheet={}, range={}, header={}, skip_empty_rows={}, schema_inference_make_columns_nullable={}, try_infer_integers={}",
+        "sheet={}, range={}, header={}, skip_empty_rows={}, schema_inference_make_columns_nullable={}, try_infer_integers={}, max_rows_to_read_for_schema_inference={}",
         settings.excel.sheet,
         settings.excel.range,
         settings.excel.header ? (*settings.excel.header ? "1" : "0") : "auto",
         settings.excel.skip_empty_rows,
         settings.schema_inference_make_columns_nullable,
-        settings.try_infer_integers);
+        settings.try_infer_integers,
+        settings.max_rows_to_read_for_schema_inference);
 }
 
 void registerExcelInputFormat(FormatFactory & factory, ExcelFileFormat file_format)

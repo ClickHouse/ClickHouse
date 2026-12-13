@@ -1283,6 +1283,25 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 
 Если true, экранировать &#39; как &#39;&#39;, иначе использовать \&#39;
 
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "Новая настройка для записи файлов `Vortex` с предустановкой компрессора compact, которая дополнительно использует Zstd для строк и Pco для чисел."}]}]} />
+
+Предустановка компрессора, которым записываются файлы `Vortex`. Возможные значения:
+
+* `default` — стандартная предустановка Vortex: только легковесные кодирования, которые быстро записываются и декодируются.
+* `compact` — дополнительно пробует Zstd для строк и двоичных данных и Pco для целых чисел и чисел с плавающей запятой. Файлы получаются меньше, но медленнее записываются и декодируются. При фильтрации или точечном чтении по такому столбцу блок сначала распаковывается, поэтому эта предустановка подходит для файлов, которые долго хранятся или читаются по сети.
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "Новая настройка для выбора предустановки компрессора `Vortex` для отдельных столбцов."}]}]} />
+
+Переопределяет предустановку сжатия `Vortex` для отдельных выходных столбцов верхнего уровня (top-level). Ключами служат точные имена выходных столбцов, включая псевдонимы. Допустимые значения — `default` или `compact`. Для столбцов, отсутствующих в Map, используется [output&#95;format&#95;vortex&#95;compression](/ru/reference/settings/formats/output-format#output_format_vortex_compression).
+
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

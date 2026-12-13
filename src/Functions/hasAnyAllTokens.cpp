@@ -114,11 +114,11 @@ DataTypePtr FunctionHasAnyAllTokensOverloadResolver<HasTokensTraits>::getReturnT
 
     validateFunctionArguments(name, arguments, mandatory_args, optional_args);
 
-    DataTypePtr return_type = std::make_shared<DataTypeNumber<UInt8>>();
+    DataTypePtr return_type = make_intrusive<DataTypeNumber<UInt8>>();
 
     /// Propagate nullability: if the input column is Nullable, the result is Nullable(UInt8).
     if (arguments[arg_input].type->isNullable())
-        return_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNumber<UInt8>>());
+        return_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNumber<UInt8>>());
 
     return return_type;
 }

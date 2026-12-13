@@ -640,6 +640,7 @@ public:
     bool supportsStatistics() const override { return true; }
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
     bool supportsSparseSerialization() const override { return true; }
     bool supportsPinnedSnapshot() const override { return true; }
 
@@ -1263,6 +1264,11 @@ public:
     /// by name, so one would be used for the other.
     /// With `old_metadata`, only an element that it does not have already is refused.
     static void checkKeyExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
+
+    /// Throws if a table or column TTL rule has a part with the name of a stored column, so that evaluating it would use
+    /// one in place of the other (`TTLDescription::columns_named_like_expressions`). With `old_metadata`, only a pair that
+    /// it does not have already is refused.
+    static void checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
     /// The expressions stored in the metadata (keys, TTL, skip indices, projections) are built with the global context,
     /// which has full access, and are executed in the background. Builds them again with a copy of the query context,

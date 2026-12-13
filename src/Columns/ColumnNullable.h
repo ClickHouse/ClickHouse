@@ -7,6 +7,8 @@
 
 #include "config.h"
 
+#include <optional>
+
 
 class Collator;
 
@@ -15,7 +17,6 @@ namespace DB
 
 using NullMap = ColumnUInt8::Container;
 using NullMapView = ColumnUInt8::ContainerView;
-using ConstNullMapPtr = const NullMap *;
 
 /// Class that specifies nullable columns. A nullable column represents
 /// a column, which may have any type, provided with the possibility of
@@ -248,7 +249,7 @@ public:
     const ColumnUInt8 & getNullMapColumn() const { return assert_cast<const ColumnUInt8 &>(*null_map); }
 
     NullMap & getNullMapData() { return getNullMapColumn().getData(); }
-    const NullMap & getNullMapData() const { return getNullMapColumn().getData(); }
+    NullMapView getNullMapData() const { return getNullMapColumn().getData(); }
 
     ColumnPtr getNestedColumnWithDefaultOnNull() const;
 
