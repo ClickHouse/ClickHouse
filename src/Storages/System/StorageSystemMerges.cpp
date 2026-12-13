@@ -1,4 +1,5 @@
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeString.h>
@@ -58,6 +59,10 @@ void StorageSystemMerges::fillData(MutableColumns & res_columns, ContextPtr cont
 
     for (const auto & merge : context->getMergeList().get())
     {
+        /// This database holds the temporary tables of all sessions.
+        if (merge.database == DatabaseCatalog::TEMPORARY_DATABASE)
+            continue;
+
         if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, merge.database, merge.table))
             continue;
 

@@ -295,6 +295,9 @@ StoragesInfoStream::StoragesInfoStream(std::optional<ActionsDAG> filter_by_datab
             /// if not it's unnecessary to load all tables of database just to filter all of them.
             if (database.second->isExternal())
                 continue;
+            /// This database holds the temporary tables of all sessions.
+            if (database.first == DatabaseCatalog::TEMPORARY_DATABASE)
+                continue;
             if (database_name_filter && !database_name_filter(database.first))
                 continue;
             database_column_mut->insert(database.first);

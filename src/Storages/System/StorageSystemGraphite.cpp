@@ -52,6 +52,10 @@ static StorageSystemGraphite::Configs getConfigs(ContextPtr context)
         if (db.second->isExternal())
             continue;
 
+        /// This database holds the temporary tables of all sessions.
+        if (db.first == DatabaseCatalog::TEMPORARY_DATABASE)
+            continue;
+
         for (auto iterator = db.second->getTablesIterator(context); iterator->isValid(); iterator->next())
         {
             auto table_data = castStorage<MergeTreeData>(iterator->table(), DeferredTable::Skip);

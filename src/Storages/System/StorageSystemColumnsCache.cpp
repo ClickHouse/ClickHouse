@@ -134,6 +134,13 @@ protected:
                 table_name = table->getStorageID().table_name;
             }
 
+            /// This database holds the temporary tables of all sessions.
+            if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+            {
+                ++current_index;
+                continue;
+            }
+
             /// Access control: do not expose tables/columns the user is not allowed to see.
             /// Otherwise a user with access to this system table but
             /// without SHOW TABLES / SHOW COLUMNS on another database could learn its table

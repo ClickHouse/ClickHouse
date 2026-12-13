@@ -1,4 +1,5 @@
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeString.h>
@@ -35,6 +36,10 @@ void StorageSystemMoves::fillData(MutableColumns & res_columns, ContextPtr conte
 
     for (const auto & move : context->getMovesList().get())
     {
+        /// This database holds the temporary tables of all sessions.
+        if (move.database == DatabaseCatalog::TEMPORARY_DATABASE)
+            continue;
+
         if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, move.database, move.table))
             continue;
 
