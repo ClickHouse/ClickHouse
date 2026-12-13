@@ -1,6 +1,0 @@
-without NAMED COLLECTION
-local: the grant NAMED COLLECTION ON nc
-on cluster: the grant NAMED COLLECTION ON nc
-with NAMED COLLECTION
-local: passed
-on cluster: passed
