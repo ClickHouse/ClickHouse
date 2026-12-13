@@ -248,11 +248,11 @@ void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part)
         cache->removeEntriesForPart(part.getDeleteBitmapCacheIdentity());
 }
 
-void DeleteBitmapStore::dropAllParts(const std::vector<DataPartPtr> & parts)
+void DeleteBitmapStore::dropAllParts(const std::vector<DataPartPtr> & parts, const DataPartsAnyLock & lock)
 {
     {
-        std::lock_guard lock(entries_mutex);
-        entries.clear();
+        std::lock_guard entries_lock(entries_mutex);
+        std::erase_if(entries, [&](const auto & entry) { return !data.getPartIfExistsUnlocked(entry.first, RESOLVABLE_STATES, lock); });
     }
 
     if (!cache || parts.empty())

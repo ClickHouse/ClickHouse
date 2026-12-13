@@ -62,8 +62,9 @@ public:
     /// {Active, Outdated}.
     void dropPart(const IMergeTreeDataPart & part);
 
-    /// Forget every index entry and the cached bitmaps of `parts`, because the whole part set left at once.
-    void dropAllParts(const std::vector<DataPartPtr> & parts);
+    /// Forget the index entry of every part outside {Active, Outdated}, and the cached bitmaps of `parts`, which a drop
+    /// took out of the part set under `lock`.
+    void dropAllParts(const std::vector<DataPartPtr> & parts, const DataPartsAnyLock & lock);
 
     /// Record that `holder` holds a staged bitmap for each of `targets`, so reads of those find it
     void registerStagedBitmaps(const MergeTreePartInfo & holder, const std::vector<MergeTreePartInfo> & targets);
