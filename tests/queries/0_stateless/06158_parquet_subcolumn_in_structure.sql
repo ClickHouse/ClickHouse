@@ -95,3 +95,13 @@ SELECT number AS id, map('a', map(toUInt256(7), toInt128(-3))) AS m,
     map('b', tuple(toInt128(12850), 'y'))::Map(String, Tuple(t Int128, u String)) AS mt
 FROM numbers(2);
 SELECT * FROM file(currentDatabase() || '_wn.parquet', Parquet, 'id UInt64, `m.values.keys` Array(Array(UInt256)), `m.values.values` Array(Array(Int128)), `mt.values.t` Array(Int128)') ORDER BY id;
+
+-- The same through a `Nullable(Tuple)` in the values of a map.
+INSERT INTO FUNCTION file(currentDatabase() || '_wnt.parquet', Parquet)
+SELECT number AS id, map('a', CAST(tuple(toInt128(12850), 'y'), 'Nullable(Tuple(t Int128, u String))'), 'b', CAST(NULL, 'Nullable(Tuple(t Int128, u String))')) AS mn
+FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_wnt.parquet', Parquet, 'id UInt64, `mn.values.t` Array(Nullable(Int128)), `mn.values.null` Array(UInt8)') ORDER BY id;
+
+-- A subcolumn inside one side of a map does not read the other side either.
+SELECT * FROM file(currentDatabase() || '_v.parquet', Parquet, 'id UInt64, `m.keys.size` Array(UInt64)') ORDER BY id
+SETTINGS schema_inference_make_columns_nullable = 0, input_format_null_as_default = 0;

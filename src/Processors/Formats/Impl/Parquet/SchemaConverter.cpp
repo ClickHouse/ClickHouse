@@ -1689,7 +1689,8 @@ static DataTypePtr getTypeInArrays(DataTypePtr type, const VectorWithMemoryTrack
 }
 
 /// `type` with `request_type` as the type of its subcolumn `subcolumn` (an `Array` per array around it in both) when the
-/// subcolumn is the keys or the values of a map, or is inside them through maps and tuple elements; nullptr otherwise.
+/// subcolumn is the keys or the values of a map, or is inside them through maps, tuple elements and `Nullable`; nullptr
+/// otherwise.
 static DataTypePtr withRequestedSubcolumnType(const DataTypePtr & type, std::string_view subcolumn, const DataTypePtr & request_type)
 {
     const auto * request_array = typeid_cast<const DataTypeArray *>(request_type.get());
@@ -1738,6 +1739,16 @@ static DataTypePtr withRequestedSubcolumnType(const DataTypePtr & type, std::str
         if (!elements[*found])
             return nullptr;
         return make_intrusive<DataTypeTuple>(elements, names);
+    }
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+    {
+        /// The null map does not depend on the types of the values.
+        if (subcolumn == "null")
+            return nullptr;
+        DataTypePtr nested = withRequestedSubcolumnType(nullable->getNestedType(), subcolumn, removeNullable(request_type));
+        if (!nested)
+            return nullptr;
+        return makeNullable(nested);
     }
     return nullptr;
 }
@@ -1881,19 +1892,17 @@ bool SchemaConverter::addSubcolumnOfNode(size_t pos)
     if (!node_column.isSubcolumn())
         return false;
     const String subcolumn = node_column.getSubcolumnName();
-    /// The keys or the values of a map, and a subcolumn inside them, are read with their requested type and without the other
-    /// side of the map, as a whole request of the map reads them: e.g. a wide integer stored as FIXED_LEN_BYTE_ARRAY is
-    /// decoded as one only with its type as the hint.
+    /// The keys or the values of a map, and a subcolumn inside them, are read without the other side of the map and, where
+    /// it can be built, with their requested type, as a whole request of the map reads them: e.g. a wide integer stored as
+    /// FIXED_LEN_BYTE_ARRAY is decoded as one only with its type as the hint.
     DataTypePtr node_type = node_column.getTypeInStorage();
     std::optional<size_t> map_element_to_skip;
     const bool keys = subcolumn == "keys" || subcolumn.starts_with("keys.");
     if (keys || subcolumn == "values" || subcolumn.starts_with("values."))
     {
         if (DataTypePtr with_request = withRequestedSubcolumnType(node_type, subcolumn, request.type))
-        {
             node_type = std::move(with_request);
-            map_element_to_skip = keys ? 1 : 0;
-        }
+        map_element_to_skip = keys ? 1 : 0;
     }
     const NodeReadForSubcolumn read{
         .node_name = node_column.getNameInStorage(), .pos = pos, .node_type = std::move(node_type),
