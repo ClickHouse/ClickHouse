@@ -31,6 +31,7 @@ void registerTableFunctions()
     registerTableFunctionRedis(factory);
     registerTableFunctionBigQuery(factory);
     registerTableFunctionElasticsearch(factory);
+    registerTableFunctionMSSQL(factory);
 
 #if USE_ARROWFLIGHT
     registerTableFunctionArrowFlight(factory);
@@ -69,6 +70,8 @@ void registerTableFunctions()
 #if USE_SQLITE
     registerTableFunctionSQLite(factory);
 #endif
+
+    registerTableFunctionOracle(factory);
 
     registerTableFunctionDictionary(factory);
 

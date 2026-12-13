@@ -117,6 +117,31 @@ bool FileStreamBuf::close()
 }
 
 
+void FileStreamBuf::discardBuffer()
+{
+	resetBuffers();
+}
+
+
+void FileStreamBuf::truncate(std::streamoff size)
+{
+	resetBuffers();
+	if (::ftruncate(_fd, size) != 0)
+		File::handleLastError(_path);
+	_pos = lseek(_fd, size, SEEK_SET);
+}
+
+
+std::streamoff FileStreamBuf::writePosition() const
+{
+	/// From the descriptor, not `_pos`: the file may have been truncated by someone else.
+	off_t pos = lseek(_fd, 0, SEEK_CUR);
+	if (pos == -1)
+		return -1;
+	return pos + (pptr() - pbase());
+}
+
+
 std::streampos FileStreamBuf::seekoff(std::streamoff off, std::ios::seekdir dir, std::ios::openmode mode)
 {
 	if (_fd == -1 || !(getMode() & mode)) 

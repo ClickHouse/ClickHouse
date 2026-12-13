@@ -51,6 +51,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsBool async_query_sending_for_remote;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool skip_unavailable_shards;
@@ -374,6 +375,8 @@ ContextPtr ReadFromCluster::updateSettings(const Settings & settings)
     /// Cluster table functions should always skip unavailable shards.
     new_settings[Setting::skip_unavailable_shards] = true;
     new_settings[Setting::cluster_table_function_pushed_down_filter] = pushed_down_filter;
+    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
+    new_settings[Setting::allow_archive_path_syntax] = settings[Setting::allow_archive_path_syntax].value;
 
     /// Strip the initiator-only settings (the query-shaping settings, the result-serialisation
     /// settings, and `database`): they are materialized on the initiator and must not be forwarded

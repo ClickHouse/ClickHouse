@@ -150,7 +150,7 @@ StorageMetadataPtr getPatchPartMetadataV2(ColumnsDescription patch_part_desc, co
 
     /// Keep `_part` column — it's an argument of the partition expression and the sink's header must
     /// match the mutation pipeline, which always emits it. Ensure identity + version columns are present.
-    patch_part_desc.addIfNotExists(ColumnDescription("_part", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())));
+    patch_part_desc.addIfNotExists(ColumnDescription("_part", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())));
     patch_part_desc.addIfNotExists(ColumnDescription(BlockNumberColumn::name, BlockNumberColumn::type));
     patch_part_desc.addIfNotExists(ColumnDescription(BlockOffsetColumn::name, BlockOffsetColumn::type));
     patch_part_desc.addIfNotExists(ColumnDescription(PartDataVersionColumn::name, PartDataVersionColumn::type));
@@ -266,8 +266,8 @@ const NamesAndTypesList & getPatchPartSystemColumnsV1()
 {
     static const NamesAndTypesList system_columns_v1
     {
-        {"_part", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_part_offset", std::make_shared<DataTypeUInt64>()},
+        {"_part", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_part_offset", make_intrusive<DataTypeUInt64>()},
         {BlockNumberColumn::name, BlockNumberColumn::type},
         {BlockOffsetColumn::name, BlockOffsetColumn::type},
         {PartDataVersionColumn::name, PartDataVersionColumn::type},
@@ -280,7 +280,7 @@ const NamesAndTypesList & getPatchPartSystemColumnsV2()
 {
     static const NamesAndTypesList system_columns_v2
     {
-        {"_part", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
+        {"_part", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
         {BlockNumberColumn::name, BlockNumberColumn::type},
         {BlockOffsetColumn::name, BlockOffsetColumn::type},
         {PartDataVersionColumn::name, PartDataVersionColumn::type},
@@ -293,8 +293,8 @@ const NamesAndTypesList & getAllPatchPartSystemColumns()
 {
     static const NamesAndTypesList all_system_columns
     {
-        {"_part", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_part_offset", std::make_shared<DataTypeUInt64>()},
+        {"_part", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_part_offset", make_intrusive<DataTypeUInt64>()},
         {BlockNumberColumn::name, BlockNumberColumn::type},
         {BlockOffsetColumn::name, BlockOffsetColumn::type},
         {PartDataVersionColumn::name, PartDataVersionColumn::type},
@@ -325,7 +325,7 @@ std::pair<UInt64, UInt64> getPartNameRange(const ColumnLowCardinality & part_nam
 
 std::pair<UInt64, UInt64> getPartNameOffsetRange(
     const ColumnLowCardinality & part_name_column,
-    const PaddedPODArray<UInt64> & part_offset_data,
+    PaddedSpan<const UInt64> part_offset_data,
     const String & part_name,
     UInt64 part_offset_begin,
     UInt64 part_offset_end)
