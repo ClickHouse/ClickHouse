@@ -31,6 +31,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Server/HTTP/HTTPContext.h>
 #include <Storages/IStorage_fwd.h>
+#include <Storages/MergeTree/DataSkippingIndexStats.h>
 #include <Backups/BackupsInMemoryHolder.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation_fwd.h>
 
@@ -539,6 +540,7 @@ public:
             partitions = rhs.partitions;
             projections = rhs.projections;
             data_skipping_indices = rhs.data_skipping_indices;
+            data_skipping_indices_stats = rhs.data_skipping_indices_stats;
             views = rhs.views;
             row_policies = rhs.row_policies;
         }
@@ -561,6 +563,7 @@ public:
             std::swap(partitions, rhs.partitions);
             std::swap(projections, rhs.projections);
             std::swap(data_skipping_indices, rhs.data_skipping_indices);
+            std::swap(data_skipping_indices_stats, rhs.data_skipping_indices_stats);
             std::swap(views, rhs.views);
             std::swap(row_policies, rhs.row_policies);
             std::swap(sql_security_overridden_bodies, rhs.sql_security_overridden_bodies);
@@ -574,6 +577,8 @@ public:
         std::set<std::string> partitions TSA_GUARDED_BY(mutex){};
         std::set<std::string> projections TSA_GUARDED_BY(mutex){};
         std::set<std::string> data_skipping_indices TSA_GUARDED_BY(mutex){};
+        /// By `database.table.index`, see `Context::addDataSkippingIndexReadStats`.
+        DataSkippingIndexReadStatsByName data_skipping_indices_stats TSA_GUARDED_BY(mutex){};
         std::set<std::string> views TSA_GUARDED_BY(mutex){};
         std::set<std::string> row_policies TSA_GUARDED_BY(mutex){};
         /// Child rows of the query, see `Context::addSQLSecurityOverriddenBody`. Not copied by the copy constructor.
@@ -1304,6 +1309,8 @@ public:
 
     void addQueryAccessInfo(const Names & partition_names);
     void addUsedDataSkippingIndex(const StorageID & storage_id, const String & index_name);
+    /// Adds the work and the result of the data skipping index `index_name` of the table `storage_id` in one index analysis.
+    void addDataSkippingIndexReadStats(const StorageID & storage_id, const String & index_name, const DataSkippingIndexReadStats & stats);
     void addViewAccessInfo(const String & view_name);
     /// The body `body_query` of the view `view_id`, run in `body_context` under the view's identity, is logged as a child row of this query.
     /// No-op unless `body_context` has a query context other than this one.
@@ -2410,6 +2417,8 @@ public:
     /// variant over `cluster_for_parallel_replicas`, which ships the query text to the replicas.
     bool canReplaceClusterEngineWithClusterVariant() const;
     bool canUseParallelReplicasOnInitiator() const;
+    /// Whether the initiator would use parallel replicas if the query were not inside a transaction.
+    bool canUseParallelReplicasOnInitiatorIgnoringTransaction() const;
     bool canUseParallelReplicasOnFollower() const;
     bool canUseParallelReplicasCustomKey() const;
     bool canUseParallelReplicasCustomKeyForCluster(const Cluster & cluster) const;
@@ -2461,7 +2470,8 @@ private:
     /// `ignore_automatic_parallel_replicas` is for cluster engines (`s3`, `url`, a table of a data lake catalog, ...):
     /// `automatic_parallel_replicas_mode` only decides for `MergeTree` reads, so they use parallel replicas whenever
     /// they are enabled. It is also set for a follower, which reads the way the initiator decided.
-    bool canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas) const;
+    bool canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas, bool ignore_transaction = false) const;
+    bool canUseParallelReplicasOnInitiatorImpl(bool ignore_transaction) const;
 
     std::shared_ptr<const SettingsConstraintsAndProfileIDs> getSettingsConstraintsAndCurrentProfilesWithLock() const;
 
