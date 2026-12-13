@@ -93,6 +93,33 @@ void checkNoRowPolicyForSetOperands(
     const ContextPtr & context,
     bool throw_if_unresolved = false);
 
+/// The checks below reject an `UPDATE` or a `DELETE` of a user for whom a row policy restricts the rows that
+/// the mutation works with. The server applies a mutation to all the rows of the table and executes its
+/// subqueries by itself, so the row policies of the user take no part in it: the user would change the rows
+/// that the policies hide, and find out about them.
+
+/// Rejects a mutation of a table whose rows are restricted for the user.
+void checkNoRowPolicyForMutatedTable(const String & database, const String & table, const ContextPtr & context);
+
+/// Rejects a mutation with a subquery that reads, directly or through a view, a table function, a `Merge` table
+/// and so on, a table whose rows are restricted for the user.
+/// It is for a mutation that has been validated with this context (`MutationsInterpreter::validate`): the
+/// validation executes and builds the subqueries as the user, and the context keeps the row policies that were
+/// applied. So a mutation that is not valid is reported by the validation, as it was.
+/// It is not needed for a lightweight update, which is executed by the query of the user, with its row policies.
+void checkNoRowPolicyForValidatedMutation(const MutationCommands & commands, const StoragePtr & storage, const ContextPtr & context);
+
+/// Both checks for the initiator of an `ON CLUSTER` query, where the mutation is not validated: the hosts
+/// execute it without the user. The subqueries are built here as the user to find out what they read.
+/// `check_subqueries` is false if the hosts run the query as the initiating user, and so check it by themselves:
+/// the tables of the subqueries are not required on the initiator.
+void checkNoRowPolicyForMutationOnCluster(
+    const ASTPtr & mutation_ast,
+    const String & database,
+    const String & table,
+    const ContextPtr & context,
+    bool check_subqueries);
+
 /// Create an input stream that will read data from storage and apply mutation commands (UPDATEs, DELETEs, MATERIALIZEs)
 /// to this data.
 class MutationsInterpreter
