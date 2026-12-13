@@ -130,7 +130,9 @@ public:
     /// The grants that the stated `SQL SECURITY` of a view requires, checked where the query is not executed by the user
     /// (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
     /// `created_without_user`: the hosts create the view without a user, as for `RESTORE ... ON CLUSTER`.
-    static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
+    /// `on_any_host`: the hosts of `ON CLUSTER` create it, each deciding for itself whether the source of a dictionary is local.
+    static AccessRightsElements getSQLSecurityAccess(
+        const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false, bool on_any_host = true);
 
     /// Whether naming `definer` for an object with SQL security `type` requires `SET DEFINER`: for any user other than the user
     /// of the session; for that user too when the object runs as its definer and the session is limited by `GRANTS`.

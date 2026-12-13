@@ -199,6 +199,16 @@ def test_dictionary_on_cluster_of_limited_session_needs_set_definer(started_clus
         assert "SET DEFINER" in error
         assert node3.query("EXISTS DICTIONARY d3.dict_remote_token") == "0\n"
 
+        # A local `RESTORE` decides by the locality of this server: `node3` reads the source of `dict_remote` remotely, so the
+        # limited session restores it without becoming its definer, but not a dictionary whose source is this server.
+        node3.query(f"RESTORE DICTIONARY d3.dict_remote AS d3.dict_remote_local FROM {backup_remote}", user="u3", password="token")
+        assert "SQL SECURITY" not in node3.query("SHOW CREATE DICTIONARY d3.dict_remote_local")
+        error = node3.query_and_get_error(
+            f"RESTORE DICTIONARY d3.dict AS d3.dict_local_token FROM {backup}", user="u3", password="token"
+        )
+        assert "SET DEFINER" in error
+        assert node3.query("EXISTS DICTIONARY d3.dict_local_token") == "0\n"
+
         # `node4` finds the source local and would make `u3` the definer of a dictionary created by the limited session.
         error = node3.query_and_get_error(create_on_cluster, user="u3", password="token", settings=settings)
         assert "SET DEFINER" in error
@@ -221,6 +231,8 @@ def test_dictionary_on_cluster_of_limited_session_needs_set_definer(started_clus
     finally:
         node3.query("DROP DICTIONARY IF EXISTS d3.dict_full SYNC")
         node3.query("DROP DICTIONARY IF EXISTS d3.dict_token SYNC")
+        node3.query("DROP DICTIONARY IF EXISTS d3.dict_remote_local SYNC")
+        node3.query("DROP DICTIONARY IF EXISTS d3.dict_local_token SYNC")
         for node in [node3, node4]:
             node.query("DROP DICTIONARY IF EXISTS d3.dict_c SYNC")
             node.query("DROP DICTIONARY IF EXISTS d3.dict_remote_token SYNC")

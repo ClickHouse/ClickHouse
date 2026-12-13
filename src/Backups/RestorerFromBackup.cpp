@@ -642,7 +642,8 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 const bool hosts_run_without_user = mode == Mode::CHECK_ACCESS_ONLY
                     && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
                          && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION);
-                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
+                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(
+                    create, context, hosts_run_without_user, /* on_any_host= */ mode == Mode::CHECK_ACCESS_ONLY));
             }
 
             /// A skipped database creates none of its tables, so their targets are never written to. Only a value in the

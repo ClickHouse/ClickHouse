@@ -4932,17 +4932,19 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
     }
 }
 
-AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user)
+AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(
+    const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user, bool on_any_host)
 {
     AccessRightsElements required_access;
 
     /// The same defaults as `execute` and `processSQLSecurityOption` apply where the view is created.
     const auto * sql_security = create.sql_security ? &create.sql_security->as<const ASTSQLSecurity &>() : nullptr;
     /// Where the hosts create it as the user, a dictionary without the clause gets `DEFINER = CURRENT_USER` on each host that
-    /// finds the source local, which only a session limited by `GRANTS` needs `SET DEFINER` for. The initiator cannot tell which.
+    /// finds the source local, which only a session limited by `GRANTS` needs `SET DEFINER` for. With `on_any_host` the initiator
+    /// cannot tell which.
     const bool dictionary_gets_default = !sql_security && create.is_dictionary && !created_without_user
         && context_->getAuthenticationGrants()
-        && dictionaryGetsDefaultSQLSecurity(create, context_, create.getDatabase(), /* on_any_host= */ true);
+        && dictionaryGetsDefaultSQLSecurity(create, context_, create.getDatabase(), on_any_host);
     if (!sql_security && !dictionary_gets_default
         && (!create.supportSQLSecurity()
             || (!create.refresh_strategy && context_->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query])))
