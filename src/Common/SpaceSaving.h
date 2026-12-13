@@ -149,6 +149,7 @@ private:
 
     /// The number of counters that the first key makes room for. See `reserveCounters`.
     static constexpr size_t initial_reserved_counters = 4;
+    static constexpr size_t min_target_capacity = 64;
 
     /// Limit the max alpha value to avoid overflow with merges or topKWeighted with huge weights
     /// Better to have a less precise value than an overflow (which will lead to incorrect results)
@@ -238,8 +239,16 @@ public:
             alpha_map.resize(nextAlphaSize(new_capacity), 0);
             requested_capacity = new_capacity;
             /// If the requested capacity is really small we would end up sorting and truncating too often
-            target_capacity = std::max(size_t{64}, requested_capacity * 2);
+            target_capacity = std::max(min_target_capacity, requested_capacity * 2);
         }
+    }
+
+    /// A window can rebuild the state for each row. Reserve once for the first batch,
+    /// but limit the allocation because many rows can have the same key.
+    void reserveForBatch(size_t rows)
+    {
+        if (empty() && rows > initial_reserved_counters)
+            counter_list.reserve(std::min(rows, min_target_capacity));
     }
 
     /// Every sum here is over weights straight from the caller's column, so `topKWeighted(k)(x, -2)`

@@ -142,6 +142,7 @@ public:
     {
         auto & set = this->data(place).value;
         ensureCapacity(set);
+        set.reserveForBatch(row_end - row_begin);
 
         const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
@@ -182,6 +183,7 @@ public:
     {
         auto & set = this->data(place).value;
         ensureCapacity(set);
+        set.reserveForBatch(row_end - row_begin);
 
         const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
