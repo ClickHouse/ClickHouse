@@ -45,24 +45,24 @@ ColumnsDescription StorageSystemTableSettings::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"database",    std::make_shared<DataTypeString>(), "Database of the table."},
-        {"table",       std::make_shared<DataTypeString>(), "Name of the table."},
-        {"engine_name", std::make_shared<DataTypeString>(), "Name of the table engine."},
-        {"name",        std::make_shared<DataTypeString>(), "Setting name."},
-        {"value",       std::make_shared<DataTypeString>(), "Setting value."},
-        {"default",     std::make_shared<DataTypeString>(), "Setting default value."},
-        {"changed",     std::make_shared<DataTypeUInt8>(), "1 if the setting was explicitly defined in the config or explicitly changed."},
-        {"description", std::make_shared<DataTypeString>(), "Setting description."},
-        {"min",         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Minimum value of the setting, if any is set via constraints. If the setting has no minimum value, contains NULL."},
-        {"max",         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Maximum value of the setting, if any is set via constraints. If the setting has no maximum value, contains NULL."},
-        {"disallowed_values",         std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "List of disallowed values"},
-        {"readonly",    std::make_shared<DataTypeUInt8>(),
+        {"database",    make_intrusive<DataTypeString>(), "Database of the table."},
+        {"table",       make_intrusive<DataTypeString>(), "Name of the table."},
+        {"engine_name", make_intrusive<DataTypeString>(), "Name of the table engine."},
+        {"name",        make_intrusive<DataTypeString>(), "Setting name."},
+        {"value",       make_intrusive<DataTypeString>(), "Setting value."},
+        {"default",     make_intrusive<DataTypeString>(), "Setting default value."},
+        {"changed",     make_intrusive<DataTypeUInt8>(), "1 if the setting was explicitly defined in the config or explicitly changed."},
+        {"description", make_intrusive<DataTypeString>(), "Setting description."},
+        {"min",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Minimum value of the setting, if any is set via constraints. If the setting has no minimum value, contains NULL."},
+        {"max",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Maximum value of the setting, if any is set via constraints. If the setting has no maximum value, contains NULL."},
+        {"disallowed_values",         make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "List of disallowed values"},
+        {"readonly",    make_intrusive<DataTypeUInt8>(),
             "Shows whether the current user can change the setting: "
             "0 — Current user can change the setting, "
             "1 — Current user can't change the setting."
         },
-        {"type",        std::make_shared<DataTypeString>(), "Setting type (implementation specific string value)."},
-        {"is_obsolete", std::make_shared<DataTypeUInt8>(), "Shows whether a setting is obsolete."},
+        {"type",        make_intrusive<DataTypeString>(), "Setting type (implementation specific string value)."},
+        {"is_obsolete", make_intrusive<DataTypeUInt8>(), "Shows whether a setting is obsolete."},
         {"tier", getSettingsTierEnum(), R"(
 Support level for this feature. ClickHouse features are organized in tiers, varying depending on the current status of their
 development and the expectations one might have when using them:
@@ -72,7 +72,7 @@ development and the expectations one might have when using them:
 * PRIVATE PREVIEW: The feature is on a clear path to general availability. Its applicability is still limited and it is not recommended for production use.
 * OBSOLETE: No longer supported. Either it is already removed or it will be removed in future releases.
 )"},
-        {"inherited", std::make_shared<DataTypeUInt8>(),
+        {"inherited", make_intrusive<DataTypeUInt8>(),
             "1 if the table's definition does not state the setting and the table takes it from elsewhere: from the query or "
             "server settings (the format settings, for example), from the server configuration, or from the session that "
             "created the table. `value` is then the engine's own value, which the table does not use."},
@@ -125,7 +125,7 @@ std::optional<String> overrideKeyOrValue(const ASTPtr & ast)
     return {};
 }
 
-std::optional<NamedCollectionOfTable> namedCollectionOf(const ASTFunction & engine)
+std::optional<NamedCollectionOfTable> namedCollectionOf(const ASTFunction & engine, const ContextPtr & context)
 {
     if (!engine.arguments || engine.arguments->children.empty())
         return {};
@@ -135,8 +135,10 @@ std::optional<NamedCollectionOfTable> namedCollectionOf(const ASTFunction & engi
     if (!name)
         return {};
 
-    /// A collection dropped after the table was created gives no values.
-    auto collection = NamedCollectionFactory::instance().tryGet(*name);
+    /// Read as the table reads it, with the global context: the table was authorized when it was created. The values of
+    /// the collection are shown only to a user who may see them. A collection dropped after the table was created gives
+    /// no values.
+    auto collection = NamedCollectionFactory::instance().tryGet(*name, context->getGlobalContext());
     if (!collection)
         return {};
 
@@ -181,8 +183,8 @@ Block StorageSystemTableSettings::getFilterSampleBlock() const
 {
     /// Every column of the blocks `fillData` passes to `filterBlockWithPredicate`.
     return {
-        {{}, std::make_shared<DataTypeString>(), "database"},
-        {{}, std::make_shared<DataTypeString>(), "table"},
+        {{}, make_intrusive<DataTypeString>(), "database"},
+        {{}, make_intrusive<DataTypeString>(), "table"},
     };
 }
 
@@ -209,7 +211,7 @@ void StorageSystemTableSettings::fillData(
         if (database_name != DatabaseCatalog::TEMPORARY_DATABASE
             && (show_databases_granted || access->isGranted(AccessType::SHOW_DATABASES, database_name)))
             database_names->insert(database_name);
-    Block databases_block{ColumnWithTypeAndName(std::move(database_names), std::make_shared<DataTypeString>(), "database")};
+    Block databases_block{ColumnWithTypeAndName(std::move(database_names), make_intrusive<DataTypeString>(), "database")};
     VirtualColumnUtils::filterBlockWithPredicate(predicate, databases_block, context);
     const auto & filtered_databases = databases_block.getByPosition(0).column;
 
@@ -228,8 +230,8 @@ void StorageSystemTableSettings::fillData(
         }
     }
     Block tables_block{
-        ColumnWithTypeAndName(std::move(table_databases), std::make_shared<DataTypeString>(), "database"),
-        ColumnWithTypeAndName(std::move(table_names), std::make_shared<DataTypeString>(), "table")};
+        ColumnWithTypeAndName(std::move(table_databases), make_intrusive<DataTypeString>(), "database"),
+        ColumnWithTypeAndName(std::move(table_names), make_intrusive<DataTypeString>(), "table")};
     VirtualColumnUtils::filterBlockWithPredicate(predicate, tables_block, context);
 
     const auto & filtered_table_databases = tables_block.getByPosition(0).column;
@@ -266,7 +268,7 @@ void StorageSystemTableSettings::fillData(
         if (loadsSettingsFromNamedCollection(engine->first))
         {
             NamedCollectionFactory::instance().loadIfNot();
-            named_collection = namedCollectionOf(*create->storage->engine);
+            named_collection = namedCollectionOf(*create->storage->engine, context);
         }
 
         SettingsChanges changes;
