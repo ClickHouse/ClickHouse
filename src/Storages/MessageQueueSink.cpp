@@ -62,16 +62,7 @@ MessageQueueSink::MessageQueueSink(
 MessageQueueSink::~MessageQueueSink()
 {
     if (isCancelled())
-    {
-        if (format)
-            format->cancel();
-
-        if (buffer)
-            buffer->cancel();
-
-        if (producer)
-            producer->cancel();
-    }
+        cancelProducing();
 }
 
 void MessageQueueSink::onStart()
@@ -110,9 +101,27 @@ void MessageQueueSink::onFinish()
         producer->finish();
 }
 
+void MessageQueueSink::onCancel() noexcept
+{
+    /// From the thread that cancels the query. The thread of the sink can be waiting for the broker
+    /// inside the producer at this moment.
+    if (producer)
+        producer->interrupt();
+}
+
 void MessageQueueSink::onException(std::exception_ptr /* exception */)
 {
-    onFinish();
+    cancelProducing();
+}
+
+void MessageQueueSink::cancelProducing() noexcept
+{
+    if (format)
+        format->cancel();
+    if (buffer)
+        buffer->cancel();
+    if (producer)
+        producer->cancel();
 }
 
 Columns MessageQueueSink::extractFormatColumns(const Columns & columns) const

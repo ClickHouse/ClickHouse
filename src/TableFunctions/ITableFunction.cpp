@@ -122,11 +122,11 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     auto context_to_use = use_global_context ? context->getGlobalContext() : context;
 
     StoragePtr storage;
-    if (cached_columns.empty())
+    if (!isTableDefinition(cached_columns))
     {
         storage = executeImpl(ast_function, context, table_name, std::move(cached_columns), is_insert_query);
     }
-    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context, is_insert_query))
+    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context_to_use, is_insert_query))
     {
         storage = executeImpl(ast_function, context_to_use, table_name, std::move(cached_columns), is_insert_query);
     }
@@ -314,9 +314,7 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
     return {std::move(as_written), std::move(escaped)};
 }
 
-}
-
-void ITableFunction::checkSourceAccessForURI(
+bool isSourceAccessGrantedForURI(
     const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
 {
     const auto access = context->getAccess();
@@ -325,7 +323,24 @@ void ITableFunction::checkSourceAccessForURI(
     /// Globs expand after the check, so they must match as written and escaped: `.` in `report.csv` matches `*`, not its expansion.
     if (subject != escaped_subject && !access->isGrantedWithFilter(flags, source_name, escaped_subject))
         subject.clear();
-    access->checkAccessWithFilter(flags, source_name, subject);
+    return access->isGrantedWithFilter(flags, source_name, subject);
+}
+
+}
+
+void ITableFunction::checkSourceAccessForURI(
+    const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
+{
+    if (!isSourceAccessGrantedForURI(context, flags, source, uri))
+        context->getAccess()->checkAccess(flags, toStringSource(source));
+}
+
+bool ITableFunction::isSourceAccessGranted(ContextPtr context, bool is_insert_query) const
+{
+    const auto access_object = getSourceAccessObject();
+    return !access_object
+        || isSourceAccessGrantedForURI(
+            context, is_insert_query ? AccessType::WRITE : AccessType::READ, *access_object, String(getFunctionURI()));
 }
 
 void ITableFunction::appendNamedArgumentIndexes(
@@ -339,8 +354,9 @@ void ITableFunction::appendNamedArgumentIndexes(
         if (is_wrapper(arguments[i]->as<FunctionNode>()))
             result.push_back(i);
 
-    for (size_t i = arguments.size(); i-- > 0;)
+    for (size_t i = arguments.size(); i > 0;)
     {
+        --i;
         const auto * function_node = arguments[i]->as<FunctionNode>();
         if (!function_node)
             break;

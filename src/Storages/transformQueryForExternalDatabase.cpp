@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/TimezoneMixin.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Parsers/IAST.h>
@@ -31,6 +32,7 @@
 #include <Storages/transformQueryForExternalDatabaseAnalyzer.h>
 
 #include <cmath>
+#include <limits>
 #include <queue>
 
 
@@ -58,15 +60,23 @@ namespace
 class ReplacingConstantExpressionsMatcherNumOrStr
 {
 public:
-    using Data = Block;
+    struct Data
+    {
+        Block block_with_constants;
+        /// Leave a constant of a date and time type with an explicit time zone as an expression,
+        /// so that the condition is not pushed down (see `ExternalDatabaseLiteralConverter`).
+        bool keep_constants_with_time_zone = false;
+    };
 
     static bool needChildVisit(ASTPtr &, const ASTPtr &)
     {
         return true;
     }
 
-    static void visit(ASTPtr & node, Block & block_with_constants)
+    static void visit(ASTPtr & node, Data & data)
     {
+        const Block & block_with_constants = data.block_with_constants;
+
         const auto * function = node->as<ASTFunction>();
         if (!function)
             return;
@@ -99,10 +109,17 @@ public:
             {
                 /// Everything except numbers is put as string literal. This is important for Date, DateTime, UUID.
 
+                if (data.keep_constants_with_time_zone)
+                {
+                    const auto * with_time_zone = dynamic_cast<const TimezoneMixin *>(removeLowCardinalityAndNullable(result.type).get());
+                    if (with_time_zone && with_time_zone->hasExplicitTimeZone())
+                        return;
+                }
+
                 const IColumn & inner_column = assert_cast<const ColumnConst &>(*result.column).getDataColumn();
 
                 WriteBufferFromOwnString out;
-                result.type->getDefaultSerialization()->serializeText(inner_column, 0, out, FormatSettings());
+                result.type->getDefaultSerialization()->serializeText(inner_column, 0, out, getDefaultFormatSettings());
                 node = make_intrusive<ASTLiteral>(out.str());
             }
         }
@@ -136,6 +153,40 @@ struct ReplaceLiteralToExprVisitorData
 
 using ReplaceLiteralToExprVisitor = InDepthNodeVisitor<OneTypeMatcher<ReplaceLiteralToExprVisitorData>, true>;
 
+/// A condition that is always true or always false, as the comparison `1 = 1` or `1 = 0`: a database
+/// without a boolean type accepts only a comparison where a condition is expected, and not a constant.
+ASTPtr makeConstantCondition(bool value)
+{
+    return makeASTOperator("equals", make_intrusive<ASTLiteral>(1), make_intrusive<ASTLiteral>(value ? 1 : 0));
+}
+
+/// Whether the function is such a comparison, written by `makeConstantCondition` or by `ReplaceLiteralToExprVisitor`.
+bool isConstantCondition(const ASTFunction & function)
+{
+    if (function.name != "equals" || !function.arguments || function.arguments->children.size() != 2)
+        return false;
+
+    const auto is_one_or_zero = [](const ASTPtr & argument, bool zero_is_allowed)
+    {
+        const auto * literal = argument->as<ASTLiteral>();
+        if (!literal)
+            return false;
+
+        Int64 signed_value = 0;
+        if (literal->value.tryGet<Int64>(signed_value))
+            return signed_value == 1 || (zero_is_allowed && signed_value == 0);
+
+        UInt64 unsigned_value = 0;
+        if (literal->value.tryGet<UInt64>(unsigned_value))
+            return unsigned_value == 1 || (zero_is_allowed && unsigned_value == 0);
+
+        return false;
+    };
+
+    const auto & arguments = function.arguments->children;
+    return is_one_or_zero(arguments[0], false) && is_one_or_zero(arguments[1], true);
+}
+
 class DropAliasesMatcher
 {
 public:
@@ -154,12 +205,16 @@ public:
     }
 };
 
-void replaceConstantExpressions(ASTPtr & node, ContextPtr context, const NamesAndTypesList & all_columns)
+void replaceConstantExpressions(
+    ASTPtr & node, ContextPtr context, const NamesAndTypesList & all_columns, bool keep_constants_with_time_zone)
 {
     auto syntax_result = TreeRewriter(context).analyze(node, all_columns);
-    Block block_with_constants = KeyCondition::getBlockWithConstants(node, syntax_result, context);
 
-    InDepthNodeVisitor<ReplacingConstantExpressionsMatcherNumOrStr, true> visitor(block_with_constants);
+    ReplacingConstantExpressionsMatcherNumOrStr::Data data;
+    data.block_with_constants = KeyCondition::getBlockWithConstants(node, syntax_result, context);
+    data.keep_constants_with_time_zone = keep_constants_with_time_zone;
+
+    InDepthNodeVisitor<ReplacingConstantExpressionsMatcherNumOrStr, true> visitor(data);
     visitor.visit(node);
 }
 
@@ -271,6 +326,46 @@ bool fieldHasNonFiniteFloatingPointValue(const Field & field)
                 if (fieldHasNonFiniteFloatingPointValue(element))
                     return true;
             return false;
+        default:
+            return false;
+    }
+}
+
+/// Whether a literal (possibly nested in an IN tuple) keeps its value when it is written in Transact-SQL
+/// (see `FieldVisitorToStringMSSQL` in `ASTLiteral.cpp`). This is a list of what does, so that
+/// a predicate with any other literal is evaluated by ClickHouse:
+///  - integers of up to 64 bits and decimals of up to 38 digits: a numeric literal of SQL Server has at
+///    most 38 digits, and a longer one is an error for the whole query;
+///  - finite floating-point numbers: there are no literals for infinity and NaN;
+///  - booleans, which are written as 1 and 0;
+///  - strings without a NUL byte and without a backslash right before a line break, which SQL Server
+///    takes for a continuation of the literal on the next line and removes together with the line break.
+bool fieldIsRepresentableInMSSQL(const Field & field)
+{
+    checkStackSize();
+
+    switch (field.getType())
+    {
+        case Field::Types::Null:
+        case Field::Types::UInt64:
+        case Field::Types::Int64:
+        case Field::Types::Bool:
+        case Field::Types::Decimal32:
+        case Field::Types::Decimal64:
+        case Field::Types::Decimal128:
+            return true;
+        case Field::Types::Float64:
+            return std::isfinite(field.safeGet<Float64>());
+        case Field::Types::String:
+        {
+            const auto & value = field.safeGet<String>();
+            return !value.contains('\0') && !value.contains("\\\n") && !value.contains("\\\r");
+        }
+        case Field::Types::Tuple:
+            for (const auto & element : field.safeGet<Tuple>())
+                if (!fieldIsRepresentableInMSSQL(element))
+                    return false;
+            return true;
         default:
             return false;
     }
@@ -567,6 +662,8 @@ bool rowValueIsAllowedHere(RowValueContext row_value_context, LiteralEscapingSty
     switch (row_value_context)
     {
         case RowValueContext::RowValue:
+            /// Transact-SQL has no row values at all: neither `(a, b) = (1, 2)` nor `(a, b) IN ((1, 2))`.
+            return literal_escaping_style != LiteralEscapingStyle::MSSQL;
         case RowValueContext::INSet:
             return true;
         case RowValueContext::BooleanPredicate:
@@ -600,13 +697,106 @@ RowValueContext argumentRowValueContext(const String & function_name, size_t ind
     return RowValueContext::Disallowed;
 }
 
+/// Passes the constants of a comparison of a column with a constant through the converter of the caller
+/// (see `ExternalDatabaseLiteralConverter`). Returns false if the comparison is not of this form,
+/// or if the converter does not accept one of the constants.
+bool convertLiteralsOfComparison(
+    ASTFunction & function,
+    const NamesAndTypesList & available_columns,
+    bool negated,
+    const ExternalDatabaseLiteralConverter & literal_converter)
+{
+    auto & arguments = function.arguments->children;
+    if (arguments.size() != 2)
+        return false;
+
+    const bool is_in = function.name == "in" || function.name == "notIn";
+
+    /// The constant is on the right of `IN`, and on either side of the other comparisons.
+    size_t column_position = 0;
+    if (!arguments[0]->as<ASTIdentifier>())
+    {
+        if (is_in || !arguments[1]->as<ASTIdentifier>())
+            return false;
+        column_position = 1;
+    }
+
+    const auto & column_name = arguments[column_position]->as<ASTIdentifier &>().name();
+    const NameAndTypePair * column = nullptr;
+    for (const auto & available_column : available_columns)
+    {
+        if (available_column.name == column_name)
+        {
+            column = &available_column;
+            break;
+        }
+    }
+    if (!column)
+        return false;
+
+    /// The converter gets the comparison as it reads with the column on the left.
+    String comparison = function.name;
+    if (column_position == 1)
+    {
+        if (comparison == "less")
+            comparison = "greater";
+        else if (comparison == "greater")
+            comparison = "less";
+        else if (comparison == "lessOrEquals")
+            comparison = "greaterOrEquals";
+        else if (comparison == "greaterOrEquals")
+            comparison = "lessOrEquals";
+    }
+
+    auto convert = [&](Field & value)
+    {
+        auto converted = literal_converter(comparison, negated, *column, value);
+        if (!converted)
+            return false;
+        value = std::move(*converted);
+        return true;
+    };
+
+    auto & constant = arguments[1 - column_position];
+
+    if (auto * literal = constant->as<ASTLiteral>())
+    {
+        if (is_in && literal->value.getType() == Field::Types::Tuple)
+        {
+            Tuple elements = literal->value.safeGet<Tuple>();
+            for (auto & element : elements)
+                if (!convert(element))
+                    return false;
+            literal->value = std::move(elements);
+            return true;
+        }
+        return convert(literal->value);
+    }
+
+    /// A set whose elements were replaced with their values one by one.
+    if (const auto * set = constant->as<ASTFunction>(); is_in && set && set->name == "tuple" && set->arguments)
+    {
+        for (auto & element : set->arguments->children)
+        {
+            auto * literal = element->as<ASTLiteral>();
+            if (!literal || !convert(literal->value))
+                return false;
+        }
+        return true;
+    }
+
+    return false;
+}
+
 bool isCompatible(
     ASTPtr & node,
     LiteralEscapingStyle literal_escaping_style,
     const NamesAndTypesList & available_columns,
     RowValueContext row_value_context,
     const NameSet & unsupported_functions,
-    bool require_dialect_neutral_literals)
+    bool require_dialect_neutral_literals,
+    const ExternalDatabaseLiteralConverter & literal_converter,
+    bool negated = false)
 {
     /// The AST comes from a user query, so its depth is unbounded - fail with `TOO_DEEP_RECURSION`
     /// instead of exhausting the stack.
@@ -641,6 +831,12 @@ bool isCompatible(
             || name == "isNull"
             || name == "isNotNull"
             || name == "tuple"))
+            return false;
+
+        /// Transact-SQL has no boolean type: a comparison or a logical operator is a condition and not a value,
+        /// so it can stand only where a condition is expected, and a row of values cannot stand there.
+        if (literal_escaping_style == LiteralEscapingStyle::MSSQL
+            && (name != "tuple") != (row_value_context == RowValueContext::BooleanPredicate))
             return false;
 
         /// Range comparisons involving UUID columns must not be pushed down. ClickHouse and
@@ -681,11 +877,42 @@ bool isCompatible(
         if ((name == "in" || name == "notIn") && !removeNullMembersFromINSet(*function))
             return false;
 
+        const bool is_comparison = name == "equals" || name == "notEquals"
+            || name == "less" || name == "greater" || name == "lessOrEquals" || name == "greaterOrEquals"
+            || name == "in" || name == "notIn";
+
+        /// The converter is asked about the comparisons of a column, and `1 = 1` has no column.
+        if (literal_converter && is_comparison && !isConstantCondition(*function)
+            && !convertLiteralsOfComparison(*function, available_columns, negated, literal_converter))
+            return false;
+
+        if (name == "isNull" || name == "isNotNull")
+        {
+            /// Transact-SQL has no value for the result of a comparison, so `IS NULL` is only about a column there.
+            /// A caller with a converter decides about the column too: it may read a `NULL` as another value.
+            if (literal_converter || literal_escaping_style == LiteralEscapingStyle::MSSQL)
+            {
+                const auto & is_null_arguments = function->arguments->children;
+                const auto * identifier = is_null_arguments.size() == 1 ? is_null_arguments[0]->as<ASTIdentifier>() : nullptr;
+                if (!identifier)
+                    return false;
+
+                if (literal_converter)
+                {
+                    const auto column = std::ranges::find(available_columns, identifier->name(), &NameAndTypePair::name);
+                    if (column == available_columns.end() || !literal_converter(name, negated, *column, Field()))
+                        return false;
+                }
+            }
+        }
+
+        const bool arguments_negated = name == "not" ? !negated : negated;
+
         auto & arguments = function->arguments->children;
         for (size_t i = 0; i < arguments.size(); ++i)
             if (!isCompatible(arguments[i], literal_escaping_style, available_columns,
                               argumentRowValueContext(name, i, row_value_context), unsupported_functions,
-                              require_dialect_neutral_literals))
+                              require_dialect_neutral_literals, literal_converter, arguments_negated))
                 return false;
 
         /// Normalize a single-row multi-column IN set so it does not collapse to scalars when
@@ -700,6 +927,24 @@ bool isCompatible(
 
     if (const auto * literal = node->as<ASTLiteral>())
     {
+        /// Transact-SQL has no boolean type, so a constant cannot stand for a condition there. A constant
+        /// that is true or false is written as a comparison, and a condition with another constant,
+        /// like `NULL` or 2, is not sent.
+        if (literal_escaping_style == LiteralEscapingStyle::MSSQL && row_value_context == RowValueContext::BooleanPredicate)
+        {
+            bool value = false;
+            UInt64 number = 0;
+            if (literal->value.getType() == Field::Types::Bool)
+                value = literal->value.safeGet<bool>();
+            else if (literal->value.tryGet<UInt64>(number) && number <= 1)
+                value = number == 1;
+            else
+                return false;
+
+            node = makeConstantCondition(value);
+            return true;
+        }
+
         /// SQLite cannot represent NUL bytes in string literals, and PostgreSQL cannot store NUL
         /// bytes in string values, so do not push such predicates down.
         if (literal_escaping_style != LiteralEscapingStyle::Regular && fieldHasStringWithNulByte(literal->value))
@@ -712,6 +957,9 @@ bool isCompatible(
             return false;
 
         if (literal_escaping_style == LiteralEscapingStyle::SQLite && fieldHasNonFiniteFloatingPointValue(literal->value))
+            return false;
+
+        if (literal_escaping_style == LiteralEscapingStyle::MSSQL && !fieldIsRepresentableInMSSQL(literal->value))
             return false;
 
         /// Foreign databases often have no support for Array / Map, and ClickHouse would serialize
@@ -739,7 +987,13 @@ bool isCompatible(
         return true;
     }
 
-    return node->as<ASTIdentifier>();
+    if (node->as<ASTIdentifier>())
+    {
+        /// Transact-SQL has no boolean type, so a column cannot stand for a condition there.
+        return !(literal_escaping_style == LiteralEscapingStyle::MSSQL && row_value_context == RowValueContext::BooleanPredicate);
+    }
+
+    return false;
 }
 
 struct RemoveUnknownSubexpressionsResult
@@ -1025,7 +1279,9 @@ String transformQueryForExternalDatabaseImpl(
     const NameSet & unsupported_functions,
     const NameSet & local_only_columns,
     bool require_dialect_neutral_literals,
-    bool allow_limit_push_down)
+    bool allow_limit_push_down,
+    std::optional<size_t> * limit_for_caller,
+    const ExternalDatabaseLiteralConverter & literal_converter)
 {
     bool strict = context->getSettingsRef()[Setting::external_table_strict_query];
     bool push_down_limit = allow_limit_push_down && context->getSettingsRef()[Setting::external_storage_push_down_limit];
@@ -1097,14 +1353,14 @@ String transformQueryForExternalDatabaseImpl(
 
     if (original_where && where_result.keep)
     {
-        replaceConstantExpressions(original_where, context, available_columns);
+        replaceConstantExpressions(original_where, context, available_columns, /* keep_constants_with_time_zone= */ static_cast<bool>(literal_converter));
 
         /// Replace like WHERE 1 AND 1 to WHERE 1 = 1 AND 1 = 1
         ReplaceLiteralToExprVisitor::Data replace_literal_to_expr_data;
         ReplaceLiteralToExprVisitor(replace_literal_to_expr_data).visit(original_where);
 
         if (isCompatible(original_where, literal_escaping_style, pushdown_columns, RowValueContext::BooleanPredicate, unsupported_functions,
-                         require_dialect_neutral_literals))
+                         require_dialect_neutral_literals, literal_converter))
         {
             if (limit_push_down_allowed && original_where->dumpTree() == dumped_original_where)
                 where_fully_copied = true;
@@ -1130,7 +1386,7 @@ String transformQueryForExternalDatabaseImpl(
                     for (auto & elem : func->arguments->children)
                     {
                         if (isCompatible(elem, literal_escaping_style, pushdown_columns, RowValueContext::BooleanPredicate,
-                                         unsupported_functions, require_dialect_neutral_literals))
+                                         unsupported_functions, require_dialect_neutral_literals, literal_converter))
                             new_function_and->arguments->children.push_back(elem);
                         else if (const auto * child = elem->as<ASTFunction>(); child && (child->name == "and" || child->name == "tuple"))
                             predicates.push(child);
@@ -1189,8 +1445,18 @@ String transformQueryForExternalDatabaseImpl(
         }
     }
 
-    if (limit)
-        select->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, make_intrusive<ASTLiteral>(*limit));
+    /// A `LIMIT` in ClickHouse is any `UInt64` (for example MySQL's "all rows" idiom,
+    /// `LIMIT 18446744073709551615`), while PostgreSQL and SQLite accept only a signed 64-bit value and
+    /// fail on a larger one (`bigint out of range`, `datatype mismatch`). A limit that large does not
+    /// cut off the rows of any table, so it is not sent to the external database at all.
+    if (limit && *limit <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+    {
+        /// A dialect without the `LIMIT` clause: the caller writes the limit in its own syntax.
+        if (limit_for_caller)
+            *limit_for_caller = limit;
+        else
+            select->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, make_intrusive<ASTLiteral>(*limit));
+    }
 
     ASTPtr select_ptr = select;
     dropAliases(select_ptr);
@@ -1264,7 +1530,9 @@ String transformQueryForExternalDatabase(
     const NameSet & unsupported_functions,
     const NameSet & local_only_columns,
     bool require_dialect_neutral_literals,
-    bool allow_limit_push_down)
+    bool allow_limit_push_down,
+    std::optional<size_t> * limit_for_caller,
+    const ExternalDatabaseLiteralConverter & literal_converter)
 {
     allow_limit_push_down = allow_limit_push_down && !hasLocalFilterAppliedBeforeLimit(query_info, context);
 
@@ -1281,7 +1549,9 @@ String transformQueryForExternalDatabase(
             throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "No column names for query '{}' to external table '{}.{}'",
                             query_info.query_tree->formatASTForErrorMessage(), database, table);
 
-        auto clone_query = getASTForExternalDatabaseFromQueryTree(context, query_info.query_tree, query_info.table_expression);
+        auto clone_query = getASTForExternalDatabaseFromQueryTree(
+            context, query_info.query_tree, query_info.table_expression,
+            /* date_time_constants_as_points_in_time= */ static_cast<bool>(literal_converter));
 
         return transformQueryForExternalDatabaseImpl(
             clone_query,
@@ -1297,7 +1567,9 @@ String transformQueryForExternalDatabase(
             unsupported_functions,
             local_only_columns,
             require_dialect_neutral_literals,
-            allow_limit_push_down);
+            allow_limit_push_down,
+            limit_for_caller,
+            literal_converter);
     }
 
     auto clone_query = query_info.query->clone();
@@ -1315,7 +1587,9 @@ String transformQueryForExternalDatabase(
         unsupported_functions,
         local_only_columns,
         require_dialect_neutral_literals,
-        allow_limit_push_down);
+        allow_limit_push_down,
+        limit_for_caller,
+        literal_converter);
 }
 
 void rejectOuterFilterForQueryBackedExternalSourceIfStrict(
