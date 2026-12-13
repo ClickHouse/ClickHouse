@@ -1182,6 +1182,54 @@ def test_stored_url_wildcard_table_with_forbidden_authorization():
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
 
 
+@pytest.mark.parametrize(
+    "create, reattach",
+    [
+        pytest.param(
+            "CREATE TABLE {table_name} (x UInt64) "
+            "ENGINE = URL('http://resolver:8087/data/2025/part1.tsv', 'TSV', headers('Authorization'='Bearer probe'))",
+            True,
+            id="engine",
+        ),
+        # Without a structure argument the table is a proxy that keeps the storage it built on first use.
+        pytest.param(
+            "CREATE TABLE {table_name} AS url("
+            "'http://resolver:8087/data/2025/part1.tsv', 'TSV', headers('Authorization'='Bearer probe'))",
+            False,
+            id="table_function",
+        ),
+    ],
+)
+def test_stored_url_table_headers_with_forbidden_authorization(create, reattach):
+    # A stored table keeps its headers: its reads and writes check them against the current configuration,
+    # and a stored definition still loads after the header is forbidden.
+    table_name = "url_headers_authorization"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(create.format(table_name=table_name))
+    try:
+        reset_index_page_server_stats()
+        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+        assert authorization_requests() > 0
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            assert_authorization_forbidden(
+                node1.query_and_get_error(f"SELECT * FROM {table_name}"), secret="Bearer probe"
+            )
+            assert_authorization_forbidden(
+                node1.query_and_get_error(f"INSERT INTO {table_name} VALUES (1)"), secret="Bearer probe"
+            )
+            if reattach:
+                node1.query(f"DETACH TABLE {table_name}")
+                node1.query(f"ATTACH TABLE {table_name}")
+                assert_authorization_forbidden(
+                    node1.query_and_get_error(f"SELECT * FROM {table_name}"), secret="Bearer probe"
+                )
+            assert authorization_requests() == 0
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
 def test_web_index_disk_userinfo_with_forbidden_authorization():
     # Creating a table on a `web_index` disk probes `format_version.txt` with a HEAD request, before any listing.
     table_name = "web_index_userinfo"

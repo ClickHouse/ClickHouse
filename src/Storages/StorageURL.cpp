@@ -333,7 +333,7 @@ namespace
         const auto & current_trace_context = OpenTelemetry::CurrentContext();
         if (current_trace_context.isTraceEnabled())
         {
-            /// The user headers are checked in the `StorageURL` constructor; `tracestate` comes from the client as is.
+            /// The user headers are checked per request in `getFirstAvailableURIAndReadBuffer`; `tracestate` comes from the client as is.
             HTTPHeaderEntries trace_headers{{"traceparent", current_trace_context.composeTraceparentHeader()}};
             if (!current_trace_context.tracestate.empty())
                 trace_headers.emplace_back("tracestate", current_trace_context.tracestate);
@@ -1332,8 +1332,9 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
         for (const auto & [param, value] : params)
             request_uri.addQueryParameter(param, value);
 
-        /// Not inside the `try` below: a forbidden option must fail the read, not fall through to the next one.
+        /// Not inside the `try` below: a forbidden header must fail the read, not fall through to the next option.
         setCredentialsFromURL(credentials, request_uri, context_->getHTTPHeaderFilter());
+        context_->getHTTPHeaderFilter().checkHeaders(headers);
 
         const auto & settings = context_->getSettingsRef();
 
@@ -1497,6 +1498,9 @@ void StorageURLSink::initBuffers()
 {
     if (write_buf)
         return;
+
+    /// Per request: the table keeps its headers, and <http_forbid_headers> can change after it was created.
+    context->getHTTPHeaderFilter().checkHeaders(headers);
 
     std::string content_type = FormatFactory::instance().getContentType(format, format_settings);
     std::string content_encoding = toContentEncodingName(compression_method);
@@ -2567,7 +2571,9 @@ StorageURL::StorageURL(
     , is_replayed_definition(is_replayed_definition_)
 {
     context_->getRemoteHostFilter().checkURL(parseURI(uri));
-    context_->getHTTPHeaderFilter().checkHeaders(headers);
+    /// Skipped for a stored definition so that a forbidden header does not stop the table from loading; requests check it.
+    if (!is_replayed_definition)
+        context_->getHTTPHeaderFilter().checkHeaders(headers);
 }
 
 
