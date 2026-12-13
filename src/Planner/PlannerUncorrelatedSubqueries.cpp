@@ -89,7 +89,7 @@ void addStepForMarker(QueryPlan & subquery_plan, const String & marker_name)
     const auto & header = subquery_plan.getCurrentHeader();
     ActionsDAG marker_dag(header->getColumnsWithTypeAndName());
 
-    auto result_type = std::make_shared<DataTypeUInt8>();
+    auto result_type = make_intrusive<DataTypeUInt8>();
     const auto & marker = marker_dag.materializeNode(
         marker_dag.addColumn(result_type->createColumnConst(0, 1), result_type, marker_name));
     marker_dag.getOutputs().push_back(&marker);
@@ -115,7 +115,7 @@ void addStepForMarker(QueryPlan & subquery_plan, const String & marker_name)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The join that evaluates `IN` did not deliver its key '{}'", key_column_name);
     const auto & key_is_null = result_dag.addFunction(function_factory.get("isNull", query_context), {key}, {});
 
-    auto null_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+    auto null_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
     auto null_field = Field();
     const auto & null_node = result_dag.addColumn(
         null_type->createColumnConst(0, null_field), null_type, calculateConstantActionNodeName(null_field, null_type));
@@ -203,7 +203,7 @@ struct JoinKeyActions
         chassert(isTuple(key.result_type), "A key that `IN` does not compare column by column has to be a tuple");
 
         key_outputs.clear();
-        auto index_type = std::make_shared<DataTypeUInt64>();
+        auto index_type = make_intrusive<DataTypeUInt64>();
         auto tuple_element = FunctionFactory::instance().get("tupleElement", query_context);
         for (size_t i = 0; i < subquery_columns.size(); ++i)
         {

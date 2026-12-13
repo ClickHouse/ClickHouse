@@ -48,7 +48,7 @@ void insertUInt64Column(Block & block, std::string_view name, UInt64 value)
 {
     auto column = ColumnUInt64::create();
     column->insertValue(value);
-    block.insert({std::move(column), std::make_shared<DataTypeUInt64>(), String(name)});
+    block.insert({std::move(column), make_intrusive<DataTypeUInt64>(), String(name)});
 }
 
 /// A one-row meta block is read by column name: absent means "the writer predates this field".
