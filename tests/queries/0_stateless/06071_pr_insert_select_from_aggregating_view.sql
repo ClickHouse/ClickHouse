@@ -52,6 +52,19 @@ SELECT count() FROM t_06071_union_target;
 INSERT INTO t_06071_union_target SELECT * FROM v_06071_union_plain SETTINGS parallel_replicas_local_plan = 1;
 SELECT count() FROM t_06071_union_target;
 
+-- A replica does not read a view in coordination with the others, so an insert from any view is not distributed either.
+DROP VIEW IF EXISTS v_06071_rows;
+CREATE VIEW v_06071_rows AS SELECT n AS x FROM t_06071_source;
+TRUNCATE TABLE t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT * FROM v_06071_rows SETTINGS parallel_replicas_local_plan = 0;
+SELECT count() FROM t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT * FROM v_06071_rows SETTINGS parallel_replicas_local_plan = 1;
+SELECT count() FROM t_06071_union_target;
+TRUNCATE TABLE t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT * FROM view(SELECT n AS x FROM t_06071_source) SETTINGS parallel_replicas_local_plan = 0;
+SELECT count() FROM t_06071_union_target;
+
+DROP VIEW v_06071_rows;
 DROP VIEW v_06071_union_plain;
 DROP TABLE t_06071_union_target SYNC;
 DROP VIEW v_06071_union;

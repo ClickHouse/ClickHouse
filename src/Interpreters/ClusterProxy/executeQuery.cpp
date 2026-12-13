@@ -3,7 +3,10 @@
 #include <memory>
 #include <optional>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/Utils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <base/scope_guard.h>
 #include <Columns/ColumnConst.h>
@@ -38,6 +41,7 @@
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ParallelReplicasSplitStep.h>
+#include <Storages/StorageView.h>
 #include <Storages/MergeTree/RequestResponse.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -1585,6 +1589,25 @@ bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const 
     SCOPE_EXIT({ in_insert_select_suitability_probe = false; });
 
     InterpreterSelectQueryAnalyzer interpreter(select, context, select_query_options);
+
+    /// A replica executing the shipped INSERT does not read a view in coordination with the others, so each would insert
+    /// all the rows of the view: https://github.com/ClickHouse/ClickHouse/issues/121735. The plan does not show it, the
+    /// read under the view looks like any other read with parallel replicas.
+    if (const auto * query_node = interpreter.getQueryTree()->as<QueryNode>())
+    {
+        for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
+        {
+            StoragePtr storage;
+            if (const auto * table_node = table_expression->as<TableNode>())
+                storage = table_node->getStorage();
+            else if (const auto * table_function_node = table_expression->as<TableFunctionNode>())
+                storage = table_function_node->getStorage();
+
+            if (storage && typeid_cast<const StorageView *>(storage.get()))
+                return false;
+        }
+    }
+
     auto & plan = interpreter.getQueryPlan();
 
     /// Only the query-based step is looked for. The caller pins `parallel_replicas_plan_based` off
