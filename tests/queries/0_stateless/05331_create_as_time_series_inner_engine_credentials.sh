@@ -30,11 +30,14 @@ client=(${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1)
         SETTINGS samples_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(bucket), \'0123456789abcdef\'))';
     CREATE TABLE ${db}.ts_partition_src ENGINE = TimeSeries
         SAMPLES ENGINE = AggregatingMergeTree PARTITION BY sipHash64(encrypt('aes-128-ecb', toString(bucket), '0123456789abcdef'));
+    CREATE TABLE ${db}.ts_tags_settings_src ENGINE = TimeSeries
+        SETTINGS tags_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(bucket), \'0123456789abcdef\'))';
 
     GRANT SHOW COLUMNS ON ${db}.ts_src TO ${user};
     GRANT SHOW COLUMNS ON ${db}.ts_columns_src TO ${user};
     GRANT SHOW COLUMNS ON ${db}.ts_settings_src TO ${user};
     GRANT SHOW COLUMNS ON ${db}.ts_partition_src TO ${user};
+    GRANT SHOW COLUMNS ON ${db}.ts_tags_settings_src TO ${user};
 "
 
 # prints the missing privilege, or the engine of the copy. the third argument goes to the query
@@ -52,16 +55,19 @@ try_copy explicit_copy_of_ts_src ts_src "ENGINE = TimeSeries"
 try_copy copy_of_ts_columns_src ts_columns_src
 try_copy explicit_copy_of_ts_columns_src ts_columns_src "ENGINE = TimeSeries"
 try_copy copy_of_ts_settings_src ts_settings_src
+try_copy copy_of_ts_tags_settings_src ts_tags_settings_src
 try_copy copy_of_ts_partition_src ts_partition_src
 # the masked partition key of the source stays in the source, because the setting of this query replaces it
 try_copy own_partition_copy_of_ts_partition_src ts_partition_src "ENGINE = TimeSeries SETTINGS samples_partition_by = 'toYYYYMM(bucket)'"
 
 echo "after GRANT SELECT:"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.ts_src, SELECT ON ${db}.ts_columns_src, SELECT ON ${db}.ts_settings_src TO ${user}"
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.ts_tags_settings_src TO ${user}"
 try_copy copy_of_ts_src ts_src
 try_copy explicit_copy_of_ts_src ts_src "ENGINE = TimeSeries"
 try_copy copy_of_ts_columns_src ts_columns_src
 try_copy explicit_copy_of_ts_columns_src ts_columns_src "ENGINE = TimeSeries"
 try_copy copy_of_ts_settings_src ts_settings_src
+try_copy copy_of_ts_tags_settings_src ts_tags_settings_src
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
