@@ -1323,7 +1323,27 @@ void IMergeTreeDataPart::removeIfNeeded()
         /// using for its own move of the same part. So only the lease holder in the epoch of the
         /// move may remove it; otherwise the directory is kept and reconciled like any other
         /// duplicate or stale moving directory when the parts are loaded again.
-        if ((state == MergeTreeDataPartState::DeleteOnDestroy || (is_temp && isMovingPart()))
+        const bool removal_needs_lease_of_move = state == MergeTreeDataPartState::DeleteOnDestroy || (is_temp && isMovingPart());
+
+        /// The check of the lease below does not cover the removal itself: the lease may be lost right after the
+        /// check, and the next leader may then remove this directory and create its own under the same name (for
+        /// a moving clone, the deterministic `moving/<part>`), which a refresh of the disk brings here. So the
+        /// storage is bound to the directory that has the name before the lease is checked (the order matters,
+        /// see `removeDirectoryOfFailedCopy`), and the removal renames the directory only if the name still refers
+        /// to it (see `DataPartStorageOnDiskBase::remove`). A part that was loaded or committed under
+        /// `leader_election` is already bound to its directory.
+        if (removal_needs_lease_of_move && storage.hasLeaderElection() && !part_storage.isPinnedToSharedStorageIdentity())
+        {
+            const auto identity = part_storage.getSharedStorageIdentity();
+            if (!identity)
+            {
+                LOG_WARNING(storage.log, "Keeping part {} at {}: its directory cannot be told from a directory of another server", name, path);
+                return;
+            }
+            part_storage.pinSharedStorageIdentity(*identity);
+        }
+
+        if (removal_needs_lease_of_move
             && (!storage.mayMutateSharedStorage()
                 || (move_leadership_epoch && *move_leadership_epoch != storage.currentLeadershipEpoch())))
         {

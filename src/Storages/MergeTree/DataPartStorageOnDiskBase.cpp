@@ -942,7 +942,20 @@ void DataPartStorageOnDiskBase::remove(
 
         try
         {
-            disk->moveDirectory(pathToGenericString(from), pathToGenericString(to));
+            /// A storage bound to its directory on a storage shared with other servers (see `pinSharedStorageIdentity`)
+            /// renames only that directory: the name may refer to a directory of another server by now. The rest of
+            /// the removal works on the renamed directory.
+            if (const auto identity_check = getSharedStorageIdentityCheck())
+            {
+                auto rename_transaction = disk->createTransaction();
+                rename_transaction->expectDirectoryIdentity(pathToGenericString(from), identity_check->identity);
+                rename_transaction->moveDirectory(pathToGenericString(from), pathToGenericString(to));
+                rename_transaction->commit();
+            }
+            else
+            {
+                disk->moveDirectory(pathToGenericString(from), pathToGenericString(to));
+            }
             /// NOTE: we intentionally don't update part_dir here because it would cause a data race
             /// with concurrent readers (e.g. system.parts table queries calling getFullPath()).
             /// The part is being removed anyway, so the path doesn't need to be updated.
