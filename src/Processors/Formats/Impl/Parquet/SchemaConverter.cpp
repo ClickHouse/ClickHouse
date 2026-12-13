@@ -426,7 +426,10 @@ void SchemaConverter::processSubtree(TraversalNode & node)
                 node.requested = true;
                 chassert(!node.type_hint);
                 if (node_read_for_subcolumn)
+                {
                     node.type_hint = node_read_for_subcolumn->node_type;
+                    node.map_element_to_skip = node_read_for_subcolumn->map_element_to_skip;
+                }
                 else
                 {
                     /// Match case. Keep the name according to the parquet schema, it is used to look up
@@ -1685,6 +1688,31 @@ static DataTypePtr getTypeInArrays(DataTypePtr type, const VectorWithMemoryTrack
     return type;
 }
 
+/// `node_type`, a map in zero or more arrays, with the element type of `request_type` (an `Array` per array around the
+/// map, then the `Array` of the keys or values) as the type of its keys or values; nullptr for any other shape.
+static DataTypePtr withRequestedMapSide(const DataTypePtr & node_type, bool keys, const DataTypePtr & request_type)
+{
+    const auto * request_array = typeid_cast<const DataTypeArray *>(request_type.get());
+    if (!request_array)
+        return nullptr;
+    if (const auto * array = typeid_cast<const DataTypeArray *>(node_type.get()))
+    {
+        DataTypePtr nested = withRequestedMapSide(array->getNestedType(), keys, request_array->getNestedType());
+        if (!nested)
+            return nullptr;
+        return make_intrusive<DataTypeArray>(nested);
+    }
+    const auto * map = typeid_cast<const DataTypeMap *>(node_type.get());
+    if (!map)
+        return nullptr;
+    const DataTypePtr & side = request_array->getNestedType();
+    if (!keys)
+        return make_intrusive<DataTypeMap>(map->getKeyType(), side);
+    if (!DataTypeMap::isValidKeyType(side))
+        return nullptr;
+    return make_intrusive<DataTypeMap>(side, map->getValueType());
+}
+
 bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
 {
     const ColumnWithTypeAndName & column = sample_block->getByPosition(pos);
@@ -1823,8 +1851,22 @@ bool SchemaConverter::addSubcolumnOfNode(size_t pos)
     const NameAndTypePair & node_column = list.front();
     if (!node_column.isSubcolumn())
         return false;
-    const NodeReadForSubcolumn read{.node_name = node_column.getNameInStorage(), .pos = pos, .node_type = node_column.getTypeInStorage()};
     const String subcolumn = node_column.getSubcolumnName();
+    /// The keys or the values of a map are read alone, with their requested type, as a whole request of the map reads
+    /// them: e.g. a wide integer stored as FIXED_LEN_BYTE_ARRAY is decoded as one only with its type as the hint.
+    DataTypePtr node_type = node_column.getTypeInStorage();
+    std::optional<size_t> map_element_to_skip;
+    if (subcolumn == "keys" || subcolumn == "values")
+    {
+        if (DataTypePtr with_requested_side = withRequestedMapSide(node_type, subcolumn == "keys", request.type))
+        {
+            node_type = std::move(with_requested_side);
+            map_element_to_skip = subcolumn == "keys" ? 1 : 0;
+        }
+    }
+    const NodeReadForSubcolumn read{
+        .node_name = node_column.getNameInStorage(), .pos = pos, .node_type = std::move(node_type),
+        .map_element_to_skip = map_element_to_skip};
 
     /// Walk the schema of the top-level column again with only the node requested.
     const size_t schema_idx_before = schema_idx;

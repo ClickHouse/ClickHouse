@@ -34,3 +34,5 @@ ParquetPrunedRowGroups: 1 (increment)
 === bbox subcolumn ===
 1	0
 2	0
+=== bbox subcolumn - pruning count ===
+ParquetPrunedRowGroups: 1 (increment)

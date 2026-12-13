@@ -72,3 +72,16 @@ SELECT * FROM file(currentDatabase() || '_dup.parquet', Parquet, 'id UInt64, `s.
 -- A substring filter on the subcolumn does not filter the values of the string it is read from.
 SELECT * FROM file(currentDatabase() || '_a.parquet', Parquet, 'id UInt64, `p.size` String') WHERE `p.size` LIKE '%3%' ORDER BY id
 SETTINGS apply_string_filters_during_scan = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+
+-- The keys and the values of a map are read with their requested types: wide integers are stored as FIXED_LEN_BYTE_ARRAY.
+SET output_format_parquet_wide_integer_as_decimal = 0;
+INSERT INTO FUNCTION file(currentDatabase() || '_w.parquet', Parquet)
+SELECT number AS id, tuple(map('a', toInt128(1), 'b', toInt128(12850)))::Tuple(m Map(String, Int128)) AS s, map(toUInt256(7), 'x') AS k
+FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_w.parquet', Parquet, 'id UInt64, `s.m.keys` Array(String), `s.m.values` Array(Int128), `k.keys` Array(UInt256), `k.values` Array(String)') ORDER BY id;
+
+-- Only the requested side of a map is decoded: its NULL values do not reach a non-Nullable read of the keys.
+INSERT INTO FUNCTION file(currentDatabase() || '_v.parquet', Parquet)
+SELECT number AS id, map('a', NULL::Nullable(UInt64)) AS m FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_v.parquet', Parquet, 'id UInt64, `m.keys` Array(String)') ORDER BY id
+SETTINGS schema_inference_make_columns_nullable = 0, input_format_null_as_default = 0;

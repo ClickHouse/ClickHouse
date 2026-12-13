@@ -240,6 +240,8 @@ private:
         String node_name;
         size_t pos = 0;
         DataTypePtr node_type;
+        /// Index of the key_value element of the node's map that is not read, see TraversalNode::map_element_to_skip.
+        std::optional<size_t> map_element_to_skip;
     };
     const NodeReadForSubcolumn * node_read_for_subcolumn = nullptr;
 
