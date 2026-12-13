@@ -56,7 +56,7 @@ SYSTEM FLUSH LOGS query_log;
 -- log_comment, so aggregate with max() to pick the main join query.
 SELECT log_comment, max(ProfileEvents['ParallelReplicasUsedCount']) > 0 AS pr_used
 FROM system.query_log
-WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
   AND (current_database = currentDatabase()) AND (log_comment LIKE '04342_distinct_%') AND (type = 'QueryFinish')
 GROUP BY log_comment
 ORDER BY log_comment;

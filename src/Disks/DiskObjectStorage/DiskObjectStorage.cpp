@@ -82,6 +82,22 @@ ObjectStoragePtr DiskObjectStorage::getObjectStorage()
     return object_storages->takePointingTo(cluster->getLocalLocation());
 }
 
+DataSourceDescription DiskObjectStorage::getDataSourceDescription() const
+{
+    /// Built on each call: a config reload can change the local location and where its object storage points.
+    /// TODO: change description to cover multiple object storages
+    const auto object_storage = object_storages->takePointingTo(cluster->getLocalLocation());
+    return DataSourceDescription{
+        .type = DataSourceType::ObjectStorage,
+        .object_storage_type = object_storage->getType(),
+        .metadata_type = metadata_storage->getType(),
+        .description = object_storage->getDescription(),
+        .is_encrypted = false,
+        .is_cached = object_storage->supportsCache(),
+        .zookeeper_name = zookeeper_name,
+    };
+}
+
 DiskTransactionPtr DiskObjectStorage::createObjectStorageTransaction()
 {
     return std::make_shared<DiskObjectStorageTransaction>(cluster, metadata_storage, object_storages, blob_killer, copy_object_pool, wait_blob_removal);
@@ -94,16 +110,14 @@ DiskObjectStorage::DiskObjectStorage(const DiskObjectStorage & base, MetadataSto
     , cluster(base.cluster)
     , metadata_storage(std::move(metadata_storage_))
     , object_storages(base.object_storages)
-    , data_source_description(base.data_source_description)
     , blob_killer(base.blob_killer)
     , blob_copier(base.blob_copier)
     , copy_object_pool(base.copy_object_pool)
     , enable_distributed_cache(base.enable_distributed_cache.load())
     , wait_blob_removal(base.wait_blob_removal.load())
     , remove_shared_recursive_file_limit(base.remove_shared_recursive_file_limit)
+    , zookeeper_name(base.zookeeper_name)
 {
-    data_source_description.metadata_type = metadata_storage->getType();
-
     std::lock_guard lock(base.resource_mutex);
     read_resource_name_from_sql = base.read_resource_name_from_sql;
     write_resource_name_from_sql = base.write_resource_name_from_sql;
@@ -147,17 +161,8 @@ DiskObjectStorage::DiskObjectStorage(
     , enable_distributed_cache(config.getBool(config_prefix + ".enable_distributed_cache", true))
     , wait_blob_removal(config.getBool(config_prefix + ".wait_for_blob_removal", Context::getGlobalContextInstance()->getServerSettings()[ServerSetting::disk_transaction_wait_for_blob_removal]))
     , remove_shared_recursive_file_limit(config.getUInt64(config_prefix + ".remove_shared_recursive_file_limit", DEFAULT_REMOVE_SHARED_RECURSIVE_FILE_LIMIT))
+    , zookeeper_name(metadata_storage->getZooKeeperName())
 {
-    /// TODO: change description to cover multiple object storages
-    data_source_description = DataSourceDescription{
-        .type = DataSourceType::ObjectStorage,
-        .object_storage_type = object_storages->takePointingTo(cluster->getLocalLocation())->getType(),
-        .metadata_type = metadata_storage->getType(),
-        .description = object_storages->takePointingTo(cluster->getLocalLocation())->getDescription(),
-        .is_encrypted = false,
-        .is_cached = object_storages->takePointingTo(cluster->getLocalLocation())->supportsCache(),
-        .zookeeper_name = metadata_storage->getZooKeeperName(),
-    };
     resource_changes_subscription = Context::getGlobalContextInstance()->getWorkloadEntityStoragePtr()->getAllEntitiesAndSubscribe(
         [this] (const std::vector<IWorkloadEntityStorage::Event> & events)
         {

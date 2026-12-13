@@ -605,7 +605,7 @@ public:
 
         auto scalar_query_hash_string = DB::toString(node_with_hash.hash);
 
-        auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), std::make_shared<DataTypeString>());
+        auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), make_intrusive<DataTypeString>());
 
         auto get_scalar_function_node = std::make_shared<FunctionNode>("__getScalar");
         get_scalar_function_node->getArguments().getNodes().push_back(std::move(scalar_query_hash_constant_node));
@@ -805,7 +805,7 @@ QueryTreeNodePtr getSubqueryFromTableExpression(
 
         if (subquery_projection_nodes.empty())
         {
-            auto constant_data_type = std::make_shared<DataTypeUInt64>();
+            auto constant_data_type = make_intrusive<DataTypeUInt64>();
             subquery_projection_nodes.push_back(std::make_shared<ConstantNode>(1UL, constant_data_type));
             projection_columns.push_back({"1", std::move(constant_data_type)});
         }

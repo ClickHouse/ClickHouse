@@ -111,6 +111,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
     extern const int OPENSSL_ERROR;
+    extern const int REQUIRED_SECOND_FACTOR;
     extern const int SOCKET_TIMEOUT;
     extern const int SYNTAX_ERROR;
     extern const int TOO_MANY_COLUMNS;
@@ -661,6 +662,8 @@ void MySQLHandler::run()
         {
             log->log(exc);
             packet_endpoint->sendPacket(ERRPacket(exc.code(), mysql_error_code, exc.message()));
+            /// The session can be incomplete, so close the connection, as MySQL does after an error in the connection phase.
+            return;
         }
 
         OKPacket ok_packet(0, handshake_response.capability_flags, 0, 0, 0);
@@ -839,7 +842,9 @@ void MySQLHandler::authenticate(const String & user_name, const String & auth_pl
     catch (const Exception & exc)
     {
         LOG_ERROR(log, "Authentication for user {} failed.", user_name);
-        packet_endpoint->sendPacket(ERRPacket(exc.code(), mysql_error_code, exc.message()));
+        /// Reply as `AccessControl::authenticate` does, whatever failed (e.g. no such user), so the reply does not reveal whether the user exists.
+        const int error_code = exc.code() == ErrorCodes::REQUIRED_SECOND_FACTOR ? ErrorCodes::REQUIRED_SECOND_FACTOR : ErrorCodes::AUTHENTICATION_FAILED;
+        packet_endpoint->sendPacket(ERRPacket(error_code, mysql_error_code, AccessControl::getAuthenticationFailedMessage(user_name)));
         throw;
     }
     LOG_DEBUG(log, "Authentication for user {} succeeded.", user_name);
