@@ -1850,8 +1850,7 @@ bool SchemaConverter::addSubcolumnOfNode(size_t pos)
             ErrorCodes::DUPLICATE_COLUMN, "There are multiple columns with name `{}` in the parquet file",
             file_metadata.schema.at(root->schema_idx).name);
 
-    /// The type of the column as schema inference gives it. A field that cannot be read is left out of it: it does not stop
-    /// reading the other fields when they are requested.
+    /// The type of the column as schema inference gives it, without the fields that cannot be read.
     ReadOptions probe_options = options;
     probe_options.format.parquet.skip_columns_with_unsupported_types_in_schema_inference = true;
     SchemaConverter probe(file_footer, probe_options, /*sample_block_=*/ nullptr, geo_columns);
@@ -1892,9 +1891,8 @@ bool SchemaConverter::addSubcolumnOfNode(size_t pos)
     if (!node_column.isSubcolumn())
         return false;
     const String subcolumn = node_column.getSubcolumnName();
-    /// The keys or the values of a map, and a subcolumn inside them, are read without the other side of the map and, where
-    /// it can be built, with their requested type, as a whole request of the map reads them: e.g. a wide integer stored as
-    /// FIXED_LEN_BYTE_ARRAY is decoded as one only with its type as the hint.
+    /// Map keys or values, and a subcolumn inside them, are read without the other side and with their requested type
+    /// where it can be built: a wide integer stored as FIXED_LEN_BYTE_ARRAY decodes as one only with its type as the hint.
     DataTypePtr node_type = node_column.getTypeInStorage();
     std::optional<size_t> map_element_to_skip;
     const bool keys = subcolumn == "keys" || subcolumn.starts_with("keys.");

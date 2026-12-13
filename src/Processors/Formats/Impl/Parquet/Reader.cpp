@@ -5199,7 +5199,6 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
             castColumnToRequestedType(column, output_info.output_type, *null_map);
         else if (!output_info.subcolumn.empty())
         {
-            /// A NULL of a subcolumn requested as non-Nullable is the requested type's default, as for any other column.
             const bool report_defaults = output_info.idx_in_output_block.has_value()
                 && *output_info.idx_in_output_block < row_subgroup.block_missing_values.getNumColumns();
             castColumnToRequestedType(
