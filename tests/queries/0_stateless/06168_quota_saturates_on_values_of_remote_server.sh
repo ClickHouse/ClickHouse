@@ -181,7 +181,7 @@ cleanup()
 {
     kill $PEER_PID 2>/dev/null
     rm -f "$PEER_SCRIPT" "$PEER_PORT_FILE"
-    for i in {1..10}; do
+    for i in {1..13}; do
         ${CLICKHOUSE_CLIENT} -q "DROP QUOTA IF EXISTS ${Q}_$i"
         ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${U}_$i"
     done
@@ -206,11 +206,18 @@ $CLICKHOUSE_CLIENT -q "CREATE DICTIONARY dict_peer_read_rows (id UInt64, x UInt8
     SOURCE(CLICKHOUSE(HOST '127.0.0.1' PORT ${PEER_PORT} USER 'read_rows' DB '${CLICKHOUSE_DATABASE}' TABLE 'peer_source'))
     LAYOUT(FLAT()) LIFETIME(0)"
 
+$CLICKHOUSE_CLIENT -n -q "
+    CREATE TABLE insert_src (k UInt8) ENGINE = MergeTree ORDER BY k;
+    CREATE TABLE insert_dst (k UInt8) ENGINE = MergeTree ORDER BY k;
+    CREATE MATERIALIZED VIEW insert_mv TO insert_dst
+        AS SELECT k FROM insert_src WHERE k IN (SELECT x FROM ${CLICKHOUSE_DATABASE}.peer_read_rows);"
+
 # $1: the case, $2: the limits of its quota.
 # The test profile limits the rows and bytes to read, which would refuse the queries of the peer before the quota does.
 create_user()
 {
-    ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U}_$1 SETTINGS max_rows_to_read = 0, max_bytes_to_read = 0"
+    ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U}_$1
+        SETTINGS max_rows_to_read = 0, max_bytes_to_read = 0, max_rows_to_read_leaf = 0, max_bytes_to_read_leaf = 0"
     ${CLICKHOUSE_CLIENT} -q "GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U}_$1"
     ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${U}_$1"
     ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q}_$1 FOR INTERVAL 100 year MAX $2 TO ${U}_$1"
@@ -304,3 +311,30 @@ ${CLICKHOUSE_CLIENT} -q "GRANT dictGet ON ${CLICKHOUSE_DATABASE}.dict_peer_read_
 query 10 "SELECT sum(number + dictGetOrDefault('${CLICKHOUSE_DATABASE}.dict_peer_read_rows', 'x', number, 0)) FROM numbers(60)"
 usage 10 "$SELECTED_ROWS_USAGE"
 refused_query 10 "SELECT sum(number) FROM numbers(1)"
+
+# In the last three cases the peer is queried by an intermediate server, which is this server reached
+# as 127.0.0.2, a remote address. In the first two, it sends its progress once, at the end of the query.
+
+echo "-- 11: the rows read by a peer, added by an intermediate server to the rows it read itself, wrap around"
+create_user 11 "read_rows = 100"
+refused_query 11 "SELECT sum(number) FROM remote('127.0.0.2',
+    view(SELECT number FROM numbers(60) UNION ALL SELECT x FROM ${CLICKHOUSE_DATABASE}.peer_read_rows))
+    SETTINGS interactive_delay = 1000000000"
+usage 11 "$READ_ROWS_USAGE"
+refused_query 11 "SELECT sum(number) FROM numbers(1)"
+
+echo "-- 12: the bytes read by a peer, added by an intermediate server to the bytes it read itself, wrap around"
+create_user 12 "read_bytes = 1000"
+refused_query 12 "SELECT sum(number) FROM remote('127.0.0.2',
+    view(SELECT number FROM numbers(60) UNION ALL SELECT x FROM ${CLICKHOUSE_DATABASE}.peer_read_bytes))
+    SETTINGS interactive_delay = 1000000000"
+usage 12 "$READ_BYTES_USAGE"
+refused_query 12 "SELECT sum(number) FROM numbers(1)"
+
+echo "-- 13: the rows read by a peer while an intermediate server inserts, reported back as an increment, become negative"
+create_user 13 "SelectedRows = 100"
+${CLICKHOUSE_CLIENT} -q "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.insert_src TO ${U}_13"
+query 13 "INSERT INTO FUNCTION remote('127.0.0.2', ${CLICKHOUSE_DATABASE}.insert_src) SETTINGS async_insert = 0 VALUES (1)"
+# The increment of the intermediate server is an `Int64`, so it saturates at 2^63 - 1.
+usage 13 "profile_events['SelectedRows'] >= 9223372036854775807, max_profile_events['SelectedRows']"
+refused_query 13 "SELECT sum(number) FROM numbers(1)"

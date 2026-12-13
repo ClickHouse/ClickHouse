@@ -13,7 +13,9 @@
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 
+#include <algorithm>
 #include <cfloat>
+#include <limits>
 #include <random>
 #include <ranges>
 
@@ -445,10 +447,17 @@ void Counters::incrementSignalSafe(Event event, Count amount)
     } while (current != nullptr);
 }
 
+/// A counter fed by the numbers of a remote server can exceed the range of `Increment`, then the increment saturates.
+static Increment toIncrement(Count count)
+{
+    return static_cast<Increment>(std::min<Count>(count, std::numeric_limits<Increment>::max()));
+}
+
 CountersIncrement::CountersIncrement(Counters::Snapshot const & snapshot)
 {
     init();
-    memcpy(increment_holder.get(), snapshot.counters_holder.get(), Counters::num_counters * sizeof(Increment));
+    for (Event i = Event(0); i < Counters::num_counters; ++i)
+        increment_holder[i] = toIncrement(snapshot[i]);
 }
 
 /// NO_SANITIZE_UNDEFINED - Hardware perf event counters can overflow, prevent exception in ubsan build
@@ -456,7 +465,9 @@ NO_SANITIZE_UNDEFINED CountersIncrement::CountersIncrement(Counters::Snapshot co
 {
     init();
     for (Event i = Event(0); i < Counters::num_counters; ++i)
-        increment_holder[i] = static_cast<Increment>(after[i]) - static_cast<Increment>(before[i]);
+        increment_holder[i] = after[i] >= before[i]
+            ? toIncrement(after[i] - before[i])
+            : static_cast<Increment>(after[i]) - static_cast<Increment>(before[i]);
 }
 
 void CountersIncrement::init()

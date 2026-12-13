@@ -31,3 +31,14 @@ QUOTA_EXCEEDED
 -- 10: the rows read by a peer while a dictionary is loaded for a query, added to the rows read by the query, wrap around
 18446744073709551615	100
 QUOTA_EXCEEDED
+-- 11: the rows read by a peer, added by an intermediate server to the rows it read itself, wrap around
+QUOTA_EXCEEDED
+18446744073709551615	100
+QUOTA_EXCEEDED
+-- 12: the bytes read by a peer, added by an intermediate server to the bytes it read itself, wrap around
+QUOTA_EXCEEDED
+18446744073709551615	1000
+QUOTA_EXCEEDED
+-- 13: the rows read by a peer while an intermediate server inserts, reported back as an increment, become negative
+1	100
+QUOTA_EXCEEDED
