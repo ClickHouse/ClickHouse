@@ -510,7 +510,8 @@ struct HashJoin::DelayedBuild
     std::atomic<size_t> rows_taken = 0;
     /// Selected rows in registered blocks, including rows whose keys the sketch skips.
     std::atomic<size_t> sketched_rows = 0;
-    /// Claimed by the store that refreshes the estimate, so that other stores go on meanwhile, see `tryAddBlockToJoin`.
+    /// Claimed by the store that refreshes the estimate. The other stores go on meanwhile, up to a bound on the rows they add, see
+    /// `tryAddBlockToJoin`.
     std::atomic<bool> refreshing = false;
 
     /// Only the thread that claimed `refreshing`, or `HashJoin::openRound` under the exclusive lock, touches it.
@@ -1717,8 +1718,8 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
 
             const size_t waiting_rows = delayed->waiting_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
             /// One stream refreshes the estimate each time the waiting rows grow by 1/16. Another one that comes meanwhile goes on,
-            /// unless the rows have grown by 1/8 since the last refresh: it then waits for the refresh, so that the stores cannot run
-            /// far past the estimate that requests the rounds.
+            /// unless the rows have grown by 1/8 and by a block per stream since the last refresh: it then waits for the refresh, so
+            /// that the stores cannot run far past the estimate that requests the rounds.
             const size_t rows_at_refresh = delayed->rows_at_refresh.load(std::memory_order_relaxed);
             if (waiting_rows > rows_at_refresh + rows_at_refresh / 16)
             {
@@ -1730,7 +1731,7 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                     });
                     refreshEstimate();
                 }
-                else if (waiting_rows > rows_at_refresh + rows_at_refresh / 8)
+                else if (waiting_rows > rows_at_refresh + std::max(rows_at_refresh / 8, rows * delayed->streams.size()))
                     delayed->refreshing.wait(true, std::memory_order_acquire);
             }
 
