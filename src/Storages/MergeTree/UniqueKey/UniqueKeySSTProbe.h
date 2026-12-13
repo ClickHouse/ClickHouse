@@ -42,15 +42,14 @@ struct SSTKeyRange
 /// when it is set (the server's UNIQUE KEY index cache), and a lookup then allocates as the server; index and filter
 /// blocks stay in the reader.
 /// Load-time validation passes no cache: it would only pollute it.
-/// The reader reads through one buffer opened with the opening query's read settings, so it must
-/// not outlive that query. With `shared_across_queries` every read opens its own buffer instead.
+/// Each call that reads (the open, `multiGet`, `verifyChecksum`, `SSTProbeTargetPart::findRowIndexBatch`) opens at most
+/// one buffer, with the calling query's read settings, and frees it before it returns, so any query can use the reader.
 class SSTFileReader
 {
 public:
     SSTFileReader(
         const DataPartStoragePtr & storage,
         const String & sst_file_name,
-        bool shared_across_queries = false,
         const std::shared_ptr<rocksdb::Cache> & block_cache = nullptr);
 
     /// Single-chunk lookup of at most `PROBE_BATCH_SIZE` keys (more throws;
@@ -65,7 +64,7 @@ public:
 
     [[nodiscard]] std::shared_ptr<const rocksdb::TableProperties> getProperties() const;
 
-    /// Read at open by a reader with `shared_across_queries`; `std::nullopt` for other readers, an empty SST or a read error.
+    /// Read at open; `std::nullopt` for an empty SST or a read error.
     [[nodiscard]] const std::optional<SSTKeyRange> & getKeyRange() const { return key_range; }
 
     /// Bytes the reader keeps, measured at its open by `openCachedSSTReaderFromStorage`; 0 for other readers.
@@ -83,7 +82,7 @@ private:
     const bool reads_through_block_cache;
     std::optional<SSTKeyRange> key_range;
 
-    /// Two seeks; only shared readers pay them, since only they are probed often enough to repay them.
+    /// Two seeks.
     void readKeyRange();
 
     friend std::shared_ptr<const SSTFileReader>

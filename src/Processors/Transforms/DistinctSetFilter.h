@@ -193,7 +193,7 @@ private:
         Columns holder;
         /// Owns `null_map` when it combines several `Nullable` key columns.
         ColumnPtr null_map_holder;
-        ConstNullMapPtr null_map = nullptr;
+        std::optional<NullMapView> null_map;
     };
 
     FilterResult filterImpl(Chunk chunk, const InsertionCheck * can_insert);

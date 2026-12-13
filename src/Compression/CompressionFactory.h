@@ -3,6 +3,7 @@
 #include <Columns/IColumn_fwd.h>
 #include <Core/SettingsTierType.h>
 #include <Core/Types.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/Documentation.h>
 #include <Common/IFactoryWithAliases.h>
@@ -25,7 +26,6 @@ static constexpr auto DEFAULT_CODEC_NAME = "Default";
 class ICompressionCodec;
 class IDataType;
 struct Settings;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;
 
@@ -144,6 +144,11 @@ public:
     /// Throws if any codec of the chain in `ast` is declarative (see `CompressionCodecFamilyProperties`).
     /// For a caller that applies a codec chain directly to bytes, e.g. `estimateCompressionRatio`.
     void checkCodecChainIsNotDeclarative(const ASTPtr & ast) const;
+
+    /// Throws if any codec of the chain in `ast`, or the variant of it selected by its arguments, is gated by a setting
+    /// that is disabled in `validation_settings`.
+    /// For a caller that creates a codec chain without the full validation, e.g. `estimateCompressionRatio`.
+    void checkCodecChainIsEnabled(const ASTPtr & ast, const CodecValidationSettings & validation_settings) const;
 
     /// Names of the dedicated settings gating registered codec families and their variants.
     [[nodiscard]] Strings getGateSettingNames() const;

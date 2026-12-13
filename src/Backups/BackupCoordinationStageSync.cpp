@@ -64,7 +64,15 @@ namespace
         /// by an older initiator must neither export nor restore the collections.
         kVersionWithNamedCollectionsAccessDecisions = 3,
 
-        kCurrentVersion = 3,
+        /// Since this version the initiator of a RESTORE ON CLUSTER requires full access of the initiating user
+        /// before dispatching a query which restores SQL-defined handlers (see
+        /// `RestorerFromBackup::checkAccessForObjectsFoundInBackup`), as `CREATE HANDLER ... ON CLUSTER` does: the
+        /// hosts executing the dispatched query - possibly with full access - cannot check the queries of the handlers
+        /// against the initiating user. A host receiving a query dispatched by an older initiator must not restore
+        /// the handlers.
+        kVersionWithSQLDefinedHandlersRestoreRights = 4,
+
+        kCurrentVersion = 4,
     };
 }
 
@@ -252,11 +260,9 @@ void BackupCoordinationStageSync::createRootNodes()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected path in ZooKeeper specified: {}", zookeeper_path);
     }
 
-    auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::createRootNodes", WithRetries::kInitialization);
-    holder.retries_ctl.retryLoop(
-        [&, &zookeeper = holder.faulty_zookeeper]()
+    with_retries.retryLoop("BackupCoordinationStageSync::createRootNodes", WithRetries::kInitialization,
+        [&](const WithRetries::FaultyKeeper & zookeeper)
         {
-            with_retries.renewZooKeeper(zookeeper);
             zookeeper->createAncestors(root_zookeeper_path);
             zookeeper->createIfNotExists(root_zookeeper_path, "");
         });
@@ -265,10 +271,9 @@ void BackupCoordinationStageSync::createRootNodes()
 
 void BackupCoordinationStageSync::createStartAndAliveNodesAndCheckConcurrency()
 {
-    auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::createStartAndAliveNodes", WithRetries::kInitialization);
-    holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
+    with_retries.retryLoop("BackupCoordinationStageSync::createStartAndAliveNodes", WithRetries::kInitialization,
+        [&](const WithRetries::FaultyKeeper & zookeeper)
     {
-        with_retries.renewZooKeeper(zookeeper);
         createStartAndAliveNodesAndCheckConcurrency(zookeeper);
     });
 
@@ -461,10 +466,9 @@ void BackupCoordinationStageSync::readInitiatorVersion()
         return;
     }
 
-    auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::readInitiatorVersion", WithRetries::kInitialization);
-    holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
+    with_retries.retryLoop("BackupCoordinationStageSync::readInitiatorVersion", WithRetries::kInitialization,
+        [&](const WithRetries::FaultyKeeper & zookeeper)
     {
-        with_retries.renewZooKeeper(zookeeper);
         String initiator_start_node;
         if (!zookeeper->tryGet(initiator_start_node_path, initiator_start_node))
         {
@@ -872,10 +876,8 @@ void BackupCoordinationStageSync::setStage(const String & stage, const String & 
         stopWatchingThread();
     }
 
-    auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::setStage");
-    holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
+    with_retries.retryLoop("BackupCoordinationStageSync::setStage", [&](const WithRetries::FaultyKeeper & zookeeper)
     {
-        with_retries.renewZooKeeper(zookeeper);
         createStageNode(stage, stage_result, zookeeper);
     });
 
@@ -1037,11 +1039,9 @@ void BackupCoordinationStageSync::finish(bool throw_if_error)
     auto component_guard = Coordination::setCurrentComponent("BackupCoordinationStageSync::finish");
     try
     {
-        auto holder = with_retries.createRetriesControlHolder(
-            "BackupCoordinationStageSync::finish", WithRetries::kindForThrowIfError(throw_if_error));
-        holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
+        with_retries.retryLoop("BackupCoordinationStageSync::finish", WithRetries::kindForThrowIfError(throw_if_error),
+            [&](const WithRetries::FaultyKeeper & zookeeper)
         {
-            with_retries.renewZooKeeper(zookeeper);
             fiu_do_on(FailPoints::backup_coordination_finish_zk_fail_before_op, { zookeeper->forceFailureBeforeOperation(); });
             createFinishNodeAndRemoveAliveNode(zookeeper, throw_if_error);
         });
@@ -1207,6 +1207,12 @@ int BackupCoordinationStageSync::getInitiatorVersion() const
 bool BackupCoordinationStageSync::doesInitiatorTakeNamedCollectionsAccessDecisions() const
 {
     return getInitiatorVersion() >= kVersionWithNamedCollectionsAccessDecisions;
+}
+
+
+bool BackupCoordinationStageSync::doesInitiatorCheckSQLDefinedHandlersRestoreRights() const
+{
+    return getInitiatorVersion() >= kVersionWithSQLDefinedHandlersRestoreRights;
 }
 
 
@@ -1444,10 +1450,9 @@ void BackupCoordinationStageSync::setError(const Exception & exception, bool thr
     {
 
 
-        auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::setError", WithRetries::kErrorHandling);
-        holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
+        with_retries.retryLoop("BackupCoordinationStageSync::setError", WithRetries::kErrorHandling,
+            [&](const WithRetries::FaultyKeeper & zookeeper)
         {
-            with_retries.renewZooKeeper(zookeeper);
             createErrorNode(exception, zookeeper);
         });
     }
