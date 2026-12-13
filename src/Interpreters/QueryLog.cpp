@@ -20,6 +20,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatSettings.h>
 #include <IO/AsyncReadCounters.h>
@@ -65,6 +66,11 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
 
     auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     auto array_low_cardinality_string = make_intrusive<DataTypeArray>(low_cardinality_string);
+    auto uint64 = make_intrusive<DataTypeUInt64>();
+    auto data_skipping_indices_stats_datatype = make_intrusive<DataTypeMap>(
+        low_cardinality_string,
+        make_intrusive<DataTypeTuple>(
+            DataTypes{uint64, uint64, uint64, uint64}, Names{"parts", "granules_before", "granules_after", "elapsed_us"}));
 
     return ColumnsDescription
     {
@@ -98,6 +104,15 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"partitions", array_low_cardinality_string, "Names of the partitions present in the query."},
         {"projections", array_low_cardinality_string, "Names of the projections used during the query execution."},
         {"used_data_skipping_indices", array_low_cardinality_string, "Names of the data skipping indexes that excluded granules from the read, in the form `database.table.index`."},
+        {"data_skipping_indices_stats", data_skipping_indices_stats_datatype,
+            "The work and the result of each data skipping index in the index analysis, by the name in the form `database.table.index`. "
+            "`parts` is the number of parts the index was applied to, once for each condition that the index checked in a part, such as "
+            "the `WHERE` condition, a JOIN runtime filter or the `ORDER BY ... LIMIT` optimization. `granules_before` and `granules_after` are "
+            "the numbers of granules that came to the index and that it kept, `elapsed_us` is the time to read and check the index in microseconds. "
+            "An index that comes after another one gets only the granules that the other one kept. With `use_skip_indexes_for_disjunctions` "
+            "a granule that several indexes exclude together under `OR` counts for each of them that found its part of the condition false in it. "
+            "A text index that answers `count()` itself (`query_plan_optimize_count_from_text_index`) keeps no granule. "
+            "The granules skipped while reading by the running threshold of `ORDER BY ... LIMIT` are not counted."},
         {"views", array_low_cardinality_string, "Names of the (materialized or live) views present in the query."},
         {"exception_code", make_intrusive<DataTypeInt32>(), "Code of an exception."},
         {"exception", make_intrusive<DataTypeString>(), "Exception message."},
@@ -241,6 +256,7 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
         auto & column_partitions = typeid_cast<ColumnArray &>(*columns[i++]);
         auto & column_projections = typeid_cast<ColumnArray &>(*columns[i++]);
         auto & column_data_skipping_indices = typeid_cast<ColumnArray &>(*columns[i++]);
+        auto & column_data_skipping_indices_stats = *columns[i++];
         auto & column_views = typeid_cast<ColumnArray &>(*columns[i++]);
 
         auto fill_column = [](const std::set<String> & data, ColumnArray & column)
@@ -263,6 +279,13 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
         fill_column(query_partitions, column_partitions);
         fill_column(query_projections, column_projections);
         fill_column(used_data_skipping_indices, column_data_skipping_indices);
+
+        Map data_skipping_indices_stats_map;
+        data_skipping_indices_stats_map.reserve(data_skipping_indices_stats.size());
+        for (const auto & [name, stats] : data_skipping_indices_stats)
+            data_skipping_indices_stats_map.push_back(Tuple{name, Tuple{stats.parts, stats.granules_before, stats.granules_after, stats.elapsed_us}});
+        column_data_skipping_indices_stats.insert(data_skipping_indices_stats_map);
+
         fill_column(query_views, column_views);
     }
 
