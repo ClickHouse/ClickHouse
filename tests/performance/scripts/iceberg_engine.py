@@ -365,17 +365,79 @@ def _setting_value_end(s, start):
 
 SETTING_NAME = re.compile(r"\w+")
 
+
+def _settings_clause(s, position):
+    """The settings of a `SETTINGS` clause in the canonical one-line format, from
+    `s[position]`, which is after the keyword: a list of (name, start of the value,
+    end of the value), and the end of the clause. A name without a value, the short
+    form of `name = 1`, has an empty value."""
+    settings = []
+    while name := SETTING_NAME.match(s, position):
+        position = start = name.end()
+        if s.startswith(" = ", position):
+            start = position + len(" = ")
+            position = _setting_value_end(s, start)
+        settings.append((name.group(), start, position))
+        if not s.startswith(", ", position):
+            break
+        position += len(", ")
+    return settings, position
+
+
 CREATE_TABLE = re.compile(r"(?:CREATE (?:OR REPLACE )?(?:TEMPORARY )?|REPLACE )TABLE ")
 
 # The head of an `INSERT` in the canonical one-line format, up to the name of
 # the table or of the table function. The name can be the word of a clause.
-INSERT_INTO = re.compile(r"INSERT INTO (?:FUNCTION )?(?:`[^`]+`|\w+)(?:\.(?:`[^`]+`|\w+))?")
+NAME = r"(?:`(?:[^`\\]|\\.)+`|\w+)"
+INSERT_INTO = re.compile(rf"INSERT INTO (?P<function>FUNCTION )?{NAME}(?:\.{NAME})?")
 
-# What follows the head of an `INSERT` in the canonical one-line format, after
-# the columns and the settings: a query, or the place of the rows. The format
-# puts the `WITH` of a `WITH ... INSERT` there too.
-INSERT_QUERY = ("WITH", "SELECT")
-INSERT_ROWS = ("VALUES", "FORMAT")
+# What follows the expression of the `PARTITION BY` of an `INSERT INTO FUNCTION`
+# in the canonical one-line format, outside of its parentheses. A column named
+# `SELECT` or `VALUES` is quoted there.
+AFTER_PARTITION_BY = (" SETTINGS ", " SELECT ", " VALUES", " FORMAT ", " FROM INFILE ")
+
+
+def _insert_runs_query(query, insert):
+    """Whether an `INSERT` in the canonical one-line format, with the head `insert`,
+    takes its rows from a query.
+
+    The format prints `INSERT INTO <table> [(<columns>)] [SETTINGS ...] <source>`.
+    The source is a query (`SELECT`, `WITH`, the `WITH` of a `WITH ... INSERT` too,
+    or a parenthesis: the first operand of `(SELECT ...) UNION ALL (SELECT ...)`),
+    or the place of the rows (`VALUES`, `FORMAT <name>`). The source is read at its
+    place, not searched for: its words can be names inside the query and parts of
+    the rows. A statement in another form is an error, not a statement that keeps
+    its threads unnoticed.
+
+    The only part that is not read exactly is the expression of the `PARTITION BY`
+    of a table function: it ends at the first word that can follow it."""
+    position = insert.end()
+    if insert.group("function") and query.startswith("(", position):
+        position = _group_end(query, position)
+        if query.startswith(" PARTITION BY ", position):
+            position = next(
+                (
+                    i
+                    for i, _, depth in _scan(query, position + len(" PARTITION BY "))
+                    if depth == 0 and query.startswith(AFTER_PARTITION_BY, i)
+                ),
+                len(query),
+            )
+    # The columns: a name is not followed by a space, as `SELECT` and `WITH` are.
+    if query.startswith(" (", position) and not query.startswith(("SELECT ", "WITH ", "("), position + 2):
+        position = _group_end(query, position + 1)
+    # The rows are in a file of the client.
+    if query.startswith(" FROM INFILE ", position):
+        return False
+    if query.startswith(" SETTINGS ", position):
+        position = _settings_clause(query, position + len(" SETTINGS "))[1]
+    if query.startswith((" SELECT ", " WITH ", " ("), position):
+        return True
+    if query.startswith((" VALUES", " FORMAT "), position):
+        return False
+    raise IcebergRewriteError(
+        f"Cannot tell whether this INSERT, which sets {' or '.join(SETUP_SETTINGS)}, takes its rows from a query: {query}"
+    )
 
 
 def _fills_table(query):
@@ -383,11 +445,7 @@ def _fills_table(query):
     rows into a table: an `INSERT ... SELECT`, or a `CREATE TABLE ... AS` with a query
     after the `AS` (`AS SELECT`, `AS WITH`, `AS (SELECT ...)`), not a table or a table function."""
     if insert := INSERT_INTO.match(query):
-        # The first of these words is the source: a later one can be a name
-        # inside the query (`WITH 1 AS format SELECT ...`) or a part of the rows.
-        rest = query[insert.end():]
-        sources = {p: keyword for keyword in INSERT_QUERY + INSERT_ROWS if (p := _find_keyword(rest, keyword)) != -1}
-        return bool(sources) and sources[min(sources)] in INSERT_QUERY
+        return _insert_runs_query(query, insert)
     if not CREATE_TABLE.match(query):
         return False
     position = _find_keyword(query, "AS")
@@ -426,19 +484,11 @@ def rewrite_setup_settings(query, binary):
         before = canonical[i - 1] if i else " "
         if before.isalnum() or before == "_" or not canonical.startswith("SETTINGS ", i):
             continue
-        position = i + len("SETTINGS ")
-        while name := SETTING_NAME.match(canonical, position):
-            position = name.end()
+        for name, start, end in _settings_clause(canonical, i + len("SETTINGS "))[0]:
             # A name without a value is the short form of `name = 1`.
-            if canonical.startswith(" = ", position):
-                value = position + len(" = ")
-                position = _setting_value_end(canonical, value)
-                if name.group() in SETUP_SETTINGS:
-                    result.append(canonical[last:value] + SETUP_SETTINGS[name.group()])
-                    last = position
-            if not canonical.startswith(", ", position):
-                break
-            position += len(", ")
+            if name in SETUP_SETTINGS and start != end:
+                result.append(canonical[last:start] + SETUP_SETTINGS[name])
+                last = end
     rewritten = "".join(result) + canonical[last:]
     return query if rewritten == canonical else rewritten
 
