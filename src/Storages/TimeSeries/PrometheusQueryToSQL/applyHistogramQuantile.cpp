@@ -186,7 +186,8 @@ SQLQueryPiece applyHistogramQuantile(
     res.start_time = expression.start_time;
     res.end_time = expression.end_time;
     res.step = expression.step;
-    res.metric_name_dropped = false;
+    res.metric_name_dropped = expression.metric_name_dropped;
+    res.single_metric_name = expression.single_metric_name;
 
     /// Drop `__name__` from the result (matching PromQL: function outputs have no
     /// metric name). `dropMetricName` also enforces uniqueness via

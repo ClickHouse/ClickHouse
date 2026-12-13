@@ -735,6 +735,34 @@ TEST_P(CoordinationTest, TestSummingRaft1)
     s1.launcher.shutdown(5);
 }
 
+TEST_P(CoordinationTest, TestFlushAndShutDownLogStoreWithRunningLeader)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    this->setStateFileDirectory(".");
+
+    SummingRaftServer s1(1, "localhost", 0, this->keeper_context);
+    SCOPE_EXIT(if (std::filesystem::exists("./state")) std::filesystem::remove("./state"););
+    ASSERT_EQ(s1.raft_instance->get_leader(), 1);
+
+    auto ret = s1.raft_instance->append_entries({getBuffer(143)});
+    ASSERT_TRUE(ret->get_accepted());
+    ASSERT_EQ(ret->get_result_code(), nuraft::cmd_result_code::OK);
+    for (size_t i = 0; i < 100 && s1.state_machine->getValue() != 143; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    ASSERT_EQ(s1.state_machine->getValue(), 143);
+
+    /// The leader is still running, so NuRaft handles the completion of the final flush on the append completion thread
+    /// and reads the log store there.
+    std::promise<void> shut_down;
+    std::thread shutdown_thread([&] { s1.state_manager->flushAndShutDownLogStore(); shut_down.set_value(); });
+    ASSERT_EQ(shut_down.get_future().wait_for(std::chrono::seconds(60)), std::future_status::ready)
+        << "flushAndShutDownLogStore deadlocked with the append completion thread";
+    shutdown_thread.join();
+
+    s1.launcher.shutdown(5);
+}
+
 static void testLogAndStateMachine(
     DB::CoordinationSettingsPtr settings,
     uint64_t total_logs,
