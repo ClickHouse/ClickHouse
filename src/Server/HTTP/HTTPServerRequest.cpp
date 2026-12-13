@@ -42,8 +42,7 @@ namespace ErrorCodes
 namespace
 {
 
-/// RFC 9112, section 6: the length of the body must have one meaning. Otherwise a proxy in front of the server
-/// can read it differently, and the bytes after the body as the server sees it are served as another request.
+/// RFC 9112, section 6: the body length must have one meaning, or a proxy in front of the server can split requests differently.
 void checkBodyFraming(const Poco::Net::HTTPMessage & request)
 {
     size_t content_length_fields = 0;
