@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Storages/ObjectStorage/HDFS/Client/ClientConfig.h>
 #include <Storages/ObjectStorage/HDFS/Client/Protocol.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
@@ -31,13 +32,13 @@ constexpr size_t MAX_PACKET_SIZE = 16 * 1024 * 1024;
 /// Connects with `timeout`, or without a timeout if it is zero.
 void connectSocket(Poco::Net::StreamSocket & socket, const Poco::Net::SocketAddress & address, Poco::Timespan timeout);
 
-/// A TCP connection to a datanode.
+/// A TCP connection to a datanode. Its address is checked with `ClientSettings::checkDatanodeAddress`.
 class DataNodeConnection
 {
 public:
     DataNodeConnection(
         const DatanodeInfo & datanode_,
-        bool use_hostname,
+        const ClientSettings & settings,
         Poco::Timespan connect_timeout,
         Poco::Timespan read_timeout,
         Poco::Timespan write_timeout);
