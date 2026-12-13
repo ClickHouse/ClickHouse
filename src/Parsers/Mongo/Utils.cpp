@@ -707,16 +707,16 @@ bool hasFractionalConstant(const ASTPtr & ast)
     return false;
 }
 
-/// Whether a checkable constant holds a string, which may be an element of an array.
-bool hasStringConstant(const ASTPtr & ast)
+/// Whether a checkable constant holds a literal of the type `type`, which may be an element of an array.
+bool hasConstantOfType(const ASTPtr & ast, Field::Types::Which type)
 {
     if (const auto * literal = ast->as<ASTLiteral>())
-        return literal->value.getType() == Field::Types::String;
+        return literal->value.getType() == type;
     const auto * function = ast->as<ASTFunction>();
     if (!function || !function->arguments || function->name != "array")
         return false;
     for (const auto & argument : function->arguments->children)
-        if (hasStringConstant(argument))
+        if (hasConstantOfType(argument, type))
             return true;
     return false;
 }
@@ -852,12 +852,26 @@ ASTPtr makeRepresentableConstant(ASTPtr value, ASTPtr type, const String & messa
       * rejected for a numeric column - also as an element of an array.
       */
     ASTPtr string_check;
-    if (hasStringConstant(value))
+    if (hasConstantOfType(value, Field::Types::String))
         string_check = makeFoldedGuard(
             makeASTFunction(
                 "match",
                 type->clone(),
                 make_intrusive<ASTLiteral>(Field(String(R"(^((Array|Nullable|LowCardinality)\()*(U?Int\d+|B?Float\d+|Decimal\d*\(.*\)|Bool)\)*$)")))),
+            message);
+
+    /** A boolean is no number in Mongo either, while `accurateCast` turns `true` into the `1` of a
+      * numeric column: `$set: {"x": true}` on an `Int32` would store `1`, which a filter on `true`
+      * does not find. So a boolean is rejected for a column of numbers - also as an element of an
+      * array - while a `Bool` column takes it.
+      */
+    ASTPtr boolean_check;
+    if (hasConstantOfType(value, Field::Types::Bool))
+        boolean_check = makeFoldedGuard(
+            makeASTFunction(
+                "match",
+                type->clone(),
+                make_intrusive<ASTLiteral>(Field(String(R"(^((Array|Nullable|LowCardinality)\()*(U?Int\d+|B?Float\d+|Decimal\d*\(.*\))\)*$)")))),
             message);
 
     /// A floating point column narrower than a double rounds a value rather than misrepresenting it,
@@ -876,6 +890,8 @@ ASTPtr makeRepresentableConstant(ASTPtr value, ASTPtr type, const String & messa
     elements.push_back(converted);
     if (string_check)
         elements.push_back(std::move(string_check));
+    if (boolean_check)
+        elements.push_back(std::move(boolean_check));
 
     /// An array may mix doubles with integers, as in `[16777217, 0.1]`. The type for the doubles
     /// would let the integers through as well, so the integers alone are also checked against the

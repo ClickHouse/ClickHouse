@@ -2924,6 +2924,11 @@ def test_insert_rejects_integers_out_of_the_range_of_the_column(started_cluster)
             collection.insert_one(document)
     with pytest.raises(pymongo.errors.OperationFailure, match="not an integer"):
         scalars.insert_one({"x": Decimal128("1.5")})
+    # A boolean is no number either: the column would store it as `1`.
+    with pytest.raises(pymongo.errors.OperationFailure, match="holds a boolean value"):
+        scalars.insert_one({"x": True})
+    with pytest.raises(pymongo.errors.OperationFailure, match="holds a boolean value"):
+        arrays.insert_one({"xs": [3, True]})
     assert sorted(doc["x"] for doc in scalars.find({})) == [-2147483648, 1]
     assert [doc["xs"] for doc in arrays.find({})] == [[1, 2]]
 

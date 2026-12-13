@@ -414,20 +414,21 @@ ASTPtr makeCanonicalDynamicNumber(const ASTPtr & value)
     /// Any other decimal is kept as the `Decimal(76, 38)`, so that equal values of different scales are
     /// one value: `Decimal(38, 20)` `0.12345678901234567890` and `Decimal(38, 21)`
     /// `0.123456789012345678900`. A decimal of a larger scale, which `Decimal(76, 38)` would truncate,
-    /// or one outside its range, stays as it is.
+    /// or one outside its range, stays as it is. The scale is checked first, before the truncated
+    /// `Decimal(76, 38)` is compared with an integer or a float: `1e-50` of `Decimal(76, 50)` would
+    /// otherwise become the integer `0`.
     auto decimal_scale = makeASTFunction(
         "toUInt32OrZero",
         makeASTFunction("extract", makeASTFunction("dynamicType", dynamic->clone()), makeLiteral(Field(String(R"(, (\d+)\)$)")))));
     auto decimal = makeASTFunction(
         "multiIf",
+        makeASTFunction("greater", std::move(decimal_scale), makeLiteral(Field(UInt64(38)))),
+        dynamic->clone(),
         makeASTFunction("ifNull", makeASTFunction("equals", wide_decimal->clone(), decimal_as_integer->clone()), makeLiteral(Field(false))),
         makeASTFunction("CAST", decimal_as_integer->clone(), makeLiteral(Field(String("Dynamic")))),
         makeASTFunction("ifNull", makeASTFunction("equals", wide_decimal->clone(), float_text_as_decimal), makeLiteral(Field(false))),
         makeASTFunction("CAST", decimal_as_float->clone(), makeLiteral(Field(String("Dynamic")))),
-        makeASTFunction(
-            "and",
-            makeASTFunction("isNotNull", wide_decimal->clone()),
-            makeASTFunction("lessOrEquals", std::move(decimal_scale), makeLiteral(Field(UInt64(38))))),
+        makeASTFunction("isNotNull", wide_decimal->clone()),
         makeASTFunction("CAST", wide_decimal->clone(), makeLiteral(Field(String("Dynamic")))),
         dynamic->clone());
 

@@ -448,6 +448,9 @@ struct IntegerRange
     /// The field holds a nested document inside an array, which goes into a `Tuple`, a `Map` or a
     /// `JSON` element of the column, see `checkValuesFitColumns`.
     bool has_document = false;
+    /// The field holds a boolean, which a column of numbers would store as `0` or `1`, see
+    /// `checkValuesFitColumns`.
+    bool has_boolean = false;
 };
 
 /** The integer a string is the text of: the `JSONEachRow` reader reads a quoted number into a number
@@ -541,6 +544,12 @@ void recordNumbers(
     if (value.IsObject())
     {
         integer_ranges[name].has_document = true;
+        return;
+    }
+
+    if (value.IsBool())
+    {
+        integer_ranges[name].has_boolean = true;
         return;
     }
 
@@ -774,6 +783,26 @@ void checkValuesFitColumns(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The field '{}' holds a value for its column of the type {}, which has numbers inside a Tuple, a Map or a Variant: "
                 "such a value is not checked to fit the column, so it cannot be stored",
+                name,
+                it->second);
+    }
+
+    /** A boolean is no number in Mongo, while the reader stores `true` in a column of numbers as `1`,
+      * which a filter on `true` does not find. A field that was not given a column has no type to
+      * check against, and a `Bool` or `Dynamic` column keeps the boolean.
+      */
+    for (const auto & [name, range] : integer_ranges)
+    {
+        if (!range.has_boolean)
+            continue;
+        auto it = column_types.find(name);
+        if (it == column_types.end())
+            continue;
+        auto value_type = get_value_type(it->second);
+        if (!isBool(value_type) && WhichDataType(value_type).isNumber())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The field '{}' holds a boolean value, while its column is of the type {}: the value cannot be stored",
                 name,
                 it->second);
     }
