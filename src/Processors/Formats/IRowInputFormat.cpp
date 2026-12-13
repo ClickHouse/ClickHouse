@@ -241,8 +241,7 @@ Chunk IRowInputFormat::read()
         {
             got_connection_exception  = true;
 
-            /// The interrupted row can be appended in part (e.g. an array offset before its elements), which
-            /// `popBack` cannot undo; the first `num_rows` rows are complete.
+            /// The interrupted row may be partially appended (an array offset without its elements); `popBack` cannot undo that.
             for (auto & column : columns)
             {
                 if (column->size() > num_rows)
