@@ -1,5 +1,7 @@
--- Tags: no-parallel, zookeeper, atomic-database, shard
+-- Tags: no-parallel, zookeeper, atomic-database, shard, no-shared-merge-tree
 -- Tag no-parallel: the databases `shard_0` and `shard_1` are fixed by the cluster.
+-- Tag no-shared-merge-tree: the replicas are two tables in different databases sharing a ZooKeeper path, which `SharedMergeTree`
+-- does not support: they become independent tables with different identities, so the cursor is rightly rejected.
 
 -- An incremental refresh from a `Distributed` table can read a shard from another replica in the next refresh. A
 -- replica that has not fetched a partition yet must not make the cursor forget the position in that partition,
