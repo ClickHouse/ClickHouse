@@ -546,9 +546,11 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     {
         /// The table columns the resolved query references, also inside expressions folded into constants.
         NameSet referenced_table_columns;
-        /// Column nodes are bound to their sources, so the parameters of lambdas and the aliases of `WITH`
-        /// are not taken for columns of the table. A constant keeps the expression it was folded from.
+        /// Column nodes are bound to their sources, so the parameters of lambdas, the aliases of `WITH` and
+        /// the columns of another table read by a subquery are not taken for columns of the table.
+        /// A constant keeps the expression it was folded from.
         /// A shared node, such as an alias substituted in several places, is expanded once.
+        const auto & table_node = query_node.getJoinTreeNode();
         UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited{query_tree.get()};
         VectorWithMemoryTracking<const IQueryTreeNode *> pending{query_tree.get()};
         auto push = [&](const IQueryTreeNode * node)
@@ -562,7 +564,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             pending.pop_back();
             if (const auto * column = node->as<ColumnNode>())
             {
-                if (auto source = column->getColumnSourceOrNull(); source && source->getNodeType() == QueryTreeNodeType::TABLE)
+                if (column->getColumnSourceOrNull() == table_node)
                     referenced_table_columns.insert(column->getColumnName());
             }
             else if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
