@@ -1,5 +1,4 @@
 #include <Storages/System/StorageSystemUserDefinedFunctions.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -30,9 +29,9 @@ ColumnsDescription StorageSystemUserDefinedFunctions::getColumnsDescription()
     return ColumnsDescription
     {
         // ===== System/Non-Config Fields (External Loader metadata) =====
-        {"name", make_intrusive<DataTypeString>(),
+        {"name", std::make_shared<DataTypeString>(),
             "UDF name."},
-        {"load_status", make_intrusive<DataTypeEnum8>(
+        {"load_status", std::make_shared<DataTypeEnum8>(
             DataTypeEnum8::Values{
                 {"Success", 0},
                 {"Failed", 1}
@@ -40,49 +39,49 @@ ColumnsDescription StorageSystemUserDefinedFunctions::getColumnsDescription()
             "Loading status. Possible values: "
             "Success — UDF loaded and ready to use, "
             "Failed — UDF failed to load (see field 'loading_error_message' for details)."},
-        {"loading_error_message", make_intrusive<DataTypeString>(),
+        {"loading_error_message", std::make_shared<DataTypeString>(),
             "Detailed error message when loading failed. Empty if loaded successfully."},
-        {"last_successful_update_time", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()),
+        {"last_successful_update_time", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()),
             "Timestamp of the last successful update. NULL if never succeeded."},
-        {"loading_duration_ms", make_intrusive<DataTypeUInt64>(),
+        {"loading_duration_ms", std::make_shared<DataTypeUInt64>(),
             "Time spent loading the UDF, in milliseconds."},
 
         // ===== UDF Configuration Fields (from XML config) =====
-        {"type", make_intrusive<DataTypeEnum8>(
+        {"type", std::make_shared<DataTypeEnum8>(
             DataTypeEnum8::Values{
                 {"executable", 0},
                 {"executable_pool", 1}
             }),
             "UDF type: 'executable' (single process) or 'executable_pool' (process pool)."},
-        {"command", make_intrusive<DataTypeString>(),
+        {"command", std::make_shared<DataTypeString>(),
             "Script or command to execute for this UDF."},
-        {"format", make_intrusive<DataTypeString>(),
+        {"format", std::make_shared<DataTypeString>(),
             "Data format for I/O (e.g., 'TabSeparated', 'JSONEachRow')."},
-        {"return_type", make_intrusive<DataTypeString>(),
+        {"return_type", std::make_shared<DataTypeString>(),
             "Function return type (e.g., 'String', 'UInt64')."},
-        {"return_name", make_intrusive<DataTypeString>(),
+        {"return_name", std::make_shared<DataTypeString>(),
             "Optional return value identifier. Empty if not configured."},
-        {"argument_types", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+        {"argument_types", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "Array of argument types (e.g., ['String', 'UInt64'])."},
-        {"argument_names", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+        {"argument_names", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "Array of argument names. Empty strings for unnamed arguments."},
-        {"max_command_execution_time", make_intrusive<DataTypeUInt64>(),
+        {"max_command_execution_time", std::make_shared<DataTypeUInt64>(),
             "Maximum seconds to process a data block. Only for 'executable_pool' type."},
-        {"command_termination_timeout", make_intrusive<DataTypeUInt64>(),
+        {"command_termination_timeout", std::make_shared<DataTypeUInt64>(),
             "Seconds before sending SIGTERM to command process."},
-        {"command_read_timeout", make_intrusive<DataTypeUInt64>(),
+        {"command_read_timeout", std::make_shared<DataTypeUInt64>(),
             "Milliseconds for reading from command stdout."},
-        {"command_write_timeout", make_intrusive<DataTypeUInt64>(),
+        {"command_write_timeout", std::make_shared<DataTypeUInt64>(),
             "Milliseconds for writing to command stdin."},
-        {"pool_size", make_intrusive<DataTypeUInt64>(),
+        {"pool_size", std::make_shared<DataTypeUInt64>(),
             "Number of command process instances. Only for 'executable_pool' type."},
-        {"send_chunk_header", make_intrusive<DataTypeUInt8>(),
+        {"send_chunk_header", std::make_shared<DataTypeUInt8>(),
             "Whether to send row count before each data chunk (boolean)."},
-        {"execute_direct", make_intrusive<DataTypeUInt8>(),
+        {"execute_direct", std::make_shared<DataTypeUInt8>(),
             "Whether to execute command directly (1) or via /bin/bash (0)."},
-        {"lifetime", make_intrusive<DataTypeUInt64>(),
+        {"lifetime", std::make_shared<DataTypeUInt64>(),
             "Reload interval in seconds. 0 means reload is disabled."},
-        {"deterministic", make_intrusive<DataTypeUInt8>(),
+        {"deterministic", std::make_shared<DataTypeUInt8>(),
             "Whether function returns the same result for the same arguments (boolean)."}
     };
 }
@@ -189,6 +188,3 @@ void StorageSystemUserDefinedFunctions::fillData(
 }
 
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemUserDefinedFunctions) }

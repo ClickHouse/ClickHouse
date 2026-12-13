@@ -5,15 +5,16 @@
 namespace DB
 {
 
-/// Publishes to a JetStream stream and waits for the acknowledgement of the stream for every message.
 class NATSJetStreamProducer : public INATSProducer
 {
 public:
-    using INATSProducer::INATSProducer;
+    NATSJetStreamProducer(NATSConnectionPtr connection_, String subject_, std::atomic<bool> & shutdown_called_, LoggerPtr log_);
 
 private:
-    PublishStatus publishMessage(const String & message, String & error) override;
-    [[nodiscard]] bool confirmedByFlush() const override { return false; }
+    natsStatus publishMessage(const String & message) override;
+
+    std::unique_ptr<jsCtx, decltype(&jsCtx_Destroy)> jet_stream_ctx;
+    jsOptions jet_stream_options;
 };
 
 }

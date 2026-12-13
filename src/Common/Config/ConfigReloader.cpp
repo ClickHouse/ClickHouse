@@ -7,7 +7,6 @@
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
-#include <Common/timespanFromSeconds.h>
 
 
 namespace fs = std::filesystem;
@@ -90,7 +89,7 @@ void ConfigReloader::run()
     {
         try
         {
-            bool zk_changed = zk_changed_event->tryWait(toPocoMilliseconds(std::chrono::milliseconds(reload_interval).count()));
+            bool zk_changed = zk_changed_event->tryWait(std::chrono::milliseconds(reload_interval).count());
             if (quit)
                 return;
 
@@ -134,10 +133,10 @@ std::optional<ConfigProcessor::LoadedConfig> ConfigReloader::reloadIfNewer(bool 
                 loaded_config = config_processor.loadConfigWithZooKeeperIncludes(
                     zk_node_cache.get(), zk_changed_event, fallback_to_preprocessed, is_config_changed);
         }
-        catch (const Coordination::Exception &)
+        catch (const Coordination::Exception & e)
         {
-            // Always reload from ZK in case of an exception to ensure we don't miss any changes.
-            need_reload_from_zk = true;
+            if (Coordination::isHardwareError(e.code))
+                need_reload_from_zk = true;
 
             const auto message = getCurrentExceptionMessageAndPattern(/*with_stacktrace=*/true);
             auto exc = std::make_unique<Exception>(message, ErrorCodes::CANNOT_LOAD_CONFIG);
@@ -150,9 +149,6 @@ std::optional<ConfigProcessor::LoadedConfig> ConfigReloader::reloadIfNewer(bool 
         }
         catch (...)
         {
-            // Always reload from ZK in case of an exception to ensure we don't miss any changes.
-            need_reload_from_zk = true;
-
             const auto message = getCurrentExceptionMessageAndPattern(/*with_stacktrace=*/true);
             auto exc = std::make_unique<Exception>(message, ErrorCodes::CANNOT_LOAD_CONFIG);
 
@@ -174,11 +170,6 @@ std::optional<ConfigProcessor::LoadedConfig> ConfigReloader::reloadIfNewer(bool 
             files = std::move(new_files);
             need_reload_from_zk = false;
         }
-
-        /// The config determines its own substitutions file by the <include_from> element,
-        /// which is not known until the config is loaded. Remember it to watch for its changes.
-        /// If it just appeared or changed, the next check will see a different file list and reload once more.
-        include_from_path = loaded_config.configuration->getString("include_from", "");
 
         LOG_DEBUG(log, "Loaded config '{}', performing update on configuration", config_path);
 
@@ -226,17 +217,8 @@ struct ConfigReloader::FileWithTimestamp
 
 void ConfigReloader::FilesChangesTracker::addIfExists(const std::string & path_to_add)
 {
-    if (path_to_add.empty() || !fs::exists(path_to_add))
-        return;
-
-    files.emplace(path_to_add);
-
-    /// E.g. a directory with CA certificates, a change of a file in it should be noticed too.
-    std::error_code ec;
-    if (fs::is_directory(path_to_add, ec))
-        for (const auto & entry : fs::directory_iterator(path_to_add, ec))
-            if (entry.is_regular_file(ec))
-                files.emplace(entry.path().string());
+    if (!path_to_add.empty() && fs::exists(path_to_add))
+        files.emplace(path_to_add);
 }
 
 bool ConfigReloader::FilesChangesTracker::isDifferOrNewerThan(const FilesChangesTracker & rhs)
@@ -250,7 +232,6 @@ ConfigReloader::FilesChangesTracker ConfigReloader::getNewFileList() const
     FilesChangesTracker file_list;
 
     file_list.addIfExists(config_path);
-    file_list.addIfExists(include_from_path);
     for (const std::string& path : extra_paths)
         file_list.addIfExists(path);
 
