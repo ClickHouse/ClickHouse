@@ -172,7 +172,7 @@ public:
 
     size_t size() const override
     {
-        return offsets->size();
+        return getOffsets().size();
     }
 
     Field operator[](size_t n) const override;
