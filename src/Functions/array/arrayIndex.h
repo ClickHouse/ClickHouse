@@ -1814,11 +1814,33 @@ private:
     }
 
     /// Whether every subset of the rows of `column` peels the same way as all of them: a column of a type
-    /// erasing nothing, which is not peeled at all, or one hasOneFlatAlternative accepts.
+    /// erasing nothing, which is not peeled at all, one hasOneFlatAlternative accepts, or a Tuple, possibly
+    /// Nullable, whose every position is one of these. evaluateElementwiseEquality peels each position of
+    /// a Tuple on its own, and a position holding one flat alternative peels into it in every subset,
+    /// whatever rows an enclosing Nullable hides.
     static bool peelsAlikeInEverySubset(const IColumn & column, const DataTypePtr & type)
     {
+        checkStackSize();
+
         if (!hasTypeErasingElement(*removeNullable(recursiveRemoveLowCardinality(type))))
             return true;
+
+        const IColumn * bare_column = &column;
+        if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(bare_column))
+            bare_column = &nullable_column->getNestedColumn();
+
+        if (const auto * tuple_column = checkAndGetColumn<ColumnTuple>(bare_column))
+        {
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(type).get());
+            if (!tuple_type || tuple_column->tupleSize() != tuple_type->getElements().size())
+                return false;
+
+            for (size_t i = 0, size = tuple_column->tupleSize(); i < size; ++i)
+                if (!peelsAlikeInEverySubset(tuple_column->getColumn(i), tuple_type->getElement(i)))
+                    return false;
+
+            return true;
+        }
 
         return hasOneFlatAlternative(column, type);
     }
