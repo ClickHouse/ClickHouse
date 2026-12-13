@@ -1630,7 +1630,7 @@ void StorageObjectStorageSource::removeReadersCreatedAhead()
         }
         catch (...)
         {
-            /// The task was not scheduled, so there is nothing to wait for. `createReaderAhead` has thrown this exception.
+            /// Ok: the task was not scheduled, so there is nothing to wait for, and `createReaderAhead` has thrown this exception.
             continue;
         }
         task.wait();
