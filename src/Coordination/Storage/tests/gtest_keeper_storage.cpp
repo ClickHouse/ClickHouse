@@ -801,6 +801,55 @@ TEST(KeeperStorage, SnapshotWriter)
     storage.shutdown();
 }
 
+/// loadNodesFromSnapshot reserves node_cache for the whole snapshot up front (reserveNodeCache). With
+/// every node's slot reserved, appending the whole snapshot must not rehash the map: without the
+/// reserve the map doubles repeatedly and the final doubling allocates a large array late in the load,
+/// where the memory limit can abort recovery.
+TEST(KeeperStorage, SnapshotLoadReservesNodeCache)
+{
+    auto settings = std::make_shared<DB::CoordinationSettings>();
+    (*settings)[DB::CoordinationSetting::committed_memtable_size] = 1024ULL * 1024 * 1024; // never flush
+
+    auto keeper_context = std::make_shared<DB::KeeperContext>(/*standalone_keeper*/ true, settings);
+    DB::SharedMutex storage_mutex;
+    StorageState storage(keeper_context, &storage_mutex);
+    storage.memory_only = true;
+    storage.startup();
+
+    constexpr size_t num_nodes = 100000;
+
+    size_t cells_reserved = 0;
+    size_t cells_after_load = 0;
+    size_t nodes_loaded = 0;
+    {
+        std::lock_guard lock(storage_mutex);
+
+        /// What loadNodesFromSnapshot does before the append loop, with the snapshot's node_count.
+        storage.reserveNodeCache(num_nodes);
+        cells_reserved = storage.node_cache.bufferSizeInCells();
+
+        static constexpr std::string_view data = "v";
+        for (size_t i = 0; i < num_nodes; ++i)
+        {
+            FullNode node;
+            node.action = NodeAction::Create;
+            node.path = NodePath(fmt::format("/n{:08}", i));
+            node.data_ptr = data.data();
+            node.stats.data_size = static_cast<uint32_t>(data.size());
+            storage.appendCommittedNode(node);
+        }
+        cells_after_load = storage.node_cache.bufferSizeInCells();
+        nodes_loaded = storage.node_cache.size();
+    }
+
+    storage.shutdown();
+
+    ASSERT_GE(cells_reserved, num_nodes); // the reserve sized the map for every node
+    EXPECT_EQ(nodes_loaded, num_nodes);
+    /// The map did not rehash while loading: the reserve already sized it for all nodes.
+    EXPECT_EQ(cells_after_load, cells_reserved);
+}
+
 /// recalculateWriteThrottling sets the throttle level to how far past the soft limits the number of
 /// unflushed memtables and active sorted runs got. We drive it directly (no background threads).
 TEST(KeeperStorage, WriteThrottling)

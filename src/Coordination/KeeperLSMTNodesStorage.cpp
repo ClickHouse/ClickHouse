@@ -184,6 +184,11 @@ void KeeperLSMTNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader
 {
     std::unique_lock lock(*storage_mutex);
 
+    /// Size node_cache for the whole snapshot up front. Otherwise the map doubles repeatedly while
+    /// loading, and the final doubling allocates a large contiguous array late in the load, where the
+    /// memory limit can reject it and abort recovery of a large snapshot.
+    state.reserveNodeCache(reader.node_count);
+
     /// TODO: Autodetect long sorted runs, turn them directly into SortedRun-s.
     auto streams = reader.createStreams(1);
     chassert(streams.size() == 1);
