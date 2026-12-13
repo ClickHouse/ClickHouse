@@ -69,7 +69,7 @@ function denied()
 {
     local output
     output=$(${CLICKHOUSE_CLIENT} --user "${user}" --distributed_ddl_output_mode=none --query "$2" 2>&1)
-    if grep -q ACCESS_DENIED <<< "${output}" && grep -qF "$3" <<< "${output}"
+    if grep -q ACCESS_DENIED <<< "${output}" && grep -qF "grant $3" <<< "${output}"
     then
         echo "$1: ACCESS_DENIED $3"
     else
@@ -116,7 +116,10 @@ denied "SSD_CACHE layout" "CREATE DICTIONARY ${db}.d_ssd (k UInt64, v String) PR
 as_user "RESTORE TABLE ${db}.d_file_src AS ${db}.r_file FROM ${backup} FORMAT Null"
 as_user "SELECT dictGet('${db}.r_file', 'v', toUInt64(7))"
 
-echo "--- with WRITE ON FILE"
+echo "--- with WRITE ON FILE alone"
+${CLICKHOUSE_CLIENT} --query "REVOKE READ ON FILE FROM ${user}"
 ${CLICKHOUSE_CLIENT} --query "GRANT WRITE ON FILE TO ${user}"
+as_user "RESTORE TABLE ${db}.d_ssd_src AS ${db}.r_ssd FROM ${backup} FORMAT Null"
+${CLICKHOUSE_CLIENT} --query "SELECT name FROM system.dictionaries WHERE database = '${db}' AND name = 'r_ssd'"
 as_user "CREATE DICTIONARY ${db}.d_ssd (k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'src')) ${ssd_layout}"
 as_user "SELECT dictGet('${db}.d_ssd', 'v', toUInt64(1))"
