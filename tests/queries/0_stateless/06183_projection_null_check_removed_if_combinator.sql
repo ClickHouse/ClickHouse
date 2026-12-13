@@ -15,11 +15,17 @@ CREATE TABLE projection_null_check_removed_if
     g UInt8,
     x String,
     v UInt64,
-    PROJECTION p (SELECT g, countIf(x IS NULL), countIf(x IS NOT NULL), sumIf(v, x IS NOT NULL) GROUP BY g)
+    nv Nullable(UInt64),
+    PROJECTION p
+    (
+        SELECT g, countIf(x IS NULL), countIf(x IS NOT NULL), sumIf(v, x IS NOT NULL),
+            countIf(nv, x IS NOT NULL), sumIf(nv, x IS NOT NULL)
+        GROUP BY g
+    )
 )
 ENGINE = MergeTree ORDER BY id;
 
-INSERT INTO projection_null_check_removed_if VALUES (1, 0, 'a', 10), (2, 1, 'b', 20), (3, 1, 'c', 30);
+INSERT INTO projection_null_check_removed_if VALUES (1, 0, 'a', 10, 1), (2, 1, 'b', 20, NULL), (3, 1, 'c', 30, 3);
 
 SELECT 'query of the projection';
 SELECT g, countIf(x IS NULL), countIf(x IS NOT NULL), sumIf(v, x IS NOT NULL) FROM projection_null_check_removed_if
@@ -42,6 +48,13 @@ FROM (EXPLAIN SELECT countIf(x IS NOT NULL), sumIf(v, x IS NOT NULL) FROM projec
 -- The condition which is false is not the removed one: `countIf(x IS NULL)` is not `count()`.
 SELECT 'condition which is false';
 SELECT countIf(x IS NULL), count() FROM projection_null_check_removed_if SETTINGS force_optimize_projection_name = 'p';
+
+-- The state of a function with the combinator over a `Nullable` argument is not the state of the function without it:
+-- the state of `countIf` has a flag which the state of `count` does not have. The states of the projection are not
+-- read as the states of such a function.
+SELECT 'nullable argument';
+SELECT countIf(nv, x IS NOT NULL), sumIf(nv, x IS NOT NULL) FROM projection_null_check_removed_if;
+SELECT g, count(nv), sum(nv) FROM projection_null_check_removed_if GROUP BY g ORDER BY g;
 
 SELECT 'turned off';
 SELECT countIf(x IS NOT NULL) FROM projection_null_check_removed_if
