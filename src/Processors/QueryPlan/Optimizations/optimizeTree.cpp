@@ -21,6 +21,8 @@
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Storages/IndicesDescription.h>
+#include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Common/CurrentThread.h>
@@ -300,19 +302,56 @@ void applyParallelReplicas(
     const QueryPlanOptimizationSettings & optimization_settings,
     const Optimization::ExtraSettings & extra_settings);
 
-/// Whether the node is a filter right above a read of a table with a text index. With plan-based parallel replicas, the filters
-/// of such a read are left as written until the read is known to stay local (see `processAndOptimizeTextIndexFunctions`), so
-/// its PREWHERE is chosen after the text index rewrite: by the replicas for a shipped read, after `applyParallelReplicas` for a
-/// local one, as on a single server.
+/// Whether the node is a filter right above a read, whose predicate uses a column of a text index of the table, or the virtual
+/// column of its direct read. With plan-based parallel
+/// replicas, the filters of such a read are left as written until the read is known to stay local (see
+/// `processAndOptimizeTextIndexFunctions`), so its PREWHERE is chosen after the text index rewrite: by the replicas for a
+/// shipped read, after `applyParallelReplicas` for a local one, as on a single server. A predicate that uses no such column
+/// is not changed by the rewrite.
 static bool isFilterOfReadWithTextIndex(const QueryPlan::Node & node)
 {
-    if (!typeid_cast<const FilterStep *>(node.step.get()) || node.children.size() != 1)
+    const auto * filter_step = typeid_cast<const FilterStep *>(node.step.get());
+    if (!filter_step || node.children.size() != 1)
         return false;
 
     const auto * read = typeid_cast<const ReadFromMergeTree *>(node.children.front()->step.get());
-    return read
-        && std::ranges::any_of(
-            read->getStorageMetadata()->getSecondaryIndices(), [](const auto & index) { return index.type == TEXT_INDEX_NAME; });
+    if (!read)
+        return false;
+
+    /// The columns of the predicate, not the columns that only pass through the filter.
+    UnorderedSetWithMemoryTracking<String> predicate_columns;
+    {
+        const auto & dag = filter_step->getExpression();
+        VectorWithMemoryTracking<const ActionsDAG::Node *> stack{&dag.findInOutputs(filter_step->getFilterColumnName())};
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+        while (!stack.empty())
+        {
+            const auto * dag_node = stack.back();
+            stack.pop_back();
+            if (!visited.insert(dag_node).second)
+                continue;
+            if (dag_node->type == ActionsDAG::ActionType::INPUT)
+            {
+                /// The virtual column of the direct read, after the rewrite.
+                if (dag_node->result_name.starts_with(TEXT_INDEX_VIRTUAL_COLUMN_PREFIX))
+                    return true;
+                predicate_columns.insert(dag_node->result_name);
+            }
+            for (const auto * child : dag_node->children)
+                stack.push_back(child);
+        }
+    }
+
+    /// A predicate reads a subcolumn of an indexed column under its own name, e.g. `json.a` of `json`.
+    auto uses_column = [&](const String & column)
+    {
+        return std::ranges::any_of(predicate_columns, [&](const auto & name) { return name == column || name.starts_with(column + "."); });
+    };
+
+    return std::ranges::any_of(read->getStorageMetadata()->getSecondaryIndices(), [&](const auto & index)
+    {
+        return index.type == TEXT_INDEX_NAME && index.expression && std::ranges::any_of(index.expression->getRequiredColumns(), uses_column);
+    });
 }
 
 /// Rule for passes under `make_distributed_plan`: a pass that can turn a serializable step into a
