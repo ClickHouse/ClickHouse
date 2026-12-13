@@ -14,6 +14,12 @@ script runs on a schedule and enqueues every open PR that, at the time of the ru
 - changes only test cases (see `is_test_case`);
 - is ready to merge (`mergeStateStatus` is `CLEAN`, see `merge_state` about `UNKNOWN`).
 
+The open PRs are listed from the repository, not found by the search. The search evaluates
+`status:success` against an index that misses changes of commit statuses: most PRs whose
+last statuses were `Mergeable Check` and `PR`, posted two seconds apart at the end of the
+CI run, stayed out of its results for days after they became green (one was found right
+after a person approved it).
+
 Everything is evaluated for the current head commit, and the entry is created with
 `expectedHeadOid`, so a later commit is never merged on an earlier approval: GitHub
 removes a PR from the merge queue on a push, and the next run checks the new head.
@@ -36,20 +42,21 @@ APP_LOGIN = "clickhouse-gh"
 MAX_CHANGED_LINES = 100
 # Do not flood the merge queue in one run; the rest wait for the next run.
 MAX_ENQUEUES_PER_RUN = 10
+# How many PRs to read the head state of in one request, see `read_head_states`.
+HEAD_STATES_PER_REQUEST = 20
 # How many times, and how often, to read a merge state that is still `UNKNOWN`, see `merge_state`.
 MERGE_STATE_ATTEMPTS = 5
 MERGE_STATE_DELAY_SECONDS = 5
 
-# Candidates: open PRs reviewed by the app whose head commit has all commit statuses green.
-SEARCH = f"repo:{REPO} is:pr is:open -is:draft reviewed-by:app/{APP_LOGIN} status:success"
-
-_SEARCH_QUERY = """
-query($q: String!, $after: String) {
-  search(type: ISSUE, query: $q, first: 25, after: $after) {
-    issueCount
-    pageInfo { hasNextPage endCursor }
-    nodes {
-      ... on PullRequest {
+# All open PRs, in the order of creation, which does not change while the pages are read.
+# Only the fields that are quick to read for every open PR: the state of the checks and
+# the merge state are read later, for the few PRs that pass the checks on these fields.
+_OPEN_PRS_QUERY = """
+query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 100, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
         number
         id
         isDraft
@@ -58,7 +65,6 @@ query($q: String!, $after: String) {
         additions
         deletions
         changedFiles
-        mergeStateStatus
         isInMergeQueue
         repository { defaultBranchRef { name } }
         latestOpinionatedReviews(first: 20) {
@@ -71,16 +77,12 @@ query($q: String!, $after: String) {
 }
 """
 
-_APPROVALS_QUERY = """
-query($owner: String!, $name: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      reviews(states: [APPROVED], first: 100, after: $after) {
-        pageInfo { hasNextPage endCursor }
-        nodes { author { __typename login } commit { oid } }
-      }
-    }
-  }
+# `statusCheckRollup` is the state of the checks and commit statuses of the head commit.
+# The approval of the head commit is among the last approvals.
+_HEAD_STATE_FIELDS = """
+statusCheckRollup { state }
+reviews(states: [APPROVED], last: 100) {
+  nodes { author { __typename login } commit { oid } }
 }
 """
 
@@ -156,8 +158,31 @@ def is_test_case(path):
     return True
 
 
+def open_prs():
+    owner, name = REPO.split("/")
+    prs = []
+    after = None
+    while True:
+        page = graphql(_OPEN_PRS_QUERY, owner=owner, name=name, after=after)["repository"]["pullRequests"]
+        prs += [n for n in page["nodes"] if n]
+        if not page["pageInfo"]["hasNextPage"]:
+            return prs
+        after = page["pageInfo"]["endCursor"]
+
+
+def is_candidate(pr):
+    """A PR whose latest review of the app with a verdict is an approval. The app either
+    approves or dismisses its approvals (`ci/jobs/codex_review_job.py`), so the head of
+    any other PR is not approved."""
+    reviews = pr["latestOpinionatedReviews"]
+    if reviews["totalCount"] > len(reviews["nodes"]):
+        # The review of the app can be among the unlisted ones; `cheap_blockers` reports the PR.
+        return True
+    return any(r["state"] == "APPROVED" and is_app(r.get("author")) for r in reviews["nodes"])
+
+
 def cheap_blockers(pr):
-    """Reasons from the search result alone, before the per-PR requests."""
+    """Reasons from the list of open PRs alone, before the per-PR requests."""
     blockers = []
     if pr["isDraft"]:
         blockers.append("draft")
@@ -180,9 +205,6 @@ def cheap_blockers(pr):
     )
     if negative:
         blockers.append(f"changes requested by {', '.join(negative)}")
-    # `UNKNOWN` is not a verdict: `merge_state` reads it again for a PR that passes the other checks.
-    if pr["mergeStateStatus"] not in ("CLEAN", "UNKNOWN"):
-        blockers.append(f"merge state {pr['mergeStateStatus']}")
     return blockers
 
 
@@ -191,39 +213,47 @@ def merge_state(pr):
 
     GitHub computes the merge state in the background after the PR or its base branch has
     changed, and answers `UNKNOWN` until it is done. Every commit in the base branch resets
-    it for all open PRs, so the search returns `UNKNOWN` for almost every candidate when
-    the base branch has moved since the previous run. The first read of a single PR
-    usually returns `UNKNOWN` as well, even a minute after the search, and the next one,
-    a few seconds later, returns the state.
+    it for all open PRs, so the first read of a PR usually returns `UNKNOWN` when the base
+    branch has moved since the previous run, and the next one, a few seconds later,
+    returns the state.
 
     The state stays `UNKNOWN` for a PR that is in the merge queue or is already merged
-    (the search index lags behind), and such a PR is skipped."""
+    (it can get there after the open PRs were listed), and such a PR is skipped."""
     owner, name = REPO.split("/")
-    state = pr["mergeStateStatus"]
+    state = "UNKNOWN"
     for attempt in range(MERGE_STATE_ATTEMPTS):
-        if state != "UNKNOWN":
-            break
         if attempt:
             time.sleep(MERGE_STATE_DELAY_SECONDS)
         data = graphql(_MERGE_STATE_QUERY, owner=owner, name=name, number=pr["number"])
         state = data["repository"]["pullRequest"]["mergeStateStatus"]
+        if state != "UNKNOWN":
+            break
     return state
 
 
-def head_approved_by_app(pr):
+def read_head_states(prs):
+    """Add `_HEAD_STATE_FIELDS` to each of the PRs, several PRs in one request."""
     owner, name = REPO.split("/")
-    after = None
-    while True:
-        reviews = graphql(_APPROVALS_QUERY, owner=owner, name=name, number=pr["number"], after=after)
-        reviews = reviews["repository"]["pullRequest"]["reviews"]
-        if any(
-            is_app(r.get("author")) and (r.get("commit") or {}).get("oid") == pr["headRefOid"]
-            for r in reviews["nodes"]
-        ):
-            return True
-        if not reviews["pageInfo"]["hasNextPage"]:
-            return False
-        after = reviews["pageInfo"]["endCursor"]
+    for i in range(0, len(prs), HEAD_STATES_PER_REQUEST):
+        batch = prs[i : i + HEAD_STATES_PER_REQUEST]
+        fields = "\n".join(f"pr{pr['number']}: pullRequest(number: {pr['number']}) {{ {_HEAD_STATE_FIELDS} }}" for pr in batch)
+        query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
+        data = graphql(query, owner=owner, name=name)["repository"]
+        for pr in batch:
+            pr.update(data[f"pr{pr['number']}"])
+
+
+def head_blockers(pr):
+    blockers = []
+    checks = (pr["statusCheckRollup"] or {}).get("state")
+    if checks != "SUCCESS":
+        blockers.append(f"checks are {checks}" if checks else "no checks")
+    if not any(
+        is_app(r.get("author")) and (r.get("commit") or {}).get("oid") == pr["headRefOid"]
+        for r in pr["reviews"]["nodes"]
+    ):
+        blockers.append(f"head {pr['headRefOid'][:12]} is not approved by {APP_LOGIN}")
+    return blockers
 
 
 def file_blockers(pr, submodules):
@@ -256,28 +286,19 @@ def main():
     args = parser.parse_args()
 
     submodules = submodule_paths()
-    candidates = []
-    after = None
-    while True:
-        search = graphql(_SEARCH_QUERY, q=SEARCH, after=after)["search"]
-        candidates += [n for n in search["nodes"] if n]
-        if not search["pageInfo"]["hasNextPage"]:
-            break
-        after = search["pageInfo"]["endCursor"]
-    if search["issueCount"] > len(candidates):
-        # The search API returns at most 1000 results; the rest is seen by later runs as PRs merge.
-        print(f"WARNING: the search found {search['issueCount']} PRs but returned {len(candidates)}")
-    print(f"{len(candidates)} candidate PRs")
+    prs = open_prs()
+    candidates = sorted((pr for pr in prs if is_candidate(pr)), key=lambda p: p["number"])
+    print(f"{len(candidates)} candidate PRs of {len(prs)} open PRs")
+    cheap = {pr["number"]: cheap_blockers(pr) for pr in candidates}
+    read_head_states([pr for pr in candidates if not cheap[pr["number"]]])
 
     enqueued = 0
     failures = []
-    for pr in sorted(candidates, key=lambda p: p["number"]):
+    for pr in candidates:
         if enqueued >= MAX_ENQUEUES_PER_RUN:
             print(f"Enqueued {enqueued} PRs, the limit of one run")
             break
-        blockers = cheap_blockers(pr)
-        if not blockers and not head_approved_by_app(pr):
-            blockers.append(f"head {pr['headRefOid'][:12]} is not approved by {APP_LOGIN}")
+        blockers = cheap[pr["number"]] or head_blockers(pr)
         if not blockers:
             blockers = file_blockers(pr, submodules)
         if not blockers:
@@ -299,7 +320,7 @@ def main():
             graphql(_ENQUEUE_MUTATION, id=pr["id"], head=pr["headRefOid"])
             enqueued += 1
         except RuntimeError as e:
-            # A push or a status change since the search; the next run sees the new state.
+            # A push or a status change since the PRs were listed; the next run sees the new state.
             print(f"ERROR: #{pr['number']}: {e}")
             failures.append(pr["number"])
 

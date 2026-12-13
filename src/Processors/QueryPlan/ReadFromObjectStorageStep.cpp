@@ -28,6 +28,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Common/CurrentMetrics.h>
 #include <boost/algorithm/string/predicate.hpp>
 #include <Common/CurrentThread.h>
@@ -138,7 +139,8 @@ void ReadFromObjectStorageStep::applyFilters(ActionDAGNodes added_filter_nodes)
 
 bool ReadFromObjectStorageStep::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(configuration->format, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            configuration->format, sort_column.type, format_settings ? *format_settings : getFormatSettings(getContext())))
         return false;
 
     return info.formatReturnsColumnUnchanged(sort_column.name, sort_column.type) && !info.defaultsDependOnTheirBlock(getContext());
@@ -219,6 +221,7 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            /*count_in_one_chunk_=*/ false,
             /*lazy_row_index_registry_=*/ nullptr,
             top_k_query_condition_cache_key,
             shared_reader_pool));
@@ -296,6 +299,8 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
 void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
     createIterator();
+    if (top_k_filter && !read_in_order)
+        iterator_wrapper->setTopKFilter(top_k_filter);
     if (read_in_order && read_in_order_files.empty())
         while (auto object_info = iterator_wrapper->next(0))
             read_in_order_files.push_back(object_info);
@@ -387,6 +392,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         return;
     }
 
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         auto source = std::make_shared<StorageObjectStorageSource>(
@@ -403,6 +410,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            count_in_one_chunk,
             lazy_row_index_registry,
             top_k_query_condition_cache_key);
 
@@ -903,6 +911,12 @@ bool ReadFromObjectStorageStep::sortingKeyIsComputableFromSourceHeader() const
     const auto & metadata = storage_snapshot->metadata;
     if (!metadata->hasSortingKey())
         return false;
+
+    /// A computed key element named like a column or subcolumn is taken for it: by the analysis of the key when it also
+    /// reads it, and by the merge of the files, which finds the key columns by name.
+    for (const auto & key : metadata->getSortingKey().expression_list_ast->children)
+        if (!key->as<ASTIdentifier>() && metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, key->getColumnName()))
+            return false;
 
     /// The key expression is analyzed once against every storage column, and this header is a
     /// projection of those same columns, so the expression is computable here exactly when the

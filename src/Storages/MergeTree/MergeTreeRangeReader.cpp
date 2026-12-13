@@ -833,7 +833,7 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
     }
 }
 
-size_t MergeTreeRangeReader::ReadResult::countZeroTails(const IColumn::Filter & filter_vec, NumRows & zero_tails, bool can_read_incomplete_granules_) const
+size_t MergeTreeRangeReader::ReadResult::countZeroTails(IColumn::FilterView filter_vec, NumRows & zero_tails, bool can_read_incomplete_granules_) const
 {
     zero_tails.resize(0);
     zero_tails.reserve(rows_per_granule.size());
@@ -889,7 +889,7 @@ size_t MergeTreeRangeReader::ReadResult::countZeroTailsFromSparse(
     return total_zero_rows_in_tails;
 }
 
-void MergeTreeRangeReader::ReadResult::collapseZeroTails(const IColumn::Filter & filter_vec, const NumRows & rows_per_granule_previous, IColumn::Filter & new_filter_vec) const
+void MergeTreeRangeReader::ReadResult::collapseZeroTails(IColumn::FilterView filter_vec, const NumRows & rows_per_granule_previous, IColumn::Filter & new_filter_vec) const
 {
     const auto * filter_data = filter_vec.data();
     auto * new_filter_data = new_filter_vec.data();
@@ -1134,7 +1134,7 @@ size_t MergeTreeRangeReader::Stream::ceilRowsToCompleteGranules(size_t rows_num)
 }
 
 /// The rows from the current position to the end of the stripe of the columns cache that is the
-/// closest to `rows_num`, but at most twice as far; `rows_num` if the range has no such stripe end.
+/// closest to `rows_num`, but at most a quarter farther; `rows_num` if the range has no such stripe end.
 /// A block that is a whole stripe is served from the cache and written to it without a copy.
 /// A stripe that is served from the cache, or written to it, is read whole even if `rows_num` is
 /// less: the block shares the columns of the cache, so it is not copied. But not beyond twice
@@ -1176,7 +1176,12 @@ size_t MergeTreeRangeReader::Stream::alignRowsToColumnsCacheStripesImpl(size_t r
         }
         if (below && rows_num - below <= rows - rows_num)
             return below;
-        if (rows <= 2 * rows_num)
+        /// The block grows to end at a stripe, but only by a quarter. A block of up to twice the rows asked for
+        /// doubles the memory of everything computed from it: e.g. with blocks of one granule, the last two
+        /// granules of every stripe came as one block. Otherwise the block is what was asked for, and a later
+        /// one ends at the stripe. A whole stripe is read when the cache serves or keeps it,
+        /// see `alignRowsToColumnsCacheStripes`.
+        if (rows - rows_num <= rows_num / 4)
             return rows;
         return below ? below : rows_num;
     }

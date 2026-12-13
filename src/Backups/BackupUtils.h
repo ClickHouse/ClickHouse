@@ -60,7 +60,8 @@ AccessRightsElements getRequiredAccessToBackup(
 bool removeDiskOfBigLakeCatalogWithGoogleCredentials(ASTCreateQuery & create);
 
 /// Checks the definition of a restored table - it must correspond to the definition from the backup.
-bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context);
+/// `restoring_user_name` is the user who runs the `RESTORE`, if the comparison is done for one (empty otherwise).
+bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name = {});
 bool compareRestoredDatabaseDef(
     const IAST & restored_database_create_query,
     const IAST & create_query_from_backup,
@@ -85,6 +86,10 @@ bool isDataOnBackupMetadataOnlyStoragePolicy(const StoragePtr & storage, const A
 
 /// Whether a table created by `create_query` is on a storage policy marked `backup_metadata_only`.
 bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_query, const ContextPtr & context);
+
+/// Opens the chain of base backups of `backup`, with the context it was opened with: so the rights on their locators are
+/// checked for the user who opens it, before another context opens them without a user. Throws for a cycle.
+void openBaseBackups(const IBackup & backup);
 
 }
 

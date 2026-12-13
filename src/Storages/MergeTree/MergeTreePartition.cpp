@@ -66,6 +66,12 @@ namespace
             hash.update(type);
             hash.update(x);
         }
+        void operator() (const UInt512 & x) const
+        {
+            UInt8 type = Field::Types::UInt512;
+            hash.update(type);
+            hash.update(x);
+        }
         void operator() (const Int64 & x) const
         {
             UInt8 type = Field::Types::Int64;
@@ -81,6 +87,12 @@ namespace
         void operator() (const Int256 & x) const
         {
             UInt8 type = Field::Types::Int256;
+            hash.update(type);
+            hash.update(x);
+        }
+        void operator() (const Int512 & x) const
+        {
+            UInt8 type = Field::Types::Int512;
             hash.update(type);
             hash.update(x);
         }
@@ -171,6 +183,12 @@ namespace
         void operator() (const DecimalField<Decimal256> & x) const
         {
             UInt8 type = Field::Types::Decimal256;
+            hash.update(type);
+            hash.update(x.getValue().value);
+        }
+        void operator() (const DecimalField<Decimal512> & x) const
+        {
+            UInt8 type = Field::Types::Decimal512;
             hash.update(type);
             hash.update(x.getValue().value);
         }
@@ -461,10 +479,10 @@ void MergeTreePartition::load(const IMergeTreeDataPart & part)
 
 std::unique_ptr<WriteBufferFromFileBase> MergeTreePartition::store(
     StorageMetadataPtr metadata_snapshot, ContextPtr storage_context,
-    IDataPartStorage & data_part_storage, MergeTreeDataPartChecksums & checksums) const
+    IDataPartStorage & data_part_storage, MergeTreeDataPartChecksums & checksums, const WriteSettings & settings) const
 {
     const auto & partition_key_sample = adjustPartitionKey(metadata_snapshot, storage_context).sample_block;
-    return store(partition_key_sample, data_part_storage, checksums, storage_context->getWriteSettings());
+    return store(partition_key_sample, data_part_storage, checksums, settings);
 }
 
 std::unique_ptr<WriteBufferFromFileBase> MergeTreePartition::store(const Block & partition_key_sample, IDataPartStorage & data_part_storage, MergeTreeDataPartChecksums & checksums, const WriteSettings & settings) const

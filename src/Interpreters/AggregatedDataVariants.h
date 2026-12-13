@@ -562,6 +562,7 @@ struct AggregatedDataVariants : private boost::noncopyable
     /// Those merges only re-insert data the table already held, so an external-aggregation spill
     /// in the middle of them must be skipped: it would empty the table while the rest of the
     /// rebuild is merged into it under `no_more_keys`, dropping everything accumulated so far.
+    /// For the same reason they are not counted as a new overflow of `max_rows_to_group_by`.
     bool kept_keys_rebuild_in_progress = false;
 
     AggregatedDataVariants();
@@ -655,7 +656,8 @@ struct AggregatedDataVariants : private boost::noncopyable
     bool isLowCardinality() const;
     /// Serialized hash methods; `Aggregator` passes non-nullable `LowCardinality` key columns
     /// to them without materializing full columns first.
-    bool isSerialized() const;
+    static bool isSerialized(Type type);
+    bool isSerialized() const { return isSerialized(type); }
     static ColumnsHashing::HashMethodContextPtr createCache(Type type, const ColumnsHashing::HashMethodContextSettings & settings);
     bool topKHeapEverRejected() const;
     /// Whether the active method's top-K heap is inactive for the block about to be processed: it has
