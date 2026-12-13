@@ -45,6 +45,8 @@ CASES = [
     ('te-http10', P10 + b'Connection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n'),
     # The response to HTTP/1.0 has no length, so without `Connection: keep-alive` it ends with the connection.
     ('control-cl-http10', P10 + b'Content-Length: 2\r\n\r\n+1'),
+    ('te-obs-fold', P + b'Content-Length: 2\r\n Transfer-Encoding: chunked\r\n\r\n+1'),
+    ('te-after-bare-cr', P + b'Content-Length: 2\rTransfer-Encoding: chunked\r\n\r\n+1'),
 ]
 
 

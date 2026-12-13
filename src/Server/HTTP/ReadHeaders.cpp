@@ -53,6 +53,7 @@ void readHeaders(
                 break;
             if (ch == ':')
                 throw Poco::Net::MessageException("Field name is empty");
+            throw Poco::Net::MessageException("Field line starts with whitespace");
         }
         else
         {
@@ -96,7 +97,8 @@ void readHeaders(
         if (max_total_size && total_size > max_total_size)
             throw Poco::Net::MessageException("Total request header size is too large");
 
-        skipToNextLineOrEOF(in);
+        if (!in.read(ch) || ch != '\n')
+            throw Poco::Net::MessageException("No CRLF found");
 
         std::string decoded_value;
         if (is_framing_field)

@@ -74,3 +74,11 @@ second-request-served: False
 status: 200
 result: 40001
 second-request-served: False
+=== te-obs-fold ===
+status: 400
+error: Field line starts with whitespace
+second-request-served: False
+=== te-after-bare-cr ===
+status: 400
+error: No CRLF found
+second-request-served: False
