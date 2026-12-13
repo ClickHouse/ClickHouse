@@ -81,9 +81,9 @@ SELECT id, length(s), cityHash64(s), cityHash64(z), left(s, 8), right(z, 8), ns,
 SELECT id, length(s), cityHash64(s), cityHash64(z), left(s, 8), right(z, 8), ns, arr, short FROM t_single PREWHERE id IN (5000, 12000, 20000, 30000) ORDER BY id SETTINGS use_uncompressed_cache = 1;
 
 SELECT 'filter of a sparse column';
-SELECT id, length(s), cityHash64(s), cityHash64(z), left(s, 8), right(z, 8), ns, arr, short FROM t_sparse PREWHERE flag ORDER BY id;
+SELECT id, length(s), cityHash64(s), cityHash64(z), left(s, 8), right(z, 8), ns, arr, short FROM t_sparse PREWHERE flag ORDER BY id SETTINGS log_comment = '05898_s8_sparse';
 SELECT id, length(s), cityHash64(s), cityHash64(z), left(s, 8), right(z, 8), ns, arr, short FROM t_size PREWHERE flag ORDER BY id;
-SELECT id, length(s), cityHash64(s), cityHash64(z), left(s, 8), right(z, 8), ns, arr, short FROM t_single PREWHERE flag ORDER BY id;
+SELECT id, length(s), cityHash64(s), cityHash64(z), left(s, 8), right(z, 8), ns, arr, short FROM t_single PREWHERE flag ORDER BY id SETTINGS log_comment = '05898_s8_single';
 
 SELECT 'with the size subcolumn';
 SELECT id, left(s, 8), cityHash64(s), length(s) FROM t_size PREWHERE id IN (5000, 30000) ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
@@ -107,6 +107,12 @@ SELECT splitByChar('_', log_comment)[2] AS query,
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '05898\_q%'
 GROUP BY query ORDER BY query;
+
+-- The sparse filter skips them too; its granules keep more rows after the first selected one.
+SELECT 's8', anyIf(ProfileEvents['CompressedReadBufferBytes'], log_comment = '05898_s8_sparse')
+    < 0.9 * anyIf(ProfileEvents['CompressedReadBufferBytes'], log_comment = '05898_s8_single')
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '05898\_s8\_%';
 
 DROP TABLE t_size;
 DROP TABLE t_single;
