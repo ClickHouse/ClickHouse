@@ -1024,6 +1024,16 @@ static SettingDescriptions enumeratePulsarSettings(ContextPtr context)
     return settings;
 }
 
+namespace
+{
+
+SecretArgumentsSpec pulsarSecretArguments()
+{
+    return {.destination_keys = {"pulsar_service_url"}};
+}
+
+}
+
 void registerStoragePulsar(StorageFactory & factory);
 void registerStoragePulsar(StorageFactory & factory)
 {
@@ -1090,7 +1100,7 @@ void registerStoragePulsar(StorageFactory & factory)
             }
         }
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), true, nullptr, &args.table_id))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), pulsarSecretArguments(), true, nullptr, &args.table_id))
         {
             /// `SETTINGS` of the table are applied on top of the collection, so they are overrides of its keys:
             /// a key that is `NOT OVERRIDABLE` can not be replaced, and replacing a stored key requires
@@ -1125,7 +1135,7 @@ void registerStoragePulsar(StorageFactory & factory)
                                 continue;
                         }
                     }
-                    checkNamedCollectionOverride(*named_collection, change.name, args.getLocalContext());
+                    checkNamedCollectionOverride(*named_collection, change.name, args.getLocalContext(), pulsarSecretArguments());
                 }
             }
             pulsar_settings->loadFromNamedCollection(named_collection);
@@ -1294,7 +1304,7 @@ void registerStoragePulsar(StorageFactory & factory)
     factory.registerStorage(
         "Pulsar",
         creator_fn,
-        SecretArgumentsSpec{},
+        pulsarSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::PULSAR,
