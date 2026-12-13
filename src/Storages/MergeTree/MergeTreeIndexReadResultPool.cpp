@@ -139,16 +139,13 @@ void MergeTreeSkipIndexReader::setGlobalRowIndexPruning(DynamicPredicateBuilder 
     global_row_index_key_expression = std::make_shared<ExpressionActions>(std::move(key_dag), ExpressionActionsSettings{});
 }
 
-size_t MergeTreeSkipIndexReader::getMaxGranularityOfSkipIndexes() const
+size_t MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes() const
 {
+    if (skip_indexes.skip_index_for_top_k_filtering || top_k_primary_key_column_position || hasRuntimeFilters())
+        return 0;
     size_t max_granularity = 0;
     for (const auto & index : skip_indexes.useful_indices)
         max_granularity = std::max<size_t>(max_granularity, index.index->index.granularity);
-    if (skip_indexes.skip_index_for_top_k_filtering)
-        max_granularity = std::max<size_t>(max_granularity, skip_indexes.skip_index_for_top_k_filtering->index.granularity);
-    if (dynamic_predicate_builder)
-        for (const auto & index : dynamic_skip_indexes)
-            max_granularity = std::max<size_t>(max_granularity, index->index.granularity);
     return max_granularity;
 }
 

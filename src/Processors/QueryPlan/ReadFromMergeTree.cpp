@@ -983,7 +983,7 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
         || settings[Setting::use_indexes_refiner_in_read_pools] || isQueryWithFinal() || output_each_partition_through_separate_port)
         return;
 
-    const size_t max_granularity = index_build_context->index_reader_pool->getMaxGranularityOfSkipIndexes();
+    const size_t max_granularity = index_build_context->index_reader_pool->getMaxGranularityOfPlainSkipIndexes();
     if (!max_granularity)
         return;
 
