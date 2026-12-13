@@ -17,6 +17,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithElement.h>
@@ -68,6 +69,11 @@ Names storageColumns(const String & name, const ColumnsDescription & columns)
     return children;
 }
 
+bool hasQuery(const IAST & ast)
+{
+    return ast.as<ASTSelectWithUnionQuery>() || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasQuery(*child); });
+}
+
 /// the CTEs a `SELECT` level sees, by name, and if each reads a checked table, `c AS (SELECT ... FROM t)`
 using Ctes = MapWithMemoryTracking<String, bool>;
 
@@ -88,8 +94,8 @@ struct FilterNames
     const ColumnsDescription & columns;
     /// each name as written, then without each qualifier of its level that it starts with
     SetWithMemoryTracking<Strings> names;
-    /// a body is opened once per scope and per recording and reading state of its subquery
-    SetWithMemoryTracking<std::tuple<String, Scope, bool, bool>> visited_udfs;
+    /// a body is opened once per scope, outer lambda parameters and reading state
+    SetWithMemoryTracking<std::tuple<String, Scope, SetWithMemoryTracking<String>, bool, bool>> visited_udfs;
 
     /// an unqualified table binds in the database of the reader, so it counts in every database
     [[nodiscard]] static bool binds(const ASTTableIdentifier & table, const StorageID & checked)
@@ -112,6 +118,9 @@ struct FilterNames
     {
         if (const auto * table = ast.as<ASTTableIdentifier>())
             return reads(*table, ctes);
+        /// loop(db, 't') can name any table, view(SELECT ...) is decided by its query
+        if (const auto * expression = ast.as<ASTTableExpression>(); expression && expression->table_function && !hasQuery(*expression->table_function))
+            return true;
         auto children_read = [&](const Ctes & level, bool from)
         {
             return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return (from || !child->as<ASTSubquery>()) && readsCheckedTable(*child, level); });
@@ -197,18 +206,18 @@ struct FilterNames
 
     /// a filter cannot be correlated and cannot read its own table (see `buildFilterInfo`), so the names of a subquery
     /// level count only when the level or a level around it, to which it can be correlated, reads a checked table
-    void collect(const ASTPtr & ast, const Scope & scope, NameSet bound = {}, bool record = true, bool in_reader = false)
+    void collect(const ASTPtr & ast, const Scope & scope, SetWithMemoryTracking<String> bound = {}, bool record = true, bool in_reader = false)
     {
         if (const auto * select = ast->as<ASTSelectQuery>())
         {
             const auto level = levelScope(*select, scope);
+            /// each branch of a union is a level of its own
+            const bool reading = in_reader || readsCheckedTable(*select, scope.ctes);
             /// the tables of a `SELECT` bind its names before the parameters of a lambda around it
             for (const auto & child : ast->children)
-                collect(child, level, {}, record, in_reader);
+                collect(child, level, {}, reading, reading);
             return;
         }
-        if (ast->as<ASTSubquery>())
-            record = in_reader = in_reader || readsCheckedTable(*ast, scope.ctes);
         if (ast->as<ASTTableIdentifier>())
             return;
 
@@ -255,8 +264,9 @@ struct FilterNames
             }
         }
         /// a body can read a checked table in a subquery also where the caller does not, the name of the function is not a read
-        if (auto body = UserDefinedSQLFunctionFactory::instance().tryGet(name); body && visited_udfs.emplace(name, scope, record, in_reader).second)
-            collect(body->as<ASTCreateSQLFunctionQuery &>().function_core, scope, {}, record, in_reader);
+        /// the body is substituted into the call, so lambda parameters around it bind its names
+        if (auto body = UserDefinedSQLFunctionFactory::instance().tryGet(name); body && visited_udfs.emplace(name, scope, bound, record, in_reader).second)
+            collect(body->as<ASTCreateSQLFunctionQuery &>().function_core, scope, bound, record, in_reader);
 
         for (const auto & child : ast->children)
             collect(child, scope, bound, record, in_reader);
