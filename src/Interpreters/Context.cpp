@@ -10811,10 +10811,8 @@ bool Context::canUseParallelReplicasCustomKey() const
 
 bool Context::canUseParallelReplicasCustomKeyForCluster(const Cluster & cluster) const
 {
-    /// The tags collector of a query with time series tags lives only in this query context, other replicas do not have it.
     return canUseParallelReplicasCustomKey() && cluster.getShardCount() == 1 && cluster.getShardsInfo()[0].getAllNodeCount() > 1
-        && !is_sql_security_overridden_body && !merge_tree_transaction
-        && !(hasQueryContext() && getQueryContext()->hasTimeSeriesTagsCollector());
+        && !is_sql_security_overridden_body && !merge_tree_transaction;
 }
 
 bool Context::canUseOffsetParallelReplicas() const

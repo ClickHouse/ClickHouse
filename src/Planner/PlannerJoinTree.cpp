@@ -3198,6 +3198,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             use_custom_key = false;
                         }
 
+                        /// The query is split between the replicas and this server, so the time series tags would be split
+                        /// between their tags collectors. This is not decided in `canUseParallelReplicasCustomKeyForCluster`:
+                        /// for a `remote` or `Distributed` table the replicas execute the whole query with a custom key, while
+                        /// without it each of them would read everything.
+                        if (use_custom_key && ClusterProxy::queryUsesTimeSeriesTags(query_context))
+                            use_custom_key = false;
+
                         if (use_custom_key)
                         {
                             /// The key is evaluated on the replicas on behalf of this user.

@@ -29,4 +29,20 @@ SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custo
 SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
 SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)';
 
+-- With a `cluster` table function the replicas execute the whole query, so a custom key still splits it between them.
+DROP TABLE IF EXISTS t_06168_ids;
+CREATE TABLE t_06168_ids (id UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_06168_ids VALUES (0), (1);
+SELECT timeSeriesGroupToTags(g) AS tags, count()
+FROM cluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase(), t_06168_ids)
+GROUP BY timeSeriesTagsToGroup([('a', toString(id))]) AS g
+ORDER BY toString(tags)
+SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'sipHash64(id)', prefer_localhost_replica = 0;
+SELECT timeSeriesGroupToTags(g) AS tags, count()
+FROM cluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase(), t_06168_ids)
+GROUP BY timeSeriesTagsToGroup([('a', toString(id))]) AS g
+ORDER BY toString(tags)
+SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)', prefer_localhost_replica = 0;
+
+DROP TABLE t_06168_ids;
 DROP TABLE t_06168;
