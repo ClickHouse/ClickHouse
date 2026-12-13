@@ -120,9 +120,19 @@ X-ClickHouse-Format: CSV
 --- a file that fails after the first rows
 f.jsonl: curl exit code 18, last line __exception__
 f.json: curl exit code 18, last line __exception__
---- the Web UI saves the file
+--- a query that fails before the first byte returns the error as text, not as the file
+Content-Type: text/plain; charset=UTF-8
+HTTP 500 Internal Server Error
+X-ClickHouse-Format: CSV
+FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
+--- the error compressed as the file stays the file
+Content-Disposition: attachment; filename="e.csv.gz"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 500 Internal Server Error
+X-ClickHouse-Format: CSV
+FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
+--- the Web UI hands the file to the browser as a download
 INTO OUTFILE is detected on run and on download: OK
-the result is saved as a file: OK
-a failed transfer is not saved: OK
-only an attachment is saved: OK
-the saved message restores as text: OK
+the query is run as a download: OK
+a response that is not the file is shown: OK
+the Download button submits the same way: OK

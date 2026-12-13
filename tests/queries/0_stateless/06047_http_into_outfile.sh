@@ -95,10 +95,15 @@ for file in f.jsonl f.json; do
     echo "${file}: curl exit code $?, last line $(tail -n 1 "$BODY" | tr -d '\r')"
 done
 
-echo "--- the Web UI saves the file"
+echo "--- a query that fails before the first byte returns the error as text, not as the file"
+run '' "SELECT throwIf(1) INTO OUTFILE 'e.csv'" 'grep -o -m1 FUNCTION_THROW_IF_VALUE_IS_NON_ZERO'
+echo "--- the error compressed as the file stays the file"
+run '&compression=gzip' "SELECT throwIf(1) INTO OUTFILE 'e.csv'" true
+gzip -dc < "$BODY" | grep -o -m1 FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
+
+echo "--- the Web UI hands the file to the browser as a download"
 page="$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/play")"
 [ "$(echo "$page" | grep -c -F 'await detectIntoOutfile(query)')" -ge 2 ] && echo 'INTO OUTFILE is detected on run and on download: OK'
-echo "$page" | grep -q -F 'downloadBlob(name, blob);' && echo 'the result is saved as a file: OK'
-echo "$page" | grep -q -F 'const marker = parseExceptionMarker(await new Blob(chunks).slice(-INBAND_TAIL_LIMIT).text(), exception_tag);' && echo 'a failed transfer is not saved: OK'
-echo "$page" | grep -q -F 'into_outfile && /^\s*attachment\b/i.test(' && echo 'only an attachment is saved: OK'
-echo "$page" | grep -q -F 'format = null;' && echo 'the saved message restores as text: OK'
+echo "$page" | grep -q -F 'return postIntoOutfile(' && echo 'the query is run as a download: OK'
+echo "$page" | grep -q -F 'submitDownload(url, query, text =>' && echo 'a response that is not the file is shown: OK'
+echo "$page" | grep -q -F 'submitDownload(url, downloadQuery,' && echo 'the Download button submits the same way: OK'

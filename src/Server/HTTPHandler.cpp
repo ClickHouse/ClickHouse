@@ -12,6 +12,7 @@
 #include <Core/Settings.h>
 #include <IO/CompressionMethod.h>
 #include <IO/WriteBufferFromString.h>
+#include <Poco/String.h>
 #include <Poco/URI.h>
 #include <Common/quoteString.h>
 #include <Disks/StoragePolicy.h>
@@ -1804,6 +1805,26 @@ try
     /// This is the worst case scenario
     /// There is no support from output_format.
     /// output_format either did not faced the exception or did not support the exception writing
+
+    /// A response that was going to be a file download (`INTO OUTFILE`, a binary result, a
+    /// `Content-Disposition` from `http_response_headers`) and failed before any of the file was
+    /// written carries only the error message. Send it as a plain text page instead of the file, so a
+    /// browser shows the error rather than saving it under the file name. Chrome does not save a
+    /// response with an error status anyway, and shows its own error page instead of the message.
+    /// When the message itself is compressed as the file (the `compression` setting, the compression
+    /// in the URL path, `compress=1`), it is still that file, and stays the attachment it was
+    /// announced as. The HTTP `Content-Encoding` is not part of the file and does not matter here.
+    const auto & top_buffer = *used_output.out_maybe_compressed;
+    const bool nothing_written = top_buffer.count() == top_buffer.offset()
+        && used_output.out_holder->count() == used_output.out_holder->offset();
+    if (!response.sent() && nothing_written
+        && !used_output.generic_compression_holder && !used_output.out_compressed_holder
+        && response.has("Content-Disposition")
+        && Poco::toLower(response.get("Content-Disposition")).starts_with("attachment"))
+    {
+        response.erase("Content-Disposition");
+        response.setContentType("text/plain; charset=UTF-8");
+    }
 
     /// Send the error message into already used (and possibly compressed) stream.
     /// Note that the error message will possibly be sent after some data.
