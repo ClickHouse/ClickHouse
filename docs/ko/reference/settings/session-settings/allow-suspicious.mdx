@@ -72,6 +72,8 @@ MergeTree에서 의심스러운 `PRIMARY KEY`/`ORDER BY`(예: SimpleAggregateFun
 
 테이블의 어떤 컬럼에도 의존하지 않는 TTL 표현식은 거부합니다. 이는 대부분 사용자 오류를 의미합니다.
 
+버전 26.12부터는 저장된 컬럼의 이름과 같은 부분을 포함하는 TTL도 거부합니다. 예를 들어 `a = b`라는 이름의 컬럼이 있는 상태에서 `DELETE WHERE a = b`를 사용하는 경우입니다. 이러한 TTL은 해당 부분 대신 컬럼을 사용하거나, 반대로 컬럼 대신 해당 부분을 사용합니다.
+
 ## allow_suspicious_types_in_group_by {#allow_suspicious_types_in_group_by}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

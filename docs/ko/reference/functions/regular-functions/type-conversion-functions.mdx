@@ -2081,7 +2081,8 @@ SELECT reinterpretAsDateTime(65), reinterpretAsDateTime('A')
 도입 버전: v1.1.0
 
 입력 값을 고정 길이 문자열로 재해석합니다(리틀 엔디언 순서를 가정).
-끝의 null byte는 무시됩니다. 예를 들어, 이 함수는 UInt32 값 255를 단일 문자 문자열로 반환합니다.
+결과의 바이트 수는 입력 값 타입의 바이트 수와 같으며, 끝의 null byte는 유지됩니다. 예를 들어, 이 함수는 `UInt32` 값 255에 대해 바이트가 `FF 00 00 00`인 `FixedString(4)`를 반환합니다.
+끝의 null byte가 없는 문자열을 얻으려면 [`reinterpretAsString`](#reinterpretAsString)을 사용하십시오.
 
 **구문**
 

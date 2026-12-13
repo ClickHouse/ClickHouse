@@ -4634,31 +4634,33 @@ obfuscateQuery(query[, tag])
 **基本的な使い方**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
+SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
 ```
 
 ```response title=Response
-SELECT fruit, number FROM table WHERE number > 12
+SELECT verification, demur FROM riding WHERE demur > 27
 ```
 
 **共通部分式除去を防ぐためのタグ付き**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
+SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
 ```
 
 ```response title=Response
-SELECT a FROM b, SELECT c FROM d
+SELECT woodland FROM privilege	SELECT phrase FROM offense
 ```
 
 **行が異なると結果も異なります**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
+SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
 ```
 
 ```response title=Response
-SELECT 1	SELECT 1
+SELECT carrier FROM repair
+SELECT indigence FROM fav
+SELECT act FROM online
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4693,38 +4695,38 @@ obfuscateQueryWithSeed(query, seed)
 **引数**
 
 * `query` — 難読化する SQL クエリ。 [`String`](/ja/reference/data-types/string)
-* `seed` — 難読化に使用するシード。同じシードを指定すると、決定論的な結果が生成されます。 [`Integer`](/ja/reference/data-types/int-uint) または [`String`](/ja/reference/data-types/string)
+* `seed` — 難読化に使用する seed。同じ seed を指定すると、決定論的な結果が生成されます。 [`Integer`](/ja/reference/data-types/int-uint) または [`String`](/ja/reference/data-types/string)
 
 **戻り値**
 
-指定したシードに基づいて決定論的に生成された、難読化済みのクエリ。 [`String`](/ja/reference/data-types/string)
+指定した seed に基づいて決定論的に生成された、難読化済みのクエリ。 [`String`](/ja/reference/data-types/string)
 
 **例**
 
-**整数シードを使用した決定論的な難読化**
+**整数 seed を使用した決定論的な難読化**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
 ```
 
 ```response title=Response
-SELECT name FROM users
+SELECT basin, diction FROM squeegee WHERE diction > 25
 ```
 
-**文字列シードによる決定論的な難読化**
+**文字列 seed による決定論的な難読化**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
 ```
 
 ```response title=Response
-SELECT id, value FROM data
+SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
 ```
 
-**同じシードなら同じ結果になる**
+**同じ seed なら同じ結果になる**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
+SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
 ```
 
 ```response title=Response
@@ -6842,6 +6844,64 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
+
+## windowEnd {#windowEnd}
+
+導入バージョン: v26.12.0
+
+ストリームの現在の行が属するウィンドウの終端を返します。終端自体はウィンドウに含まれません。
+
+ストリームにウィンドウが存在するのは、`STREAM ... WATERMARK ... TUMBLE` または `STREAM ... WATERMARK ... HOP` で読み取った場合です。
+ウィンドウを持つのは、ウィンドウ集約が返す行のみです。それ以外の行に対しては、この関数は例外をスローします。
+
+<Note>
+  この関数は非決定的です。同じ引数に対して異なる結果を返す場合があります。
+</Note>
+
+**構文**
+
+```sql
+windowEnd()
+```
+
+**引数**
+
+* なし。
+
+**戻り値**
+
+現在の行が属するウィンドウの終了時刻を、`WATERMARK FOR` カラムと同じ型で返します。[`Date`](/ja/reference/data-types/date)、[`Date32`](/ja/reference/data-types/date32)、[`DateTime`](/ja/reference/data-types/datetime)、または [`DateTime64`](/ja/reference/data-types/datetime64)
+
+**例**
+
+## windowStart {#windowStart}
+
+導入バージョン: v26.12.0
+
+ストリームの現在の行が属するウィンドウの開始時刻を返します。開始時刻はそのウィンドウに含まれます。
+
+ストリームにウィンドウが存在するのは、`STREAM ... WATERMARK ... TUMBLE` または `STREAM ... WATERMARK ... HOP` で読み取った場合です。
+ウィンドウを持つのは、ウィンドウ集約が返す行のみです。それ以外の行に対しては、この関数は例外をスローします。
+
+<Note>
+  この関数は非決定的です。同じ引数に対して異なる結果を返す場合があります。
+</Note>
+
+**構文**
+
+```sql
+windowStart()
+```
+
+**引数**
+
+* なし。
+
+**戻り値**
+
+現在の行が属するウィンドウの開始時刻を、`WATERMARK FOR` カラムの型で返します。[`Date`](/ja/reference/data-types/date)、[`Date32`](/ja/reference/data-types/date32)、[`DateTime`](/ja/reference/data-types/datetime)、または [`DateTime64`](/ja/reference/data-types/datetime64)
+
+**例**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

@@ -72,6 +72,8 @@ Autoriser les `PRIMARY KEY`/`ORDER BY` douteux pour MergeTree (c.-à-d. SimpleAg
 
 Rejette les expressions TTL qui ne dépendent d&#39;aucune colonne de la table. Cela signale, dans la plupart des cas, une erreur de l&#39;utilisateur.
 
+Depuis la version 26.12, rejette également tout TTL dont une partie porte le nom d&#39;une colonne stockée, par exemple `DELETE WHERE a = b` en présence d&#39;une colonne nommée `a = b`. Un tel TTL utilise alors la colonne à la place de cette partie, ou inversement.
+
 ## allow_suspicious_types_in_group_by {#allow_suspicious_types_in_group_by}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

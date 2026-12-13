@@ -77,7 +77,10 @@ SETTINGS
 * `kafka_sasl_username` - 用于 `PLAIN` 和 `SASL-SCRAM-..` 机制的 SASL 用户名。
 * `kafka_sasl_password` - 用于 `PLAIN` 和 `SASL-SCRAM-..` 机制的 SASL 密码。
 * `kafka_schema` — 如果该 format 需要 schema 定义，则必须使用此参数。例如，[Cap&#39;n Proto](https://capnproto.org/) 需要提供 schema 文件的路径以及根对象 `schema.capnp:Message` 的名称。
-* `kafka_schema_registry_skip_bytes` — 使用带有封装请求头的 schema registry 时，每条消息开头需要跳过的字节数 (例如 AWS Glue Schema Registry 会包含一个 19 字节的封装) 。范围：`[0, 255]`。默认值：`0`。
+* `kafka_schema_registry_skip_bytes` - 解析每条消息前，从消息开头跳过的字节数，用于去除 Schema Registry 头部。取值范围：`[0, 255]`。默认值：`0`。
+  * AWS Glue Schema Registry 头部为 18 字节：1 个版本字节、1 个压缩字节以及 16 字节的模式版本 UUID。
+  * 对于未压缩的 Protobuf 记录，AWS Glue 序列化器还会在头部之后写入一个消息索引。该索引小于 128 时仅占 1 个字节，因此应设置为 `19`，并使用 `ProtobufSingle` 格式。
+  * 跳过字节时不会获取 schema，也不会解压缩载荷。因此，已压缩的 AWS Glue 记录无法按其原始格式解析。剩余字节必须能够由 `kafka_format` 单独读取。
 * `kafka_num_consumers` —— 每个表的消费者数量。如果单个消费者的吞吐量不足，请增加消费者数量。消费者总数不应超过 topic 的分区数，因为每个分区只能分配给一个消费者；同时，消费者总数也不得大于部署 ClickHouse 的服务器上的物理核心数。默认值：`1`。
 * `kafka_max_block_size` — poll 操作的最大批次大小 (按消息数计) 。默认值：[max&#95;insert&#95;block&#95;size](/zh/reference/settings/session-settings/max-insert#max_insert_block_size)。
 * `kafka_skip_broken_messages` — 每个块中，Kafka 消息解析器对与 schema 不兼容的消息的容忍度。如果 `kafka_skip_broken_messages = N`，则该 engine 会跳过 *N* 条无法解析的 Kafka 消息 (一条消息等于一行数据) 。默认值：`0`。
@@ -102,9 +105,9 @@ SETTINGS
   默认值：空字符串，即禁用。
   提示：不同环境使用的可用区格式不同。亚马逊 MSK 通常使用可用区 ID，因此优先选择 `AWS_ZONE_ID`。Confluent Cloud 通常使用可用区名称，因此优先选择 `AWS_ZONE_NAME`。如果不确定，请使用 `AWS_ZONE_NAME_THEN_GCP_ZONE`，或检查集群中的 `broker.rack` 值。
   注意：Kafka 消息代理必须配置 `broker.rack` 和 `replica.selector.class=org.apache.kafka.common.replica.RackAwareReplicaSelector`。
-* `kafka_compression_codec` — 生产消息时使用的压缩编解码器。支持：空字符串、`none`、`gzip`、`snappy`、`lz4`、`zstd`。如果为空字符串，则表不设置压缩编解码器，此时使用配置文件中的值；若配置文件中也未设置，则消息不会被压缩。默认值：空字符串。
-* `kafka_compression_level` — 由 kafka&#95;compression&#95;codec 所选算法的压缩级别参数。值越高，压缩效果越好，但 CPU 占用也越高。可用范围取决于算法：`gzip` 为 `[0-9]`；`lz4` 为 `[0-12]`；`snappy` 仅支持 `0`；`zstd` 为 `[0-12]`；`-1` 表示使用编解码器的默认压缩级别。默认值：`-1`。
-* `kafka_map_virtual_columns_on_write` — 启用后，表结构中具有特殊名称 `_key`、`_timestamp`、`_headers.name` 和 `_headers.value` 的列会在 `INSERT` 时映射到对应的 Kafka 消息元数据，并从消息载荷中排除。参见[将列映射到 Kafka 消息元数据](#mapping-columns-to-kafka-message-metadata)。默认值：`false`。
+* `kafka_compression_codec` — 用于消息生产的压缩编解码器。支持：空字符串、`none`、`gzip`、`snappy`、`lz4`、`zstd`。若为空字符串，则表不设置压缩编解码器，此时使用配置文件中的值；若配置文件中也未设置，则消息不会被压缩。默认值：空字符串。
+* `kafka_compression_level` — 由 kafka&#95;compression&#95;codec 所选算法的压缩级别参数。值越高，压缩效果越好，但 CPU 使用率也越高。可用范围取决于算法：`gzip` 为 `[0-9]`；`lz4` 为 `[0-12]`；`snappy` 仅支持 `0`；`zstd` 为 `[0-12]`；`-1` 表示使用编解码器的默认压缩级别。默认值：`-1`。
+* `kafka_map_virtual_columns_on_write` — 若启用，表结构中具有特殊名称 `_key`、`_timestamp`、`_headers.name` 和 `_headers.value` 的列会在 `INSERT` 时映射到对应的 Kafka 消息元数据，并从消息载荷中排除。参见[将列映射到 Kafka 消息元数据](#mapping-columns-to-kafka-message-metadata)。默认值：`false`。
 * `kafka_partition_shard_num` — 静态分区-分片亲和性中的当前分片编号。取值必须在 1 到 `kafka_shard_count` 之间 (含边界) 。分区按公式 `partition_id % kafka_shard_count == kafka_partition_shard_num - 1` 分配。支持宏展开 (例如 `'{shard}'`) 。必须与 `kafka_shard_count` 配合使用。仅 StorageKafka2 支持 (需要 `kafka_keeper_path` 和 `kafka_replica_name`) 。默认值：`''` (已禁用) 。
 * `kafka_shard_count` — 参与数据消费的分片总数。与 `kafka_partition_shard_num` 配合，用于静态分配分区。必须与 `kafka_partition_shard_num` 配合使用。仅 StorageKafka2 支持。默认值：`0` (已禁用) 。
 

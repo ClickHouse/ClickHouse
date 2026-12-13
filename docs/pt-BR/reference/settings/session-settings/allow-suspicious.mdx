@@ -72,6 +72,8 @@ Permite `PRIMARY KEY`/`ORDER BY` suspeitos para MergeTree (isto é, SimpleAggreg
 
 Rejeita expressões TTL que não dependem de nenhuma coluna da tabela. Na maioria das vezes, isso indica erro do usuário.
 
+A partir da versão 26.12, também rejeita um TTL em que uma parte tem o mesmo nome de uma coluna armazenada, por exemplo, `DELETE WHERE a = b` quando existe uma coluna chamada `a = b`. Nesse caso, o TTL usa a coluna no lugar dessa parte, ou vice-versa.
+
 ## allow_suspicious_types_in_group_by {#allow_suspicious_types_in_group_by}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

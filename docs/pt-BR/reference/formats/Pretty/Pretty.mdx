@@ -41,7 +41,12 @@ SELECT * FROM t_null
 └───┴──────┘
 ```
 
-As linhas não são escapadas em nenhum dos formatos `Pretty`. Em vez disso, caracteres de controle não imprimíveis (controles C0 `0x00`-`0x1F` e `DEL` `0x7F`) nos valores e nos nomes de colunas são exibidos, por padrão, como os &quot;Control Pictures&quot; Unicode correspondentes (`U+2400`-`U+2421`), para que permaneçam visíveis e não deformem a tabela. Por exemplo, um NUL é exibido como `␀`:
+As linhas não são escapadas em nenhum dos formatos `Pretty`. Em vez disso, por padrão, os caracteres de controle nos valores e nos nomes de colunas são exibidos como símbolos visíveis, para que não deformem a tabela nem assumam o controle do terminal:
+
+* Os controles C0 `0x00`-`0x1F` e `DEL` `0x7F` são exibidos como os &quot;Control Pictures&quot; Unicode correspondentes (`U+2400`-`U+2421`).
+* Os controles C1 (`U+0080`-`U+009F`) e os bytes que não são UTF-8 válido são exibidos como `U+FFFD` (`�`).
+
+Por exemplo, um NUL é exibido como `␀`:
 
 ```sql title="Query"
 SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
@@ -53,7 +58,13 @@ SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
 └───────────────────────────────┘
 ```
 
-`TAB`, a quebra de linha e `ESC` são exceções: eles são sempre exibidos como estão, porque o terminal os interpreta em vez de descartá-los — um tab avança até a próxima parada de tabulação, e é uma sequência de escape ANSI que permite que os dados contenham uma visualização. A quebra de linha também continua quebrando a linha: dentro de uma célula da tabela, quando [`output_format_pretty_multiline_fields`](/pt-BR/reference/settings/formats#output_format_pretty_multiline_fields) está habilitado, e como está, caso contrário. O nome de coluna é a exceção dessa exceção: o cabeçalho e o rodapé ocupam uma única linha, então uma quebra de linha em um nome é substituída como qualquer outro caractere de controle.
+Há três exceções:
+
+* `TAB` é exibido como está e avança até a próxima parada de tabulação.
+* A quebra de linha quebra a linha: dentro de uma célula da tabela, quando [`output_format_pretty_multiline_fields`](/pt-BR/reference/settings/formats#output_format_pretty_multiline_fields) está habilitado, e como está, caso contrário. Uma quebra de linha em um nome de coluna é substituída, porque o cabeçalho e o rodapé ocupam uma única linha.
+* Uma sequência SGR completa (`ESC [`, seguido de dígitos, `;` ou `:`, e então `m`) é exibida como está. Ela apenas define as cores e o estilo do texto, e é isso que permite que os dados contenham uma visualização. Qualquer outro `ESC` é exibido como `␛`, e os bytes seguintes são exibidos como texto.
+
+A partir da versão 26.12, `ESC` (exceto em uma sequência SGR), os controles C1 e os bytes que não são UTF-8 válido também são substituídos. Antes, eles eram exibidos como estão.
 
 Para exibir os caracteres de controle literalmente, desative [`output_format_pretty_display_control_characters`](/pt-BR/reference/settings/formats#output_format_pretty_display_control_characters):
 

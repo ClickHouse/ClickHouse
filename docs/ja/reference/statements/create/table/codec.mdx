@@ -412,6 +412,9 @@ ENGINE = MergeTree()
 `Array(Int8)` および `Array(UInt8)` カラムでは、`int8` メソッドと、フォーマットに `int8` を指定した `prefix` メソッドはサポートされていません。
 
 このコーデックは `CREATE TABLE` でのみ設定でき、`ADD COLUMN ... CODEC(Quantized(...))` を含め、`ALTER TABLE` で追加、削除、変更することはできません。
+コードを保存するのは `MergeTree` ファミリーのテーブルのみです。
+バージョン 26.12 以降、`Memory`、`StripeLog`、`File` など、データを保存するその他のテーブルエンジンはこのコーデックを受け付けません。
+`Log`、`TinyLog`、`Buffer` はバージョン 26.11 以降で受け付けません。
 暗号化コーデックの `AES_128_GCM_SIV` を含め、他のコーデックと連結することはできません。
 詳細については、[量子化コーデックを使用したベクトル検索](/ja/reference/engines/table-engines/mergetree-family/annindexes#vector-search-with-quantized-codecs) を参照してください。
 

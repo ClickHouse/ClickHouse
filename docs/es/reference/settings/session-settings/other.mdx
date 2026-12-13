@@ -1924,18 +1924,38 @@ Las definiciones existentes y las consultas `ATTACH` conservan su semántica de 
 
 <SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "nueva configuración"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Nueva configuración"}]}]} />
 
-Determina qué toma de la consulta del usuario una vista `SQL SECURITY DEFINER` o `NONE` que oculta filas al usuario que la lee.
+Controla cómo ClickHouse lee una vista `SQL SECURITY DEFINER` o `SQL SECURITY NONE` que oculta filas al usuario que la consulta.
+
+Disponible desde las versiones 26.10.26, 26.11.14 y 26.12.
 
 Valores posibles:
 
-* `opaque` — Nada. La vista se lee por completo y las condiciones de la consulta se aplican a su resultado.
-* `key_lookup` — Las condiciones de la forma `column = constant` y `column IN (constants)`, si `column` es una columna de la clave primaria o de la clave de partición de la tabla `MergeTree` que lee la vista. Estas condiciones se aplican dentro de la vista.
+* `opaque`: ClickHouse lee la vista completa y, a continuación, aplica al resultado las condiciones de su consulta.
+* `key_lookup`: ClickHouse traslada a la vista las condiciones de la forma `column = constant` o `column IN (constants)`, siempre que `column` forme parte de la clave primaria o de la clave de partición de la tabla `MergeTree` subyacente.
 
-`key_lookup` sacrifica aislamiento a cambio de rendimiento. A partir de la cantidad de datos que lee una consulta, el usuario puede deducir si las filas que oculta la vista contienen un valor determinado de una columna clave. No lo utilice si los valores de las columnas clave son confidenciales.
+Con `opaque`, `max_rows_to_read` y `max_bytes_to_read` contabilizan todo lo que lee la vista. Las expresiones de la vista también se calculan para las filas que su consulta descartaría, por lo que un `CAST` de `NULL` a un tipo que no sea `Nullable` puede fallar.
 
-Se ignora el valor que establezca el usuario que lee la vista. Este parámetro de configuración solo surte efecto en los ajustes del definidor de la vista o, en el caso de una vista `SQL SECURITY NONE`, en el perfil predeterminado.
+`key_lookup` solo funciona con vistas que leen una única tabla `MergeTree` y que únicamente filtran filas o calculan columnas, por ejemplo, con `WHERE`, `FINAL` o `CAST`. No funciona con `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, `LIMIT BY`, `ARRAY JOIN`, `JOIN`, `UNION` ni con funciones de ventana. Solo se hace pushdown de las condiciones unidas con `AND`. Utilice `k IN (1, 2)` en lugar de `k = 1 OR k = 2`. Las condiciones de rango como `key > constant` no admiten pushdown.
+
+<Warning>
+  `key_lookup` sacrifica aislamiento a cambio de rendimiento. Un usuario puede comparar cuántos datos leen sus consultas para deducir si las filas ocultas contienen un valor de clave determinado. No lo utilice si sus valores de clave son confidenciales.
+</Warning>
+
+Establezca este parámetro de configuración en los ajustes del definidor. Para una vista `SQL SECURITY NONE`, establézcalo en el perfil predeterminado o, si está definido, en el perfil indicado por el ajuste del servidor `system_profile`. El valor del lector se ignora.
+
+### Qué vistas ocultan filas {#which-views-hide-rows}
+
+Desde la versión 26.10, ClickHouse considera que toda vista normal `DEFINER` o `NONE` oculta filas, salvo que:
+
+* seleccione únicamente columnas almacenadas de una sola tabla `MergeTree` por su nombre simple (`k`, no `t.k`), o con un `*` o `t.*` sin más si la tabla no tiene columnas `ALIAS`;
+* no tenga ninguna otra cláusula, como `WHERE`, `FINAL`, `SAMPLE`, `GROUP BY` o `LIMIT`, ni columnas calculadas, y
+* no tenga ninguna política de filas del definidor sobre la tabla ni del lector sobre la vista.
+
+Desde la versión 26.10.5, tampoco se considera que una vista `DEFINER` oculte filas cuando el definidor la consulta directamente, con exactamente sus roles predeterminados, en una consulta inicial (no enviada desde otro servidor), sin ninguna política de filas sobre la vista y sin ningún límite de `GRANTS` asociado al método de autenticación.
+
+Las vistas `SQL SECURITY INVOKER` nunca se tratan de esta manera, pero el lector necesita el permiso `SELECT` sobre las tablas subyacentes.
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

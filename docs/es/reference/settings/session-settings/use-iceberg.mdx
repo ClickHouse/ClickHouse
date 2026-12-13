@@ -44,9 +44,9 @@ Usa la poda de particiones de Iceberg para tablas Iceberg
 
 ## use_iceberg_table_statistics_ndv {#use_iceberg_table_statistics_ndv}
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para obtener el número de valores distintos de las columnas de Iceberg a partir de las estadísticas de la tabla en `metadata.json` para el reordenamiento de JOIN."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Habilitado de forma predeterminada."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para obtener el número de valores distintos de las columnas de Iceberg a partir de las estadísticas de la tabla en `metadata.json` para el reordenamiento de JOIN."}]}]} />
 
 Con [`use_datalake_metadata_statistics`](/es/reference/settings/session-settings/use#use_datalake_metadata_statistics) habilitado, obtiene de las estadísticas de la tabla en `metadata.json` el número de valores distintos de una columna de Iceberg cuando los archivos de manifiesto no lo proporcionan: la propiedad `ndv` de un blob `apache-datasketches-theta-v1` calculado sobre esa única columna, tal como lo escriben `compute_table_stats` de Spark o `ANALYZE` de Trino. Solo se utilizan los blobs calculados a partir de la instantánea que se lee. Estos valores solo se usan para el reordenamiento de JOIN y la estimación de condiciones, y nunca modifican los resultados de la consulta.
 

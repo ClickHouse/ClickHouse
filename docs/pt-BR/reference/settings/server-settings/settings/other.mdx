@@ -419,12 +419,12 @@ Além disso, os usuários podem adicionar um nonce, que deve ter 12 bytes de com
 </encryption_codecs>
 ```
 
-Ou também pode ser definido em hexadecimal:
+Ou também pode ser definido em hexadecimal, com 24 dígitos hexadecimais:
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```
@@ -1625,6 +1625,8 @@ Inicializa o mais rápido possível, ignorando o trabalho opcional que o servido
 A validação da configuração não é ignorada.
 
 O código executável tem cerca de 500 MiB, e tanto o `<mlock>` quanto a verificação de integridade o leem por completo. Com o cache de páginas frio e um disco de rede, isso leva vários segundos, a maior parte do tempo de inicialização. É útil quando o servidor é reiniciado com frequência, como em testes, benchmarks e instâncias de curta duração. Em contrapartida, o código pode ser removido da memória (paged out) sob pressão de memória, e um executável corrompido não é detectado na inicialização.
+
+Quando o servidor fica pronto para aceitar conexões, uma thread em segundo plano solicita ao kernel que carregue o código no cache de páginas (`madvise` com `MADV_WILLNEED`), para que as primeiras consultas esperem menos pela leitura do código no disco.
 
 **Exemplo**
 

@@ -2294,6 +2294,22 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество назначенных частей данных, которые воркер оставляет для чтения.
 
+### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
+
+Количество временных файлов распределённых запросов, которые ожидали удаления в момент остановки сервера.
+
+### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
+
+Количество удалённых временных файлов распределённых запросов.
+
+### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
+
+Количество временных файлов распределённых запросов, которые запрос удалил самостоятельно, поскольку фоновое удаление было отключено или ему предстояло удалить слишком много файлов.
+
+### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
+
+Количество временных файлов распределённых запросов, которые не удалось удалить.
+
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
 Количество случаев, когда INSERT блока в distributed таблицу был отклонён с исключением &#39;Too many bytes&#39; из-за большого количества байтов в очереди.
@@ -3046,6 +3062,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество строк, агрегированных на GPU в рамках экспериментальной GPU aggregation.
 
+### GPUDecompressionBytes {#gpudecompressionbytes}
+
+Байты сжатых данных, отправленные на GPU для распаковки в рамках экспериментальной функции GPU aggregation.
+
+### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
+
+Объём в байтах, распакованный хостом для экспериментальной GPU aggregation, из блоков с кодеком, который GPU не распаковывает: такие блоки содержит, например, часть данных, записанная до выполнения `ALTER`, изменившего кодек столбца.
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 Количество меток (гранул индекса), исключённых из чтения таблицы семейства MergeTree по ключу партиционирования и его индексу минимумов и максимумов в ходе анализа индексов.
@@ -3649,6 +3673,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### KeeperGetRequest {#keepergetrequest}
 
 Количество get-запросов
+
+### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
+
+Запросы, которые обработчик соединений Keeper прочитал из конвейеризованного соединения без промежуточного опроса сокета, поскольку они уже находились в буфере
 
 ### Задержка в Keeper {#keeperlatency}
 
@@ -4349,6 +4377,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### MergedRows {#mergedrows}
 
 Количество строк, прочитанных для фоновых слияний. Это число строк до слияния.
+
+### MergedTextIndexes {#mergedtextindexes}
+
+Количество текстовых индексов, слитых (а не перестроенных) при слияниях MergeTree.
 
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
@@ -5246,6 +5278,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество групп строк Parquet, пропущенных, поскольку согласно их статистике столбцов они не могут содержать ключ фильтра времени выполнения JOIN
 
+### ParquetTopKPrunedPages {#parquettopkprunedpages}
+
+Количество страниц Parquet, пропущенных из-за того, что, согласно индексу столбца, значения столбца сортировки `ORDER BY ... LIMIT` на странице выходят за порог top-K (см. `use_top_k_dynamic_filtering`). Начиная с версии 26.12.
+
 ### ParquetTopKRowGroupsBoundedByDictionary {#parquettopkrowgroupsboundedbydictionary}
 
 Количество групп строк Parquet, для которых диапазон столбца сортировки `ORDER BY ... LIMIT` был определён по значениям их словаря, способным пройти фильтр, поскольку статистика min/max не позволила его ограничить (см. `use_top_k_dynamic_filtering`)
@@ -5805,6 +5841,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### RebuiltProjections {#rebuiltprojections}
 
 Количество проекций, полностью перестроенных во время слияний MergeTree.
+
+### RebuiltTextIndexes {#rebuilttextindexes}
+
+Количество текстовых индексов, перестроенных с нуля при слияниях MergeTree.
 
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
@@ -7730,6 +7770,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество разделений (splits) при сканировании Vortex, все строки которых были отброшены фильтром, перенесённым на уровень чтения (pushdown). Такое разделение передаётся, а значит, и учитывается, только если при сканировании сохраняется порядок файла (`input_format_vortex_preserve_order`) — это единственный считыватель, для которого это имеет значение
 
+### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
+
+Количество блоков (диапазонов по 65536 строк) файлов Vortex, которые считыватель не прочитал, поскольку, согласно кэшу условий запроса, в них нет строк, удовлетворяющих условию
+
 ### VortexScanSplits {#vortexscansplits}
 
 Количество разделений, выданных при сканировании Vortex
@@ -7837,6 +7881,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### ZooKeeperClose {#zookeeperclose}
 
 Количество случаев, когда соединение с ZooKeeper было закрыто по собственной инициативе.
+
+### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
+
+Количество запросов к ZooKeeper, отправленных при том же сбросе буфера сокета, что и один из предыдущих запросов, по соединению с конвейерной передачей запросов.
 
 ### ZooKeeperCreate {#zookeepercreate}
 

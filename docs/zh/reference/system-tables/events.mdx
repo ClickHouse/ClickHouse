@@ -2293,6 +2293,22 @@ coordinator 分配给 distributed query plan 中某个工作线程的数据分�
 
 工作线程保留下来用于读取的已分配数据分区片段数量。
 
+### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
+
+服务器停止时仍在等待移除的分布式查询临时 File 的数量。
+
+### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
+
+已移除的分布式查询临时 File 数量。
+
+### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
+
+因后台移除功能已关闭或待移除的文件过多，而由查询自行移除的分布式查询临时 File 数量。
+
+### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
+
+分布式查询中未能移除的临时 File 数量。
+
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
 由于待处理字节数过多，将一个块 INSERT 到分布式表时因出现“Too many bytes”异常而被拒绝的次数。
@@ -3045,6 +3061,14 @@ GCS API 可恢复上传 (WriteObject) 的调用次数。
 
 通过实验性 GPU 聚合功能在 GPU 上聚合的行数。
 
+### GPUDecompressionBytes {#gpudecompressionbytes}
+
+发送到 GPU、由实验性 GPU 聚合功能在 GPU 端解压缩的已压缩字节数。
+
+### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
+
+为实验性 GPU 聚合而由主机解压缩的字节数，涉及的块所用编解码器不受 GPU 解压缩支持。当某个数据分片写入于对列编解码器执行 `ALTER` 之前时，便会出现这种情况。
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 在索引分析期间，因分区键及其最小值-最大值索引而在读取 MergeTree 表时被排除的标记 (索引粒度) 数量。
@@ -3648,6 +3672,10 @@ exists 请求数量
 ### KeeperGetRequest {#keepergetrequest}
 
 get 请求数量
+
+### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
+
+Keeper 连接处理器从流水线化连接中读取的请求数。这些请求此前已被缓冲，因此读取时无需在其间对套接字进行轮询
 
 ### KeeperLatency {#keeperlatency}
 
@@ -4348,6 +4376,10 @@ MemoryWorker 执行后台工作的总耗时
 ### MergedRows {#mergedrows}
 
 后台合并读取的行数。这是合并前的行数。
+
+### MergedTextIndexes {#mergedtextindexes}
+
+在 MergeTree 合并过程中直接合并 (而非重建) 的文本索引数量。
 
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
@@ -5245,6 +5277,10 @@ DB::Parquet::Prefetcher 所读取的范围中，实际被 Parquet 读取器使�
 
 因列统计信息表明不可能包含 JOIN 运行时过滤器中的任何键而被跳过的 Parquet 行组数量
 
+### ParquetTopKPrunedPages {#parquettopkprunedpages}
+
+因列索引表明数据页中 `ORDER BY ... LIMIT` 排序列的列值超出 top-K 阈值而被跳过的 Parquet 数据页数量 (参见 `use_top_k_dynamic_filtering`) 。自 26.12 版本起提供。
+
 ### ParquetTopKRowGroupsBoundedByDictionary {#parquettopkrowgroupsboundedbydictionary}
 
 因 min/max 统计信息无法确定边界，而改用字典中可通过过滤器的值来确定 `ORDER BY ... LIMIT` 排序列范围的 Parquet 行组数量 (参见 `use_top_k_dynamic_filtering`)
@@ -5804,6 +5840,10 @@ ReadWriteBufferFromHTTP 发出的 HTTP 请求数
 ### RebuiltProjections {#rebuiltprojections}
 
 在 MergeTree 合并过程中从头开始重建的投影数。
+
+### RebuiltTextIndexes {#rebuilttextindexes}
+
+在 MergeTree 合并过程中从头重建的文本索引数量。
 
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
@@ -7729,6 +7769,10 @@ Vortex 扫描通过 ClickHouse 读取缓冲区发出的读取请求数
 
 所有行均被下推过滤器过滤掉的 Vortex 扫描拆分数量。只有当扫描保持文件顺序 (`input_format_vortex_preserve_order`) 时，此类拆分才会被传递，从而被计入——只有该读取器会处理此类拆分
 
+### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
+
+读取器未读取的 Vortex 文件桶 (每个桶为 65536 行的范围) 数量，因为查询条件缓存已确定这些桶中不包含满足该条件的行
+
 ### VortexScanSplits {#vortexscansplits}
 
 Vortex 扫描产出的拆分数量
@@ -7836,6 +7880,10 @@ WriteBufferFromHTTP 发送的 HTTP 请求数
 ### ZooKeeperClose {#zookeeperclose}
 
 主动关闭与 ZooKeeper 的连接的次数。
+
+### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
+
+在启用管道化请求的连接上，与先前某个请求在同一次套接字刷写中一并发送的 ZooKeeper 请求数。
 
 ### ZooKeeperCreate {#zookeepercreate}
 

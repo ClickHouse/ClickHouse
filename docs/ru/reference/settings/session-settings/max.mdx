@@ -103,6 +103,8 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
 
 Это же ограничение распространяется и на количество узлов, создаваемых при подстановке в запрос элементов `WITH` (общих табличных выражений и выражений с псевдонимами). Оно применяется везде, где выполняется подстановка элементов `WITH`, включая `SELECT`-запросы, `CREATE VIEW` и `CREATE MATERIALIZED VIEW`, `ATTACH` с полным определением, `ALTER TABLE ... MODIFY QUERY`, выражения мутаций в `ALTER TABLE ... UPDATE/DELETE` и в легковесном `UPDATE`, распределённые `INSERT ... SELECT`, а также распространение элементов `WITH` на все части `UNION`. При превышении ограничения запрос завершается с ошибкой `TOO_BIG_AST`.
 
+Это же ограничение распространяется и на количество узлов, копируемых при замене вызовов пользовательских SQL-функций их телами. Такая замена выполняется в запросах, сохраняющих выражение, например в `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` и `DELETE`. Учитываются узлы самого запроса и каждая копия тела или аргумента, в том числе копии, которые отбрасываются при последующей замене.
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />

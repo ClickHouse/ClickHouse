@@ -72,6 +72,8 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 拒绝不依赖表中任何列的 TTL 表达式。这在大多数情况下都表明是用户误用。
 
+自 26.12 版本起，还会拒绝其中某个组成部分与已存储列同名的 TTL，例如存在名为 `a = b` 的列时使用 `DELETE WHERE a = b`。此类 TTL 会用该列替换这一组成部分，或者反之。
+
 ## allow_suspicious_types_in_group_by {#allow_suspicious_types_in_group_by}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

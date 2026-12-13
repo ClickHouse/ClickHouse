@@ -1924,18 +1924,38 @@ Les définitions existantes et les requêtes `ATTACH` conservent leur sémantiqu
 
 <SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Nouveau paramètre"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "nouveau paramètre"}]}]} />
 
-Détermine ce qu&#39;une vue `SQL SECURITY DEFINER` ou `NONE`, qui masque des lignes à l&#39;utilisateur qui la lit, reprend de la requête de cet utilisateur.
+Contrôle la manière dont ClickHouse lit une vue `SQL SECURITY DEFINER` ou `SQL SECURITY NONE` qui masque des lignes à l&#39;utilisateur qui l&#39;interroge.
+
+Disponible depuis les versions 26.10.26, 26.11.14 et 26.12.
 
 Valeurs possibles :
 
-* `opaque` — Rien. La vue est lue en entier, puis les conditions de la requête sont appliquées à son ensemble de résultats.
-* `key_lookup` — Les conditions de la forme `column = constant` et `column IN (constants)`, si `column` est une colonne de la clé primaire ou de la clé de partition de la table `MergeTree` lue par la vue. Ces conditions sont appliquées à l&#39;intérieur de la vue.
+* `opaque` : ClickHouse lit l&#39;intégralité de la vue, puis applique les conditions de votre requête au résultat.
+* `key_lookup` : ClickHouse applique en amont, dans la vue, les conditions de la forme `column = constant` ou `column IN (constants)`, si `column` fait partie de la clé primaire ou de la clé de partition de la table `MergeTree` sous-jacente.
 
-`key_lookup` sacrifie l&#39;isolation au profit des performances. À partir de la quantité de données lue par une requête, l&#39;utilisateur peut déduire si les lignes masquées par la vue contiennent une valeur donnée d&#39;une colonne de clé. N&#39;utilisez pas cette valeur si les valeurs des colonnes de clé sont confidentielles.
+Avec `opaque`, `max_rows_to_read` et `max_bytes_to_read` comptabilisent tout ce que lit la vue. Les expressions de la vue sont également calculées pour les lignes que votre requête exclurait, si bien qu&#39;un `CAST` de `NULL` vers un type non `Nullable` peut échouer.
 
-La valeur définie par l&#39;utilisateur qui lit la vue est ignorée. Le paramètre n&#39;est pris en compte que dans les paramètres du créateur (definer) de la vue, ou dans le profil par défaut pour une vue `SQL SECURITY NONE`.
+`key_lookup` ne fonctionne qu&#39;avec les vues qui lisent une seule table `MergeTree` et se contentent de filtrer des lignes ou de calculer des colonnes, par exemple avec `WHERE`, `FINAL` ou `CAST`. Il ne fonctionne pas avec `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, `LIMIT BY`, `ARRAY JOIN`, `JOIN`, `UNION` ni avec les fonctions de fenêtrage. Seules les conditions combinées avec `AND` sont appliquées en amont : utilisez `k IN (1, 2)` plutôt que `k = 1 OR k = 2`. Les conditions de plage telles que `key > constant` ne sont pas appliquées en amont.
+
+<Warning>
+  `key_lookup` sacrifie l&#39;isolation au profit de la performance. En comparant la quantité de données lues par ses requêtes, un utilisateur peut déterminer si des lignes masquées contiennent une valeur de clé donnée. Ne l&#39;utilisez pas si vos valeurs de clé sont confidentielles.
+</Warning>
+
+Définissez ce paramètre dans les paramètres du définisseur. Pour une vue `SQL SECURITY NONE`, définissez-le dans le profil par défaut ou, si le paramètre du serveur `system_profile` est défini, dans le profil qu&#39;il désigne. La valeur définie par l&#39;utilisateur qui lit la vue est ignorée.
+
+### Quelles vues masquent des lignes {#which-views-hide-rows}
+
+Depuis la version 26.10, ClickHouse considère que toute vue ordinaire `DEFINER` ou `NONE` masque des lignes, sauf si elle :
+
+* sélectionne uniquement des colonnes stockées d&#39;une seule table `MergeTree` par leur nom simple (`k`, et non `t.k`), ou avec un simple `*` ou `t.*` si la table ne comporte aucune colonne `ALIAS`,
+* ne comporte aucune autre clause, telle que `WHERE`, `FINAL`, `SAMPLE`, `GROUP BY` ou `LIMIT`, ni aucune colonne calculée, et
+* n&#39;est soumise à aucune politique de ligne définie par le définisseur sur la table ou par le lecteur sur la vue.
+
+Depuis la version 26.10.5, une vue `DEFINER` n&#39;est pas non plus considérée comme masquant des lignes lorsque le définisseur l&#39;interroge directement, avec exactement ses rôles par défaut, dans une requête initiale (et non dans une requête envoyée par un autre serveur), en l&#39;absence de politique de ligne sur la vue et de limite `GRANTS` liée à la méthode d&#39;authentification.
+
+Les vues `SQL SECURITY INVOKER` ne sont jamais interprétées de cette manière, mais le lecteur doit disposer du privilège `SELECT` sur les tables sous-jacentes.
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

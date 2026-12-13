@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Mintlify's production renderer evaluates the exported component without
-  // preserving module-scope bindings. Lazy state keeps the generated data in
-  // that evaluation scope while constructing it only once per mount.
+  // يُقيّم مُصيِّر بيئة الإنتاج في Mintlify المكوّنَ المُصدَّر دون
+  // الإبقاء على الارتباطات المعرّفة على مستوى الوحدة. لذا تُبقي الحالة الكسولة (lazy state) البيانات المُولَّدة ضمن
+  // نطاق التقييم هذا، مع إنشائها مرة واحدة فقط عند كل تركيب (mount).
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -32,9 +32,8 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "ai_function_*",
-      count: 13,
+      count: 12,
       settings: [
-        { name: "ai_function_allow_insecure_endpoint", path: "/ai-function#ai_function_allow_insecure_endpoint", default: "0" },
         { name: "ai_function_embedding_default_credentials", path: "/ai-function#ai_function_embedding_default_credentials", default: '""' },
         { name: "ai_function_embedding_max_batch_size", path: "/ai-function#ai_function_embedding_max_batch_size", default: "100" },
         { name: "ai_function_max_api_calls_per_query", path: "/ai-function#ai_function_max_api_calls_per_query", default: "0" },
@@ -124,9 +123,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "allow_experimental_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "allow_experimental_analyzer", path: "/allow-experimental#allow_experimental_analyzer", default: "1" },
+        { name: "allow_experimental_gpu_aggregation", path: "/allow-experimental#allow_experimental_gpu_aggregation", default: "0" },
         { name: "allow_experimental_hash_functions", path: "/allow-experimental#allow_experimental_hash_functions", default: "0" },
         { name: "allow_experimental_iceberg_compaction", path: "/allow-experimental#allow_experimental_iceberg_compaction", default: "0" },
         { name: "allow_experimental_nlp_functions", path: "/allow-experimental#allow_experimental_nlp_functions", default: "0" },
@@ -766,16 +766,6 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       children: []
     },
     {
-      label: "dynamic_disk_*",
-      count: 3,
-      settings: [
-        { name: "dynamic_disk_allow_from_env", path: "/dynamic-disk#dynamic_disk_allow_from_env", default: "0" },
-        { name: "dynamic_disk_allow_from_zk", path: "/dynamic-disk#dynamic_disk_allow_from_zk", default: "0" },
-        { name: "dynamic_disk_allow_include", path: "/dynamic-disk#dynamic_disk_allow_include", default: "0" }
-      ],
-      children: []
-    },
-    {
       label: "empty_result_*",
       count: 2,
       settings: [
@@ -1091,6 +1081,16 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       children: []
     },
     {
+      label: "gpu_aggregation_*",
+      count: 3,
+      settings: [
+        { name: "gpu_aggregation_batch_bytes", path: "/gpu-aggregation#gpu_aggregation_batch_bytes", default: "268435456" },
+        { name: "gpu_aggregation_hash_table", path: "/gpu-aggregation#gpu_aggregation_hash_table", default: "1" },
+        { name: "gpu_aggregation_readers", path: "/gpu-aggregation#gpu_aggregation_readers", default: "0" }
+      ],
+      children: []
+    },
+    {
       label: "grace_hash_*",
       count: 2,
       settings: [
@@ -1101,13 +1101,14 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "group_by_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "group_by_overflow_mode", path: "/group-by#group_by_overflow_mode", default: "throw" },
         { name: "group_by_top_k_optimization_observation_rows", path: "/group-by#group_by_top_k_optimization_observation_rows", default: "65536" },
         { name: "group_by_top_k_optimization_shared_boundary", path: "/group-by#group_by_top_k_optimization_shared_boundary", default: "1" },
         { name: "group_by_two_level_threshold", path: "/group-by#group_by_two_level_threshold", default: "100000" },
         { name: "group_by_two_level_threshold_bytes", path: "/group-by#group_by_two_level_threshold_bytes", default: "50000000" },
+        { name: "group_by_unwrap_nested_tuples", path: "/group-by#group_by_unwrap_nested_tuples", default: "1" },
         { name: "group_by_use_nulls", path: "/group-by#group_by_use_nulls", default: "0" }
       ],
       children: []
@@ -2358,7 +2359,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "parallel_replicas_mark_segment_size", path: "/parallel-replicas#parallel_replicas_mark_segment_size", default: "0" },
         { name: "parallel_replicas_min_number_of_rows_per_replica", path: "/parallel-replicas#parallel_replicas_min_number_of_rows_per_replica", default: "0" },
         { name: "parallel_replicas_mode", path: "/parallel-replicas#parallel_replicas_mode", default: "read_tasks" },
-        { name: "parallel_replicas_plan_based", path: "/parallel-replicas#parallel_replicas_plan_based", default: "0" },
+        { name: "parallel_replicas_plan_based", path: "/parallel-replicas#parallel_replicas_plan_based", default: "1" },
         { name: "parallel_replicas_prefer_local_join", path: "/parallel-replicas#parallel_replicas_prefer_local_join", default: "1" },
         { name: "parallel_replicas_prefer_local_replica", path: "/parallel-replicas#parallel_replicas_prefer_local_replica", default: "1" },
         { name: "parallel_replicas_support_projection", path: "/parallel-replicas#parallel_replicas_support_projection", default: "1" }
@@ -2782,15 +2783,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       ],
       children: []
     },
-    {
-      label: "serialize_*",
-      count: 2,
-      settings: [
-        { name: "serialize_query_plan", path: "/serialize#serialize_query_plan", default: "0" },
-        { name: "serialize_string_in_memory_with_zero_byte", path: "/serialize#serialize_string_in_memory_with_zero_byte", default: "1" }
-      ],
-      children: []
-    },
+    { label: "serialize_*", count: 1, settings: [{ name: "serialize_query_plan", path: "/serialize#serialize_query_plan", default: "0" }], children: [] },
     {
       label: "shared_merge_*",
       count: 4,
@@ -3010,7 +3003,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "use_concurrency_control_for_indexes", path: "/use#use_concurrency_control_for_indexes", default: "1" },
         { name: "use_concurrency_control_for_max_threads", path: "/use#use_concurrency_control_for_max_threads", default: "1" },
         { name: "use_constant_folding_in_index_analysis", path: "/use#use_constant_folding_in_index_analysis", default: "0" },
-        { name: "use_datalake_metadata_statistics", path: "/use#use_datalake_metadata_statistics", default: "0" },
+        { name: "use_datalake_metadata_statistics", path: "/use#use_datalake_metadata_statistics", default: "1" },
         { name: "use_hash_table_stats_for_join_reordering", path: "/use#use_hash_table_stats_for_join_reordering", default: "1" },
         { name: "use_hedged_requests", path: "/use#use_hedged_requests", default: "1" },
         { name: "use_hive_partitioning", path: "/use#use_hive_partitioning", default: "1" },
@@ -3040,7 +3033,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "use_iceberg_manifest_list_partition_pruning", path: "/use-iceberg#use_iceberg_manifest_list_partition_pruning", default: "1" },
         { name: "use_iceberg_metadata_files_cache", path: "/use-iceberg#use_iceberg_metadata_files_cache", default: "1" },
         { name: "use_iceberg_partition_pruning", path: "/use-iceberg#use_iceberg_partition_pruning", default: "1" },
-        { name: "use_iceberg_table_statistics_ndv", path: "/use-iceberg#use_iceberg_table_statistics_ndv", default: "0" }
+        { name: "use_iceberg_table_statistics_ndv", path: "/use-iceberg#use_iceberg_table_statistics_ndv", default: "1" }
       ],
       children: []
     },

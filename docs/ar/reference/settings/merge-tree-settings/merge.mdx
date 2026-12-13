@@ -65,6 +65,17 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 اضبطه على `0` لتعطيل هذا السلوك واختيار عمليات الدمج بالاعتماد على `max_parts_to_merge_at_once` وحده.
 
+## merge_text_indexes_and_projections_on_delete_only_merges {#merge_text_indexes_and_projections_on_delete_only_merges}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لدمج الفهارس النصية والإسقاطات باستخدام column `_part_offset` بدلاً من إعادة بنائها في عمليات الدمج التي يقتصر أثرها على حذف الصفوف"}]}]} />
+
+عند تفعيل هذا الإعداد، فإن عمليات الدمج التي يقتصر أثرها على حذف صفوف المصدر (مثل عمليات الدمج في `ReplacingMergeTree` و`CollapsingMergeTree`،
+وعمليات الدمج التي تطبّق عمليات الحذف الخفيفة أو `TTL ... DELETE`) تدمج الفهارس النصية والإسقاطات باستخدام column `_part_offset`
+بدلاً من إعادة بنائها لجزء البيانات الناتج. ومع ذلك، يُعاد بناء الفهرس النصي لـ column لجزء البيانات الناتج
+إذا لم يُبقِ الدمج الرأسي إلا على عُشر صفوف المصدر أو أقل.
+
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

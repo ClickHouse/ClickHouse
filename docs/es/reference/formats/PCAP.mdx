@@ -34,7 +34,7 @@ de archivos de captura; la captura en vivo no es compatible.
   archivo `pcapng` puede tener varias secciones y varias interfaces, cada una con su
   propio tipo de enlace, longitud de instantánea y resolución de marca de tiempo, por lo que también se puede leer una captura de
   varias interfaces a la vez (por ejemplo, una generada por `dumpcap -i eth0 -i
-  lo`), y cada paquete se disecciona según el tipo de enlace
+    lo`), y cada paquete se disecciona según el tipo de enlace
   de su interfaz. Los demás bloques, como los de resolución de nombres o
   las estadísticas de interfaz, se omiten. Un Simple Packet Block no tiene marca de tiempo, por lo que
   el `timestamp` de su paquete es la época Unix.
@@ -77,12 +77,15 @@ de archivos de captura; la captura en vivo no es compatible.
 </Note>
 
 <Note>
-  Cuando el encabezado radiotap de una trama IEEE 802.11 tiene activado el indicador de relleno de datos
+  Cuando el encabezado radiotap de una trama IEEE 802.11 tiene el indicador de relleno de datos
   (`0x20`), el encabezado 802.11 se rellena hasta un múltiplo de cuatro bytes. El relleno
-  se omite y el paquete se decodifica a partir de ahí. Cuando el encabezado radiotap tiene
-  el indicador de secuencia de comprobación de trama al final de la trama (`0x10`), esos cuatro
+  se omite y el paquete se decodifica a partir de ese punto. Cuando el encabezado radiotap tiene
+  el indicador de una secuencia de comprobación de trama al final de la trama (`0x10`), sus cuatro
   bytes no forman parte de ninguna capa, y una trama que no superó la comprobación (`0x40`)
-  no se disecciona más allá del encabezado radiotap.
+  no se disecciona más allá del encabezado radiotap. Si la longitud de instantánea ha truncado la
+  secuencia de comprobación de trama, solo se eliminan los bytes de esta que se capturaron.
+  Los datos de un fragmento 802.11 distinto del primero no se diseccionan,
+  porque los fragmentos no se reensamblan.
 </Note>
 
 <Note>

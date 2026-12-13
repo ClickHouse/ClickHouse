@@ -62,6 +62,17 @@ parts 包含多少数据无关。该值用于降低 `max_parts_to_merge_at_once`
 
 设置为 `0` 可禁用此估算，仅依据 `max_parts_to_merge_at_once` 选择合并。
 
+## merge_text_indexes_and_projections_on_delete_only_merges {#merge_text_indexes_and_projections_on_delete_only_merges}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置：在只可能删除行的合并中，借助 `_part_offset` 列合并文本索引和投影，而不是重建它们"}]}]} />
+
+启用后，对于只可能删除源行的合并 (例如 `ReplacingMergeTree` 和 `CollapsingMergeTree` 中的合并，
+以及应用轻量级删除或 `TTL ... DELETE` 的合并) ，会借助 `_part_offset` 列合并文本索引和投影，
+而不是为合并生成的分片重建它们。但如果垂直合并最多只保留十分之一的源行，
+则仍会为合并生成的分片构建列的文本索引。
+
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

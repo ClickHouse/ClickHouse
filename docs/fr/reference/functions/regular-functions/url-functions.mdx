@@ -433,11 +433,11 @@ Renvoie la partie du domaine qui inclut les sous-domaines de premier niveau jusq
 **Analyse RFC 3986 avec conservation de www et liste de TLD personnalisée**
 
 ```sql title=Query
-SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('https://www.subdomain.example.custom', 'public_suffix_list')
+SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('http://user:password@www.foo:8080/path', 'public_suffix_list')
 ```
 
 ```response title=Response
-example.custom
+www.foo
 ```
 
 ## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainRFC}

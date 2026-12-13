@@ -301,7 +301,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_*",
-      count: 7,
+      count: 9,
       settings: [
         { name: "distributed_ddl.cleanup_delay_period", path: "/distributed#distributed_ddl.cleanup_delay_period", default: "60" },
         { name: "distributed_ddl.max_tasks_in_queue", path: "/distributed#distributed_ddl.max_tasks_in_queue", default: "1000" },
@@ -309,7 +309,9 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "distributed_ddl.pool_size", path: "/distributed#distributed_ddl.pool_size", default: "1" },
         { name: "distributed_ddl.profile", path: "/distributed#distributed_ddl.profile", default: '""' },
         { name: "distributed_ddl.replicas_path", path: "/distributed#distributed_ddl.replicas_path", default: "/clickhouse/task_queue/replicas/" },
-        { name: "distributed_ddl.task_max_lifetime", path: "/distributed#distributed_ddl.task_max_lifetime", default: "604800" }
+        { name: "distributed_ddl.task_max_lifetime", path: "/distributed#distributed_ddl.task_max_lifetime", default: "604800" },
+        { name: "distributed_query_temporary_files_remover_max_pending_files", path: "/distributed#distributed_query_temporary_files_remover_max_pending_files", default: "100000" },
+        { name: "distributed_query_temporary_files_remover_threads", path: "/distributed#distributed_query_temporary_files_remover_threads", default: "2" }
       ],
       children: []
     },
@@ -1068,12 +1070,13 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "query_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "query_cache", path: "/query#query_cache" },
         { name: "query_log", path: "/query#query_log" },
         { name: "query_masking_rules", path: "/query#query_masking_rules" },
         { name: "query_metric_log", path: "/query#query_metric_log" },
+        { name: "query_slot_admission_uses_priority", path: "/query#query_slot_admission_uses_priority", default: "1" },
         { name: "query_thread_log", path: "/query#query_thread_log" },
         { name: "query_views_log", path: "/query#query_views_log" }
       ],

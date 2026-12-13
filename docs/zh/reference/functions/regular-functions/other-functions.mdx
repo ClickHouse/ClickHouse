@@ -4634,31 +4634,33 @@ obfuscateQuery(query[, tag])
 **基本用法**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
+SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
 ```
 
 ```response title=Response
-SELECT fruit, number FROM table WHERE number > 12
+SELECT verification, demur FROM riding WHERE demur > 27
 ```
 
 **使用标签防止公共子表达式消除**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
+SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
 ```
 
 ```response title=Response
-SELECT a FROM b, SELECT c FROM d
+SELECT woodland FROM privilege	SELECT phrase FROM offense
 ```
 
 **不同的行会产生不同的结果**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
+SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
 ```
 
 ```response title=Response
-SELECT 1	SELECT 1
+SELECT carrier FROM repair
+SELECT indigence FROM fav
+SELECT act FROM online
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4704,27 +4706,27 @@ obfuscateQueryWithSeed(query, seed)
 **使用整数种子进行确定性混淆**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
 ```
 
 ```response title=Response
-SELECT name FROM users
+SELECT basin, diction FROM squeegee WHERE diction > 25
 ```
 
 **使用字符串种子进行确定性混淆**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
 ```
 
 ```response title=Response
-SELECT id, value FROM data
+SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
 ```
 
 **相同的种子会产生相同的结果**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
+SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
 ```
 
 ```response title=Response
@@ -6844,6 +6846,64 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
+
+## windowEnd {#windowEnd}
+
+引入版本：v26.12.0
+
+返回 stream 中当前行所在窗口的结束位置。该结束位置本身不属于该窗口。
+
+使用 `STREAM ... WATERMARK ... TUMBLE` 或 `STREAM ... WATERMARK ... HOP` 读取 stream 时，该 stream 才具有窗口。
+只有窗口聚合返回的行才具有窗口。对于其他行，该函数会抛出异常。
+
+<Note>
+  此函数具有非确定性：使用相同参数调用时，可能返回不同的结果。
+</Note>
+
+**语法**
+
+```sql
+windowEnd()
+```
+
+**参数**
+
+* 无。
+
+**返回值**
+
+返回当前行所在窗口的结束时间，类型与 `WATERMARK FOR` 列的类型相同。[`Date`](/zh/reference/data-types/date)、[`Date32`](/zh/reference/data-types/date32)、[`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64)
+
+**示例**
+
+## windowStart {#windowStart}
+
+引入版本：v26.12.0
+
+返回 stream 中当前行所属窗口的起始时间。起始时间包含在该窗口内。
+
+使用 `STREAM ... WATERMARK ... TUMBLE` 或 `STREAM ... WATERMARK ... HOP` 读取 stream 时，stream 才具有窗口。
+只有窗口聚合返回的行才具有窗口。对于其他行，该函数会抛出异常。
+
+<Note>
+  此函数具有非确定性：对于相同参数，它可能返回不同的结果。
+</Note>
+
+**语法**
+
+```sql
+windowStart()
+```
+
+**参数**
+
+* 无。
+
+**返回值**
+
+返回当前行所在窗口的起始时间，其类型与 `WATERMARK FOR` 列的类型相同。[`Date`](/zh/reference/data-types/date)、[`Date32`](/zh/reference/data-types/date32)、[`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64)
+
+**示例**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

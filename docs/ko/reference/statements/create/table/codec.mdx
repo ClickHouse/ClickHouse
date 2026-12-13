@@ -412,11 +412,14 @@ ENGINE = MergeTree()
 `Array(Int8)` 및 `Array(UInt8)` 컬럼에서는 `int8` 메서드와, `int8` 포맷을 사용하는 `prefix` 메서드가 지원되지 않습니다.
 
 이 코덱은 `CREATE TABLE`에서만 설정할 수 있으며, `ADD COLUMN ... CODEC(Quantized(...))`를 포함해 `ALTER TABLE`을 통해 추가, 제거 또는 변경할 수 없습니다.
+`MergeTree` 계열 테이블만 양자화 코드를 저장합니다.
+버전 26.12부터는 `Memory`, `StripeLog`, `File` 등 데이터를 저장하는 다른 테이블 엔진에서 이 코덱을 사용할 수 없습니다.
+`Log`, `TinyLog`, `Buffer`에서는 버전 26.11부터 이 코덱을 사용할 수 없습니다.
 암호화 코덱인 `AES_128_GCM_SIV`를 포함해 다른 어떤 코덱과도 함께 사용할 수 없습니다.
 자세한 내용은 [양자화 코덱을 사용한 벡터 검색](/ko/reference/engines/table-engines/mergetree-family/annindexes#vector-search-with-quantized-codecs)을 참조하십시오.
 
 <Note>
-  이 코덱은 실험적 기능이며, 사용하려면 `SET enable_quantized_codec = 1`이 필요합니다.
+  이 코덱은 Experimental 기능이며, 사용하려면 `SET enable_quantized_codec = 1`이 필요합니다.
 </Note>
 
 ```sql

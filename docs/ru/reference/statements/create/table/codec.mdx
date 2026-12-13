@@ -412,6 +412,9 @@ ENGINE = MergeTree()
 Для столбцов `Array(Int8)` и `Array(UInt8)` метод `int8` и метод `prefix` с форматом `int8` не поддерживаются.
 
 Кодек можно задать только в `CREATE TABLE`; его нельзя добавить, удалить или изменить с помощью `ALTER TABLE`, в том числе через `ADD COLUMN ... CODEC(Quantized(...))`.
+Коды хранятся только в таблицах семейства `MergeTree`.
+Начиная с версии 26.12 другие движки таблиц, хранящие данные, например `Memory`, `StripeLog` или `File`, не принимают этот кодек.
+`Log`, `TinyLog` и `Buffer` не принимают его начиная с версии 26.11.
 Его нельзя объединять в цепочку с другим кодеком, даже с кодеком шифрования, например `AES_128_GCM_SIV`.
 Подробнее см. в разделе [Векторный поиск с квантованными кодеками](/ru/reference/engines/table-engines/mergetree-family/annindexes#vector-search-with-quantized-codecs).
 

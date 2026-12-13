@@ -43,9 +43,11 @@ Posibles valores:
 
 El número máximo de resultados de consulta que el usuario actual puede almacenar en la [caché de consultas](/es/concepts/features/performance/caches/query-cache) en memoria. 0 significa que no hay límite.
 
+Si un nuevo resultado de consulta superara el límite, se desalojan de la caché de consultas primero los resultados desactualizados del usuario y, después, los utilizados menos recientemente.
+
 Este límite no se aplica a la caché de consultas en disco (configuración `query_cache_on_disk_cache_name`), cuyas entradas están limitadas, en su lugar, por el tamaño de la caché del sistema de archivos subyacente.
 
-Posibles valores:
+Valores posibles:
 
 * Entero positivo &gt;= 0.
 
@@ -54,6 +56,8 @@ Posibles valores:
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 La cantidad máxima de memoria (en bytes) que el usuario actual puede asignar a la [caché de consultas](/es/concepts/features/performance/caches/query-cache) en memoria. 0 significa que no hay límite.
+
+Si un nuevo resultado de la consulta superara el límite, se desalojan de la caché de consultas primero los resultados de la consulta desactualizados del usuario y, a continuación, los usados menos recientemente. Un resultado de la consulta que supere el límite no se almacena en caché.
 
 Este límite no se aplica a la caché de consultas en disco (configuración `query_cache_on_disk_cache_name`), cuyas entradas están limitadas por el tamaño de la caché del sistema de archivos subyacente.
 

@@ -2083,10 +2083,11 @@ SELECT reinterpretAsDateTime(65), reinterpretAsDateTime('A')
 
 ## reinterpretAsFixedString {#reinterpretAsFixedString}
 
-Introduit dans : v1.1.0
+Introduit dans : v1.1.0
 
 Réinterprète la valeur d’entrée comme une chaîne de longueur fixe (en supposant l’ordre little endian).
-Les octets nuls en fin de chaîne sont ignorés. Par exemple, pour la valeur UInt32 255, la fonction renvoie une chaîne contenant un seul caractère.
+Le résultat comporte autant d’octets que le type de la valeur d’entrée, et les octets nuls en fin de chaîne sont conservés. Par exemple, pour la valeur `UInt32` 255, la fonction renvoie une `FixedString(4)` contenant les octets `FF 00 00 00`.
+Utilisez [`reinterpretAsString`](#reinterpretAsString) pour obtenir une chaîne sans les octets nuls de fin.
 
 **Syntaxe**
 

@@ -72,6 +72,8 @@ MergeTree で問題のある `PRIMARY KEY`/`ORDER BY` (つまり SimpleAggregate
 
 テーブルのいずれのカラムにも依存しない有効期限 (TTL) 式を拒否します。多くの場合、これはユーザーの誤りを示します。
 
+バージョン 26.12 以降では、保存されるカラムと同じ名前の部分を含む TTL も拒否します。たとえば、`a = b` という名前のカラムが存在する場合の `DELETE WHERE a = b` がこれに該当します。このような TTL では、その部分の代わりにカラムが使用されるか、あるいはその逆になります。
+
 ## allow_suspicious_types_in_group_by {#allow_suspicious_types_in_group_by}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

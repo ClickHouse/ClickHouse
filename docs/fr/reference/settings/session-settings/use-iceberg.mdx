@@ -44,9 +44,9 @@ Utiliser l’élagage des partitions pour les tables Iceberg
 
 ## use_iceberg_table_statistics_ndv {#use_iceberg_table_statistics_ndv}
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nouveau paramètre permettant de récupérer le nombre de valeurs distinctes des colonnes Iceberg à partir des statistiques de table de `metadata.json` pour le réordonnancement des JOIN."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Activé par défaut."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Nouveau paramètre permettant de récupérer le nombre de valeurs distinctes des colonnes Iceberg à partir des statistiques de table de `metadata.json` pour le réordonnancement des JOIN."}]}]} />
 
 Lorsque [`use_datalake_metadata_statistics`](/fr/reference/settings/session-settings/use#use_datalake_metadata_statistics) est activé, le nombre de valeurs distinctes d&#39;une colonne Iceberg que les fichiers manifeste ne fournissent pas est récupéré à partir des statistiques de table de `metadata.json` : il s&#39;agit de la propriété `ndv` d&#39;un blob `apache-datasketches-theta-v1` portant uniquement sur cette colonne, tel qu&#39;écrit par `compute_table_stats` de Spark ou par `ANALYZE` de Trino. Seuls les blobs calculés à partir du snapshot lu sont utilisés. Ces valeurs servent uniquement au réordonnancement des JOIN et à l&#39;estimation des conditions, et ne modifient jamais le résultat des requêtes.
 

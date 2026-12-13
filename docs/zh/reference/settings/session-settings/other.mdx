@@ -1898,16 +1898,36 @@ TCPHandler 收到查询后休眠的时长
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "新增设置"}]}]} />
 
-对于会向读取它的用户隐藏部分行的 `SQL SECURITY DEFINER` 或 `NONE` 视图，此设置决定该视图会从该用户的查询中获取哪些内容。
+控制 ClickHouse 如何读取会对查询用户隐藏部分行的 `SQL SECURITY DEFINER` 或 `SQL SECURITY NONE` 视图。
+
+自 26.10.26、26.11.14 和 26.12 起可用。
 
 可选值：
 
-* `opaque` — 不获取任何内容。视图会被完整读取，然后再将查询中的条件应用于其结果。
-* `key_lookup` — 获取 `column = constant` 和 `column IN (constants)` 形式的条件，前提是 `column` 是该视图所读取的 `MergeTree` 表的主键列或分区键列。这些条件会在视图内部应用。
+* `opaque`：ClickHouse 先读取整个视图，再将查询中的条件应用于结果。
+* `key_lookup`：如果 `column` 属于底层 `MergeTree` 表的主键或分区键，ClickHouse 会将形如 `column = constant` 或 `column IN (constants)` 的条件下推到视图中。
 
-`key_lookup` 以牺牲隔离性为代价换取性能。用户可以根据查询读取的数据量，推断出视图所隐藏的行中是否包含某个键列的特定值。如果键列的值属于机密信息，请勿使用该选项。
+使用 `opaque` 时，`max_rows_to_read` 和 `max_bytes_to_read` 会统计视图读取的全部数据。视图中的表达式也会对查询原本会过滤掉的行进行计算，因此将 `NULL` `CAST` 为非 `Nullable` 类型时可能会失败。
 
-读取视图的用户所设置的值会被忽略。此设置仅在视图定义者的设置中生效；对于 `SQL SECURITY NONE` 视图，则仅在默认配置文件中生效。
+`key_lookup` 仅适用于只读取单个 `MergeTree` 表、且只过滤行或计算列的视图，例如使用 `WHERE`、`FINAL` 或 `CAST` 的视图。它不适用于 `GROUP BY`、`DISTINCT`、`ORDER BY`、`LIMIT`、`LIMIT BY`、`ARRAY JOIN`、`JOIN`、`UNION` 或窗口函数。只有用 `AND` 连接的条件才会被下推。请使用 `k IN (1, 2)`，而不是 `k = 1 OR k = 2`。`key > constant` 这类范围条件不会被下推。
+
+<Warning>
+  `key_lookup` 以牺牲隔离性为代价换取性能。用户可以通过比较自己的查询所读取的数据量，推断隐藏行中是否包含某个特定键值。如果您的键值属于机密信息，请勿使用此设置。
+</Warning>
+
+请在 definer 的设置中配置此项。对于 `SQL SECURITY NONE` 视图，请在默认配置文件中设置；如果设置了 `system_profile` 服务器设置，则在其指定的 profile 中设置。读取器一方的设置值会被忽略。
+
+### 哪些视图会隐藏行 {#which-views-hide-rows}
+
+自 26.10 起，ClickHouse 会将所有普通的 `DEFINER` 或 `NONE` 视图视为会隐藏行，除非该视图同时满足以下条件：
+
+* 仅按普通名称 (`k`，而非 `t.k`) 选择单个 `MergeTree` 表中的已存储列；若该表没有 `ALIAS` 列，也可以使用单独的 `*` 或 `t.*`；
+* 不包含任何其他子句 (例如 `WHERE`、`FINAL`、`SAMPLE`、`GROUP BY` 或 `LIMIT`) ，也不包含计算列；
+* 表上没有来自 definer 的行策略，视图上也没有来自读取器的行策略。
+
+自 26.10.5 起，如果 definer 直接查询某个 `DEFINER` 视图，且满足以下条件，该视图同样不会被视为会隐藏行：恰好使用其默认角色，查询为初始查询 (而非从其他服务器发来的查询) ，视图上没有行策略，也没有基于身份验证方法的 `GRANTS` 限制。
+
+`SQL SECURITY INVOKER` 视图从不按这种方式处理，但读取器需要拥有底层表的 `SELECT` 权限。
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

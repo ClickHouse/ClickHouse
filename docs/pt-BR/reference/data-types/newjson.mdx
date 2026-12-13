@@ -215,10 +215,13 @@ SELECT json['a']['b'], json['c'], json['d'] FROM test;
 └────────────────────────────────────────────┴─────────────────────────┴─────────────────────────┘
 ```
 
-A sintaxe de colchetes também funciona para `Nullable(JSON)` e retorna o mesmo valor e tipo que a
-dot syntax equivalente, seguindo as mesmas regras de nulabilidade de `json.key`: um caminho que pode representar
-`NULL` (`Dynamic`, ou um typed path que pode ser encapsulado em `Nullable`) resulta em `NULL` para uma linha `NULL`,
-enquanto um typed path não nulo, como `Array` ou `Map`, mantém seu default value nesse caso.
+A sintaxe de colchetes `json['key']` retorna o valor da [subcoluna combinada](#reading-json-combined-sub-columns) `json.@key`,
+e não da subcoluna literal `json.key`.
+Por exemplo, para `{"a" : {"b" : 1}}`, `json['a']` retorna `{"b":1}`, enquanto `json.a` retorna `NULL`.
+
+A sintaxe de colchetes também funciona para `Nullable(JSON)`, com as mesmas regras de nulabilidade de `json.key`.
+Um caminho que pode representar `NULL` (`Dynamic`, ou um typed path que pode ser encapsulado em `Nullable`) resulta em `NULL` para uma linha `NULL`.
+Um typed path não nulo, como `Array` ou `Map`, mantém seu default value nesse caso.
 
 O acesso encadeado por colchetes é achatado em um único caminho JSON quando `optimize_functions_to_subcolumns`
 está habilitado, de modo que `json['a']['b']` lê o caminho `a.b` exatamente como `json.a.b` faz: uma linha em que `a` contém

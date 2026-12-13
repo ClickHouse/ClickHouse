@@ -214,9 +214,12 @@ SELECT json['a']['b'], json['c'], json['d'] FROM test;
 └────────────────────────────────────────────┴─────────────────────────┴─────────────────────────┘
 ```
 
-대괄호 구문은 `Nullable(JSON)`에도 동작하며, 동등한 점 표기법과 동일한 값과 유형을 반환하고
-`json.key`와 동일한 널 허용 규칙을 따릅니다. 즉, `NULL`을 표현할 수 있는 경로(`Dynamic`이거나
-`Nullable`로 감쌀 수 있는 유형이 지정된 경로)는 `NULL` 행에 대해 `NULL`을 반환하지만,
+대괄호 구문 `json['key']`는 리터럴(Literal) 서브컬럼 `json.key`가 아니라
+[combined 서브컬럼](#reading-json-combined-sub-columns) `json.@key`의 값을 반환합니다.
+예를 들어 `{"a" : {"b" : 1}}`에서 `json['a']`는 `{"b":1}`을 반환하지만, `json.a`는 `NULL`을 반환합니다.
+
+대괄호 구문은 `Nullable(JSON)`에도 동작하며, `json.key`와 동일한 널 허용 규칙을 따릅니다.
+`NULL`을 표현할 수 있는 경로(`Dynamic`이거나 `Nullable`로 감쌀 수 있는 유형이 지정된 경로)는 `NULL` 행에 대해 `NULL`을 반환합니다.
 `Array`나 `Map`처럼 널을 허용하지 않는 유형이 지정된 경로는 그 자리에 기본값을 유지합니다.
 
 `optimize_functions_to_subcolumns`가 활성화되어 있으면 연속된 대괄호 액세스는 단일 JSON 경로로

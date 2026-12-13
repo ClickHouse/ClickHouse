@@ -79,11 +79,14 @@ de fichiers de capture est prise en charge ; la capture en direct ne l&#39;est p
 
 <Note>
   Lorsque l&#39;en-tête radiotap d&#39;une trame IEEE 802.11 comporte l&#39;option de remplissage des données
-  (`0x20`), l&#39;en-tête 802.11 est complété jusqu&#39;à un multiple de quatre octets. Le remplissage
-  est ignoré, et le paquet est décodé à sa suite. Lorsque l&#39;en-tête radiotap comporte
-  l&#39;option signalant une séquence de contrôle de trame en fin de trame (`0x10`), ses quatre
-  octets n&#39;appartiennent à aucune couche, et une trame ayant échoué à la vérification (`0x40`)
-  n&#39;est pas disséquée au-delà de l&#39;en-tête radiotap.
+  (`0x20`), l&#39;en-tête 802.11 est complété jusqu&#39;à un multiple de quatre octets. Ce remplissage
+  est ignoré, et le paquet est décodé à partir de l&#39;octet qui le suit. Lorsque l&#39;en-tête radiotap comporte
+  l&#39;option signalant la présence d&#39;une séquence de contrôle de trame (FCS) en fin de trame (`0x10`), ses quatre
+  octets n&#39;appartiennent à aucune couche, et une trame dont la vérification a échoué (`0x40`)
+  n&#39;est pas disséquée au-delà de l&#39;en-tête radiotap. Si la longueur de snapshot a tronqué la
+  séquence de contrôle de trame, seuls les octets de celle-ci qui ont été capturés sont retirés.
+  Les données des fragments 802.11 autres que le premier ne sont pas disséquées,
+  car les fragments ne sont pas réassemblés.
 </Note>
 
 <Note>

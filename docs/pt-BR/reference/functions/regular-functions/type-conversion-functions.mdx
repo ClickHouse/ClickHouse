@@ -2086,8 +2086,9 @@ SELECT reinterpretAsDateTime(65), reinterpretAsDateTime('A')
 
 Introduzido em: v1.1.0
 
-Reinterpreta o valor de entrada como uma string de tamanho fixo (assumindo a ordem little endian).
-Os bytes nulos no final são ignorados; por exemplo, para o valor UInt32 255, a função retorna uma string com um único caractere.
+Reinterpreta o valor de entrada como uma String de Comprimento Fixo (assumindo a ordem little endian).
+O resultado tem tantos bytes quanto o tipo do valor de entrada, e os bytes nulos no final são mantidos; por exemplo, para o valor `UInt32` 255, a função retorna um `FixedString(4)` com os bytes `FF 00 00 00`.
+Use [`reinterpretAsString`](#reinterpretAsString) para obter uma string sem os bytes nulos no final.
 
 **Sintaxe**
 
@@ -2101,7 +2102,7 @@ reinterpretAsFixedString(x)
 
 **Valor retornado**
 
-String fixa que contém os bytes que representam `x`. [`FixedString`](/pt-BR/reference/data-types/fixedstring)
+String de Comprimento Fixo que contém os bytes que representam `x`. [`FixedString`](/pt-BR/reference/data-types/fixedstring)
 
 **Exemplos**
 

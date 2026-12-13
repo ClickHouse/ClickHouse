@@ -24,7 +24,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 * `type` ([String](/ru/reference/data-types/string)) — Тип узла планировщика.
 * `weight` ([Float64](/ru/reference/data-types/float)) — Вес узла, используемый родительским узлом типа `fair`.
 * `priority` ([Int64](/ru/reference/data-types/int-uint)) — Приоритет узла, используемый родительским узлом типа &#39;priority&#39; (меньшее значение означает более высокий приоритет).
-* `precedence` ([Int64](/ru/reference/data-types/int-uint)) — Старшинство узла, используемое родительскими узлами с разделением по пространству (память) для определения порядка допуска и вытеснения (меньшее значение означает более высокое старшинство).
+* `precedence` ([Int64](/ru/reference/data-types/int-uint)) — Старшинство узла, используемое родительскими узлами с разделением по пространству (резервирование памяти и слоты запросов) для определения порядка допуска и вытеснения (меньшее значение означает более высокое старшинство).
 * `is_active` ([Nullable(UInt8)](/ru/reference/data-types/nullable)) — Активен ли этот узел в данный момент: есть ли запросы ресурсов для извлечения из очереди и выполнены ли ограничения.
 * `active_children` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Количество дочерних узлов в активном состоянии.
 * `dequeued_requests` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Общее количество запросов ресурсов, извлечённых из очереди этого узла.
@@ -44,26 +44,26 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 * `inflight_requests` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов `inflight_limit`. Количество запросов ресурсов, извлечённых из очереди этого узла и находящихся в состоянии использования.
 * `inflight_cost` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов `inflight_limit`. Сумма стоимостей (например, в байтах) всех запросов ресурсов, извлечённых из очереди этого узла и находящихся в состоянии использования.
 * `max_requests` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов `inflight_limit`. Верхний предел inflight&#95;requests, при котором происходит нарушение ограничения.
-* `max_cost` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов `inflight_limit`. Верхний предел inflight&#95;cost, при превышении которого нарушается ограничение.
-* `max_speed` ([Nullable(Float64)](/ru/reference/data-types/nullable)) — Только для узлов `bandwidth_limit`. Верхний предел пропускной способности в токенах в секунду.
-* `max_burst` ([Nullable(Float64)](/ru/reference/data-types/nullable)) — Только для узлов `bandwidth_limit`. Верхний предел количества токенов, доступных в ограничителе token-bucket.
-* `throttling_us` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов `bandwidth_limit`. Общее количество микросекунд, в течение которых этот узел находился в состоянии ограничения скорости.
-* `tokens` ([Nullable(Float64)](/ru/reference/data-types/nullable)) — Только для узлов `bandwidth_limit`. Количество токенов, доступных в данный момент в ограничителе token-bucket.
-* `allocated` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Текущий объём ресурса, выделенный в этом узле.
-* `reclaimable` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Память, доступная для новых запросов на сброс данных на диск в этом узле. Для каждого выделения невыполненные запросы вычитаются из заявленного им объёма освобождаемой памяти, а результат перед суммированием ограничивается снизу нулём.
-* `reclaiming` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Память, запрошенная для сброса данных на диск, но ещё не завершённая в этом узле, включая запросы, выполнение которых ещё не началось. При завершении списывается запрошенный объём независимо от фактически освобождённого.
-* `allocations` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Текущее число активных выделений ресурса в этом узле.
-* `updates` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее число обновлений, переданных через этот узел.
-* `increases` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее число запросов на увеличение, одобренных этим узлом.
-* `decreases` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее число запросов на уменьшение, одобренных этим узлом.
-* `admits` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее число выделений, одобренных этим узлом.
-* `removes` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее число выделений, удалённых из этого узла.
-* `killers` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее число вытеснений, инициированных этим узлом в связи с запросами на увеличение.
-* `victims` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее число выделений, вытесненных из этого узла.
-* `spills` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее число запросов на сброс данных на диск, отправленных этим узлом из-за превышения его мягкого ограничения памяти.
-* `soft_limit` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов `allocation_limit`. Эффективное мягкое ограничение памяти, при превышении которого освобождаемым выделениям предлагается выполнить сброс данных на диск (меньшее из `max_memory_before_spill` и `max_memory_to_spill_ratio * max_memory`). Значения не ниже жёсткого лимита означают, что сброс данных на диск отключён.
-* `rejects` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов `allocation_queue`. Общее число выделений ресурса, отклонённых этим узлом.
-* `pending` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов `allocation_queue`. Текущее число ожидающих выделений ресурса в этом узле.
+* `max_cost` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Для узлов `inflight_limit` — верхний предел inflight&#95;cost, превышение которого приводит к нарушению ограничения. Для узлов `allocation_limit` — верхний предел для `allocated`.
+* `max_speed` ([Nullable(Float64)](/ru/reference/data-types/nullable)) — Только для узлов `bandwidth_limit` и `allocation_rate_limit`. Верхний предел скорости в токенах в секунду (в запросах в секунду для ресурса `QUERY`).
+* `max_burst` ([Nullable(Float64)](/ru/reference/data-types/nullable)) — Только для узлов `bandwidth_limit` и `allocation_rate_limit`. Верхний предел числа токенов, доступных в ограничителе пропускной способности типа token-bucket.
+* `throttling_us` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов `bandwidth_limit` и `allocation_rate_limit`. Общее количество микросекунд, в течение которых этот узел находился в состоянии ограничения.
+* `tokens` ([Nullable(Float64)](/ru/reference/data-types/nullable)) — Только для узлов `bandwidth_limit` и `allocation_rate_limit`. Количество токенов, доступных в данный момент в ограничителе пропускной способности типа token-bucket.
+* `allocated` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Текущий объём ресурса, выделенный в рамках этого узла.
+* `reclaimable` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Память, доступная для новых запросов на сброс данных на диск в рамках этого узла. Для каждого выделения памяти невыполненные запросы вычитаются из заявленного им объёма освобождаемой памяти, а результат перед суммированием ограничивается снизу нулём.
+* `reclaiming` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Память, запрошенная для сброса данных на диск, но ещё не учтённая как освобождённая в рамках этого узла, включая запросы, выполнение которых ещё не началось. При завершении запроса запрошенный объём списывается независимо от фактически освобождённого объёма.
+* `allocations` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Текущее количество активных выделений ресурса в рамках этого узла.
+* `updates` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее количество обновлений, прошедших через этот узел.
+* `increases` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее количество запросов на увеличение, одобренных этим узлом.
+* `decreases` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее количество запросов на уменьшение, одобренных этим узлом.
+* `admits` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее количество выделений, допущенных этим узлом.
+* `removes` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее количество выделений, удалённых из этого узла.
+* `killers` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее количество вытеснений, инициированных этим узлом из-за запросов на увеличение.
+* `victims` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее количество выделений, вытесненных из этого узла.
+* `spills` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов с разделением по пространству. Общее количество запросов на сброс данных на диск, отправленных этим узлом из-за превышения его мягкого ограничения памяти.
+* `soft_limit` ([Nullable(Int64)](/ru/reference/data-types/nullable)) — Только для узлов `allocation_limit`. Действующее мягкое ограничение памяти, при превышении которого освобождаемым выделениям предлагается выполнить сброс данных на диск (меньшее из значений `max_memory_before_spill` и `max_memory_to_spill_ratio * max_memory`). Если значение не ниже жёсткого лимита, сброс данных на диск отключён.
+* `rejects` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов `allocation_queue`. Общее количество выделений ресурса, отклонённых этим узлом.
+* `pending` ([Nullable(UInt64)](/ru/reference/data-types/nullable)) — Только для узлов `allocation_queue`. Текущее количество ожидающих выделений ресурса в этом узле.
 
 ## Примеры {#examples}
 

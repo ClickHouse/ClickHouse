@@ -104,6 +104,8 @@ Taille maximale de l&#39;arbre de syntaxe d&#39;une requête, en nombre de nœud
 
 Cette même limite s&#39;applique également au nombre de nœuds créés lors de la substitution des éléments `WITH` (expressions de table communes et expressions avec alias) dans la requête. Elle vaut partout où des éléments `WITH` sont substitués, notamment dans les requêtes `SELECT`, `CREATE VIEW` et `CREATE MATERIALIZED VIEW`, `ATTACH` avec une définition complète, `ALTER TABLE ... MODIFY QUERY`, les expressions de mutation dans `ALTER TABLE ... UPDATE/DELETE` et l&#39;`UPDATE` léger, les `INSERT ... SELECT` distribués, ainsi que lors de la propagation des éléments `WITH` à toutes les parties d&#39;une `UNION`. En cas de dépassement de la limite, la requête échoue avec l&#39;erreur `TOO_BIG_AST`.
 
+Cette même limite s&#39;applique également au nombre de nœuds copiés lorsque les appels de fonctions SQL définies par l&#39;utilisateur sont remplacés par le corps de ces fonctions. C&#39;est le cas dans les requêtes qui stockent une expression, telles que `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` et `DELETE`. Les nœuds de la requête ainsi que chaque copie d&#39;un corps ou d&#39;un argument sont comptabilisés, y compris les copies supprimées par un remplacement ultérieur.
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />

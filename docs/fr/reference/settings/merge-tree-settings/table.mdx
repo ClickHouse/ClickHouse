@@ -43,6 +43,9 @@ Toutes les opérations au premier plan susceptibles de modifier la table sont re
 (`ATTACH`/`MOVE`/`DROP`/`DROP DETACHED`/`FETCH`/`REPLACE PARTITION`, ainsi que `MOVE PARTITION ... TO TABLE` lorsque cette table est la cible). Les opérations
 qui ne modifient pas les données de la table, comme `FREEZE`/`UNFREEZE` et `FORGET PARTITION`, restent autorisées.
 
+Depuis la version 26.12, une restauration (`RESTORE`) de données dans la table est également rejetée. Seule une instruction `RESTORE` avec le paramètre
+`create_table = 'create'` est autorisée, car elle crée la table. Utilisez ce paramètre pour restaurer une sauvegarde d’une table en lecture seule.
+
 Les tâches en arrière-plan qui modifient les données de la table ne sont plus planifiées : les fusions régulières, les fusions liées au TTL (`DELETE`/`MOVE`/recompression), les fusions de recompression, les mutations en arrière-plan
 et les déplacements de parts en arrière-plan sont tous interrompus. Par conséquent, une table dotée d’un TTL ne supprime plus ni ne déplace ses données expirées tant que ce paramètre
 est activé. Le nettoyage s’arrête une fois l’itération en cours terminée. Le chargement asynchrone des parts obsolètes (inactives) effectué après le démarrage par une

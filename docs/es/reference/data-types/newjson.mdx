@@ -215,10 +215,13 @@ SELECT json['a']['b'], json['c'], json['d'] FROM test;
 └────────────────────────────────────────────┴─────────────────────────┴─────────────────────────┘
 ```
 
-La sintaxis de corchetes también funciona con `Nullable(JSON)` y devuelve el mismo valor y tipo que la
-sintaxis de puntos equivalente, siguiendo las mismas reglas de nulabilidad que `json.key`: una ruta que puede representar
-`NULL` (`Dynamic`, o una ruta tipada que puede envolverse en `Nullable`) devuelve `NULL` para una fila `NULL`,
-mientras que una ruta tipada no anulable como `Array` o `Map` conserva ahí su valor predeterminado.
+La sintaxis de corchetes `json['key']` devuelve el valor de la [subcolumna combinada](#reading-json-combined-sub-columns) `json.@key`,
+no el de la sub-column literal `json.key`.
+Por ejemplo, para `{"a" : {"b" : 1}}`, `json['a']` devuelve `{"b":1}`, mientras que `json.a` devuelve `NULL`.
+
+La sintaxis de corchetes también funciona con `Nullable(JSON)`, con las mismas reglas de nulabilidad que `json.key`.
+Una ruta que puede representar `NULL` (`Dynamic`, o una ruta tipada que puede envolverse en `Nullable`) devuelve `NULL` para una fila `NULL`.
+Una ruta tipada no anulable como `Array` o `Map` conserva ahí su valor predeterminado.
 
 El acceso encadenado con corchetes se aplana en una única ruta JSON cuando `optimize_functions_to_subcolumns`
 está habilitado, de modo que `json['a']['b']` lee la ruta `a.b` igual que lo hace `json.a.b`: una fila donde `a` contiene

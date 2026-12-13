@@ -1926,16 +1926,36 @@ Definições existentes e consultas `ATTACH` mantêm a semântica de divisão or
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Nova configuração"}]}]} />
 
-Define o que uma visão `SQL SECURITY DEFINER` ou `NONE` que oculta linhas do usuário que a lê aproveita da consulta desse usuário.
+Controla como o ClickHouse lê uma visão `SQL SECURITY DEFINER` ou `SQL SECURITY NONE` que oculta linhas do usuário que a consulta.
+
+Disponível a partir das versões 26.10.26, 26.11.14 e 26.12.
 
 Valores possíveis:
 
-* `opaque` — Nada. A visão é lida por completo, e as condições da consulta são aplicadas ao seu resultado.
-* `key_lookup` — As condições da forma `column = constant` e `column IN (constants)`, se `column` for uma coluna da chave primária ou da chave de particionamento da tabela `MergeTree` lida pela visão. Essas condições são aplicadas dentro da visão.
+* `opaque`: o ClickHouse lê a visão inteira e, em seguida, aplica as condições da sua consulta ao resultado.
+* `key_lookup`: o ClickHouse aplica antecipadamente na visão as condições da forma `column = constant` ou `column IN (constants)`, se `column` fizer parte da chave primária ou da chave de particionamento da tabela `MergeTree` subjacente.
 
-`key_lookup` sacrifica o isolamento em favor do desempenho. Pela quantidade de dados que uma consulta lê, o usuário pode descobrir se as linhas ocultas pela visão contêm um determinado valor de uma coluna-chave. Não use esse valor se os valores das colunas de chave forem confidenciais.
+Com `opaque`, `max_rows_to_read` e `max_bytes_to_read` contabilizam tudo o que a visão lê. As expressões da visão também são calculadas para linhas que a sua consulta descartaria, de modo que um `CAST` de `NULL` para um tipo não `Nullable` pode falhar.
 
-O valor definido pelo usuário que lê a visão é ignorado. A configuração só tem efeito nas configurações do definer da visão ou, no caso de uma visão `SQL SECURITY NONE`, no perfil padrão.
+`key_lookup` só funciona com visões que leem uma única tabela `MergeTree` e que apenas filtram linhas ou calculam colunas, por exemplo, com `WHERE`, `FINAL` ou `CAST`. Não funciona com `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, `LIMIT BY`, `ARRAY JOIN`, `JOIN`, `UNION` ou funções de janela. Somente condições combinadas com `AND` são aplicadas antecipadamente. Use `k IN (1, 2)` em vez de `k = 1 OR k = 2`. Condições de intervalo, como `key > constant`, não são aplicadas antecipadamente.
+
+<Warning>
+  `key_lookup` sacrifica o isolamento em favor do desempenho. Um usuário pode comparar a quantidade de dados lida por suas consultas para descobrir se as linhas ocultas contêm um determinado valor da chave. Não use esta opção se os valores das suas chaves forem confidenciais.
+</Warning>
+
+Defina esta configuração nas configurações do definidor. Para uma visão `SQL SECURITY NONE`, defina-a no perfil padrão ou, caso a configuração do servidor `system_profile` esteja definida, no perfil indicado por ela. O valor do leitor é ignorado.
+
+### Quais visões ocultam linhas {#which-views-hide-rows}
+
+A partir da versão 26.10, o ClickHouse considera que toda visão `DEFINER` ou `NONE` normal oculta linhas, a menos que ela:
+
+* selecione apenas colunas armazenadas de uma única tabela `MergeTree` pelo nome simples (`k`, não `t.k`), ou com um `*` ou `t.*` isolado, se a tabela não tiver colunas `ALIAS`,
+* não tenha nenhuma outra cláusula, como `WHERE`, `FINAL`, `SAMPLE`, `GROUP BY` ou `LIMIT`, nem colunas calculadas, e
+* não tenha nenhuma política de linha do definidor na tabela nem do leitor na visão.
+
+A partir da versão 26.10.5, uma visão `DEFINER` também deixa de ser considerada como uma visão que oculta linhas quando o definidor a consulta diretamente, exatamente com suas funções padrão, em uma consulta inicial (e não em uma enviada por outro servidor), sem política de linha na visão e sem limite de `GRANTS` no método de autenticação.
+
+Visões `SQL SECURITY INVOKER` nunca são tratadas dessa forma, mas o leitor precisa de `SELECT` nas tabelas subjacentes.
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

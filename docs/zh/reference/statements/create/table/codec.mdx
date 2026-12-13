@@ -412,6 +412,9 @@ ENGINE = MergeTree()
 对于 `Array(Int8)` 和 `Array(UInt8)` 列，不支持 `int8` 方法，也不支持格式为 `int8` 的 `prefix` 方法。
 
 该编解码器只能在 `CREATE TABLE` 中设置，不能通过 `ALTER TABLE` 添加、移除或更改，包括使用 `ADD COLUMN ... CODEC(Quantized(...))`。
+只有 `MergeTree` 家族的表会存储这些编码。
+自 26.12 版本起，其他会存储数据的表引擎 (如 `Memory`、`StripeLog` 或 `File`) 会拒绝使用该编解码器。
+`Log`、`TinyLog` 和 `Buffer` 则自 26.11 版本起即拒绝使用该编解码器。
 它不能与任何其他编解码器链式组合 (即使是 `AES_128_GCM_SIV` 等加密编解码器也不例外) 。
 有关更多信息，请参阅[使用量化编解码器进行向量搜索](/zh/reference/engines/table-engines/mergetree-family/annindexes#vector-search-with-quantized-codecs)。
 

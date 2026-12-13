@@ -214,7 +214,12 @@ SELECT json['a']['b'], json['c'], json['d'] FROM test;
 └────────────────────────────────────────────┴─────────────────────────┴─────────────────────────┘
 ```
 
-ブラケット構文は `Nullable(JSON)` でも使用でき、同等のドット構文と同じ値および型を返します。その際、`json.key` と同じ null 許容規則に従います。つまり、`NULL` を表現できるパス (`Dynamic`、または `Nullable` でラップできる型付きパス) は `NULL` 行に対して `NULL` を返し、一方で `Array` や `Map` のような null 非許容の型付きパスは、その行ではデフォルト値を保持します。
+角括弧構文 `json['key']` は、リテラルのサブカラム `json.key` ではなく、[結合サブカラム](#reading-json-combined-sub-columns) `json.@key` の値を返します。
+たとえば `{"a" : {"b" : 1}}` の場合、`json['a']` は `{"b":1}` を返しますが、`json.a` は `NULL` を返します。
+
+ブラケット構文は `Nullable(JSON)` でも使用でき、`json.key` と同じ null 許容規則に従います。
+`NULL` を表現できるパス (`Dynamic`、または `Nullable` でラップできる型付きパス) は `NULL` 行に対して `NULL` を返します。
+一方で `Array` や `Map` のような null 非許容の型付きパスは、その行ではデフォルト値を保持します。
 
 `optimize_functions_to_subcolumns` が有効な場合、連鎖したブラケットアクセスは単一の JSON パスへフラット化されるため、`json['a']['b']` は `json.a.b` と同様にパス `a.b` を読み取ります。`a` がオブジェクトではなくスカラーを保持している行には `a.b` が存在しないため、`NULL` が返されます。この最適化が行われない場合、外側のアクセスは代わりに `json['a']` の `Dynamic` 値に対して適用され、そのような行は `dynamic_throw_on_type_mismatch` 設定に従います。
 

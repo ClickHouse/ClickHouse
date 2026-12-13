@@ -2294,6 +2294,22 @@ Número de data parts que o coordinator atribuiu a um worker de um distributed q
 
 Número de data parts atribuídas que o worker mantém para leitura.
 
+### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
+
+Número de arquivos temporários de consultas distribuídas que aguardavam remoção quando o servidor foi parado.
+
+### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
+
+Número de arquivos temporários de consultas distribuídas removidos.
+
+### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
+
+Número de arquivos temporários de consultas distribuídas que a própria consulta removeu, porque a remoção em segundo plano estava desativada ou havia arquivos demais a serem removidos.
+
+### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
+
+Número de arquivos temporários de consultas distribuídas que não puderam ser removidos.
+
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
 Número de vezes em que o INSERT de um bloco em uma tabela distribuída foi rejeitado com a exceção &#39;Too many bytes&#39; devido ao grande número de bytes pendentes.
@@ -3046,6 +3062,14 @@ Tempo total gasto na transferência de lotes de linhas para uma GPU e na agrega�
 
 Número de linhas agregadas em uma GPU pela agregação experimental em GPU.
 
+### GPUDecompressionBytes {#gpudecompressionbytes}
+
+Bytes compactados enviados a uma GPU para serem descomprimidos nela pela agregação em GPU experimental.
+
+### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
+
+Bytes descomprimidos pelo host para a agregação em GPU experimental, referentes a blocos de um codec que a GPU não descomprime, como os contidos em uma parte gravada antes de um `ALTER` do codec de uma coluna.
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 Número de marcas (grânulos de índice) excluídas da leitura de uma tabela MergeTree pela chave de particionamento e por seu índice min-max durante a análise de índice.
@@ -3649,6 +3673,10 @@ Número de requisições de exists
 ### KeeperGetRequest {#keepergetrequest}
 
 Número de requisições de get
+
+### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
+
+Requisições que o handler de conexão do Keeper leu de uma conexão em pipeline sem consultar o socket entre uma e outra, porque já estavam armazenadas em buffer
 
 ### KeeperLatency {#keeperlatency}
 
@@ -4349,6 +4377,10 @@ Número de projeções mescladas (não reconstruídas) durante as mesclagens do 
 ### MergedRows {#mergedrows}
 
 Linhas lidas para mesclagens em segundo plano. Este é o número de linhas antes do merge.
+
+### MergedTextIndexes {#mergedtextindexes}
+
+Número de índices de texto mesclados (não reconstruídos) durante as mesclagens do MergeTree.
 
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
@@ -5246,6 +5278,10 @@ Número de páginas Parquet ignoradas porque o índice de páginas delas não po
 
 Número de grupos de linhas do Parquet ignorados porque suas estatísticas de coluna não podem conter uma chave de um filtro de JOIN em tempo de execução
 
+### ParquetTopKPrunedPages {#parquettopkprunedpages}
+
+Número de páginas Parquet ignoradas porque o índice de coluna indicou que os valores da coluna de ordenação `ORDER BY ... LIMIT` na página estão além do limiar top-K (consulte `use_top_k_dynamic_filtering`). Disponível desde a versão 26.12.
+
 ### ParquetTopKRowGroupsBoundedByDictionary {#parquettopkrowgroupsboundedbydictionary}
 
 Número de grupos de linhas Parquet cujo intervalo da coluna de ordenação de `ORDER BY ... LIMIT` foi obtido a partir dos valores do respectivo dicionário que podem passar pelo filtro, já que as estatísticas de mínimo/máximo não permitiram delimitá-lo (consulte `use_top_k_dynamic_filtering`)
@@ -5805,6 +5841,10 @@ Tempo total decorrido gasto pelas threads de processamento (consultas e outras t
 ### RebuiltProjections {#rebuiltprojections}
 
 Número de projeções reconstruídas do zero durante os merges do MergeTree.
+
+### RebuiltTextIndexes {#rebuilttextindexes}
+
+Número de índices de texto reconstruídos do zero durante as mesclagens do MergeTree.
 
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
@@ -7730,6 +7770,10 @@ Tempo que o pipeline passou aguardando uma varredura do Vortex entregar a próxi
 
 Número de divisões de varredura do Vortex cujas linhas foram todas removidas pelo filtro aplicado via pushdown. Uma divisão desse tipo só é entregue e, portanto, contabilizada quando a varredura preserva a ordem do arquivo (`input_format_vortex_preserve_order`) - esse é o único leitor para o qual ela tem alguma relevância
 
+### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
+
+Número de buckets (intervalos de 65536 linhas) de arquivos Vortex que o leitor não leu porque o cache de condições de consulta sabe que eles não contêm nenhuma linha que satisfaça a condição
+
 ### VortexScanSplits {#vortexscansplits}
 
 Número de divisões entregues pelas varreduras do Vortex
@@ -7837,6 +7881,10 @@ Número de solicitações &#39;check&#39; para o ZooKeeper. Em geral, elas só f
 ### ZooKeeperClose {#zookeeperclose}
 
 Número de vezes que a conexão com o ZooKeeper foi encerrada voluntariamente.
+
+### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
+
+Número de requisições ao ZooKeeper enviadas no mesmo flush do socket que uma requisição anterior, em uma conexão com requisições em pipeline.
 
 ### ZooKeeperCreate {#zookeepercreate}
 

@@ -879,6 +879,8 @@ Dados com `TTL` expirado são removidos quando o ClickHouse faz a mesclagem de p
 
 Quando o ClickHouse detecta que os dados expiraram, ele realiza uma mesclagem fora do cronograma. Para controlar a frequência dessas mesclagens, você pode definir `merge_with_ttl_timeout`. Se o valor for muito baixo, muitas mesclagens fora do cronograma serão executadas, o que pode consumir muitos recursos.
 
+Uma parte cujas linhas expiram uma após a outra é reescrita a cada `merge_with_ttl_timeout` enquanto contiver tanto linhas expiradas quanto não expiradas. Para evitar isso, `ttl_only_drop_parts` descarta uma parte assim que todas as suas linhas tiverem expirado, e `ttl_group_by_only_fully_expired_parts` aplica uma regra `GROUP BY` a uma parte assim que todas as suas linhas tiverem expirado para essa regra.
+
 Se você executar a consulta `SELECT` entre as mesclagens, poderá obter dados expirados. Para evitar isso, use a consulta [OPTIMIZE](/pt-BR/reference/statements/optimize) antes de `SELECT`.
 
 **Veja também**

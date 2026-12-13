@@ -104,6 +104,8 @@ Tamanho máximo da árvore de sintaxe da consulta, em número de nós, após a e
 
 O mesmo limite também restringe o número de nós criados pela substituição de elementos `WITH` (expressões de tabela comuns e expressões com aliases) na consulta. Isso vale para todos os casos em que elementos `WITH` são substituídos, incluindo consultas `SELECT`, `CREATE VIEW` e `CREATE MATERIALIZED VIEW`, `ATTACH` com definição completa, `ALTER TABLE ... MODIFY QUERY`, expressões de mutação em `ALTER TABLE ... UPDATE/DELETE` e `UPDATE` leve, `INSERT ... SELECT` distribuído e a propagação de elementos `WITH` para todas as partes de uma `UNION`. Se o limite for excedido, a consulta falha com o erro `TOO_BIG_AST`.
 
+O mesmo limite também restringe o número de nós copiados quando as chamadas de funções SQL definidas pelo usuário são substituídas pelos corpos das funções. Isso ocorre nas consultas que armazenam uma expressão, como `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` e `DELETE`. São contabilizados os nós da consulta e cada cópia de um corpo ou de um argumento, incluindo as cópias descartadas por uma substituição posterior.
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />

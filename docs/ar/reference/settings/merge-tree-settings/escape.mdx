@@ -13,21 +13,20 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 هذه الإعدادات متاحة في [system.merge&#95;tree&#95;settings](/ar/reference/system-tables/merge_tree_settings)، وهي مُولَّدة تلقائيًا من الشيفرة المصدرية لـ ClickHouse.
 
-<div id="escape_index_filenames">
-  ## escape_index_filenames
-</div>
+## escape_index_filenames {#escape_index_filenames}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1"},{"label": "إفلات الأحرف غير التابعة لـ ASCII في أسماء الملفات المُنشأة للفهارس"}]}]} />
 
 قبل الإصدار 26.1، لم نكن نجري إفلاتًا للرموز الخاصة في أسماء الملفات المُنشأة للفهارس الثانوية، ما قد يؤدي إلى مشكلات بسبب
-بعض الأحرف في أسماء الفهارس، فتنتج عنها أجزاء تالفة. أُضيف هذا لأسباب التوافق فقط. ولا ينبغي تغييره إلا إذا كنت
-تقرأ أجزاء قديمة تحتوي على فهارس تستخدم أحرفًا غير تابعة لـ ASCII في أسمائها.
+بعض المحارف في أسماء الفهارس، فتنتج عنها أجزاء تالفة. أُضيف هذا لأسباب التوافق فقط. ولا ينبغي تغييره إلا إذا كنت
+تقرأ أجزاء قديمة تحتوي على فهارس تتضمن أسماؤها محارف غير أحرف ASCII والأرقام والشرطات السفلية.
 
-<div id="escape_variant_subcolumn_filenames">
-  ## escape_variant_subcolumn_filenames
-</div>
+بدءًا من الإصدار 26.12، أصبح هذا الإعداد للقراءة فقط، إذ لا يمكن تغييره باستخدام `ALTER TABLE ... MODIFY SETTING` أو `ALTER TABLE ... RESET SETTING`.
+ولإعادة استخدام فهرس قديم كهذا، أعِد بناءه باستخدام `ALTER TABLE ... MATERIALIZE INDEX`.
+
+## escape_variant_subcolumn_filenames {#escape_variant_subcolumn_filenames}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 

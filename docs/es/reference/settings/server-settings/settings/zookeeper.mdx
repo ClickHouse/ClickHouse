@@ -12,13 +12,11 @@ import SystemLogParameters from '/snippets/es/_system-log-parameters.mdx';
 
 Estos ajustes configuran el servidor de ClickHouse y se han generado automáticamente a partir del código fuente de ClickHouse.
 
-<div id="zookeeper">
-  ## zookeeper
-</div>
+## zookeeper {#zookeeper}
 
 Contiene ajustes que permiten a ClickHouse interactuar con un clúster de [ZooKeeper](http://zookeeper.apache.org/). ClickHouse usa ZooKeeper para almacenar los metadatos de las réplicas cuando se utilizan tablas replicadas. Si no se usan tablas replicadas, esta sección de parámetros puede omitirse.
 
-Los siguientes ajustes se pueden configurar mediante subtags:
+Los siguientes ajustes se pueden configurar mediante sub-tags:
 
 | Setting                                         | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -30,8 +28,9 @@ Los siguientes ajustes se pueden configurar mediante subtags:
 | `fallback_session_lifetime.max` (optional)      | Límite máximo para la duración de una sesión de ZooKeeper con el nodo de fallback cuando el primario no está disponible (load-balancing). Se establece en segundos. Valor predeterminado: 6 horas.                                                                                                                                                                                                                                                         |
 | `identity` (optional)                           | Usuario y contraseña requeridos por ZooKeeper para acceder a los znodes solicitados.                                                                                                                                                                                                                                                                                                                                                                       |
 | `use_compression` (optional)                    | Habilita la compresión en el protocolo Keeper si se establece en `true`.                                                                                                                                                                                                                                                                                                                                                                                   |
+| `pipelined_requests` (optional)                 | Habilita las solicitudes canalizadas en el protocolo Keeper, de modo que el cliente envía varias solicitudes en cola con una sola escritura en el socket. Solo se utiliza cuando Keeper tiene la feature flag `pipelined_requests`. Valor predeterminado: `true`.                                                                                                                                                                                          |
 | `use_xid_64` (optional)                         | Habilita los ID de transacción de 64 bits. Establézcalo en `true` para habilitar el formato ampliado de ID de transacción. Valor predeterminado: `false`.                                                                                                                                                                                                                                                                                                  |
-| `pass_opentelemetry_tracing_context` (optional) | Habilita la propagación del contexto de tracing de OpenTelemetry a las solicitudes de Keeper. Cuando está habilitado, se crearán spans de tracing para las operaciones de Keeper, lo que permite el trazado distribuido entre ClickHouse y Keeper. Consulte [Tracing ClickHouse Keeper Requests](/es/guides/oss/deployment-and-scaling/monitoring/opentelemetry#tracing-clickhouse-keeper-requests) para obtener más detalles. Valor predeterminado: `false`. |
+| `pass_opentelemetry_tracing_context` (optional) | Habilita la propagación del contexto de trazado de OpenTelemetry a las solicitudes de Keeper. Cuando está habilitado, se crearán spans de tracing para las operaciones de Keeper, lo que permite el trazado distribuido entre ClickHouse y Keeper. Consulte [Tracing ClickHouse Keeper Requests](/es/guides/oss/deployment-and-scaling/monitoring/opentelemetry#tracing-clickhouse-keeper-requests) para obtener más detalles. Valor predeterminado: `false`. |
 
 También existe el ajuste `zookeeper_load_balancing` (opcional), que le permite seleccionar el algoritmo para la selección de nodos de ZooKeeper:
 
@@ -75,11 +74,9 @@ También existe el ajuste `zookeeper_load_balancing` (opcional), que le permite 
 
 * [Replicación](/es/reference/engines/table-engines/mergetree-family/replication)
 * [Guía del programador de ZooKeeper](http://zookeeper.apache.org/doc/current/zookeeperProgrammers.html)
-* [Comunicación segura opcional entre ClickHouse y ZooKeeper](/es/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
+* [Comunicación segura opcional entre ClickHouse y Zookeeper](/es/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
 
-<div id="zookeeper_log">
-  ## zookeeper_log
-</div>
+## zookeeper_log {#zookeeper_log}
 
 Configuración de la tabla del sistema [`zookeeper_log`](/es/reference/system-tables/zookeeper_log).
 

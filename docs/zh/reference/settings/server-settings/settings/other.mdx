@@ -419,12 +419,12 @@ ClickHouse 重新加载配置并检查是否有新更改的频率
 </encryption_codecs>
 ```
 
-或者也可以设置为十六进制：
+或者也可以设置为十六进制，即 24 个十六进制数字位：
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```
@@ -1622,6 +1622,8 @@ ClickHouse 会检查与请求协议对应的最高优先级解析器类型。如
 配置校验不会被跳过。
 
 可执行代码约为 500 MiB，`<mlock>` 和完整性检查都需要完整读取这些代码。在页缓存未预热且使用网络磁盘的情况下，这一过程需要数秒，占据了启动时间的大部分。该设置适用于服务端需要频繁重启的场景，例如测试、基准测试和短生命周期的实例。其代价是：在内存压力下，代码可能会被换出内存，并且启动时无法检测出已损坏的可执行程序。
+
+服务端就绪并可接受连接后，会由一个后台线程请求内核将代码预读到页缓存中 (`madvise` 配合 `MADV_WILLNEED`) ，以减少最初几个查询等待从磁盘读取代码的时间。
 
 **示例**
 

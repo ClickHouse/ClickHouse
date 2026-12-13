@@ -111,6 +111,27 @@ DROP HANDLER [IF EXISTS] name [ON CLUSTER cluster]
 
 [`system.handlers`](/ko/reference/system-tables/handlers) 테이블에는 SQL로 정의된 모든 handler가 나열됩니다. [`system.query_log`](/ko/reference/system-tables/query_log) 테이블은 각 쿼리의 handler 이름과 HTTP 요청 경로(쿼리 문자열 제외)를 `http_handler_name` 및 `http_request_url` 컬럼에 기록합니다.
 
+## 백업 및 복원 {#backup-and-restore}
+
+핸들러는 `system.handlers` 테이블을 통해 백업에 포함됩니다. `BACKUP ALL` 또는 `BACKUP DATABASE system`을 실행할 때 함께 포함되며, 다음과 같이 명시적으로 지정할 수도 있습니다.
+
+```sql
+BACKUP TABLE system.handlers TO Disk('backups', 'handlers.zip');
+RESTORE TABLE system.handlers FROM Disk('backups', 'handlers.zip');
+```
+
+백업(backup)은 테이블 정의와 마찬가지로 각 핸들러의 `CREATE HANDLER` SQL 문을 저장된 그대로 보관하며, 여기에는 쿼리에 포함된 시크릿도 포함됩니다. Keeper 저장소를 사용하면 `BACKUP ... ON CLUSTER`는 저장소를 공유하는 모든 레플리카에 대해 동일한 핸들러를 기록합니다. 또한 `RESTORE ... ON CLUSTER`를 실행하면 레플리카 하나가 저장소를 공유하는 모든 레플리카의 핸들러를 백업에서 복원하고, 나머지 레플리카는 Keeper에서 해당 핸들러를 가져옵니다. 로컬 저장소를 사용하는 호스트에서 생성한 백업에 동일한 핸들러의 정의가 호스트마다 다르게 포함되어 있으면, 이 백업을 공유 저장소로 복원하는 작업은 거부됩니다.
+
+핸들러를 복원하려면 `CREATE HANDLER` 권한 부여가 필요합니다. 백업에 포함된 모든 핸들러는 복원하는 사용자가 직접 생성할 때와 동일한 방식으로 검사되며, 여기에는 `DEFINER` 및 `SQL SECURITY`에 대한 권한 부여와 `readonly` 및 `allow_ddl` 설정이 포함됩니다. 사용자는 별도로 복원되므로 정의자(Definer)가 존재하지 않아도 됩니다. 핸들러에 대해 `RESTORE ... ON CLUSTER`를 실행하려면 `CREATE HANDLER ... ON CLUSTER`와 마찬가지로 전체 액세스 권한을 가진 사용자가 필요합니다. 또한 백업에 `SQL SECURITY NONE`이 지정된 핸들러가 포함되어 있으면, 이러한 핸들러의 쿼리는 모든 명명된 컬렉션을 사용할 수 있으므로 `NAMED COLLECTION` 권한 부여도 필요합니다.
+
+`RESTORE`의 `create_handler` 설정은 이미 존재하는 핸들러를 어떻게 처리할지 결정합니다.
+
+* `'if-not-exists'`(기본값): 기존 핸들러를 유지합니다.
+* `'create'`: 복원이 실패합니다.
+* `'replace'`: `ALTER HANDLER`와 마찬가지로 기존 핸들러에 백업의 정의를 적용하며, 추가로 `ALTER HANDLER` 권한 부여가 필요합니다.
+
+`CREATE HANDLER`와 마찬가지로, 복원된 핸들러는 기존의 다른 핸들러와 모호하게 겹쳐서는 안 됩니다. 핸들러는 테이블 데이터와 함께 복원되므로 `structure_only` 또는 `restore_table_data = 0`을 사용하면 복원 대상에서 제외됩니다.
+
 ## 예시 {#example}
 
 ```sql

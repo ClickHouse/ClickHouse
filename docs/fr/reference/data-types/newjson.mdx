@@ -215,10 +215,13 @@ SELECT json['a']['b'], json['c'], json['d'] FROM test;
 └────────────────────────────────────────────┴─────────────────────────┴─────────────────────────┘
 ```
 
-La syntaxe à crochets fonctionne également pour `Nullable(JSON)` et renvoie la même valeur et le même type que la
-dot syntax équivalente, en suivant les mêmes règles de nullabilité que `json.key` : un chemin pouvant représenter
-`NULL` (`Dynamic`, ou un typed path pouvant être encapsulé dans `Nullable`) donne `NULL` pour une ligne `NULL`,
-tandis qu’un typed path non nullable tel que `Array` ou `Map` y conserve sa valeur par défaut.
+La syntaxe à crochets `json['key']` renvoie la valeur de la [sous-colonne combinée](#reading-json-combined-sub-columns) `json.@key`,
+et non celle de la sous-colonne littérale `json.key`.
+Par exemple, pour `{"a" : {"b" : 1}}`, `json['a']` renvoie `{"b":1}`, tandis que `json.a` renvoie `NULL`.
+
+La syntaxe à crochets fonctionne également pour `Nullable(JSON)`, avec les mêmes règles de nullabilité que `json.key`.
+Un chemin pouvant représenter `NULL` (`Dynamic`, ou un typed path pouvant être encapsulé dans `Nullable`) donne `NULL` pour une ligne `NULL`.
+Un typed path non nullable tel que `Array` ou `Map` y conserve sa valeur par défaut.
 
 Les accès à crochets chaînés sont aplatis en un seul chemin JSON lorsque `optimize_functions_to_subcolumns`
 est activé, de sorte que `json['a']['b']` lit le chemin `a.b` exactement comme le fait `json.a.b` : une ligne où `a` contient
@@ -228,11 +231,11 @@ s’applique à la valeur `Dynamic` de `json['a']`, et une telle ligne suit alor
 
 Si le chemin demandé n’a pas été trouvé dans les données, il sera rempli avec des valeurs `NULL` :
 
-```sql title="requête"
+```sql title="Query"
 SELECT json.non.existing.path FROM test;
 ```
 
-```text title="réponse"
+```text title="Response"
 ┌─json.non.existing.path─┐
 │ ᴺᵁᴸᴸ                   │
 │ ᴺᵁᴸᴸ                   │
@@ -242,11 +245,11 @@ SELECT json.non.existing.path FROM test;
 
 Vérifions les types de données des sous-colonnes retournées :
 
-```sql title="requête"
+```sql title="Query"
 SELECT toTypeName(json.a.b), toTypeName(json.a.g), toTypeName(json.c), toTypeName(json.d) FROM test;
 ```
 
-```text title="réponse"
+```text title="Response"
 ┌─toTypeName(json.a.b)─┬─toTypeName(json.a.g)─┬─toTypeName(json.c)─┬─toTypeName(json.d)─┐
 │ UInt32               │ Dynamic              │ Dynamic            │ Dynamic            │
 │ UInt32               │ Dynamic              │ Dynamic            │ Dynamic            │
@@ -259,7 +262,7 @@ et pour toutes les autres sous-colonnes, le type est `Dynamic`.
 
 Il est également possible de lire les sous-colonnes d’un type `Dynamic` à l’aide de la syntaxe spéciale `json.some.path.:TypeName` :
 
-```sql title="requête"
+```sql title="Query"
 SELECT
     json.a.g.:Float64,
     dynamicType(json.a.g),
@@ -268,7 +271,7 @@ SELECT
 FROM test
 ```
 
-```text title="réponse"
+```text title="Response"
 ┌─json.a.g.:`Float64`─┬─dynamicType(json.a.g)─┬─json.d.:`Date`─┬─dynamicType(json.d)─┐
 │               42.42 │ Float64               │     2020-01-01 │ Date                │
 │                ᴺᵁᴸᴸ │ None                  │     2020-01-02 │ Date                │
@@ -278,12 +281,12 @@ FROM test
 
 Les sous-colonnes `Dynamic` peuvent être converties dans n’importe quel type de données. Dans ce cas, une exception sera levée si le type interne de `Dynamic` ne peut pas être converti dans le type demandé :
 
-```sql title="requête"
+```sql title="Query"
 SELECT json.a.g::UInt64 AS uint
 FROM test;
 ```
 
-```text title="réponse"
+```text title="Response"
 ┌─uint─┐
 │   42 │
 │    0 │
@@ -291,12 +294,12 @@ FROM test;
 └──────┘
 ```
 
-```sql title="requête"
+```sql title="Query"
 SELECT json.a.g::UUID AS float
 FROM test;
 ```
 
-```text title="réponse"
+```text title="Response"
 Received exception from server:
 Code: 48. DB::Exception: Received from localhost:9000. DB::Exception:
 Conversion between numeric types and UUID is not supported.

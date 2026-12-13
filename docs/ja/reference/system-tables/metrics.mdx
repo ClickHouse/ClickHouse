@@ -714,6 +714,22 @@ Distributed への INSERT に使用されるスレッドの数。
 
 Distributed への INSERT に使用される、キュー内または実行中のジョブ数。
 
+### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
+
+バックグラウンドスレッドによる削除を待機している分散クエリの一時ファイル数
+
+### DistributedQueryTemporaryFilesRemoverThreads {#distributedquerytemporaryfilesremoverthreads}
+
+分散クエリの一時ファイルを削除するスレッド数。
+
+### DistributedQueryTemporaryFilesRemoverThreadsActive {#distributedquerytemporaryfilesremoverthreadsactive}
+
+分散クエリの一時ファイルを削除するスレッドのうち、タスクを実行中のスレッド数。
+
+### DistributedQueryTemporaryFilesRemoverThreadsScheduled {#distributedquerytemporaryfilesremoverthreadsscheduled}
+
+分散クエリの一時ファイルを削除するジョブのうち、キュー内にあるもの、または実行中のものの数。
+
 ### DistributedSend {#distributedsend}
 
 分散テーブルにINSERTされたデータを送信しているリモートサーバーへの接続数。同期モードと非同期モードの両方が含まれます。

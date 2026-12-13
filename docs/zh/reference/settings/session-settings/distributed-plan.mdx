@@ -225,7 +225,7 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "新增设置，用于选择执行分布式查询计划的无状态工作线程集群。"}]}]} />
 
-指定用于执行此查询分布式查询计划的 stateless-worker 集群名称。默认值为空，表示使用预配置的默认集群；其他集群可在 `stateless_worker_client.clusters` 下配置。
+指定用于执行此查询分布式查询计划的 stateless-worker 集群名称 (或已配置的别名) 。默认值为空，表示使用预配置的默认集群；其他集群可在 `stateless_worker_client.clusters` 下配置。
 
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 

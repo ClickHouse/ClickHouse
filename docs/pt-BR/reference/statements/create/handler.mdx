@@ -111,6 +111,27 @@ Remove o handler com o nome especificado.
 
 A tabela [`system.handlers`](/pt-BR/reference/system-tables/handlers) lista todos os handlers definidos em SQL. A tabela [`system.query_log`](/pt-BR/reference/system-tables/query_log) registra, nas colunas `http_handler_name` e `http_request_url`, o nome do handler e o caminho da requisição HTTP (sem a string de consulta) de cada consulta.
 
+## Backup e restauração {#backup-and-restore}
+
+Os handlers são incluídos em um backup por meio da tabela `system.handlers`, como parte de `BACKUP ALL` ou `BACKUP DATABASE system`, ou de forma explícita:
+
+```sql
+BACKUP TABLE system.handlers TO Disk('backups', 'handlers.zip');
+RESTORE TABLE system.handlers FROM Disk('backups', 'handlers.zip');
+```
+
+O backup mantém a instrução `CREATE HANDLER` de cada handler exatamente como está armazenada, incluindo os secrets em sua consulta, assim como ocorre com a definição de uma tabela. Com o Armazenamento do Keeper, `BACKUP ... ON CLUSTER` grava os mesmos handlers para cada réplica que compartilha o armazenamento e, durante `RESTORE ... ON CLUSTER`, uma réplica restaura os handlers que o backup contém para todas as réplicas que compartilham o armazenamento, enquanto as demais réplicas os obtêm do Keeper. Se o backup foi feito a partir de hosts com armazenamento local e contém definições diferentes do mesmo handler para hosts diferentes, a restauração em um armazenamento compartilhado é recusada.
+
+A restauração de handlers requer a concessão `CREATE HANDLER`, e cada handler do backup é verificado em relação ao usuário que o restaura, da mesma forma que se esse usuário o tivesse criado, incluindo as concessões para seu `DEFINER` e `SQL SECURITY` e as configurações `readonly` e `allow_ddl`. Não é necessário que o definidor exista, pois os usuários são restaurados separadamente. `RESTORE ... ON CLUSTER` de handlers requer um usuário com acesso total, assim como `CREATE HANDLER ... ON CLUSTER`, e, se o backup contiver um handler com `SQL SECURITY NONE`, também a concessão `NAMED COLLECTION`, pois a consulta desse handler pode usar qualquer coleção nomeada.
+
+A configuração `create_handler` de `RESTORE` define o que acontece com um handler que já existe:
+
+* `'if-not-exists'` (o padrão) mantém o handler existente;
+* `'create'` faz a restauração falhar;
+* `'replace'` atribui ao handler existente a definição do backup, como faria `ALTER HANDLER`, e requer também a concessão `ALTER HANDLER`.
+
+Um handler restaurado não pode ser ambíguo em relação a outro handler existente, assim como ocorre com `CREATE HANDLER`. Os handlers são restaurados junto com os dados das tabelas e, portanto, são ignorados com `structure_only` ou `restore_table_data = 0`.
+
 ## Exemplo {#example}
 
 ```sql

@@ -214,8 +214,12 @@ SELECT json['a']['b'], json['c'], json['d'] FROM test;
 └────────────────────────────────────────────┴─────────────────────────┴─────────────────────────┘
 ```
 
-方括号语法同样适用于 `Nullable(JSON)`，返回的值和类型与等价的点语法一致，并遵循与 `json.key` 相同的可空性规则：能够表示
-`NULL` 的路径 (`Dynamic`，或可被包装为 `Nullable` 的带类型路径) 在 `NULL` 行上返回 `NULL`，
+方括号语法 `json['key']` 返回的是[组合子列](#reading-json-combined-sub-columns) `json.@key` 的值，
+而不是字面量子列 `json.key` 的值。
+例如，对于 `{"a" : {"b" : 1}}`，`json['a']` 返回 `{"b":1}`，而 `json.a` 返回 `NULL`。
+
+方括号语法同样适用于 `Nullable(JSON)`，并遵循与 `json.key` 相同的可空性规则。
+能够表示 `NULL` 的路径 (`Dynamic`，或可被包装为 `Nullable` 的带类型路径) 在 `NULL` 行上返回 `NULL`。
 而像 `Array` 或 `Map` 这类不可为空的带类型路径在该行上则保留其默认值。
 
 当启用 `optimize_functions_to_subcolumns` 时，链式方括号访问会被展平为单个 JSON 路径，

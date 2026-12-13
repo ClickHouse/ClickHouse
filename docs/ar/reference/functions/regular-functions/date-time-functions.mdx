@@ -3339,18 +3339,17 @@ SELECT timezone()
 
 يعيد اسم المنطقة الزمنية لقيمة من النوع [`DateTime`](/ar/reference/data-types/datetime) أو [`DateTime64`](/ar/reference/data-types/datetime64).
 
-**الصياغة**
+**الصيغة**
 
 ```sql
 timezoneOf(datetime)
 ```
 
-**الأسماء البديلة**: `timeZoneOf`
+**الأسماء المستعارة**: `timeZoneOf`
 
-**الوسائط**
+**الوسيطات**
 
-* `datetime` — قيمة من النوع [`DateTime`](/ar/reference/data-types/datetime) أو [`DateTime64`](/ar/reference/data-types/datetime64)
-* `timezone` — اختياري. اسم المنطقة الزمنية المطلوب تحويل قيمة `datetime` إليها. [`String`](/ar/reference/data-types/string)
+* `datetime` — قيمة التاريخ والوقت التي يُعاد اسم المنطقة الزمنية الخاصة بها. [`DateTime`](/ar/reference/data-types/datetime) أو [`DateTime64`](/ar/reference/data-types/datetime64)
 
 **القيمة المعادة**
 
@@ -3358,7 +3357,7 @@ timezoneOf(datetime)
 
 **أمثلة**
 
-**مثال للاستخدام**
+**مثال على الاستخدام**
 
 ```sql title=Query
 SELECT timezoneOf(now());

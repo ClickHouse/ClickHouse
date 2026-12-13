@@ -714,6 +714,22 @@ S3ObjectStorage 的 &#39;plain&#95;rewritable&#39; 内存映射中的文件条�
 
 用于向 Distributed 执行 INSERT 的排队或正在运行的作业数量。
 
+### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
+
+分布式查询中等待后台线程移除的临时 File 数量
+
+### DistributedQueryTemporaryFilesRemoverThreads {#distributedquerytemporaryfilesremoverthreads}
+
+用于删除分布式查询临时 File 的线程数。
+
+### DistributedQueryTemporaryFilesRemoverThreadsActive {#distributedquerytemporaryfilesremoverthreadsactive}
+
+用于删除分布式查询临时 File 且正在运行任务的线程数。
+
+### DistributedQueryTemporaryFilesRemoverThreadsScheduled {#distributedquerytemporaryfilesremoverthreadsscheduled}
+
+用于删除分布式查询临时 File 的排队中或活跃作业数量。
+
 ### DistributedSend {#distributedsend}
 
 向远程服务器发送 INSERT 到分布式表中的数据时的连接数，包括同步和异步模式。

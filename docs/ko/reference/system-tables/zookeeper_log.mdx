@@ -32,7 +32,7 @@ doc_type: 'reference'
 * `duration_microseconds` ([UInt64](/ko/reference/data-types/int-uint)) — ZooKeeper가 요청을 처리하는 데 걸린 시간입니다.
 * `xid` ([Int64](/ko/reference/data-types/int-uint)) — 세션 내 요청의 ID입니다. 일반적으로 순차적인 요청 번호입니다. 요청 행과 짝을 이루는 응답/finalize 행에서 동일한 값을 가집니다.
 * `has_watch` ([UInt8](/ko/reference/data-types/int-uint)) — watch가 설정되었는지 여부를 나타내는 요청입니다.
-* `op_num` ([Enum16(&#39;Close&#39; = -11, &#39;Error&#39; = -1, &#39;Watch&#39; = 0, &#39;Create&#39; = 1, &#39;Remove&#39; = 2, &#39;Exists&#39; = 3, &#39;Get&#39; = 4, &#39;Set&#39; = 5, &#39;GetACL&#39; = 6, &#39;SetACL&#39; = 7, &#39;SimpleList&#39; = 8, &#39;Sync&#39; = 9, &#39;Heartbeat&#39; = 11, &#39;List&#39; = 12, &#39;Check&#39; = 13, &#39;Multi&#39; = 14, &#39;Create2&#39; = 15, &#39;Reconfig&#39; = 16, &#39;CheckWatch&#39; = 17, &#39;RemoveWatch&#39; = 18, &#39;CreateContainer&#39; = 19, &#39;CreateTTL&#39; = 21, &#39;MultiRead&#39; = 22, &#39;Auth&#39; = 100, &#39;SetWatch&#39; = 101, &#39;SetWatch2&#39; = 105, &#39;AddWatch&#39; = 106, &#39;FilteredList&#39; = 500, &#39;CheckNotExists&#39; = 501, &#39;CreateIfNotExists&#39; = 502, &#39;RemoveRecursive&#39; = 503, &#39;CheckStat&#39; = 504, &#39;TryRemove&#39; = 505, &#39;FilteredListWithStatsAndData&#39; = 506, &#39;ListRecursive&#39; = 507, &#39;ListWithOptions&#39; = 508, &#39;SessionID&#39; = 997)](/ko/reference/data-types/enum)) — 요청 또는 응답 유형.
+* `op_num` ([Enum16(&#39;Close&#39; = -11, &#39;Error&#39; = -1, &#39;Watch&#39; = 0, &#39;Create&#39; = 1, &#39;Remove&#39; = 2, &#39;Exists&#39; = 3, &#39;Get&#39; = 4, &#39;Set&#39; = 5, &#39;GetACL&#39; = 6, &#39;SetACL&#39; = 7, &#39;SimpleList&#39; = 8, &#39;Sync&#39; = 9, &#39;Heartbeat&#39; = 11, &#39;List&#39; = 12, &#39;Check&#39; = 13, &#39;Multi&#39; = 14, &#39;Create2&#39; = 15, &#39;Reconfig&#39; = 16, &#39;CheckWatch&#39; = 17, &#39;RemoveWatch&#39; = 18, &#39;CreateContainer&#39; = 19, &#39;CreateTTL&#39; = 21, &#39;MultiRead&#39; = 22, &#39;Auth&#39; = 100, &#39;SetWatch&#39; = 101, &#39;SetWatch2&#39; = 105, &#39;AddWatch&#39; = 106, &#39;FilteredList&#39; = 500, &#39;CheckNotExists&#39; = 501, &#39;CreateIfNotExists&#39; = 502, &#39;RemoveRecursive&#39; = 503, &#39;CheckStat&#39; = 504, &#39;TryRemove&#39; = 505, &#39;FilteredListWithStatsAndData&#39; = 506, &#39;ListRecursive&#39; = 507, &#39;ListWithOptions&#39; = 508, &#39;EnablePipelinedRequests&#39; = 509, &#39;SessionID&#39; = 997)](/ko/reference/data-types/enum)) — 요청 또는 응답 유형.
 * `path` ([String](/ko/reference/data-types/string)) — 요청에서 지정된 ZooKeeper 노드의 경로이며, 요청에 경로를 지정할 필요가 없으면 빈 문자열입니다.
 * `data` ([String](/ko/reference/data-types/string)) — ZooKeeper 노드에 기록되는 데이터(SET 및 CREATE 요청의 경우 요청에서 기록하려는 내용, GET 요청에 대한 응답의 경우 읽은 내용) 또는 빈 문자열입니다.
 * `is_ephemeral` ([UInt8](/ko/reference/data-types/int-uint)) — ZooKeeper 노드가 ephemeral 노드로 생성되는지 여부입니다.
@@ -44,15 +44,15 @@ doc_type: 'reference'
 * `error` ([Nullable(Enum8(&#39;ZNOWATCHER&#39; = -121, &#39;ZNOTREADONLY&#39; = -119, &#39;ZSESSIONMOVED&#39; = -118, &#39;ZNOTHING&#39; = -117, &#39;ZCLOSING&#39; = -116, &#39;ZAUTHFAILED&#39; = -115, &#39;ZINVALIDACL&#39; = -114, &#39;ZINVALIDCALLBACK&#39; = -113, &#39;ZSESSIONEXPIRED&#39; = -112, &#39;ZNOTEMPTY&#39; = -111, &#39;ZNODEEXISTS&#39; = -110, &#39;ZNOCHILDRENFOREPHEMERALS&#39; = -108, &#39;ZBADVERSION&#39; = -103, &#39;ZNOAUTH&#39; = -102, &#39;ZNONODE&#39; = -101, &#39;ZAPIERROR&#39; = -100, &#39;ZOUTOFMEMORY&#39; = -10, &#39;ZINVALIDSTATE&#39; = -9, &#39;ZBADARGUMENTS&#39; = -8, &#39;ZOPERATIONTIMEOUT&#39; = -7, &#39;ZUNIMPLEMENTED&#39; = -6, &#39;ZMARSHALLINGERROR&#39; = -5, &#39;ZCONNECTIONLOSS&#39; = -4, &#39;ZDATAINCONSISTENCY&#39; = -3, &#39;ZRUNTIMEINCONSISTENCY&#39; = -2, &#39;ZSYSTEMERROR&#39; = -1, &#39;ZOK&#39; = 0))](/ko/reference/data-types/nullable)) — 오류 코드입니다. 가질 수 있는 값은 많으며, 여기에 일부만 나와 있습니다: ZOK — 요청이 성공적으로 실행되었습니다, ZCONNECTIONLOSS — 연결이 끊어졌습니다, ZOPERATIONTIMEOUT — 요청 실행 시간 초과가 발생했습니다, ZSESSIONEXPIRED — 세션이 만료되었습니다, NULL — 요청이 완료되었습니다.
 * `watch_type` ([Nullable(Enum8(&#39;NOTWATCHING&#39; = -2, &#39;SESSION&#39; = -1, &#39;CREATED&#39; = 1, &#39;DELETED&#39; = 2, &#39;CHANGED&#39; = 3, &#39;CHILD&#39; = 4))](/ko/reference/data-types/nullable)) — watch 이벤트의 유형입니다(op&#95;num = Watch인 응답의 경우). 그 외 응답에서는 NULL입니다.
 * `watch_state` ([Nullable(Enum16(&#39;AUTH&#95;FAILED&#39; = -113, &#39;EXPIRED&#95;SESSION&#39; = -112, &#39;CONNECTING&#39; = 1, &#39;ASSOCIATING&#39; = 2, &#39;CONNECTED&#39; = 3, &#39;READONLY&#39; = 5, &#39;NOTCONNECTED&#39; = 999))](/ko/reference/data-types/nullable)) — watch 이벤트의 상태입니다(op&#95;num = Watch인 응답의 경우). 그 외 응답에서는 NULL입니다.
-* `path_created` ([String](/ko/reference/data-types/string)) — 생성된 ZooKeeper 노드의 경로입니다(CREATE 요청에 대한 응답에서). 노드가 sequential로 생성되면 `path`와 다를 수 있습니다.
+* `path_created` ([String](/ko/reference/data-types/string)) — 생성된 ZooKeeper 노드의 경로입니다(CREATE 요청에 대한 응답의 경우). 노드가 순차(sequential) 노드로 생성되면 path와 다를 수 있습니다.
 * `stat_czxid` ([Int64](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드를 생성한 변경의 zxid입니다.
-* `stat_mzxid` ([Int64](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드를 마지막으로 변경한 작업의 zxid입니다.
-* `stat_pzxid` ([Int64](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드의 자식 노드를 마지막으로 수정한 변경의 트랜잭션 ID입니다.
-* `stat_version` ([Int32](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드 데이터의 변경 횟수입니다.
+* `stat_mzxid` ([Int64](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드를 마지막으로 수정한 변경의 zxid입니다.
+* `stat_pzxid` ([Int64](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드의 자식 노드를 마지막으로 수정한 변경의 트랜잭션(transaction) ID입니다.
+* `stat_version` ([Int32](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드의 데이터 변경 횟수입니다.
 * `stat_cversion` ([Int32](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드의 자식 노드 변경 횟수입니다.
-* `stat_dataLength` ([Int32](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드의 데이터 필드의 길이입니다.
-* `stat_numChildren` ([Int32](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드의 하위 노드 수입니다.
-* `children` ([Array(String)](/ko/reference/data-types/array)) — 하위 ZooKeeper 노드의 목록입니다(LIST 요청에 대한 응답).
+* `stat_dataLength` ([Int32](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드의 데이터 필드 길이입니다.
+* `stat_numChildren` ([Int32](/ko/reference/data-types/int-uint)) — 이 ZooKeeper 노드의 자식 노드 수입니다.
+* `children` ([Array(String)](/ko/reference/data-types/array)) — 자식 ZooKeeper 노드 목록입니다(LIST 요청에 대한 응답의 경우).
 
 ## 예시 {#example}
 

@@ -111,6 +111,27 @@ DROP HANDLER [IF EXISTS] name [ON CLUSTER cluster]
 
 [`system.handlers`](/ja/reference/system-tables/handlers) テーブルには、SQL で定義されたすべてのハンドラーが一覧表示されます。[`system.query_log`](/ja/reference/system-tables/query_log) テーブルには、各クエリのハンドラー名と HTTP リクエストのパス (クエリ文字列を除く) が、`http_handler_name` および `http_request_url` カラムに記録されます。
 
+## バックアップと復元 {#backup-and-restore}
+
+ハンドラーは `system.handlers` テーブルを介してバックアップに含まれます。`BACKUP ALL` や `BACKUP DATABASE system` の一部として含めるほか、次のように明示的に指定することもできます。
+
+```sql
+BACKUP TABLE system.handlers TO Disk('backups', 'handlers.zip');
+RESTORE TABLE system.handlers FROM Disk('backups', 'handlers.zip');
+```
+
+バックアップには、各ハンドラーの `CREATE HANDLER` ステートメントが、テーブルの定義と同様に、クエリ内のシークレットも含めて保存されている状態のまま保持されます。Keeperストレージを使用する場合、`BACKUP ... ON CLUSTER` はストレージを共有するすべてのレプリカについて同じハンドラーを書き込みます。また `RESTORE ... ON CLUSTER` の実行時には、ストレージを共有するすべてのレプリカ分としてバックアップに保持されているハンドラーを 1 つのレプリカが復元し、他のレプリカは Keeper からそれらを取得します。ローカルストレージを持つホストから取得したバックアップに、同じハンドラーについてホストごとに異なる定義が含まれている場合、そのバックアップを共有ストレージに復元することはできません。
+
+ハンドラーを復元するには `CREATE HANDLER` 権限が必要です。バックアップ内の各ハンドラーは、復元を行うユーザー自身がそのハンドラーを作成する場合と同じようにチェックされます。これには `DEFINER` および `SQL SECURITY` に関する権限や、`readonly` および `allow_ddl` 設定のチェックも含まれます。ユーザーは別途復元されるため、定義者が存在している必要はありません。ハンドラーに対する `RESTORE ... ON CLUSTER` を実行するには、`CREATE HANDLER ... ON CLUSTER` と同様にフルアクセス権を持つユーザーが必要です。さらに、バックアップに `SQL SECURITY NONE` のハンドラーが含まれている場合は、そのようなハンドラーのクエリが任意の名前付きコレクションを使用できるため、`NAMED COLLECTION` 権限も必要になります。
+
+`RESTORE` の `create_handler` 設定では、ハンドラーがすでに存在する場合の動作を指定します。
+
+* `'if-not-exists'`(デフォルト):既存のハンドラーをそのまま保持します。
+* `'create'`:復元を失敗させます。
+* `'replace'`:`ALTER HANDLER` と同様に、既存のハンドラーにバックアップの定義を適用します。この場合、追加で `ALTER HANDLER` 権限が必要です。
+
+`CREATE HANDLER` の場合と同様に、復元するハンドラーが既存の別のハンドラーと区別できない状態になってはなりません。ハンドラーはテーブルのデータと一緒に復元されるため、`structure_only` または `restore_table_data = 0` を指定した場合はスキップされます。
+
 ## 例 {#example}
 
 ```sql

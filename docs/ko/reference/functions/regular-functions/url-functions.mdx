@@ -433,11 +433,11 @@ cutToFirstSignificantSubdomainCustomWithWWWRFC(url, tld_list_name)
 **사용자 지정 TLD 목록을 사용해 `www`를 유지한 채 RFC 3986을 파싱하는 예시**
 
 ```sql title=Query
-SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('https://www.subdomain.example.custom', 'public_suffix_list')
+SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('http://user:password@www.foo:8080/path', 'public_suffix_list')
 ```
 
 ```response title=Response
-example.custom
+www.foo
 ```
 
 ## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainRFC}

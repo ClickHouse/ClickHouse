@@ -111,6 +111,27 @@ Elimina el handler con el nombre especificado.
 
 La tabla [`system.handlers`](/es/reference/system-tables/handlers) enumera todos los handlers definidos en SQL. La tabla [`system.query_log`](/es/reference/system-tables/query_log) registra, para cada consulta, el nombre del handler y la ruta de la solicitud HTTP (sin la cadena de consulta) en las columnas `http_handler_name` y `http_request_url`.
 
+## Copia de seguridad y restauración {#backup-and-restore}
+
+Los handlers se incluyen en una copia de seguridad mediante la table `system.handlers`, ya sea como parte de `BACKUP ALL` o de `BACKUP DATABASE system`, o de forma explícita:
+
+```sql
+BACKUP TABLE system.handlers TO Disk('backups', 'handlers.zip');
+RESTORE TABLE system.handlers FROM Disk('backups', 'handlers.zip');
+```
+
+La copia de seguridad conserva la sentencia `CREATE HANDLER` de cada handler tal como está almacenada, incluidos los secretos de su consulta, igual que ocurre con la definición de una table. Con el almacenamiento de Keeper, `BACKUP ... ON CLUSTER` escribe los mismos handlers para cada réplica que comparte el almacenamiento y, durante `RESTORE ... ON CLUSTER`, una réplica restaura los handlers que la copia de seguridad contiene para todas las réplicas que comparten el almacenamiento, mientras que las demás réplicas los obtienen de Keeper. Si la copia de seguridad se realizó desde anfitriones con almacenamiento local y contiene definiciones distintas del mismo handler para distintos anfitriones, se rechaza su restauración en un almacenamiento compartido.
+
+Para restaurar handlers se necesita el permiso `CREATE HANDLER`, y cada handler de la copia de seguridad se valida frente al usuario que lo restaura como si ese usuario lo hubiera creado, incluidos los permisos para su `DEFINER` y `SQL SECURITY`, y los ajustes `readonly` y `allow_ddl`; no es necesario que el definidor exista, ya que los usuarios se restauran por separado. `RESTORE ... ON CLUSTER` de handlers requiere un usuario con acceso completo, igual que `CREATE HANDLER ... ON CLUSTER`, y, si la copia de seguridad contiene un handler con `SQL SECURITY NONE`, también el permiso `NAMED COLLECTION`, ya que la consulta de dicho handler puede usar cualquier colección con nombre.
+
+El parámetro de configuración `create_handler` de `RESTORE` determina qué ocurre con un handler que ya existe:
+
+* `'if-not-exists'` (valor predeterminado) conserva el handler existente;
+* `'create'` hace que la restauración falle;
+* `'replace'` asigna al handler existente la definición de la copia de seguridad, como haría `ALTER HANDLER`, y requiere además el permiso `ALTER HANDLER`.
+
+Al igual que con `CREATE HANDLER`, un handler restaurado no puede resultar ambiguo con otro handler existente distinto. Los handlers se restauran junto con los datos de las tables, por lo que se omiten con `structure_only` o `restore_table_data = 0`.
+
 ## Ejemplo {#example}
 
 ```sql

@@ -2085,7 +2085,8 @@ SELECT reinterpretAsDateTime(65), reinterpretAsDateTime('A')
 引入版本：v1.1.0
 
 将输入值重新解释为定长字符串 (假定采用小端字节序) 。
-末尾的 null 字节会被忽略。例如，对于 UInt32 值 255，该函数会返回一个仅包含单个字符的字符串。
+结果的字节数与输入值类型的字节数相同，且末尾的空字节会被保留。例如，对于 `UInt32` 值 255，该函数会返回字节为 `FF 00 00 00` 的 `FixedString(4)`。
+如需获取不含末尾空字节的字符串，请使用 [`reinterpretAsString`](#reinterpretAsString)。
 
 **语法**
 

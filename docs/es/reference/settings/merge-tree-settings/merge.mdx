@@ -65,6 +65,17 @@ ni a `OPTIMIZE ... FINAL`. Una partición con más partes que el límite reducid
 
 Establézcalo en `0` para desactivar esta estimación y seleccionar las fusiones únicamente según `max_parts_to_merge_at_once`.
 
+## merge_text_indexes_and_projections_on_delete_only_merges {#merge_text_indexes_and_projections_on_delete_only_merges}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para fusionar los índices de texto y las proyecciones con la columna `_part_offset` en lugar de reconstruirlos en las fusiones que solo pueden eliminar filas"}]}]} />
+
+Cuando está habilitado, las fusiones que solo pueden eliminar filas de origen (p. ej., las fusiones en `ReplacingMergeTree` y `CollapsingMergeTree`,
+o las que aplican eliminaciones ligeras o `TTL ... DELETE`) fusionan los índices de texto y las proyecciones con la columna `_part_offset`
+en lugar de reconstruirlos para la parte resultante. Aun así, el índice de texto de una columna se sigue construyendo para la parte resultante
+cuando una fusión vertical conserva como máximo una décima parte de las filas de origen.
+
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

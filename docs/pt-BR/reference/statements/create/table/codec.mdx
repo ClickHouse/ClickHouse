@@ -412,6 +412,9 @@ Essa busca em duas etapas lê menos bytes do que uma varredura normal em precis�
 Para colunas `Array(Int8)` e `Array(UInt8)`, o método `int8` e o método `prefix` com formato `int8` não são suportados.
 
 O codec só pode ser definido em `CREATE TABLE`; não pode ser adicionado, removido ou alterado por meio de `ALTER TABLE`, inclusive com `ADD COLUMN ... CODEC(Quantized(...))`.
+Somente tabelas da família `MergeTree` armazenam os códigos.
+Desde a versão 26.12, outros motores de tabela que armazenam dados, como `Memory`, `StripeLog` ou `File`, recusam o codec.
+`Log`, `TinyLog` e `Buffer` o recusam desde a versão 26.11.
 Ele não pode ser encadeado com nenhum outro codec, nem mesmo com um codec de criptografia como `AES_128_GCM_SIV`.
 Para mais detalhes, consulte [Busca vetorial com codecs quantizados](/pt-BR/reference/engines/table-engines/mergetree-family/annindexes#vector-search-with-quantized-codecs).
 

@@ -4607,7 +4607,7 @@ se usa varias veces en una consulta. Esto garantiza que cada invocación produzc
 Características:
 
 * Sustituye los nombres de tabla, los nombres de columna y los alias por palabras aleatorias
-* Sustituye los literales numéricos y de texto por valores aleatorios
+* Sustituye los literales numéricos y de cadena por valores aleatorios
 * Conserva la estructura general de la consulta y la sintaxis SQL
 * Produce resultados diferentes para distintas filas
 
@@ -4635,31 +4635,33 @@ La consulta ofuscada, con los identificadores y literales reemplazados, conserva
 **Uso básico**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
+SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
 ```
 
 ```response title=Response
-SELECT fruit, number FROM table WHERE number > 12
+SELECT verification, demur FROM riding WHERE demur > 27
 ```
 
 **Con una etiqueta para evitar la eliminación de subexpresiones comunes**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
+SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
 ```
 
 ```response title=Response
-SELECT a FROM b, SELECT c FROM d
+SELECT woodland FROM privilege	SELECT phrase FROM offense
 ```
 
 **Filas distintas producen resultados diferentes**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
+SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
 ```
 
 ```response title=Response
-SELECT 1	SELECT 1
+SELECT carrier FROM repair
+SELECT indigence FROM fav
+SELECT act FROM online
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4705,27 +4707,27 @@ La consulta ofuscada, generada de forma determinista a partir de la semilla prop
 **Ofuscación determinista con una semilla entera**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
 ```
 
 ```response title=Response
-SELECT name FROM users
+SELECT basin, diction FROM squeegee WHERE diction > 25
 ```
 
-**Ofuscación determinista con una semilla de texto**
+**Ofuscación determinista con una semilla de cadena**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
 ```
 
 ```response title=Response
-SELECT id, value FROM data
+SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
 ```
 
 **La misma semilla da el mismo resultado**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
+SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
 ```
 
 ```response title=Response
@@ -6848,6 +6850,64 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
+
+## windowEnd {#windowEnd}
+
+Introducido en: v26.12.0
+
+Devuelve el final de la ventana de la fila actual de un stream. El final no forma parte de la ventana.
+
+Un stream tiene ventanas cuando se lee con `STREAM ... WATERMARK ... TUMBLE` o `STREAM ... WATERMARK ... HOP`.
+Solo tienen ventana las filas que devuelve una agregación por ventana. Para las demás filas, la función lanza una excepción.
+
+<Note>
+  Esta función es no determinista: puede devolver resultados distintos para los mismos argumentos.
+</Note>
+
+**Sintaxis**
+
+```sql
+windowEnd()
+```
+
+**Argumentos**
+
+* Ninguno.
+
+**Valor devuelto**
+
+Devuelve el final de la ventana de la fila actual, con el mismo tipo que la columna `WATERMARK FOR`. [`Date`](/es/reference/data-types/date) o [`Date32`](/es/reference/data-types/date32) o [`DateTime`](/es/reference/data-types/datetime) o [`DateTime64`](/es/reference/data-types/datetime64)
+
+**Ejemplos**
+
+## windowStart {#windowStart}
+
+Introducido en: v26.12.0
+
+Devuelve el inicio de la ventana de la fila actual de un stream. El inicio forma parte de la ventana.
+
+Un stream tiene ventanas cuando se lee con `STREAM ... WATERMARK ... TUMBLE` o `STREAM ... WATERMARK ... HOP`.
+Solo tienen ventana las filas que devuelve una agregación por ventana. Para las demás filas, la función lanza una excepción.
+
+<Note>
+  Esta función es no determinista: puede devolver resultados distintos con los mismos argumentos.
+</Note>
+
+**Sintaxis**
+
+```sql
+windowStart()
+```
+
+**Argumentos**
+
+* Ninguno.
+
+**Valor devuelto**
+
+Devuelve el inicio de la ventana de la fila actual, con el mismo tipo que la columna `WATERMARK FOR`. [`Date`](/es/reference/data-types/date) o [`Date32`](/es/reference/data-types/date32) o [`DateTime`](/es/reference/data-types/datetime) o [`DateTime64`](/es/reference/data-types/datetime64)
+
+**Ejemplos**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

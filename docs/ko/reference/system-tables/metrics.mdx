@@ -714,6 +714,22 @@ Distributed Cache에 실행된 쓰기 요청 수
 
 분산 테이블에 INSERT할 때 사용되는 작업 중 큐에서 대기 중이거나 활성 상태인 작업 수입니다.
 
+### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
+
+백그라운드 스레드에서 삭제 대기 중인 분산 쿼리의 임시 파일 수
+
+### DistributedQueryTemporaryFilesRemoverThreads {#distributedquerytemporaryfilesremoverthreads}
+
+분산 쿼리의 임시 파일을 삭제하는 스레드 수입니다.
+
+### DistributedQueryTemporaryFilesRemoverThreadsActive {#distributedquerytemporaryfilesremoverthreadsactive}
+
+분산 쿼리의 임시 파일을 제거하는 스레드 중 작업을 실행 중인 스레드 수입니다.
+
+### DistributedQueryTemporaryFilesRemoverThreadsScheduled {#distributedquerytemporaryfilesremoverthreadsscheduled}
+
+분산 쿼리의 임시 파일을 제거하는 작업 중 큐에서 대기 중이거나 활성 상태인 작업의 수입니다.
+
 ### DistributedSend {#distributedsend}
 
 분산 테이블에 INSERT된 데이터를 원격 서버로 전송하는 연결 수입니다. 동기 및 비동기 모드 모두에 해당합니다.

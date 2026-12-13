@@ -104,6 +104,8 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 该限制同样约束将 `WITH` 元素 (公用表表达式和带别名的表达式) 代入查询时所生成的节点数。凡是涉及 `WITH` 元素代入的场景均适用此限制，包括 `SELECT` 查询、`CREATE VIEW` 和 `CREATE MATERIALIZED VIEW`、带完整定义的 `ATTACH`、`ALTER TABLE ... MODIFY QUERY`、`ALTER TABLE ... UPDATE/DELETE` 中的变更表达式和轻量级 `UPDATE`、分布式 `INSERT ... SELECT`，以及将 `WITH` 元素传播到 `UNION` 的各个部分。如果超出该限制，查询将失败并返回 `TOO_BIG_AST` 错误。
 
+该限制同样约束将 SQL 用户自定义函数的调用替换为函数体时所复制的节点数。这种替换发生在需要存储表达式的查询中，例如 `CREATE TABLE`、`CREATE VIEW`、`ALTER TABLE`、`UPDATE` 和 `DELETE`。查询自身的节点，以及函数体或参数的每一份副本都会计入，其中也包括在后续替换中被丢弃的副本。
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />

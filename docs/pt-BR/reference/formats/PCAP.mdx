@@ -34,7 +34,7 @@ de arquivos de captura é compatível; a captura em tempo real não é.
   arquivo `pcapng` pode ter várias seções e várias interfaces, cada uma com seu
   próprio tipo de link, comprimento de snapshot e resolução de timestamp; assim, uma captura de
   várias interfaces simultaneamente — por exemplo, uma gerada por `dumpcap -i eth0 -i
-  lo` — também é lida, e cada pacote é dissecado de acordo com o tipo de link
+    lo` — também é lida, e cada pacote é dissecado de acordo com o tipo de link
   de sua interface. Os demais blocos, como blocos de resolução de nomes ou
   estatísticas de interface, são ignorados. Um Simple Packet Block não tem timestamp, portanto
   o `timestamp` do seu pacote é a época Unix.
@@ -48,7 +48,7 @@ de arquivos de captura é compatível; a captura em tempo real não é.
 
 <Note>
   Os quadros são dissecados de acordo com o tipo de link da captura. Os tipos de link
-  compatíveis são Ethernet (`LINKTYPE_ETHERNET`), Linux cooked capture
+  compatíveis são Ethernet (`LINKTYPE_ETHERNET`), captura Linux cooked
   (`LINKTYPE_LINUX_SLL`), BSD loopback (`LINKTYPE_NULL`), PPI (`LINKTYPE_PPI`),
   IEEE 802.11 com ou sem cabeçalho radiotap (`LINKTYPE_IEEE802_11`,
   `LINKTYPE_IEEE802_11_RADIOTAP`) e IP bruto (`LINKTYPE_RAW`, `LINKTYPE_IPV4`,
@@ -68,7 +68,7 @@ de arquivos de captura é compatível; a captura em tempo real não é.
   Um quadro pode ser truncado em qualquer byte pelo comprimento de snapshot da captura e
   pode conter absolutamente qualquer coisa. Ele é dissecado até o último cabeçalho
   completo, e nada nele é considerado erro. Quando um cabeçalho até o cabeçalho IP,
-  como uma tag 802.1Q, um cabeçalho 802.11 ou o próprio cabeçalho IP, está truncado ou é
+  como um rótulo 802.1Q, um cabeçalho 802.11 ou o próprio cabeçalho IP, está truncado ou é
   inválido, o restante do quadro é listado como `RAW`. Quando um cabeçalho dentro de um pacote
   IP, como um cabeçalho TCP, está truncado ou é inválido, nada é listado para ele:
   `protocols` termina com `IP` ou `IPv6`, enquanto `ip_protocol` ainda o identifica. As
@@ -79,15 +79,18 @@ de arquivos de captura é compatível; a captura em tempo real não é.
 <Note>
   Quando o cabeçalho radiotap de um quadro IEEE 802.11 tem a flag de preenchimento de dados
   (`0x20`), o cabeçalho 802.11 é preenchido até um múltiplo de quatro bytes. O preenchimento
-  é ignorado, e o pacote é decodificado a partir do ponto seguinte. Quando o cabeçalho radiotap tem
-  a flag que indica uma sequência de verificação de quadro (FCS) no final do quadro (`0x10`), esses quatro
+  é ignorado, e o pacote é decodificado depois dele. Quando o cabeçalho radiotap tem
+  a flag que indica uma sequência de verificação de quadro no final do quadro (`0x10`), esses quatro
   bytes não fazem parte de nenhuma camada, e um quadro que falhou na verificação (`0x40`)
-  não é dissecado além do cabeçalho radiotap.
+  não é dissecado além do cabeçalho radiotap. Quando o comprimento de snapshot truncou a
+  sequência de verificação de quadro, apenas os bytes dela que foram capturados são removidos.
+  Os dados de um fragmento 802.11 que não seja o primeiro não são dissecados,
+  porque os fragmentos não são remontados.
 </Note>
 
 <Note>
   Um pacote pode conter camadas aninhadas umas dentro das outras sem limite, por
-  exemplo, uma longa sequência de tags 802.1Q, rótulos MPLS, cabeçalhos IP-in-IP, cabeçalhos de
+  exemplo, uma longa sequência de rótulos 802.1Q, rótulos MPLS, cabeçalhos IP-in-IP, cabeçalhos de
   extensão IPv6 ou cabeçalhos PPI que transportam quadros PPI. São dissecadas no máximo 64 camadas,
   muito mais do que o tráfego real costuma ter; o restante desse pacote
   é mantido como uma camada `RAW` no final de `protocols`.

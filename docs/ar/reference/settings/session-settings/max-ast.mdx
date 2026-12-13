@@ -12,23 +12,21 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 هذه الإعدادات متوفّرة في [system.settings](/ar/reference/system-tables/settings)، وقد جرى إنشاؤها تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="max_ast_depth">
-  ## max_ast_depth
-</div>
+## max_ast_depth {#max_ast_depth}
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
 
 الحد الأقصى لعمق التداخل في شجرة البنية النحوية للاستعلام. وإذا تم تجاوزه، يُطلَق استثناء.
 
 <Note>
-  في الوقت الحالي، لا يُتحقَّق من ذلك أثناء التحليل النحوي، بل فقط بعد تحليل الاستعلام نحويًا.
+  في الوقت الحالي، لا يُتحقَّق من ذلك أثناء التحليل النحوي، بل فقط بعد تحليل الاستعلام نحويًا.
   وهذا يعني أنه يمكن إنشاء شجرة بنية نحوية عميقة أكثر من اللازم أثناء التحليل النحوي،
   لكن الاستعلام سيفشل.
 </Note>
 
-<div id="max_ast_elements">
-  ## max_ast_elements
-</div>
+ينطبق الحد نفسه بعد استبدال استدعاءات الدوال المعرّفة من قِبل المستخدم في SQL بمتون هذه الدوال. ويحدث ذلك في الاستعلامات التي تخزّن تعبيرًا، مثل `CREATE TABLE` و`CREATE VIEW` و`ALTER TABLE` و`UPDATE` و`DELETE`. وقد يجعل هذا الاستبدال التعبير أعمق بكثير مما هو عليه في نص الاستعلام.
+
+## max_ast_elements {#max_ast_elements}
 
 <SettingsInfoBlock type="UInt64" default_value="50000" />
 

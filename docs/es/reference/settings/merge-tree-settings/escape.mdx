@@ -13,19 +13,18 @@ import { VersionHistory } from "/snippets/es/components/VersionHistory/VersionHi
 
 Estas opciones de configuración están disponibles en [system.merge&#95;tree&#95;settings](/es/reference/system-tables/merge_tree_settings) y se generan automáticamente a partir del código fuente de ClickHouse.
 
-<div id="escape_index_filenames">
-  ## escape_index_filenames
-</div>
+## escape_index_filenames {#escape_index_filenames}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1"},{"label": "Escapar caracteres no ASCII en los nombres de archivo creados para índices"}]}]} />
 
-Antes de la versión 26.1, no se escapaban los símbolos especiales en los nombres de archivo creados para índices secundarios, lo que podía hacer que ciertos caracteres en los nombres de los índices generaran partes dañadas. Esto se ha añadido únicamente por motivos de compatibilidad. No debe cambiarse a menos que esté leyendo partes antiguas con índices que usan caracteres no ASCII en sus nombres.
+Antes de la versión 26.1, no se escapaban los símbolos especiales en los nombres de archivo creados para índices secundarios, lo que podía hacer que ciertos caracteres en los nombres de los índices generaran partes dañadas. Esto se ha añadido únicamente por motivos de compatibilidad. No debe cambiarse a menos que esté leyendo partes antiguas con índices cuyos nombres contengan caracteres distintos de letras ASCII, dígitos y guiones bajos.
 
-<div id="escape_variant_subcolumn_filenames">
-  ## escape_variant_subcolumn_filenames
-</div>
+Desde la versión 26.12, este parámetro de configuración es de solo lectura: `ALTER TABLE ... MODIFY SETTING` y `ALTER TABLE ... RESET SETTING` no pueden modificarlo.
+Para volver a usar uno de estos índices antiguos, reconstrúyalo con `ALTER TABLE ... MATERIALIZE INDEX`.
+
+## escape_variant_subcolumn_filenames {#escape_variant_subcolumn_filenames}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 

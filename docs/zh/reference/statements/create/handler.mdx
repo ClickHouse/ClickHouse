@@ -111,6 +111,27 @@ DROP HANDLER [IF EXISTS] name [ON CLUSTER cluster]
 
 [`system.handlers`](/zh/reference/system-tables/handlers) 表列出所有通过 SQL 定义的处理程序。[`system.query_log`](/zh/reference/system-tables/query_log) 表在 `http_handler_name` 和 `http_request_url` 列中记录每个查询对应的处理程序名称及 HTTP 请求路径 (不含查询字符串) 。
 
+## 备份与恢复 {#backup-and-restore}
+
+处理器通过 `system.handlers` 表纳入备份，既可以随 `BACKUP ALL` 或 `BACKUP DATABASE system` 一并备份，也可以单独显式备份：
+
+```sql
+BACKUP TABLE system.handlers TO Disk('backups', 'handlers.zip');
+RESTORE TABLE system.handlers FROM Disk('backups', 'handlers.zip');
+```
+
+备份会按原样保留每个处理器已存储的 `CREATE HANDLER` 语句，包括其查询中的 Secrets，这一点与表定义相同。使用 Keeper 存储时，`BACKUP ... ON CLUSTER` 会为共享该存储的每个副本写入相同的处理器；而在执行 `RESTORE ... ON CLUSTER` 时，由其中一个副本恢复备份中为所有共享该存储的副本保存的处理器，其他副本则从 Keeper 获取这些处理器。如果备份取自使用本地存储组件的主机，且其中为不同主机保存了同一处理器的不同定义，则无法将其恢复到共享存储中。
+
+恢复处理器需要 `CREATE HANDLER` 授权。系统会对备份中的每个处理器，以执行恢复的用户身份进行检查，检查方式与该用户亲自创建该处理器时相同，包括其 `DEFINER` 和 `SQL SECURITY` 所需的授权，以及 `readonly` 和 `allow_ddl` 设置；definer 无需已存在，因为用户会单独恢复。与 `CREATE HANDLER ... ON CLUSTER` 一样，对处理器执行 `RESTORE ... ON CLUSTER` 需要具有完全访问权限的用户；如果备份中包含使用 `SQL SECURITY NONE` 的处理器，还需要 `NAMED COLLECTION` 授权，因为此类处理器的查询可以使用任意命名集合。
+
+`RESTORE` 的 `create_handler` 设置决定了处理器已存在时的处理方式：
+
+* `'if-not-exists'` (默认值) ：保留现有处理器；
+* `'create'`：恢复失败；
+* `'replace'`：用备份中的定义替换现有处理器的定义，效果等同于 `ALTER HANDLER`，此时还需要 `ALTER HANDLER` 授权。
+
+与 `CREATE HANDLER` 一样，恢复的处理器不得与另一个不同的现有处理器产生歧义。处理器会与表数据一同恢复，因此在使用 `structure_only` 或 `restore_table_data = 0` 时会被跳过。
+
 ## 示例 {#example}
 
 ```sql

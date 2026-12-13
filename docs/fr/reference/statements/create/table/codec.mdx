@@ -412,6 +412,9 @@ Cette recherche en deux étapes lit moins d’octets qu’un parcours ordinaire 
 Pour les colonnes `Array(Int8)` et `Array(UInt8)`, la méthode `int8` et la méthode `prefix` avec le format `int8` ne sont pas prises en charge.
 
 Le codec peut uniquement être défini dans `CREATE TABLE` ; il ne peut pas être ajouté, supprimé ni modifié via `ALTER TABLE`, y compris avec `ADD COLUMN ... CODEC(Quantized(...))`.
+Seules les tables de la famille `MergeTree` stockent les codes.
+Depuis la version 26.12, les autres moteurs de table qui stockent des données, tels que `Memory`, `StripeLog` ou `File`, refusent ce codec.
+`Log`, `TinyLog` et `Buffer` le refusent depuis la version 26.11.
 Il ne peut pas être chaîné avec un autre codec, pas même un codec de chiffrement tel que `AES_128_GCM_SIV`.
 Pour plus de détails, consultez [Recherche vectorielle avec des codecs quantifiés](/fr/reference/engines/table-engines/mergetree-family/annindexes#vector-search-with-quantized-codecs).
 

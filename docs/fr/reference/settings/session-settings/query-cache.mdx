@@ -43,6 +43,8 @@ Valeurs possibles :
 
 Le nombre maximal de résultats de requête que l’utilisateur courant peut stocker dans le [cache de requêtes](/fr/concepts/features/performance/caches/query-cache) en mémoire. 0 signifie qu’il n’y a pas de limite.
 
+Si un nouveau résultat de requête venait à dépasser la limite, les résultats de requête obsolètes de l’utilisateur, puis les moins récemment utilisés, sont évincés du cache de requêtes.
+
 Cette limite ne s’applique pas au cache de requêtes sur disque (paramètre `query_cache_on_disk_cache_name`), dont les entrées sont en revanche limitées par la taille du cache du système de fichiers sous-jacent.
 
 Valeurs possibles :
@@ -54,6 +56,8 @@ Valeurs possibles :
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 Quantité maximale de mémoire (en octets) que l’utilisateur courant peut allouer dans le [cache de requêtes](/fr/concepts/features/performance/caches/query-cache) en mémoire. 0 signifie illimité.
+
+Si un nouveau résultat de requête risque de dépasser la limite, les résultats de requête obsolètes de l’utilisateur, puis les moins récemment utilisés, sont évincés du cache de requêtes. Un résultat de requête plus volumineux que la limite n’est pas mis en cache.
 
 Cette limite ne s’applique pas au cache de requêtes sur disque (paramètre `query_cache_on_disk_cache_name`), dont les entrées sont plutôt limitées par la taille du cache du système de fichiers sous-jacent.
 

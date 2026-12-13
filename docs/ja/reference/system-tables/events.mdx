@@ -2293,6 +2293,22 @@ make&#95;distributed&#95;plan を使用してクエリを実行する際に、�
 
 worker が読み取り対象として保持している、割り当て済みパーツの数。
 
+### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
+
+サーバー停止時に削除待ちのままだった分散クエリの一時ファイルの数。
+
+### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
+
+削除された分散クエリの一時ファイル数。
+
+### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
+
+バックグラウンドでの削除が無効になっていたか、削除対象のファイルが多すぎたために、クエリ自身が削除した分散クエリの一時ファイルの数。
+
+### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
+
+削除できなかった分散クエリの一時ファイルの数。
+
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
 保留中のバイト数が多すぎたために &#39;Too many bytes&#39; 例外が発生し、分散テーブルへのブロックのINSERTが拒否された回数。
@@ -3045,6 +3061,14 @@ GCS API の再開可能なアップロード (WriteObject) の呼び出し回数
 
 実験的な GPU 集約により GPU 上で集計された行数。
 
+### GPUDecompressionBytes {#gpudecompressionbytes}
+
+実験的なGPU集約において、GPU上で伸長するためにGPUへ送信された圧縮バイト数。
+
+### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
+
+実験的なGPU集約において、ホスト側で伸長されたバイト数です。対象となるのは、GPUが伸長に対応していないコーデックのブロックで、カラムのコーデックを変更する `ALTER` の実行前に書き込まれたデータパートに含まれるものです。
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 索引解析時に、パーティションキーとその min-max 索引によって MergeTreeテーブルの読み取り対象から除外されたマーク (インデックスグラニュール) の数。
@@ -3648,6 +3672,10 @@ exists リクエストの数
 ### KeeperGetRequest {#keepergetrequest}
 
 get リクエストの数
+
+### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
+
+Keeper の接続ハンドラーがパイプライン化された接続から読み取ったリクエストのうち、すでにバッファリングされていたため、socket のポーリングを間に挟まずに読み取られたもの
 
 ### KeeperLatency {#keeperlatency}
 
@@ -4348,6 +4376,10 @@ MergeTree のマージ中にマージされた (再構築は除く) プロジェ
 ### MergedRows {#mergedrows}
 
 バックグラウンドマージのために読み取られた行数です。マージ前の行数を表します。
+
+### MergedTextIndexes {#mergedtextindexes}
+
+MergeTreeのマージ中に、再構築されずにマージされたテキストインデックスの数。
 
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
@@ -5245,6 +5277,10 @@ Parquet の PREWHERE 入力カラムのうち、辞書索引として読み取�
 
 カラム統計から JOIN実行時フィルターのキーを含み得ないと判断され、スキップされた Parquet の行グループ数
 
+### ParquetTopKPrunedPages {#parquettopkprunedpages}
+
+カラムインデックスにより、ページ内の `ORDER BY ... LIMIT` のソート対象カラムの値が top-K のしきい値の範囲外であると判定され、スキップされた Parquet ページの数です (`use_top_k_dynamic_filtering` を参照) 。バージョン 26.12 以降で利用可能です。
+
 ### ParquetTopKRowGroupsBoundedByDictionary {#parquettopkrowgroupsboundedbydictionary}
 
 min/max 統計情報では範囲を絞り込めなかったため、`ORDER BY ... LIMIT` のソートカラムの範囲を、辞書内の値のうちフィルタを通過し得るものから求めた Parquet 行グループの数 (`use_top_k_dynamic_filtering` を参照)
@@ -5804,6 +5840,10 @@ ReadWriteBufferFromHTTP が送信した HTTP リクエスト数
 ### RebuiltProjections {#rebuiltprojections}
 
 MergeTree のマージ時に一から再構築されたプロジェクションの数。
+
+### RebuiltTextIndexes {#rebuilttextindexes}
+
+MergeTreeのマージ中に一から再構築されたテキストインデックスの数。
 
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
@@ -7729,6 +7769,10 @@ Vortex のスキャンが ClickHouse の読み取りバッファを介して発�
 
 プッシュダウンされたフィルタによってすべての行が除外された Vortex スキャンの分割の数。このような分割が配信され、カウントの対象となるのは、スキャンがファイルの順序を保持する場合 (`input_format_vortex_preserve_order`) のみです。このような分割を扱うのは、そのリーダーだけであるためです
 
+### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
+
+条件を満たす行が存在しないことがクエリ条件キャッシュによって判明しているため、リーダーが読み取らなかった Vortex ファイルのバケット (65536 行単位の範囲) の数
+
 ### VortexScanSplits {#vortexscansplits}
 
 Vortex のスキャンによって提供された分割の数
@@ -7836,6 +7880,10 @@ ZooKeeper への &#39;check&#39; リクエスト数。通常、これ単体で�
 ### ZooKeeperClose {#zookeeperclose}
 
 ZooKeeper との接続が意図的に閉じられた回数。
+
+### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
+
+パイプライン化されたリクエストを使用する接続において、先行するリクエストと同じ socket の flush で送信された ZooKeeper リクエストの数。
 
 ### ZooKeeperCreate {#zookeepercreate}
 

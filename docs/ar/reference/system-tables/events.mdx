@@ -2294,6 +2294,22 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد أجزاء البيانات المُسندة التي يحتفظ بها العامل لقراءتها.
 
+### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
+
+عدد الملفات المؤقتة للاستعلامات الموزّعة التي كانت بانتظار الإزالة عند توقف الخادم.
+
+### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
+
+عدد الملفات المؤقتة الخاصة بالاستعلامات الموزّعة التي أُزيلت.
+
+### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
+
+عدد الملفات المؤقتة للاستعلامات الموزّعة التي أزالها الاستعلام بنفسه، إما لأن الإزالة في الخلفية كانت معطّلة، أو لأن عدد الملفات المطلوب إزالتها كان كبيرًا جدًا.
+
+### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
+
+عدد الملفات المؤقتة للاستعلامات الموزّعة التي تعذّر حذفها.
+
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
 عدد المرات التي رُفض فيها INSERT لكتلة بيانات إلى جدول Distributed مع ظهور استثناء &#39;Too many bytes&#39; بسبب الارتفاع الكبير في عدد البايتات المعلّقة.
@@ -3046,6 +3062,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الصفوف التي جُمِّعت على وحدة GPU بواسطة ميزة التجميع التجريبية على GPU.
 
+### GPUDecompressionBytes {#gpudecompressionbytes}
+
+البايتات المضغوطة المُرسَلة إلى وحدة معالجة الرسومات (GPU) ليُفك ضغطها هناك ضمن ميزة التجميع باستخدام وحدة معالجة الرسومات التجريبية.
+
+### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
+
+عدد البايتات التي فكّ المضيف ضغطها لصالح التجميع التجريبي باستخدام وحدة معالجة الرسومات، من كتل مضغوطة بمرمِّز لا تدعم وحدة معالجة الرسومات فك ضغطه، كما هو الحال في جزء مكتوب قبل تنفيذ `ALTER` على مرمِّز أحد الأعمدة.
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 عدد العلامات (حبيبات الفهرس) التي استبعدها مفتاح التقسيم وفهرس الحدين الأدنى والأقصى الخاص به من القراءة في جدول MergeTree أثناء تحليل الفهرس.
@@ -3649,6 +3673,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### KeeperGetRequest {#keepergetrequest}
 
 عدد طلبات get
+
+### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
+
+الطلبات التي قرأها معالج اتصال Keeper من اتصال يعمل بنمط التنفيذ المتتابع (pipelined) دون استطلاع المقبس فيما بينها، لأنها كانت مخزَّنة مؤقتًا مسبقًا
 
 ### KeeperLatency {#keeperlatency}
 
@@ -4349,6 +4377,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### MergedRows {#mergedrows}
 
 عدد الصفوف التي تمت قراءتها لعمليات الدمج في الخلفية. وهذا هو عدد الصفوف قبل الدمج.
+
+### MergedTextIndexes {#mergedtextindexes}
+
+عدد الفهارس النصية التي دُمجت (دون إعادة بنائها) أثناء عمليات دمج MergeTree.
 
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
@@ -5246,6 +5278,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مجموعات الصفوف في Parquet التي جرى تخطيها لأن إحصاءات الأعمدة الخاصة بها لا يمكن أن تتضمن أي مفتاح من مفاتيح مرشّح JOIN أثناء التنفيذ
 
+### ParquetTopKPrunedPages {#parquettopkprunedpages}
+
+عدد صفحات Parquet التي جرى تخطيها لأن فهرس العمود أظهر أن قيم عمود الفرز في `ORDER BY ... LIMIT` داخل الصفحة تقع خارج عتبة top-K (راجع `use_top_k_dynamic_filtering`). متاح منذ الإصدار 26.12.
+
 ### ParquetTopKRowGroupsBoundedByDictionary {#parquettopkrowgroupsboundedbydictionary}
 
 عدد مجموعات الصفوف في Parquet التي استُمدّ نطاق عمود الفرز لـ `ORDER BY ... LIMIT` فيها من قيم قاموسها القادرة على اجتياز عامل التصفية، نظرًا لتعذّر تقييده باستخدام إحصائيات القيمة الدنيا/القصوى الخاصة بها (راجع `use_top_k_dynamic_filtering`)
@@ -5805,6 +5841,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### RebuiltProjections {#rebuiltprojections}
 
 عدد الإسقاطات التي أُعيد بناؤها من الصفر أثناء عمليات الدمج في MergeTree.
+
+### RebuiltTextIndexes {#rebuilttextindexes}
+
+عدد الفهارس النصية التي أُعيد بناؤها من الصفر أثناء عمليات دمج MergeTree.
 
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
@@ -7730,6 +7770,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد تقسيمات فحص Vortex التي حُذفت جميع صفوفها بواسطة عامل التصفية المُمرَّر إلى مستوى أدنى (pushed-down). لا يُسلَّم مثل هذا التقسيم، ومن ثَمّ لا يُحتسب، إلا عندما يحافظ الفحص على ترتيب الملف (`input_format_vortex_preserve_order`)، إذ إن هذا هو القارئ الوحيد المعني به.
 
+### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
+
+عدد الحاويات (نطاقات من 65536 صفًا) في ملفات Vortex التي لم يقرأها القارئ، لأن ذاكرة التخزين المؤقت لشروط الاستعلام تُشير إلى أنها لا تحتوي على أي صف يستوفي الشرط
+
 ### VortexScanSplits {#vortexscansplits}
 
 عدد التقسيمات التي توفّرها عمليات الفحص في Vortex
@@ -7837,6 +7881,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### ZooKeeperClose {#zookeeperclose}
 
 عدد المرات التي تم فيها إغلاق الاتصال بـ ZooKeeper طواعيةً.
+
+### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
+
+عدد طلبات ZooKeeper التي أُرسلت ضمن عملية تفريغ المقبس نفسها التي أُرسل فيها طلب سابق، وذلك على اتصال يستخدم الطلبات المتتابعة (pipelined).
 
 ### ZooKeeperCreate {#zookeepercreate}
 
