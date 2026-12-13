@@ -39,8 +39,22 @@ query="SELECT count(), min(n), max(n) FROM t WHERE hasToken(s, 'aaa') SETTINGS
 
 parts=("$data"/store/*/*/all_*)
 part="${parts[0]}"
-cp "$part/skp_idx_idx.pst.idx" "$work/pristine.pst"
-$CLICKHOUSE_COMPRESSOR --decompress < "$part/skp_idx_idx.dct.idx" > "$work/pristine.dctraw"
+
+# On a case-insensitive file system, such as the default one of macOS, a part names every stream by
+# the hash of its name, whatever the value of replace_long_file_name_to_hash.
+function stream_file()
+{
+    if [ -f "$part/$1.idx" ]; then
+        echo "$part/$1.idx"
+    else
+        echo "$part/$($CLICKHOUSE_LOCAL -q "SELECT lower(hex(reverse(sipHash128('$1'))))").idx"
+    fi
+}
+pst_file=$(stream_file skp_idx_idx.pst)
+dct_file=$(stream_file skp_idx_idx.dct)
+
+cp "$pst_file" "$work/pristine.pst"
+$CLICKHOUSE_COMPRESSOR --decompress < "$dct_file" > "$work/pristine.dctraw"
 
 # the posting list decodes to its 500 row ids while both files are untouched
 $CLICKHOUSE_LOCAL --path "$data" -q "$query"
@@ -105,8 +119,8 @@ PY
 
 for f in "$work"/c*.pst; do
     name="${f%.pst}"
-    cp "$f" "$part/skp_idx_idx.pst.idx"
-    $CLICKHOUSE_COMPRESSOR < "$name.dctraw" > "$part/skp_idx_idx.dct.idx"
+    cp "$f" "$pst_file"
+    $CLICKHOUSE_COMPRESSOR < "$name.dctraw" > "$dct_file"
     printf '%s ' "$(basename "$name")"
     $CLICKHOUSE_LOCAL --path "$data" -q "$query" 2>&1 | grep -o -m1 CORRUPTED_DATA || echo 'no error'
 done
