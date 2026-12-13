@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/getOSUserName.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -132,16 +133,16 @@ String detectClientAgent()
     };
 
     for (const auto & [env_name, agent_id] : agent_env_markers)
-        if (nullptr != std::getenv(env_name)) // NOLINT(concurrency-mt-unsafe)
+        if (nullptr != clickhouseGetEnv(env_name))
             return String(agent_id);
 
     /// Cursor CLI also identifies itself via a role marker that must have a specific value.
-    if (const char * cursor_role = std::getenv("CURSOR_EXTENSION_HOST_ROLE"); // NOLINT(concurrency-mt-unsafe)
+    if (const char * cursor_role = clickhouseGetEnv("CURSOR_EXTENSION_HOST_ROLE");
         cursor_role != nullptr && 0 == std::strcmp(cursor_role, "agent-exec"))
         return "cursor-cli";
 
     /// Generic convention: any tool may advertise itself via the standard AGENT environment variable.
-    if (const char * generic_agent = std::getenv("AGENT"); // NOLINT(concurrency-mt-unsafe)
+    if (const char * generic_agent = clickhouseGetEnv("AGENT");
         generic_agent != nullptr && generic_agent[0] != '\0')
         return String(generic_agent);
 
