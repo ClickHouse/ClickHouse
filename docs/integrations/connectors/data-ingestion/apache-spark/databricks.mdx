@@ -26,11 +26,18 @@ However, if you disable Unity Catalog by creating a cluster with **No isolation 
 
 ## Installation on Databricks {#installation}
 
+Pick the runtime JAR that matches the Spark and Scala versions of your Databricks Runtime, which are listed in the
+[Databricks Runtime release notes](https://docs.databricks.com/aws/en/release-notes/runtime/). The artifact is named
+`clickhouse-spark-runtime-<spark_version>_<scala_version>`; see the
+[compatibility matrix](/integrations/connectors/data-ingestion/apache-spark/spark-native-connector#compatibility-matrix)
+for the supported versions. The examples below use `clickhouse-spark-runtime-3.5_2.12` and connector version `0.11.0`.
+The runtime JAR bundles the ClickHouse Java client, so it's the only library you need to install.
+
 ### Option 1: Upload JAR via Databricks UI {#installation-ui}
 
 1. Build or [download](https://repo1.maven.org/maven2/com/clickhouse/spark/) the runtime JAR:
    ```bash
-   clickhouse-spark-runtime-{{ spark_binary_version }}_{{ scala_binary_version }}-{{ stable_version }}.jar
+   clickhouse-spark-runtime-3.5_2.12-0.11.0.jar
    ```
 
 2. Upload the JAR to your Databricks workspace:
@@ -71,13 +78,13 @@ However, if you disable Unity Catalog by creating a cluster with **No isolation 
 
 ```bash
 # Upload JAR to DBFS
-databricks fs cp clickhouse-spark-runtime-{{ spark_binary_version }}_{{ scala_binary_version }}-{{ stable_version }}.jar \
+databricks fs cp clickhouse-spark-runtime-3.5_2.12-0.11.0.jar \
   dbfs:/FileStore/jars/
 
 # Install on cluster
 databricks libraries install \
   --cluster-id <your-cluster-id> \
-  --jar dbfs:/FileStore/jars/clickhouse-spark-runtime-{{ spark_binary_version }}_{{ scala_binary_version }}-{{ stable_version }}.jar
+  --jar dbfs:/FileStore/jars/clickhouse-spark-runtime-3.5_2.12-0.11.0.jar
 ```
 
 ### Option 3: Maven Coordinates (Recommended) {#installation-maven}
@@ -91,7 +98,7 @@ databricks libraries install \
 2. Add the Maven coordinates:
 
 ```text
-com.clickhouse.spark:clickhouse-spark-runtime-{{ spark_binary_version }}_{{ scala_binary_version }}:{{ stable_version }}
+com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0
 ```
 
 <div className="ch-image-lg">
@@ -120,7 +127,6 @@ When Unity Catalog is enabled (default), you **must** use the TableProvider API 
 df = spark.read \
     .format("clickhouse") \
     .option("host", "your-clickhouse-cloud-host.clickhouse.cloud") \
-    .option("protocol", "https") \
     .option("http_port", "8443") \
     .option("database", "default") \
     .option("table", "events") \
@@ -140,7 +146,6 @@ df.display()
 val df = spark.read
   .format("clickhouse")
   .option("host", "your-clickhouse-cloud-host.clickhouse.cloud")
-  .option("protocol", "https")
   .option("http_port", "8443")
   .option("database", "default")
   .option("table", "events")
@@ -161,19 +166,20 @@ df.show()
 <Tab title="Python">
 
 ```python
-# Write to ClickHouse - table will be created automatically if it doesn't exist
+# Write to ClickHouse - table will be created automatically if it doesn't exist.
+# order_by is required when the table is created. The connector adds
+# allow_nullable_key=1 itself when an ORDER BY column is nullable.
 df.write \
     .format("clickhouse") \
     .option("host", "your-clickhouse-cloud-host.clickhouse.cloud") \
-    .option("protocol", "https") \
     .option("http_port", "8443") \
     .option("database", "default") \
     .option("table", "events_copy") \
     .option("user", "default") \
     .option("password", dbutils.secrets.get(scope="clickhouse", key="password")) \
     .option("ssl", "true") \
-    .option("order_by", "id") \  # Required: specify ORDER BY when creating a new table
-    .option("settings.allow_nullable_key", "1") \  # Required for ClickHouse Cloud if ORDER BY has nullable columns
+    .option("order_by", "id") \
+    .option("settings.allow_nullable_key", "1") \
     .mode("append") \
     .save()
 ```
@@ -185,7 +191,6 @@ df.write \
 df.write
   .format("clickhouse")
   .option("host", "your-clickhouse-cloud-host.clickhouse.cloud")
-  .option("protocol", "https")
   .option("http_port", "8443")
   .option("database", "default")
   .option("table", "events_copy")
@@ -193,7 +198,7 @@ df.write
   .option("password", dbutils.secrets.get(scope="clickhouse", key="password"))
   .option("ssl", "true")
   .option("order_by", "id")  // Required: specify ORDER BY when creating a new table
-  .option("settings.allow_nullable_key", "1")  // Required for ClickHouse Cloud if ORDER BY has nullable columns
+  .option("settings.allow_nullable_key", "1")  // Optional: added automatically when an ORDER BY column is nullable
   .mode("append")
   .save()
 ```
@@ -235,8 +240,8 @@ For setup instructions, see the Databricks [Secret management documentation](htt
 
 When connecting to ClickHouse Cloud from Databricks:
 
-1. Use **HTTPS protocol** (`protocol: https`, `http_port: 8443`)
-2. Enable **SSL** (`ssl: true`)
+1. Enable **SSL** (`ssl: true`). TLS is controlled by `ssl`, not by `protocol`
+2. Use the HTTPS port (`http_port: 8443`)
 
 ## Examples {#examples}
 
@@ -251,14 +256,13 @@ from pyspark.sql.functions import col
 
 # Initialize Spark with ClickHouse connector
 spark = SparkSession.builder \
-    .config("spark.jars.packages", "com.clickhouse.spark:clickhouse-spark-runtime-3.4_2.12:0.9.0") \
+    .config("spark.jars.packages", "com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0") \
     .getOrCreate()
 
 # Read from ClickHouse
 df = spark.read \
     .format("clickhouse") \
     .option("host", "your-host.clickhouse.cloud") \
-    .option("protocol", "https") \
     .option("http_port", "8443") \
     .option("database", "default") \
     .option("table", "source_table") \
@@ -274,7 +278,6 @@ transformed_df = df.filter(col("status") == "active")
 transformed_df.write \
     .format("clickhouse") \
     .option("host", "your-host.clickhouse.cloud") \
-    .option("protocol", "https") \
     .option("http_port", "8443") \
     .option("database", "default") \
     .option("table", "target_table") \
@@ -295,14 +298,13 @@ import org.apache.spark.sql.functions.col
 
 // Initialize Spark with ClickHouse connector
 val spark = SparkSession.builder
-  .config("spark.jars.packages", "com.clickhouse.spark:clickhouse-spark-runtime-3.4_2.12:0.9.0")
+  .config("spark.jars.packages", "com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0")
   .getOrCreate()
 
 // Read from ClickHouse
 val df = spark.read
   .format("clickhouse")
   .option("host", "your-host.clickhouse.cloud")
-  .option("protocol", "https")
   .option("http_port", "8443")
   .option("database", "default")
   .option("table", "source_table")
@@ -318,7 +320,6 @@ val transformedDF = df.filter(col("status") === "active")
 transformedDF.write
   .format("clickhouse")
   .option("host", "your-host.clickhouse.cloud")
-  .option("protocol", "https")
   .option("http_port", "8443")
   .option("database", "default")
   .option("table", "target_table")
