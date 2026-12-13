@@ -407,6 +407,51 @@ namespace
         return type;
     }
 
+    /// Merges the types of two elements of an `Array` or a `Map` after the replacement of NULL elements: equal parts
+    /// are kept, the elements of tuples, arrays and maps are merged recursively, and a part that differs (a replaced
+    /// element has the target type, the others have the source type) becomes the target type.
+    DataTypePtr mergeElementHints(const DataTypePtr & lhs, const DataTypePtr & rhs, const DataTypePtr & target)
+    {
+        if (lhs == rhs || lhs->equals(*rhs))
+            return lhs;
+
+        if (const auto * target_tuple = typeid_cast<const DataTypeTuple *>(target.get()))
+        {
+            const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs.get());
+            const auto * rhs_tuple = typeid_cast<const DataTypeTuple *>(rhs.get());
+            const auto & target_elements = target_tuple->getElements();
+            if (lhs_tuple && rhs_tuple && lhs_tuple->getElements().size() == target_elements.size()
+                && rhs_tuple->getElements().size() == target_elements.size())
+            {
+                DataTypes merged;
+                merged.reserve(target_elements.size());
+                for (size_t i = 0; i < target_elements.size(); ++i)
+                    merged.push_back(mergeElementHints(lhs_tuple->getElements()[i], rhs_tuple->getElements()[i], target_elements[i]));
+                return lhs_tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(merged, lhs_tuple->getElementNames())
+                                                     : make_intrusive<DataTypeTuple>(merged);
+            }
+        }
+        else if (const auto * target_array = typeid_cast<const DataTypeArray *>(target.get()))
+        {
+            const auto * lhs_array = typeid_cast<const DataTypeArray *>(lhs.get());
+            const auto * rhs_array = typeid_cast<const DataTypeArray *>(rhs.get());
+            if (lhs_array && rhs_array)
+                return make_intrusive<DataTypeArray>(
+                    mergeElementHints(lhs_array->getNestedType(), rhs_array->getNestedType(), target_array->getNestedType()));
+        }
+        else if (const auto * target_map = typeid_cast<const DataTypeMap *>(target.get()))
+        {
+            const auto * lhs_map = typeid_cast<const DataTypeMap *>(lhs.get());
+            const auto * rhs_map = typeid_cast<const DataTypeMap *>(rhs.get());
+            if (lhs_map && rhs_map)
+                return make_intrusive<DataTypeMap>(
+                    mergeElementHints(lhs_map->getKeyType(), rhs_map->getKeyType(), target_map->getKeyType()),
+                    mergeElementHints(lhs_map->getValueType(), rhs_map->getValueType(), target_map->getValueType()));
+        }
+
+        return target;
+    }
+
     /// One element of a composite value: the element itself, its target type, and its source type.
     struct CompositeElement
     {
@@ -427,8 +472,10 @@ namespace
     /// inside a nested composite):
     /// - for a `Tuple` (`per_element_types`), the returned type is a `Tuple` of the types of its elements afterwards:
     ///   the target type for a replaced element, and the source type for the others;
-    /// - for an `Array` or a `Map`, whose elements share one type, every element is converted here with its own
-    ///   type as the hint, and the target type of the composite is returned.
+    /// - for an `Array` or a `Map`, whose elements share one type, the types of the elements afterwards are merged
+    ///   into one (see `mergeElementHints`), every element is converted here from its own type to the merged one, and
+    ///   the composite of the merged type is returned. Converting the elements to the target type instead would lose
+    ///   the source types of the values stored into `Dynamic`: a `DateTime64` would become a `Decimal`.
     /// Otherwise, `source_type` is returned unchanged.
     DataTypePtr replaceNullElementsWithDefaultValues(
         Field & value,
@@ -478,21 +525,31 @@ namespace
                                                    : make_intrusive<DataTypeTuple>(hints);
         }
 
+        /// The elements of an `Array` share one type, the keys and the values of a `Map` alternate.
+        const size_t num_slots = typeid_cast<const DataTypeMap *>(data_type.get()) ? 2 : 1;
+        chassert(elements.size() >= num_slots && elements.size() % num_slots == 0);
+        DataTypes merged(hints.begin(), hints.begin() + num_slots);
+        for (size_t i = num_slots; i < elements.size(); ++i)
+            merged[i % num_slots] = mergeElementHints(merged[i % num_slots], hints[i], elements[i].type);
+
         bool have_unconvertible_element = false;
         for (size_t i = 0; i < elements.size(); ++i)
         {
             auto & element = elements[i];
-            if (hints[i] != element.type)
+            const auto & merged_type = merged[i % num_slots];
+            if (hints[i] != merged_type && !hints[i]->equals(*merged_type))
                 element.value = convertFieldToType(
-                    element.value, *element.type, hints[i].get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+                    element.value, *merged_type, hints[i].get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
             /// Like `convertFieldToType` for a composite: an element that is not convertible makes the whole value NULL.
-            if (element.value.isNull() && !canContainNull(*element.type))
+            if (element.value.isNull() && !canContainNull(*merged_type))
                 have_unconvertible_element = true;
         }
 
         if (have_unconvertible_element)
             value = Null();
-        return data_type;
+        if (num_slots == 2)
+            return make_intrusive<DataTypeMap>(merged[0], merged[1]);
+        return make_intrusive<DataTypeArray>(merged[0]);
     }
 
     /// Replaces the NULL elements of a composite value that cannot be stored in its target type with the default value,

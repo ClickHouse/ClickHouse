@@ -237,3 +237,12 @@ INSERT INTO t_null_dynamic VALUES (
     map('a', CAST(NULL AS Nullable(DateTime64(3))), 'b', toDateTime64('2020-01-02 00:00:00', 3, 'UTC')));
 SELECT dynamicType(a[2]), a[2], dynamicType(m['b']), m['b'] FROM t_null_dynamic;
 DROP TABLE t_null_dynamic;
+
+-- A replaced NULL in a tuple of an `Array` / `Map` does not change the source type of a `Dynamic` neighbour either.
+DROP TABLE IF EXISTS t_null_tuple_dynamic;
+CREATE TABLE t_null_tuple_dynamic (a Array(Tuple(x UInt8, y Dynamic)), m Map(String, Tuple(x UInt8, y Dynamic))) ENGINE = Memory;
+INSERT INTO t_null_tuple_dynamic VALUES (
+    [tuple(CAST(NULL AS Nullable(UInt8)), toDateTime64('2020-01-02 00:00:00', 3, 'UTC')), tuple(toNullable(toUInt8(5)), toDateTime64('2020-01-03 00:00:00', 3, 'UTC'))],
+    map('a', tuple(CAST(NULL AS Nullable(UInt8)), toDateTime64('2020-01-02 00:00:00', 3, 'UTC'))));
+SELECT a.x, dynamicType(a[1].y), a[1].y, dynamicType(a[2].y), a[2].y, m['a'].x, dynamicType(m['a'].y), m['a'].y FROM t_null_tuple_dynamic;
+DROP TABLE t_null_tuple_dynamic;
