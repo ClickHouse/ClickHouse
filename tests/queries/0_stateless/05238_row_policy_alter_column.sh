@@ -277,6 +277,14 @@ ALTER TABLE t17 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDE
 SELECT 'dotted database policy after a refused drop', arraySort(groupArray(id)) FROM al17 SETTINGS enable_parallel_replicas = 0;
 USE $DB;
 
+-- a database name can start with a dot
+CREATE DATABASE \`.${DB}\`;
+CREATE TABLE \`.${DB}\`.t18 (id UInt32, tenant UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO \`.${DB}\`.t18 VALUES (1, 1), (2, 2);
+CREATE ROW POLICY pt18 ON \`.${DB}\`.t18 FOR SELECT USING \`.${DB}\`.t18.tenant = 1 TO CURRENT_USER;
+ALTER TABLE \`.${DB}\`.t18 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT 'leading dot database policy after a refused drop', arraySort(groupArray(id)) FROM \`.${DB}\`.t18;
+
 -- a SQL function can read the target in a subquery inside a subquery over another table
 CREATE TABLE tal9 (id UInt32, tenant UInt32, misc UInt32) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tal9 VALUES (1, 1, 0), (2, 2, 0);
@@ -406,11 +414,12 @@ DROP ROW POLICY
     ptt ON $DB.tt, ptl ON $DB.tl, ptl2 ON $DB.tl2, ptr ON $DB.tr, pd ON $DB.td, ps ON $DB.ts,
     psame ON $DB.tsame, ptal ON $DB.tal, pal ON $DB.al, pal2 ON $DB.al2, pal3 ON $DB.al3, pal4 ON $DB.al4,
     pal5 ON $DB.al5, pal6 ON $DB.al6, pal7 ON $DB.al7, pal8 ON $DB.al8, pal9 ON $DB.al9, pal10 ON $DB.al10,
-    pal11 ON $DB.al11, pal12 ON $DB.al12, pal13 ON $DB.al13, pal14 ON $DB.al14, pal15 ON $DB.al15, pal16 ON $DB.al16, pal17 ON \`${DB}.dot\`.al17, pcap ON $DB.tcap, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
+    pal11 ON $DB.al11, pal12 ON $DB.al12, pal13 ON $DB.al13, pal14 ON $DB.al14, pal15 ON $DB.al15, pal16 ON $DB.al16, pal17 ON \`${DB}.dot\`.al17, pt18 ON \`.${DB}\`.t18, pcap ON $DB.tcap, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
 DROP FUNCTION $UDF;
 DROP FUNCTION ${UDF}_max;
 DROP FUNCTION ${UDF}_union;
 DROP FUNCTION ${UDF}_in;
 DROP DATABASE ${DB}_2;
 DROP DATABASE \`${DB}.dot\`;
+DROP DATABASE \`.${DB}\`;
 "
