@@ -60,7 +60,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return make_intrusive<DataTypeUInt8>();
+        return std::make_shared<DataTypeUInt8>();
     }
 
     bool allocatesMemoryInArena() const override { return false; }
@@ -84,7 +84,7 @@ public:
     {
     }
 
-    void mergeImpl(AggregateDataPtr __restrict, ConstAggregateDataPtr, Arena *) const override
+    void merge(AggregateDataPtr __restrict, ConstAggregateDataPtr, Arena *) const override
     {
     }
 
@@ -108,7 +108,6 @@ public:
 
 }
 
-void registerAggregateFunctionAggThrow(AggregateFunctionFactory & factory);
 void registerAggregateFunctionAggThrow(AggregateFunctionFactory & factory)
 {
         FunctionDocumentation::Description description_aggThrow = R"(

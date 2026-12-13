@@ -11,6 +11,7 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context_fwd.h>
 
+
 namespace DB
 {
 
@@ -23,40 +24,38 @@ namespace ErrorCodes
 namespace
 {
 
-class FunctionToDecimalString final : public IFunction
+class FunctionToDecimalString : public IFunction
 {
 public:
     static constexpr auto name = "toDecimalString";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionToDecimalString>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    size_t getNumberOfArguments() const override { return 2; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return "(Number, const NativeInteger) -> String";
+        FunctionArgumentDescriptors mandatory_args = {
+            {"Value", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNumber), nullptr, "Number"},
+            {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isColumnConst, "const Integer"}
+        };
+
+        validateFunctionArguments(*this, arguments, mandatory_args, {});
+
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
 private:
-    /// The limit of fractional digits for a decimal: the max length of the unsigned integer of its width.
-    template <typename VectorType>
-    static constexpr size_t maxDecimalFractionalDigits()
-    {
-        return sizeof(typename VectorType::value_type) > sizeof(UInt256)
-            ? std::numeric_limits<UInt512>::digits10
-            : std::numeric_limits<UInt256>::digits10;
-    }
-
     /// For operations with Integer/Float
     template <typename FromVectorType>
     void vectorConstant(const FromVectorType & vec_from, UInt8 precision,
@@ -79,7 +78,7 @@ private:
     }
 
     template <typename FirstArgVectorType>
-    void vectorVector(const FirstArgVectorType & vec_from, ColumnVector<UInt8>::ContainerView vec_precision,
+    void vectorVector(const FirstArgVectorType & vec_from, const ColumnVector<UInt8>::Container & vec_precision,
                       ColumnString::Chars & vec_to, ColumnString::Offsets & result_offsets,
                       size_t input_rows_count) const
     {
@@ -108,8 +107,7 @@ private:
                         size_t input_rows_count) const
     {
         /// There are no more than 77 meaning digits (as it is the max length of UInt256). So we can limit it with 77.
-        /// For Decimal512 it is 154, the max length of UInt512.
-        constexpr size_t max_digits = maxDecimalFractionalDigits<FirstArgVectorType>();
+        constexpr size_t max_digits = std::numeric_limits<UInt256>::digits10;
         if (precision > max_digits)
             throw DB::Exception(DB::ErrorCodes::CANNOT_PRINT_FLOAT_OR_DOUBLE_NUMBER,
                                 "Too many fractional digits requested for Decimal, must not be more than {}", max_digits);
@@ -126,7 +124,7 @@ private:
     }
 
     template <typename FirstArgVectorType>
-    void vectorVector(const FirstArgVectorType & vec_from, ColumnVector<UInt8>::ContainerView vec_precision,
+    void vectorVector(const FirstArgVectorType & vec_from, const ColumnVector<UInt8>::Container & vec_precision,
                       ColumnString::Chars & vec_to, ColumnString::Offsets & result_offsets, UInt8 from_scale,
                       size_t input_rows_count) const
     {
@@ -134,7 +132,7 @@ private:
 
         WriteBufferFromVector<ColumnString::Chars> buf_to(vec_to);
 
-        constexpr size_t max_digits = maxDecimalFractionalDigits<FirstArgVectorType>();
+        constexpr size_t max_digits = std::numeric_limits<UInt256>::digits10;
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -159,7 +157,7 @@ private:
         DB::DoubleConverter<false>::BufferType buffer;
         double_conversion::StringBuilder builder{buffer, sizeof(buffer)};
 
-        const auto result = DB::DoubleConverter<false>::instance().ToFixed(static_cast<double>(value), precision, &builder);
+        const auto result = DB::DoubleConverter<false>::instance().ToFixed(value, precision, &builder);
 
         if (!result)
             throw DB::Exception(DB::ErrorCodes::CANNOT_PRINT_FLOAT_OR_DOUBLE_NUMBER, "Error processing number: {}", value);
@@ -185,7 +183,7 @@ private:
     }
 
 public:
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         switch (arguments[0].type->getTypeId())
         {
@@ -195,21 +193,18 @@ public:
             case TypeIndex::UInt64:     return executeType<UInt64>(arguments, input_rows_count);
             case TypeIndex::UInt128:    return executeType<UInt128>(arguments, input_rows_count);
             case TypeIndex::UInt256:    return executeType<UInt256>(arguments, input_rows_count);
-            case TypeIndex::UInt512:    return executeType<UInt512>(arguments, input_rows_count);
             case TypeIndex::Int8:       return executeType<Int8>(arguments, input_rows_count);
             case TypeIndex::Int16:      return executeType<Int16>(arguments, input_rows_count);
             case TypeIndex::Int32:      return executeType<Int32>(arguments, input_rows_count);
             case TypeIndex::Int64:      return executeType<Int64>(arguments, input_rows_count);
             case TypeIndex::Int128:     return executeType<Int128>(arguments, input_rows_count);
             case TypeIndex::Int256:     return executeType<Int256>(arguments, input_rows_count);
-            case TypeIndex::Int512:     return executeType<Int512>(arguments, input_rows_count);
             case TypeIndex::Float32:    return executeType<Float32>(arguments, input_rows_count);
             case TypeIndex::Float64:    return executeType<Float64>(arguments, input_rows_count);
             case TypeIndex::Decimal32:  return executeType<Decimal32>(arguments, input_rows_count);
             case TypeIndex::Decimal64:  return executeType<Decimal64>(arguments, input_rows_count);
             case TypeIndex::Decimal128: return executeType<Decimal128>(arguments, input_rows_count);
             case TypeIndex::Decimal256: return executeType<Decimal256>(arguments, input_rows_count);
-            case TypeIndex::Decimal512: return executeType<Decimal512>(arguments, input_rows_count);
             default:
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}",
                                 arguments[0].column->getName(), getName());
@@ -218,7 +213,7 @@ public:
 
 private:
     template <typename T>
-    [[nodiscard]] ColumnPtr executeType(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    ColumnPtr executeType(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
     {
         const auto * precision_col = checkAndGetColumn<ColumnVector<UInt8>>(arguments[1].column.get());
         const auto * precision_col_const = checkAndGetColumnConst<ColumnVector<UInt8>>(arguments[1].column.get());

@@ -29,12 +29,12 @@ private:
     bool done_count_rows = false;
 };
 
-class RawBLOBSchemaReader final : public IExternalSchemaReader
+class RawBLOBSchemaReader: public IExternalSchemaReader
 {
 public:
     NamesAndTypesList readSchema() override
     {
-        return {{"raw_blob", make_intrusive<DataTypeString>()}};
+        return {{"raw_blob", std::make_shared<DataTypeString>()}};
     }
 };
 

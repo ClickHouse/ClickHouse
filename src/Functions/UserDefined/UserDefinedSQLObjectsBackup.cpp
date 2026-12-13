@@ -1,7 +1,5 @@
-#include <base/pathToString.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectsBackup.h>
 
-#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromMemory.h>
 #include <Backups/IBackup.h>
@@ -15,7 +13,6 @@
 #include <Parsers/parseQuery.h>
 #include <Common/escapeForFileName.h>
 #include <Core/Settings.h>
-#include <IO/ReadHelpers.h>
 
 
 namespace DB
@@ -36,9 +33,9 @@ void backupUserDefinedSQLObjects(
     BackupEntriesCollector & backup_entries_collector,
     const String & data_path_in_backup,
     UserDefinedSQLObjectType object_type,
-    const VectorWithMemoryTracking<std::pair<String, ASTPtr>> & objects)
+    const std::vector<std::pair<String, ASTPtr>> & objects)
 {
-    VectorWithMemoryTracking<std::pair<String, BackupEntryPtr>> backup_entries;
+    std::vector<std::pair<String, BackupEntryPtr>> backup_entries;
     backup_entries.reserve(objects.size());
     for (const auto & [object_name, create_object_query] : objects)
         backup_entries.emplace_back(
@@ -49,8 +46,9 @@ void backupUserDefinedSQLObjects(
 
     if (!storage.isReplicated())
     {
+        fs::path data_path_in_backup_fs{data_path_in_backup};
         for (const auto & [file_name, entry] : backup_entries)
-            backup_entries_collector.addBackupEntry(joinBackupPath(data_path_in_backup, file_name), entry);
+            backup_entries_collector.addBackupEntry(data_path_in_backup_fs / file_name, entry);
         return;
     }
 
@@ -61,7 +59,7 @@ void backupUserDefinedSQLObjects(
 
     // On the stage of running post tasks, all directories will already be added to the backup coordination object.
     // They will only be returned for one of the hosts below, for the rest an empty list.
-    // See also `BackupCoordinationReplicatedDirectories` class.
+    // See also BackupCoordinationReplicatedSQLObjects class.
     backup_entries_collector.addPostTask(
         [my_backup_entries = std::move(backup_entries),
          my_replication_id = std::move(replication_id),
@@ -73,16 +71,17 @@ void backupUserDefinedSQLObjects(
 
             for (const auto & dir : dirs)
             {
+                fs::path dir_fs{dir};
                 for (const auto & [file_name, entry] : my_backup_entries)
                 {
-                    backup_entries_collector.addBackupEntry(joinBackupPath(dir, file_name), entry);
+                    backup_entries_collector.addBackupEntry(dir_fs / file_name, entry);
                 }
             }
         });
 }
 
 
-VectorWithMemoryTracking<std::pair<String, ASTPtr>>
+std::vector<std::pair<String, ASTPtr>>
 restoreUserDefinedSQLObjects(RestorerFromBackup & restorer, const String & data_path_in_backup, UserDefinedSQLObjectType object_type)
 {
     auto context = restorer.getContext();
@@ -92,6 +91,7 @@ restoreUserDefinedSQLObjects(RestorerFromBackup & restorer, const String & data_
         return {}; /// Other replica is already restoring user-defined SQL objects.
 
     auto backup = restorer.getBackup();
+    fs::path data_path_in_backup_fs{data_path_in_backup};
 
     Strings filenames = backup->listFiles(data_path_in_backup, /*recursive*/ false);
     if (filenames.empty())
@@ -104,18 +104,18 @@ restoreUserDefinedSQLObjects(RestorerFromBackup & restorer, const String & data_
             throw Exception(
                 ErrorCodes::CANNOT_RESTORE_TABLE,
                 "Cannot restore user-defined SQL objects: File name {} doesn't have the extension .sql",
-                String{joinBackupPath(data_path_in_backup, filename)});
+                String{data_path_in_backup_fs / filename});
         }
     }
 
-    VectorWithMemoryTracking<std::pair<String, ASTPtr>> res;
+    std::vector<std::pair<String, ASTPtr>> res;
 
     for (const auto & filename : filenames)
     {
         String escaped_object_name = filename.substr(0, filename.length() - strlen(".sql"));
         String object_name = unescapeForFileName(escaped_object_name);
 
-        String filepath = joinBackupPath(data_path_in_backup, filename);
+        String filepath = data_path_in_backup_fs / filename;
         auto in = backup->readFile(filepath);
         String statement_def;
         readStringUntilEOF(statement_def, *in);

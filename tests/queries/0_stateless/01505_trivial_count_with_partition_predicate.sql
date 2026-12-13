@@ -1,6 +1,3 @@
--- Disable force_primary_key_reverse_order: Tests projection behavior sensitive to sort order
-SET force_primary_key_reverse_order = 0;
-
 -- add_minmax_index_for_numeric_columns=0: Changes how many rows are read
 drop table if exists test1;
 drop table if exists test_tuple;
@@ -11,8 +8,6 @@ insert into test1 values ('2020-09-01 00:01:02', 1), ('2020-09-01 20:01:03', 2),
 
 set max_rows_to_read = 1;
 set optimize_use_implicit_projections = 1;
-set optimize_trivial_count_query = 1;
-set optimize_use_projections = 1;
 -- non-optimized
 select count() from test1 settings max_parallel_replicas = 3;
 -- optimized (toYear is monotonic and we provide the partition expr as is)
