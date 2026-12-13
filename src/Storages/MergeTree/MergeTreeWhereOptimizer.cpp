@@ -812,6 +812,11 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 cond.viable_once_its_columns_are_read = true;
                 cond.is_runtime_filter = true;
                 cond.bytes_per_rejected_row = std::numeric_limits<double>::infinity();
+                /// It may become viable while a preceding condition that guards it stays in WHERE,
+                /// e.g. when its key expression may throw on the rows that guard rejects, so keep the ordering constraints.
+                cond.expensive = info.expensive;
+                cond.must_follow_preceding_conditions = info.must_follow_preceding_conditions;
+                cond.must_be_first_in_prewhere = info.must_be_first_in_prewhere;
             }
             cond.good = false;
             emitted[i] = true;

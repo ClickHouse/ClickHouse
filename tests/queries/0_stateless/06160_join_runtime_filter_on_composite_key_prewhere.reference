@@ -31,3 +31,4 @@ in_prewhere:    ['RF1(k1, k1 from build)']
 in_filter_step: ['RF2(k2, k2 from build)','RF3(tuple(k1, k2), tuple(k1, k2) from build)']
 0
 0
+2
