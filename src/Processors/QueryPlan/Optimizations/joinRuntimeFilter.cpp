@@ -23,6 +23,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -118,7 +119,7 @@ static String runtimeFilterName(UInt64 structural_hash)
 /// altogether, so there two carriers are told apart by the DAG around them.
 static const ActionsDAG::Node & addRuntimeFilterLabelColumn(ActionsDAG & actions_dag, const RuntimeFilterId & id)
 {
-    auto string_type = std::make_shared<DataTypeString>();
+    auto string_type = make_intrusive<DataTypeString>();
     auto id_column = string_type->createColumnConst(0, id.key);
     return actions_dag.addColumn(
         std::move(id_column), std::move(string_type), id.name,
@@ -576,7 +577,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         auto id = make_id(0);
         const String filter_name = id.name;
-        auto tuple_type = std::make_shared<DataTypeTuple>(common_types);
+        auto tuple_type = make_intrusive<DataTypeTuple>(common_types);
         FunctionOverloadResolverPtr tuple_func = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
 
         /// Build side: compute tuple(key1, key2, ...) and build a single runtime filter on the tuple column.
@@ -712,6 +713,10 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
     if (!read_step && !object_storage_read_step)
         return;
 
+    /// The index must not skip the rows that a stateful function sees before the filter.
+    if (hasRowDependentFilters(*static_cast<const SourceStepWithFilterBase *>(frame.node->step.get())))
+        return;
+
     auto register_filter = [delivered_filter_ids, read_step, object_storage_read_step](const RuntimeFilterIndexAnalysisDescriptor & descr)
     {
         if (delivered_filter_ids && !delivered_filter_ids->contains(descr.filter_id))
@@ -741,6 +746,8 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
     {
         if (const auto * filter_step = typeid_cast<FilterStep *>(iter->node->step.get()))
         {
+            if (hasRowDependentFunctions(filter_step->getExpression()))
+                break;
             auto filter_dag = filter_step->getExpression().clone();
             for (auto it = expression_dags.rbegin(); it != expression_dags.rend(); ++it)
                 filter_dag = ActionsDAG::merge((*it)->clone(), std::move(filter_dag));
@@ -751,7 +758,7 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
         else if (const auto * expression_step = typeid_cast<ExpressionStep *>(iter->node->step.get()))
         {
             /// Composing filters through `arrayJoin` is unsound (see optimizePrimaryKeyConditionAndLimit).
-            if (expression_step->getExpression().hasArrayJoin())
+            if (expression_step->getExpression().hasArrayJoin() || hasRowDependentFunctions(expression_step->getExpression()))
                 break;
             expression_dags.push_back(&expression_step->getExpression());
         }

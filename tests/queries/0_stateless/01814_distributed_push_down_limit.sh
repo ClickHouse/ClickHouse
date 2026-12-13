@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tags: distributed
+# Random settings limits: aggregation_in_order_max_block_bytes=(1048576, None)
 
 # shellcheck disable=SC2206
 
