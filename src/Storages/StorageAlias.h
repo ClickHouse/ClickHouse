@@ -373,6 +373,9 @@ private:
     /// The context a lookup of the target acts for, see `getTargetTable`.
     ContextPtr getLookupContext(const ContextPtr & caller_context) const;
 
+    /// Looks the target up in the catalog. Returns no target only if there is none and `throw_if_not_found` is not set.
+    StoragePtr lookupTarget(const ContextPtr & lookup_context, bool throw_if_not_found) const;
+
     /// See the constructor.
     const StoragePtr bound_target;
 };

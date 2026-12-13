@@ -24,6 +24,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
 
@@ -77,25 +78,43 @@ StorageAlias::StorageAlias(
 namespace
 {
 
-/// The last lookup of a target that was made on this thread with a context: the alias and the context.
-/// See `StorageAlias::getLookupContext`.
-thread_local std::weak_ptr<const IStorage> last_lookup_alias;
-thread_local ContextWeakPtr last_lookup_context;
+/// The lookups of targets that were made with a context on this thread, for the query of the thread:
+/// the context of the last lookup of each alias. See `StorageAlias::getLookupContext`.
+struct LookupContextsOfThread
+{
+    /// The query the lookups were made for. The lookups of another query are of no use, and they are dropped.
+    ContextWeakPtr query_context;
+    MapWithMemoryTracking<std::weak_ptr<const IStorage>, ContextWeakPtr, std::owner_less<>> contexts;
+
+    void setQuery(const ContextPtr & query_context_)
+    {
+        if (query_context.lock() == query_context_)
+            return;
+        contexts.clear();
+        query_context = query_context_;
+    }
+};
+
+thread_local LookupContextsOfThread lookup_contexts_of_thread;
 
 }
 
 ContextPtr StorageAlias::getLookupContext(const ContextPtr & caller_context) const
 {
+    /// The methods of `IStorage` are called while a query is analyzed and planned, on a thread of that query.
+    auto query_context = CurrentThread::tryGetQueryContext();
+
     if (caller_context)
     {
-        last_lookup_alias = weak_from_this();
-        last_lookup_context = caller_context;
+        if (query_context)
+        {
+            lookup_contexts_of_thread.setQuery(query_context);
+            lookup_contexts_of_thread.contexts[weak_from_this()] = caller_context;
+        }
         return caller_context;
     }
 
-    /// Most of the forwarded methods of `IStorage` receive no context. They are called while a query is analyzed
-    /// and planned, on a thread of that query.
-    auto query_context = CurrentThread::tryGetQueryContext();
+    /// Most of the forwarded methods of `IStorage` receive no context.
     if (!query_context)
         return getContext();
 
@@ -103,9 +122,11 @@ ContextPtr StorageAlias::getLookupContext(const ContextPtr & caller_context) con
     /// `SQL SECURITY DEFINER` or `NONE` is analyzed and planned with a context of its own, for another user.
     /// Whoever uses the table asks for its metadata with that context first, on the same thread, so a method
     /// without a context acts for the context of the last lookup of this alias, if it is a part of the same query.
-    if (auto alias = last_lookup_alias.lock(); alias.get() == this)
+    /// The contexts are kept for each alias: a query, and the body of a view, uses several of them at once.
+    lookup_contexts_of_thread.setQuery(query_context);
+    if (auto it = lookup_contexts_of_thread.contexts.find(weak_from_this()); it != lookup_contexts_of_thread.contexts.end())
     {
-        if (auto context = last_lookup_context.lock())
+        if (auto context = it->second.lock())
         {
             auto process_list_element = context->getProcessListElement();
             if (context == query_context || (process_list_element && process_list_element == query_context->getProcessListElement()))
@@ -114,6 +135,19 @@ ContextPtr StorageAlias::getLookupContext(const ContextPtr & caller_context) con
     }
 
     return query_context;
+}
+
+StoragePtr StorageAlias::lookupTarget(const ContextPtr & lookup_context, bool throw_if_not_found) const
+{
+    /// Not `DatabaseCatalog::getTable`: it keeps the storages of a query in a cache, and holds a lock of the cache
+    /// while a table is looked up. The target of an alias is asked for inside such a lookup, when a database
+    /// builds a table out of other tables (e.g. `Remote`), so a lookup through the cache would wait for itself.
+    std::optional<Exception> exception;
+    auto target = DatabaseCatalog::instance().getTableImpl(
+        StorageID(target_database, target_table), lookup_context, throw_if_not_found ? &exception : nullptr).second;
+    if (!target && throw_if_not_found)
+        throw Exception(*exception);
+    return target;
 }
 
 bool StorageAlias::isMergeTree() const
@@ -135,14 +169,12 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
 StoragePtr StorageAlias::getTargetTable(const ContextPtr & query_context) const
 {
     /// A chain of aliases can lead back to itself, and each method that is forwarded to the target recurses along it.
-    /// A lookup with a query context is answered from the cache of storages of that query after the first time,
-    /// so it does not get to the check of the stack size in `DatabaseCatalog`.
     checkStackSize();
 
     if (bound_target)
         return bound_target;
 
-    return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getLookupContext(query_context));
+    return lookupTarget(getLookupContext(query_context), /*throw_if_not_found=*/ true);
 }
 
 StoragePtr StorageAlias::tryGetTargetTableOrThrowIfDenied(const ContextPtr & query_context) const
@@ -153,7 +185,7 @@ StoragePtr StorageAlias::tryGetTargetTableOrThrowIfDenied(const ContextPtr & que
     if (bound_target)
         return bound_target;
 
-    return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getLookupContext(query_context));
+    return lookupTarget(getLookupContext(query_context), /*throw_if_not_found=*/ false);
 }
 
 StoragePtr StorageAlias::tryGetTargetTable(const ContextPtr & query_context) const

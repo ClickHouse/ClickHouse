@@ -41,6 +41,9 @@ $CLICKHOUSE_CLIENT -q "
     CREATE VIEW view_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM alias;
     CREATE VIEW view_none SQL SECURITY NONE AS SELECT * FROM alias;
     CREATE VIEW view_invoker SQL SECURITY INVOKER AS SELECT * FROM alias;
+    CREATE TABLE alias_2 ENGINE = Alias('${src}', '${data_file}');
+    CREATE VIEW view_definer_of_two DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT a.c1, b.c2 FROM alias AS a, alias_2 AS b;
+    CREATE VIEW view_none_of_two SQL SECURITY NONE AS SELECT a.c1, b.c2 FROM alias AS a, alias_2 AS b;
     CREATE USER ${user} IDENTIFIED WITH no_password;
     GRANT SELECT ON *.* TO ${user};
 "
@@ -69,10 +72,15 @@ function check()
     run "SELECT c2 FROM view_definer WHERE c1 = 42"
     run "SELECT * FROM view_none"
     run "SELECT * FROM view_invoker"
+    # Each alias of the body is resolved for the view.
+    run "SELECT * FROM view_definer_of_two"
+    run "SELECT * FROM view_none_of_two"
     # What a view may read does not extend to the rest of the query.
     run "SELECT * FROM view_definer AS v, alias AS a"
     run "SELECT * FROM alias AS a, view_definer AS v"
     run "SELECT * FROM view_definer UNION ALL SELECT * FROM alias"
+    run "SELECT * FROM view_definer_of_two AS v, alias_2 AS a"
+    run "SELECT * FROM view_definer_of_two WHERE c1 IN (SELECT c1 FROM alias)"
 }
 
 echo "--- without the grant on the data source"
