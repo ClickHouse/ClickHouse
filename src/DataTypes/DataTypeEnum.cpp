@@ -209,7 +209,7 @@ bool DataTypeEnum<Type>::contains(const IDataType & rhs) const
 template <typename Type>
 SerializationPtr DataTypeEnum<Type>::doGetSerialization(const SerializationInfoSettings &) const
 {
-    return SerializationEnum<Type>::create(std::static_pointer_cast<const DataTypeEnum<Type>>(shared_from_this()));
+    return SerializationEnum<Type>::create(boost::static_pointer_cast<const DataTypeEnum<Type>>(getPtr()));
 }
 
 
@@ -375,7 +375,7 @@ static DataTypePtr createExact(const ASTPtr & arguments, bool is_add = false, bo
         values.emplace_back(field_name, value);
     }
 
-    return std::make_shared<DataTypeEnum>(values, is_add, std::move(relative_flags));
+    return make_intrusive<DataTypeEnum>(values, is_add, std::move(relative_flags));
 }
 
 static DataTypePtr create(const ASTPtr & arguments, bool is_add = false)
@@ -464,7 +464,7 @@ DataTypePtr mergeEnumTypes(const DataTypeEnum<TypeBase> & base, const DataTypeEn
         }
     }
 
-    return std::make_shared<DataTypeEnum<TypeBase>>(merged_values);
+    return make_intrusive<DataTypeEnum<TypeBase>>(merged_values);
 }
 
 template DataTypePtr mergeEnumTypes(const DataTypeEnum8 & base, const DataTypeEnum8 & add);

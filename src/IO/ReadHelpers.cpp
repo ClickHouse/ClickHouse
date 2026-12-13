@@ -475,7 +475,7 @@ template void readStringUntilEOFInto<PaddedPODArray<UInt8>>(PaddedPODArray<UInt8
   * It is assumed that the cursor is located on the `\` symbol
   */
 template <typename Vector, typename ReturnType = void>
-static ReturnType parseComplexEscapeSequence(Vector & s, ReadBuffer & buf)
+static ALWAYS_INLINE ReturnType parseComplexEscapeSequence(Vector & s, ReadBuffer & buf)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 

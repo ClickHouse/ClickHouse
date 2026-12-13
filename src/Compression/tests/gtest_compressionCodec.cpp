@@ -137,7 +137,7 @@ template <typename T>
 DataTypePtr makeDataType()
 {
 #define MAKE_DATA_TYPE(TYPE) \
-    if constexpr (std::is_same_v<T, TYPE>) return std::make_shared<DataType ## TYPE>()
+    if constexpr (std::is_same_v<T, TYPE>) return make_intrusive<DataType ## TYPE>()
 
     MAKE_DATA_TYPE(UInt8);
     MAKE_DATA_TYPE(UInt16);
@@ -1380,16 +1380,16 @@ TEST(LZ4Test, DecompressMalformedInput)
 TEST(DoubleDeltaTest, TranscodeRawInput)
 {
     DataTypes types = {
-        std::make_shared<DataTypeInt8>(),
-        std::make_shared<DataTypeInt16>(),
-        std::make_shared<DataTypeInt32>(),
-        std::make_shared<DataTypeInt64>(),
-        std::make_shared<DataTypeUInt8>(),
-        std::make_shared<DataTypeUInt16>(),
-        std::make_shared<DataTypeUInt32>(),
-        std::make_shared<DataTypeUInt64>(),
-        std::make_shared<DataTypeFloat32>(),
-        std::make_shared<DataTypeFloat64>(),
+        make_intrusive<DataTypeInt8>(),
+        make_intrusive<DataTypeInt16>(),
+        make_intrusive<DataTypeInt32>(),
+        make_intrusive<DataTypeInt64>(),
+        make_intrusive<DataTypeUInt8>(),
+        make_intrusive<DataTypeUInt16>(),
+        make_intrusive<DataTypeUInt32>(),
+        make_intrusive<DataTypeUInt64>(),
+        make_intrusive<DataTypeFloat32>(),
+        make_intrusive<DataTypeFloat64>(),
     };
 
     for (const auto & type : types)
@@ -1423,14 +1423,14 @@ TEST(DoubleDeltaTest, TranscodeRawInput)
 TEST(T64Test, TranscodeRawInput)
 {
     DataTypes types = {
-        std::make_shared<DataTypeInt8>(),
-        std::make_shared<DataTypeInt16>(),
-        std::make_shared<DataTypeInt32>(),
-        std::make_shared<DataTypeInt64>(),
-        std::make_shared<DataTypeUInt8>(),
-        std::make_shared<DataTypeUInt16>(),
-        std::make_shared<DataTypeUInt32>(),
-        std::make_shared<DataTypeUInt64>(),
+        make_intrusive<DataTypeInt8>(),
+        make_intrusive<DataTypeInt16>(),
+        make_intrusive<DataTypeInt32>(),
+        make_intrusive<DataTypeInt64>(),
+        make_intrusive<DataTypeUInt8>(),
+        make_intrusive<DataTypeUInt16>(),
+        make_intrusive<DataTypeUInt32>(),
+        make_intrusive<DataTypeUInt64>(),
     };
 
     for (const auto & type : types)
@@ -1633,7 +1633,7 @@ TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
         u32_nb16.push_back(static_cast<UInt32>(i * 613 + 7));
     }
 
-    const auto u64 = std::make_shared<DataTypeUInt64>();
+    const auto u64 = make_intrusive<DataTypeUInt64>();
 
     /// `num_bits` = 16: two whole-byte bit-transpose passes, no partial byte.
     check("bit_u64_nb16", "T64('bit')", u64, reinterpret_cast<const char *>(u64_nb16.data()),
@@ -1648,10 +1648,10 @@ TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
     check("byte_u64_nb16", "T64", u64, reinterpret_cast<const char *>(u64_nb16.data()),
           u64_nb16.size() * sizeof(UInt64), byte_u64_nb16, std::size(byte_u64_nb16));
     /// Signed values crossing zero take the `sign_bit` path.
-    check("bit_i64_sign", "T64('bit')", std::make_shared<DataTypeInt64>(), reinterpret_cast<const char *>(i64_sign.data()),
+    check("bit_i64_sign", "T64('bit')", make_intrusive<DataTypeInt64>(), reinterpret_cast<const char *>(i64_sign.data()),
           i64_sign.size() * sizeof(Int64), bit_i64_sign, std::size(bit_i64_sign));
     /// A width narrower than 64 bits keeps the scalar matrix helpers.
-    check("bit_u32_nb16", "T64('bit')", std::make_shared<DataTypeUInt32>(), reinterpret_cast<const char *>(u32_nb16.data()),
+    check("bit_u32_nb16", "T64('bit')", make_intrusive<DataTypeUInt32>(), reinterpret_cast<const char *>(u32_nb16.data()),
           u32_nb16.size() * sizeof(UInt32), bit_u32_nb16, std::size(bit_u32_nb16));
 }
 
@@ -1673,7 +1673,7 @@ TEST(T64Test, DecompressMalformedInputBytesToSkip)
     DB::Memory<> dest;
     dest.resize(26757);
 
-    auto codec = makeCodec("T64", std::make_shared<DataTypeUInt64>());
+    auto codec = makeCodec("T64", make_intrusive<DataTypeUInt64>());
     ASSERT_THROW(codec->decompress(source, source_size, dest.data()), Exception);
 }
 
@@ -1695,7 +1695,7 @@ TEST(T64Test, DecompressMalformedInputShortHeader)
     DB::Memory<> dest;
     dest.resize(8);
 
-    auto codec = makeCodec("T64", std::make_shared<DataTypeUInt64>());
+    auto codec = makeCodec("T64", make_intrusive<DataTypeUInt64>());
     ASSERT_THROW(codec->decompress(source, source_size, dest.data()), Exception);
 }
 
@@ -2254,7 +2254,7 @@ TEST(SZ3Test, DecompressRejectsOversizedInnerLosslessSize)
     /// matches the trusted output size could still declare an arbitrary inner-buffer size and force a raw
     /// `malloc` of that size before any validation. The decompressor must reject such a block before it
     /// allocates the declared size.
-    auto codec = makeCodec("SZ3", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3", make_intrusive<DataTypeFloat64>());
 
     /// A smooth, highly compressible sequence so SZ3 keeps the lossy (generic) algorithm rather than falling
     /// back to the bit-exact lossless path; the lossy round-trip below confirms which path was taken.
@@ -2377,7 +2377,7 @@ TEST(SZ3Test, DecompressRejectsTamperedInterpolationDimensions)
     /// `config.dims`. A crafted block can keep `config.num` equal to the trusted output size while declaring
     /// larger interpolation dimensions, which would make the decompressor iterate past the end of the output
     /// buffer (and past the decoded quantization vector). The decompressor must reject the mismatch first.
-    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
 
     /// A smooth, highly compressible ramp so the forced `ALGO_INTERP` is not downgraded to the plain lossless
     /// fallback (which happens for poorly compressible data); the config check below confirms the algorithm.
@@ -2437,7 +2437,7 @@ TEST(SZ3Test, DecompressFreesScratchBufferOnTruncatedPayload)
     /// the quantization-index count read/check, `encoder.decode`). The scratch buffer must be freed on every
     /// such path - verified here under ASan/LSan by truncating a valid inner buffer to many lengths and
     /// feeding each back, so the parser fails at different stages without leaking or crashing.
-    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
 
     constexpr size_t num_values = 8192;
     std::vector<Float64> values(num_values);
@@ -2493,7 +2493,7 @@ TEST(SZ3Test, LorenzoRegSerializesAndDecodesRegressionCoefficients)
     /// `decode` consumed, not by the uncompressed index count). A plain round trip could silently pass
     /// through the bit-exact `ALGO_LOSSLESS` fallback, or through a lossy block in which no block selected
     /// the regression predictor, and then a regression in the fixed loaders would go unnoticed.
-    auto codec = makeCodec("SZ3('ALGO_LORENZO_REG', 'ABS', 0.01)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3('ALGO_LORENZO_REG', 'ABS', 0.01)", make_intrusive<DataTypeFloat64>());
 
     /// The same data shape as the SQL test: a smooth signal with a linear trend, so the per-block predictor
     /// selection picks the regression predictor for the blocks.
@@ -2969,7 +2969,7 @@ protected:
         try
         {
             std::vector<UInt8> source_with_header = constructSourceWithHeader(source, dest_size);
-            auto codec = makeCodec("ALP(STD)", std::make_shared<T>());
+            auto codec = makeCodec("ALP(STD)", make_intrusive<T>());
             std::vector<char> dest(dest_size);
 
             codec->decompress(reinterpret_cast<const char *>(source_with_header.data()), static_cast<UInt32>(source_with_header.size()), dest.data());
@@ -2986,8 +2986,8 @@ protected:
 TEST_F(ALPTest, SupportedFloatTypes)
 {
     DataTypes supported_types = {
-        std::make_shared<DataTypeFloat32>(),
-        std::make_shared<DataTypeFloat64>()
+        make_intrusive<DataTypeFloat32>(),
+        make_intrusive<DataTypeFloat64>()
     };
 
     for (const auto & type : supported_types)
@@ -2997,11 +2997,11 @@ TEST_F(ALPTest, SupportedFloatTypes)
 TEST_F(ALPTest, UnsupportedFloatTypes)
 {
     DataTypes unsupported_types = {
-        std::make_shared<DataTypeUInt32>(),
-        std::make_shared<DataTypeInt32>(),
-        std::make_shared<DataTypeUInt64>(),
-        std::make_shared<DataTypeInt64>(),
-        std::make_shared<DataTypeBFloat16>()
+        make_intrusive<DataTypeUInt32>(),
+        make_intrusive<DataTypeInt32>(),
+        make_intrusive<DataTypeUInt64>(),
+        make_intrusive<DataTypeInt64>(),
+        make_intrusive<DataTypeBFloat16>()
     };
 
     for (const auto & type : unsupported_types)
@@ -3011,10 +3011,10 @@ TEST_F(ALPTest, UnsupportedFloatTypes)
 TEST_F(ALPTest, CompressProducesCorrectHeader)
 {
     const std::vector<std::tuple<std::string, DataTypePtr, UInt8, UInt8>> test_cases = {
-        {"ALP(STD)", std::make_shared<DataTypeFloat64>(), 0x01, 0x08},
-        {"ALP(STD)", std::make_shared<DataTypeFloat32>(), 0x01, 0x04},
-        {"ALP(RD)", std::make_shared<DataTypeFloat64>(), 0x11, 0x08},
-        {"ALP(RD)", std::make_shared<DataTypeFloat32>(), 0x11, 0x04}
+        {"ALP(STD)", make_intrusive<DataTypeFloat64>(), 0x01, 0x08},
+        {"ALP(STD)", make_intrusive<DataTypeFloat32>(), 0x01, 0x04},
+        {"ALP(RD)", make_intrusive<DataTypeFloat64>(), 0x11, 0x08},
+        {"ALP(RD)", make_intrusive<DataTypeFloat32>(), 0x11, 0x04}
     };
 
     for (const auto & [codec_name, data_type, expected_meta_byte, expected_float_width] : test_cases)
@@ -3039,7 +3039,7 @@ TEST_F(ALPTest, CompressProducesCorrectHeader)
 
 UInt8 alpAutoFloat64MetaByte(const std::vector<Float64> & values)
 {
-    auto codec = makeCodec("ALP(AUTO)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("ALP(AUTO)", make_intrusive<DataTypeFloat64>());
 
     const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
 
@@ -3440,8 +3440,8 @@ protected:
     static CompressionCodecPtr codecFor(size_t float_width)
     {
         if (float_width == sizeof(Float32))
-            return makeCodec("Wallaby", std::make_shared<DataTypeFloat32>());
-        return makeCodec("Wallaby", std::make_shared<DataTypeFloat64>());
+            return makeCodec("Wallaby", make_intrusive<DataTypeFloat32>());
+        return makeCodec("Wallaby", make_intrusive<DataTypeFloat64>());
     }
 
     /// Compresses the values (plus optional trailing bytes that do not form a whole value) with the codec,
