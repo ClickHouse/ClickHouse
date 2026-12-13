@@ -7,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/HashJoin/JoinKeySketch.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/iota.h>
 #include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
@@ -396,9 +397,18 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
     }
 
     /// The hashes of a chunk of rows go into the sketch after the chunk, so that the register updates do not each wait
-    /// for a hash and can overlap.
-    static constexpr size_t chunk_rows = 256;
+    /// for a hash and can overlap. This pass is the first to read the keys of a block: a number key is read from its
+    /// columns, which are prefetched `prefetch_rows` ahead, and in short chunks, whose register updates overlap with the
+    /// hashes of the next chunk.
+    constexpr bool number_key = std::unsigned_integral<typename Map::key_type>;
+    static constexpr size_t chunk_rows = number_key ? 32 : 256;
+    static constexpr size_t prefetch_rows = 1024;
     UInt64 sketch_hashes[chunk_rows];
+    VectorWithMemoryTracking<std::pair<const char *, size_t>> fixed_key_columns;
+    if constexpr (number_key)
+        for (size_t i = 0; i + is_asof_join < rows.key_columns.size(); ++i)
+            if (rows.key_columns[i]->isFixedAndContiguous())
+                fixed_key_columns.emplace_back(rows.key_columns[i]->getRawData().data(), rows.key_columns[i]->sizeOfValueIfFixed());
     Arena scratch_pool;
     const auto sketch_hash_of_row = [&](size_t row) ALWAYS_INLINE -> UInt64
     {
@@ -417,6 +427,14 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
         for (size_t begin = first; begin < last; begin += chunk_rows)
         {
             const size_t count = std::min(last - begin, chunk_rows);
+            if constexpr (number_key)
+            {
+                const size_t prefetch_begin = std::min(last, begin + prefetch_rows);
+                const size_t prefetch_end = std::min(last, prefetch_begin + count);
+                for (const auto & [data, value_size] : fixed_key_columns)
+                    for (size_t offset = prefetch_begin * value_size; offset < prefetch_end * value_size; offset += 64)
+                        __builtin_prefetch(data + offset);
+            }
             for (size_t k = 0; k < count; ++k)
                 sketch_hashes[k] = sketch_hash_of_row(begin + k);
             for (size_t k = 0; k < count; ++k)
