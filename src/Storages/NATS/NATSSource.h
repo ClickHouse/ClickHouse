@@ -4,6 +4,7 @@
 #include <Processors/ISource.h>
 #include <Storages/NATS/INATSConsumer.h>
 #include <Storages/NATS/StorageNATS.h>
+#include <Common/Logger.h>
 
 #include <optional>
 
@@ -30,7 +31,13 @@ public:
 
     Chunk generate() override;
 
-    bool queueEmpty() const { return !consumer || consumer->queueEmpty(); }
+    bool queueEmpty() const
+    {
+        if (!consumer)
+            return true;
+        auto lock = consumer->lockForUse();
+        return consumer->queueEmpty();
+    }
 
     void setTimeLimit(Poco::Timespan max_execution_time_) { max_execution_time = max_execution_time_; }
 
@@ -38,15 +45,22 @@ public:
 
     void setCommitOnSelect(bool value) { commit_on_select = value; }
 
+    /// A source of a streaming cycle into the materialized views rather than of a direct `SELECT`.
+    void setBackgroundStreaming(bool value) { background_streaming = value; }
+
     bool wasConsumptionAborted() const { return consumption_aborted; }
 
 private:
-    Chunk generateImpl();
+    /// `consumer_lock` is released while the format parses a message.
+    Chunk generateImpl(std::unique_lock<std::mutex> & consumer_lock);
     bool checkTimeLimit() const;
+    /// Waits `nats_reconnect_wait` before the next attempt to connect, unless the query is cancelled or its time is up.
+    void waitBeforeReconnect();
 
     StorageNATS & storage;
     StorageSnapshotPtr storage_snapshot;
     ContextPtr context;
+    LoggerPtr log;
     Names column_names;
     const size_t max_block_size;
     StreamingHandleErrorMode handle_error_mode;
@@ -61,10 +75,13 @@ private:
 
     INATSConsumerPtr consumer;
     bool unsubscribe_on_destroy = false;
+    /// The connection was lost, and the consumer has not subscribed again yet.
+    bool resubscribe_pending = false;
 
     Poco::Timespan max_execution_time = 0;
     bool wait_for_flush_interval = false;
     bool commit_on_select = false;
+    bool background_streaming = false;
     Stopwatch total_stopwatch {CLOCK_MONOTONIC_COARSE};
 
     NATSSource(

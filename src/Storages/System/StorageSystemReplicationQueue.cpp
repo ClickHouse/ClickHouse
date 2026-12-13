@@ -9,11 +9,13 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Storages/System/StorageSystemReplicationQueue.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Access/ContextAccess.h>
 #include <Common/typeid_cast.h>
 #include <Databases/IDatabase.h>
+#include <Storages/System/extractTablesFilter.h>
 
 
 namespace DB
@@ -25,14 +27,14 @@ ColumnsDescription StorageSystemReplicationQueue::getColumnsDescription()
     return ColumnsDescription
     {
         /// Table properties.
-        { "database",                std::make_shared<DataTypeString>(), "Name of the database."},
-        { "table",                   std::make_shared<DataTypeString>(), "Name of the table."},
-        { "replica_name",            std::make_shared<DataTypeString>(),
+        { "database",                make_intrusive<DataTypeString>(), "Name of the database."},
+        { "table",                   make_intrusive<DataTypeString>(), "Name of the table."},
+        { "replica_name",            make_intrusive<DataTypeString>(),
             "Replica name in ClickHouse Keeper. Different replicas of the same table have different names."},
         /// Constant element properties.
-        { "position",                std::make_shared<DataTypeUInt32>(), "Position of the task in the queue."},
-        { "node_name",               std::make_shared<DataTypeString>(), "Node name in ClickHouse Keeper."},
-        { "type",                    std::make_shared<DataTypeString>(),
+        { "position",                make_intrusive<DataTypeUInt32>(), "Position of the task in the queue."},
+        { "node_name",               make_intrusive<DataTypeString>(), "Node name in ClickHouse Keeper."},
+        { "type",                    make_intrusive<DataTypeString>(),
             "Type of the task in the queue, one of: "
             "• GET_PART — Get the part from another replica, "
             "• ATTACH_PART — Attach the part, possibly from our own replica (if found in the detached folder). "
@@ -45,22 +47,22 @@ ColumnsDescription StorageSystemReplicationQueue::getColumnsDescription()
             "• MUTATE_PART — Apply one or several mutations to the part. "
             "• ALTER_METADATA — Apply alter modification according to global /metadata and /columns paths."
         },
-        { "create_time",             std::make_shared<DataTypeDateTime>(), "Date and time when the task was submitted for execution."},
-        { "required_quorum",         std::make_shared<DataTypeUInt32>(), "The number of replicas waiting for the task to complete with confirmation of completion. This column is only relevant for the GET_PARTS task."},
-        { "source_replica",          std::make_shared<DataTypeString>(), "Name of the source replica."},
-        { "new_part_name",           std::make_shared<DataTypeString>(), "Name of the new part."},
-        { "parts_to_merge",          std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Names of parts to merge or update."},
-        { "is_detach",               std::make_shared<DataTypeUInt8>(), "The flag indicates whether the DETACH_PARTS task is in the queue."},
+        { "create_time",             make_intrusive<DataTypeDateTime>(), "Date and time when the task was submitted for execution."},
+        { "required_quorum",         make_intrusive<DataTypeUInt32>(), "The number of replicas waiting for the task to complete with confirmation of completion. This column is only relevant for the GET_PARTS task."},
+        { "source_replica",          make_intrusive<DataTypeString>(), "Name of the source replica."},
+        { "new_part_name",           make_intrusive<DataTypeString>(), "Name of the new part."},
+        { "parts_to_merge",          make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Names of parts to merge or update."},
+        { "is_detach",               make_intrusive<DataTypeUInt8>(), "The flag indicates whether the DETACH_PARTS task is in the queue."},
         /// Processing status of item.
-        { "is_currently_executing",  std::make_shared<DataTypeUInt8>(), "The flag indicates whether a specific task is being performed right now."},
-        { "num_tries",               std::make_shared<DataTypeUInt32>(), "The number of failed attempts to complete the task."},
-        { "last_exception",          std::make_shared<DataTypeString>(), "Text message about the last error that occurred (if any)."},
-        { "last_exception_time",     std::make_shared<DataTypeDateTime>(), "Date and time when the last error occurred."},
-        { "last_attempt_time",       std::make_shared<DataTypeDateTime>(), "Date and time when the task was last attempted."},
-        { "num_postponed",           std::make_shared<DataTypeUInt32>(), "The number of times the action was postponed."},
-        { "postpone_reason",         std::make_shared<DataTypeString>(), "The reason why the task was postponed."},
-        { "last_postpone_time",      std::make_shared<DataTypeDateTime>(), "Date and time when the task was last postponed."},
-        { "merge_type",              std::make_shared<DataTypeString>(), "Type of the current merge. Empty if it's a mutation."},
+        { "is_currently_executing",  make_intrusive<DataTypeUInt8>(), "The flag indicates whether a specific task is being performed right now."},
+        { "num_tries",               make_intrusive<DataTypeUInt32>(), "The number of failed attempts to complete the task."},
+        { "last_exception",          make_intrusive<DataTypeString>(), "Text message about the last error that occurred (if any)."},
+        { "last_exception_time",     make_intrusive<DataTypeDateTime>(), "Date and time when the last error occurred."},
+        { "last_attempt_time",       make_intrusive<DataTypeDateTime>(), "Date and time when the task was last attempted."},
+        { "num_postponed",           make_intrusive<DataTypeUInt32>(), "The number of times the action was postponed."},
+        { "postpone_reason",         make_intrusive<DataTypeString>(), "The reason why the task was postponed."},
+        { "last_postpone_time",      make_intrusive<DataTypeDateTime>(), "Date and time when the task was last postponed."},
+        { "merge_type",              make_intrusive<DataTypeString>(), "Type of the current merge. Empty if it's a mutation."},
     };
 }
 
@@ -68,8 +70,8 @@ ColumnsDescription StorageSystemReplicationQueue::getColumnsDescription()
 Block StorageSystemReplicationQueue::getFilterSampleBlock() const
 {
     return {
-        { {}, std::make_shared<DataTypeString>(), "database" },
-        { {}, std::make_shared<DataTypeString>(), "table" },
+        { {}, make_intrusive<DataTypeString>(), "database" },
+        { {}, make_intrusive<DataTypeString>(), "table" },
     };
 }
 
@@ -79,20 +81,27 @@ void StorageSystemReplicationQueue::fillData(MutableColumns & res_columns, Conte
     const bool check_access_for_databases = !access->isGranted(AccessType::SHOW_TABLES);
 
     std::map<String, std::map<String, StoragePtr>> replicated_tables;
+    /// Conditions on `database` and `table` act like an index: they keep the enumeration below
+    /// from resolving every table of every database just to throw the rows away afterwards.
+    const auto database_name_filter = extractNameFilter(predicate, "database", context);
+    const auto table_name_filter = extractNameFilter(predicate, "table", context);
+
     for (const auto & db : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
     {
+        if (database_name_filter && !database_name_filter(db.first))
+            continue;
+
         /// Check if database can contain replicated tables
         if (db.second->isExternal())
             continue;
 
         const bool check_access_for_tables = check_access_for_databases && !access->isGranted(AccessType::SHOW_TABLES, db.first);
 
-        for (auto iterator = db.second->getTablesIterator(context); iterator->isValid(); iterator->next())
+        auto iterator = db.second->getTablesIterator(context, table_name_filter, /* skip_not_loaded */ false);
+        for (; iterator->isValid(); iterator->next())
         {
-            const auto & table = iterator->table();
+            auto table = castStorage<StorageReplicatedMergeTree>(iterator->table(), DeferredTable::Skip);
             if (!table)
-                continue;
-            if (!dynamic_cast<const StorageReplicatedMergeTree *>(table.get()))
                 continue;
             if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, db.first, iterator->name()))
                 continue;
@@ -120,8 +129,8 @@ void StorageSystemReplicationQueue::fillData(MutableColumns & res_columns, Conte
     {
         Block filtered_block
         {
-            { col_database_to_filter, std::make_shared<DataTypeString>(), "database" },
-            { col_table_to_filter, std::make_shared<DataTypeString>(), "table" },
+            { col_database_to_filter, make_intrusive<DataTypeString>(), "database" },
+            { col_table_to_filter, make_intrusive<DataTypeString>(), "table" },
         };
 
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context);
@@ -141,6 +150,7 @@ void StorageSystemReplicationQueue::fillData(MutableColumns & res_columns, Conte
         String database = (*col_database_to_filter)[i].safeGet<String>();
         String table = (*col_table_to_filter)[i].safeGet<String>();
 
+        /// NOLINT(storage-cast): `replicated_tables` is filled with already resolved storages.
         dynamic_cast<StorageReplicatedMergeTree &>(*replicated_tables[database][table]).getQueue(queue, replica_name);
 
         for (size_t j = 0, queue_size = queue.size(); j < queue_size; ++j)

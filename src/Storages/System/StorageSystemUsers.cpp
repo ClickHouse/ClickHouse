@@ -6,6 +6,7 @@
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/RestorerFromBackup.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeUUID.h>
@@ -16,12 +17,15 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnsDateTime.h>
+#include <Interpreters/Access/getValidUntilFromAST.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
+#include <IO/WriteBufferFromString.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
@@ -32,6 +36,7 @@
 #include <base/types.h>
 #include <base/range.h>
 
+#include <algorithm>
 #include <sstream>
 
 
@@ -234,46 +239,53 @@ ColumnsDescription StorageSystemUsers::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "User name."},
-        {"id", std::make_shared<DataTypeUUID>(), "User ID."},
-        {"storage", std::make_shared<DataTypeString>(), "Path to the storage of users. Configured in the access_control_path parameter."},
-        {"auth_type", std::make_shared<DataTypeArray>(std::make_shared<DataTypeEnum8>(getAuthenticationTypeEnumValues())),
+        {"name", make_intrusive<DataTypeString>(), "User name."},
+        {"id", make_intrusive<DataTypeUUID>(), "User ID."},
+        {"storage", make_intrusive<DataTypeString>(), "Path to the storage of users. Configured in the access_control_path parameter."},
+        {"auth_type", make_intrusive<DataTypeArray>(make_intrusive<DataTypeEnum8>(getAuthenticationTypeEnumValues())),
             "Shows the authentication types. "
             "There are multiple ways of user identification: "
             "with no password, with plain text password, with SHA256-encoded password, "
             "with double SHA-1-encoded password or with bcrypt-encoded password."
         },
-        {"auth_params", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"auth_params", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Authentication parameters in the JSON format depending on the auth_type."
         },
-        {"valid_until", std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime>()),
-            "The expiration date and time for user credentials."
+        {"valid_until", make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)),
+            "The expiration date and time for user credentials, one per authentication method. "
+            "The stored value is an absolute instant rendered in the server or session time zone; "
+            "the stored value `0` (the Unix epoch, rendered as `1970-01-01 00:00:00` on a server in `UTC`) "
+            "is the sentinel meaning the credentials never expire."
         },
-        {"host_ip", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"auth_grants", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
+            "For each authentication method: the limit of the access rights specified in the `GRANTS` clause, "
+            "or an empty string if the access rights are not limited."
+        },
+        {"host_ip", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "IP addresses of hosts that are allowed to connect to the ClickHouse server."
         },
-        {"host_names", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"host_names", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Names of hosts that are allowed to connect to the ClickHouse server."
         },
-        {"host_names_regexp", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"host_names_regexp", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Regular expression for host names that are allowed to connect to the ClickHouse server."
         },
-        {"host_names_like", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"host_names_like", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Names of hosts that are allowed to connect to the ClickHouse server, set using the LIKE predicate."
         },
-        {"default_roles_all", std::make_shared<DataTypeUInt8>(),
+        {"default_roles_all", make_intrusive<DataTypeUInt8>(),
             "Shows that all granted roles set for user by default."
         },
-        {"default_roles_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"default_roles_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "List of granted roles provided by default."
         },
-        {"default_roles_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"default_roles_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "All the granted roles set as default excepting of the listed ones."
         },
-        {"grantees_any", std::make_shared<DataTypeUInt8>(), "The flag that indicates whether a user with any grant option can grant it to anyone."},
-        {"grantees_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The list of users or roles to which this user is allowed to grant options to."},
-        {"grantees_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The list of users or roles to which this user is forbidden from grant options to."},
-        {"default_database", std::make_shared<DataTypeString>(), "The name of the default database for this user."},
+        {"grantees_any", make_intrusive<DataTypeUInt8>(), "The flag that indicates whether a user with any grant option can grant it to anyone."},
+        {"grantees_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The list of users or roles to which this user is allowed to grant options to."},
+        {"grantees_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The list of users or roles to which this user is forbidden from grant options to."},
+        {"default_database", make_intrusive<DataTypeString>(), "The name of the default database for this user."},
     };
 }
 
@@ -293,8 +305,10 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
     auto & column_auth_type_offsets =  assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
     auto & column_auth_params = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
     auto & column_auth_params_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
-    auto & column_valid_until = assert_cast<ColumnUInt32 &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
+    auto & column_valid_until = assert_cast<ColumnDateTime64 &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
     auto & column_valid_until_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_auth_grants = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
+    auto & column_auth_grants_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
     auto & column_host_ip = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
     auto & column_host_ip_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
     auto & column_host_names = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
@@ -376,12 +390,35 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
 
             column_auth_params.insertData(authentication_params_str.data(), authentication_params_str.size());
             column_auth_type.insertValue(static_cast<Int8>(auth_data.getType()));
-            column_valid_until.insertValue(static_cast<UInt32>(auth_data.getValidUntil()));
+            /// The column is a `DateTime64` so it can represent the whole range of enforced deadlines,
+            /// `[1, MAX_VALID_UNTIL_TIME]` (a `VALID FOR` with a huge interval saturates at year 9999).
+            /// Every stored deadline is already within that range (pre-epoch deadlines are normalized to
+            /// the smallest expired instant, `1`, when the entity is created or loaded), so the clamp here
+            /// is only a defensive guard for an `AuthenticationData` filled directly via `setValidUntil`.
+            /// Zero means "no expiration" and is kept as is; the lower clamp bound is 1 rather than 0
+            /// so that an expired deadline stays distinct from "no expiration".
+            time_t valid_until = auth_data.getValidUntil();
+            if (valid_until)
+                valid_until = std::clamp<time_t>(valid_until, 1, MAX_VALID_UNTIL_TIME);
+            column_valid_until.insertValue(static_cast<Int64>(valid_until));
+
+            const auto & grants = auth_data.getGrants();
+            String grants_str;
+            if (!grants.structurallyEmpty())
+            {
+                /// Render precisely, matching `SHOW CREATE USER` (see `ASTAuthenticationData::formatImpl`):
+                /// the backward-compatibility widening must never apply to auth-method grants.
+                WriteBufferFromOwnString buffer;
+                grants.formatElementsWithoutOptions(buffer, /*precise=*/true);
+                grants_str = buffer.str();
+            }
+            column_auth_grants.insertData(grants_str.data(), grants_str.size());
         }
 
         column_auth_params_offsets.push_back(column_auth_params.size());
         column_auth_type_offsets.push_back(column_auth_type.size());
         column_valid_until_offsets.push_back(column_valid_until.size());
+        column_auth_grants_offsets.push_back(column_auth_grants.size());
 
         if (allowed_hosts.containsAnyHost())
         {
@@ -424,20 +461,24 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
 
         auto default_roles_ast = default_roles.toASTWithNames(access_control);
         column_default_roles_all.push_back(default_roles_ast->all);
-        for (const auto & role_name : default_roles_ast->names)
-            column_default_roles_list.insertData(role_name.data(), role_name.length());
+        if (default_roles_ast->names)
+            for (const auto & role_name : default_roles_ast->names->toStrings())
+                column_default_roles_list.insertData(role_name.data(), role_name.length());
         column_default_roles_list_offsets.push_back(column_default_roles_list.size());
-        for (const auto & except_name : default_roles_ast->except_names)
-            column_default_roles_except.insertData(except_name.data(), except_name.length());
+        if (default_roles_ast->except_names)
+            for (const auto & except_name : default_roles_ast->except_names->toStrings())
+                column_default_roles_except.insertData(except_name.data(), except_name.length());
         column_default_roles_except_offsets.push_back(column_default_roles_except.size());
 
         auto grantees_ast = grantees.toASTWithNames(access_control);
         column_grantees_any.push_back(grantees_ast->all);
-        for (const auto & grantee_name : grantees_ast->names)
-            column_grantees_list.insertData(grantee_name.data(), grantee_name.length());
+        if (grantees_ast->names)
+            for (const auto & grantee_name : grantees_ast->names->toStrings())
+                column_grantees_list.insertData(grantee_name.data(), grantee_name.length());
         column_grantees_list_offsets.push_back(column_grantees_list.size());
-        for (const auto & except_name : grantees_ast->except_names)
-            column_grantees_except.insertData(except_name.data(), except_name.length());
+        if (grantees_ast->except_names)
+            for (const auto & except_name : grantees_ast->except_names->toStrings())
+                column_grantees_except.insertData(except_name.data(), except_name.length());
         column_grantees_except_offsets.push_back(column_grantees_except.size());
 
         column_default_database.insertData(default_database.data(), default_database.length());
@@ -504,7 +545,7 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
 Block StorageSystemUsers::getFilterSampleBlock() const
 {
     return {
-        { {}, std::make_shared<DataTypeString>(), "name" },
+        { {}, make_intrusive<DataTypeString>(), "name" },
     };
 }
 

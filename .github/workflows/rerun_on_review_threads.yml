@@ -1,0 +1,353 @@
+# The re-trigger half of the unresolved-review-threads CI gate
+# (https://github.com/ClickHouse/ClickHouse/issues/114724).
+#
+# While a PR has unresolved blocking AI review threads, the `Code Review` job of
+# the `PR` workflow turns red, and GitHub Actions then drops every job that needs
+# a build (see ci/jobs/codex_review_job.py and ci/workflows/pull_request.py). The
+# dropped jobs block the merge. Once the threads are resolved (or the
+# `ignore-unresolved-threads` label is added), the recorded verdict - the
+# `Code Review` job of the last `PR` run concluding `failure` - is stale: the
+# review passes now. This workflow re-runs the failed jobs of that `PR` run.
+# GitHub re-runs every failed job and its dependents, so the failed `Code Review`
+# (which sees the head commit already reviewed and only re-checks the live
+# threads) turns green and GitHub re-runs its whole downstream - the dropped
+# build/test matrix and the `Finish Workflow` that reposts `Mergeable Check`. The
+# green upstream jobs are kept, not re-run. No new commit is needed, so a finding
+# answered and dismissed by hand is enough.
+#
+# GitHub Actions has no trigger for review-thread resolution, so three events
+# drive it: a `PR` workflow completion (threads resolved while CI was in flight),
+# the `ignore-unresolved-threads` label, and a scheduled `poll` that finds open
+# PRs whose `Code Review` is red while no blocking thread is unresolved any more,
+# and dispatches this workflow for each (`workflow_dispatch`, so the
+# reconciliation is serialized with the other events for the same head commit).
+# Label events use `pull_request_target` so they can reconcile fork PRs with a
+# write-capable token. This workflow never checks out or executes PR code.
+
+name: Rerun On Review Threads
+
+on:
+  workflow_run:
+    workflows: ["PR"]
+    types: [completed]
+  pull_request_target:
+    types: [labeled, unlabeled]
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'The PR to reconcile'
+        required: true
+      head_sha:
+        description: 'The PR head commit the reconciliation is requested for'
+        required: true
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+# Key on the head commit, which all the reconciling event payloads carry, so a
+# label event, a dispatch from the `poll` job and a `PR` workflow completion for
+# the same head never reconcile at once (otherwise several could see no active
+# run and dispatch duplicate reruns). Scheduled `poll` runs key on their run id.
+concurrency:
+  group: rerun-on-review-threads-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  # The unresolved blocking review thread count of a PR, shared by both jobs.
+  # Only threads started by the AI review count, and not those whose first
+  # comment starts with a non-blocking severity tag. Keep the login and the
+  # pattern in sync with _AI_REVIEW_BOT_LOGINS and NON_BLOCKING_THREAD_PATTERN in
+  # ci/jobs/scripts/workflow_hooks/review_threads.py. The jq filter runs once
+  # per page, so its outputs are summed.
+  BLOCKING_THREADS_QUERY: |
+    query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $pr) {
+          reviewThreads(first: 100, after: $endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { isResolved comments(first: 1) { nodes { body author { login } } } }
+          }
+        }
+      }
+    }
+  BLOCKING_THREADS_JQ: |
+    [.data.repository.pullRequest.reviewThreads.nodes[]
+     | select(.isResolved | not)
+     | .comments.nodes[0]
+     | select(.author.login == "clickhouse-gh")
+     | select((.body // "") | test("^\\s*(\\[(P2|P3|Major|Minor|Nit)\\]|Nit:)"; "i") | not)
+    ] | length
+  # The recorded verdict is the conclusion of this job of the last `PR` run.
+  # Keep in sync with JobNames.CODE_REVIEW in ci/defs/defs.py.
+  CODE_REVIEW_JOB_NAME: Code Review
+
+jobs:
+  poll:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch the reconciliation for PRs whose blocking threads were resolved
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          owner="${GH_REPO%%/*}"
+          name="${GH_REPO##*/}"
+
+          # Open PRs whose head commit's `Code Review` check concluded failure
+          # (the recorded gate block). The status-check rollup collapses re-runs
+          # to the latest check run per name, so a resolved-and-re-run PR drops
+          # out on its own. "Code Review" is hard-coded in the filter, like the
+          # bot login above: keep it in sync with CODE_REVIEW_JOB_NAME.
+          candidates=$(gh api graphql --paginate \
+            -f query='query($owner: String!, $name: String!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: OPEN, first: 100, after: $endCursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number
+                    headRefOid
+                    commits(last: 1) {
+                      nodes { commit { oid statusCheckRollup { contexts(first: 100) {
+                        nodes { __typename ... on CheckRun { name conclusion } }
+                      } } } }
+                    }
+                  }
+                }
+              }
+            }' \
+            -f owner="$owner" -f name="$name" \
+            --jq '.data.repository.pullRequests.nodes[]
+                  | .number as $pr
+                  | (.commits.nodes[0].commit // {}) as $commit
+                  | select($commit.oid == .headRefOid)
+                  | select([($commit.statusCheckRollup.contexts.nodes // [])[]
+                            | select(.__typename == "CheckRun" and .name == "Code Review" and .conclusion == "FAILURE")] | length > 0)
+                  | "\(.number) \(.headRefOid)"')
+
+          dispatched=0
+          while read -r pr head_sha; do
+            [ -n "$pr" ] || continue
+            # The live unresolved blocking review thread count (see `env`).
+            unresolved=$(gh api graphql --paginate \
+              -f query="$BLOCKING_THREADS_QUERY" \
+              -f owner="$owner" -f name="$name" -F pr="$pr" \
+              --jq "$BLOCKING_THREADS_JQ" \
+              | awk '{s+=$1} END {print s+0}')
+            if [ "$unresolved" -gt 0 ]; then
+              continue
+            fi
+            # The `reconcile` job re-checks everything (a run in progress, the
+            # attempt cap, the override label) and decides whether to re-run.
+            echo "PR #$pr (head $head_sha): no unresolved blocking review threads - dispatching the reconciliation"
+            gh api --method POST "repos/$GH_REPO/actions/workflows/rerun_on_review_threads.yml/dispatches" \
+              -f ref="$GITHUB_REF_NAME" -f "inputs[pr_number]=$pr" -f "inputs[head_sha]=$head_sha" >/dev/null
+            dispatched=$((dispatched + 1))
+          done <<< "$candidates"
+          echo "Dispatched the reconciliation for $dispatched PR(s)."
+
+  reconcile:
+    # Label events matter only for the gate's override label.
+    # Keep the label name in sync with Labels.IGNORE_UNRESOLVED_THREADS in
+    # ci/jobs/scripts/workflow_hooks/pr_labels_and_category.py.
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request_target' || github.event.label.name == 'ignore-unresolved-threads')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rerun the PR workflow if the recorded Code Review verdict is stale
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number || '' }}
+          # The head commit a label event or a dispatch from the `poll` job was
+          # raised for. The concurrency group is keyed on it, so the event must
+          # not act on a newer head.
+          LABEL_HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha || '' }}
+          WR_PULL_REQUESTS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+          WR_HEAD_SHA: ${{ github.event.workflow_run.head_sha || '' }}
+          WR_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch || '' }}
+          WR_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name || '' }}
+          WR_HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id || '' }}
+          OVERRIDE_LABEL: ignore-unresolved-threads
+          # Safety valve: never grow a single run past this many attempts, so
+          # a reconciliation bug cannot re-run one workflow forever.
+          MAX_ATTEMPTS: 5
+          # GitHub re-runs a workflow run only up to 30 days after its initial
+          # run; the spare day covers clock skew.
+          RERUN_WINDOW_DAYS: 29
+        run: |
+          set -euo pipefail
+
+          api_with_retries() {
+            local attempt output
+            for attempt in 1 2 3; do
+              if output=$(gh api "$@"); then
+                printf '%s\n' "$output"
+                return 0
+              fi
+              echo "GitHub API request failed (attempt $attempt/3): gh api $*" >&2
+            done
+            return 1
+          }
+
+          # --- Resolve the PR number ---
+          pr="$PR_NUMBER"
+          if [ -z "$pr" ] && [ -n "$WR_HEAD_SHA" ]; then
+            # Several open PRs can share the head commit of a run, so match
+            # the candidates against the run's own head branch and repository
+            # instead of trusting the first one. `workflow_run.pull_requests`
+            # names the PRs of this repository; it is empty for fork PRs, so
+            # then look the PRs up through the head branch. The head commit
+            # does not work: `commits/<sha>/pulls` is empty for fork commits.
+            candidates=$(echo "$WR_PULL_REQUESTS" \
+              | jq -c --arg ref "$WR_HEAD_BRANCH" --arg repo_id "$WR_HEAD_REPO_ID" \
+                '[(. // [])[] | select(.head.ref == $ref and (.head.repo.id | tostring) == $repo_id)
+                  | .number] | unique')
+            if [ "$(echo "$candidates" | jq 'length')" -eq 0 ]; then
+              candidates=$(api_with_retries "repos/$GH_REPO/pulls?state=open&head=${WR_HEAD_REPO%%/*}:$WR_HEAD_BRANCH&per_page=100" \
+                | jq -c --arg ref "$WR_HEAD_BRANCH" --arg repo "$WR_HEAD_REPO" \
+                  '[.[] | select(.state == "open" and .head.ref == $ref and .head.repo.full_name == $repo)
+                    | .number] | unique')
+            fi
+            # Only PRs from the same branch into different base branches are
+            # left here; the run does not tell which of them it belongs to.
+            if [ "$(echo "$candidates" | jq 'length')" -gt 1 ]; then
+              echo "Run for $WR_HEAD_REPO:$WR_HEAD_BRANCH ($WR_HEAD_SHA) belongs to several PRs ($candidates) - ambiguous, nothing to do."
+              exit 0
+            fi
+            pr=$(echo "$candidates" | jq -r '.[0] // empty')
+          fi
+          if [ -z "$pr" ]; then
+            echo "No PR associated with the event - nothing to do."
+            exit 0
+          fi
+
+          # --- Current PR state ---
+          pr_data=$(api_with_retries "repos/$GH_REPO/pulls/$pr")
+          state=$(echo "$pr_data" | jq -r '.state')
+          head_sha=$(echo "$pr_data" | jq -r '.head.sha')
+          head_ref=$(echo "$pr_data" | jq -r '.head.ref')
+          head_repo=$(echo "$pr_data" | jq -r '.head.repo.full_name // ""')
+          head_owner=$(echo "$pr_data" | jq -r '.head.repo.owner.login // ""')
+          override=$(echo "$pr_data" | jq -r --arg override_label "$OVERRIDE_LABEL" \
+            '[.labels[].name] | index($override_label) != null')
+          if [ "$state" != "open" ]; then
+            echo "PR #$pr is $state - nothing to do."
+            exit 0
+          fi
+          # Both event kinds are serialized by the head commit they were raised
+          # for (see `concurrency` above). Acting on a newer head from here would
+          # escape that serialization and race with the reconciliation for it;
+          # the `PR` run of the newer push re-triggers this workflow anyway.
+          event_head_sha="${WR_HEAD_SHA:-$LABEL_HEAD_SHA}"
+          if [ -n "$event_head_sha" ] && [ "$event_head_sha" != "$head_sha" ]; then
+            echo "Event is for $event_head_sha but the PR head is $head_sha - a newer push supersedes it."
+            exit 0
+          fi
+
+          # --- Live unresolved blocking review thread count (see `env`) ---
+          owner="${GH_REPO%%/*}"
+          name="${GH_REPO##*/}"
+          unresolved=$(api_with_retries graphql --paginate \
+            -f query="$BLOCKING_THREADS_QUERY" \
+            -f owner="$owner" -f name="$name" -F pr="$pr" \
+            --jq "$BLOCKING_THREADS_JQ" \
+            | awk '{s+=$1} END {print s+0}')
+          if [ "$unresolved" -gt 0 ] && [ "$override" != "true" ]; then
+            echo "PR #$pr (head $head_sha): $unresolved unresolved blocking review thread(s) and no override - still blocked, nothing to do."
+            exit 0
+          fi
+
+          # --- Only this PR's runs can be told apart ---
+          # Another PR from the same branch into a different base branch shares
+          # the head commit and branch, and a run carries no base branch, so its
+          # runs cannot be attributed. Re-running the wrong PR's run would test
+          # it on the wrong base, so bail out.
+          shared_head_prs=$(api_with_retries "repos/$GH_REPO/pulls?state=open&head=$head_owner:$head_ref&per_page=100" \
+            | jq -c --arg head_ref "$head_ref" --arg head_repo "$head_repo" \
+              '[.[] | select(.head.ref == $head_ref and .head.repo.full_name == $head_repo) | .number] | unique')
+          if [ "$(echo "$shared_head_prs" | jq 'length')" -gt 1 ]; then
+            echo "Branch $head_repo:$head_ref is the head of several open PRs ($shared_head_prs) -" \
+                 "their runs cannot be told apart, nothing to do."
+            exit 0
+          fi
+
+          # --- Do nothing while a PR workflow run is in progress ---
+          # Its finish step records the fresh verdict and its completion
+          # re-triggers this reconciliation. Keep only the runs of this PR (by
+          # head branch and repository, all there is for fork PRs).
+          runs=$(api_with_retries "repos/$GH_REPO/actions/runs?head_sha=$head_sha&event=pull_request&per_page=100" \
+            | jq --argjson pr "$pr" --arg head_ref "$head_ref" --arg head_repo "$head_repo" \
+              '[.workflow_runs[] | select(.name == "PR")
+                | select(.head_branch == $head_ref and .head_repository.full_name == $head_repo)
+                | select((.pull_requests | length) == 0 or any(.pull_requests[]; .number == $pr))]')
+          active=$(echo "$runs" | jq '[.[] | select(.status != "completed")] | length')
+          if [ "$active" -gt 0 ]; then
+            echo "A PR workflow run is still in progress - its finish step records the" \
+                 "fresh state, and its completion re-triggers this reconciliation."
+            exit 0
+          fi
+
+          # --- The recorded verdict: the last PR run's Code Review conclusion ---
+          last_pr_run=$(echo "$runs" | jq 'sort_by(.created_at) | last // {}')
+          run_id=$(echo "$last_pr_run" | jq -r '.id // empty')
+          run_attempt=$(echo "$last_pr_run" | jq -r '.run_attempt // 0')
+          # `created_at` stays pinned to the first attempt of the run, and
+          # ISO-8601 timestamps compare chronologically as strings.
+          run_created_at=$(echo "$last_pr_run" | jq -r '.created_at // ""')
+          if [ -z "$run_id" ]; then
+            echo "No completed PR workflow run for head $head_sha - nothing to do."
+            exit 0
+          fi
+          # The `Code Review` job of the latest attempt: an earlier re-run stales
+          # the ids of the attempts before it, so take the last-listed one.
+          code_review_conclusion=$(api_with_retries "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" --paginate \
+            | jq -s -r --arg name "$CODE_REVIEW_JOB_NAME" \
+              '[.[].jobs[] | select(.name == $name)] | last // {} | .conclusion // ""')
+          if [ "$code_review_conclusion" != "failure" ]; then
+            echo "The '$CODE_REVIEW_JOB_NAME' job of PR run $run_id concluded '$code_review_conclusion', not a block - nothing to do."
+            exit 0
+          fi
+
+          # The recorded block is stale (no unresolved blocking threads, or the
+          # override label): re-run the failed jobs of the run. GitHub re-runs
+          # every failed job and its dependents, so the failed `Code Review`
+          # re-evaluates the now-resolved threads and turns green, and GitHub
+          # re-runs its whole downstream - the dropped build/test matrix and the
+          # `Finish Workflow` that reposts `Mergeable Check`. The green upstream
+          # (config, style check, fast test, docker builds) is kept, not re-run.
+          # Only `Code Review` and `Finish Workflow` fail in a gate-blocked run:
+          # everything downstream of the gate is `skipped`, not `failed`.
+          if [ "$run_attempt" -ge "$MAX_ATTEMPTS" ]; then
+            echo "Run $run_id already has $run_attempt attempts (safety cap) - not re-running."
+            exit 0
+          fi
+          if [ -n "$run_created_at" ] \
+             && [[ "$run_created_at" < "$(date -u -d "$RERUN_WINDOW_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)" ]]; then
+            echo "Run $run_id was created at $run_created_at, too long ago for GitHub to re-run - nothing to do."
+            exit 0
+          fi
+
+          echo "Re-running the failed jobs of PR run $run_id (attempt $run_attempt) to re-evaluate the resolved review threads..."
+          if ! api_with_retries --method POST "repos/$GH_REPO/actions/runs/$run_id/rerun-failed-jobs" >/dev/null; then
+            echo "Failed to trigger the re-run of $run_id (it may already be rerunning)." >&2
+            exit 0
+          fi
+
+          # Verify the re-run actually started, so a silent failure is visible.
+          refreshed_runs=$(api_with_retries "repos/$GH_REPO/actions/runs?head_sha=$head_sha&event=pull_request&per_page=100" \
+            --jq '[.workflow_runs[] | select(.name == "PR")]')
+          rerun_started=$(echo "$refreshed_runs" | jq --argjson run_id "$run_id" --argjson run_attempt "$run_attempt" \
+            '[.[] | select(.id == $run_id and (.status != "completed" or .run_attempt > $run_attempt))] | length')
+          if [ "$rerun_started" -eq 0 ]; then
+            echo "Failed to verify the re-run of $run_id" >&2
+            exit 1
+          fi
+          echo "Re-run of $run_id started."

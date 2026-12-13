@@ -1,11 +1,13 @@
 add_library (mysqlxx
+    Authentication.cpp
     Connection.cpp
-    Exception.cpp
+    PacketChannel.cpp
     Query.cpp
     ResultBase.cpp
     UseQueryResult.cpp
     Row.cpp
     SSLParams.cpp
+    Transport.cpp
     Value.cpp
     Pool.cpp
     PoolFactory.cpp
@@ -16,8 +18,8 @@ target_include_directories (mysqlxx PUBLIC .)
 
 target_link_libraries (mysqlxx
     clickhouse_common_io
-    ch_contrib::zlib
-    ch_contrib::mariadbclient
+    OpenSSL::SSL
+    OpenSSL::Crypto
 )
 
 add_library(ch::mysqlxx ALIAS mysqlxx)

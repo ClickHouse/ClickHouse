@@ -11,6 +11,9 @@
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/CommonParsers.h>
 #include <Access/IAccessStorage.h>
+#include <Common/MapWithMemoryTracking.h>
+
+#include <limits>
 
 
 namespace DB
@@ -78,7 +81,12 @@ namespace
             if (!literal || literal->value.getType() != Field::Types::UInt64)
                 return false;
 
-            priority = literal->value.safeGet<UInt64>();
+            /// The priority is stored as `Int64`, larger values would wrap to negative ones.
+            UInt64 value = literal->value.safeGet<UInt64>();
+            if (value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+                return false;
+
+            priority = static_cast<Int64>(value);
             return true;
         });
     }
@@ -115,8 +123,12 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
 {
     bool alter = false;
 
-    if (ParserKeyword{Keyword::ATTACH_MASKING_POLICY}.ignore(pos, expected))
-        attach_mode = true;
+    /// `ATTACH` is the form in which the policies are stored, only the loader of the access entities parses it.
+    if (attach_mode)
+    {
+        if (!ParserKeyword{Keyword::ATTACH_MASKING_POLICY}.ignore(pos, expected))
+            return false;
+    }
     else if (ParserKeyword{Keyword::ALTER_MASKING_POLICY}.ignore(pos, expected))
         alter = true;
     else if (!ParserKeyword{Keyword::CREATE_MASKING_POLICY}.ignore(pos, expected))
@@ -156,8 +168,7 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     ASTPtr update_assignments;
     ASTPtr where_condition;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
-    Int64 priority = 0;
-    bool has_priority = false;
+    std::optional<Int64> priority;
     String storage_name;
 
     while (true)
@@ -174,13 +185,12 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         if (!roles && parseToRoles(pos, expected, attach_mode, roles))
             continue;
 
-        if (!has_priority)
+        if (!priority)
         {
             Int64 new_priority = 0;
             if (parsePriority(pos, expected, new_priority))
             {
                 priority = new_priority;
-                has_priority = true;
                 continue;
             }
         }
@@ -219,12 +229,146 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     query->database = std::move(database);
     query->table_name = std::move(table_name);
     query->new_name = std::move(new_name);
-    query->update_assignments = std::move(update_assignments);
-    query->where_condition = std::move(where_condition);
+    query->set(query->update_assignments, std::move(update_assignments));
+    query->set(query->where_condition, std::move(where_condition));
     query->roles = std::move(roles);
     query->priority = priority;
     query->storage_name = std::move(storage_name);
 
     return true;
 }
+
+MapWithMemoryTracking<String, Documentation> ParserCreateMaskingPolicy::getDocumentation() const
+{
+    MapWithMemoryTracking<String, Documentation> documentation;
+
+    documentation["CREATE MASKING POLICY"] =
+    {
+        .description = R"DOCS_MD(
+<CloudOnlyBadge/>
+
+Creates a masking policy, which allows dynamically transforming or masking column values for specific users or roles when they query a table.
+
+<Tip>
+Masking policies provide column-level data security by transforming sensitive data at query time without modifying the stored data.
+</Tip>
+
+Syntax:
+
+```sql
+CREATE MASKING POLICY [IF NOT EXISTS | OR REPLACE] policy_name ON [database.]table
+    UPDATE column1 = expression1 [, column2 = expression2 ...]
+    [WHERE condition]
+    TO {role1 [, role2 ...] | ALL | ALL EXCEPT role1 [, role2 ...]}
+    [PRIORITY priority_number]
+```
+
+## UPDATE Clause {#update-clause}
+
+The `UPDATE` clause specifies which columns to mask and how to transform them. You can mask multiple columns in a single policy.
+
+Examples:
+- Simple masking: `UPDATE email = '***masked***'`
+- Partial masking: `UPDATE email = concat(substring(email, 1, 3), '***@***.***')`
+- Hash-based masking: `UPDATE email = concat('masked_', substring(hex(cityHash64(email)), 1, 8))`
+- Multiple columns: `UPDATE email = '***@***.***', phone = '***-***-****'`
+
+## WHERE Clause {#where-clause}
+
+The optional `WHERE` clause allows conditional masking based on row values. Only rows matching the condition will have the masking applied.
+
+Example:
+```sql
+CREATE MASKING POLICY mask_high_salaries ON employees
+UPDATE salary = 0
+WHERE salary > 100000
+TO analyst;
+```
+
+## TO Clause {#to-clause}
+
+In the `TO` section, specify which users and roles the policy should apply to.
+
+- `TO user1, user2`: Apply to specific users/roles
+- `TO ALL`: Apply to all users
+- `TO ALL EXCEPT user1, user2`: Apply to all users except specified ones
+
+<Note>
+Unlike row policies, masking policies do not affect users who don't have the policy applied. If no masking policy applies to a user, they see the original data.
+</Note>
+
+## PRIORITY Clause {#priority-clause}
+
+When multiple masking policies target the same column for a user, the `PRIORITY` clause determines the application order. Policies are applied in order from highest to lowest priority.
+
+Default priority is 0. Policies with the same priority are applied in an undefined order.
+
+Example:
+```sql
+-- Applied second (lower priority)
+CREATE MASKING POLICY mask1 ON users
+UPDATE email = 'low@priority.com'
+TO analyst
+PRIORITY 1;
+
+-- Applied first (higher priority)
+CREATE MASKING POLICY mask2 ON users
+UPDATE email = 'high@priority.com'
+TO analyst
+PRIORITY 10;
+
+-- analyst sees 'low@priority.com' because it's applied last
+```
+
+<Info>
+**Performance Considerations**
+
+- Masking policies may impact query performance depending on expression complexity
+- Some optimizations may be disabled for tables with active masking policies
+</Info>
+)DOCS_MD",
+        .syntax = R"(
+CREATE MASKING POLICY [IF NOT EXISTS | OR REPLACE] policy_name ON [database.]table
+    UPDATE column1 = expression1 [, column2 = expression2 ...]
+    [WHERE condition]
+    TO {role1 [, role2 ...] | ALL | ALL EXCEPT role1 [, role2 ...]}
+    [PRIORITY priority_number]
+)",
+        .parent = "CREATE",
+        .related = {"ALTER MASKING POLICY", "CREATE ROW POLICY", "DROP", "SHOW"},
+    };
+
+    documentation["ALTER MASKING POLICY"] =
+    {
+        .description = R"DOCS_MD(
+<CloudOnlyBadge/>
+
+Modifies an existing masking policy.
+
+Syntax:
+
+```sql
+ALTER MASKING POLICY [IF EXISTS] policy_name ON [database.]table
+    [UPDATE column1 = expression1 [, column2 = expression2 ...]]
+    [WHERE condition]
+    [TO {role1 [, role2 ...] | ALL | ALL EXCEPT role1 [, role2 ...]}]
+    [PRIORITY priority_number]
+```
+
+All clauses are optional. Only the specified clauses will be updated.
+)DOCS_MD",
+        .syntax = R"(
+ALTER MASKING POLICY [IF EXISTS] policy_name ON [database.]table
+    [UPDATE column1 = expression1 [, column2 = expression2 ...]]
+    [WHERE condition]
+    [TO {role1 [, role2 ...] | ALL | ALL EXCEPT role1 [, role2 ...]}]
+    [PRIORITY priority_number]
+)",
+        .parent = "ALTER",
+        .related = {"CREATE MASKING POLICY", "ALTER", "SHOW"},
+    };
+
+    return documentation;
+}
+
 }

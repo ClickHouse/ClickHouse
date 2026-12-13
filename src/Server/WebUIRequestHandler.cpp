@@ -2,99 +2,42 @@
 #include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTPResponseHeaderWriter.h>
 
+#include <Common/EmbeddedResource.h>
 #include <Common/re2.h>
+#include <Common/StringUtils.h>
 #include <Core/ServerSettings.h>
 #include <IO/HTTPCommon.h>
 #include <IO/Operators.h>
 #include <Interpreters/Context.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 #include <ClickStackResources.generated.h>
+#include <SQLConsoleResources.generated.h>
+#include <WebUIResources.generated.h>
 
 #include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/URI.h>
 #include <Poco/Util/LayeredConfiguration.h>
 
-
-/// Embedded HTML pages
-constexpr unsigned char resource_play_html[] =
-{
-#embed "../../programs/server/play.html"
-};
-constexpr unsigned char resource_dashboard_html[] =
-{
-#embed "../../programs/server/dashboard.html"
-};
-constexpr unsigned char resource_uplot_js[] =
-{
-#embed "../../programs/server/js/uplot.js"
-};
-constexpr unsigned char resource_lz_string_js[] =
-{
-#embed "../../programs/server/js/lz-string.js"
-};
-constexpr unsigned char resource_xterm_js[] =
-{
-#embed "../../programs/server/js/xterm.min.js"
-};
-constexpr unsigned char resource_xterm_css[] =
-{
-#embed "../../programs/server/js/xterm.min.css"
-};
-constexpr unsigned char resource_addon_fit_js[] =
-{
-#embed "../../programs/server/js/addon-fit.min.js"
-};
-constexpr unsigned char resource_addon_web_links_js[] =
-{
-#embed "../../programs/server/js/addon-web-links.min.js"
-};
-constexpr unsigned char resource_viz_standalone_js[] =
-{
-#embed "../../programs/server/js/viz-standalone.js"
-};
-constexpr unsigned char resource_binary_html[] =
-{
-#embed "../../programs/server/binary.html"
-};
-constexpr unsigned char resource_merges_html[] =
-{
-#embed "../../programs/server/merges.html"
-};
-constexpr unsigned char resource_jemalloc_html[] =
-{
-#embed "../../programs/server/jemalloc.html"
-};
-constexpr unsigned char resource_schema_html[] =
-{
-#embed "../../programs/server/schema.html"
-};
-constexpr unsigned char resource_processors_profile_html[] =
-{
-#embed "../../programs/server/processors_profile.html"
-};
-constexpr unsigned char resource_docs_html[] =
-{
-#embed "../../programs/server/docs.html"
-};
-constexpr unsigned char resource_marked_js[] =
-{
-#embed "../../programs/server/js/marked.min.js"
-};
-constexpr unsigned char resource_katex_js[] =
-{
-#embed "../../programs/server/js/katex.min.js"
-};
-constexpr unsigned char resource_katex_css[] =
-{
-#embed "../../programs/server/js/katex.min.css"
-};
+#include <stdexcept>
 
 
 namespace DB
 {
 
-static void handle(HTTPServerRequest & request, HTTPServerResponse & response, std::string_view html,
-                   std::unordered_map<String, String> http_response_headers_override = {})
+/// Replace a link to an external JavaScript or CSS file on a CDN with the embedded copy served under `/js/`.
+/// This allows to open the HTML without running a server (then the CDN links in the source are used)
+/// and to host it on the server without loading third-party code into the ClickHouse HTTP origin.
+/// The CDN links carry subresource integrity hashes of the CDN files, but the embedded copies may differ
+/// from them (e.g. they have license banners prepended), so the pattern matches the URL up to its closing
+/// quote together with the `integrity` attribute that follows it, and both are replaced.
+static void replaceExternalAsset(std::string & html, const re2::RE2 & pattern, std::string_view local_path)
+{
+    RE2::Replace(&html, pattern, std::string(local_path) + '"');
+}
+
+/// The headers and the status of a response with a page or a file of the Web UI.
+static void prepareResponse(HTTPServerRequest & request, HTTPServerResponse & response,
+                            const std::unordered_map<String, String> & http_response_headers_override)
 {
     applyHTTPResponseHeaders(response, http_response_headers_override);
     if (response.getContentType().empty())
@@ -104,68 +47,119 @@ static void handle(HTTPServerRequest & request, HTTPServerResponse & response, s
 
     setResponseDefaultHeaders(response);
     response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_OK);
+}
+
+static void sendBody(HTTPServerRequest & request, HTTPServerResponse & response, std::string_view body)
+{
     auto buf = responseWriteBuffer(request, response);
-    buf.get()->write(html.data(), html.size());
+    buf.get()->write(body.data(), body.size());
     buf.get()->finalize();
+}
+
+static void handle(HTTPServerRequest & request, HTTPServerResponse & response, std::string_view html,
+                   const std::unordered_map<String, String> & http_response_headers_override = {})
+{
+    prepareResponse(request, response, http_response_headers_override);
+    sendBody(request, response, html);
+}
+
+/// Sends a file that is embedded into the binary compressed with zstd.
+///
+/// When the client accepts zstd, the server compresses a response with it (see `chooseHTTPCompressionMethod`),
+/// so the compressed file is sent as is: it is smaller than what the compression on the fly gives, and it costs nothing.
+/// Otherwise, the file is decompressed, and `responseWriteBuffer` compresses it with a method that the client accepts, if any.
+static void handle(HTTPServerRequest & request, HTTPServerResponse & response, const EmbeddedResource & resource,
+                   const std::unordered_map<String, String> & http_response_headers_override = {})
+{
+    prepareResponse(request, response, http_response_headers_override);
+
+    /// A `Content-Encoding` configured for the handler means that the body is sent as it is, without a compression.
+    if (response.has("Content-Encoding")
+        || chooseHTTPCompressionMethod(request.get("Accept-Encoding", "")) != CompressionMethod::Zstd)
+    {
+        sendBody(request, response, resource.decompress());
+        return;
+    }
+
+    response.set("Content-Encoding", toContentEncodingName(CompressionMethod::Zstd));
+    /// The encoding is chosen by the `Accept-Encoding` header of the request, and a cache has to know it.
+    addVaryField(response, "Accept-Encoding");
+    /// `responseWriteBuffer` does not compress a response that has `Content-Encoding` already.
+    sendBody(request, response, resource.compressed());
+}
+
+/// A page or a script of the Web UI by the path of its file relative to `programs/server`.
+/// The lookup is done at compile time, so a missing file is a compilation error.
+static consteval const EmbeddedResource & webUIResource(std::string_view path)
+{
+    for (const auto & resource : WebUI::embedded_resources)
+        if (resource.path == path)
+            return resource;
+
+    throw std::logic_error("There is no such file among the embedded resources of the Web UI");
+}
+
+static void handleEmbeddedResource(
+    HTTPServerRequest & request,
+    HTTPServerResponse & response,
+    const EmbeddedResource & resource,
+    const std::unordered_map<String, String> & http_response_headers_override)
+{
+    response.setContentType(std::string(resource.mime_type));
+    handle(request, response, resource, http_response_headers_override);
 }
 
 void PlayWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
-    handle(request, response, {reinterpret_cast<const char *>(resource_play_html), std::size(resource_play_html)}, http_response_headers_override);
+    handle(request, response, webUIResource("play.html"), http_response_headers_override);
 }
 
 void DashboardWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
-    std::string html(reinterpret_cast<const char *>(resource_dashboard_html), std::size(resource_dashboard_html));
+    std::string html = webUIResource("dashboard.html").decompress();
 
-    /// Replace a link to external JavaScript file to embedded file.
-    /// This allows to open the HTML without running a server and to host it on server.
     /// Note: we can embed the JavaScript file inline to the HTML,
     /// but we don't do it to keep the "view-source" perfectly readable.
 
-    static re2::RE2 uplot_url = R"(https://[^\s"'`]+u[Pp]lot[^\s"'`]*\.js)";
-    RE2::Replace(&html, uplot_url, "/js/uplot.js");
+    static const re2::RE2 uplot_url = R"(https://[^\s"'`]+u[Pp]lot[^\s"'`]*\.js"(?:\s+integrity="[^"]*")?)";
+    replaceExternalAsset(html, uplot_url, "/js/uplot.js");
 
-    static re2::RE2 lz_string_url = R"(https://[^\s"'`]+lz-string[^\s"'`]*\.js)";
-    RE2::Replace(&html, lz_string_url, "/js/lz-string.js");
+    static const re2::RE2 lz_string_url = R"(https://[^\s"'`]+lz-string[^\s"'`]*\.js"(?:\s+integrity="[^"]*")?)";
+    replaceExternalAsset(html, lz_string_url, "/js/lz-string.js");
 
     handle(request, response, html, http_response_headers_override);
 }
 
 void BinaryWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
-    handle(request, response, {reinterpret_cast<const char *>(resource_binary_html), std::size(resource_binary_html)}, http_response_headers_override);
+    std::string html = webUIResource("binary.html").decompress();
+
+    static const re2::RE2 leaflet_js_url = R"(https://[^\s"'`]+leaflet[^\s"'`]*\.js"(?:\s+integrity="[^"]*")?)";
+    replaceExternalAsset(html, leaflet_js_url, "/js/leaflet.js");
+
+    static const re2::RE2 leaflet_css_url = R"(https://[^\s"'`]+leaflet[^\s"'`]*\.css"(?:\s+integrity="[^"]*")?)";
+    replaceExternalAsset(html, leaflet_css_url, "/js/leaflet.css");
+
+    handle(request, response, html, http_response_headers_override);
 }
 
 void MergesWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
-    handle(request, response, {reinterpret_cast<const char *>(resource_merges_html), std::size(resource_merges_html)}, http_response_headers_override);
+    handle(request, response, webUIResource("merges.html"), http_response_headers_override);
 }
 
 void JavaScriptWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
-    struct Resource { const char * path; const unsigned char * data; size_t size; const char * content_type; };
-    const Resource resources[] = {
-        {"/js/uplot.js", resource_uplot_js, std::size(resource_uplot_js), "application/javascript; charset=UTF-8"},
-        {"/js/lz-string.js", resource_lz_string_js, std::size(resource_lz_string_js), "application/javascript; charset=UTF-8"},
-        {"/js/xterm.min.js", resource_xterm_js, std::size(resource_xterm_js), "application/javascript; charset=UTF-8"},
-        {"/js/xterm.min.css", resource_xterm_css, std::size(resource_xterm_css), "text/css; charset=UTF-8"},
-        {"/js/addon-fit.min.js", resource_addon_fit_js, std::size(resource_addon_fit_js), "application/javascript; charset=UTF-8"},
-        {"/js/addon-web-links.min.js", resource_addon_web_links_js, std::size(resource_addon_web_links_js), "application/javascript; charset=UTF-8"},
-        {"/js/viz-standalone.js", resource_viz_standalone_js, std::size(resource_viz_standalone_js), "application/javascript; charset=UTF-8"},
-        {"/js/marked.min.js", resource_marked_js, std::size(resource_marked_js), "application/javascript; charset=UTF-8"},
-        {"/js/katex.min.js", resource_katex_js, std::size(resource_katex_js), "application/javascript; charset=UTF-8"},
-        {"/js/katex.min.css", resource_katex_css, std::size(resource_katex_css), "text/css; charset=UTF-8"},
-    };
-
-    for (const auto & resource : resources)
+    /// The handler is attached to the paths that start with `/js/`,
+    /// and the files are named by their paths relative to `programs/server`, such as `js/uplot.js`.
+    std::string_view path = request.getURI();
+    if (path.starts_with("/js/"))
     {
-        if (request.getURI() == resource.path)
+        if (const auto * resource = findEmbeddedResource(WebUI::embedded_resources, path.substr(1)))
         {
             auto headers = http_response_headers_override;
-            if (resource.content_type)
-                headers["Content-Type"] = resource.content_type;
-            handle(request, response, {reinterpret_cast<const char *>(resource.data), resource.size}, headers);
+            headers["Content-Type"] = resource->mime_type;
+            handle(request, response, *resource, headers);
             return;
         }
     }
@@ -176,22 +170,30 @@ void JavaScriptWebUIRequestHandler::handleRequest(HTTPServerRequest & request, H
 
 void JemallocWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
-    handle(request, response, {reinterpret_cast<const char *>(resource_jemalloc_html), std::size(resource_jemalloc_html)}, http_response_headers_override);
+    std::string html = webUIResource("jemalloc.html").decompress();
+
+    static const re2::RE2 uplot_js_url = R"(https://[^\s"'`]+u[Pp]lot[^\s"'`]*\.js"(?:\s+integrity="[^"]*")?)";
+    replaceExternalAsset(html, uplot_js_url, "/js/uplot.js");
+
+    static const re2::RE2 uplot_css_url = R"(https://[^\s"'`]+u[Pp]lot[^\s"'`]*\.css"(?:\s+integrity="[^"]*")?)";
+    replaceExternalAsset(html, uplot_css_url, "/js/uplot.min.css");
+
+    handle(request, response, html, http_response_headers_override);
 }
 
 void SchemaWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
-    handle(request, response, {reinterpret_cast<const char *>(resource_schema_html), std::size(resource_schema_html)}, http_response_headers_override);
+    handle(request, response, webUIResource("schema.html"), http_response_headers_override);
 }
 
 void ProcessorsProfileWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
-    handle(request, response, {reinterpret_cast<const char *>(resource_processors_profile_html), std::size(resource_processors_profile_html)}, http_response_headers_override);
+    handle(request, response, webUIResource("processors_profile.html"), http_response_headers_override);
 }
 
 void DocsWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
-    std::string html(reinterpret_cast<const char *>(resource_docs_html), std::size(resource_docs_html));
+    std::string html = webUIResource("docs.html").decompress();
 
     /// Replace links to external JavaScript/CSS files (the Marked Markdown renderer and the
     /// KaTeX math renderer) with embedded files served from the same origin.
@@ -200,14 +202,14 @@ void DocsWebUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPSer
     /// The original CDN links are kept in the source so the page also works when opened as a
     /// local file (file://) against a remote server, mirroring the `dashboard.html` handling.
 
-    static re2::RE2 marked_url = R"(https://[^\s"'`]+marked[^\s"'`]*\.js)";
-    RE2::Replace(&html, marked_url, "/js/marked.min.js");
+    static const re2::RE2 marked_url = R"(https://[^\s"'`]+marked[^\s"'`]*\.js"(?:\s+integrity="[^"]*")?)";
+    replaceExternalAsset(html, marked_url, "/js/marked.min.js");
 
-    static re2::RE2 katex_js_url = R"(https://[^\s"'`]+katex[^\s"'`]*\.js)";
-    RE2::Replace(&html, katex_js_url, "/js/katex.min.js");
+    static const re2::RE2 katex_js_url = R"(https://[^\s"'`]+katex[^\s"'`]*\.js"(?:\s+integrity="[^"]*")?)";
+    replaceExternalAsset(html, katex_js_url, "/js/katex.min.js");
 
-    static re2::RE2 katex_css_url = R"(https://[^\s"'`]+katex[^\s"'`]*\.css)";
-    RE2::Replace(&html, katex_css_url, "/js/katex.min.css");
+    static const re2::RE2 katex_css_url = R"(https://[^\s"'`]+katex[^\s"'`]*\.css"(?:\s+integrity="[^"]*")?)";
+    replaceExternalAsset(html, katex_css_url, "/js/katex.min.css");
 
     handle(request, response, html, http_response_headers_override);
 }
@@ -222,13 +224,7 @@ std::optional<std::string> ClickStackUIRequestHandler::getResourcePath(const std
         path.remove_prefix(1);
 
     // Remove query parameters and fragments
-    auto query_pos = path.find('?');
-    if (query_pos != std::string_view::npos)
-        path = path.substr(0, query_pos);
-
-    auto fragment_pos = path.find('#');
-    if (fragment_pos != std::string_view::npos)
-        path = path.substr(0, fragment_pos);
+    path = stripQueryAndFragment(path);
 
     // Remove trailing slash
     if (!path.empty() && path.back() == '/')
@@ -242,7 +238,7 @@ std::optional<std::string> ClickStackUIRequestHandler::getResourcePath(const std
     std::string decoded;
     try
     {
-        Poco::URI::decode(std::string(path), decoded);
+        Poco::URI::decode(path, decoded);
     }
     catch (const Poco::URISyntaxException &)
     {
@@ -264,26 +260,9 @@ std::optional<std::string> ClickStackUIRequestHandler::getResourcePath(const std
 namespace
 {
 
-/// Look up `path` in the sorted embedded_resources array. Returns null if missing.
-const ClickStack::EmbeddedResource * findEmbeddedResource(const std::string & resource_path)
-{
-    auto it = std::lower_bound(
-        ClickStack::embedded_resources.begin(),
-        ClickStack::embedded_resources.end(),
-        resource_path,
-        [](const ClickStack::EmbeddedResource & resource, const std::string & path)
-        {
-            return resource.path < path;
-        });
-
-    if (it == ClickStack::embedded_resources.end() || it->path != resource_path)
-        return nullptr;
-    return &*it;
-}
-
 /// Resolve a page request against Next.js-style dynamic routes.
 /// Example: /trace/abc -> /trace/[traceId].html
-const ClickStack::EmbeddedResource * resolveDynamicRoute(const std::string & resource_path)
+const EmbeddedResource * resolveDynamicRoute(const std::string & resource_path)
 {
     static constexpr std::string_view html_suffix = ".html";
     static constexpr std::string_view dynamic_tail_suffix = "].html";
@@ -329,7 +308,7 @@ void ClickStackUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTP
     }
     const std::string & resource_path = *resource_path_opt;
 
-    const ClickStack::EmbeddedResource * resource = findEmbeddedResource(resource_path);
+    const auto * resource = findEmbeddedResource(ClickStack::embedded_resources, resource_path);
 
     /// If the literal lookup missed and the request is for a page, try to
     /// resolve it against a Next.js dynamic-route export (`foo/[id].html`).
@@ -346,13 +325,65 @@ void ClickStackUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTP
         return;
     }
 
-    response.setContentType(std::string(resource->mime_type));
+    handleEmbeddedResource(request, response, *resource, http_response_headers_override);
+}
 
-    // Add Content-Encoding header since all clickstack resources are pre-gzipped
-    auto headers_with_encoding = http_response_headers_override;
-    headers_with_encoding["Content-Encoding"] = "gzip";
+std::string SQLConsoleUIRequestHandler::getResourcePath(const std::string & uri) const
+{
+    constexpr std::string_view sql_console_path = "/ui";
+    std::string_view path = uri;
+    if (path.starts_with(sql_console_path))
+        path.remove_prefix(sql_console_path.size());
 
-    handle(request, response, {reinterpret_cast<const char *>(resource->data), resource->size}, headers_with_encoding);
+    if (!path.empty() && path[0] == '/')
+        path.remove_prefix(1);
+
+    path = stripQueryAndFragment(path);
+
+    if (!path.empty() && path.back() == '/')
+        path.remove_suffix(1);
+
+    if (path.empty())
+        return "index.html";
+
+    return std::string(path);
+}
+
+namespace
+{
+
+/// Missing hashed/root assets must 404; other unmatched paths are SPA routes (quoted identifiers may contain '.').
+bool isSQLConsoleStaticAsset(std::string_view resource_path)
+{
+    if (resource_path.starts_with("assets/") || resource_path.starts_with("monacoeditorwork/"))
+        return true;
+
+    return resource_path == "env.js" || resource_path == "index.html";
+}
+
+}
+
+void SQLConsoleUIRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
+{
+    std::string resource_path = getResourcePath(request.getURI());
+
+    if (const auto * resource = findEmbeddedResource(SQLConsole::embedded_resources, resource_path))
+    {
+        handleEmbeddedResource(request, response, *resource, http_response_headers_override);
+        return;
+    }
+
+    if (!isSQLConsoleStaticAsset(resource_path))
+    {
+        if (const auto * resource = findEmbeddedResource(SQLConsole::embedded_resources, "index.html"))
+        {
+            handleEmbeddedResource(request, response, *resource, http_response_headers_override);
+            return;
+        }
+    }
+
+    response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
+    *response.send() << "Not found.\n";
 }
 
 }

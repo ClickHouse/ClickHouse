@@ -9,10 +9,23 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
+#include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
+#include <Core/Defines.h>
+#include <IO/ReadBufferFromFile.h>
+#include <IO/ReadHelpers.h>
 #include <boost/algorithm/string/join.hpp>
+#include <capnp/compiler/compiler.h>
 #include <capnp/schema.h>
 #include <capnp/schema-parser.h>
+#include <kj/parse/char.h>
 #include <fcntl.h>
+
+#include <filesystem>
+#include <unordered_set>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -27,8 +40,157 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+namespace
+{
+
+/// The Cap'n Proto schema parser is a recursive-descent parser without a depth limit of its own,
+/// so a schema with deeply nested type expressions, such as `List(List(List(...)))`, exhausts the
+/// thread stack while it is being lexed - before ClickHouse gets a chance to look at the result.
+/// Bound the nesting of the schema text before handing it over to the parser.
+///
+/// A schema may `import` other schema files, and the parser reads them with the same recursive
+/// parser, so the whole import graph has to be checked, not just the entry file. Imports with an
+/// absolute path are resolved against the schema directory (the only import root we pass to the
+/// parser), and relative ones against the directory of the importing file, exactly as Cap'n Proto
+/// does it.
+void checkCapnProtoSchemaNestingDepth(const String & schema_directory, const String & schema_path)
+{
+    const std::filesystem::path root = schema_directory;
+
+    VectorWithMemoryTracking<std::filesystem::path> to_visit;
+    to_visit.push_back(root / schema_path);
+
+    UnorderedSetWithMemoryTracking<String> visited;
+
+    while (!to_visit.empty())
+    {
+        const std::filesystem::path path = to_visit.back();
+        to_visit.pop_back();
+
+        std::error_code error;
+        const std::filesystem::path canonical_path = std::filesystem::weakly_canonical(path, error);
+        if (error)
+            continue; /// A malformed path is reported with a proper message by the parser below.
+
+        if (!visited.emplace(canonical_path.string()).second)
+            continue;
+
+        if (!std::filesystem::is_regular_file(canonical_path, error))
+            continue; /// A missing file is reported with a proper message by the parser below.
+
+        ReadBufferFromFile in(canonical_path);
+        String content;
+        readStringUntilEOF(content, in);
+
+        size_t depth = 0;
+        /// The last identifier seen before the current position, to recognize `import "..."`.
+        String last_word;
+        /// Whether `last_word` has already been terminated by whitespace, a comment or a byte order mark,
+        /// any of which Cap'n Proto allows between `import` and its path.
+        bool last_word_finished = false;
+        static constexpr std::string_view utf8_bom = "\xEF\xBB\xBF";
+
+        for (size_t i = 0; i < content.size(); ++i)
+        {
+            const char c = content[i];
+
+            /// Cap'n Proto has line comments and text literals; brackets inside them are not nesting.
+            if (c == '#')
+            {
+                last_word_finished = !last_word.empty();
+                i = content.find('\n', i);
+                if (i == String::npos)
+                    break;
+            }
+            else if (c == '"' || c == '`')
+            {
+                String literal;
+                if (c == '`')
+                {
+                    /// A backtick starts a text literal that runs to the end of the line, the line break included.
+                    for (++i; i < content.size() && content[i] != '\r' && content[i] != '\n'; ++i)
+                        literal += content[i];
+                    literal += '\n';
+                }
+                else
+                {
+                    kj::parse::IteratorInput<char, const char *> input(content.data() + i, content.data() + content.size());
+                    auto parsed = kj::parse::doubleQuotedString(input);
+                    if (const auto * text = kj::_::readMaybe(parsed))
+                    {
+                        /// Lexed as Cap'n Proto does, so the escape sequences are decoded in the same way.
+                        literal.assign(text->begin(), text->size());
+                        i = input.getPosition() - content.data() - 1;
+                    }
+                    else
+                    {
+                        /// Not a text literal, e.g. a `0x"..."` data literal with a line break.
+                        for (++i; i < content.size() && content[i] != '"'; ++i)
+                        {
+                            if (content[i] == '\\' && i + 1 < content.size())
+                                ++i;
+                            literal += content[i];
+                        }
+                    }
+                }
+
+                if (last_word == "import" && !literal.empty())
+                {
+                    if (literal[0] == '/')
+                        to_visit.push_back(root / literal.substr(1));
+                    else
+                        to_visit.push_back(canonical_path.parent_path() / literal);
+                }
+
+                last_word.clear();
+                last_word_finished = false;
+            }
+            else if (isWordCharASCII(c))
+            {
+                if (last_word_finished)
+                {
+                    last_word.clear();
+                    last_word_finished = false;
+                }
+                last_word += c;
+            }
+            else if (isWhitespaceASCII(c) || content.compare(i, utf8_bom.size(), utf8_bom) == 0)
+            {
+                last_word_finished = !last_word.empty();
+                if (!isWhitespaceASCII(c))
+                    i += utf8_bom.size() - 1;
+            }
+            else
+            {
+                last_word.clear();
+                last_word_finished = false;
+
+                if (c == '(' || c == '[' || c == '{')
+                {
+                    ++depth;
+                    if (depth > DBMS_DEFAULT_MAX_PARSER_DEPTH)
+                        throw Exception(ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA,
+                            "The CapnProto schema is nested too deeply: the limit is {}", DBMS_DEFAULT_MAX_PARSER_DEPTH);
+                }
+                else if (c == ')' || c == ']' || c == '}')
+                {
+                    if (depth > 0)
+                        --depth;
+                }
+            }
+        }
+    }
+}
+
+}
+
 capnp::StructSchema CapnProtoSchemaParser::getMessageSchema(const FormatSchemaInfo & schema_info)
 {
+    /// Bounds the compiler's recursion over chains of declarations, which the text check cannot see.
+    [[maybe_unused]] static const bool stack_check_installed = (capnp::compiler::setStackCheck(&checkStackSize), true);
+
+    checkCapnProtoSchemaNestingDepth(schema_info.schemaDirectory(), schema_info.schemaPath());
+
     capnp::ParsedSchema schema;
     try
     {
@@ -42,6 +204,9 @@ capnp::StructSchema CapnProtoSchemaParser::getMessageSchema(const FormatSchemaIn
         /// That's not good to determine the type of error by its description, but
         /// this is the only way to do it here, because kj doesn't specify the type of error.
         auto description = std::string_view(e.getDescription().cStr());
+        if (e.getType() == kj::Exception::Type::OVERLOADED && description.contains("nested too deeply"))
+            throw Exception(ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA, "The CapnProto schema is nested too deeply");
+
         if (description.contains("No such file or directory") || description.contains("no such directory") || description.contains("no such file"))
             throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "Cannot open CapnProto schema, file {} doesn't exists", schema_info.absoluteSchemaPath());
 
@@ -74,7 +239,9 @@ bool checkIfStructIsNamedUnion(const capnp::StructSchema & struct_schema)
 /// Get full name of type for better exception messages.
 String getCapnProtoFullTypeName(const capnp::Type & type)
 {
-    static const std::map<capnp::schema::Type::Which, String> capnp_simple_type_names =
+    checkStackSize();
+
+    static const MapWithMemoryTracking<capnp::schema::Type::Which, String> capnp_simple_type_names =
     {
         {capnp::schema::Type::Which::BOOL, "Bool"},
         {capnp::schema::Type::Which::VOID, "Void"},
@@ -101,12 +268,12 @@ String getCapnProtoFullTypeName(const capnp::Type & type)
             auto struct_schema = type.asStruct();
 
             auto non_union_fields = struct_schema.getNonUnionFields();
-            std::vector<String> non_union_field_names;
+            VectorWithMemoryTracking<String> non_union_field_names;
             for (auto nested_field : non_union_fields)
                 non_union_field_names.push_back(String(nested_field.getProto().getName()) + " " + getCapnProtoFullTypeName(nested_field.getType()));
 
             auto union_fields = struct_schema.getUnionFields();
-            std::vector<String> union_field_names;
+            VectorWithMemoryTracking<String> union_field_names;
             for (auto nested_field : union_fields)
                 union_field_names.push_back(String(nested_field.getProto().getName()) + " " + getCapnProtoFullTypeName(nested_field.getType()));
 
@@ -152,10 +319,10 @@ namespace
     template <typename ValueType>
     DataTypePtr getEnumDataTypeFromEnumerants(const capnp::EnumSchema::EnumerantList & enumerants)
     {
-        std::vector<std::pair<String, ValueType>> values;
+        typename EnumValues<ValueType>::Values values;
         for (auto enumerant : enumerants)
             values.emplace_back(enumerant.getProto().getName(), ValueType(enumerant.getOrdinal()));
-        return std::make_shared<DataTypeEnum<ValueType>>(std::move(values));
+        return make_intrusive<DataTypeEnum<ValueType>>(std::move(values));
     }
 
     DataTypePtr getEnumDataTypeFromEnumSchema(const capnp::EnumSchema & enum_schema)
@@ -171,32 +338,34 @@ namespace
 
     DataTypePtr getDataTypeFromCapnProtoType(const capnp::Type & capnp_type, bool skip_unsupported_fields)
     {
+        checkStackSize();
+
         switch (capnp_type.which())
         {
             case capnp::schema::Type::INT8:
-                return std::make_shared<DataTypeInt8>();
+                return make_intrusive<DataTypeInt8>();
             case capnp::schema::Type::INT16:
-                return std::make_shared<DataTypeInt16>();
+                return make_intrusive<DataTypeInt16>();
             case capnp::schema::Type::INT32:
-                return std::make_shared<DataTypeInt32>();
+                return make_intrusive<DataTypeInt32>();
             case capnp::schema::Type::INT64:
-                return std::make_shared<DataTypeInt64>();
+                return make_intrusive<DataTypeInt64>();
             case capnp::schema::Type::BOOL: [[fallthrough]];
             case capnp::schema::Type::UINT8:
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
             case capnp::schema::Type::UINT16:
-                return std::make_shared<DataTypeUInt16>();
+                return make_intrusive<DataTypeUInt16>();
             case capnp::schema::Type::UINT32:
-                return std::make_shared<DataTypeUInt32>();
+                return make_intrusive<DataTypeUInt32>();
             case capnp::schema::Type::UINT64:
-                return std::make_shared<DataTypeUInt64>();
+                return make_intrusive<DataTypeUInt64>();
             case capnp::schema::Type::FLOAT32:
-                return std::make_shared<DataTypeFloat32>();
+                return make_intrusive<DataTypeFloat32>();
             case capnp::schema::Type::FLOAT64:
-                return std::make_shared<DataTypeFloat64>();
+                return make_intrusive<DataTypeFloat64>();
             case capnp::schema::Type::DATA: [[fallthrough]];
             case capnp::schema::Type::TEXT:
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
             case capnp::schema::Type::ENUM:
                 return getEnumDataTypeFromEnumSchema(capnp_type.asEnum());
             case capnp::schema::Type::LIST:
@@ -205,7 +374,7 @@ namespace
                 auto nested_type = getDataTypeFromCapnProtoType(list_schema.getElementType(), skip_unsupported_fields);
                 if (!nested_type)
                     return nullptr;
-                return std::make_shared<DataTypeArray>(nested_type);
+                return make_intrusive<DataTypeArray>(nested_type);
             }
             case capnp::schema::Type::STRUCT:
             {
@@ -240,7 +409,7 @@ namespace
                     auto nested_type = getDataTypeFromCapnProtoType(value_type, skip_unsupported_fields);
                     if (!nested_type)
                         return nullptr;
-                    return std::make_shared<DataTypeNullable>(nested_type);
+                    return make_intrusive<DataTypeNullable>(nested_type);
                 }
 
                 if (checkIfStructContainsUnnamedUnion(struct_schema))
@@ -259,7 +428,7 @@ namespace
                 }
                 if (nested_types.empty())
                     return nullptr;
-                return std::make_shared<DataTypeTuple>(std::move(nested_types), std::move(nested_names));
+                return make_intrusive<DataTypeTuple>(std::move(nested_types), std::move(nested_names));
             }
             default:
             {
