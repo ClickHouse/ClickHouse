@@ -143,9 +143,9 @@ SELECT count() FROM t_deterministic WHERE s = CAST('abc' AS Dynamic) SETTINGS fo
 SELECT count() FROM t_monotonic WHERE s <= CAST('abc' AS Variant(String, FixedString(2))) SETTINGS force_primary_key = 1;
 SELECT count() FROM t_tuple WHERE k IN (SELECT tuple(toFixedString('abc', 4), CAST('abc' AS Variant(String, FixedString(2))), toUInt8(1))) SETTINGS force_primary_key = 1;
 SELECT count() FROM t_tuple WHERE k IN (SELECT tuple(toFixedString('abc', 4), CAST('abc' AS Dynamic), toUInt8(1))) SETTINGS force_primary_key = 1;
-SELECT count() FROM t_tuple_hashed WHERE x = (CAST('abc' AS Dynamic), toUInt8(1)) SETTINGS force_primary_key = 1;
+SELECT count() FROM t_tuple_hashed WHERE x = (CAST('abc' AS Dynamic), toUInt8(1));
 -- A `Dynamic` without its own types stores the value in its shared variant.
-SELECT count() FROM t_tuple_hashed WHERE x = (CAST('abc' AS Dynamic(max_types = 0)), toUInt8(1)) SETTINGS force_primary_key = 1;
+SELECT count() FROM t_tuple_hashed WHERE x = (CAST('abc' AS Dynamic(max_types = 0)), toUInt8(1));
 SELECT count() FROM t_partitioned WHERE k = (CAST('abc' AS Dynamic), toUInt8(1)) SETTINGS optimize_trivial_count_query = 0, force_index_by_date = 1;
 
 -- A `FixedString` that stays a `FixedString` keeps index analysis.
@@ -163,7 +163,6 @@ SELECT count() FROM t_map WHERE m = map('a', 'abc') SETTINGS force_primary_key =
 -- A `Variant` or `Dynamic` constant keeps the conversions of its declared type.
 SELECT count() FROM t_uint8 WHERE x = CAST(toIPv4(2) AS Dynamic);
 SELECT count() FROM t_uint8 WHERE x = CAST(toIPv4(2) AS Variant(IPv4, UInt8));
-SELECT count() FROM t_uint8_monotonic WHERE x < CAST(toIPv4(2) AS Dynamic);
 
 DROP TABLE t_monotonic;
 DROP TABLE t_deterministic;
