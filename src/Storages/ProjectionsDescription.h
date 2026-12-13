@@ -9,6 +9,7 @@
 #include <Storages/MergeTree/ProjectionIndex/IProjectionIndex.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Common/PODArray_fwd.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <memory>
 #include <vector>
@@ -57,6 +58,18 @@ struct ProjectionDescription
     Names required_columns;
 
     [[nodiscard]] Names getRequiredColumns() const { return required_columns; }
+
+    /// For a function of the query of an aggregate projection (by its column name): the physical column `c` of each
+    /// argument which is `isNull(c)` or `isNotNull(c)` for a `c` that is not nullable in `columns`, and an empty
+    /// string for every other argument. The analysis of a query folds such an argument into a constant.
+    using NullCheckArguments = UnorderedMapWithMemoryTracking<String, Names>;
+    [[nodiscard]] static NullCheckArguments getNullCheckArguments(const ASTPtr & query_ast, const ColumnsDescription & columns);
+
+    /// The columns of `getNullCheckArguments` for the columns of the table the projection was analyzed with. Sorted.
+    /// A query whose null check over such a column is folded into a constant can read the states only if they were
+    /// computed while the column was not nullable, so every projection part records these columns when it is
+    /// written (see `IMergeTreeDataPart::getNonNullableSourceColumns`). Empty for almost every projection.
+    Names non_nullable_null_check_columns;
 
     /// Sample block with projection columns. (NOTE: columns in block are empty, but not nullptr)
     Block sample_block;

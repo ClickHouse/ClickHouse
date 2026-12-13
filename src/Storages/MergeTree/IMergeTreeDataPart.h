@@ -266,6 +266,11 @@ public:
     const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes() const { return secondary_index_column_types; }
     void setSecondaryIndexColumnTypes(SecondaryIndexColumnTypes value) { secondary_index_column_types = std::move(value); }
 
+    /// See `non_nullable_source_columns`.
+    const Names & getNonNullableSourceColumns() const { return non_nullable_source_columns; }
+    void setNonNullableSourceColumns(Names value);
+    void writeNonNullableSourceColumns(WriteBuffer & out) const;
+
     const PartSerializations & getSerializations() const { return *serializations; }
 
     SerializationPtr getSerialization(const String & column_name) const;
@@ -746,6 +751,9 @@ public:
     /// type the part has not materialized itself (a JSON type hint applied lazily).
     static constexpr auto SECONDARY_INDEX_COLUMN_TYPES_FILE_NAME = "secondary_index_column_types.json";
 
+    /// See `non_nullable_source_columns`. Present only in a projection part, and only when the list is not empty.
+    static constexpr auto NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME = "non_nullable_source_columns.txt";
+
     static constexpr auto METADATA_VERSION_FILE_NAME = "metadata_version.txt";
 
     /// File that lists persisted system columns whose stored values became stale.
@@ -997,6 +1005,15 @@ private:
 
     /// See SecondaryIndexColumnTypes. Empty for almost every part.
     SecondaryIndexColumnTypes secondary_index_column_types;
+
+    /// For a projection part: the columns of the table which were not nullable when the states of this part were
+    /// computed, among the columns which the projection checks with `isNull` or `isNotNull`
+    /// (`ProjectionDescription::non_nullable_null_check_columns`). The analysis of a query folds `isNull(x)` into 0
+    /// for a non-nullable `x`, and such a query can read these states only if they were computed from a non-nullable `x`.
+    /// The type which the parent part stores now does not prove it: the part could be written by a version which
+    /// did not rebuild the projection when the nullability of `x` changed.
+    /// Sorted. Empty for almost every part, and for a projection part that does not record it.
+    Names non_nullable_source_columns;
 
     /// Serializations for every columns and subcolumns by their names.
     /// Shared across parts of the table with the same serialization kinds; the per-column pieces

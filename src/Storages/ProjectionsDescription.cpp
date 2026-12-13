@@ -11,6 +11,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
@@ -108,6 +109,7 @@ ProjectionDescription ProjectionDescription::clone() const
     other.name = name;
     other.type = type;
     other.required_columns = required_columns;
+    other.non_nullable_null_check_columns = non_nullable_null_check_columns;
     other.sample_block = sample_block;
     other.sample_block_for_keys = sample_block_for_keys;
     other.metadata = metadata;
@@ -429,6 +431,63 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     return result;
 }
 
+static bool containsAliases(const ASTPtr & ast)
+{
+    if (!ast)
+        return false;
+    if (!ast->tryGetAlias().empty())
+        return true;
+    return std::ranges::any_of(ast->children, containsAliases);
+}
+
+ProjectionDescription::NullCheckArguments ProjectionDescription::getNullCheckArguments(const ASTPtr & query_ast, const ColumnsDescription & columns)
+{
+    NullCheckArguments result;
+
+    /// The nullability is taken from the stored expression and the columns of the table, not from the types of
+    /// the analyzed arguments: settings such as `cast_keep_nullable` can change the nullability of intermediate
+    /// expressions. An identifier is a column of the table only if the query has no aliases.
+    const auto * select = query_ast->as<ASTSelectQuery>();
+    if (!select || select->with() || containsAliases(query_ast))
+        return result;
+
+    ASTs pending = select->select()->children;
+    while (!pending.empty())
+    {
+        auto ast = std::move(pending.back());
+        pending.pop_back();
+        const auto * function = ast->as<ASTFunction>();
+        if (!function || function->name == "lambda" || function->isWindowFunction() || !function->arguments)
+            continue;
+
+        const auto & arguments = function->arguments->children;
+        Names argument_columns(arguments.size());
+        bool has_null_check = false;
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            const auto * argument = arguments[i]->as<ASTFunction>();
+            if (!argument || (argument->name != "isNull" && argument->name != "isNotNull")
+                || !argument->arguments || argument->arguments->children.size() != 1)
+                continue;
+            const auto * identifier = argument->arguments->children.front()->as<ASTIdentifier>();
+            if (!identifier)
+                continue;
+            const auto column = columns.tryGetPhysical(identifier->name());
+            if (column && !canContainNull(*column->type))
+            {
+                argument_columns[i] = identifier->name();
+                has_null_check = true;
+            }
+        }
+        if (has_null_check)
+            result.emplace(function->getColumnName(), std::move(argument_columns));
+
+        pending.insert(pending.end(), arguments.begin(), arguments.end());
+    }
+
+    return result;
+}
+
 void ProjectionDescription::fillProjectionDescriptionByQuery(
     ProjectionDescription & result,
     const ASTProjectionSelectQuery & query,
@@ -518,6 +577,17 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         for (const auto & name : referenced_table_columns)
             if (columns.hasPhysical(name) && required.insert(name).second)
                 result.required_columns.push_back(name);
+
+        /// A query can read the states of such a function for its own null check, which is folded into a constant,
+        /// only from the projection parts whose states were computed while the column was not nullable.
+        /// Each projection part records these columns when it is written.
+        NameSet null_check_columns;
+        for (const auto & [_, argument_columns] : getNullCheckArguments(result.query_ast, columns))
+            for (const auto & name : argument_columns)
+                if (!name.empty())
+                    null_check_columns.insert(name);
+        result.non_nullable_null_check_columns.assign(null_check_columns.begin(), null_check_columns.end());
+        std::sort(result.non_nullable_null_check_columns.begin(), result.non_nullable_null_check_columns.end());
     }
 
     {

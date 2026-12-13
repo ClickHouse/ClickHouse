@@ -3197,6 +3197,20 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
     if (auto index_types_file = readFileIfExists(SECONDARY_INDEX_COLUMN_TYPES_FILE_NAME))
         secondary_index_column_types = SecondaryIndexColumnTypes::readJSON(*index_types_file);
 
+    if (isProjectionPart())
+    {
+        if (auto source_columns_file = readFileIfExists(NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME))
+        {
+            Names source_columns;
+            while (!source_columns_file->eof())
+            {
+                readEscapedString(source_columns.emplace_back(), *source_columns_file);
+                assertChar('\n', *source_columns_file);
+            }
+            setNonNullableSourceColumns(std::move(source_columns));
+        }
+    }
+
     std::optional<int32_t> loaded_metadata_version;
     if (load_metadata_version)
     {
@@ -3213,6 +3227,23 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     LOG_DEBUG(storage.log, "Loaded metadata version {}", *loaded_metadata_version);
     setColumns(loaded_columns, infos, *loaded_metadata_version);
+}
+
+void IMergeTreeDataPart::setNonNullableSourceColumns(Names value)
+{
+    std::sort(value.begin(), value.end());
+    value.erase(std::unique(value.begin(), value.end()), value.end());
+    non_nullable_source_columns = std::move(value);
+}
+
+void IMergeTreeDataPart::writeNonNullableSourceColumns(WriteBuffer & out) const
+{
+    /// One name per line. The list is sorted, so the file is the same on every replica.
+    for (const auto & column_name : non_nullable_source_columns)
+    {
+        writeEscapedString(column_name, out);
+        writeChar('\n', out);
+    }
 }
 
 void IMergeTreeDataPart::setColumnsSubstreams(const ColumnsSubstreams & columns_substreams_, bool validate_against_loaded_columns)

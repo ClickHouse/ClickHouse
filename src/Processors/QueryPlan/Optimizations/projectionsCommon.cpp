@@ -435,18 +435,18 @@ static bool partHasPendingMetadataMutationsOnColumns(
     return false;
 }
 
-/// The projection part of `part` stores states computed together with the columns of `part`,
-/// so they are computed from non-nullable columns if `part` stores the columns with non-nullable types.
-/// A part lacking a column (dropped, or added after the part was written) cannot prove it.
-static bool partHasNonNullableColumns(const IMergeTreeDataPart & part, const Names & column_names)
+/// The states of a projection part can be read for a null check folded into a constant only if they were computed
+/// with the same constant, that is, from non-nullable columns. The projection part records such columns when it is
+/// written (`IMergeTreeDataPart::getNonNullableSourceColumns`). The type which the parent part stores now does not
+/// prove it: a version which did not record the columns could keep the states computed from a nullable column after
+/// its type was changed, and keep them through merges. A projection part without the record is not used.
+static bool projectionPartRecordsNonNullableColumns(const IMergeTreeDataPart & projection_part, const Names & column_names)
 {
-    for (const auto & name : column_names)
+    const auto & recorded_columns = projection_part.getNonNullableSourceColumns();
+    return std::ranges::all_of(column_names, [&](const String & name)
     {
-        auto column = part.tryGetColumn(name);
-        if (!column || canContainNull(*column->type))
-            return false;
-    }
-    return true;
+        return std::ranges::binary_search(recorded_columns, name);
+    });
 }
 
 /// Projection candidate analysis is an optional optimization: when the filter does not constrain
@@ -506,7 +506,7 @@ bool analyzeProjectionCandidate(
                 *projection_part, *part_with_ranges.data_part, *candidate.projection, parent_metadata, part_column_names)
             && !partHasPendingMetadataMutationsOnColumns(
                 parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, part_column_names)
-            && partHasNonNullableColumns(*part_with_ranges.data_part, candidate.non_nullable_parent_part_columns))
+            && projectionPartRecordsNonNullableColumns(*projection_part, candidate.non_nullable_source_columns))
         {
             projection_parts.push_back(RangesInDataPart(
                 projection_part,

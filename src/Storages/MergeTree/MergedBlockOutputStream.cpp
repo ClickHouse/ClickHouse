@@ -547,6 +547,14 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
         });
     }
 
+    if (new_part->isProjectionPart() && !new_part->getNonNullableSourceColumns().empty())
+    {
+        write_hashed_file(IMergeTreeDataPart::NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME, [&](auto & buffer)
+        {
+            new_part->writeNonNullableSourceColumns(buffer);
+        });
+    }
+
     const auto & statistics = gathered_data.statistics;
     new_part->setEstimates(statistics.getEstimates());
 

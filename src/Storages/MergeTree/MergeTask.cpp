@@ -628,6 +628,33 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         global_ctx->new_data_part = std::move(*builder).build();
     }
 
+    /// The merged states of projection parts were computed from a non-nullable column only if the states of
+    /// every source projection part were, so the merged part records a column only if all of them record it.
+    if (global_ctx->parent_part)
+    {
+        Names non_nullable_source_columns;
+        bool is_first = true;
+        for (const auto & part : global_ctx->future_part->parts)
+        {
+            const auto & part_columns = part->getNonNullableSourceColumns();
+            if (is_first)
+            {
+                non_nullable_source_columns = part_columns;
+                is_first = false;
+            }
+            else
+            {
+                Names common_columns;
+                std::set_intersection(
+                    non_nullable_source_columns.begin(), non_nullable_source_columns.end(),
+                    part_columns.begin(), part_columns.end(),
+                    std::back_inserter(common_columns));
+                non_nullable_source_columns = std::move(common_columns);
+            }
+        }
+        global_ctx->new_data_part->setNonNullableSourceColumns(std::move(non_nullable_source_columns));
+    }
+
     {
         size_t bytes_uncompressed = 0;
         for (const auto & part : global_ctx->future_part->parts)
@@ -1903,6 +1930,22 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             LOG_DEBUG(
                 ctx->log,
                 "Projection {} will be rebuilt because some parts store its source columns with another nullability",
+                projection.name);
+            global_ctx->projections_to_rebuild.push_back(&projection);
+        }
+        else if (projection_parts.size() == global_ctx->future_part->parts.size()
+            && std::ranges::any_of(projection_parts, [&](const auto & projection_part)
+            {
+                return !std::ranges::includes(projection_part->getNonNullableSourceColumns(), projection.non_nullable_null_check_columns);
+            }))
+        {
+            /// The merged projection part would not record these columns, and no query with a folded null check
+            /// could read it, while the part written by a rebuild records them. This is how the projection parts
+            /// written by a version which did not record the columns are replaced.
+            LOG_DEBUG(
+                ctx->log,
+                "Projection {} will be rebuilt because some projection parts do not record"
+                " that their states were computed from the non-nullable columns it checks for `NULL`",
                 projection.name);
             global_ctx->projections_to_rebuild.push_back(&projection);
         }

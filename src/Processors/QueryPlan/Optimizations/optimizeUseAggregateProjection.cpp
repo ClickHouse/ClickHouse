@@ -307,10 +307,8 @@ struct AggregateProjectionInfo
     /// the keys under the names of the columns of the projection part, they are not outputs of before_aggregation
     ActionsDAG::NodeRawConstPtrs keys;
     AggregateDescriptions aggregates;
-    /// For a function of the projection query (keyed by its column name, which is the name of the aggregate),
-    /// the physical column `c` of each argument which is `isNull(c)` or `isNotNull(c)` for a non-nullable `c`,
-    /// or an empty string for other arguments. The analyzer folds such an argument into a constant.
-    UnorderedMapWithMemoryTracking<String, Names> null_check_arguments;
+    /// See `ProjectionDescription::getNullCheckArguments`. The key is the name of the aggregate.
+    ProjectionDescription::NullCheckArguments null_check_arguments;
 
     /// A context copy from interpreter which was used for analysis.
     /// Just in case it is used by some function.
@@ -332,45 +330,9 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     info.before_aggregation = projection_planner.buildBeforeAggregationActions(info.keys);
     info.aggregates = projection_planner.getAggregates();
 
-    /// Prove nullability from the stored expression and physical schema, not re-analyzed argument types:
-    /// settings such as `cast_keep_nullable` can change the nullability of intermediate expressions.
-    const auto * select = projection.query_ast->as<ASTSelectQuery>();
-    if (select && !select->with() && !containsAliases(projection.query_ast))
-    {
-        ASTs pending = select->select()->children;
-        while (!pending.empty())
-        {
-            auto ast = std::move(pending.back());
-            pending.pop_back();
-            const auto * function = ast->as<ASTFunction>();
-            if (!function || function->name == "lambda" || function->isWindowFunction() || !function->arguments)
-                continue;
-
-            const auto & arguments = function->arguments->children;
-            Names columns(arguments.size());
-            bool has_null_check = false;
-            for (size_t i = 0; i < arguments.size(); ++i)
-            {
-                const auto * argument = arguments[i]->as<ASTFunction>();
-                if (!argument || (argument->name != "isNull" && argument->name != "isNotNull")
-                    || !argument->arguments || argument->arguments->children.size() != 1)
-                    continue;
-                const auto * identifier = argument->arguments->children.front()->as<ASTIdentifier>();
-                if (!identifier)
-                    continue;
-                const auto column = table_metadata.getColumns().tryGetPhysical(identifier->name());
-                if (column && !canContainNull(*column->type))
-                {
-                    columns[i] = identifier->name();
-                    has_null_check = true;
-                }
-            }
-            if (has_null_check)
-                info.null_check_arguments.emplace(function->getColumnName(), std::move(columns));
-
-            pending.insert(pending.end(), arguments.begin(), arguments.end());
-        }
-    }
+    /// The nullability is the one of the columns the table has now. Whether the stored states were computed while
+    /// a column was not nullable is checked for each projection part (`projectionPartRecordsNonNullableColumns`).
+    info.null_check_arguments = ProjectionDescription::getNullCheckArguments(projection.query_ast, table_metadata.getColumns());
 
     /// Add part/partition virtual columns to projection aggregation keys.
     /// We can do it because projection is stored for every part separately.
@@ -484,7 +446,8 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
                     /// depend on the schema or settings the stored states were computed with. Require `UInt8` to preserve types.
                     /// See https://github.com/ClickHouse/ClickHouse/issues/68949
                     /// The current schema does not prove the nullability of the column the stored states were computed from,
-                    /// so the column is recorded and each projection part is used only if its parent part stores it as non-nullable.
+                    /// so the column is collected and each projection part is used only if it records the column as
+                    /// a non-nullable source of its states.
                     const String * null_check_column = nullptr;
                     if (auto null_check_it = info.null_check_arguments.find(candidate.column_name);
                         null_check_it != info.null_check_arguments.end() && next_arg < null_check_it->second.size()
@@ -1036,7 +999,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             {
                 AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
                 candidate.projection = projection;
-                candidate.non_nullable_parent_part_columns.assign(non_nullable_part_columns.begin(), non_nullable_part_columns.end());
+                candidate.non_nullable_source_columns.assign(non_nullable_part_columns.begin(), non_nullable_part_columns.end());
                 candidate.has_filter = (dag.filter_node != nullptr);
                 candidates.real.emplace_back(std::move(candidate));
             }
@@ -1125,7 +1088,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.projection = projection;
-            candidate.non_nullable_parent_part_columns.assign(non_nullable_part_columns.begin(), non_nullable_part_columns.end());
+            candidate.non_nullable_source_columns.assign(non_nullable_part_columns.begin(), non_nullable_part_columns.end());
             candidate.has_filter = (dag.filter_node != nullptr);
             candidates.real.emplace_back(std::move(candidate));
         }
