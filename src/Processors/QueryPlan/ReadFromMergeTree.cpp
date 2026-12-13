@@ -7128,7 +7128,14 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         skip_index_reader->setRuntimeFiltersReadyCheck(
             [lookup = runtime_filter_lookup, filter_ids = std::move(used_filter_ids)]
             {
-                return std::ranges::all_of(filter_ids, [&](const String & filter_id) { return lookup->find(filter_id) != nullptr; });
+                /// `find` also returns a filter that is still being built, which prunes nothing yet.
+                return std::ranges::all_of(
+                    filter_ids,
+                    [&](const String & filter_id)
+                    {
+                        const auto filter = lookup->find(filter_id);
+                        return filter && filter->isReady();
+                    });
             });
     }
 
