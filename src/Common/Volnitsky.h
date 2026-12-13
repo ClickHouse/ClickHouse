@@ -628,8 +628,11 @@ public:
     {
         const size_t fallback_size = fallback_needles.size();
         for (size_t i = 0; i < fallback_size; ++i)
-            if (fallback_searchers[fallback_needles[i]].search(haystack, haystack_end) != haystack_end)
+        {
+            const auto ind = fallback_needles[i];
+            if (needles[ind].empty() || fallback_searchers[ind].search(haystack, haystack_end) != haystack_end)
                 return true;
+        }
 
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
