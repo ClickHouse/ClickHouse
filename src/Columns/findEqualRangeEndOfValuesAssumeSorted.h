@@ -29,6 +29,19 @@ enum class RunEquality : uint8_t
 namespace detail
 {
 
+template <typename T, RunEquality equality>
+ALWAYS_INLINE bool notEqualInRun(T value, T ref)
+{
+    if constexpr (equality == RunEquality::Equal)
+        return value != ref;
+    else if constexpr (equality == RunEquality::NaN)
+        return !isNaN(value);
+    else
+        return value != ref && !isNaN(value);
+}
+
+#if defined(__x86_64__) || defined(__aarch64__)
+
 /// Compares 64 bytes of values with `ref` at once. Floats and integers of up to 8 bytes are lanes; wider integers are
 /// compared by their 8-byte words, which is the same as comparing them.
 template <typename T, RunEquality equality>
@@ -45,16 +58,13 @@ class EqualRangeEndOfValues
     static constexpr size_t lanes = 64 / sizeof(Lane);
     using Lanes = Lane __attribute__((ext_vector_type(lanes)));
     using Mask = bool __attribute__((ext_vector_type(lanes)));
-    using MaskBits = std::conditional_t<
-        lanes == 8,
-        uint8_t,
-        std::conditional_t<lanes == 16, uint16_t, std::conditional_t<lanes == 32, uint32_t, uint64_t>>>;
-    static_assert(sizeof(T) % sizeof(Lane) == 0 && sizeof(Mask) == sizeof(MaskBits));
-    static_assert(std::endian::native == std::endian::little);
+    static_assert(sizeof(T) % sizeof(Lane) == 0);
 
 public:
     /// Values in a block of 64 bytes.
     static constexpr size_t block = lanes / words;
+    static constexpr size_t scalar_rows = 16;
+    static constexpr size_t linear_blocks = 16;
 
     ALWAYS_INLINE EqualRangeEndOfValues(const char * data_, size_t begin)
         : data(data_)
@@ -84,13 +94,7 @@ public:
 
     [[nodiscard]] ALWAYS_INLINE bool notEqual(size_t row) const
     {
-        const T value = load(row);
-        if constexpr (equality == RunEquality::Equal)
-            return value != ref;
-        else if constexpr (equality == RunEquality::NaN)
-            return !isNaN(value);
-        else
-            return value != ref && !isNaN(value);
+        return notEqualInRun<T, equality>(load(row), ref);
     }
 
     /// The offset of the first value that differs from `ref` in the block of values at `row`, or `block` if none.
@@ -107,19 +111,34 @@ public:
             not_equal = __builtin_convertvector((values != ref_lanes) & (values == values), Mask);
         if (!__builtin_reduce_or(not_equal))
             return block;
-        return std::countr_zero(std::bit_cast<MaskBits>(not_equal)) / words;
+        const char * block_values = data + row * sizeof(T);
+        for (size_t offset = 0; offset + 1 < block; ++offset)
+        {
+            T value;
+            memcpy(&value, block_values + offset * sizeof(T), sizeof(T));
+            if (notEqualInRun<T, equality>(value, ref))
+                return offset;
+        }
+        return block - 1;
     }
 
-    /// Scans two blocks one after another, then blocks at doubling distances, and finds the end between the last block
-    /// that was equal and the first block that starts with a different value by binary search down to one block.
+    /// Compares the first `scalar_rows` values one by one, then scans `linear_blocks` blocks one after another, then
+    /// blocks at doubling distances, and finds the end between the last block that was equal and the first block that
+    /// starts with a different value by binary search down to one block.
     [[nodiscard]] ALWAYS_INLINE size_t find(size_t begin, size_t end) const
     {
-        /// Resolve a run of length one with a single comparison. This is the common case for high-cardinality keys,
-        /// where it avoids the fixed cost of a block.
-        if (begin + 1 == end || notEqual(begin + 1))
-            return begin + 1;
-
-        if (end - begin < block)
+        if (end - begin >= scalar_rows)
+        {
+            const char * values = data + begin * sizeof(T);
+            for (size_t offset = 2; offset < scalar_rows; ++offset)
+            {
+                T value;
+                memcpy(&value, values + offset * sizeof(T), sizeof(T));
+                if (notEqualInRun<T, equality>(value, ref))
+                    return begin + offset;
+            }
+        }
+        else
         {
             for (size_t row = begin + 2; row < end; ++row)
                 if (notEqual(row))
@@ -128,16 +147,24 @@ public:
         }
 
         /// The values in `[begin, lo)` are equal to `ref`.
-        size_t lo = begin;
-        for (size_t i = 0; i < 2; ++i)
+        size_t lo = begin + scalar_rows;
+        if (end - begin < block)
         {
+            for (; lo < end; ++lo)
+                if (notEqual(lo))
+                    return lo;
+            return end;
+        }
+
+        for (size_t i = 0; i < linear_blocks; ++i)
+        {
+            if (lo == end)
+                return end;
             const size_t row = std::min(lo, end - block);
             const size_t offset = firstNotEqualInBlock(row);
             if (offset != block)
                 return row + offset;
             lo = row + block;
-            if (lo == end)
-                return end;
         }
 
         /// The value at `hi` is not equal to `ref`.
@@ -178,12 +205,22 @@ private:
     Lanes ref_lanes;
 };
 
+/// The end of a run of at least two values.
+template <typename T, RunEquality equality>
+NO_INLINE size_t findEqualRangeEndOfValuesFromSecond(const char * data, size_t begin, size_t end)
+{
+    return EqualRangeEndOfValues<T, equality>(data, begin).find(begin, end);
+}
+
+#endif
+
 }
 
 /** Returns the end (exclusive) of the run of values equal to the value at `begin` within the sorted range `[begin, end)`
-  * of the array of values of type `T` at `data`, as `findEqualRangeEndAssumeSorted` does, but compares 64 bytes of
-  * values at once: two blocks of 64 bytes one after another, then blocks at doubling distances, then a binary search
-  * down to one block. `T` is an integer (compared by its bits) or a float (see `RunEquality`).
+  * of the array of values of type `T` at `data`, as `findEqualRangeEndAssumeSorted` does. On x86-64 and AArch64 it
+  * compares the first values one by one and then 64 bytes of values at once: 16 blocks one after another, then blocks
+  * at doubling distances, then a binary search down to one block. `T` is an integer (compared by its bits) or a float
+  * (see `RunEquality`).
   */
 template <typename T, RunEquality equality = RunEquality::Equal>
 size_t findEqualRangeEndOfValuesAssumeSorted(const void * data, size_t begin, size_t end)
@@ -191,10 +228,25 @@ size_t findEqualRangeEndOfValuesAssumeSorted(const void * data, size_t begin, si
     /// An empty range contains no run, so its end is `begin`.
     if (begin >= end)
         return begin;
-    const detail::EqualRangeEndOfValues<T, equality> search(static_cast<const char *>(data), begin);
-    const size_t run_end = search.find(begin, end);
-    checkEqualRangeEndAssumeSorted(begin, end, run_end, [&](size_t i) { return !search.notEqual(i); });
+    const char * bytes = static_cast<const char *>(data);
+    auto load = [&](size_t row)
+    {
+        T value;
+        memcpy(&value, bytes + row * sizeof(T), sizeof(T));
+        return value;
+    };
+    const T ref = load(begin);
+    auto equals = [&](size_t i) { return !detail::notEqualInRun<T, equality>(load(i), ref); };
+#if defined(__x86_64__) || defined(__aarch64__)
+    const size_t run_end = begin + 1 == end || !equals(begin + 1)
+        ? begin + 1
+        : detail::findEqualRangeEndOfValuesFromSecond<T, equality>(bytes, begin, end);
+    checkEqualRangeEndAssumeSorted(begin, end, run_end, equals);
     return run_end;
+#else
+    static constexpr size_t linear_probe = 16;
+    return findEqualRangeEndAssumeSorted(begin, end, linear_probe, equals);
+#endif
 }
 
 }

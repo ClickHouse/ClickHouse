@@ -259,7 +259,11 @@ ColumnPtr makeSortedLowCardinality(const RunLengths & runs)
 template <typename T>
 void runVectorTests(const char * name)
 {
-    for (const auto & p : makePatterns())
+    auto patterns = makePatterns();
+    /// Runs that are long in blocks of 64 bytes of 1- and 2-byte values.
+    if (sizeof(T) <= 2)
+        patterns.push_back({1, 2200, 3000});
+    for (const auto & p : patterns)
     {
         /// The values of a 1-byte type would wrap around and not be sorted.
         if (sizeof(T) == 1 && p.size() > 100)
