@@ -1,6 +1,8 @@
 #include <Columns/ColumnString.h>
 
+#include <algorithm>
 #include <cstring>
+#include <functional>
 #include <Columns/Collator.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/ColumnsCommon.h>
@@ -311,10 +313,36 @@ void ColumnString::insertFromEither(
         insertStringsFromEither<false, false>(chars, offsets, src_true, src_false, condition);
 }
 
+namespace
+{
+
+/// `filterArraysImpl` and `filterArraysImplInPlace` size their copies from differences of `offsets`,
+/// so the last offset must match `chars` and the offsets must not decrease.
+void checkOffsetsBeforeFilter(ColumnString::OffsetsView offsets, size_t chars_size)
+{
+    if (offsets.back() != chars_size)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "ColumnString::filter: offsets inconsistent with chars array. Last offset: {}, chars size: {}",
+            offsets.back(), chars_size);
+
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    /// A linear scan, so debug and sanitizer builds only, as in the `ColumnArray` constructor.
+    const auto * non_monotonic = std::adjacent_find(offsets.begin(), offsets.end(), std::greater<>());
+    if (non_monotonic != offsets.end())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "ColumnString::filter: offsets inconsistent with chars array. Offset {} at position {} is greater than the next offset {}",
+            *non_monotonic, non_monotonic - offsets.begin(), *(non_monotonic + 1));
+#endif
+}
+
+}
+
 ColumnPtr ColumnString::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (offsets.empty())
         return ColumnString::create();
+
+    checkOffsetsBeforeFilter(offsets, chars.size());
 
     auto res = ColumnString::create();
 
@@ -330,6 +358,8 @@ void ColumnString::filter(FilterView filt)
 {
     if (offsets.empty())
         return;
+
+    checkOffsetsBeforeFilter(offsets, chars.size());
 
     filterArraysImplInPlace<UInt8>(chars, offsets, filt);
 }

@@ -716,6 +716,17 @@ inline void writeDoubleQuotedString(std::string_view s, WriteBuffer & buf)
     writeAnyQuotedString<'"'>(s, buf);
 }
 
+/// Text inside a Graphviz DOT quoted string: `"` and `\` are escaped with a backslash, every other byte is literal.
+inline void writeGraphvizEscapedString(std::string_view s, WriteBuffer & buf)
+{
+    for (char c : s)
+    {
+        if (c == '"' || c == '\\')
+            writeChar('\\', buf);
+        writeChar(c, buf);
+    }
+}
+
 /// Outputs a string in backquotes.
 inline void writeBackQuotedString(std::string_view s, WriteBuffer & buf)
 {

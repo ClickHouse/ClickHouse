@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "config.h"
+#include <base/clickhouseGetEnv.h>
 
 #if USE_CLIENT_AI
 
@@ -38,7 +39,7 @@ public:
     ScopedEnvironment(const std::string & name_, const std::optional<std::string> & value)
         : name(name_)
     {
-        if (const char * old = std::getenv(name.c_str())) // NOLINT(concurrency-mt-unsafe)
+        if (const char * old = clickhouseGetEnv(name.c_str()))
             saved = old;
         apply(value);
     }
