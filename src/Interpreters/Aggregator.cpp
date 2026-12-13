@@ -2691,6 +2691,9 @@ void Aggregator::executeAggregateInstructions(
 }
 
 
+/// A run of equal keys pays for its lookup and for the calls of the aggregate functions if it is long enough.
+static constexpr size_t min_average_run_length = 32;
+
 bool Aggregator::prepareNarrowKeys(
     AggregatedDataVariants & result,
     ColumnRawPtrs & key_columns,
@@ -2721,6 +2724,19 @@ bool Aggregator::prepareNarrowKeys(
         {
             speculation.narrow_keys_rejected = true;
             return false;
+        }
+
+        /// A lone `count` over one key of 4 bytes counts by the runs of equal keys (see `countRowsByRunsOfEqualKeys`)
+        /// about as fast as the keys of the rows can be packed. If the first block has such runs, nothing is to gain.
+        if (is_simple_count && method_chosen == AggregatedDataVariants::Type::key32)
+        {
+            IColumn::Filter run_starts;
+            const size_t num_runs = findRunsOfEqualKeys(key_columns, key_begin, key_end, run_starts);
+            if (num_runs && num_runs * min_average_run_length <= key_end - key_begin)
+            {
+                speculation.narrow_keys_rejected = true;
+                return false;
+            }
         }
 
         auto narrow_keys = std::make_unique<AggregationNarrowKeys>();
@@ -2968,8 +2984,6 @@ bool Aggregator::tryExecuteByRuns(
     const ColumnRawPtrs & key_columns,
     AggregateFunctionInstruction * aggregate_instructions) const
 {
-    /// A run pays for its lookup and for the calls of the aggregate functions if it is long enough.
-    static constexpr size_t min_average_run_length = 32;
     /// Blocks without long runs make the next attempts rarer.
     static constexpr size_t max_blocks_to_skip = 63;
 
