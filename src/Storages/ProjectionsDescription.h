@@ -59,6 +59,10 @@ struct ProjectionDescription
 
     [[nodiscard]] Names getRequiredColumns() const { return required_columns; }
 
+    /// The column of `required_columns` which is read only to count the rows, when the query reads no column of
+    /// the table (`SELECT count()`). The stored data does not depend on this column. Empty otherwise.
+    String column_read_only_to_count_rows;
+
     /// For a function of the query of an aggregate projection (by its column name): the physical column `c` of each
     /// argument which is `isNull(c)` or `isNotNull(c)` for a `c` that is not nullable in `columns`, and an empty
     /// string for every other argument. The analysis of a query folds such an argument into a constant.

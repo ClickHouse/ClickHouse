@@ -2997,8 +2997,12 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
                 auto subcolumn = original_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
                 return subcolumn && dropped_columns.contains(subcolumn->getNameInStorage());
             };
+            /// The stored data does not depend on a column which is read only to count the rows.
             for (const auto & projection : original_metadata.projections)
-                if (std::ranges::any_of(projection.required_columns, is_dropped_column))
+                if (std::ranges::any_of(projection.required_columns, [&](const String & name)
+                    {
+                        return name != projection.column_read_only_to_count_rows && is_dropped_column(name);
+                    }))
                     projections_to_clear.insert(projection.name);
         }
 
