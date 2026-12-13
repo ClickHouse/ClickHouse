@@ -906,7 +906,9 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
             .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
-        return interpreter_select_analyzer.buildQueryPipeline();
+        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline();
+        select_ignores_quota = interpreter_select_analyzer.ignoreQuota();
+        return select_pipeline;
     }();
 
     /// ORDER BY ALL should produce a single globally-sorted stream.
@@ -1871,6 +1873,14 @@ BlockIO InterpreterInsertQuery::execute()
 
     if (query.returning)
         addReturning(query, table, res);
+
+    /// The rows the SELECT reads are charged to the read quota, as for the SELECT alone.
+    if (query.select && !query.async_insert_flush)
+    {
+        if (!select_ignores_quota)
+            res.pipeline.setQuota(context->getQuota());
+        res.pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
+    }
 
     return res;
 }
