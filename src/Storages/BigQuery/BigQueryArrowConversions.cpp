@@ -26,6 +26,7 @@
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
+#include <optional>
 
 namespace DB
 {
@@ -51,30 +52,30 @@ bool isReadableAsArrow(BigQueryField::Type type)
 
 /// The rows of `column` that have no value of their own: NULLs, and the rows inside a NULL record.
 /// The values of a column that is not converted are left as the Arrow reader made them.
-ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, const NullMap * ancestor_nulls);
+ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, std::optional<NullMapView> ancestor_nulls);
 
 /// Converts the values of a field that are not in an array: `column` is `Nullable` exactly if the field is NULLABLE.
-ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, const NullMap * ancestor_nulls)
+ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, std::optional<NullMapView> ancestor_nulls)
 {
     ColumnPtr values = column;
     const ColumnNullable * nullable = typeid_cast<const ColumnNullable *>(column.get());
-    const NullMap * own_nulls = nullptr;
+    std::optional<NullMapView> own_nulls;
     if (nullable)
     {
         values = nullable->getNestedColumnPtr();
-        own_nulls = &nullable->getNullMapData();
+        own_nulls = nullable->getNullMapData();
     }
 
     const size_t rows = values->size();
 
     NullMap combined_nulls;
-    const NullMap * nulls = own_nulls ? own_nulls : ancestor_nulls;
+    std::optional<NullMapView> nulls = own_nulls ? own_nulls : ancestor_nulls;
     if (own_nulls && ancestor_nulls)
     {
         combined_nulls.resize(rows);
         for (size_t i = 0; i < rows; ++i)
             combined_nulls[i] = (*own_nulls)[i] | (*ancestor_nulls)[i];
-        nulls = &combined_nulls;
+        nulls = combined_nulls;
     }
 
     switch (field.type)
@@ -156,7 +157,7 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
     }
 }
 
-ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, const NullMap * ancestor_nulls)
+ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, std::optional<NullMapView> ancestor_nulls)
 {
     if (!bigQueryFieldNeedsArrowConversion(field, declared_type))
         return column;
@@ -166,7 +167,7 @@ ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, co
         /// The elements of an array are rows of their own, and an array cannot have a NULL element.
         const auto & array = assert_cast<const ColumnArray &>(*column);
         const auto & element_type = assert_cast<const DataTypeArray &>(*declared_type).getNestedType();
-        return ColumnArray::create(convertValues(array.getDataPtr(), field, element_type, nullptr), array.getOffsetsPtr());
+        return ColumnArray::create(convertValues(array.getDataPtr(), field, element_type, std::nullopt), array.getOffsetsPtr());
     }
 
     return convertValues(column, field, declared_type, ancestor_nulls);
@@ -412,7 +413,7 @@ DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr
     DataTypePtr base;
     if (field.type == BigQueryField::Type::Geography)
     {
-        base = std::make_shared<DataTypeString>();
+        base = make_intrusive<DataTypeString>();
     }
     else if (field.type == BigQueryField::Type::DateTime)
     {
@@ -431,11 +432,11 @@ DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr
             elements.push_back(bigQueryArrowReadType(field.children[i], declared_tuple.getElement(i)));
             names.push_back(field.children[i].name);
         }
-        base = std::make_shared<DataTypeTuple>(elements, names);
+        base = make_intrusive<DataTypeTuple>(elements, names);
     }
 
     if (field.repeated)
-        return std::make_shared<DataTypeArray>(base);
+        return make_intrusive<DataTypeArray>(base);
     /// The NULLs are kept, whatever the column is declared as, to tell a row without a value from an empty one.
     if (!field.required)
         return makeNullable(base);
@@ -444,7 +445,7 @@ DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr
 
 ColumnPtr convertBigQueryArrowColumn(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type)
 {
-    return convertField(column->convertToFullColumnIfConst(), field, declared_type, nullptr);
+    return convertField(column->convertToFullColumnIfConst(), field, declared_type, std::nullopt);
 }
 
 void checkBigQueryArrowSchema(std::string_view serialized_schema, const BigQueryFields & fields, const String & table_name)
