@@ -603,11 +603,11 @@ public:
     static DataTypePtr createResultType(UInt32 scale_)
     {
         if constexpr (!is_decimal<T>)
-            return std::make_shared<DataTypeNumber<TResult>>();
+            return make_intrusive<DataTypeNumber<TResult>>();
         else
         {
             using DataType = DataTypeDecimal<TResult>;
-            return std::make_shared<DataType>(DataType::maxPrecision(), scale_);
+            return make_intrusive<DataType>(static_cast<UInt32>(DataType::maxPrecision()), scale_);
         }
     }
 

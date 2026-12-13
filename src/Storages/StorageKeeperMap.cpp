@@ -744,9 +744,9 @@ private:
 VirtualColumnsDescription StorageKeeperMap::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral(String(version_column_name), std::make_shared<DataTypeInt32>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral(String(version_column_name), make_intrusive<DataTypeInt32>(), "", VirtualsMaterializationPlace::Reader);
     return desc;
 }
 
@@ -877,7 +877,7 @@ void StorageKeeperMap::readImpl(
 
     if (with_version_column)
         sample_block.insert({DataTypeInt32{}.createColumn(),
-                    std::make_shared<DataTypeInt32>(), std::string{version_column_name}});
+                    make_intrusive<DataTypeInt32>(), std::string{version_column_name}});
 
     auto reading = std::make_unique<ReadFromKeeperMap>(
         column_names, query_info, storage_snapshot, context_, std::make_shared<const Block>(std::move(sample_block)), *this, max_block_size, num_streams, with_version_column);
@@ -1275,15 +1275,11 @@ private:
         auto component_guard = Coordination::setCurrentComponent("KeeperMapBackup::generate");
         auto data_out = std::make_unique<TemporaryDataBuffer>(tmp_data);
         std::vector<std::string> data_children;
+        with_retries->retryLoop("getKeeperMapDataKeys",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            auto holder = with_retries->createRetriesControlHolder("getKeeperMapDataKeys");
-            holder.retries_ctl.retryLoop(
-            [&, &zk = holder.faulty_zookeeper]()
-            {
-                with_retries->renewZooKeeper(zk);
-                data_children = zk->getChildren(data_zookeeper_path);
-            });
-        }
+            data_children = zk->getChildren(data_zookeeper_path);
+        });
 
         const auto write_rows = [&](std::span<std::string> keys)
         {
@@ -1294,11 +1290,9 @@ private:
                 keys_full_path.push_back(zkutil::joinZooKeeperPath(data_zookeeper_path, key));
 
             zkutil::ZooKeeper::MultiTryGetResponse data;
-            auto holder = with_retries->createRetriesControlHolder("getKeeperMapDataKeys");
-            holder.retries_ctl.retryLoop(
-            [&, &zk = holder.faulty_zookeeper]
+            with_retries->retryLoop("getKeeperMapDataKeys",
+            [&](const WithRetries::FaultyKeeper & zk)
             {
-                with_retries->renewZooKeeper(zk);
                 data = zk->tryGet(keys_full_path);
                 data.waitForResponses();
             });
@@ -1405,11 +1399,9 @@ void StorageKeeperMap::restoreDataFromBackup(RestorerFromBackup & restorer, cons
     {
         Coordination::Stat data_stats;
 
-        auto holder = with_retries->createRetriesControlHolder("checkKeeperMapData");
-        holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+        with_retries->retryLoop("checkKeeperMapData",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries->renewZooKeeper(zk);
             zk->get(zk_data_path, &data_stats);
         });
 
@@ -1447,11 +1439,9 @@ void StorageKeeperMap::restoreDataImpl(
     Coordination::Requests create_requests;
     const auto flush_create_requests = [&]
     {
-        auto holder = with_retries->createRetriesControlHolder("addKeeperMapData");
-        holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+        with_retries->retryLoop("addKeeperMapData",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries->renewZooKeeper(zk);
             Coordination::Responses create_responses;
             if (auto res = zk->tryMulti(create_requests, create_responses);
                 res != Coordination::Error::ZOK && res != Coordination::Error::ZNODEEXISTS)
@@ -1472,11 +1462,9 @@ void StorageKeeperMap::restoreDataImpl(
         /// if a table can be non empty we can have conflicting keys so we need to do single create for each row
         if (allow_non_empty_tables)
         {
-            auto holder = with_retries->createRetriesControlHolder("addKeeperMapData");
-            holder.retries_ctl.retryLoop(
-            [&, &zk = holder.faulty_zookeeper]()
+            with_retries->retryLoop("addKeeperMapData",
+            [&](const WithRetries::FaultyKeeper & zk)
             {
-                with_retries->renewZooKeeper(zk);
                 if (auto res = zk->tryCreate(key_path, value, zkutil::CreateMode::Persistent);
                     res != Coordination::Error::ZOK && res != Coordination::Error::ZNODEEXISTS)
                     throw zkutil::KeeperException::fromPath(res, key_path);

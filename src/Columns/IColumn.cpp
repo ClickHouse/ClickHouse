@@ -463,7 +463,7 @@ void IColumnHelper<Derived, Parent>::insertFromEither(
 template <typename Derived, bool reversed>
 void compareColumnImpl(
     const Derived & lhs,
-    const Derived & rhs,
+    const IColumn & rhs,
     size_t rhs_row_num,
     PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
     PaddedPODArray<Int8> & compare_results,
@@ -493,7 +493,7 @@ void compareColumnImpl(
 template <typename Derived, bool reversed>
 void compareWithIndexImpl(
     const Derived & lhs,
-    const Derived & rhs,
+    const IColumn & rhs,
     size_t rhs_row_num,
     PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
     PaddedPODArray<Int8> & compare_results,
@@ -540,21 +540,20 @@ void IColumnHelper<Derived, Parent>::compareColumn(
     int nan_direction_hint) const
 {
     const auto & lhs = static_cast<const Derived &>(*this);
-    const auto & rhs = static_cast<const Derived &>(rhs_base);
     if (direction < 0)
     {
         if (row_indexes)
-            compareWithIndexImpl<Derived, true>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+            compareWithIndexImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
         else
-            compareColumnImpl<Derived, true>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+            compareColumnImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
     else if (row_indexes)
     {
-        compareWithIndexImpl<Derived, false>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+        compareWithIndexImpl<Derived, false>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
     else
     {
-        compareColumnImpl<Derived, false>(lhs, rhs, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+        compareColumnImpl<Derived, false>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
     }
 }
 
@@ -1079,12 +1078,14 @@ template class IColumnHelper<ColumnVector<UInt32>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<UInt64>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<UInt128>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<UInt256>, ColumnFixedSizeHelper>;
+template class IColumnHelper<ColumnVector<UInt512>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int8>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int16>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int32>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int64>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int128>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Int256>, ColumnFixedSizeHelper>;
+template class IColumnHelper<ColumnVector<Int512>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<BFloat16>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Float32>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnVector<Float64>, ColumnFixedSizeHelper>;
@@ -1096,6 +1097,7 @@ template class IColumnHelper<ColumnDecimal<Decimal32>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnDecimal<Decimal64>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnDecimal<Decimal128>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnDecimal<Decimal256>, ColumnFixedSizeHelper>;
+template class IColumnHelper<ColumnDecimal<Decimal512>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnDecimal<DateTime64>, ColumnFixedSizeHelper>;
 template class IColumnHelper<ColumnDecimal<Time64>, ColumnFixedSizeHelper>;
 

@@ -233,8 +233,8 @@ StorageRedis::StorageRedis(
 VirtualColumnsDescription StorageRedis::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -722,6 +722,7 @@ void registerStorageRedis(StorageFactory & factory)
         .supports_sort_order = true,
         .supports_parallel_insert = true,
         .source_access_type = AccessTypeObjects::Source::REDIS,
+        .named_collection_argument = true,
     };
 
     /// Redis('host:port', 'db_index', 'password', 'pool_size')

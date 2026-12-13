@@ -2432,23 +2432,19 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         }
     }
 
-    /// Phase 1: Execute reads.
-    /// This is the parallelizable part — each request reads committed storage state
-    /// under shared_lock(storage_mutex) and writes to its own slot in `results`.
-    const auto run_task = [&](size_t task_idx)
+    /// One `keeper.read.process` span and one `keeper_read_process_time_milliseconds` sample per client
+    /// request (a `MultiRead` counts once, not once per subrequest). They are recorded on this thread
+    /// after the batch is processed or fails, not on the pool threads: there `Metric::observe` would contend on shared
+    /// atomics, and subrequests of one `MultiRead` would race on the `spans` of the parent.
+    /// All requests of the batch get the same interval: from the batch start to the end of its processing.
+    /// Iterate over `requests` and not over `tasks`: a `MultiRead` without subrequests has no task.
+    const auto record_read_process_spans = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
     {
-        Task & task = tasks[task_idx];
-        const Coordination::ZooKeeperRequestPtr & zk_request = *task.request;
-        chassert(zk_request->isReadRequest());
-        Coordination::ZooKeeperResponsePtr response;
-
-        const auto maybe_log_opentelemetry_span = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
+        const UInt64 finish_time_us = ZooKeeperOpentelemetrySpans::now();
+        for (const auto & request_for_session : requests)
         {
-            zk_request->spans.maybeInitialize(
-                KeeperSpan::ReadProcess,
-                zk_request->tracing_context.get(),
-                start_time_us);
-
+            const Coordination::ZooKeeperRequestPtr & zk_request = request_for_session.request;
+            zk_request->spans.maybeInitialize(KeeperSpan::ReadProcess, zk_request->tracing_context.get(), start_time_us);
             zk_request->spans.maybeFinalize(
                 KeeperSpan::ReadProcess,
                 [&]
@@ -2459,8 +2455,20 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
                     };
                 },
                 status,
-                error_message);
-        };
+                error_message,
+                finish_time_us);
+        }
+    };
+
+    /// Phase 1: Execute reads.
+    /// This is the parallelizable part — each request reads committed storage state
+    /// under shared_lock(storage_mutex) and writes to its own slot in `results`.
+    const auto run_task = [&](size_t task_idx)
+    {
+        Task & task = tasks[task_idx];
+        const Coordination::ZooKeeperRequestPtr & zk_request = *task.request;
+        chassert(zk_request->isReadRequest());
+        Coordination::ZooKeeperResponsePtr response;
 
         const auto process_request = [&]<std::derived_from<Coordination::ZooKeeperRequest> T>(T & concrete_zk_request)
         {
@@ -2470,69 +2478,70 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
                 response = processLocal(concrete_zk_request, *this, task.session_id, check_acl);
         };
 
-        try
-        {
-            callOnConcreteRequestType(*zk_request, process_request);
-        }
-        catch (...)
-        {
-            maybe_log_opentelemetry_span(OpenTelemetry::SpanStatus::ERROR, getCurrentExceptionMessage(true));
-            throw;
-        }
-
-        maybe_log_opentelemetry_span(OpenTelemetry::SpanStatus::OK, "");
+        callOnConcreteRequestType(*zk_request, process_request);
 
         response->xid = zk_request->xid;
         response->zxid = current_zxid;
         task.setResponse(std::move(response));
     };
 
-    {
-        std::shared_lock lock(storage_mutex);
-        read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(),
-            [&](size_t begin, size_t end)
-            {
-                for (size_t task_idx = begin; task_idx < end; ++task_idx)
-                {
-                    if (tasks[task_idx].thread_safe)
-                        run_task(task_idx);
-                }
-            });
-    }
-
-    /// Phase 2 (sequential): session expiry, watch registration, processWatches.
-    /// These mutate shared state (watches, sessions_and_watchers, total_watches_count)
-    /// and must run single-threaded.
     std::vector<std::pair</*request_idx*/ size_t, KeeperResponsesForSessions>> additional_responses;
-    for (size_t task_idx = 0; task_idx < tasks.size(); ++task_idx)
+    try
     {
-        Task & task = tasks[task_idx];
-        const Coordination::ZooKeeperRequestPtr & zk_request = *task.request;
-
-        /// If we didn't process the request above, process it now.
-        if (!task.thread_safe)
         {
             std::shared_lock lock(storage_mutex);
-            run_task(task_idx);
+            read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(),
+                [&](size_t begin, size_t end)
+                {
+                    for (size_t task_idx = begin; task_idx < end; ++task_idx)
+                    {
+                        if (tasks[task_idx].thread_safe)
+                            run_task(task_idx);
+                    }
+                });
         }
 
-        updateWatches(zk_request, task.getResponse(), task.session_id);
-
-        /// SetWatches/SetWatches2 have specialized processWatches that call storage.setWatches.
-        /// Other read requests return {} from the default processWatches template.
-        const auto op = zk_request->getOpNum();
-        if (op == Coordination::OpNum::SetWatch || op == Coordination::OpNum::SetWatch2)
+        /// Phase 2 (sequential): session expiry, watch registration, processWatches.
+        /// These mutate shared state (watches, sessions_and_watchers, total_watches_count)
+        /// and must run single-threaded.
+        for (size_t task_idx = 0; task_idx < tasks.size(); ++task_idx)
         {
-            const auto run_process_watches = [&]<std::derived_from<Coordination::ZooKeeperRequest> T>(T & concrete_zk_request)
+            Task & task = tasks[task_idx];
+            const Coordination::ZooKeeperRequestPtr & zk_request = *task.request;
+
+            /// If we didn't process the request above, process it now.
+            if (!task.thread_safe)
             {
-                auto [watch_responses, removed_count] = processWatches(concrete_zk_request, deltas_range, *this, task.session_id);
-                total_watches_count -= removed_count;
-                if (!watch_responses.empty())
-                    additional_responses.emplace_back(task.request_idx, std::move(watch_responses));
-            };
-            callOnConcreteRequestType(*zk_request, run_process_watches);
+                std::shared_lock lock(storage_mutex);
+                run_task(task_idx);
+            }
+
+            updateWatches(zk_request, task.getResponse(), task.session_id);
+
+            /// SetWatches/SetWatches2 have specialized processWatches that call storage.setWatches.
+            /// Other read requests return {} from the default processWatches template.
+            const auto op = zk_request->getOpNum();
+            if (op == Coordination::OpNum::SetWatch || op == Coordination::OpNum::SetWatch2)
+            {
+                const auto run_process_watches = [&]<std::derived_from<Coordination::ZooKeeperRequest> T>(T & concrete_zk_request)
+                {
+                    auto [watch_responses, removed_count] = processWatches(concrete_zk_request, deltas_range, *this, task.session_id);
+                    total_watches_count -= removed_count;
+                    if (!watch_responses.empty())
+                        additional_responses.emplace_back(task.request_idx, std::move(watch_responses));
+                };
+                callOnConcreteRequestType(*zk_request, run_process_watches);
+            }
         }
     }
+    catch (...)
+    {
+        /// No request of the batch gets a response.
+        record_read_process_spans(OpenTelemetry::SpanStatus::ERROR, getCurrentExceptionMessage(true));
+        throw;
+    }
+
+    record_read_process_spans(OpenTelemetry::SpanStatus::OK, "");
 
     if (!additional_responses.empty())
     {
