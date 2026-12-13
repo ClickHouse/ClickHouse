@@ -15,6 +15,7 @@ A1 mcte: t1
 A1 pvj: t1
 A1 pvt: t1 t2 t3
 A1 mcte2: t1
+A1 tvs: t1
 A2 Native: t1
 A3 HTTP: t1
 A4 temporary table: t1
@@ -64,3 +65,7 @@ T2 remote(), whose query text the remote server resolves (t1): t1
 T3 timeSeriesTags() resolves its table name in the database (t1): t1
 T4 a parameterized view in the policy (t1): t1
 T4 the columns of a parameterized view, over a temporary table of another type (t1 t2 t3): t1 t2 t3
+T5 the reader repeats the policy's view() (t1): t1
+T5 the reader repeats the policy's remote() (t1): t1
+T5 the reader repeats the policy's scalar view() (t1): t1
+T5 the reader repeats the policy's parameterized view (t1): t1

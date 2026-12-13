@@ -15,7 +15,7 @@ RO="ro_${DB}"
 F="f_${DB}"
 POLICY="rp_${DB}"
 
-FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte pvj pvt mcte2"
+FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte pvj pvt mcte2 tvs"
 
 function cleanup()
 {
@@ -102,6 +102,7 @@ create_policy "${DB}.protected_pvj" "tenant IN (SELECT tenant FROM pvj(p = 1))"
 # Passes every row while the column of `pvj` has the type of the real `allowed_join`.
 create_policy "${DB}.protected_pvt" "(SELECT any(toTypeName(tenant)) FROM pvj(p = 1)) = 'UInt8'"
 create_policy "${DB}.protected_mcte2" "tenant IN (WITH m AS MATERIALIZED (SELECT tenant FROM allowed) SELECT tenant FROM allowed_dist WHERE tenant IN (SELECT tenant FROM m) AND tenant IN (SELECT tenant FROM m))"
+create_policy "${DB}.protected_tvs" "has((SELECT groupArray(tenant) FROM view(SELECT tenant FROM allowed)), tenant)"
 create_policy "${DB}.v" "tenant IN (SELECT tenant FROM allowed)"
 create_policy "${DB}_star.*" "tenant IN (SELECT tenant FROM allowed)"
 ${CLICKHOUSE_CLIENT} --multiquery --query "${POLICIES}"
@@ -248,3 +249,15 @@ echo -n "T4 the columns of a parameterized view, over a temporary table of anoth
 CREATE TEMPORARY TABLE allowed_join (tenant UInt8, ok Bool) ENGINE = Join(ANY, LEFT, tenant);
 INSERT INTO allowed_join VALUES (1, true);
 SELECT secret FROM protected_pvt ORDER BY secret"
+# The same call in the reader's query reads the reader's table: if the two shared one set or scalar, the result would be empty.
+echo -n "T5 the reader repeats the policy's view() (t1): "
+native "${U}" allowed "SELECT secret FROM protected_tv WHERE tenant NOT IN (SELECT tenant FROM view(SELECT tenant FROM allowed)) ORDER BY secret" 2
+echo -n "T5 the reader repeats the policy's remote() (t1): "
+native "${U}" allowed "SELECT secret FROM protected_tr
+    WHERE tenant NOT IN (SELECT tenant FROM remote('127.0.0.2', view(SELECT tenant FROM allowed), '${U}')) ORDER BY secret SETTINGS prefer_localhost_replica = 0" 2
+echo -n "T5 the reader repeats the policy's scalar view() (t1): "
+native "${U}" allowed "SELECT secret FROM protected_tvs WHERE NOT has((SELECT groupArray(tenant) FROM view(SELECT tenant FROM allowed)), tenant) ORDER BY secret" 2
+echo -n "T5 the reader repeats the policy's parameterized view (t1): "; session "
+CREATE TEMPORARY TABLE allowed_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant);
+INSERT INTO allowed_join VALUES (1, 2);
+SELECT secret FROM protected_pvj WHERE tenant NOT IN (SELECT tenant FROM pvj(p = 1)) ORDER BY secret"
