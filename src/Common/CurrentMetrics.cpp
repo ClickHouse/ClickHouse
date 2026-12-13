@@ -10,7 +10,7 @@
     M(ASTFuzzerAccumulatedFragments, "Number of AST fragments accumulated by the server-side AST fuzzer for use in future mutations.") \
     M(QueryNonInternal, "Number of executing non-internal queries (queries initiated by users, excluding internal queries from ClickHouse)") \
     M(WaitingQuery, "Number of queries waiting for asynchronous loading or startup to finish, limited by the 'max_waiting_queries' server setting") \
-    M(Merge, "Number of executing background merges") \
+    M(Merge, "Number of background merges and mutations listed in `system.merges`: the ones being executed and the ones that wait for a free slot of the background pool") \
     M(MergeParts, "Number of source parts participating in current background merges") \
     M(Move, "Number of currently executing moves") \
     M(PartMutation, "Number of mutations (ALTER DELETE/UPDATE)") \
@@ -59,6 +59,10 @@
     M(TemporaryFilesForSet, "Number of temporary files created for `IN` sets in external memory") \
     M(TemporaryFilesForDistinct, "Number of temporary files created for external DISTINCT") \
     M(TemporaryFilesForLimitBy, "Number of temporary files created for external LIMIT BY") \
+    M(DistributedQueryTemporaryFilesPendingRemoval, "Number of temporary files of distributed queries that wait for removal in background threads") \
+    M(DistributedQueryTemporaryFilesRemoverThreads, "Number of threads that remove temporary files of distributed queries.") \
+    M(DistributedQueryTemporaryFilesRemoverThreadsActive, "Number of threads that remove temporary files of distributed queries and run a task.") \
+    M(DistributedQueryTemporaryFilesRemoverThreadsScheduled, "Number of queued or active jobs that remove temporary files of distributed queries.") \
     M(TemporaryFilesForMerge, "Number of temporary files for vertical merge") \
     M(TemporaryFilesForPackedParts, "Number of temporary files with the buffered data of packed data parts being written") \
     M(TemporaryFilesForBackupPacks, "Number of temporary files with the pack objects of a packed backup downloaded by RESTORE") \

@@ -252,6 +252,7 @@ void BackupCoordinationOnCluster::createRootNodes()
         zk->createIfNotExists(zookeeper_path + "/repl_sql_objects", "");
         zk->createIfNotExists(zookeeper_path + "/repl_workload_entities", "");
         zk->createIfNotExists(zookeeper_path + "/repl_named_collections", "");
+        zk->createIfNotExists(zookeeper_path + "/repl_sql_defined_handlers", "");
         zk->createIfNotExists(zookeeper_path + "/keeper_map_tables", "");
         zk->createIfNotExists(zookeeper_path + "/rocksdb_tables", "");
         zk->createIfNotExists(zookeeper_path + "/file_infos", "");
@@ -776,6 +777,55 @@ void BackupCoordinationOnCluster::prepareReplicatedNamedCollections() const
     replicated_named_collections.emplace();
     for (auto & directory : directories_for_named_collections)
         replicated_named_collections->addDirectory(std::move(directory));
+}
+
+void BackupCoordinationOnCluster::addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path)
+{
+    {
+        std::lock_guard lock{replicated_sql_defined_handlers_mutex};
+        if (replicated_sql_defined_handlers)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "`addReplicatedSQLDefinedHandlersDir` must not be called after preparing");
+    }
+
+    auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::addReplicatedSQLDefinedHandlersDir");
+    createNodeOfCurrentHost(
+        zookeeper_path + "/repl_sql_defined_handlers",
+        {escapeForFileName(replication_id)},
+        dir_path,
+        "addReplicatedSQLDefinedHandlersDir");
+}
+
+Strings BackupCoordinationOnCluster::getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const
+{
+    auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::getReplicatedSQLDefinedHandlersDirs");
+    std::lock_guard lock{replicated_sql_defined_handlers_mutex};
+    prepareReplicatedSQLDefinedHandlers();
+    return replicated_sql_defined_handlers->getDirectories(replication_id, current_host);
+}
+
+void BackupCoordinationOnCluster::prepareReplicatedSQLDefinedHandlers() const
+{
+    if (replicated_sql_defined_handlers)
+        return;
+
+    std::vector<BackupCoordinationReplicatedDirectories<String>::DirectoryPath> directories_for_handlers;
+    with_retries.retryLoop("prepareReplicatedSQLDefinedHandlers",
+        [&](const WithRetries::FaultyKeeper & zk)
+    {
+        directories_for_handlers.clear();
+
+        String path = zookeeper_path + "/repl_sql_defined_handlers";
+        for (const String & escaped_replication_id : zk->getChildren(path))
+        {
+            String replication_id = unescapeForFileName(escaped_replication_id);
+            String handlers_path = path + "/" + escaped_replication_id;
+            readDirectoriesOfHosts(zk, handlers_path, replication_id, directories_for_handlers);
+        }
+    });
+
+    replicated_sql_defined_handlers.emplace();
+    for (auto & directory : directories_for_handlers)
+        replicated_sql_defined_handlers->addDirectory(std::move(directory));
 }
 
 void BackupCoordinationOnCluster::addKeeperMapTable(const String & table_zookeeper_root_path, const String & table_id, const String & data_path_in_backup)
