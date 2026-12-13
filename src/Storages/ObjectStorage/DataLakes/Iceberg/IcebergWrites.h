@@ -137,6 +137,8 @@ private:
     Iceberg::Manifest createManifest();
     /// Writes `manifest` for `snapshot` and appends its manifest-list entry to `written_manifests`.
     void writeManifest(Iceberg::Manifest manifest, const Poco::JSON::Object::Ptr & snapshot);
+    /// Best-effort removal of the written manifests, before they are written again on top of another parent snapshot.
+    void removeWrittenManifests();
     /// Reads the latest committed metadata: when the session begins to write the data files with it,
     /// after a commit lost to a concurrent commit to make it the base of the next attempt.
     void readLatestMetadata();
@@ -176,8 +178,7 @@ private:
     Strings manifest_entries_in_storage;
     /// Staged statistics eligible for cleanup before a commit or after a confirmed rejection.
     std::optional<String> statistics_file_path;
-    /// The manifests are written once and reused on commit retries. Only their manifest-list entries are kept, not the
-    /// entries of their data files.
+    /// The manifests of the current commit attempt. Only their manifest-list entries are kept, not the entries of their data files.
     std::vector<Iceberg::ManifestListEntry> written_manifests;
 
     std::shared_ptr<DataLake::ICatalog> catalog;

@@ -34,9 +34,9 @@ class FunctionArrayStringConcat final : public IFunction
 {
 private:
     static void executeInternal(
-        const ColumnString::Chars & src_chars,
-        const ColumnString::Offsets & src_string_offsets,
-        const ColumnArray::Offsets & src_array_offsets,
+        ColumnString::CharsView src_chars,
+        ColumnString::OffsetsView src_string_offsets,
+        ColumnArray::OffsetsView src_array_offsets,
         const char * delimiter,
         const size_t delimiter_size,
         ColumnString::Chars & dst_chars,
@@ -120,7 +120,7 @@ private:
             column = assert_cast<const ColumnNullable &>(*column).getNestedColumnPtr();
         }
 
-        return castColumn({column, type, "tmp"}, std::make_shared<DataTypeString>());
+        return castColumn({column, type, "tmp"}, make_intrusive<DataTypeString>());
     }
 
 public:
@@ -146,7 +146,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override

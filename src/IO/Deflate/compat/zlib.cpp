@@ -1102,7 +1102,8 @@ uLong deflateBound(z_streamp strm, uLong sourceLen)
 {
     /// The data may be compressed in parts, and every part may end with a block that is shorter than the minimum.
     const uLong parts = sourceLen / DEFLATE_PART_SIZE + 1;
-    uLong bound = Compressor::compressBound(sourceLen) + parts * 6 + DEFLATE_TAIL_SIZE;
+    /// `uLong` is 32-bit on Windows; the bound wraps around there as it does in zlib.
+    uLong bound = static_cast<uLong>(Compressor::compressBound(sourceLen) + parts * 6 + DEFLATE_TAIL_SIZE);
 
     Wrapper wrapper = Wrapper::Gzip;
     if (strm && strm->state)
@@ -1538,8 +1539,9 @@ int uncompress2(Bytef * dest, uLongf * destLen, const Bytef * source, uLong * so
     switch (result)
     {
         case Result::Success:
-            *sourceLen = in_used;
-            *destLen = out_used;
+            /// Not more than the sizes passed in, so they fit into `uLong`, which is 32-bit on Windows.
+            *sourceLen = static_cast<uLong>(in_used);
+            *destLen = static_cast<uLongf>(out_used);
             return Z_OK;
         case Result::InsufficientSpace:
             return Z_BUF_ERROR;

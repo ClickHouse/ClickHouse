@@ -811,6 +811,12 @@
       "/clickstack/observability/integration-partners/telflo"
     ]
   ],
+  "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless"
+    ]
+  ],
   "/clickstack/managed-onboarding/instrument-application": [
     [
       "ClickHouse Observability",

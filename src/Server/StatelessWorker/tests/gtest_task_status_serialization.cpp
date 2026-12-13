@@ -113,7 +113,7 @@ Block makeMetaBlock(const std::vector<std::pair<String, UInt64>> & fields)
     {
         auto col = ColumnUInt64::create();
         col->insertValue(value);
-        b.insert({std::move(col), std::make_shared<DataTypeUInt64>(), name});
+        b.insert({std::move(col), DB::make_intrusive<DataTypeUInt64>(), name});
     }
     return b;
 }

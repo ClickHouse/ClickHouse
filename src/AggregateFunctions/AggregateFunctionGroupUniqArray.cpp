@@ -65,7 +65,7 @@ private:
 public:
     AggregateFunctionGroupUniqArray(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
         : IAggregateFunctionDataHelper<AggregateFunctionGroupUniqArrayData<T>,
-          AggregateFunctionGroupUniqArray<T, LimitNumElems>>({argument_type}, parameters_, std::make_shared<DataTypeArray>(argument_type)),
+          AggregateFunctionGroupUniqArray<T, LimitNumElems>>({argument_type}, parameters_, make_intrusive<DataTypeArray>(argument_type)),
           max_elems(max_elems_) {}
 
     AggregateFunctionGroupUniqArray(const DataTypePtr & argument_type, const Array & parameters_, const DataTypePtr & result_type_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
@@ -101,6 +101,31 @@ public:
                     return;
                 cur_set.insert(rhs_elem.getValue());
             }
+        }
+    }
+
+    /// With a limit, a full state may have dropped any element of the intersection.
+    [[nodiscard]] bool canIntersect() const override { return !limit_num_elems; }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        if constexpr (limit_num_elems)
+        {
+            return IAggregateFunction::intersect(place, rhs, arena);
+        }
+        else
+        {
+            auto & cur_set = this->data(place).value;
+            const auto & rhs_set = this->data(rhs).value;
+
+            typename State::Set result;
+            for (const auto & elem : cur_set)
+                if (rhs_set.has(elem.getValue()))
+                    result.insert(elem.getValue());
+
+            /// Copy-assigned, because moving a set with stack memory is not possible.
+            cur_set = result;
+            return !cur_set.empty();
         }
     }
 
@@ -183,7 +208,7 @@ class AggregateFunctionGroupUniqArrayBitmap final
 
 public:
     AggregateFunctionGroupUniqArrayBitmap(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionGroupUniqArrayBitmap<T, LimitNumElems>>({argument_type}, parameters_, std::make_shared<DataTypeArray>(argument_type))
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionGroupUniqArrayBitmap<T, LimitNumElems>>({argument_type}, parameters_, make_intrusive<DataTypeArray>(argument_type))
         , max_elems(max_elems_) {}
 
     [[nodiscard]] String getName() const override { return "groupUniqArray"; }
@@ -228,6 +253,25 @@ public:
                     w &= w - 1;
                 }
             }
+        }
+    }
+
+    /// With a limit, a full state may have dropped any element of the intersection.
+    [[nodiscard]] bool canIntersect() const override { return !limit_num_elems; }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        if constexpr (limit_num_elems)
+        {
+            return IAggregateFunction::intersect(place, rhs, arena);
+        }
+        else
+        {
+            auto & cur = this->data(place);
+            const auto & other = this->data(rhs);
+            for (size_t word = 0; word < 4; ++word)
+                cur.bits[word] &= other.bits[word];
+            return cur.size() > 0;
         }
     }
 
@@ -304,7 +348,7 @@ class AggregateFunctionGroupUniqArrayGeneric final
 
 public:
     AggregateFunctionGroupUniqArrayGeneric(const DataTypePtr & input_data_type_, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
-        : IAggregateFunctionDataHelper<AggregateFunctionGroupUniqArrayGenericData, AggregateFunctionGroupUniqArrayGeneric<is_plain_column, LimitNumElems>>({input_data_type_}, parameters_, std::make_shared<DataTypeArray>(input_data_type_))
+        : IAggregateFunctionDataHelper<AggregateFunctionGroupUniqArrayGenericData, AggregateFunctionGroupUniqArrayGeneric<is_plain_column, LimitNumElems>>({input_data_type_}, parameters_, make_intrusive<DataTypeArray>(input_data_type_))
         , input_data_type(this->argument_types[0])
         , max_elems(max_elems_) {}
 
@@ -367,6 +411,32 @@ public:
         }
     }
 
+    /// With a limit, a full state may have dropped any element of the intersection.
+    [[nodiscard]] bool canIntersect() const override { return !limit_num_elems; }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        if constexpr (limit_num_elems)
+        {
+            return IAggregateFunction::intersect(place, rhs, arena);
+        }
+        else
+        {
+            auto & cur_set = this->data(place).value;
+            const auto & rhs_set = this->data(rhs).value;
+
+            /// The kept keys point to the memory that `place` already owns, so they are not copied.
+            State::Set result;
+            for (const auto & elem : cur_set)
+                if (rhs_set.has(elem.getValue()))
+                    result.insert(elem.getValue());
+
+            /// Copy-assigned, because moving a set with stack memory is not possible.
+            cur_set = result;
+            return !cur_set.empty();
+        }
+    }
+
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
         ColumnArray & arr_to = assert_cast<ColumnArray &>(to);
@@ -389,7 +459,7 @@ class AggregateFunctionGroupUniqArrayDate final : public AggregateFunctionGroupU
 public:
     explicit AggregateFunctionGroupUniqArrayDate(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
         : AggregateFunctionGroupUniqArray<DataTypeDate::FieldType, HasLimit>(argument_type, parameters_, createResultType(), max_elems_) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDate>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDate>()); }
 };
 
 template <typename HasLimit>
@@ -398,7 +468,7 @@ class AggregateFunctionGroupUniqArrayDateTime final : public AggregateFunctionGr
 public:
     explicit AggregateFunctionGroupUniqArrayDateTime(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
         : AggregateFunctionGroupUniqArray<DataTypeDateTime::FieldType, HasLimit>(argument_type, parameters_, createResultType(), max_elems_) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()); }
 };
 
 template <typename HasLimit>
@@ -407,7 +477,7 @@ class AggregateFunctionGroupUniqArrayIPv4 final : public AggregateFunctionGroupU
 public:
     explicit AggregateFunctionGroupUniqArrayIPv4(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
         : AggregateFunctionGroupUniqArray<DataTypeIPv4::FieldType, HasLimit>(argument_type, parameters_, createResultType(), max_elems_) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeIPv4>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeIPv4>()); }
 };
 
 template <typename HasLimit, typename ... TArgs>

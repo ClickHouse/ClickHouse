@@ -1227,6 +1227,7 @@ void IcebergSchemaProcessor::checkTableSchemas(const Poco::JSON::Object & metada
 
 void IcebergSchemaProcessor::dropCachedSchema(Int32 schema_id)
 {
+    processed_metadata_json_cells.clear();
     iceberg_table_schemas_by_ids.erase(schema_id);
     clickhouse_table_schemas_by_ids.erase(schema_id);
     std::erase_if(transform_dags_by_ids, [schema_id](const auto & item) { return item.first.first == schema_id || item.first.second == schema_id; });
@@ -1452,31 +1453,31 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
     if (type_name == f_boolean)
         return DataTypeFactory::instance().get("Bool");
     if (type_name == f_int)
-        return std::make_shared<DataTypeInt32>();
+        return make_intrusive<DataTypeInt32>();
     if (type_name == f_long || type_name == f_bigint)
-        return std::make_shared<DataTypeInt64>();
+        return make_intrusive<DataTypeInt64>();
     if (type_name == f_float)
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     if (type_name == f_double)
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     if (type_name == f_date)
-        return std::make_shared<DataTypeDate32>();
+        return make_intrusive<DataTypeDate32>();
     if (type_name == f_time)
-        return std::make_shared<DataTypeInt64>();
+        return make_intrusive<DataTypeInt64>();
     if (type_name == f_timestamp)
-        return std::make_shared<DataTypeDateTime64>(6);
+        return make_intrusive<DataTypeDateTime64>(6);
     if (type_name == f_timestamptz)
-        return std::make_shared<DataTypeDateTime64>(6, timezone_for_timestamptz);
+        return make_intrusive<DataTypeDateTime64>(6, timezone_for_timestamptz);
     if (type_name == f_timestamp_ns)
-        return std::make_shared<DataTypeDateTime64>(9);
+        return make_intrusive<DataTypeDateTime64>(9);
     if (type_name == f_timestamptz_ns)
-        return std::make_shared<DataTypeDateTime64>(9, timezone_for_timestamptz);
+        return make_intrusive<DataTypeDateTime64>(9, timezone_for_timestamptz);
     if (type_name == f_string || type_name == f_binary)
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     if (type_name == f_variant)
-        return std::make_shared<DataTypeDynamic>();
+        return make_intrusive<DataTypeDynamic>();
     if (type_name == f_unknown)
-        return makeNullable(std::make_shared<DataTypeNothing>());
+        return makeNullable(make_intrusive<DataTypeNothing>());
 
     if (type_name.starts_with(f_geometry) || type_name.starts_with(f_geography))
     {
@@ -1487,7 +1488,7 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
         return DataTypeFactory::instance().get("Geometry");
     }
     if (type_name == f_uuid)
-        return std::make_shared<DataTypeUUID>();
+        return make_intrusive<DataTypeUUID>();
 
     if (type_name.starts_with("fixed[") && type_name.ends_with(']'))
     {
@@ -1497,7 +1498,7 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
         /// Reject trailing garbage such as embedded whitespace ("fixed[1 6]"): the canonicalized
         /// form of a valid spelling has no characters left after the size.
         assertEOF(buf);
-        return std::make_shared<DataTypeFixedString>(n);
+        return make_intrusive<DataTypeFixedString>(n);
     }
 
     if (type_name.starts_with("decimal(") && type_name.ends_with(')'))
@@ -1521,7 +1522,7 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
     {
         bool element_required = type->getValue<bool>("element-required");
         auto element_type = getFieldType(type, f_element, element_required);
-        return std::make_shared<DataTypeArray>(element_type);
+        return make_intrusive<DataTypeArray>(element_type);
     }
 
     if (type_name == f_map)
@@ -1529,7 +1530,7 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
         auto key_type = getFieldType(type, f_key, true);
         auto value_required = type->getValue<bool>("value-required");
         auto value_type = getFieldType(type, f_value, value_required);
-        return std::make_shared<DataTypeMap>(key_type, value_type);
+        return make_intrusive<DataTypeMap>(key_type, value_type);
     }
 
     if (type_name == f_struct)
@@ -1565,7 +1566,7 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
             }
         }
 
-        return std::make_shared<DataTypeTuple>(element_types, element_names);
+        return make_intrusive<DataTypeTuple>(element_types, element_names);
     }
 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown Iceberg type: {}", type_name);
@@ -1836,6 +1837,31 @@ Poco::JSON::Object::Ptr IcebergSchemaProcessor::getIcebergTableSchemaById(Int32 
     return it->second;
 }
 
+bool IcebergSchemaProcessor::isMetadataJSONProcessed(const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell) const
+{
+    SharedLockGuard lock(mutex);
+    return std::ranges::any_of(
+        processed_metadata_json_cells,
+        [&](const auto & processed_cell) { return !processed_cell.owner_before(metadata_cell) && !metadata_cell.owner_before(processed_cell); });
+}
+
+void IcebergSchemaProcessor::processMetadataJSONOnce(
+    const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell, const std::function<void()> & process)
+{
+    if (isMetadataJSONProcessed(metadata_cell))
+        return;
+
+    std::lock_guard processing_lock(metadata_json_processing_mutex);
+    if (isMetadataJSONProcessed(metadata_cell))
+        return;
+
+    process();
+
+    std::lock_guard lock(mutex);
+    std::erase_if(processed_metadata_json_cells, [](const auto & processed_cell) { return processed_cell.expired(); });
+    processed_metadata_json_cells.push_back(metadata_cell);
+}
+
 void IcebergSchemaProcessor::registerSnapshotWithSchemaId(Int64 snapshot_id, Int32 schema_id)
 {
     std::lock_guard lock(mutex);
@@ -1945,7 +1971,7 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
         }
     }
 
-    const auto specs = metadata_object->getArray(f_partition_specs);
+    const auto specs = tryGetPartitionSpecs(metadata_object);
     if (!specs)
         return;
     for (UInt32 i = 0; i < specs->size(); ++i)
@@ -2020,6 +2046,26 @@ std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Arr
         for (size_t i = 0; i < result.size(); ++i)
             result[i] = static_cast<Int32>(1000 + i);
     return result;
+}
+
+Poco::JSON::Array::Ptr tryGetPartitionSpecs(const Poco::JSON::Object::Ptr & metadata)
+{
+    if (metadata->has(f_partition_specs))
+        return metadata->getArray(f_partition_specs);
+
+    if (tryGetInt32Value(metadata, f_format_version) != 1)
+        return nullptr;
+
+    auto fields = metadata->getArray(f_partition_spec);
+    if (!fields)
+        return nullptr;
+
+    Poco::JSON::Object::Ptr spec = new Poco::JSON::Object;
+    spec->set(f_spec_id, 0);
+    spec->set(f_fields, fields);
+    Poco::JSON::Array::Ptr specs = new Poco::JSON::Array;
+    specs->add(spec);
+    return specs;
 }
 
 

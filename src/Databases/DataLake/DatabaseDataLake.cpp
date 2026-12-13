@@ -219,15 +219,15 @@ DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & t
     if (const auto * datetime = typeid_cast<const DataTypeDateTime64 *>(type.get()))
     {
         if (datetime->hasExplicitTimeZone() && datetime->getTimeZone().getTimeZone() == "UTC")
-            return std::make_shared<DataTypeDateTime64>(datetime->getScale(), timezone);
+            return make_intrusive<DataTypeDateTime64>(datetime->getScale(), timezone);
         return type;
     }
     if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
         return makeNullable(setTimezoneForTimestamptz(nullable->getNestedType(), timezone));
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(setTimezoneForTimestamptz(array->getNestedType(), timezone));
+        return make_intrusive<DataTypeArray>(setTimezoneForTimestamptz(array->getNestedType(), timezone));
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return std::make_shared<DataTypeMap>(
+        return make_intrusive<DataTypeMap>(
             setTimezoneForTimestamptz(map->getKeyType(), timezone), setTimezoneForTimestamptz(map->getValueType(), timezone));
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
@@ -235,8 +235,8 @@ DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & t
         for (const auto & element : tuple->getElements())
             elements.push_back(setTimezoneForTimestamptz(element, timezone));
         if (tuple->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
     return type;
 }
@@ -708,6 +708,8 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalogOrLeaveUnavai
     }
 }
 
+static DatabaseDataLakeStorageType toDataLakeStorageType(ObjectStorageType type);
+
 std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfiguration(
     DatabaseDataLakeStorageType type,
     DataLakeStorageSettingsPtr storage_settings,
@@ -724,17 +726,34 @@ std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfigur
         catalog_type = DatabaseDataLakeCatalogType::ICEBERG_REST;
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
-    /// Catalogs report a `gs://` location as `S3` storage, but a native GCS disk is not an S3 backend:
-    /// the S3 configuration cannot be built from it, so an Iceberg table on such a disk uses the native
-    /// GCS configuration, like the `Iceberg` table engine does.
-    if (type == DatabaseDataLakeStorageType::S3 && table_format == DataLake::DataLakeTableFormat::ICEBERG
-        && (*storage_settings)[DataLakeStorageSetting::disk].changed)
+    /// Catalogs report a `gs://` location as `S3` storage, but a native GCS disk is not an S3 backend: only the
+    /// native GCS configuration can be built from it, and it reads Iceberg tables only, like the `Iceberg` table engine.
+    if (type != DatabaseDataLakeStorageType::Other && (*storage_settings)[DataLakeStorageSetting::disk].changed)
     {
-        auto disk = Context::getGlobalContextInstance()->getDisk((*storage_settings)[DataLakeStorageSetting::disk].value);
+        const auto & disk_name = (*storage_settings)[DataLakeStorageSetting::disk].value;
+        auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
         if (disk->getObjectStorage()->getType() == ObjectStorageType::GCS)
-            return std::make_shared<StorageGCSIcebergConfiguration>(storage_settings);
+        {
+            if (type == DatabaseDataLakeStorageType::S3 && table_format == DataLake::DataLakeTableFormat::ICEBERG)
+                return std::make_shared<StorageGCSIcebergConfiguration>(storage_settings);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Disk '{}' is a native Google Cloud Storage disk, which only Iceberg tables in Google Cloud Storage can use, "
+                "while the catalog reports table format {} and storage type {}",
+                disk_name, table_format, type);
+        }
     }
 #endif
+
+    /// A configuration chosen by the storage type of the table is built from the disk, so the disk must be of that type.
+    if (type != DatabaseDataLakeStorageType::Other && (*storage_settings)[DataLakeStorageSetting::disk].changed)
+    {
+        const auto & disk_name = (*storage_settings)[DataLakeStorageSetting::disk].value;
+        const auto disk_type = Context::getGlobalContextInstance()->getDisk(disk_name)->getObjectStorage()->getType();
+        if (toDataLakeStorageType(disk_type) != type)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Disk '{}' is backed by {} object storage, so it cannot read a table that the catalog places in {} storage",
+                disk_name, disk_type, type);
+    }
 
     switch (catalog_type)
     {
@@ -1283,15 +1302,24 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
         return nullptr;
     const auto & engine = *create.storage->engine;
 
-    /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.
-    if (engine.arguments && !engine.arguments->children.empty())
-        return nullptr;
-
     const auto engine_storage_type = getIcebergEngineStorageType(engine.name);
     if (!engine_storage_type)
         return nullptr;
 
     auto catalog = getCatalog();
+
+    /// Checked before the storage factory writes the first metadata file of the table.
+    if (typeid_cast<const DataLake::UnityCatalog *>(catalog.get()))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot create Iceberg table {} in database {}: the Unity catalog with `use_unity_catalog_v2 = 0` holds only DeltaLake tables. "
+            "Set `use_unity_catalog_v2 = 1` to create Iceberg tables",
+            create.getTable(), backQuoteIfNeed(getDatabaseName()));
+
+    /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.
+    if (engine.arguments && !engine.arguments->children.empty())
+        return nullptr;
+
     if (!catalog->writesInitialMetadata())
         return nullptr;
 
@@ -1568,7 +1596,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
             disk_check_context->getDisk(disk_setting.value), disk_check_context, /* check_remote_hosts */ true);
     }
 
-    const auto configuration = getConfiguration(storage_type, storage_settings, table_metadata.getTableFormat());
+    const auto configuration = getConfiguration(storage_type, storage_settings, catalog->getTableFormat(table_metadata));
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
     /// The native GCS configuration is only selected for a `disk` (see `getConfiguration`). It takes the

@@ -205,7 +205,7 @@ namespace
                     node_types.push_back(node.getType(use_string_type_for_ambiguous_paths));
                 }
 
-                auto tuple_type = std::make_shared<DataTypeTuple>(std::move(node_types), std::move(node_names));
+                auto tuple_type = make_intrusive<DataTypeTuple>(std::move(node_types), std::move(node_names));
 
                 /// Check if we have ambiguous paths.
                 /// For example:
@@ -218,7 +218,7 @@ namespace
                 if (leaf_type && !isNothing(removeNullable(leaf_type)) && !nodes.empty())
                 {
                     if (use_string_type_for_ambiguous_paths)
-                        return std::make_shared<DataTypeString>();
+                        return make_intrusive<DataTypeString>();
 
                     throw Exception(
                         ErrorCodes::INCORRECT_DATA,
@@ -285,7 +285,7 @@ namespace
                 have_negative_integers |= is_negative;
                 if (!is_negative)
                 {
-                    auto new_type = std::make_shared<DataTypeUInt64>();
+                    auto new_type = make_intrusive<DataTypeUInt64>();
                     if (json_info && json_info->isNumberParsedFromString(*type))
                         type = json_info->getNumberParsedFromString(new_type);
                     else
@@ -311,7 +311,7 @@ namespace
             WhichDataType which(type);
             if (which.isInt64() || which.isUInt64())
             {
-                auto new_type = std::make_shared<DataTypeFloat64>();
+                auto new_type = make_intrusive<DataTypeFloat64>();
                 if (json_info && json_info->isNumberParsedFromString(*type))
                     type = json_info->getNumberParsedFromString(new_type);
                 else
@@ -343,7 +343,7 @@ namespace
             }
         }
 
-        auto variant_type = std::make_shared<DataTypeVariant>(variant_types);
+        auto variant_type = make_intrusive<DataTypeVariant>(variant_types);
 
         for (auto & type : data_types)
             type = variant_type;
@@ -364,7 +364,7 @@ namespace
             for (auto & type : data_types)
             {
                 if (isDate(type) || isDateTime(type) || isDateTime64(type))
-                    type = std::make_shared<DataTypeString>();
+                    type = make_intrusive<DataTypeString>();
             }
 
             type_indexes.erase(TypeIndex::Date);
@@ -379,14 +379,14 @@ namespace
             if (isDate(type) && (have_datetimes || have_datetimes64))
             {
                 if (have_datetimes64)
-                    type = std::make_shared<DataTypeDateTime64>(9);
+                    type = make_intrusive<DataTypeDateTime64>(9);
                 else
-                    type = std::make_shared<DataTypeDateTime>();
+                    type = make_intrusive<DataTypeDateTime>();
                 type_indexes.erase(TypeIndex::Date);
             }
             else if (isDateTime(type) && have_datetimes64)
             {
-                type = std::make_shared<DataTypeDateTime64>(9);
+                type = make_intrusive<DataTypeDateTime64>(9);
                 type_indexes.erase(TypeIndex::DateTime);
             }
         }
@@ -407,7 +407,7 @@ namespace
             if (isNumber(type)
                 && (settings.json.read_numbers_as_strings || !json_info
                     || json_info->isNumberParsedFromString(*type)))
-                type = std::make_shared<DataTypeString>();
+                type = make_intrusive<DataTypeString>();
         }
 
         updateTypeIndexes(data_types, type_indexes);
@@ -430,11 +430,11 @@ namespace
             if (isBool(type))
             {
                 if (have_signed_integers)
-                    type = std::make_shared<DataTypeInt64>();
+                    type = make_intrusive<DataTypeInt64>();
                 else if (have_unsigned_integers)
-                    type = std::make_shared<DataTypeUInt64>();
+                    type = make_intrusive<DataTypeUInt64>();
                 else
-                    type = std::make_shared<DataTypeFloat64>();
+                    type = make_intrusive<DataTypeFloat64>();
             }
         }
 
@@ -451,7 +451,7 @@ namespace
         for (auto & type : data_types)
         {
             if (isBool(type))
-                type = std::make_shared<DataTypeString>();
+                type = make_intrusive<DataTypeString>();
         }
 
         type_indexes.erase(TypeIndex::UInt8);
@@ -521,7 +521,7 @@ namespace
                     return;
 
                 if (checkIfTypesAreEqual(tuple_type->getElements()))
-                    type = std::make_shared<DataTypeArray>(tuple_type->getElements().back());
+                    type = make_intrusive<DataTypeArray>(tuple_type->getElements().back());
                 else
                     remove_tuple_index = false;
             }
@@ -586,7 +586,7 @@ namespace
             for (auto & type : data_types)
             {
                 if (isArray(type) || isTuple(type))
-                    type = std::make_shared<DataTypeArray>(nested_types.back());
+                    type = make_intrusive<DataTypeArray>(nested_types.back());
             }
 
             type_indexes.erase(TypeIndex::Tuple);
@@ -612,7 +612,7 @@ namespace
         for (auto & type : data_types)
         {
             if (isArray(type) || isTuple(type))
-                type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeDynamic>());
+                type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeDynamic>());
         }
 
         type_indexes.erase(TypeIndex::Tuple);
@@ -627,7 +627,7 @@ namespace
         for (auto & type : data_types)
         {
             if (isMap(type))
-                type = std::make_shared<DataTypeString>();
+                type = make_intrusive<DataTypeString>();
         }
 
         type_indexes.erase(TypeIndex::Map);
@@ -638,7 +638,7 @@ namespace
         if (!type_indexes.contains(TypeIndex::JSONPaths))
             return;
 
-        std::shared_ptr<DataTypeJSONPaths> merged_type = std::make_shared<DataTypeJSONPaths>();
+        boost::intrusive_ptr<DataTypeJSONPaths> merged_type = make_intrusive<DataTypeJSONPaths>();
         auto transform_func = [&](DataTypePtr & type1, DataTypePtr & type2){ transformInferredJSONTypesIfNeeded(type1, type2, settings, json_info); };
         for (auto & type : data_types)
         {
@@ -692,7 +692,7 @@ namespace
             element_types.push_back(types.front());
         }
 
-        DataTypePtr result_tuple = std::make_shared<DataTypeTuple>(element_types, element_names);
+        DataTypePtr result_tuple = make_intrusive<DataTypeTuple>(element_types, element_names);
 
         for (auto & type : data_types)
         {
@@ -881,12 +881,12 @@ namespace
         {
             time_t tmp = 0;
             if (tryInferDateTime(field, tmp, settings, time_zone))
-                return std::make_shared<DataTypeDateTime>();
+                return make_intrusive<DataTypeDateTime>();
         }
 
         DateTime64 tmp;
         if (tryInferDateTime64(field, tmp, settings, time_zone))
-            return std::make_shared<DataTypeDateTime64>(9);
+            return make_intrusive<DataTypeDateTime64>(9);
 
         return nullptr;
     }
@@ -935,10 +935,10 @@ namespace
 
         /// Empty array has type Array(Nothing)
         if (nested_types.empty())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeNothing>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeNothing>());
 
         if (checkIfTypesAreEqual(nested_types))
-            return std::make_shared<DataTypeArray>(std::move(nested_types.back()));
+            return make_intrusive<DataTypeArray>(std::move(nested_types.back()));
 
         /// If element types are not equal, we should try to find common type.
         /// If after transformation element types are still different, we return Tuple for JSON and
@@ -956,7 +956,7 @@ namespace
             for (const auto & type : nested_types)
             {
                 if (!checkIfTypeIsComplete(type))
-                    return std::make_shared<DataTypeTuple>(nested_types);
+                    return make_intrusive<DataTypeTuple>(nested_types);
             }
 
             auto nested_types_copy = nested_types;
@@ -968,14 +968,14 @@ namespace
             transformInferredTypesIfNeededImpl<is_json>(nested_types_copy, settings_copy, json_info);
 
             if (checkIfTypesAreEqual(nested_types_copy))
-                return std::make_shared<DataTypeArray>(nested_types_copy.back());
-            return std::make_shared<DataTypeTuple>(nested_types);
+                return make_intrusive<DataTypeArray>(nested_types_copy.back());
+            return make_intrusive<DataTypeTuple>(nested_types);
         }
         else
         {
             transformInferredTypesIfNeededImpl<is_json>(nested_types, settings);
             if (checkIfTypesAreEqual(nested_types))
-                return std::make_shared<DataTypeArray>(nested_types.back());
+                return make_intrusive<DataTypeArray>(nested_types.back());
 
             /// We couldn't determine common type for array element.
             return nullptr;
@@ -1024,7 +1024,7 @@ namespace
         if (have_invalid_nested_type || nested_types.empty())
             return nullptr;
 
-        return std::make_shared<DataTypeTuple>(nested_types);
+        return make_intrusive<DataTypeTuple>(nested_types);
     }
 
     template <bool is_json>
@@ -1052,7 +1052,7 @@ namespace
     DataTypePtr rejectedNumberType()
     {
         if constexpr (is_json)
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         return nullptr;
     }
 
@@ -1063,8 +1063,8 @@ namespace
     {
         /// The integer parsers read no sign either, so the type is never a negative integer.
         if (settings.try_infer_integers)
-            return std::make_shared<DataTypeInt64>();
-        return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeInt64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
     /// True when the span is written like a float rather than like an integer. Only reached after the
@@ -1104,14 +1104,14 @@ namespace
             {
                 if (json_info && tmp_int < 0)
                     return json_info->getNegativeInt64();
-                return std::make_shared<DataTypeInt64>();
+                return make_intrusive<DataTypeInt64>();
             }
 
             /// In case of Int64 overflow we can try to infer UInt64.
             UInt64 tmp_uint = 0;
             ReadBufferFromMemory uint_buf(span);
             if (tryReadIntText(tmp_uint, uint_buf) && uint_buf.eof())
-                return std::make_shared<DataTypeUInt64>();
+                return make_intrusive<DataTypeUInt64>();
 
             /// Both integer types overflowed. Only a span written like a float may fall through to
             /// Float64: a digit-only one keeps its exact digits as a String instead of rounding.
@@ -1122,7 +1122,7 @@ namespace
         }
 
         if (preciseParserAcceptsWholeSpan(span))
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
 
         return rejectedNumberType<is_json>();
     }
@@ -1192,7 +1192,7 @@ namespace
             {
                 if (json_inference_info && tmp_int < 0)
                     return json_inference_info->getNegativeInt64();
-                return std::make_shared<DataTypeInt64>();
+                return make_intrusive<DataTypeInt64>();
             }
 
             /// We can safely get back to the start of buffer, because we read from a string and we didn't reach eof.
@@ -1201,7 +1201,7 @@ namespace
             /// In case of Int64 overflow, try to infer UInt64
             UInt64 tmp_uint = 0;
             if (tryReadIntText(tmp_uint, buf) && buf.eof())
-                return std::make_shared<DataTypeUInt64>();
+                return make_intrusive<DataTypeUInt64>();
         }
 
         /// We can safely get back to the start of buffer, because we read from a string and we didn't reach eof.
@@ -1213,7 +1213,7 @@ namespace
         /// Keep returning nullptr on rejection: the caller falls through to String, and a String
         /// returned from here would be marked as a number parsed from a string.
         if (tryReadFloat<is_json>(tmp, buf, settings, has_fractional) && buf.eof() && preciseParserAcceptsWholeSpan(field))
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
 
         return nullptr;
     }
@@ -1237,7 +1237,7 @@ namespace
         if constexpr (is_json)
         {
             if (json_info->is_object_key)
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
         }
 
         if (auto type = tryInferDateOrDateTimeFromString(field, settings))
@@ -1252,7 +1252,7 @@ namespace
             }
         }
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     bool tryReadJSONObject(ReadBuffer & buf, const FormatSettings & settings, DataTypeJSONPaths::Paths & paths, const VectorWithMemoryTracking<String> & path, JSONInferenceInfo * json_info, size_t depth)
@@ -1319,7 +1319,7 @@ namespace
         /// lose this path if this key contains empty object in all sample data.
         /// This case will be processed in JSONPaths type during finalize.
         if (first && !path.empty())
-            paths[path] = std::make_shared<DataTypeNothing>();
+            paths[path] = make_intrusive<DataTypeNothing>();
         return true;
     }
 
@@ -1328,7 +1328,7 @@ namespace
         DataTypeJSONPaths::Paths paths;
         if (!tryReadJSONObject(buf, settings, paths, {}, json_info, depth))
             return nullptr;
-        return std::make_shared<DataTypeJSONPaths>(std::move(paths));
+        return make_intrusive<DataTypeJSONPaths>(std::move(paths));
     }
 
     template <bool is_json>
@@ -1397,19 +1397,19 @@ namespace
         if (key_types.empty())
         {
             /// Empty Map is Map(Nothing, Nothing)
-            return std::make_shared<DataTypeMap>(std::make_shared<DataTypeNothing>(), std::make_shared<DataTypeNothing>());
+            return make_intrusive<DataTypeMap>(make_intrusive<DataTypeNothing>(), make_intrusive<DataTypeNothing>());
         }
 
         if constexpr (is_json)
         {
             if (settings.json.read_objects_as_strings)
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
 
             transformInferredTypesIfNeededImpl<is_json>(value_types, settings, json_info);
             if (!checkIfTypesAreEqual(value_types))
                 return nullptr;
 
-            return std::make_shared<DataTypeMap>(key_types.back(), value_types.back());
+            return make_intrusive<DataTypeMap>(key_types.back(), value_types.back());
         }
 
         if (!checkIfTypesAreEqual(key_types))
@@ -1424,7 +1424,7 @@ namespace
         if (!DataTypeMap::isValidKeyType(key_type))
             return nullptr;
 
-        return std::make_shared<DataTypeMap>(key_type, value_types.back());
+        return make_intrusive<DataTypeMap>(key_type, value_types.back());
     }
 
     template <bool is_json>
@@ -1485,11 +1485,11 @@ namespace
             if (checkStringCaseInsensitive("ull", buf))
             {
                 if (settings.schema_inference_make_columns_nullable == 0)
-                    return std::make_shared<DataTypeNothing>();
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                    return make_intrusive<DataTypeNothing>();
+                return makeNullable(make_intrusive<DataTypeNothing>());
             }
             if (checkStringCaseInsensitive("an", buf))
-                return std::make_shared<DataTypeFloat64>();
+                return make_intrusive<DataTypeFloat64>();
         }
 
         /// Number
@@ -1500,7 +1500,7 @@ namespace
     DataTypePtr getOrCreate(DataTypePtr & instance)
     {
         if (!instance)
-            instance = std::make_shared<T>();
+            instance = make_intrusive<T>();
         return instance;
     }
 }
@@ -1592,7 +1592,7 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
 
     if (!remain_nothing_types && isNothing(data_type) && settings.json.infer_incomplete_types_as_strings)
     {
-        data_type = std::make_shared<DataTypeString>();
+        data_type = make_intrusive<DataTypeString>();
         return;
     }
 
@@ -1600,7 +1600,7 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
     {
         auto nested_type = nullable_type->getNestedType();
         transformFinalInferredJSONTypeIfNeededImpl(nested_type, settings, json_info, remain_nothing_types);
-        data_type = std::make_shared<DataTypeNullable>(std::move(nested_type));
+        data_type = make_intrusive<DataTypeNullable>(std::move(nested_type));
         return;
     }
 
@@ -1609,7 +1609,7 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
         /// If all objects were empty, use type String, so these JSON objects will be read as Strings.
         if (json_paths->empty() && settings.json.infer_incomplete_types_as_strings)
         {
-            data_type = std::make_shared<DataTypeString>();
+            data_type = make_intrusive<DataTypeString>();
             return;
         }
 
@@ -1622,7 +1622,7 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
     {
         auto nested_type = array_type->getNestedType();
         transformFinalInferredJSONTypeIfNeededImpl(nested_type, settings, json_info, remain_nothing_types);
-        data_type = std::make_shared<DataTypeArray>(nested_type);
+        data_type = make_intrusive<DataTypeArray>(nested_type);
         return;
     }
 
@@ -1631,12 +1631,12 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
         auto key_type = map_type->getKeyType();
         /// If all inferred Maps are empty, use type String, so these JSON objects will be read as Strings.
         if (isNothing(key_type) && settings.json.infer_incomplete_types_as_strings)
-            key_type = std::make_shared<DataTypeString>();
+            key_type = make_intrusive<DataTypeString>();
 
         auto value_type = map_type->getValueType();
 
         transformFinalInferredJSONTypeIfNeededImpl(value_type, settings, json_info, remain_nothing_types);
-        data_type = std::make_shared<DataTypeMap>(key_type, value_type);
+        data_type = make_intrusive<DataTypeMap>(key_type, value_type);
         return;
     }
 
@@ -1648,7 +1648,7 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
         {
             for (auto & nested_type : nested_types)
                 transformFinalInferredJSONTypeIfNeededImpl(nested_type, settings, json_info, remain_nothing_types);
-            data_type = std::make_shared<DataTypeTuple>(nested_types, tuple_type->getElementNames());
+            data_type = make_intrusive<DataTypeTuple>(nested_types, tuple_type->getElementNames());
             return;
         }
 
@@ -1661,7 +1661,7 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
         transformInferredTypesIfNeededImpl<true>(nested_types_copy, settings_copy, json_info);
         if (checkIfTypesAreEqual(nested_types_copy))
         {
-            data_type = std::make_shared<DataTypeArray>(nested_types_copy.back());
+            data_type = make_intrusive<DataTypeArray>(nested_types_copy.back());
             transformFinalInferredJSONTypeIfNeededImpl(data_type, settings, json_info);
             return;
         }
@@ -1675,12 +1675,12 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
         transformInferredTypesIfNeededImpl<true>(nested_types_copy, settings_copy, json_info);
         if (checkIfTypesAreEqual(nested_types_copy))
         {
-            data_type = std::make_shared<DataTypeArray>(nested_types_copy.back());
+            data_type = make_intrusive<DataTypeArray>(nested_types_copy.back());
         }
         /// If we couldn't infer common type for array elements, use Array(Dynamic) or keep it as unnamed Tuple.
         else if (settings.json.infer_array_of_dynamic_from_array_of_different_values)
         {
-            data_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeDynamic>());
+            data_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeDynamic>());
         }
         else
         {
@@ -1690,7 +1690,7 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
             transformInferredTypesIfNeededImpl<true>(nested_types_copy, settings, json_info);
             if (checkIfTypesAreEqual(nested_types_copy))
             {
-                data_type = std::make_shared<DataTypeArray>(nested_types_copy.back());
+                data_type = make_intrusive<DataTypeArray>(nested_types_copy.back());
             }
             else
             {
@@ -1701,7 +1701,7 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
                         transformFinalInferredJSONTypeIfNeededImpl(nested_type, settings, json_info);
                 }
 
-                data_type = std::make_shared<DataTypeTuple>(nested_types);
+                data_type = make_intrusive<DataTypeTuple>(nested_types);
             }
         }
 
@@ -1713,7 +1713,7 @@ static void transformFinalInferredJSONTypeIfNeededImpl(DataTypePtr & data_type, 
         auto nested_types = variant_type->getVariants();
         for (auto & nested_type : nested_types)
             transformFinalInferredJSONTypeIfNeededImpl(nested_type, settings, json_info, remain_nothing_types);
-        data_type = std::make_shared<DataTypeVariant>(nested_types);
+        data_type = make_intrusive<DataTypeVariant>(nested_types);
         return;
     }
 }
@@ -1745,7 +1745,7 @@ DataTypePtr tryInferDateOrDateTimeFromString(std::string_view field, const Forma
     {
         DayNum tmp;
         if (tryInferDate(field, tmp))
-            return std::make_shared<DataTypeDate>();
+            return make_intrusive<DataTypeDate>();
     }
 
     if (settings.try_infer_datetimes)
@@ -1850,7 +1850,7 @@ static DataTypePtr adjustNullableRecursively(DataTypePtr type, bool make_nullabl
     {
         const auto * array_type = assert_cast<const DataTypeArray *>(type.get());
         auto nested_type = adjustNullableRecursively(array_type->getNestedType(), make_nullable, settings);
-        return nested_type ? std::make_shared<DataTypeArray>(nested_type) : nullptr;
+        return nested_type ? make_intrusive<DataTypeArray>(nested_type) : nullptr;
     }
 
     if (which.isVariant())
@@ -1868,7 +1868,7 @@ static DataTypePtr adjustNullableRecursively(DataTypePtr type, bool make_nullabl
             else
                 nested_types.push_back(nested_type);
         }
-        return std::make_shared<DataTypeVariant>(nested_types);
+        return make_intrusive<DataTypeVariant>(nested_types);
     }
 
     if (which.isTuple())
@@ -1885,9 +1885,9 @@ static DataTypePtr adjustNullableRecursively(DataTypePtr type, bool make_nullabl
 
         DataTypePtr tuple_res;
         if (tuple_type->hasExplicitNames())
-            tuple_res = std::make_shared<DataTypeTuple>(std::move(nested_types), tuple_type->getElementNames());
+            tuple_res = make_intrusive<DataTypeTuple>(std::move(nested_types), tuple_type->getElementNames());
         else
-            tuple_res = std::make_shared<DataTypeTuple>(std::move(nested_types));
+            tuple_res = make_intrusive<DataTypeTuple>(std::move(nested_types));
 
         return (make_nullable && settings.schema_inference_allow_nullable_tuple_type) ? makeNullableSafe(tuple_res) : tuple_res;
     }
@@ -1899,14 +1899,14 @@ static DataTypePtr adjustNullableRecursively(DataTypePtr type, bool make_nullabl
         auto value_type = adjustNullableRecursively(map_type->getValueType(), make_nullable, settings);
         /// Map keys can never be Nullable; strip it inside LowCardinality too
         /// (e.g. a dictionary-encoded ORC map key inferred as LowCardinality(String)).
-        return key_type && value_type ? std::make_shared<DataTypeMap>(removeNullableOrLowCardinalityNullable(key_type), value_type) : nullptr;
+        return key_type && value_type ? make_intrusive<DataTypeMap>(removeNullableOrLowCardinalityNullable(key_type), value_type) : nullptr;
     }
 
     if (which.isLowCardinality())
     {
         const auto * lc_type = assert_cast<const DataTypeLowCardinality *>(type.get());
         auto nested_type = adjustNullableRecursively(lc_type->getDictionaryType(), make_nullable, settings);
-        return nested_type ? std::make_shared<DataTypeLowCardinality>(nested_type) : nullptr;
+        return nested_type ? make_intrusive<DataTypeLowCardinality>(nested_type) : nullptr;
     }
 
     if (which.isObject() && !settings.schema_inference_make_json_columns_nullable)
