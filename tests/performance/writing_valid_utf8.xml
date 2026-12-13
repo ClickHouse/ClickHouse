@@ -1,4 +1,6 @@
-<test>
+<!-- Not for the Iceberg configuration: what is measured is the writing of the formats, the table `hits_to_write` only
+     holds the rows to write, and its `FixedString` column cannot be in an Iceberg table. -->
+<test iceberg="0">
     <settings>
         <output_format_parallel_formatting>0</output_format_parallel_formatting>
     </settings>
