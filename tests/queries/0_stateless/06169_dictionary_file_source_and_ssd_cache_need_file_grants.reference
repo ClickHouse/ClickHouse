@@ -4,6 +4,7 @@ file(): ACCESS_DENIED READ ON FILE
 FILE source: ACCESS_DENIED READ ON FILE
 YAMLRegExpTree source: ACCESS_DENIED READ ON FILE
 SSD_CACHE layout: ACCESS_DENIED WRITE ON FILE
+COMPLEX_KEY_SSD_CACHE layout: ACCESS_DENIED WRITE ON FILE
 ON CLUSTER: ACCESS_DENIED READ ON FILE
 RESTORE FILE source: ACCESS_DENIED READ ON FILE
 RESTORE SSD_CACHE layout: ACCESS_DENIED WRITE ON FILE
@@ -13,6 +14,8 @@ report.bin unchanged
 export.tsv
 report.bin
 tree.yaml
+--- a dictionary created with the grants loads for a reader without them
+CROSS-USER-SECRET
 --- a FILE source replaced by NULL reads no file
 1
 --- with READ ON FILE
@@ -22,5 +25,3 @@ SSD_CACHE layout: ACCESS_DENIED WRITE ON FILE
 CROSS-USER-SECRET
 --- with WRITE ON FILE
 one
---- a stored definition is not checked again when it is loaded
-LOADED
