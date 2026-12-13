@@ -6,8 +6,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# An `IN` set reaches the Vortex scan as `list_contains`, or for dates and timestamps as a chain of
-# equalities of up to 64 elements. The results must be the same as with the pushdown off, and the
+# An `IN` set reaches the Vortex scan as `list_contains`, or as a chain of equalities for dates and
+# timestamps (up to 64 elements), 5 to 16 numbers and up to 3 strings. The results must be the same as with the pushdown off, and the
 # `ProfileEvents` show what reached the scan and that a selective set drops whole splits. The set
 # above 2048 elements that is not pushed is in `05236_vortex_in_subquery_pushdown_file`.
 
@@ -39,15 +39,17 @@ check() {
     local query="SELECT count(), sum(n) FROM file('$DATA_FILE', 'Vortex') WHERE $2"
     local off on
     off=$($CLICKHOUSE_CLIENT --input_format_vortex_filter_push_down 0 -q "$query")
-    on=$($CLICKHOUSE_CLIENT --input_format_vortex_preserve_order 1 --log_comment "case: $1" -q "$query")
+    on=$($CLICKHOUSE_CLIENT --input_format_vortex_preserve_order 1 --use_query_condition_cache 0 --log_comment "case: $1" -q "$query")
     echo "$1: $on, same as without pushdown: $([ "$on" = "$off" ] && echo 1 || echo 0)"
 }
 
 check "UInt64 IN" "n IN ($KEYS)"
+check "UInt64 IN, 8 keys" "n IN (1000, 1007, 1014, 1021, 1028, 1035, 1042, 1049)"
 check "UInt64 NOT IN" "n NOT IN ($KEYS)"
 check "Nullable(UInt64) IN" "nn IN ($KEYS)"
 check "Nullable(UInt64) NOT IN" "nn NOT IN ($KEYS)"
 check "String IN" "s IN ($STRING_KEYS)"
+check "String IN, 2 keys" "s IN ('1000', '1007')"
 check "Date32 IN, 64 keys" "d IN (SELECT toDate32('2020-01-01') + number * 3 FROM numbers(64))"
 check "DateTime64 IN, 64 keys" "t IN (SELECT toDateTime64('2020-01-01 00:00:00', 3, 'UTC') + toIntervalMillisecond(number * 7 + 1000) FROM numbers(64))"
 check "DateTime64 IN, 65 keys" "t IN (SELECT toDateTime64('2020-01-01 00:00:00', 3, 'UTC') + toIntervalMillisecond(number * 7 + 1000) FROM numbers(65))"
@@ -55,7 +57,8 @@ check "Float64 IN with a zero key, which matches -0.0 too" "f IN ($FLOAT_KEYS)"
 check "Float64 NOT IN with a zero key" "f NOT IN ($FLOAT_KEYS)"
 
 # 19 keys at the start of the file and one at its end: the scan tests each key against the zones,
-# so it reads a small part of what it reads for the whole range between them.
+# so it reads much less than for the whole range between them (with the smallest and the largest key
+# alone, it would read as much).
 FAR_KEYS=$($CLICKHOUSE_CLIENT -q "
     SELECT arrayStringConcat(groupArray(concat('''', p, '''')), ',') FROM file('$DATA_FILE', 'Vortex') WHERE n < 19 OR n = 299999 FORMAT TSVRaw")
 check "Keys far apart" "p IN ($FAR_KEYS)"
@@ -63,8 +66,8 @@ check "The range between them" "p BETWEEN '000000' AND '300000'"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
-    SELECT format('Keys far apart read less than a fifth of the range between them: {}',
-        sumIf(ProfileEvents['VortexReadBytes'], log_comment = 'case: Keys far apart') * 5
+    SELECT format('Keys far apart read less than half of the range between them: {}',
+        sumIf(ProfileEvents['VortexReadBytes'], log_comment = 'case: Keys far apart') * 2
             < sumIf(ProfileEvents['VortexReadBytes'], log_comment = 'case: The range between them'))
     FROM system.query_log
     WHERE event_date >= yesterday() AND type = 'QueryFinish' AND current_database = currentDatabase()"

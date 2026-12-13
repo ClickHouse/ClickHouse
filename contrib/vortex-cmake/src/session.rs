@@ -8,6 +8,7 @@
 //! writer has a runtime of its own. So the handle of the session spawns on the runtime entered on
 //! the calling thread, which is the runtime of the reader or writer that the call is for.
 
+use std::cmp::Ordering;
 use std::marker::PhantomData;
 use std::sync::LazyLock;
 
@@ -21,6 +22,7 @@ use vortex::expr::stats::session::StatsSessionExt;
 use vortex::expr::BoundExpression;
 use vortex::functions::list_contains::{ListContains, PreparedSet, PreparedSetData};
 use vortex::io::session::RuntimeSessionExt;
+use vortex::scalar::Scalar;
 use vortex::scalar_fn::builtin::literal::Literal;
 use vortex::scalar_fn::{ScalarFnId, ScalarFnVTable};
 use vortex::session::VortexSession;
@@ -38,11 +40,12 @@ static SESSION: LazyLock<VortexSession> = LazyLock::new(|| {
 
 /// Vortex prunes a zone for `list_contains` with a test per element only up to 16 elements, and
 /// with the smallest and largest element above that. Then the scan reads every zone between two
-/// elements far apart, as with a lookup of ids spread over a sorted column. This rule tests each
-/// element of a larger list as well; Vortex combines its proof with the ones of its own rules with
-/// `OR`. Beyond 1024 elements, the tests cost more for every zone than they save.
-const MIN_LIST_ELEMENT_FALSIFICATIONS: usize = 17;
-const MAX_LIST_ELEMENT_FALSIFICATIONS: usize = 1024;
+/// elements far apart, as with a lookup of ids spread over a sorted column. This rule tests the
+/// elements of a larger list as well; Vortex combines its proof with the ones of its own rules with
+/// `OR`. Each test is bound for every file the scan opens, so up to 64 elements are tested one by
+/// one, and the sorted elements of a larger list in 64 ranges of consecutive elements.
+const MIN_LIST_SIZE: usize = 17;
+const MAX_TESTS: usize = 64;
 
 /// The rule for each of the two proofs that a column has no `NaN`, as Vortex registers its own.
 struct ListContainsPerElement<P>(PhantomData<fn() -> P>);
@@ -58,8 +61,6 @@ impl<P: NonNanProof + 'static> StatsRewriteRule for ListContainsPerElement<P> {
         ListContains.id()
     }
 
-    /// A zone has no element of the list when, for each element, its values are all smaller or all
-    /// larger than the element.
     fn falsify(
         &self,
         expr: &BoundExpression,
@@ -76,23 +77,33 @@ impl<P: NonNanProof + 'static> StatsRewriteRule for ListContainsPerElement<P> {
         else {
             return Ok(None);
         };
-        if !(MIN_LIST_ELEMENT_FALSIFICATIONS..=MAX_LIST_ELEMENT_FALSIFICATIONS)
-            .contains(&elements.len())
-        {
+        if elements.len() < MIN_LIST_SIZE {
+            return Ok(None);
+        }
+        let mut elements: Vec<Scalar> = elements.into_iter().filter(|e| !e.is_null()).collect();
+        let mut unordered = false;
+        elements.sort_by(|lhs, rhs| {
+            lhs.partial_cmp(rhs).unwrap_or_else(|| {
+                unordered = true;
+                Ordering::Equal
+            })
+        });
+        if unordered {
             return Ok(None);
         }
         let (Some(needle_max), Some(needle_min)) = (max(needle, session), min(needle, session))
         else {
             return Ok(None);
         };
-        let Some(predicate) =
-            and_collect(elements.iter().filter(|e| !e.is_null()).map(|element| {
-                or(
-                    lt(needle_max.clone(), lit(element.clone())),
-                    gt(needle_min.clone(), lit(element.clone())),
-                )
-            }))
-        else {
+        // A zone has no element of a range when its values are all smaller or all larger. `Scalar`
+        // orders floating-point values in their total order, as the comparisons of Vortex do.
+        let range_size = elements.len().div_ceil(MAX_TESTS);
+        let Some(predicate) = and_collect(elements.chunks(range_size).map(|range| {
+            or(
+                lt(needle_max.clone(), lit(range[0].clone())),
+                gt(needle_min.clone(), lit(range[range.len() - 1].clone())),
+            )
+        })) else {
             return Ok(None);
         };
         with_non_nan_guards::<P>([needle], predicate, session)

@@ -1,0 +1,27 @@
+<!--
+    `IN` conditions pushed into the scan of `Vortex` files. Before the change, an `IN` set reached the
+    scan as a chain of equalities, one comparison of every row per element, and only up to 64
+    elements; a larger set was not pushed, and the whole file was read and decoded. Now the scan looks
+    each row up in a set (`list_contains`), for sets of up to 2048 elements.
+
+    - 125 ids close together: not pushed before, now the scan skips the zones without them.
+    - 64 keys in a column the scan cannot prune: one lookup of every row instead of 64 comparisons.
+
+    One thread, because the change saves CPU time, which parallel decoding would hide.
+-->
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <max_parsing_threads>1</max_parsing_threads>
+    </settings>
+
+    <fill_query><![CDATA[
+        INSERT INTO FUNCTION file('test_vortex_in_pushdown.vortex', Vortex)
+        SELECT number AS id, cityHash64(number) % 100000000 AS r, toString(number) AS payload
+        FROM numbers(50000000)
+        SETTINGS engine_file_truncate_on_insert = 1, max_threads = 16
+    ]]></fill_query>
+
+    <query>SELECT count(), sum(length(payload)) FROM file('test_vortex_in_pushdown.vortex', Vortex) WHERE id IN (SELECT 25000000 + number * 7 FROM numbers(125)) FORMAT Null</query>
+    <query>SELECT count(), sum(length(payload)) FROM file('test_vortex_in_pushdown.vortex', Vortex) WHERE r IN (SELECT cityHash64(number, 1) % 100000000 FROM numbers(64)) FORMAT Null</query>
+</test>

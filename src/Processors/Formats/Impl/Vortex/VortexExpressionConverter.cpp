@@ -33,12 +33,17 @@ namespace
 /// a scan that prunes nothing costs more than the reapplied filter alone.
 constexpr size_t MAX_PUSHED_DOWN_SET_SIZE = 2048;
 
-/// Vortex looks up integers, floating-point numbers and strings in a set of their own, but compares
-/// the values of the other types (dates, timestamps, `Bool`) with a generic comparator, which is
-/// slower than the reapplied filter alone. Their `IN` set becomes a chain of equalities instead, and
-/// each element costs a comparison of every row of every zone that is not pruned: a larger set costs
-/// more than the pushdown saves.
+/// Some sets become a chain of equalities instead, where each element costs a comparison of every row
+/// of every zone that is not pruned, so a larger set costs more than the pushdown saves:
+/// - Vortex looks up the values of dates, timestamps and `Bool` in `list_contains` with a generic
+///   comparator, which is slower than the reapplied filter alone.
+/// - It compares a number with up to 4 elements directly, and searches more in a sorted array (or a
+///   bitmap, for a dense set), which is slower than up to 16 comparisons.
+/// - It looks strings up in a hash table, which is slower than up to 3 comparisons.
 constexpr size_t MAX_PUSHED_DOWN_EQUALITY_CHAIN_SIZE = 64;
+constexpr size_t MAX_NUMBERS_COMPARED_DIRECTLY_BY_LIST = 4;
+constexpr size_t MAX_NUMBERS_IN_EQUALITY_CHAIN = 16;
+constexpr size_t MAX_STRINGS_IN_EQUALITY_CHAIN = 3;
 
 /// The scale a `DateTime64` header must have for its ticks to be the file's ticks. A coarser or
 /// finer scale would make the decoder rescale the values, and a comparison on the raw ticks would
@@ -118,6 +123,24 @@ FileType fileType(const ArrowIPC::ArrowType & type)
         case TypeKind::LargeBinary:
         case TypeKind::BinaryView: return FileType::Binary;
         default: return FileType::Other;
+    }
+}
+
+/// Whether an `IN` set of this size becomes `list_contains` rather than a chain of equalities, see
+/// `MAX_PUSHED_DOWN_EQUALITY_CHAIN_SIZE`.
+bool useListContains(FileType file_type, size_t set_size)
+{
+    switch (file_type)
+    {
+        case FileType::Date32:
+        case FileType::Timestamp:
+        case FileType::Bool:
+            return false;
+        case FileType::String:
+        case FileType::Binary:
+            return set_size > MAX_STRINGS_IN_EQUALITY_CHAIN;
+        default:
+            return set_size <= MAX_NUMBERS_COMPARED_DIRECTLY_BY_LIST || set_size > MAX_NUMBERS_IN_EQUALITY_CHAIN;
     }
 }
 
@@ -860,9 +883,8 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
     auto built_set = future_set->get();
     if (!built_set)
         return nullptr;
-    const FileType file_type = fileType(column->field->type);
-    const bool use_list = file_type != FileType::Date32 && file_type != FileType::Timestamp && file_type != FileType::Bool;
     const size_t set_size = built_set->getTotalRowCount();
+    const bool use_list = useListContains(fileType(column->field->type), set_size);
     if (set_size == 0 || set_size > (use_list ? MAX_PUSHED_DOWN_SET_SIZE : MAX_PUSHED_DOWN_EQUALITY_CHAIN_SIZE))
         return nullptr;
 
@@ -916,9 +938,17 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
         auto literal = makeLiteral(column->field->type, column->cmp_type, element, set_types.front(), &literal_is_float_zero);
         if (!literal)
             return nullptr;
+        /// Vortex finds a floating-point value only by its bits, so a zero key, which is `+0.0`, has
+        /// to match `-0.0` too. Whether `-0.0` finds the key `0` in `Set` depends on how the set
+        /// hashes and compares its keys: matching both zeros keeps every row either way, but is
+        /// exact neither way.
+        if (literal_is_float_zero && (negated || !allow_widening))
+            return nullptr;
         if (!use_list)
         {
-            auto equals = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get());
+            auto equals = literal_is_float_zero
+                ? makeFloatComparison(*column, FFI_VortexComparisonOperator::Eq, std::move(literal), true, allow_widening)
+                : buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get());
             if (!equals)
                 return nullptr;
             result = result ? buildVortexExpression(vortex_ffi_expr_or, result.get(), equals.get()) : std::move(equals);
@@ -929,12 +959,6 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
             add_to_list(std::move(literal));
             continue;
         }
-        /// The list finds a floating-point value only by its bits, so a zero key, which is `+0.0`,
-        /// gets `-0.0` next to it, as in `makeFloatComparison`. Whether `-0.0` finds the key `0` in
-        /// `Set` depends on how the set hashes and compares its keys: matching both zeros keeps
-        /// every row either way, but is exact neither way.
-        if (negated || !allow_widening)
-            return nullptr;
         if (has_float_zero)
             continue;
         has_float_zero = true;
