@@ -24,6 +24,7 @@ function cleanup()
         DROP NAMED COLLECTION IF EXISTS ${nc}_url;
         DROP NAMED COLLECTION IF EXISTS ${nc}_url_overridable;
         DROP NAMED COLLECTION IF EXISTS ${nc}_url_plain;
+        DROP NAMED COLLECTION IF EXISTS ${nc}_url_header_overridable;
         DROP NAMED COLLECTION IF EXISTS ${nc}_remote_overridable;
         DROP NAMED COLLECTION IF EXISTS ${nc}_s3;
         DROP NAMED COLLECTION IF EXISTS ${nc}_s3_url;
@@ -50,6 +51,9 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     CREATE NAMED COLLECTION ${nc}_url_overridable AS
         url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1' OVERRIDABLE, \`headers.header.name\` = 'X-Secret', \`headers.header.value\` = 'secret';
     CREATE NAMED COLLECTION ${nc}_url_plain AS url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1';
+    CREATE NAMED COLLECTION ${nc}_url_header_overridable AS
+        url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1',
+        \`headers.header.name\` = 'Accept' OVERRIDABLE, \`headers.header.value\` = 'text/plain' OVERRIDABLE;
     CREATE NAMED COLLECTION ${nc}_remote_overridable AS
         host = '127.0.0.1' OVERRIDABLE, user = 'default', password = '', table = 'one', database = 'system';
     CREATE NAMED COLLECTION ${nc}_s3 AS access_key_id = 'key', secret_access_key = 'secret', format = 'TSV', structure = 'x UInt8';
@@ -76,6 +80,7 @@ done <<EOF
 SELECT * FROM url(${nc}_headers, url = 'http://127.0.0.1:1/')
 SELECT * FROM s3(${nc}_s3, url = 'http://127.0.0.1:1/bucket/data')
 SELECT * FROM url(${nc}_url_plain, headers('Host' = 'example.com'), format = 'TSV', structure = 'x UInt8')
+SELECT * FROM url(${nc}_url_header_overridable, \`headers.header[1].name\` = 'Host', \`headers.header[1].value\` = 'example.com', format = 'TSV', structure = 'x UInt8')
 SELECT * FROM remote(${nc}_remote, addresses_expr = '127.0.0.1:1')
 SELECT * FROM remote(${nc}_remote, host = '127.0.0.1')
 SELECT * FROM remote(${nc}_remote, hostname = '127.0.0.1', port = 1)
@@ -101,3 +106,4 @@ ${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT * FROM url(${nc}_url, format
 echo "a destination explicitly marked OVERRIDABLE"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT * FROM url(${nc}_url_overridable, url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+2', format = 'TSV', structure = 'x UInt8')"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT * FROM remote(${nc}_remote_overridable, host = 'localhost')"
+${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT * FROM url(${nc}_url_header_overridable, \`headers.header.value\` = 'text/csv', format = 'TSV', structure = 'x UInt8')"

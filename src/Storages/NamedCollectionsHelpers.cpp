@@ -79,7 +79,8 @@ namespace
 
     /// `XMLConfiguration` accepts indexes, escapes and redundant dots in paths. Compare the
     /// underlying key names so these spellings cannot disguise an override as a new key.
-    String normalizeKey(std::string_view key)
+    /// With `keep_indexes`, `name[N]` stays a different element than `name` (the same as `name[0]`).
+    String normalizeKey(std::string_view key, bool keep_indexes = false)
     {
         String normalized;
         for (size_t i = 0; i < key.size(); ++i)
@@ -89,6 +90,9 @@ namespace
                 auto end = key.find(']', i);
                 if (end == std::string_view::npos)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid named collection key '{}'", key);
+                const auto index = key.substr(i, end - i + 1);
+                if (keep_indexes && index != "[0]")
+                    normalized += index;
                 i = end;
             }
             else if (key[i] == '\\' && i + 1 < key.size())
@@ -207,7 +211,8 @@ namespace
         /// Replaces a stored key without an explicit `OVERRIDABLE`, which requires `SHOW NAMED COLLECTIONS SECRETS`.
         bool requires_privilege = false;
         /// Replaces a stored key explicitly marked `OVERRIDABLE` with the same spelling: the creator of the collection
-        /// allows anyone to replace it. An alias such as `addresses_expr` for `host` can set more than the stored key.
+        /// allows anyone to replace it. An alias such as `addresses_expr` for `host` can set more than the stored key,
+        /// and another index such as `headers.header[1].name` for `headers.header.name` adds a new element.
         bool explicitly_overridable = false;
     };
 
@@ -216,6 +221,7 @@ namespace
     {
         StoredKeyOverride result;
         const auto normalized_key = normalizeKey(key);
+        const auto indexed_key = normalizeKey(key, /* keep_indexes= */ true);
         for (const auto & stored_key : collection.getKeys())
         {
             if (!areEquivalentKeys(normalized_key, normalizeKey(stored_key)))
@@ -234,7 +240,7 @@ namespace
 
             if (!collection.isOverridable(stored_key, /* default_value= */ false))
                 result.requires_privilege = true;
-            else if (normalizeKey(stored_key) == normalized_key)
+            else if (normalizeKey(stored_key, /* keep_indexes= */ true) == indexed_key)
                 result.explicitly_overridable = true;
         }
         return result;
