@@ -165,9 +165,23 @@ public:
 
             cur_res_offset = res_offset;
             size_t prev_cut_end = 0;
-            for (const auto & [begin, end] : cuts)
+            for (size_t j = 0; j < cuts.size();)
             {
-                size_t copy_size = std::max(begin, prev_cut_end) - prev_cut_end;
+                auto [begin, end] = cuts[j++];
+                const size_t first_cut_end = end;
+                while (j < cuts.size() && cuts[j].first <= end)
+                {
+                    end = std::max(end, cuts[j].second);
+                    ++j;
+                }
+
+                /// The last parameter in a merged suffix shares its preceding '&' with the previous cut.
+                /// Remove the separator before the entire suffix, preserving any '&' already at the end.
+                if (end > first_cut_end && begin > prev_cut_end && data[prev_offset + begin - 1] == '&'
+                    && data[prev_offset + end - 1] != '&' && (end == cur_len || data[prev_offset + end] == '#'))
+                    --begin;
+
+                size_t copy_size = begin - prev_cut_end;
 
                 if (copy_size > 0)
                 {
@@ -176,7 +190,7 @@ public:
                     cur_res_offset += copy_size;
                 }
 
-                prev_cut_end = std::max(end, prev_cut_end);
+                prev_cut_end = end;
             }
 
             res_offsets[i] = cur_res_offset;
@@ -209,9 +223,9 @@ SELECT
     cutURLParameter('http://bigmir.net/?a=b&c=d&e=f#g', ['c', 'e']) AS url_without_c_and_e;
         )",
         R"(
-┌─url_without_a────────────────┬─url_without_c_and_e───────┐
-│ http://bigmir.net/?c=d&e=f#g │ http://bigmir.net/?a=b&#g │
-└──────────────────────────────┴───────────────────────────┘
+┌─url_without_a────────────────┬─url_without_c_and_e──────┐
+│ http://bigmir.net/?c=d&e=f#g │ http://bigmir.net/?a=b#g │
+└──────────────────────────────┴──────────────────────────┘
         )"
     }
     };
