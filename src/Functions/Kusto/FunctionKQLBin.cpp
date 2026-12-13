@@ -1,7 +1,6 @@
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeInterval.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -56,7 +55,6 @@ public:
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 2; }
     bool useDefaultImplementationForNulls() const override { return false; }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &) const override { return delegate(arguments); }
 
@@ -71,16 +69,15 @@ private:
         KQLPlanBuilder plan(getContext());
         for (const auto & argument : arguments)
             plan.argument(argument.type);
-        const size_t null_literal = plan.constant(makeNullable(make_intrusive<DataTypeNothing>()), Field());
+        const size_t null_literal = plan.constant(makeNullable(std::make_shared<DataTypeNothing>()), Field());
         plan.step("identity", {null_literal});
         return std::move(plan).finish(name, arguments);
     }
 
-    /// `LowCardinality(Nullable(T))` reports itself as not nullable, so strip the wrapper first.
     static DataTypePtr retypedAsTicks(const DataTypePtr & original)
     {
-        const DataTypePtr ticks = make_intrusive<DataTypeInt64>();
-        return removeLowCardinality(original)->isNullable() ? makeNullable(ticks) : ticks;
+        const DataTypePtr ticks = std::make_shared<DataTypeInt64>();
+        return original->isNullable() ? makeNullable(ticks) : ticks;
     }
 
     FunctionBasePtr delegate(const ColumnsWithTypeAndName & arguments) const
@@ -88,8 +85,8 @@ private:
         if (arguments.size() != 2)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} requires exactly 2 arguments", getName());
 
-        const DataTypePtr value_type = removeLowCardinalityAndNullable(arguments[0].type);
-        const DataTypePtr bin_type = removeLowCardinalityAndNullable(arguments[1].type);
+        const DataTypePtr value_type = removeNullable(arguments[0].type);
+        const DataTypePtr bin_type = removeNullable(arguments[1].type);
 
         /// A NULL literal argument makes the whole result a NULL literal. `divide` short-circuits
         /// that itself, so delegating to it wholesale beats teaching the chain below about Nothing.
@@ -171,7 +168,7 @@ private:
 
         size_t value_slot = plan.argument(intervals ? retypedAsTicks(arguments[0].type) : arguments[0].type);
         size_t bin_slot = plan.argument(intervals ? retypedAsTicks(arguments[1].type) : arguments[1].type);
-        const size_t zero = plan.constant(make_intrusive<DataTypeUInt8>(), Field(UInt64(0)));
+        const size_t zero = plan.constant(std::make_shared<DataTypeUInt8>(), Field(UInt64(0)));
 
         /// The KQL dialect makes every timespan an `IntervalNanosecond`, so equal kinds count
         /// in their own unit; unequal fixed-length kinds are normalized to nanoseconds first.
@@ -197,7 +194,7 @@ private:
                 {
                     if (kind.toAvgNanoseconds() == 1)
                         return slot;
-                    const size_t ticks = plan.constant(make_intrusive<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
+                    const size_t ticks = plan.constant(std::make_shared<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
                     return plan.step("multiply", {slot, ticks});
                 };
                 value_slot = in_nanoseconds(value_slot, value_kind);
@@ -212,7 +209,7 @@ private:
         /// the detour (which would also signed-flip the unsigned-only branch below).
         if (intervals || !WhichDataType(bin_type).isUInt())
         {
-            const size_t null_literal = plan.constant(makeNullable(make_intrusive<DataTypeNothing>()), Field());
+            const size_t null_literal = plan.constant(makeNullable(std::make_shared<DataTypeNothing>()), Field());
             const size_t bin_negative = plan.step("less", {bin_slot, zero});
             bin_slot = plan.step("if", {bin_negative, null_literal, bin_slot});
         }

@@ -1,5 +1,4 @@
 #include <AggregateFunctions/SingleValueData.h>
-#include <Formats/FormatSettings.h>
 #include <Columns/ColumnString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -7,7 +6,6 @@
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/findExtreme.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/TypeTree.h>
 
 #if USE_EMBEDDED_COMPILER
@@ -178,6 +176,14 @@ void SingleValueDataFixed<T>::insertResultInto(IColumn & to, const DataTypePtr &
 }
 
 template <typename T>
+void SingleValueDataFixed<T>::read(ReadBuffer & buf, const ISerialization &, const DataTypePtr &, Arena *)
+{
+    readBinary(has_value, buf);
+    if (has())
+        readBinaryLittleEndian(value, buf);
+}
+
+template <typename T>
 bool SingleValueDataFixed<T>::isEqualTo(const IColumn & column, size_t index) const
 {
     return has() && assert_cast<const ColVecType &>(column).getData()[index] == value;
@@ -259,28 +265,20 @@ bool SingleValueDataFixed<T>::setIfGreater(const T & to)
 }
 
 template <typename T>
-bool SingleValueDataFixed<T>::wouldSetIfSmaller(const SingleValueDataFixed<T> & to) const
-{
-    /// Same IEEE 754 trick as setIfSmaller(const T &) — see comment there.
-    if constexpr (is_floating_point<T>)
-        return to.has() && (!has() || (!isNaN(to.value) && !(value <= to.value)));
-    else
-        return to.has() && (!has() || to.value < value);
-}
-
-template <typename T>
-bool SingleValueDataFixed<T>::wouldSetIfGreater(const SingleValueDataFixed<T> & to) const
-{
-    if constexpr (is_floating_point<T>)
-        return to.has() && (!has() || (!isNaN(to.value) && !(value >= to.value)));
-    else
-        return to.has() && (!has() || to.value > value);
-}
-
-template <typename T>
 bool SingleValueDataFixed<T>::setIfSmaller(const SingleValueDataFixed<T> & to, Arena * arena)
 {
-    if (wouldSetIfSmaller(to))
+    if constexpr (is_floating_point<T>)
+    {
+        /// Same IEEE 754 trick as setIfSmaller(const T &) — see comment there.
+        if (to.has() && (!has() || (!isNaN(to.value) && !(value <= to.value))))
+        {
+            set(to, arena);
+            return true;
+        }
+        return false;
+    }
+
+    if (to.has() && (!has() || to.value < value))
     {
         set(to, arena);
         return true;
@@ -291,7 +289,17 @@ bool SingleValueDataFixed<T>::setIfSmaller(const SingleValueDataFixed<T> & to, A
 template <typename T>
 bool SingleValueDataFixed<T>::setIfGreater(const SingleValueDataFixed<T> & to, Arena * arena)
 {
-    if (wouldSetIfGreater(to))
+    if constexpr (is_floating_point<T>)
+    {
+        if (to.has() && (!has() || (!isNaN(to.value) && !(value >= to.value))))
+        {
+            set(to, arena);
+            return true;
+        }
+        return false;
+    }
+
+    if (to.has() && (!has() || to.value > value))
     {
         set(to, arena);
         return true;
@@ -474,29 +482,6 @@ void SingleValueDataFixed<T>::setGreatestNotNullIf(
     }
 }
 
-/// Fallback for types without a `findExtreme*Index` implementation (128/256-bit integers and decimals): a scalar scan
-/// that updates the index behind a branch. The index is kept behind an opaque pointer (hence NO_INLINE) so that the
-/// compiler does not turn the branch into a chain of selects: clang 23 on AArch64 does that for the inlined loop, and
-/// on monotonic input, where the branch is perfectly predictable, the select chain makes every iteration wait for the
-/// previous one and the scan gets 3x slower.
-template <typename T, bool is_min>
-static NO_INLINE void findExtremeIndexScalarImpl(const T * __restrict ptr, size_t i, size_t row_end, size_t * __restrict index)
-{
-    for (; i < row_end; i++)
-    {
-        if constexpr (is_min)
-        {
-            if (ptr[i] < ptr[*index])
-                *index = i;
-        }
-        else
-        {
-            if (ptr[i] > ptr[*index])
-                *index = i;
-        }
-    }
-}
-
 template <typename T>
 std::optional<size_t> SingleValueDataFixed<T>::getSmallestIndex(const IColumn & column, size_t row_begin, size_t row_end) const
 {
@@ -524,7 +509,9 @@ std::optional<size_t> SingleValueDataFixed<T>::getSmallestIndex(const IColumn & 
         }
         else
         {
-            findExtremeIndexScalarImpl<T, true>(vec.getData().data(), index + 1, row_end, &index);
+            for (size_t i = index + 1; i < row_end; i++)
+                if (vec.getData()[i] < vec.getData()[index])
+                    index = i;
         }
         return index;
     }
@@ -555,7 +542,9 @@ std::optional<size_t> SingleValueDataFixed<T>::getGreatestIndex(const IColumn & 
         }
         else
         {
-            findExtremeIndexScalarImpl<T, false>(vec.getData().data(), index + 1, row_end, &index);
+            for (size_t i = index + 1; i < row_end; i++)
+                if (vec.getData()[i] > vec.getData()[index])
+                    index = i;
         }
         return index;
     }
@@ -1085,7 +1074,6 @@ void SingleValueDataFixed<T>::compileMaxMerge(
 #define DISPATCH(TYPE) template struct SingleValueDataFixed<TYPE>;
 
 FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
-FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
 
@@ -1165,18 +1153,6 @@ bool SingleValueDataNumeric<T>::setIfGreater(const SingleValueDataBase & to, Are
     /// to.has() is checked in memory.get().setIfGreater
     auto const & other = assert_cast<const Self &>(to);
     return memory.get().setIfGreater(other.memory.get(), arena);
-}
-
-template <typename T>
-bool SingleValueDataNumeric<T>::wouldSetIfSmaller(const SingleValueDataBase & other) const
-{
-    return memory.get().wouldSetIfSmaller(assert_cast<const Self &>(other).memory.get());
-}
-
-template <typename T>
-bool SingleValueDataNumeric<T>::wouldSetIfGreater(const SingleValueDataBase & other) const
-{
-    return memory.get().wouldSetIfGreater(assert_cast<const Self &>(other).memory.get());
 }
 
 template <typename T>
@@ -1479,18 +1455,6 @@ bool SingleValueDataString::setIfGreater(const SingleValueDataBase & other, Aren
     return false;
 }
 
-bool SingleValueDataString::wouldSetIfSmaller(const SingleValueDataBase & other) const
-{
-    auto const & to = assert_cast<const Self &>(other);
-    return to.has() && (!has() || to.getStringView() < getStringView());
-}
-
-bool SingleValueDataString::wouldSetIfGreater(const SingleValueDataBase & other) const
-{
-    auto const & to = assert_cast<const Self &>(other);
-    return to.has() && (!has() || to.getStringView() > getStringView());
-}
-
 /// Generic
 
 void SingleValueDataGeneric::insertResultInto(IColumn & to, const DataTypePtr & type) const
@@ -1506,7 +1470,7 @@ void SingleValueDataGeneric::write(WriteBuffer & buf, const ISerialization & ser
     if (!value.isNull())
     {
         writeBinary(true, buf);
-        serialization.serializeBinary(value, buf, getDefaultFormatSettings());
+        serialization.serializeBinary(value, buf, {});
     }
     else
         writeBinary(false, buf);
@@ -1518,7 +1482,7 @@ void SingleValueDataGeneric::read(ReadBuffer & buf, const ISerialization & seria
     readBinary(is_not_null, buf);
 
     if (is_not_null)
-        serialization.deserializeBinary(value, buf, getDefaultFormatSettings());
+        serialization.deserializeBinary(value, buf, {});
 }
 
 bool SingleValueDataGeneric::isEqualTo(const IColumn & column, size_t row_num) const
@@ -1602,18 +1566,6 @@ bool SingleValueDataGeneric::setIfGreater(const SingleValueDataBase & other, Are
     return false;
 }
 
-bool SingleValueDataGeneric::wouldSetIfSmaller(const SingleValueDataBase & other) const
-{
-    auto const & to = assert_cast<const Self &>(other);
-    return to.has() && (!has() || to.value < value);
-}
-
-bool SingleValueDataGeneric::wouldSetIfGreater(const SingleValueDataBase & other) const
-{
-    auto const & to = assert_cast<const Self &>(other);
-    return to.has() && (!has() || to.value > value);
-}
-
 /// GenericWithColumn
 
 void SingleValueDataGenericWithColumn::insertResultInto(IColumn & to, const DataTypePtr & type) const
@@ -1629,7 +1581,7 @@ void SingleValueDataGenericWithColumn::write(WriteBuffer & buf, const ISerializa
     if (value)
     {
         writeBinary(true, buf);
-        serialization.serializeBinary(*value, 0, buf, getDefaultFormatSettings());
+        serialization.serializeBinary(*value, 0, buf, {});
     }
     else
         writeBinary(false, buf);
@@ -1644,7 +1596,7 @@ void SingleValueDataGenericWithColumn::read(ReadBuffer & buf, const ISerializati
     {
         auto new_value = type->createColumn();
         new_value->reserve(1);
-        serialization.deserializeBinary(*new_value, buf, getDefaultFormatSettings());
+        serialization.deserializeBinary(*new_value, buf, {});
         value = std::move(new_value);
     }
 }
@@ -1729,18 +1681,6 @@ bool SingleValueDataGenericWithColumn::setIfGreater(const SingleValueDataBase & 
     return false;
 }
 
-bool SingleValueDataGenericWithColumn::wouldSetIfSmaller(const SingleValueDataBase & other) const
-{
-    auto const & to = assert_cast<const Self &>(other);
-    return to.has() && (!has() || to.value->compareAt(0, 0, *value, -1) < 0);
-}
-
-bool SingleValueDataGenericWithColumn::wouldSetIfGreater(const SingleValueDataBase & other) const
-{
-    auto const & to = assert_cast<const Self &>(other);
-    return to.has() && (!has() || to.value->compareAt(0, 0, *value, -1) > 0);
-}
-
 void SingleValueReference::insertResultInto(DB::IColumn & to, const DataTypePtr &) const
 {
     if (has())
@@ -1817,16 +1757,6 @@ bool SingleValueReference::setIfGreater(const SingleValueDataBase & /*other*/, A
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "SingleValueReference::setIfGreater is not implemented");
 }
 
-bool SingleValueReference::wouldSetIfSmaller(const SingleValueDataBase & /*other*/) const
-{
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "SingleValueReference::wouldSetIfSmaller is not implemented");
-}
-
-bool SingleValueReference::wouldSetIfGreater(const SingleValueDataBase & /*other*/) const
-{
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "SingleValueReference::wouldSetIfGreater is not implemented");
-}
-
 bool canUseFieldForValueData(const DataTypePtr & value_type)
 {
     /// Variant, Dynamic and Object types doesn't work well with Field
@@ -1882,13 +1812,6 @@ void generateSingleValueFromType(const DataTypePtr & type, SingleValueDataBaseMe
     static_assert(sizeof(SingleValueDataGenericWithColumn) <= sizeof(SingleValueDataBaseMemoryBlock::memory));
     static_assert(alignof(SingleValueDataGenericWithColumn) <= alignof(SingleValueDataBaseMemoryBlock));
     new (&data.memory) SingleValueDataGenericWithColumn;
-}
-
-bool singleValueTypeIsTotallyOrdered(const DataTypePtr & type)
-{
-    const auto value_type = removeLowCardinality(type);
-    const WhichDataType which(value_type);
-    return !which.isFloat() && (value_type->isValueRepresentedByNumber() || which.isStringOrFixedString());
 }
 
 bool singleValueTypeAllocatesMemoryInArena(TypeIndex idx)

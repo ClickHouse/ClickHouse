@@ -29,7 +29,7 @@ TEST(DatabaseOverlay, DetachedTablesReportOverlayNameNotMemberName)
     overlay.registerNextDatabase(member_database);
 
     const String table_name = "t_overlay_test_table";
-    auto columns = ColumnsDescription{{"x", DB::make_intrusive<DataTypeUInt64>()}};
+    auto columns = ColumnsDescription{{"x", std::make_shared<DataTypeUInt64>()}};
 
     auto storage = std::make_shared<StorageMemory>(
         StorageID(member_db_name, table_name), columns, ConstraintsDescription{}, String{}, MemorySettings{});

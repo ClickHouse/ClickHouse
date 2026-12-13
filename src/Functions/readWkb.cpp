@@ -25,6 +25,7 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 namespace Setting
@@ -43,19 +44,24 @@ public:
 
     static constexpr const char * name = NameHolder::name;
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        static const String sig = String("(StringOrFixedString) -> ") + ReturnDataTypeName().getName();
-        return sig;
+        if (checkAndGetDataType<DataTypeString>(arguments[0].get()) == nullptr
+            && checkAndGetDataType<DataTypeFixedString>(arguments[0].get()) == nullptr)
+        {
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "First argument should be String");
+        }
+
+        return DataTypeFactory::instance().get(ReturnDataTypeName().getName());
     }
 
-    [[nodiscard]] ColumnPtr
+    ColumnPtr
     executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto column = arguments[0].column;
@@ -70,15 +76,13 @@ public:
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Function {}: expected geometry type {}, got variant index {}",
                     NameHolder::name, ReturnDataTypeName().getName(), object.index());
-            serializer.add(std::get<Geometry>(object));
+            auto boost_object = std::get<Geometry>(object);
+            serializer.add(boost_object);
         }
         return serializer.finalize();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-
-    /// An empty string is not WKB.
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
     static FunctionPtr create(ContextPtr context)
     {
@@ -139,31 +143,39 @@ public:
 
     static constexpr const char * name = "readWKB";
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override
+    size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override { return "(String) -> Geometry"; }
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        if (checkAndGetDataType<DataTypeString>(arguments[0].get()) == nullptr)
+        {
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "First argument should be String");
+        }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+        return DataTypeFactory::instance().get("Geometry");
+    }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto column = arguments[0].column;
 
-        PointSerializer point_serializer;
-        MultiPointSerializer multipoint_serializer;
-        LineStringSerializer linestring_serializer;
-        PolygonSerializer polygon_serializer;
-        MultiLineStringSerializer multilinestring_serializer;
-        MultiPolygonSerializer multipolygon_serializer;
-        RingSerializer ring_serializer;
+        PointSerializer<CartesianPoint> point_serializer;
+        MultiPointSerializer<CartesianPoint> multipoint_serializer;
+        LineStringSerializer<CartesianPoint> linestring_serializer;
+        PolygonSerializer<CartesianPoint> polygon_serializer;
+        MultiLineStringSerializer<CartesianPoint> multilinestring_serializer;
+        MultiPolygonSerializer<CartesianPoint> multipolygon_serializer;
+        RingSerializer<CartesianPoint> ring_serializer;
 
         auto discriminators_column = ColumnVariant::ColumnDiscriminators::create();
 
@@ -174,34 +186,34 @@ public:
 
             auto object = parseWKBFormat(in_buffer, max_wkb_elements);
             UInt8 converted_type = -1;
-            if (std::holds_alternative<Geo::Point>(object))
+            if (std::holds_alternative<CartesianPoint>(object))
             {
-                point_serializer.add(std::get<Geo::Point>(object));
+                point_serializer.add(std::get<CartesianPoint>(object));
                 converted_type = static_cast<UInt8>(WKBTypes::Point);
             }
-            else if (std::holds_alternative<Geo::LineString>(object))
+            else if (std::holds_alternative<LineString<CartesianPoint>>(object))
             {
-                linestring_serializer.add(std::get<Geo::LineString>(object));
+                linestring_serializer.add(std::get<LineString<CartesianPoint>>(object));
                 converted_type = static_cast<UInt8>(WKBTypes::LineString);
             }
-            else if (std::holds_alternative<Geo::Polygon>(object))
+            else if (std::holds_alternative<Polygon<CartesianPoint>>(object))
             {
-                polygon_serializer.add(std::get<Geo::Polygon>(object));
+                polygon_serializer.add(std::get<Polygon<CartesianPoint>>(object));
                 converted_type = static_cast<UInt8>(WKBTypes::Polygon);
             }
-            else if (std::holds_alternative<Geo::MultiLineString>(object))
+            else if (std::holds_alternative<MultiLineString<CartesianPoint>>(object))
             {
-                multilinestring_serializer.add(std::get<Geo::MultiLineString>(object));
+                multilinestring_serializer.add(std::get<MultiLineString<CartesianPoint>>(object));
                 converted_type = static_cast<UInt8>(WKBTypes::MultiLineString);
             }
-            else if (std::holds_alternative<Geo::MultiPolygon>(object))
+            else if (std::holds_alternative<MultiPolygon<CartesianPoint>>(object))
             {
-                multipolygon_serializer.add(std::get<Geo::MultiPolygon>(object));
+                multipolygon_serializer.add(std::get<MultiPolygon<CartesianPoint>>(object));
                 converted_type = static_cast<UInt8>(WKBTypes::MultiPolygon);
             }
-            else if (std::holds_alternative<Geo::MultiPoint>(object))
+            else if (std::holds_alternative<MultiPoint<CartesianPoint>>(object))
             {
-                multipoint_serializer.add(std::get<Geo::MultiPoint>(object));
+                multipoint_serializer.add(std::get<MultiPoint<CartesianPoint>>(object));
                 converted_type = static_cast<UInt8>(WKBTypes::MultiPoint);
             }
             else
@@ -222,7 +234,7 @@ public:
         return ColumnVariant::create(std::move(discriminators_column), result_columns);
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override
+    bool useDefaultImplementationForConstants() const override
     {
         return true;
     }
@@ -265,7 +277,7 @@ Point
     FunctionDocumentation::Category category_point = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_point = {description_point, syntax_point, arguments_point, {}, returned_value_point, examples_point, introduced_in_point, category_point};
 
-    factory.registerFunction<FunctionReadWKB<DataTypePointName, Geo::Point, PointSerializer, ReadWKBPointNameHolder>>(function_documentation_point);
+    factory.registerFunction<FunctionReadWKB<DataTypePointName, CartesianPoint, PointSerializer<CartesianPoint>, ReadWKBPointNameHolder>>(function_documentation_point);
 
     FunctionDocumentation::Description description_linestring = R"(
 Parses a Well-Known Binary (WKB) representation of a LineString geometry and returns it in the internal ClickHouse format.
@@ -289,7 +301,7 @@ SELECT readWKBLineString(unhex('010200000004000000000000000000f03f000000000000f0
     FunctionDocumentation::Category category_linestring = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_linestring = {description_linestring, syntax_linestring, arguments_linestring, {}, returned_value_linestring, examples_linestring, introduced_in_linestring, category_linestring};
 
-    factory.registerFunction<FunctionReadWKB<DataTypeLineStringName, Geo::LineString, LineStringSerializer, ReadWKBLineStringNameHolder>>(function_documentation_linestring);
+    factory.registerFunction<FunctionReadWKB<DataTypeLineStringName, CartesianLineString, LineStringSerializer<CartesianPoint>, ReadWKBLineStringNameHolder>>(function_documentation_linestring);
 
     FunctionDocumentation::Description description_multipoint = R"(
 Parses a Well-Known Binary (WKB) representation of a MultiPoint geometry and returns it in the internal ClickHouse format.
@@ -313,7 +325,7 @@ SELECT readWKBMultiPoint(unhex('0104000000020000000101000000000000000000f03f0000
     FunctionDocumentation::Category category_multipoint = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_multipoint = {description_multipoint, syntax_multipoint, arguments_multipoint, {}, returned_value_multipoint, examples_multipoint, introduced_in_multipoint, category_multipoint};
 
-    factory.registerFunction<FunctionReadWKB<DataTypeMultiPointName, Geo::MultiPoint, MultiPointSerializer, ReadWKBMultiPointNameHolder>>(function_documentation_multipoint);
+    factory.registerFunction<FunctionReadWKB<DataTypeMultiPointName, CartesianMultiPoint, MultiPointSerializer<CartesianPoint>, ReadWKBMultiPointNameHolder>>(function_documentation_multipoint);
 
     FunctionDocumentation::Description description_multilinestring = R"(
 Parses a Well-Known Binary (WKB) representation of a MultiLineString geometry and returns it in the internal ClickHouse format.
@@ -337,7 +349,7 @@ SELECT readWKBMultiLineString(unhex('0105000000020000000102000000030000000000000
     FunctionDocumentation::Category category_multilinestring = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_multilinestring = {description_multilinestring, syntax_multilinestring, arguments_multilinestring, {}, returned_value_multilinestring, examples_multilinestring, introduced_in_multilinestring, category_multilinestring};
 
-    factory.registerFunction<FunctionReadWKB<DataTypeMultiLineStringName, Geo::MultiLineString, MultiLineStringSerializer, ReadWKBMultiLineStringNameHolder>>(function_documentation_multilinestring);
+    factory.registerFunction<FunctionReadWKB<DataTypeMultiLineStringName, CartesianMultiLineString, MultiLineStringSerializer<CartesianPoint>, ReadWKBMultiLineStringNameHolder>>(function_documentation_multilinestring);
 
     FunctionDocumentation::Description description_polygon = R"(
 Parses a Well-Known Binary (WKB) representation of a Polygon geometry and returns it in the internal ClickHouse format.
@@ -363,7 +375,7 @@ Polygon	[[(2,0),(10,0),(10,10),(0,10),(2,0)]]
     FunctionDocumentation::Category category_polygon = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_polygon = {description_polygon, syntax_polygon, arguments_polygon, {}, returned_value_polygon, examples_polygon, introduced_in_polygon, category_polygon};
 
-    factory.registerFunction<FunctionReadWKB<DataTypePolygonName, Geo::Polygon, PolygonSerializer, ReadWKBPolygonNameHolder>>(function_documentation_polygon);
+    factory.registerFunction<FunctionReadWKB<DataTypePolygonName, CartesianPolygon, PolygonSerializer<CartesianPoint>, ReadWKBPolygonNameHolder>>(function_documentation_polygon);
 
     FunctionDocumentation::Description description_multipolygon = R"(
 Parses a Well-Known Binary (WKB) representation of a MultiPolygon geometry and returns it in the internal ClickHouse format.
@@ -392,7 +404,7 @@ readWKBMultiPolygon(unhex('01060000000200000001030000000200000005000000000000000
     FunctionDocumentation::Category category_multipolygon = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_multipolygon = {description_multipolygon, syntax_multipolygon, arguments_multipolygon, {}, returned_value_multipolygon, examples_multipolygon, introduced_in_multipolygon, category_multipolygon};
 
-    factory.registerFunction<FunctionReadWKB<DataTypeMultiPolygonName, Geo::MultiPolygon, MultiPolygonSerializer, ReadWKBMultiPolygonNameHolder>>(function_documentation_multipolygon);
+    factory.registerFunction<FunctionReadWKB<DataTypeMultiPolygonName, CartesianMultiPolygon, MultiPolygonSerializer<CartesianPoint>, ReadWKBMultiPolygonNameHolder>>(function_documentation_multipolygon);
 
     factory.registerAlias("ST_PointFromWKB", ReadWKBPointNameHolder::name);
     factory.registerAlias("ST_LineFromWKB", ReadWKBLineStringNameHolder::name);

@@ -24,10 +24,7 @@
 
 #include <boost/algorithm/string/case_conv.hpp>
 
-#include <base/sanitizer_defs.h>
-
 #include <expected>
-#include <limits>
 
 
 namespace DB
@@ -71,40 +68,30 @@ namespace
         DateTime64
     };
 
-    /// Built on first use rather than by a static initializer.
-    const UnorderedMapWithMemoryTracking<String, std::pair<String, Int32>> & dayOfWeekMap()
-    {
-        static const UnorderedMapWithMemoryTracking<String, std::pair<String, Int32>> map{
-            {"mon", {"day", 1}},
-            {"tue", {"sday", 2}},
-            {"wed", {"nesday", 3}},
-            {"thu", {"rsday", 4}},
-            {"fri", {"day", 5}},
-            {"sat", {"urday", 6}},
-            {"sun", {"day", 7}},
-        };
-        return map;
-    }
+    const UnorderedMapWithMemoryTracking<String, std::pair<String, Int32>> dayOfWeekMap{
+        {"mon", {"day", 1}},
+        {"tue", {"sday", 2}},
+        {"wed", {"nesday", 3}},
+        {"thu", {"rsday", 4}},
+        {"fri", {"day", 5}},
+        {"sat", {"urday", 6}},
+        {"sun", {"day", 7}},
+    };
 
-    /// Built on first use rather than by a static initializer.
-    const UnorderedMapWithMemoryTracking<String, std::pair<String, Int32>> & monthMap()
-    {
-        static const UnorderedMapWithMemoryTracking<String, std::pair<String, Int32>> map{
-            {"jan", {"uary", 1}},
-            {"feb", {"ruary", 2}},
-            {"mar", {"ch", 3}},
-            {"apr", {"il", 4}},
-            {"may", {"", 5}},
-            {"jun", {"e", 6}},
-            {"jul", {"y", 7}},
-            {"aug", {"ust", 8}},
-            {"sep", {"tember", 9}},
-            {"oct", {"ober", 10}},
-            {"nov", {"ember", 11}},
-            {"dec", {"ember", 12}},
-        };
-        return map;
-    }
+    const UnorderedMapWithMemoryTracking<String, std::pair<String, Int32>> monthMap{
+        {"jan", {"uary", 1}},
+        {"feb", {"ruary", 2}},
+        {"mar", {"ch", 3}},
+        {"apr", {"il", 4}},
+        {"may", {"", 5}},
+        {"jun", {"e", 6}},
+        {"jul", {"y", 7}},
+        {"aug", {"ust", 8}},
+        {"sep", {"tember", 9}},
+        {"oct", {"ober", 10}},
+        {"nov", {"ember", 11}},
+        {"dec", {"ember", 12}},
+    };
 
     /// key: month, value: total days of current month if current year is leap year.
     constexpr Int32 leapDays[] = {0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
@@ -174,31 +161,21 @@ namespace
         static constexpr Int32 min_year = return_type == ReturnType::DateTime64 ? 0 : 1970;
         static constexpr Int32 max_year = return_type == ReturnType::DateTime64 ? 9999 : 2106;
 
-        /// The date is built from year, month and day, from year and day of year, or from week-year, week and day of week.
-        /// Which one is decided by dateMode().
+        /// If both week_date_format and week_date_format is false, date is composed of year, month and day
         Int32 year = 1970; /// year, range [1970, 2106]
         Int32 month = 1; /// month of year, range [1, 12]
         Int32 day = 1; /// day of month, range [1, 31]
 
         Int32 week = 1; /// ISO week of year, range [1, 53]
         Int32 day_of_week = 1; /// day of week, range [1, 7], 1 represents Monday, 2 represents Tuesday...
+        bool week_date_format
+            = false; /// If true, date is composed of week year(reuse year), week of year(use week) and day of week(use day_of_week)
 
         Int32 day_of_year = 1; /// day of year, range [1, 366]
+        bool day_of_year_format = false; /// If true, date is composed of year(reuse year), day of year(use day_of_year)
 
         bool is_year_of_era = false; /// If true, year is calculated from era and year of era, the latter cannot be zero or negative.
-        bool has_year = false; /// Whether a calendar year was parsed (a century alone or a week-year does not count).
-        bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed into `year`.
-
-        Int32 week_year = 1970; /// ISO week-year (`%G`, `%g`, Joda `xxxx`), kept apart from `year`: they differ near January 1.
-        bool has_week_year = false;
-        bool week_year_starts_week_date = false; /// Whether a week-year alone means a week date (Joda `xxxx`) or a plain year (`%G`).
-
-        /// Which date fields were parsed. Setters only record them; the date is built from them in buildDateTime.
-        bool has_month = false;
-        bool has_day_of_month = false;
-        bool has_day_of_year = false;
-        bool has_week = false;
-        bool has_day_of_week = false;
+        bool has_year = false; /// Whether year was explicitly specified.
 
         /// If hour_starts_at_1 = true, is_hour_of_half_day = true, hour's range is [1, 12]
         /// If hour_starts_at_1 = true, is_hour_of_half_day = false, hour's range is [1, 24]
@@ -227,22 +204,13 @@ namespace
 
             week = 1;
             day_of_week = 1;
+            week_date_format = false;
 
             day_of_year = 1;
+            day_of_year_format = false;
 
             is_year_of_era = false;
             has_year = false;
-            has_century = false;
-
-            week_year = 1970;
-            has_week_year = false;
-            week_year_starts_week_date = false;
-
-            has_month = false;
-            has_day_of_month = false;
-            has_day_of_year = false;
-            has_week = false;
-            has_day_of_week = false;
 
             hour = 0;
             minute = 0;
@@ -276,12 +244,12 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for century must be in the range [0, 99]", century)
 
             year = 100 * century;
-            has_century = true;
+            has_year = true;
             return {};
         }
 
         [[nodiscard]]
-        VoidOrError setYear(Int32 year_, bool is_year_of_era_ = false)
+        VoidOrError setYear(Int32 year_, bool is_year_of_era_ = false, bool is_week_year = false)
         {
             if (!yearIsInValidRange(year_))
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for year must be in the range [{}, {}]", year_, min_year, max_year)
@@ -289,23 +257,16 @@ namespace
             year = year_;
             has_year = true;
             is_year_of_era = is_year_of_era_;
+            if (is_week_year)
+            {
+                week_date_format = true;
+                day_of_year_format = false;
+            }
             return {};
         }
 
         [[nodiscard]]
-        VoidOrError setWeekYear(Int32 week_year_, bool starts_week_date)
-        {
-            if (!yearIsInValidRange(week_year_))
-                RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for year must be in the range [{}, {}]", week_year_, min_year, max_year)
-
-            week_year = week_year_;
-            has_week_year = true;
-            week_year_starts_week_date = starts_week_date;
-            return {};
-        }
-
-        [[nodiscard]]
-        VoidOrError setYear2(Int32 year_, bool is_week_year = false)
+        VoidOrError setYear2(Int32 year_)
         {
             if (year_ >= 70 && year_ < 100)
                 year_ += 1900;
@@ -314,14 +275,7 @@ namespace
             else
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for year2 must be in the range [0, 99]", year_)
 
-            if (is_week_year)
-            {
-                RETURN_ERROR_IF_FAILED(setWeekYear(year_, /* starts_week_date = */ false))
-            }
-            else
-            {
-                RETURN_ERROR_IF_FAILED(setYear(year_))
-            }
+            RETURN_ERROR_IF_FAILED(setYear(year_, false, false))
             return {};
         }
 
@@ -332,7 +286,13 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for month of year must be in the range [1, 12]", month_)
 
             month = month_;
-            has_month = true;
+            week_date_format = false;
+            day_of_year_format = false;
+            if (!has_year)
+            {
+                has_year = true;
+                year = 2000;
+            }
             return {};
         }
 
@@ -343,7 +303,13 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for week of week year must be in the range [1, 53]", week_)
 
             week = week_;
-            has_week = true;
+            week_date_format = true;
+            day_of_year_format = false;
+            if (!has_year)
+            {
+                has_year = true;
+                year = 2000;
+            }
             return {};
         }
 
@@ -354,7 +320,13 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for day of year must be in the range [1, 366]", day_of_year_)
 
             day_of_year = day_of_year_;
-            has_day_of_year = true;
+            day_of_year_format = true;
+            week_date_format = false;
+            if (!has_year)
+            {
+                has_year = true;
+                year = 2000;
+            }
             return {};
         }
 
@@ -365,7 +337,13 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for day of month must be in the range [1, 31]", day_of_month)
 
             day = day_of_month;
-            has_day_of_month = true;
+            week_date_format = false;
+            day_of_year_format = false;
+            if (!has_year)
+            {
+                has_year = true;
+                year = 2000;
+            }
             return {};
         }
 
@@ -376,7 +354,13 @@ namespace
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for day of week must be in the range [1, 7]", day_of_week_)
 
             day_of_week = day_of_week_;
-            has_day_of_week = true;
+            week_date_format = true;
+            day_of_year_format = false;
+            if (!has_year)
+            {
+                has_year = true;
+                year = 2000;
+            }
             return {};
         }
 
@@ -481,7 +465,7 @@ namespace
         }
 
         /// For debug
-        [[nodiscard]] [[maybe_unused]] String toString() const
+        [[maybe_unused]] String toString() const
         {
             String res;
             res += "year:" + std::to_string(year);
@@ -540,15 +524,6 @@ namespace
             if (!yearIsInValidRange(week_year_))
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Invalid week year {}", week_year_)
 
-            if (week_of_year_ == 53)
-            {
-                Int32 days_since_epoch_of_jan_first = 0;
-                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch_of_jan_first, (daysSinceEpochFromDate(week_year_, 1, 1)))
-                Int32 first_day_of_week_year = extractISODayOfTheWeek(days_since_epoch_of_jan_first);
-                if (first_day_of_week_year != 4 && !(isLeapYear(week_year_) && first_day_of_week_year == 3))
-                    RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Invalid week 53 for ISO week year {}", week_year_)
-            }
-
             Int32 days_since_epoch_of_jan_fourth = 0;
             ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch_of_jan_fourth, (daysSinceEpochFromDate(week_year_, 1, 4)))
             Int32 first_day_of_week_year = extractISODayOfTheWeek(days_since_epoch_of_jan_fourth);
@@ -584,62 +559,7 @@ namespace
             return res;
         }
 
-        enum class DateMode : uint8_t
-        {
-            Calendar, /// year, month, day of month
-            DayOfYear, /// year, day of year
-            WeekDate, /// ISO week-year, week, day of week
-        };
-
-        /// Decides how the date is built from the parsed fields, independent of the order of the specifiers.
-        /// The most specific fields win: a month or day of month, then a day of year, then a week or day of week.
-        /// Fields of the other forms are ignored. A week-year alone gives a week date only for Joda `xxxx`.
         [[nodiscard]]
-        DateMode dateMode() const
-        {
-            if (has_month || has_day_of_month)
-                return DateMode::Calendar;
-            if (has_day_of_year)
-                return DateMode::DayOfYear;
-            if (has_week || has_day_of_week || (has_week_year && week_year_starts_week_date))
-                return DateMode::WeekDate;
-            return DateMode::Calendar;
-        }
-
-        /// The year used when the format has none: 2000 if any date field was parsed, otherwise 1970.
-        [[nodiscard]]
-        Int32 defaultYear() const
-        {
-            const bool has_date_field = has_month || has_day_of_month || has_day_of_year || has_week || has_day_of_week;
-            return has_date_field ? 2000 : 1970;
-        }
-
-        /// The year of a calendar date or a day of the year: the parsed year, else the week-year, else the century.
-        [[nodiscard]]
-        Int32 calendarYear() const
-        {
-            if (has_year)
-                return year;
-            if (has_week_year)
-                return week_year;
-            if (has_century)
-                return year;
-            return defaultYear();
-        }
-
-        /// The year of an ISO week date: the week-year, else the parsed year or century.
-        [[nodiscard]]
-        Int32 isoWeekYear() const
-        {
-            if (has_week_year)
-                return week_year;
-            if (has_year || has_century)
-                return year;
-            return defaultYear();
-        }
-
-        [[nodiscard]]
-        NO_SANITIZE_UNSIGNED_OVERFLOW
         Int64OrError buildDateTime(const DateLUTImpl & time_zone)
         {
             /// The hour of a half-day clock is stored in [0, 11], and PM adds 12 hours to it. They are added to a copy: for a
@@ -648,21 +568,13 @@ namespace
             const Int32 hour_of_day = is_hour_of_half_day && !is_am ? hour + 12 : hour;
 
             // Convert the parsed date/time into a timestamp.
-            const DateMode mode = dateMode();
-            const Int32 calendar_year = calendarYear();
             Int32 days_since_epoch = 0;
-            switch (mode)
-            {
-                case DateMode::WeekDate:
-                    ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromWeekDate(isoWeekYear(), week, day_of_week))
-                    break;
-                case DateMode::DayOfYear:
-                    ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDayOfYear(calendar_year, day_of_year))
-                    break;
-                case DateMode::Calendar:
-                    ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDate(calendar_year, month, day))
-                    break;
-            }
+            if (week_date_format)
+                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromWeekDate(year, week, day_of_week))
+            else if (day_of_year_format)
+                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDayOfYear(year, day_of_year))
+            else
+                ASSIGN_RESULT_OR_RETURN_ERROR(days_since_epoch, daysSinceEpochFromDate(year, month, day))
 
             Int64 seconds_since_epoch = days_since_epoch * 86400UZ + hour_of_day * 3600UZ + minute * 60UZ + second;
 
@@ -671,11 +583,11 @@ namespace
             {
                 /// Convert the local time as `toDateTime` does. The offset at `seconds_since_epoch`, which is the local
                 /// time read as UTC, can be the one from the other side of a daylight saving time change.
-                auto local_year = static_cast<Int16>(calendar_year);
+                auto local_year = static_cast<Int16>(year);
                 auto local_month = static_cast<UInt8>(month);
                 auto local_day = static_cast<UInt8>(day);
                 /// For a week date or a day of the year, take the calendar date from the day number.
-                if (mode != DateMode::Calendar)
+                if (week_date_format || day_of_year_format)
                 {
                     const auto values = time_zone.getValues(ExtendedDayNum(days_since_epoch));
                     local_year = values.year;
@@ -721,55 +633,26 @@ namespace
         {
         }
 
-        [[nodiscard]] String getName() const override { return name; }
+        String getName() const override { return name; }
 
-        [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+        bool useDefaultImplementationForConstants() const override { return true; }
         /// A `LowCardinality` dictionary always holds the type's default value at index 0, even when no
         /// row references it, so the throwing variant must not be executed on the whole dictionary -
         /// the empty string is not a date and it would fail on entirely valid data.
-        [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return error_handling != ErrorHandling::Exception; }
-        [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-        [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
-        [[nodiscard]] bool isVariadic() const override { return true; }
-        [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+        bool canBeExecutedOnDefaultArguments() const override { return error_handling != ErrorHandling::Exception; }
+        bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+        ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
+        bool isVariadic() const override { return true; }
+        size_t getNumberOfArguments() const override { return 0; }
 
-        /// Documentation-only — the override below is authoritative (it computes
-        /// the DateTime64 scale from the number of `S` placeholders in the
-        /// format string, and attaches the timezone from the optional third arg).
-        [[nodiscard]] String getSignatureString() const override
-        {
-            String result;
-            if constexpr (return_type == ReturnType::DateTime)
-                result = "DateTime";
-            else
-                result = "DateTime64";
-            if constexpr (error_handling == ErrorHandling::Null)
-                result = "Nullable(" + result + ")";
-            return "(String, [const String], [const String]) -> " + result;
-        }
-
-        /// There is no types-only answer: the result type depends on the *values* of the optional
-        /// arguments — the timezone comes from the third argument and, for the `DateTime64`
-        /// non-MySQL syntax, the scale is the number of `S` placeholders in the format string.
-        /// Decline this entry point instead of letting the documentation-only signature above
-        /// answer with a timezone-less `DateTime`/scale-0 `DateTime64`.
-        [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override
-        {
-            throw Exception(
-                ErrorCodes::NOT_IMPLEMENTED,
-                "getReturnType is not implemented for {}: the result type can only be derived "
-                "when the values of the format and timezone arguments are known",
-                getName());
-        }
-
-        [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+        DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
         {
             FunctionArgumentDescriptors mandatory_args{
                 {"time", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}
             };
             FunctionArgumentDescriptors optional_args{
-                {"format", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
-                {"timezone", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"}
+                {"format", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
+                {"timezone", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"}
             };
             validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
@@ -777,13 +660,13 @@ namespace
             DataTypePtr data_type;
             if constexpr (return_type == ReturnType::DateTime)
             {
-                data_type = make_intrusive<DataTypeDateTime>(time_zone_name);
+                data_type = std::make_shared<DataTypeDateTime>(time_zone_name);
             }
             else
             {
                 if constexpr (parse_syntax == ParseSyntax::MySQL)
                 {
-                    data_type = make_intrusive<DataTypeDateTime64>(6, time_zone_name);
+                    data_type = std::make_shared<DataTypeDateTime64>(6, time_zone_name);
                 }
                 else
                 {
@@ -804,16 +687,16 @@ namespace
                         if (s_count > 0)
                             break;
                     }
-                    data_type = make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(s_count), time_zone_name);
+                    data_type = std::make_shared<DataTypeDateTime64>(s_count, time_zone_name);
                 }
             }
 
             if (error_handling == ErrorHandling::Null)
-                return make_intrusive<DataTypeNullable>(data_type);
+                return std::make_shared<DataTypeNullable>(data_type);
             return data_type;
         }
 
-        [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+        ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
         {
             DataTypePtr result_type_without_nullable;
             if constexpr (error_handling == ErrorHandling::Null)
@@ -926,13 +809,7 @@ namespace
                     if (result = datetime.buildDateTime(time_zone); result.has_value())
                     {
                         if constexpr (return_type == ReturnType::DateTime)
-                        {
-                            if (*result > std::numeric_limits<UInt32>::max()) [[unlikely]]
-                                result = std::unexpected(ErrorCodeAndMessage(
-                                    ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Seconds since epoch exceeds the maximum DateTime value"));
-                            else
-                                res_data[i] = static_cast<UInt32>(*result);
-                        }
+                            res_data[i] = static_cast<UInt32>(*result);
                         else
                             res_data[i] = static_cast<Int64>(*result) * multiplier + datetime.microsecond;
                     }
@@ -991,10 +868,10 @@ namespace
             explicit Instruction(const String & literal_) : literal(literal_), fragment("LITERAL") { }
             explicit Instruction(String && literal_) : literal(std::move(literal_)), fragment("LITERAL") { }
 
-            [[nodiscard]] const String & getFragment() const { return fragment; }
+            const String & getFragment() const { return fragment; }
 
             /// For debug
-            [[nodiscard]] [[maybe_unused]] String toString() const
+            [[maybe_unused]] String toString() const
             {
                 if (func)
                     return "func:" + func_name + ",fragment:" + fragment;
@@ -1035,20 +912,6 @@ namespace
                 return cur;
             }
 
-            [[nodiscard]]
-            static PosOrError readDayOfMonthNumber(Pos cur, Pos end, const String & fragment, Int32 & day_of_month)
-            {
-                RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "two digits are expected for day of month", fragment))
-                if (cur[0] < '0' || cur[0] > '9' || cur[1] < '0' || cur[1] > '9') [[unlikely]]
-                    RETURN_ERROR(
-                        ErrorCodes::CANNOT_PARSE_DATETIME,
-                        "Unable to parse fragment {} from {} because two digits are expected for day of month",
-                        fragment,
-                        std::string_view(cur, end - cur))
-
-                return readNumber2<Int32, NeedCheckSpace::No>(cur, end, fragment, day_of_month);
-            }
-
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
             static PosOrError readNumber3(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
@@ -1083,7 +946,7 @@ namespace
             }
 
             [[nodiscard]]
-            static VoidOrError checkSpace(Pos cur, Pos end, size_t len, std::string_view msg, const String & fragment)
+            static VoidOrError checkSpace(Pos cur, Pos end, size_t len, const String & msg, const String & fragment)
             {
                 if (cur > end || cur + len > end) [[unlikely]]
                     RETURN_ERROR(
@@ -1141,8 +1004,8 @@ namespace
 
                 String text(cur, 3);
                 boost::to_lower(text);
-                auto it = dayOfWeekMap().find(text);
-                if (it == dayOfWeekMap().end())
+                auto it = dayOfWeekMap.find(text);
+                if (it == dayOfWeekMap.end())
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because of unknown day of week short text {} ",
@@ -1161,8 +1024,8 @@ namespace
 
                 String text(cur, 3);
                 boost::to_lower(text);
-                auto it = monthMap().find(text);
-                if (it == monthMap().end())
+                auto it = monthMap.find(text);
+                if (it == monthMap.end())
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because of unknown month of year short text {}",
@@ -1181,8 +1044,8 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "mysqlMonthOfYearTextLong requires size >= 3", fragment))
                 String text1(cur, 3);
                 boost::to_lower(text1);
-                auto it = monthMap().find(text1);
-                if (it == monthMap().end())
+                auto it = monthMap.find(text1);
+                if (it == monthMap.end())
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse first part of fragment {} from {} because of unknown month of year text: {}",
@@ -1190,13 +1053,7 @@ namespace
                 cur += 3;
 
                 size_t expected_remaining_size = it->second.first.size();
-                if (cur > end || cur + expected_remaining_size > end) [[unlikely]]
-                    RETURN_ERROR(
-                        ErrorCodes::CANNOT_PARSE_DATETIME,
-                        "Unable to parse fragment {} from {} because mysqlMonthOfYearTextLong requires the second parg size >= {}",
-                        fragment,
-                        std::string_view(cur, end - cur),
-                        expected_remaining_size)
+                RETURN_ERROR_IF_FAILED(checkSpace(cur, end, expected_remaining_size, "mysqlMonthOfYearTextLong requires the second parg size >= " + std::to_string(expected_remaining_size), fragment))
                 String text2(cur, expected_remaining_size);
                 boost::to_lower(text2);
                 if (text2 != it->second.first)
@@ -1243,7 +1100,7 @@ namespace
             static PosOrError mysqlDayOfMonth(Pos cur, Pos end, const String & fragment, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 Int32 day_of_month = 0;
-                ASSIGN_RESULT_OR_RETURN_ERROR(cur, readDayOfMonthNumber(cur, end, fragment, day_of_month))
+                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber2<Int32, NeedCheckSpace::Yes>(cur, end, fragment, day_of_month)))
                 RETURN_ERROR_IF_FAILED(parsed_value.setDayOfMonth(day_of_month))
                 return cur;
             }
@@ -1259,7 +1116,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(parsed_value.setMonth(month))
 
                 Int32 day = 0;
-                ASSIGN_RESULT_OR_RETURN_ERROR(cur, readDayOfMonthNumber(cur, end, fragment, day))
+                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber2<Int32, NeedCheckSpace::No>(cur, end, fragment, day)))
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (assertChar<NeedCheckSpace::No>(cur, end, '/', fragment)))
                 RETURN_ERROR_IF_FAILED(parsed_value.setDayOfMonth(day))
 
@@ -1311,7 +1168,7 @@ namespace
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (assertChar<NeedCheckSpace::No>(cur, end, '-', fragment)))
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber2<Int32, NeedCheckSpace::No>(cur, end, fragment, month)))
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (assertChar<NeedCheckSpace::No>(cur, end, '-', fragment)))
-                ASSIGN_RESULT_OR_RETURN_ERROR(cur, readDayOfMonthNumber(cur, end, fragment, day))
+                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber2<Int32, NeedCheckSpace::No>(cur, end, fragment, day)))
 
                 RETURN_ERROR_IF_FAILED(parsed_value.setYear(year))
                 RETURN_ERROR_IF_FAILED(parsed_value.setMonth(month))
@@ -1324,7 +1181,7 @@ namespace
             {
                 Int32 year2 = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber2<Int32, NeedCheckSpace::Yes>(cur, end, fragment, year2)))
-                RETURN_ERROR_IF_FAILED(parsed_value.setYear2(year2, /* is_week_year = */ true))
+                RETURN_ERROR_IF_FAILED(parsed_value.setYear2(year2))
                 return cur;
             }
 
@@ -1333,7 +1190,7 @@ namespace
             {
                 Int32 year = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber4<Int32, NeedCheckSpace::Yes>(cur, end, fragment, year)))
-                RETURN_ERROR_IF_FAILED(parsed_value.setWeekYear(year, /* starts_week_date = */ false))
+                RETURN_ERROR_IF_FAILED(parsed_value.setYear(year))
                 return cur;
             }
 
@@ -1384,8 +1241,8 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 6, "mysqlDayOfWeekTextLong requires size >= 6", fragment))
                 String text1(cur, 3);
                 boost::to_lower(text1);
-                auto it = dayOfWeekMap().find(text1);
-                if (it == dayOfWeekMap().end())
+                auto it = dayOfWeekMap.find(text1);
+                if (it == dayOfWeekMap.end())
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse first part of fragment {} from {} because of unknown day of week text: {}",
@@ -1395,13 +1252,7 @@ namespace
                 cur += 3;
 
                 size_t expected_remaining_size = it->second.first.size();
-                if (cur > end || cur + expected_remaining_size > end) [[unlikely]]
-                    RETURN_ERROR(
-                        ErrorCodes::CANNOT_PARSE_DATETIME,
-                        "Unable to parse fragment {} from {} because mysqlDayOfWeekTextLong requires the second parg size >= {}",
-                        fragment,
-                        std::string_view(cur, end - cur),
-                        expected_remaining_size)
+                RETURN_ERROR_IF_FAILED(checkSpace(cur, end, expected_remaining_size, "mysqlDayOfWeekTextLong requires the second parg size >= " + std::to_string(expected_remaining_size), fragment))
                 String text2(cur, expected_remaining_size);
                 boost::to_lower(text2);
                 if (text2 != it->second.first)
@@ -1759,7 +1610,7 @@ namespace
                 Int32 week_year = 0;
                 size_t max_digits = repetitions > 2 ? std::max<size_t>(repetitions, 4) : repetitions;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, true, true, true, repetitions, max_digits, fragment, week_year)))
-                RETURN_ERROR_IF_FAILED(parsed_value.setWeekYear(week_year, /* starts_week_date = */ true))
+                RETURN_ERROR_IF_FAILED(parsed_value.setYear(week_year, false, true))
                 return cur;
             }
 
@@ -1788,8 +1639,8 @@ namespace
 
                 String text1(cur, 3);
                 boost::to_lower(text1);
-                auto it = dayOfWeekMap().find(text1);
-                if (it == dayOfWeekMap().end())
+                auto it = dayOfWeekMap.find(text1);
+                if (it == dayOfWeekMap.end())
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because of unknown day of week text: {}",
@@ -1847,8 +1698,8 @@ namespace
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "jodaMonthOfYearText requires size >= 3", fragment))
                 String text1(cur, 3);
                 boost::to_lower(text1);
-                auto it = monthMap().find(text1);
-                if (it == monthMap().end())
+                auto it = monthMap.find(text1);
+                if (it == monthMap.end())
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because of unknown month of year text: {}",
@@ -1953,10 +1804,7 @@ namespace
             static PosOrError jodaMicrosecondOfSecond(size_t repetitions, Pos cur, Pos end, const String & fragment, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 Int32 microsecond = 0;
-                /// 'S' is the fractional second with exactly `repetitions` digits of scale: the value is
-                /// a fraction, not a padded integer, so reading the two-digit minimum the other fields
-                /// use swallows the next character and overflows into the seconds (issue #104716).
-                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, repetitions, fragment, microsecond)))
+                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, std::max(repetitions, 2uz), fragment, microsecond)))
                 RETURN_ERROR_IF_FAILED(parsed_value.setMicrosecond(microsecond))
                 return cur;
             }
@@ -2027,7 +1875,7 @@ namespace
         };
         /// NOLINTEND(readability-else-after-return)
 
-        [[nodiscard]] VectorWithMemoryTracking<Instruction> parseFormat(const String & format) const
+        VectorWithMemoryTracking<Instruction> parseFormat(const String & format) const
         {
             static_assert(
                 parse_syntax == ParseSyntax::MySQL || parse_syntax == ParseSyntax::Joda,
@@ -2039,7 +1887,7 @@ namespace
                 return parseJodaFormat(format);
         }
 
-        [[nodiscard]] VectorWithMemoryTracking<Instruction> parseMysqlFormat(const String & format) const
+        VectorWithMemoryTracking<Instruction> parseMysqlFormat(const String & format) const
         {
 #define ACTION_ARGS(func) &(func), #func, std::string_view(pos - 1, 2)
 
@@ -2146,7 +1994,7 @@ namespace
                             instructions.emplace_back(ACTION_ARGS(Instruction::mysqlISO8601Week));
                             break;
 
-                        // Weekday as an integer number with Sunday as 0 (0-6)  4
+                        // Weekday as a integer number with Sunday as 0 (0-6)  4
                         case 'w':
                             instructions.emplace_back(ACTION_ARGS(Instruction::mysqlDayOfWeek0To6));
                             break;
@@ -2303,7 +2151,7 @@ namespace
 #undef ACTION_ARGS
         }
 
-        [[nodiscard]] VectorWithMemoryTracking<Instruction> parseJodaFormat(const String & format) const
+        VectorWithMemoryTracking<Instruction> parseJodaFormat(const String & format) const
         {
 #define ACTION_ARGS_WITH_BIND(func, arg) std::bind_front(&(func), (arg)), #func, std::string_view(cur_token, repetitions)
 
@@ -2432,7 +2280,7 @@ namespace
         }
 
 
-        [[nodiscard]] String getFormat(const ColumnsWithTypeAndName & arguments) const
+        String getFormat(const ColumnsWithTypeAndName & arguments) const
         {
             if (arguments.size() == 1)
             {
@@ -2458,7 +2306,7 @@ namespace
             }
         }
 
-        [[nodiscard]] const DateLUTImpl & getTimeZone(const ColumnsWithTypeAndName & arguments) const
+        const DateLUTImpl & getTimeZone(const ColumnsWithTypeAndName & arguments) const
         {
             if (arguments.size() < 3)
                 return DateLUT::instance();

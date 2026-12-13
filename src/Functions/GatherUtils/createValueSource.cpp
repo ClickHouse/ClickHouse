@@ -3,8 +3,6 @@
 #include <Functions/GatherUtils/Sources.h>
 #include <base/TypeLists.h>
 
-#include <optional>
-
 namespace DB::GatherUtils
 {
 /// Creates IValueSource from Column
@@ -18,7 +16,7 @@ struct ValueSourceCreator;
 template <typename Type, typename... Types>
 struct ValueSourceCreator<Type, Types...>
 {
-    static std::unique_ptr<IValueSource> create(const IColumn & col, std::optional<NullMapView> null_map, bool is_const, size_t total_rows)
+    static std::unique_ptr<IValueSource> create(const IColumn & col, const NullMap * null_map, bool is_const, size_t total_rows)
     {
         using ColVecType = ColumnVectorOrDecimal<Type>;
 
@@ -42,7 +40,7 @@ struct ValueSourceCreator<Type, Types...>
 template <>
 struct ValueSourceCreator<>
 {
-    static std::unique_ptr<IValueSource> create(const IColumn & col, std::optional<NullMapView> null_map, bool is_const, size_t total_rows)
+    static std::unique_ptr<IValueSource> create(const IColumn & col, const NullMap * null_map, bool is_const, size_t total_rows)
     {
         if (null_map)
         {
@@ -63,9 +61,9 @@ std::unique_ptr<IValueSource> createValueSource(const IColumn & col, bool is_con
     using Creator = TypeListChangeRoot<ValueSourceCreator, TypeListNumberWithUUID>;
     if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(&col))
     {
-        return Creator::create(column_nullable->getNestedColumn(), column_nullable->getNullMapData(), is_const, total_rows);
+        return Creator::create(column_nullable->getNestedColumn(), &column_nullable->getNullMapData(), is_const, total_rows);
     }
-    return Creator::create(col, std::nullopt, is_const, total_rows);
+    return Creator::create(col, nullptr, is_const, total_rows);
 }
 
 }

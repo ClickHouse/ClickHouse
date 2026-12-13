@@ -47,8 +47,6 @@
         </s3_conn_db>
         <cache_collection>
             <max_size>1Mi</max_size>
-            <max_file_segment_size>256Ki</max_file_segment_size>
-            <boundary_alignment>256Ki</boundary_alignment>
             <path>collection</path>
         </cache_collection>
         <url_override1>
@@ -131,7 +129,7 @@
             <nats_username overridable="false">operator</nats_username>
             <nats_password overridable="false">secret</nats_password>
         </nats_config_locked_basic_credentials>
-        <!-- The properties of librdkafka that refer to the filesystem of the server are accepted only from a collection
+        <!-- librdkafka properties that refer to the filesystem of the server are accepted only from a collection
              defined here, see 05816_kafka_server_local_file_properties. Nothing listens on the port, and
              the connection does not use TLS, thus the file is not opened. -->
         <kafka_config_file_paths>
