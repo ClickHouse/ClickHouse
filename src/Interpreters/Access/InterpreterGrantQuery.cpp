@@ -13,6 +13,8 @@
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <boost/range/algorithm/copy.hpp>
 #include <boost/range/algorithm/set_algorithm.hpp>
@@ -457,6 +459,27 @@ namespace
         return nullptr;
     }
 
+    const GrantedRoles * tryGetGrantedRoles(const IAccessEntity & entity)
+    {
+        if (const auto * user = typeid_cast<const User *>(&entity))
+            return &user->granted_roles;
+        if (const auto * role = typeid_cast<const Role *>(&entity))
+            return &role->granted_roles;
+        return nullptr;
+    }
+
+    [[noreturn]] void throwRenameColumnIsCombinedWithRestrictedSelect(
+        const IAccessEntity & grantee, const std::pair<String, String> & table, bool with_granted_roles)
+    {
+        throw Exception(ErrorCodes::INVALID_GRANT,
+            "{} would have the privilege ALTER RENAME COLUMN on a column of table {}.{} that it has no SELECT on, "
+            "while it has SELECT on other columns of this table{}. Renaming the columns would let it read "
+            "the columns that it must not read. Revoke ALTER RENAME COLUMN on this table first, "
+            "or grant SELECT on the whole table",
+            grantee.formatTypeWithName(), backQuoteIfNeed(table.first), backQuoteIfNeed(table.second),
+            with_granted_roles ? " (with the roles that are granted to it)" : "");
+    }
+
     /// `ALTER RENAME COLUMN` on a table and `SELECT` on a part of its columns do not go together: the first one makes
     /// the restriction of the second one void. A query that brings a grantee to this state is refused,
     /// in whichever order the two are granted, and also when `SELECT` on a column is revoked from a grantee who
@@ -474,16 +497,107 @@ namespace
 
         auto old_tables = getTablesWithRenameOfUnreadableColumn(*old_access);
         for (const auto & table : new_tables)
+            if (!old_tables.contains(table))
+                throwRenameColumnIsCombinedWithRestrictedSelect(new_grantee, table, /*with_granted_roles=*/ false);
+    }
+
+    /// The entities as the query is going to leave them.
+    using UpdatedEntities = UnorderedMapWithMemoryTracking<UUID, AccessEntityPtr>;
+
+    /// Calls `func` for the entity and for the roles that are granted to it, directly or through other roles.
+    /// With `updated`, the entities are taken as the query is going to leave them. Stops when `func` returns true.
+    template <typename Func>
+    void forEachEntityWithGrantedRoles(const AccessControl & access_control, const UUID & id, const UpdatedEntities * updated, Func && func)
+    {
+        SetWithMemoryTracking<UUID> visited;
+        VectorWithMemoryTracking<UUID> to_visit{id};
+        while (!to_visit.empty())
         {
-            if (old_tables.contains(table))
+            UUID current_id = to_visit.back();
+            to_visit.pop_back();
+            if (!visited.insert(current_id).second)
                 continue;
 
-            throw Exception(ErrorCodes::INVALID_GRANT,
-                "{} would have the privilege ALTER RENAME COLUMN on a column of table {}.{} that it has no SELECT on, "
-                "while it has SELECT on other columns of this table. Renaming the columns would let it read "
-                "the columns that it must not read. Revoke ALTER RENAME COLUMN on this table first, "
-                "or grant SELECT on the whole table",
-                new_grantee.formatTypeWithName(), backQuoteIfNeed(table.first), backQuoteIfNeed(table.second));
+            AccessEntityPtr entity;
+            if (updated)
+                if (auto it = updated->find(current_id); it != updated->end())
+                    entity = it->second;
+            if (!entity)
+                entity = access_control.tryRead(current_id);
+            if (!entity)
+                continue;
+
+            if (func(current_id, *entity))
+                return;
+
+            if (const auto * granted_roles = tryGetGrantedRoles(*entity))
+                to_visit.insert(to_visit.end(), granted_roles->getGranted().begin(), granted_roles->getGranted().end());
+        }
+    }
+
+    /// The rights that the entity can use: its own ones, and the ones of the roles that are granted to it.
+    AccessRights getAccessRightsWithGrantedRoles(const AccessControl & access_control, const UUID & id, const UpdatedEntities * updated)
+    {
+        AccessRights res;
+        forEachEntityWithGrantedRoles(access_control, id, updated, [&](const UUID &, const IAccessEntity & entity)
+        {
+            if (const auto * access = tryGetAccessRights(entity))
+                res.makeUnion(*access);
+            return false;
+        });
+        return res;
+    }
+
+    /// The same rule for the rights that an entity gets together with its roles: the query can grant or revoke a role,
+    /// or change the rights of a role that somebody has. `check_holders_of_updated_roles` tells to look also at the users
+    /// and the roles that have a role that the query updates.
+    void checkRenameColumnIsNotCombinedWithRestrictedSelectThroughRoles(
+        const AccessControl & access_control, const UpdatedEntities & updated, bool check_holders_of_updated_roles)
+    {
+        VectorWithMemoryTracking<UUID> ids;
+        for (const auto & [id, _] : updated)
+            ids.push_back(id);
+
+        bool some_role_is_updated = std::ranges::any_of(updated, [](const auto & id_and_entity) { return id_and_entity.second->isTypeOf(AccessEntityType::ROLE); });
+        if (check_holders_of_updated_roles && some_role_is_updated)
+        {
+            for (auto type : {AccessEntityType::USER, AccessEntityType::ROLE})
+            {
+                for (const auto & id : access_control.findAll(type))
+                {
+                    if (updated.contains(id))
+                        continue;
+
+                    bool has_updated_role = false;
+                    forEachEntityWithGrantedRoles(access_control, id, &updated, [&](const UUID & current_id, const IAccessEntity &)
+                    {
+                        has_updated_role = updated.contains(current_id);
+                        return has_updated_role;
+                    });
+
+                    if (has_updated_role)
+                        ids.push_back(id);
+                }
+            }
+        }
+
+        for (const auto & id : ids)
+        {
+            auto new_tables = getTablesWithRenameOfUnreadableColumn(getAccessRightsWithGrantedRoles(access_control, id, &updated));
+            if (new_tables.empty())
+                continue;
+
+            auto old_tables = getTablesWithRenameOfUnreadableColumn(getAccessRightsWithGrantedRoles(access_control, id, nullptr));
+            for (const auto & table : new_tables)
+            {
+                if (old_tables.contains(table))
+                    continue;
+
+                auto it = updated.find(id);
+                auto entity = it != updated.end() ? it->second : access_control.tryRead(id);
+                if (entity)
+                    throwRenameColumnIsCombinedWithRestrictedSelect(*entity, table, /*with_granted_roles=*/ true);
+            }
         }
     }
 
@@ -626,9 +740,24 @@ BlockIO InterpreterGrantQuery::execute()
     };
 
     /// Check all the grantees before any of them is updated, so that a query that is refused changes nothing.
+    UpdatedEntities updated_grantees;
     for (const auto & grantee_id : grantees)
         if (auto grantee = access_control.tryRead(grantee_id))
-            update_func(grantee, grantee_id);
+            updated_grantees.emplace(grantee_id, update_func(grantee, grantee_id));
+
+    /// The users and the roles that have an updated role get other rights too. It can bring them to the refused state
+    /// only if the role gets `ALTER RENAME COLUMN`, gets `SELECT` on a list of columns, loses `SELECT`, or gets
+    /// or loses a role. Other queries, like `GRANT SELECT ON db.* TO role`, do not need to look at all the users.
+    bool may_restrict_holders_of_updated_roles = query.current_grants || query.replace_access || query.replace_granted_roles
+        || !roles_to_grant.empty() || !roles_to_revoke.empty()
+        || std::ranges::any_of(elements_to_grant, [](const auto & element)
+            {
+                return element.access_flags.contains(AccessType::ALTER_RENAME_COLUMN)
+                    || (element.access_flags.contains(AccessType::SELECT) && !element.anyColumn());
+            })
+        || std::ranges::any_of(elements_to_revoke, [](const auto & element) { return element.access_flags.contains(AccessType::SELECT); });
+
+    checkRenameColumnIsNotCombinedWithRestrictedSelectThroughRoles(access_control, updated_grantees, may_restrict_holders_of_updated_roles);
 
     access_control.update(grantees, update_func);
 
