@@ -40,9 +40,13 @@ S3 または Azure 上のIcebergテーブルをパス指定で読み取る際、
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Iceberg テーブルプロパティ `commit.manifest.min-count-to-merge` のドキュメント記載のデフォルト値 (100) に合わせました。https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/ を参照してください。"}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "Iceberg テーブルのマニフェストコンパクションを制御するための新しい設定。"}]}]} />
 
-OPTIMIZE TABLE ... MANIFEST によるマニフェストのみの コンパクション をトリガーするために必要な、最小のマニフェストファイル数です。
+`OPTIMIZE TABLE ... MANIFEST` によるマニフェストのみの コンパクション をトリガーするために必要な、最小のマニフェストファイル数です。
 現在のマニフェストファイル数がこのしきい値以下の場合、コンパクション はスキップされます。
-allow&#95;experimental&#95;iceberg&#95;compaction を有効にする必要があります。
+`OPTIMIZE TABLE ... MANIFEST` を使用するには、`allow_experimental_iceberg_compaction` を有効にする必要があります。
+
+Iceberg テーブルへの `INSERT` では、新しいスナップショット内の小さなデータマニフェストファイルの数がこのしきい値を超える場合、現在のスナップショットのそれらのファイルを同じコミット内でマージします。ただし、
+[iceberg&#95;insert&#95;merge&#95;manifests](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests) が無効化されている場合はマージされません。`INSERT` については、Iceberg テーブルプロパティ
+`commit.manifest.min-count-to-merge` がこの設定より優先されます。
 
 デフォルト値は、Iceberg テーブルプロパティ `commit.manifest.min-count-to-merge` のドキュメント記載のデフォルト値 (100) に準じています。
 https://iceberg.apache.org/docs/1.5.2/configuration/ を参照してください。
