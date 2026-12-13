@@ -1308,3 +1308,47 @@ def test_avro_schema_registry_output_userinfo_with_forbidden_authorization():
     )
     with forbidden_authorization():
         assert_authorization_forbidden(node1.http_query_and_get_error(query))
+
+
+@pytest.mark.parametrize(
+    "table_name, create",
+    [
+        pytest.param(
+            "s3_headers_engine",
+            "CREATE TABLE {table_name} (x UInt64) "
+            "ENGINE = S3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', headers('Authorization'='Bearer probe'))",
+            id="engine",
+        ),
+        # Without a structure argument the table is a proxy that keeps the storage it built on first use.
+        pytest.param(
+            "s3_headers_table_function",
+            "CREATE TABLE {table_name} AS s3("
+            "'http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', headers('Authorization'='Bearer probe'))",
+            id="table_function",
+        ),
+    ],
+)
+def test_stored_s3_table_headers_with_forbidden_authorization(table_name, create):
+    # A stored table keeps its headers in its S3 client, which checks them against the current configuration per request.
+    def assert_forbidden(error):
+        assert 'HTTP header "authorization" is forbidden' in error, error
+        assert "Bearer probe" not in server_part_of_error(error), error
+
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(create.format(table_name=table_name))
+    try:
+        reset_index_page_server_stats()
+        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+        assert authorization_requests() > 0
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            assert_forbidden(node1.query_and_get_error(f"SELECT * FROM {table_name}"))
+            assert_forbidden(node1.query_and_get_error(f"INSERT INTO {table_name} VALUES (1)"))
+            assert authorization_requests() == 0
+            # A header that is not forbidden is still sent.
+            assert node1.query(
+                "SELECT * FROM s3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', headers('X-Allowed'='1')) ORDER BY ALL"
+            ) == "1\n2\n"
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
