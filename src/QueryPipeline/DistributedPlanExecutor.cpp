@@ -988,7 +988,9 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto pipeline_settings = BuildQueryPipelineSettings(context);
     pipeline_settings.temporary_file_lookup = temporary_files;
     pipeline_settings.parameter_lookup = std::make_shared<TaskParameters>(task.parameters);
-    pipeline_settings.distributed_plan_formats = getDistributedPlanFormats(getTaskFormatsVersion(task_description));
+    const UInt64 formats_version = getTaskFormatsVersion(task_description);
+    LOG_DEBUG(logger, "Task '{}' reads and writes the exchanged data in formats version {}", task.task_id, formats_version);
+    pipeline_settings.distributed_plan_formats = getDistributedPlanFormats(formats_version);
     pipeline_settings.exchange_lookup = createExchangeLookup(
         distributed_query_id,
         task_description.exchanges,
@@ -1337,6 +1339,8 @@ protected:
         DistributedQueryTaskDescription task_description;
         task_description.serialized_query_plan = serializeQueryPlan(stage.query_plan_fragment, context);
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
+        /// The tasks take the formats of their data from the task, as on a worker.
+        task_description.settings_changes = {SettingChange("distributed_plan_formats_version", distributed_query_plan.formats_version)};
 
         /// Owned by the members before the first thread starts, so `cleanup` joins it if anything below throws.
         auto & started_tasks = stage_tasks[stage_name];
