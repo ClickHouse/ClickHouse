@@ -1,0 +1,76 @@
+=== te-and-cl ===
+status: 400
+error: Request has both Content-Length and Transfer-Encoding headers
+second-request-served: False
+=== cl-and-te ===
+status: 400
+error: Request has both Content-Length and Transfer-Encoding headers
+second-request-served: False
+=== two-cl-short-first ===
+status: 400
+error: Request has more than one Content-Length header
+second-request-served: False
+=== two-cl-long-first ===
+status: 400
+error: Request has more than one Content-Length header
+second-request-served: False
+=== two-cl-equal ===
+status: 400
+error: Request has more than one Content-Length header
+second-request-served: False
+=== cl-list ===
+status: 400
+error: Content-Length is not a decimal number
+second-request-served: False
+=== cl-sign ===
+status: 400
+error: Content-Length is not a decimal number
+second-request-served: False
+=== cl-overflow ===
+status: 400
+error: Content-Length is not a decimal number
+second-request-served: False
+=== te-not-chunked ===
+status: 400
+error: Transfer-Encoding other than chunked is not supported
+second-request-served: False
+=== two-te ===
+status: 400
+error: Request has more than one Transfer-Encoding header
+second-request-served: False
+=== control-chunked ===
+status: 200
+result: 40001
+second-request-served: True
+=== control-chunked-other-case ===
+status: 200
+result: 40001
+second-request-served: True
+=== control-content-length ===
+status: 200
+result: 40001
+second-request-served: True
+=== cl-encoded-word ===
+status: 400
+error: Content-Length is not a decimal number
+second-request-served: False
+=== te-encoded-word ===
+status: 400
+error: Transfer-Encoding other than chunked is not supported
+second-request-served: False
+=== cl-vertical-tab ===
+status: 400
+error: Content-Length is not a decimal number
+second-request-served: False
+=== control-cl-ows ===
+status: 200
+result: 40001
+second-request-served: True
+=== te-http10 ===
+status: 400
+error: Transfer-Encoding is not allowed in an HTTP/1.0 request
+second-request-served: False
+=== control-cl-http10 ===
+status: 200
+result: 40001
+second-request-served: False

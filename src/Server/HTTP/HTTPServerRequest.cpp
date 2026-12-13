@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <memory>
 #include <Server/HTTP/HTTPServerRequest.h>
 
@@ -13,9 +14,11 @@
 #include <Poco/Net/HTTPHeaderStream.h>
 #include <Poco/Net/HTTPStream.h>
 #include <Poco/Net/NetException.h>
+#include <Poco/NumberParser.h>
 #include <Poco/String.h>
 
 #include <Common/NetException.h>
+#include <Common/StringUtils.h>
 #include <Common/checkSSLReturnCode.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
@@ -34,6 +37,45 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int SOCKET_TIMEOUT;
+}
+
+namespace
+{
+
+/// RFC 9112, section 6: the length of the body must have one meaning. Otherwise a proxy in front of the server
+/// can read it differently, and the bytes after the body as the server sees it are served as another request.
+void checkBodyFraming(const Poco::Net::HTTPMessage & request)
+{
+    size_t content_length_fields = 0;
+    size_t transfer_encoding_fields = 0;
+    for (const auto & [name, value] : request)
+    {
+        if (Poco::icompare(name, Poco::Net::HTTPMessage::CONTENT_LENGTH) == 0)
+        {
+            ++content_length_fields;
+            Poco::Int64 length = 0;
+            if (value.empty() || !std::all_of(value.begin(), value.end(), isNumericASCII)
+                || !Poco::NumberParser::tryParse64(value, length))
+                throw Poco::Net::MessageException("Content-Length is not a decimal number");
+        }
+        else if (Poco::icompare(name, Poco::Net::HTTPMessage::TRANSFER_ENCODING) == 0)
+        {
+            ++transfer_encoding_fields;
+            if (Poco::icompare(value, Poco::Net::HTTPMessage::CHUNKED_TRANSFER_ENCODING) != 0)
+                throw Poco::Net::MessageException("Transfer-Encoding other than chunked is not supported");
+        }
+    }
+
+    if (content_length_fields > 1)
+        throw Poco::Net::MessageException("Request has more than one Content-Length header");
+    if (transfer_encoding_fields > 1)
+        throw Poco::Net::MessageException("Request has more than one Transfer-Encoding header");
+    if (content_length_fields && transfer_encoding_fields)
+        throw Poco::Net::MessageException("Request has both Content-Length and Transfer-Encoding headers");
+    if (transfer_encoding_fields && request.getVersion() == Poco::Net::HTTPMessage::HTTP_1_0)
+        throw Poco::Net::MessageException("Transfer-Encoding is not allowed in an HTTP/1.0 request");
+}
+
 }
 
 HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse & response, Poco::Net::HTTPServerSession & session, const ProfileEvents::Event & read_event)
@@ -83,6 +125,8 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
     }
 
     auto in = std::move(socket_in);
+
+    checkBodyFraming(*this);
 
     /// If a client crashes, most systems will gracefully terminate the connection with FIN just like it's done on close().
     /// So we will get 0 from recv(...) and will not be able to understand that something went wrong (well, we probably

@@ -3,7 +3,9 @@
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
 
+#include <Poco/Net/HTTPMessage.h>
 #include <Poco/Net/NetException.h>
+#include <Poco/String.h>
 
 namespace DB
 {
@@ -62,7 +64,17 @@ void readHeaders(
 
         in.ignore();
 
-        skipWhitespaceIfAny(in, true);
+        /// The fields that frame the body are stored as received, so that they are judged as a proxy in front of the server reads them.
+        const bool is_framing_field = Poco::icompare(name, Poco::Net::HTTPMessage::CONTENT_LENGTH) == 0
+            || Poco::icompare(name, Poco::Net::HTTPMessage::TRANSFER_ENCODING) == 0;
+
+        if (is_framing_field)
+        {
+            while (!in.eof() && (*in.position() == ' ' || *in.position() == '\t'))
+                ++in.position();
+        }
+        else
+            skipWhitespaceIfAny(in, true);
 
         if (in.eof())
             throw Poco::Net::MessageException("Field is invalid");
@@ -86,8 +98,17 @@ void readHeaders(
 
         skipToNextLineOrEOF(in);
 
-        Poco::trimRightInPlace(value);
-        std::string decoded_value = Poco::Net::MessageHeader::decodeWord(value);
+        std::string decoded_value;
+        if (is_framing_field)
+        {
+            value.erase(value.find_last_not_of(" \t") + 1);
+            decoded_value = value;
+        }
+        else
+        {
+            Poco::trimRightInPlace(value);
+            decoded_value = Poco::Net::MessageHeader::decodeWord(value);
+        }
         /// RFC 2047 decoding can produce bytes that are forbidden in a field value (RFC 9110, section 5.5),
         /// e.g. `=0D=0A` would become a line break that splits the header when it is written out again.
         if (decoded_value.find_first_of(std::string_view("\r\n\0", 3)) != std::string::npos)
