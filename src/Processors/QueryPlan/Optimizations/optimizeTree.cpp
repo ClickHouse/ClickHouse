@@ -303,11 +303,10 @@ void applyParallelReplicas(
     const Optimization::ExtraSettings & extra_settings);
 
 /// Whether the node is a filter right above a read, whose predicate uses a column of a text index of the table, or the virtual
-/// column of its direct read. With plan-based parallel
-/// replicas, the filters of such a read are left as written until the read is known to stay local (see
-/// `processAndOptimizeTextIndexFunctions`), so its PREWHERE is chosen after the text index rewrite: by the replicas for a
-/// shipped read, after `applyParallelReplicas` for a local one, as on a single server. A predicate that uses no such column
-/// is not changed by the rewrite.
+/// column of its direct read. With plan-based parallel replicas, the filters of such a read are left as written until the read
+/// is known to stay local (see `processAndOptimizeTextIndexFunctions`), so its PREWHERE is chosen after the text index rewrite:
+/// by the replicas for a shipped read, after `applyParallelReplicas` for a local one, as on a single server. A predicate that
+/// uses no such column is not changed by the rewrite.
 static bool isFilterOfReadWithTextIndex(const QueryPlan::Node & node)
 {
     const auto * filter_step = typeid_cast<const FilterStep *>(node.step.get());
