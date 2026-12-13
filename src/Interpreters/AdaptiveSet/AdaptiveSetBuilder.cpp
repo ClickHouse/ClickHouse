@@ -30,6 +30,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 #include <string_view>
 #include <variant>
@@ -179,7 +180,12 @@ public:
 
     [[nodiscard]] ProcessorMemoryStats getMemoryStats() const override
     {
-        if (!set->getSpillScope() || input_finished.load(std::memory_order_acquire))
+        if (!set->getSpillScope())
+            return {};
+
+        /// `finishInput` hands the disk builder over only after this report (see `memory_report_mutex`).
+        std::shared_lock lock(memory_report_mutex);
+        if (input_finished)
             return {};
 
         /// An automatic spill drains only the stream that trips the threshold, so the buffers of the other

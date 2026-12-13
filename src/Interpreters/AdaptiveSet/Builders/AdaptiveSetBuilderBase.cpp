@@ -5,6 +5,8 @@
 #include <Processors/Chunk.h>
 #include <Common/logger_useful.h>
 
+#include <mutex>
+
 
 namespace DB
 {
@@ -41,13 +43,16 @@ void AdaptiveSetBuilderBase::consume(size_t stream, Chunk chunk)
 
 void AdaptiveSetBuilderBase::finishInput()
 {
-    input_finished.store(true, std::memory_order_release);
+    {
+        std::lock_guard lock(memory_report_mutex);
+        input_finished = true;
+    }
     form_build = chooseFormBuild();
 }
 
 void AdaptiveSetBuilderBase::publish()
 {
-    chassert(input_finished.load(std::memory_order_relaxed));
+    chassert(input_finished);
 
     std::optional<AdaptiveSetKeys> keys = form_build ? form_build->finish() : std::nullopt;
     if (keys)

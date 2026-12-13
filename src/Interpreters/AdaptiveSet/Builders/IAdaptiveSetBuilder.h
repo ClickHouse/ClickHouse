@@ -46,7 +46,8 @@ public:
     virtual void publish() = 0;
 
     /// Returns the memory that `spill` can free while the streams deliver, for the memory scheduler. Nothing
-    /// is spillable once `finishInput` has started.
+    /// is spillable once `finishInput` has started. It may run at the same time as `finishInput`, because the
+    /// scheduler asks after every job of a stream, also after the job that ends the stream.
     [[nodiscard]] virtual ProcessorMemoryStats getMemoryStats() const = 0;
 
     /// Writes the buffered keys of every stream to disk and returns their bytes. May run alongside `consume`.
