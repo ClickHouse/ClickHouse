@@ -44,7 +44,7 @@
 #include <Common/thread_local_rng.h>
 #include <Common/saturatedDuration.h>
 #include <Common/Scheduler/CostUnit.h>
-#include <Common/Scheduler/ISchedulerQueue.h>
+#include <Common/Scheduler/IAllocationQueue.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 
@@ -53,6 +53,7 @@ namespace CurrentMetrics
 {
     extern const Metric RefreshingViews;
     extern const Metric ConcurrentQueryScheduled;
+    extern const Metric ConcurrentQueryAcquired;
 }
 
 namespace ProfileEvents
@@ -65,6 +66,7 @@ namespace ProfileEvents
     extern const Event RefreshableViewLockTableRetry;
     extern const Event ZooKeeperWatchTriggeredMaterializedViewRefresh;
     extern const Event ConcurrentQueryWaitMicroseconds;
+    extern const Event ConcurrentQuerySlotsAcquired;
 }
 
 namespace DB
@@ -164,48 +166,58 @@ namespace FailPoints
 
 /// Asynchronous admission of a refresh: the scheduler thread only records the outcome and wakes the
 /// refresh scheduling task. Holds the classifier, which keeps the queue alive while the slot is held.
-class RefreshTask::AsyncQuerySlot final : public QuerySlotBase
+class RefreshTask::AsyncQuerySlot final : public IAcquiredSlot, public ResourceAllocation
 {
 public:
     AsyncQuerySlot(RefreshTask & task_, ClassifierPtr classifier_, ResourceLink link_, String workload_,
-        std::chrono::steady_clock::time_point admission_deadline_)
-        : task(task_), classifier(std::move(classifier_)), link(link_), workload(std::move(workload_)), admission_deadline(admission_deadline_)
+        std::chrono::steady_clock::time_point admission_deadline_, const String & id_)
+        : IAcquiredSlot(0)
+        , ResourceAllocation(*link_.allocation_queue, id_)
+        , task(task_)
+        , classifier(std::move(classifier_))
+        , workload(std::move(workload_))
+        , admission_deadline(admission_deadline_)
     {
     }
 
     ~AsyncQuerySlot() override
     {
-        cancel();
+        {
+            std::unique_lock lock(slot_mutex);
+            if (removed)
+                return;
+        }
+        /// Cancels a pending allocation or releases a granted one; then wait until the scheduler is done with it.
+        queue.removeAllocation(*this);
         std::unique_lock lock(slot_mutex);
-        /// Wait for a scheduler callback in flight, never for admission.
-        cv.wait(lock, [this] { return ready; });
-        release();
+        cv.wait(lock, [this] { return removed; });
     }
 
     void enqueue()
     {
-        scheduled.emplace(CurrentMetrics::ConcurrentQueryScheduled);
-        stopwatch.restart();
-        ready = false;
+        {
+            std::lock_guard lock(slot_mutex);
+            scheduled.emplace(CurrentMetrics::ConcurrentQueryScheduled);
+            stopwatch.restart();
+            ready = false;
+            removed = false;
+        }
         try
         {
-            link.enqueue(this);
+            queue.insertAllocation(*this, 1);
         }
         catch (...)
         {
-            /// The request was not enqueued: report a failed admission.
-            failed(std::current_exception());
-        }
-    }
-
-    void cancel()
-    {
-        if (link.queue->cancelRequest(this))
-        {
+            /// The allocation was rejected and not inserted.
             std::lock_guard lock(slot_mutex);
+            exception = std::current_exception();
+            removed = true;
             complete();
         }
     }
+
+    /// Cancels a pending allocation. The outcome is reported by the scheduler: a granted slot is kept.
+    void cancel() { cancelPending(/* timeout */ false); }
 
     bool isReady() const
     {
@@ -215,15 +227,9 @@ public:
 
     void expireIfTimedOut()
     {
-        if (admission_deadline == std::chrono::steady_clock::time_point::max()
-            || std::chrono::steady_clock::now() < admission_deadline)
-            return;
-        if (!link.queue->cancelRequest(this))
-            return;
-
-        std::lock_guard lock(slot_mutex);
-        timed_out = true;
-        complete();
+        if (admission_deadline != std::chrono::steady_clock::time_point::max()
+            && std::chrono::steady_clock::now() >= admission_deadline)
+            cancelPending(/* timeout */ true);
     }
 
     UInt64 nextCheckDelayMs() const
@@ -241,14 +247,16 @@ public:
     {
         std::lock_guard lock(slot_mutex);
         chassert(ready);
-        if (timed_out)
-            throw Exception(ErrorCodes::QUERY_SLOT_ACQUISITION_TIMEOUT,
-                "Timed out waiting to acquire a query slot for workload scheduling (exceeded workload_admission_timeout_ms)");
-        if (exception)
+        if (!granted)
+        {
+            if (timeout_requested)
+                throw Exception(ErrorCodes::QUERY_SLOT_ACQUISITION_TIMEOUT,
+                    "Timed out waiting to acquire a query slot for workload scheduling (exceeded workload_admission_timeout_ms)");
+            if (cancel_requested)
+                throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Refresh query-slot admission was cancelled");
             throw Exception(ErrorCodes::RESOURCE_ACCESS_DENIED, "Unable to obtain a query slot: {}",
                 getExceptionMessage(exception, /* with_stacktrace = */ false));
-        if (!granted)
-            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Refresh query-slot admission was cancelled");
+        }
         if (workload != current_workload)
             throw Exception(ErrorCodes::RESOURCE_ACCESS_DENIED,
                 "Refresh workload changed from '{}' to '{}' while waiting for a query slot; retry admission",
@@ -256,51 +264,94 @@ public:
     }
 
 private:
-    void execute() override
+    void cancelPending(bool timeout)
+    {
+        {
+            std::lock_guard lock(slot_mutex);
+            if (ready)
+                return;
+            (timeout ? timeout_requested : cancel_requested) = true;
+        }
+        /// Takes the queue mutex, so it is called without `slot_mutex` (lock order: queue mutex -> `slot_mutex`).
+        queue.cancelPendingAllocation(*this);
+    }
+
+    /// ResourceAllocation callbacks. They are called from the scheduler thread under the queue mutex.
+    void increaseApproved(const IncreaseRequest &) override
     {
         std::lock_guard lock(slot_mutex);
         granted = true;
-        acquired();
+        ProfileEvents::increment(ProfileEvents::ConcurrentQuerySlotsAcquired);
+        acquired_slot_increment.emplace(CurrentMetrics::ConcurrentQueryAcquired);
         complete();
     }
 
-    void failed(const std::exception_ptr & ptr) override
+    void decreaseApproved(const DecreaseRequest & decrease) override
     {
         std::lock_guard lock(slot_mutex);
-        exception = ptr;
+        if (decrease.removing_allocation)
+        {
+            acquired_slot_increment.reset();
+            removed = true;
+        }
+        cv.notify_all();
+    }
+
+    void allocationFailed(const std::exception_ptr & reason) override
+    {
+        std::lock_guard lock(slot_mutex);
+        exception = reason;
+        removed = true;
         complete();
+    }
+
+    void spillAllocation(ResourceCost) override
+    {
+        /// Query slots never report reclaimable size, so the scheduler never asks them to spill.
+        chassert(false);
+    }
+
+    void killAllocation(const std::exception_ptr &) override
+    {
+        /// Query slots are never evicted: the `QUERY` resource limits are built without eviction.
+        chassert(false);
     }
 
     void complete()
     {
-        scheduled.reset();
-        ProfileEvents::increment(ProfileEvents::ConcurrentQueryWaitMicroseconds, stopwatch.elapsedMicroseconds());
-        ready = true;
-        try
+        if (!ready)
         {
-            task.scheduling_task->schedule();
-        }
-        catch (...)
-        {
-            /// Must not throw on the scheduler thread: the armed scheduling check reports the error.
-            if (!exception)
-                exception = std::current_exception();
+            scheduled.reset();
+            ProfileEvents::increment(ProfileEvents::ConcurrentQueryWaitMicroseconds, stopwatch.elapsedMicroseconds());
+            ready = true;
+            try
+            {
+                task.scheduling_task->schedule();
+            }
+            catch (...)
+            {
+                /// Must not throw on the scheduler thread: the armed scheduling check reports the error.
+                if (!exception)
+                    exception = std::current_exception();
+            }
         }
         cv.notify_all();
     }
 
     RefreshTask & task;
     ClassifierPtr classifier;
-    ResourceLink link;
     String workload;
     mutable std::mutex slot_mutex;
     std::condition_variable cv;
-    bool ready = true;
+    bool ready = true; /// The outcome of admission is known
+    bool removed = true; /// The allocation is not known to the scheduler
     bool granted = false;
-    bool timed_out = false;
+    bool cancel_requested = false;
+    bool timeout_requested = false;
     std::exception_ptr exception;
     std::chrono::steady_clock::time_point admission_deadline;
     std::optional<CurrentMetrics::Increment> scheduled;
+    std::optional<CurrentMetrics::Increment> acquired_slot_increment;
     Stopwatch stopwatch;
 };
 
@@ -1765,7 +1816,8 @@ void RefreshTask::doScheduling(bool is_shutdown)
                         scheduling_task->scheduleAfter(
                             admission_timeout_ms ? std::max<UInt64>(1, std::min<UInt64>(1000, admission_timeout_ms)) : 1000);
                         execution.query_slot = std::make_unique<AsyncQuerySlot>(*this, std::move(classifier), link,
-                            admission_context->getSettingsRef()[Setting::workload], admission_deadline);
+                            admission_context->getSettingsRef()[Setting::workload], admission_deadline,
+                            view->getStorageID().getFullTableName());
                         execution.state = ExecutionState::State::WaitingForResource;
                         execution.query_slot->enqueue();
                         setState(RefreshState::WaitingForResource, lock);
