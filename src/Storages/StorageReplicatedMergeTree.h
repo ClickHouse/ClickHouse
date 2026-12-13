@@ -778,7 +778,10 @@ private:
     /** Find replica having specified part or any part that covers it.
       * If active = true, consider only active replicas.
       * If found, returns the replica name and registers a different covering part in 'entry.actual_new_part_name'.
-      * The queue candidate is checked first and may not be the largest part on the source replica.
+      * With `replicated_fetches_point_lookup`, the overload taking `entry` first checks by name the part expected by
+      * the queue, so the found part may not be the largest one on the source replica. The parts of a replica are listed
+      * when the queue expects no part, or when the expected part strictly covers the requested one and the replica
+      * does not have it yet. A replica without the requested part is skipped when the queue expects exactly that part.
       * If not found, returns empty string.
       */
     String findReplicaHavingCoveringPart(LogEntry & entry, bool active);

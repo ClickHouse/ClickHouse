@@ -61,7 +61,8 @@ query "
     SETTINGS old_parts_lifetime = 3600;
 
     CREATE TABLE point_fetch_intermediate_replica (n UInt64)
-    ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/point_fetch_intermediate', 'replica') ORDER BY tuple();
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/point_fetch_intermediate', 'replica') ORDER BY tuple()
+    SETTINGS replicated_fetches_point_lookup = 1;
 
     SYSTEM SYNC REPLICA point_fetch_intermediate_replica;
     SYSTEM STOP MERGES point_fetch_intermediate_source;
@@ -127,7 +128,8 @@ query "
         AND table IN ('point_fetch_intermediate_source', 'point_fetch_intermediate_replica')
         AND name = '$future_part';
 "
-fetch_started_at=$(query 'SELECT now64(6)')
+# Microseconds since the epoch: a local time text is ambiguous during a DST change.
+fetch_started_at_us=$(query 'SELECT toUnixTimestamp64Micro(now64(6))')
 query "
     SYSTEM START REPLICATION QUEUES point_fetch_intermediate_replica;
     SYSTEM SYNC REPLICA point_fetch_intermediate_replica LIGHTWEIGHT;
@@ -148,12 +150,12 @@ query "
     (
         SELECT session_id, thread_id, min(xid) AS first_missing_part_xid
         FROM system.zookeeper_log
-        WHERE event_date >= yesterday() AND event_time >= toDateTime64('$fetch_started_at', 6)
+        WHERE event_date >= yesterday() AND toUnixTimestamp64Micro(event_time) >= $fetch_started_at_us
             AND type = 'Response' AND op_num = 'Exists' AND error = 'ZNONODE'
             AND path = '$source_parts_path/$future_part'
         GROUP BY session_id, thread_id
     ) AS missing USING (session_id, thread_id)
-    WHERE listing.event_date >= yesterday() AND listing.event_time >= toDateTime64('$fetch_started_at', 6)
+    WHERE listing.event_date >= yesterday() AND toUnixTimestamp64Micro(listing.event_time) >= $fetch_started_at_us
         AND listing.type = 'Response' AND listing.error = 'ZOK'
         AND listing.op_num IN ('List', 'SimpleList', 'FilteredList')
         AND listing.path = '$source_parts_path' AND has(listing.children, '$merged_part')

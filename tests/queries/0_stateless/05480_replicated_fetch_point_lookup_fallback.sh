@@ -63,7 +63,7 @@ query "
 
     CREATE TABLE point_fetch_fallback_replica (n UInt64)
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/point_fetch_fallback', 'replica') ORDER BY n
-    SETTINGS always_fetch_merged_part = 1;
+    SETTINGS always_fetch_merged_part = 1, replicated_fetches_point_lookup = 1;
 
     SYSTEM SYNC REPLICA point_fetch_fallback_replica;
     SYSTEM STOP MERGES point_fetch_fallback_source;
@@ -115,7 +115,7 @@ covering_part=$(query "
     WHERE database = currentDatabase() AND table = 'point_fetch_fallback_source' AND active")
 
 # A local deletion alone is insufficient: the exact-part lookup reads Keeper.
-# Do this inspection before the log marker so it cannot satisfy the fallback check.
+# Do this inspection before the log marker so it stays out of the listing check below.
 wait_until 'only the covering part to remain in Keeper' "
     SELECT count() = 1 AND countIf(name = '$covering_part') = 1
     FROM system.zookeeper WHERE path = '$source_parts_path'"
@@ -136,7 +136,8 @@ query "
 wait_until 'the follower to have no local parts' "
     SELECT count() = 0 FROM system.parts
     WHERE database = currentDatabase() AND table = 'point_fetch_fallback_replica'"
-fetch_started_at=$(query 'SELECT now64(6)')
+# Microseconds since the epoch: a local time text is ambiguous during a DST change.
+fetch_started_at_us=$(query 'SELECT toUnixTimestamp64Micro(now64(6))')
 query "SYSTEM START REPLICATION QUEUES point_fetch_fallback_replica"
 
 # `num_tries` is incremented before the lookup. Require a completed failed attempt
@@ -151,28 +152,37 @@ wait_until 'all fetch attempts to finish' "
     SELECT countIf(is_currently_executing) = 0 FROM system.replication_queue
     WHERE database = currentDatabase() AND table = 'point_fetch_fallback_replica'"
 
-# The missing-part checker can also list source parts after a failed fetch.
-# Require an earlier failed point lookup on the same session and thread, so that
-# checker traffic cannot hide a missing fallback in `findReplicaHavingCoveringPart`.
-# The old strategy listed directly, so this assertion fails on an unpatched server.
+# The queue expects only the originals, so a covering part found by listing the
+# source would be rejected anyway. The fetch must probe the originals by name and,
+# after the miss, try the next replica instead of listing the source parts.
+# The old strategy listed directly without probing, so the first assertion fails
+# on an unpatched server. The missing-part checker lists source parts after a
+# failed fetch too, but on its own thread: joining on the session and thread of
+# the missed probe keeps checker traffic out of the second assertion.
 query "
     SYSTEM FLUSH LOGS zookeeper_log;
 
-    SELECT 'fallback lists source parts', count() > 0
+    SELECT 'point lookup misses originals', count() > 0
+    FROM system.zookeeper_log
+    WHERE event_date >= yesterday() AND toUnixTimestamp64Micro(event_time) >= $fetch_started_at_us
+        AND type = 'Response' AND op_num = 'Exists' AND error = 'ZNONODE'
+        AND path IN arrayMap(part -> concat('$source_parts_path/', part), $original_parts);
+
+    SELECT 'miss does not list source parts', count() = 0
     FROM system.zookeeper_log AS listing
     INNER JOIN
     (
         SELECT session_id, thread_id, min(xid) AS first_missing_part_xid
         FROM system.zookeeper_log
-        WHERE event_date >= yesterday() AND event_time >= toDateTime64('$fetch_started_at', 6)
+        WHERE event_date >= yesterday() AND toUnixTimestamp64Micro(event_time) >= $fetch_started_at_us
             AND type = 'Response' AND op_num = 'Exists' AND error = 'ZNONODE'
             AND path IN arrayMap(part -> concat('$source_parts_path/', part), $original_parts)
         GROUP BY session_id, thread_id
     ) AS missing USING (session_id, thread_id)
-    WHERE listing.event_date >= yesterday() AND listing.event_time >= toDateTime64('$fetch_started_at', 6)
-        AND listing.type = 'Response' AND listing.error = 'ZOK'
-        AND listing.op_num IN ('List', 'SimpleList', 'FilteredList')
-        AND listing.path = '$source_parts_path' AND has(listing.children, '$covering_part')
+    WHERE listing.event_date >= yesterday() AND toUnixTimestamp64Micro(listing.event_time) >= $fetch_started_at_us
+        AND listing.type = 'Request'
+        AND listing.op_num IN ('List', 'SimpleList', 'FilteredList', 'FilteredListWithStatsAndData', 'ListWithOptions')
+        AND listing.path = '$source_parts_path'
         AND listing.xid > missing.first_missing_part_xid;
 
     SELECT 'original GET_PART entries kept', count() = 2 AND countIf(type = 'GET_PART') = 2

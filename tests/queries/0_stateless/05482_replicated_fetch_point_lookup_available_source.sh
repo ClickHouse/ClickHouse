@@ -66,7 +66,8 @@ query "
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/point_fetch_available', 'r') ORDER BY n;
 
     CREATE TABLE point_fetch_available_t (n UInt64)
-    ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/point_fetch_available', 't') ORDER BY n;
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/point_fetch_available', 't') ORDER BY n
+    SETTINGS replicated_fetches_point_lookup = 1;
 
     SYSTEM SYNC REPLICA point_fetch_available_r;
     SYSTEM SYNC REPLICA point_fetch_available_t;

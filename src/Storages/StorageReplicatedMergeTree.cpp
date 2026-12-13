@@ -252,6 +252,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsString remote_fs_zero_copy_zookeeper_path;
     extern const MergeTreeSettingsBool replicated_can_become_leader;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
+    extern const MergeTreeSettingsBool replicated_fetches_point_lookup;
     extern const MergeTreeSettingsFloat replicated_max_ratio_of_wrong_parts;
     extern const MergeTreeSettingsMilliseconds wait_for_unique_parts_send_before_shutdown_ms;
     extern const MergeTreeSettingsString auto_statistics_types;
@@ -5472,7 +5473,10 @@ std::set<MergeTreePartInfo> StorageReplicatedMergeTree::findReplicaUniqueParts(c
 String StorageReplicatedMergeTree::findReplicaHavingCoveringPart(LogEntry & entry, bool active)
 {
     /// Copy the queue candidate before any network calls, without holding the queue mutex.
-    const String covering_part = queue.getVirtualPartCovering(entry.new_part_name);
+    /// With the setting disabled there is no candidate, and every replica is searched by listing its parts.
+    String covering_part;
+    if ((*getSettings())[MergeTreeSetting::replicated_fetches_point_lookup])
+        covering_part = queue.getVirtualPartCovering(entry.new_part_name);
     String dummy;
     return findReplicaHavingCoveringPartImplLowLevel(&entry, entry.new_part_name, dummy, active, covering_part);
 }
@@ -5485,6 +5489,11 @@ String StorageReplicatedMergeTree::findReplicaHavingCoveringPartImplLowLevel(
 
     /// Select replicas in uniformly random order.
     std::shuffle(replicas.begin(), replicas.end(), thread_local_rng);
+
+    /// If the queue expects exactly `part_name`, a larger part would fail the queue membership check
+    /// in `addFuturePartIfNotCoveredByThem` for this snapshot. Skip the listing on a miss. If the queue
+    /// advances during the lookup, a later attempt can use the new covering part.
+    const bool list_parts_on_candidate_miss = covering_part != part_name;
 
     for (const String & replica : replicas)
     {
@@ -5500,10 +5509,10 @@ String StorageReplicatedMergeTree::findReplicaHavingCoveringPartImplLowLevel(
         {
             largest_part_found = covering_part;
         }
-        else
+        else if (list_parts_on_candidate_miss)
         {
-            /// A future merge or mutation may not be ready on this replica. Look for an available part here
-            /// before moving to the next replica, preserving the random source order.
+            /// There is no queue candidate, or it is a future merge or mutation that may not be ready on this replica.
+            /// Look for an available part here before moving to the next replica, preserving the random source order.
             Strings parts = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "parts"));
             for (const String & part_on_replica : parts)
             {

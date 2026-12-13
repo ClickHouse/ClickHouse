@@ -17,7 +17,7 @@ SETTINGS old_parts_lifetime = 3600;
 CREATE TABLE point_fetch_replica AS point_fetch_source
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/point_fetch', 'replica')
 PARTITION BY p ORDER BY n
-SETTINGS old_parts_lifetime = 3600;
+SETTINGS old_parts_lifetime = 3600, replicated_fetches_point_lookup = 1;
 
 CREATE TABLE point_fetch_marker (t DateTime64(6)) ENGINE = Memory;
 SYSTEM SYNC REPLICA point_fetch_replica LIGHTWEIGHT;
