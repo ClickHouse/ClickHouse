@@ -237,13 +237,15 @@ timeout 2m clickhouse-client --query "KILL QUERY WHERE 1 SYNC" ||:
 # and it is reported instead of being read as "nothing is detached".
 echo "Restart the server if the stress phase left detached databases or tables"
 
-# The previous release's copy of `05816_kafka_server_local_file_properties` detaches its Kafka tables without
-# `PERMANENTLY`, and an interrupted run leaves one that the old server cannot attach, either detached itself or in a
-# database that could not be attached again. Its failed load at the restart below would fail every query over the
-# tables of its database (`ASYNC_LOAD_WAIT_FAILED`), so mark every leftover of these tables detached permanently, as
-# the test does on master. Removable once the previous release's copy of the test does it.
+# The previous release's copies of `05816_kafka_server_local_file_properties` and
+# `05998_kafka_keeper_offsets_from_named_collection` detach their Kafka tables without `PERMANENTLY`, and an
+# interrupted run leaves one that the old server cannot attach, either detached itself or in a database that could
+# not be attached again. Its failed load at the restart below would fail every query over the tables of its database
+# (`ASYNC_LOAD_WAIT_FAILED`), so mark every leftover of these tables detached permanently, as the tests do on master.
+# Removable once the previous release's copies of the tests do it.
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
-    \( -name kafka_altered_table.sql -o -name kafka_altered_null_table.sql \) -exec touch {}.detached \; ||:
+    \( -name kafka_altered_table.sql -o -name kafka_altered_null_table.sql \
+    -o -name kafka_a.sql -o -name kafka_b.sql -o -name kafka_c_renamed.sql \) -exec touch {}.detached \; ||:
 
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
@@ -1104,6 +1106,10 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       `The directory ... of the path ... does not exist` or `Globs are supported only in the file name of the path`
 #       (a glob path; the second when the directory name has glob characters) is a `FileLog` table left behind without its
 #       files by a test whose `DROP TABLE` did not run. Scoped to the tests that do this, so a missing path of any other table still fails.
+# `StorageKafka` + a `users` table + `Invalid frame size 1213486160` (`HTTP` read as a Kafka frame size) is the table of
+#       `04092_kafka_named_tuple_dot_access`: its broker `localhost:10000` is Azurite's HTTP port in this job, and `--fake-drop`
+#       keeps the table and its view, so the upgraded server polls it twice a second. Another table, frame size or Kafka error
+#       still fails this job. Remove the entry when the previous release's copy of the test uses a closed port.
 # `PartMovesBetweenShardsOrchestrator` + `NO_SUCH_DATA_PART` on the shard of `05565_part_move_to_shard_source_part_removed`
 #       or of `05842_part_move_to_shard_source_part_mutated` is the move of these tests, whose part they remove or replace
 #       by a mutation on purpose: the stress phase can stop the file before its `KILL PART_MOVE_TO_SHARD`, and the upgraded
@@ -1143,6 +1149,12 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       `Code: 241` can stop the file between the two, and then every restart, of the previous release too, refuses to
 #       attach the table. Requires the attach thread, the fixture table and the code together, so the same refusal of
 #       any other table still fails this job.
+# `ReplicatedMergeTreeAttachThread` + `TOO_MANY_UNEXPECTED_DATA_PARTS` on `t_fetch_missing_znode_r2` /
+#       `t_merge_missing_znode_r2` is the fixture of `05229_fetch_entry_for_local_part_missing_in_zookeeper` /
+#       `05230_merge_entry_for_local_part_missing_in_zookeeper`: each removes the ZooKeeper node of the only part of
+#       `r2` by hand and drops both tables only in its last statement. A file stopped before that statement leaves the
+#       table, and then every restart refuses to attach it. Requires the attach thread, the fixture tables and the code
+#       together, so the same refusal of any other table still fails this job.
 # `MutatePlainMergeTreeTask` / `MergeTreeBackgroundExecutor` + `FUNCTION_THROW_IF_VALUE_IS_NON_ZERO` for the task
 #       `1_1_1_0_3` is the mutation of `05331_replace_partition_covers_outdated_mutated_parts`, which fails on purpose
 #       (`k = 2 OR throwIf(k = 1)`). When an injected `Code: 241` fails the commit of the empty covering part of its
@@ -1259,12 +1271,14 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The path .*/user_files/\(02889_file_log_save_errors\|05316_file_log_copytruncate\|05316_file_log_error_does_not_lock_table\|05316_file_log_relative_path\|05317_file_log_partial_last_line\|05318_file_log_one_bad_file\|05319_file_log_rename_in_reused_inode\|05394_file_log_modify_after_rename_recreate\|05394_filelog_engine_file_source_grant\|05395_filelog_drop_idle_while_other_busy\|06017_values_format_no_expressions_filelog\)_.* neither a regular file, nor a directory" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: Globs are supported only in the file name of the path .*/user_files/05316_file_log_globs_" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The directory .*/user_files/05316_file_log_globs_.* of the path .* does not exist" \
+    | grep -av -e "<Error> StorageKafka (test_[a-z0-9_]*\.users): Exception during poll: Invalid frame size 1213486160 (a response has at most [0-9]* bytes" \
     | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/\(05565_part_move_to_shard_source_part_removed\|05842_part_move_to_shard_source_part_mutated\)_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&.*Code: 232\. DB::Exception: No part [^ ]* in table\. (NO_SUCH_DATA_PART)" \
     | grep -av -f /tmp/part_move_fixture_missing_parts.txt \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(sibling\|two_indices\|rematerialize\|absent\)_[a-z_]*\( ([0-9a-f-]*)\)\?: Cannot quickly remove directory [^ ]*/delete_tmp_[^/ ]* by removing files; fallback to recursive removal\. Reason: Code: 566\. .*\(strerror: Directory not empty\|Unable to remove directory [^ ]*/delete_tmp_[^/ ]*, the directory is not empty\).*(CANNOT_RMDIR)" \
     | grep -av -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_replace_cover_rep (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_replace_cover_rep .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
     | grep -av -e "\({[0-9a-f-]*::1_1_1_0_3} <Error> MutatePlainMergeTreeTask\|{[0-9a-f-]*::1_1_1_0_3} <Error> virtual bool DB::MutatePlainMergeTreeTask::executeStep()\|<Error> MergeTreeBackgroundExecutor: Exception while executing background task {[0-9a-f-]*::1_1_1_0_3}\): Code: 395\. DB::Exception: Value passed to 'throwIf' function is non-zero: while executing 'FUNCTION or(equals(__table1\.k, 2_UInt8) :: 3, throwIf(equals(__table1\.k, 1_UInt8)) :: 2) -> .*(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.already_exists_[12] (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 220\. DB::Exception: Duplicate interserver IO endpoint: DataPartsExchange:default:/clickhouse/tables/[0-9a-f-]*/s1/replicas/r1\. (DUPLICATE_INTERSERVER_IO_ENDPOINT)" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
