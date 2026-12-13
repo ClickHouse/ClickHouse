@@ -135,7 +135,7 @@ Setting fields:
 
 | Setting | Description |
 |---------|-------------|
-| `PATH`  | The absolute path to the YAML file containing the regular expression tree. When created via DDL, the file must be in the `user_files` directory. |
+| `PATH`  | The absolute path to the YAML file containing the regular expression tree. When created via DDL, the file must be in the `user_files` directory. Since version 26.12, creating it also needs the `READ ON FILE` grant. |
 
 ## YAML file structure {#yaml-file-structure}
 
