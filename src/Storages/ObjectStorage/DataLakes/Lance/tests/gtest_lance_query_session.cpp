@@ -68,7 +68,7 @@ Lance::ArrowSchemaPtr makeSchema(const Names & names, const DataTypes & types)
 
 Lance::ArrowSchemaPtr makeInt64Schema()
 {
-    return makeSchema({"id"}, {std::make_shared<DataTypeInt64>()});
+    return makeSchema({"id"}, {make_intrusive<DataTypeInt64>()});
 }
 
 Lance::ExportedBatch makeBatch(Int64 first_value, size_t rows)
@@ -76,7 +76,7 @@ Lance::ExportedBatch makeBatch(Int64 first_value, size_t rows)
     auto column = ColumnInt64::create();
     for (size_t index = 0; index < rows; ++index)
         column->insertValue(first_value + static_cast<Int64>(index));
-    return exportBatch({std::move(column)}, {std::make_shared<DataTypeInt64>()}, rows);
+    return exportBatch({std::move(column)}, {make_intrusive<DataTypeInt64>()}, rows);
 }
 
 /// The value of the row `row` of the single `Int64` column of an exported batch.
@@ -90,7 +90,7 @@ Int64 valueAt(const Lance::ExportedBatch & batch, size_t row)
 Block makeInt64Header()
 {
     Block header;
-    auto type = std::make_shared<DataTypeInt64>();
+    auto type = make_intrusive<DataTypeInt64>();
     header.insert({type->createColumn(), type, "id"});
     return header;
 }
@@ -101,13 +101,13 @@ Lance::ExportedBatch makeDuplicateFieldBatch()
     first->insertValue(1);
     auto second = ColumnInt64::create();
     second->insertValue(2);
-    const auto type = std::make_shared<DataTypeInt64>();
+    const auto type = make_intrusive<DataTypeInt64>();
     return exportBatch({std::move(first), std::move(second)}, {type, type}, 1);
 }
 
 Lance::ArrowSchemaPtr makeDuplicateFieldSchema()
 {
-    const auto type = std::make_shared<DataTypeInt64>();
+    const auto type = make_intrusive<DataTypeInt64>();
     return makeSchema({"id", "id"}, {type, type});
 }
 

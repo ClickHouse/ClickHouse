@@ -34,6 +34,7 @@
 #include <Common/filesystemHelpers.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/iota.h>
 #include <Common/isValidUTF8.h>
 #include <Common/ProfileEvents.h>
 #if USE_AWS_S3
@@ -186,7 +187,7 @@ std::vector<FragmentPack> partitionFragmentsIntoPacks(
         target_packs = std::min(target_packs, fragments.size());
 
     std::vector<size_t> order(fragments.size());
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t(0));
     std::stable_sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs)
     {
         return fragmentPackWeight(fragments[lhs]) > fragmentPackWeight(fragments[rhs]);
