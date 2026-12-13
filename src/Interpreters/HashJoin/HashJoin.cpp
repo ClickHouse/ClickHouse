@@ -1731,7 +1731,7 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                     });
                     refreshEstimate();
                 }
-                else if (waiting_rows > rows_at_refresh + std::max(rows_at_refresh / 8, rows * delayed->streams.size()))
+                else if (waiting_rows > rows_at_refresh + std::max(rows_at_refresh / 8, rows * context.getNumStreams()))
                     delayed->refreshing.wait(true, std::memory_order_acquire);
             }
 
