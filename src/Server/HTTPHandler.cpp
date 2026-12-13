@@ -1275,8 +1275,7 @@ void HTTPHandler::processQuery(
         /// should be true for read-only queries.
         auto client_connected = [&request] { return request.checkPeerConnected(); };
         context->setClientConnectedCallback(client_connected);
-        /// The progress callback runs for every block read, on every reading thread, and checking the peer
-        /// costs a syscall. Check at most once per `interactive_delay`, like `TCPHandler` checks for a cancel packet.
+        /// Called for every block read: check the socket (a syscall) at most once per `interactive_delay`, like `TCPHandler`.
         auto last_peer_check = std::make_shared<AtomicStopwatch>();
         const double peer_check_interval_seconds = static_cast<double>(settings[Setting::interactive_delay]) / 1'000'000;
         append_callback([&context, client_connected, last_peer_check, peer_check_interval_seconds](const Progress &)
