@@ -52,7 +52,7 @@ function cleanup()
     admin "DROP USER IF EXISTS ${user}, ${user2}, ${user3}, ${user4}, ${user5}, ${user6}, ${user7}, ${user8}, ${user9}, ${user10}, ${user11}, ${user12}, ${victim}"
     admin "DROP ROLE IF EXISTS ${role}, ${role2}, ${role2}_x, ${role3}"
     # The user cannot be dropped while it is the definer of an object.
-    admin "DROP TABLE IF EXISTS v13_invoker, v13_inv_named, v13_def, v13_def2, runner13, v13_att, mv13, v13_full, v13_restored, v13_granted"
+    admin "DROP TABLE IF EXISTS v13_invoker, v13_inv_named, v13_def, v13_def2, runner13, v13_att, mv13, v13_full, v13_restored, v13_granted, rmv13, rmv13_granted"
     admin "DROP USER IF EXISTS ${user13}"
 }
 trap cleanup EXIT
@@ -308,11 +308,12 @@ admin "INSERT INTO secret13 VALUES ('hidden')"
 admin "CREATE TABLE allowed13 (s String) ENGINE = MergeTree ORDER BY s"
 admin "INSERT INTO allowed13 VALUES ('allowed')"
 admin "CREATE TABLE sink13 (s String) ENGINE = MergeTree ORDER BY s"
+admin "CREATE TABLE rmv_sink13 (s String) ENGINE = MergeTree ORDER BY s"
 admin "CREATE USER ${user13} IDENTIFIED WITH plaintext_password BY 'full13',
     plaintext_password BY 'token13' GRANTS (SELECT ON allowed13, SELECT ON v13_invoker, SELECT ON v13_inv_named, SELECT ON v13_full,
         CREATE VIEW ON ${CLICKHOUSE_DATABASE}.*, ALTER VIEW ON ${CLICKHOUSE_DATABASE}.*, CREATE TABLE ON ${CLICKHOUSE_DATABASE}.*,
-        TABLE ENGINE ON QueryRunner, READ ON DISK),
-    plaintext_password BY 'definer13' GRANTS (SELECT ON v13_granted, CREATE VIEW ON ${CLICKHOUSE_DATABASE}.*, SET DEFINER ON ${user13})"
+        TABLE ENGINE ON QueryRunner, READ ON DISK, SELECT ON rmv_sink13, INSERT ON rmv_sink13),
+    plaintext_password BY 'definer13' GRANTS (SELECT ON v13_granted, CREATE VIEW ON ${CLICKHOUSE_DATABASE}.*, SET DEFINER ON ${user13}, SELECT ON rmv_sink13, INSERT ON rmv_sink13, SELECT ON secret13)"
 admin "GRANT SELECT, INSERT, CREATE VIEW, ALTER VIEW, CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO ${user13}"
 admin "GRANT TABLE ENGINE ON QueryRunner, READ ON DISK TO ${user13}"
 
@@ -332,6 +333,7 @@ login13_expect_error "token13" "SET DEFINER" "CREATE TABLE runner13 (query Strin
 login13_expect_error "token13" "SET DEFINER" "ALTER TABLE v13_invoker MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER"
 login13_expect_error "token13" "SET DEFINER" "ALTER TABLE v13_inv_named MODIFY SQL SECURITY DEFINER"
 login13_expect_error "token13" "SET DEFINER" "ATTACH VIEW v13_att $(uuid_clause13) (s String) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM secret13"
+login13_expect_error "token13" "SET DEFINER" "CREATE MATERIALIZED VIEW rmv13 REFRESH EVERY 1 HOUR APPEND TO rmv_sink13 AS SELECT s FROM secret13"
 
 echo "-- A limited session cannot rewrite the query of a materialized view that runs as its own user without SET DEFINER"
 login13 "full13" "CREATE MATERIALIZED VIEW mv13 TO sink13 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM allowed13"
@@ -351,7 +353,9 @@ echo "-- With SET DEFINER on its own user granted and listed, a limited session 
 admin "GRANT SET DEFINER ON ${user13} TO ${user13}"
 login13 "definer13" "CREATE VIEW v13_granted (s String) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM secret13"
 login13 "definer13" "SELECT s FROM v13_granted"
+login13 "definer13" "CREATE MATERIALIZED VIEW rmv13_granted REFRESH EVERY 1 HOUR APPEND TO rmv_sink13 EMPTY AS SELECT s FROM secret13"
+admin "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'rmv13_granted' AND create_table_query LIKE '%DEFINER = ${user13} SQL SECURITY DEFINER%'"
 
 echo "-- The refused statements created and rewrote nothing"
-admin "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('v13_def', 'v13_def2', 'runner13', 'v13_att', 'v13_restored')"
+admin "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('v13_def', 'v13_def2', 'runner13', 'v13_att', 'v13_restored', 'rmv13')"
 admin "SELECT as_select LIKE '%rewritten%' FROM system.tables WHERE database = currentDatabase() AND name = 'mv13'"

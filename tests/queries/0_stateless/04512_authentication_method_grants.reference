@@ -92,6 +92,7 @@ SET DEFINER
 SET DEFINER
 SET DEFINER
 SET DEFINER
+SET DEFINER
 -- A limited session cannot rewrite the query of a materialized view that runs as its own user without SET DEFINER
 SET DEFINER
 -- The unlimited credential makes its own user the definer without any grant
@@ -101,6 +102,7 @@ hidden
 SET DEFINER
 -- With SET DEFINER on its own user granted and listed, a limited session makes its own user the definer
 hidden
+1
 -- The refused statements created and rewrote nothing
 0
 0
