@@ -35,17 +35,19 @@ namespace DB
 /// `Nullable` field is a null byte followed by the value. The drain rebuilds each of these arguments with
 /// one `IColumn::gatherFromRows` over the records. Variable-size arguments follow the key, serialized
 /// one after another in their layout order. A column read by several aggregates is staged once. A single
-/// numeric key used as an argument shares its key bytes instead of occupying another field.
+/// numeric key that the records store as a fixed-width value shares its key bytes with its argument.
 struct AdaptiveArgumentLayout
 {
     /// The producers stage the normalized argument values (`LowCardinality` removed, constant, sparse and
     /// replicated columns read as full ones), so the layout follows the types without `LowCardinality`.
     /// `with_multiplicity` tells that a record may stand for several rows (see `multiplicity_offset`).
+    /// `key_is_fixed_width` tells that the records store the key as a fixed-width value, not as its bytes.
     static std::unique_ptr<const AdaptiveArgumentLayout> build(
         const Block & header,
         const ColumnNumbers & keys_positions,
         const ColumnNumbersList & aggregates_positions,
-        bool with_multiplicity);
+        bool with_multiplicity,
+        bool key_is_fixed_width);
 
     struct FixedField
     {
@@ -72,7 +74,8 @@ struct AdaptiveArgumentLayout
     /// size follows from the lengths in it (see `StagedFixedKeyStringArgumentRecord` and
     /// `StagedByteKeyStringArgumentRecord`).
     bool variable_fields_are_strings = false;
-    /// A single numeric grouping key used as an argument is read from the key's bytes in the record.
+    /// A single numeric grouping key that the records store as a fixed-width value, used as an argument, is
+    /// read from the key's bytes in the record.
     std::optional<Field> key_field;
     size_t fixed_bytes = 0;
     /// One past the highest argument position, the size of the column vectors the positions index.

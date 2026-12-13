@@ -4,6 +4,7 @@
 #include <exception>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <Interpreters/Context_fwd.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
@@ -62,6 +63,24 @@ struct FormatTopKFilterInfo
 
 /// Throws INCORRECT_DATA if `type` at `path`, or any field nested in it, has no id in `field_ids` (a `ColumnMapper` storage encoding).
 void validateIcebergFieldIds(const DataTypePtr & type, const String & path, const ColumnNameToFieldId & field_ids);
+
+/// Iceberg `schema.name-mapping.default`: field ids by the names a field may have in a data file without field ids.
+struct IcebergNameMapping
+{
+    struct Field
+    {
+        std::optional<Int64> field_id;
+        /// Mapping of the struct fields, list `element`, map `key` and `value`.
+        std::shared_ptr<const IcebergNameMapping> nested;
+    };
+    UnorderedMapWithMemoryTracking<String, Field> fields;
+    /// Field ids (top level and in structs) to which some schema of the table gives a name that the mapping does not
+    /// map to them. Filled at the root only.
+    UnorderedSetWithMemoryTracking<Int64> unbound_field_ids;
+    /// Of the JSON text, a part of the cache keys of the files read through the mapping.
+    UInt64 hash = 0;
+};
+using IcebergNameMappingPtr = std::shared_ptr<const IcebergNameMapping>;
 
 /// Some formats needs to custom mapping between columns in file and clickhouse columns.
 class ColumnMapper
@@ -171,6 +190,9 @@ public:
     void setIcebergSchema() { is_iceberg_schema = true; }
     [[nodiscard]] bool isIcebergSchema() const { return is_iceberg_schema; }
 
+    void setIcebergNameMapping(IcebergNameMappingPtr iceberg_name_mapping_) { iceberg_name_mapping = std::move(iceberg_name_mapping_); }
+    [[nodiscard]] const IcebergNameMappingPtr & getIcebergNameMapping() const { return iceberg_name_mapping; }
+
     /// clickhouse_column_name -> format_column_name (just join the maps above by field_id).
     [[nodiscard]] std::pair<ColumnNameMap, ColumnNameMap> makeMapping(const FieldIdToColumnName & format_encoding) const;
 
@@ -186,6 +208,7 @@ private:
     bool is_iceberg_schema = false;
     IcebergInitialDefaults iceberg_initial_defaults;
     StructPaths iceberg_struct_paths;
+    IcebergNameMappingPtr iceberg_name_mapping;
 };
 
 using ColumnMapperPtr = std::shared_ptr<ColumnMapper>;

@@ -161,8 +161,9 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
             Entry{1, 1, [](const ASTs & a) -> ASTPtr { return makeASTFunction("notEquals", asString(a[0]), litS("")); }});
 
         /// ---- Strings ----------------------------------------------------------------
+        /// `strlen` is the length in characters and `string_size` is the size in bytes.
         result.emplace("strlen", rename("lengthUTF8", 1, 1));
-        result.emplace("string_size", rename("lengthUTF8", 1, 1));
+        result.emplace("string_size", rename("length", 1, 1));
         /// Case mapping in Kusto is Unicode, so these are the UTF-8 functions rather than the
         /// ASCII ones - which means they are only available in a build with ICU.
         result.emplace("toupper", rename("upperUTF8", 1, 1));
