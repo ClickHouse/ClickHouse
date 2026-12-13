@@ -1,7 +1,8 @@
 -- Tags: no-parallel-replicas
 -- `ReadFromTextIndexCount` counts the parts in slices of rows claimed by all streams, so a large part is not counted by
 -- a single stream. A part gets a multiple of its share of the streams in slices of whole windows of the cursors
--- (65536 rows). The counts and the read rows must match the normal read path.
+-- (65536 rows). The counts of one token and of a phrase of one token are given by the dictionary of each part, so their
+-- parts are not split. The counts and the read rows must match the normal read path.
 
 SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
@@ -61,6 +62,10 @@ WHERE explain LIKE '%TextIndexCount%';
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4)
 WHERE explain LIKE '%TextIndexCount%';
 
+-- A count of one token is given by the dictionary of each part, so each part is one slice.
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab WHERE hasToken(text, 'third') SETTINGS max_threads = 8)
+WHERE explain LIKE '%TextIndexCount%';
+
 -- One stream counts each part whole.
 SELECT 'max_threads = 1';
 SELECT 'all', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 1, query_plan_optimize_count_from_text_index = 1;
@@ -115,8 +120,7 @@ SELECT countDistinct(read_rows), count() FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05401_selected_ranges', '05401_selected_ranges_off');
 
 -- The counts without cursors are split into slices too: the non-lazy path reads the posting blocks of the slice and
--- clips the postings folded by the analysis (`rare`) to it, and a count of one token is reported by the slice at the
--- beginning of the part.
+-- clips the postings folded by the analysis (`rare`) to it.
 SELECT 'materialize';
 SELECT 'all', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
 SELECT 'all edge', count() FROM tab WHERE hasAllTokens(text, ['seventh', 'edge']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
@@ -144,8 +148,8 @@ SELECT 'all', count() FROM tab_none WHERE hasAllTokens(text, ['half', 'third']) 
 SELECT 'any rare', count() FROM tab_none WHERE hasAnyTokens(text, ['rare', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 SELECT 'single token', count() FROM tab_none WHERE hasToken(text, 'half') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 
--- A phrase is matched in whole chunks of phrase results of the slices, and a phrase of one token is reported by the
--- slice at the beginning of the part.
+-- A phrase is matched in whole chunks of phrase results of the slices, and a phrase of one token is counted from the
+-- dictionary, so its part is not split.
 CREATE TABLE tab_phrase
 (
     id UInt64,

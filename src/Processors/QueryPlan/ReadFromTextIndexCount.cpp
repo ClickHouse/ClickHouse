@@ -643,6 +643,13 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
     /// Every count handles a slice of the rows of a part: the cursors and the posting blocks are read for the slice only,
     /// a phrase is matched in whole chunks of the slice, and a count known for the whole part is reported by the slice
     /// at its beginning. So the parts are split into slices claimed by all streams, and a large part is counted in parallel.
+    /// The dictionary gives the count of one token and of a phrase of one token for the whole part, so for them each part
+    /// is one slice: a pipeline wider than the parts would only add its fixed cost, which is most of such a count.
+    const auto & query = *resolved->query;
+    const bool is_phrase = query.getSearchMode() == TextSearchMode::Phrase;
+    const auto & query_tokens = is_phrase ? query.getPhraseTokens() : query.getTokens();
+    const bool split_parts = !std::ranges::all_of(query_tokens, [&](const auto & token) { return token == query_tokens.front(); });
+
     const size_t max_streams = std::max<size_t>(1, num_streams);
     auto divide_round_up = [](size_t value, size_t divisor) { return (value + divisor - 1) / divisor; };
 
@@ -661,9 +668,13 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
         }
 
         /// A part gets a multiple of its share of the streams in slices of about equal size, so the streams finish together.
-        const size_t part_streams = std::max<size_t>(1, max_streams * part_rows / rows_of_all_parts);
-        const size_t num_slices = std::max<size_t>(1, divide_round_up(part_rows, count_slice_rows) / part_streams) * part_streams;
-        const size_t slice_rows = divide_round_up(divide_round_up(part_rows, num_slices), cursor_window_rows) * cursor_window_rows;
+        size_t slice_rows = part_rows;
+        if (split_parts)
+        {
+            const size_t part_streams = std::max<size_t>(1, max_streams * part_rows / rows_of_all_parts);
+            const size_t num_slices = std::max<size_t>(1, divide_round_up(part_rows, count_slice_rows) / part_streams) * part_streams;
+            slice_rows = divide_round_up(divide_round_up(part_rows, num_slices), cursor_window_rows) * cursor_window_rows;
+        }
 
         for (size_t begin = 0; begin < part_rows; begin += slice_rows)
             state->slices.emplace_back(part_idx, RowsRange(begin, std::min(begin + slice_rows, part_rows) - 1));
