@@ -1,5 +1,7 @@
 #!/bin/bash
-# Verify that the distroless image starts under a uid/gid other than the image's own 101:101 (`docker run --user`).
+# Verify that clickhouse docker-init executes SQL initdb scripts correctly.
+# The image has no shell so initdb scripts must be handled
+# by the compiled docker-init entrypoint, not by entrypoint.sh.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -7,14 +9,14 @@ source "$dir/../lib.sh"
 
 image="$1"
 
-export CLICKHOUSE_USER='custom_uid_user'
-export CLICKHOUSE_PASSWORD='custom_uid_password'
+export CLICKHOUSE_USER='init_test_user'
+export CLICKHOUSE_PASSWORD='init_test_password'
 
 cid="$(
   docker run -d \
-    --user 102:102 \
     -e CLICKHOUSE_USER \
     -e CLICKHOUSE_PASSWORD \
+    -v "$dir/initdb.sql":/docker-entrypoint-initdb.d/initdb.sql:ro \
     --name "$(cname)" \
     "$image"
 )"
@@ -23,6 +25,8 @@ trap '[ $? -eq 0 ] || dumpServerLogs "$cid"; docker rm -vf "$cid" > /dev/null' E
 chCli() {
   docker run --rm -i \
     --link "$cid":clickhouse \
+    -e CLICKHOUSE_USER \
+    -e CLICKHOUSE_PASSWORD \
     "$image" \
     clickhouse-client \
     --host clickhouse \
@@ -37,7 +41,6 @@ chCli() {
   --sleep "$CLICKHOUSE_TEST_SLEEP" \
   chCli SELECT 1
 
-# The user only exists if docker-init could write users.d; the table needs a writable data directory.
-chCli 'CREATE TABLE custom_uid (x UInt8) ENGINE = MergeTree ORDER BY x'
-chCli 'INSERT INTO custom_uid VALUES (1)'
-[ "$(chCli 'SELECT sum(x) FROM custom_uid')" = 1 ]
+# Verify the initdb script ran and created the table with the expected data
+chCli SHOW TABLES IN test_db | grep '^test_table$' >/dev/null
+[ "$(chCli 'SELECT SUM(value) FROM test_db.test_table')" = 300 ]

@@ -3,7 +3,7 @@
 # here an empty first line: `clickhouse-client` cannot log in with such a password, and taking only
 # the first line would create the requested user with an empty password, open to the network.
 # This is the behaviour of `docker-init`; `entrypoint.sh` takes the whole file as the password, so the test runs
-# only on the images that use `docker-init` (`clickhouse-distroless-*`).
+# only on the images that use `docker-init` (`clickhouse-scratch-*`).
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
