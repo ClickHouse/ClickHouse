@@ -81,7 +81,7 @@ bool LimitReadBuffer::poll(size_t timeout_microseconds)
 
     in->position() = position();
 
-    if (bytes + offset() >= settings.read_no_more)
+    if (!settings.expect_eof && bytes + offset() >= settings.read_no_more)
         return true;
 
     return in->poll(timeout_microseconds);

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <IO/ReadBuffer.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 
 using namespace DB;
@@ -38,4 +39,16 @@ TEST(ReadBufferWrapper, KeepsThePositionOfTheWrappedBufferAfterRefill)
     String result;
     readStringUntilEOF(result, *wrapper);
     EXPECT_EQ(result, "b");
+    EXPECT_EQ(wrapper->count(), 1);
+}
+
+TEST(ReadBufferWrapper, CountsOnlyTheBytesReadThroughTheWrapper)
+{
+    ReadBufferFromString in(std::string_view("abc"));
+    in.ignore(1);
+    auto wrapper = wrapReadBufferReference(in);
+    String result;
+    readStringUntilEOF(result, *wrapper);
+    EXPECT_EQ(result, "bc");
+    EXPECT_EQ(wrapper->count(), 2);
 }
