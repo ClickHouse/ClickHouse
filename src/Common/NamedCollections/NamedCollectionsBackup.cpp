@@ -600,10 +600,10 @@ bool doesRestoreInstallNamedCollection(const RestoreSettings & restore_settings,
 
     /// The decisions of `restoreNamedCollections`: an existing collection is kept, unless it is replaced. A collection of the
     /// server configuration is never replaced, and the 'create' mode fails on an existing collection, so the existing one stays.
-    const auto existing = NamedCollectionFactory::instance().tryGet(collection_name);
-    return !existing
+    const auto existing_source_id = NamedCollectionFactory::instance().tryGetSourceId(collection_name);
+    return !existing_source_id
         || (restore_settings.create_named_collection == RestoreNamedCollectionCreationMode::kReplace
-            && existing->getSourceId() != NamedCollection::SourceId::CONFIG);
+            && *existing_source_id != NamedCollection::SourceId::CONFIG);
 }
 
 
