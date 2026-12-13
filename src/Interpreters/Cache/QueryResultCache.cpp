@@ -1091,6 +1091,29 @@ static bool astHasPossiblyNonDeterministicAggregateFunction(const IAST & ast, co
                 return true;
         }
     }
+    else if (const auto * apply = ast.as<ASTColumnsApplyTransformer>(); apply && !apply->lambda)
+    {
+        /// `SELECT * APPLY(groupArraySample(1)) FROM t` keeps the function only as `func_name`, which is not a node
+        /// of the tree; the function is applied to each column, so it has one argument.
+        if (factory.isAggregateFunctionName(apply->func_name))
+        {
+            Array parameters;
+            if (apply->parameters)
+            {
+                try
+                {
+                    parameters = getAggregateFunctionParametersArray(apply->parameters, "modification hash", context);
+                }
+                catch (...)
+                {
+                    /// Ok to fail closed: the query reports the error itself.
+                    return true;
+                }
+            }
+            if (is_non_deterministic(apply->func_name, parameters, 1))
+                return true;
+        }
+    }
 
     for (const auto & child : ast.children)
         if (astHasPossiblyNonDeterministicAggregateFunction(*child, context))

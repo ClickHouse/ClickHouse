@@ -1310,7 +1310,10 @@ bool settingCanAffectQueryRows(std::string_view setting_name)
     /// caching-policy edit such as `ALTER USER ... SETTINGS use_query_cache = 1` would look like a data
     /// change: it would move a view's `modification_hash` and discard a `REFRESH ... IF CHANGED`
     /// watermark, making an `APPEND` view append a duplicate copy of unchanged rows.
-    if (setting_name.starts_with("query_cache_") || setting_name.ends_with("_query_cache"))
+    /// `enable_reads_from_query_cache_on_disk` and `enable_writes_to_query_cache_on_disk` only choose
+    /// whether the on-disk part of the cache is used, so they are matched as well.
+    if (setting_name.starts_with("query_cache_") || setting_name.ends_with("_query_cache")
+        || setting_name.starts_with("enable_reads_from_query_cache") || setting_name.starts_with("enable_writes_to_query_cache"))
         return false;
 
     return true;
