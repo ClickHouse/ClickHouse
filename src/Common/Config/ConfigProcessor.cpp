@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include "config.h"
 #include <Common/Config/ConfigProcessor.h>
@@ -726,7 +727,7 @@ void ConfigProcessor::doIncludesRecursive(
         XMLDocumentPtr env_document;
         auto get_env_node = [&](const Poco::XML::XMLString & name) -> const Node *
         {
-            const char * env_val = std::getenv(name.c_str()); // NOLINT(concurrency-mt-unsafe) // this is safe on Linux glibc/Musl, but potentially not safe on other platforms
+            const char * env_val = clickhouseGetEnv(name.c_str());
             if (env_val == nullptr)
                 return nullptr;
 
@@ -1161,6 +1162,13 @@ void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::
         LOG_WARNING(log, "Couldn't save preprocessed config to {}: {}", preprocessed_path, e.displayText());
     }
 
+#if USE_SSL
+    decryptConfig(loaded_config, skip_zk_encryption_keys);
+#endif
+}
+
+void ConfigProcessor::decryptConfig(LoadedConfig & loaded_config [[maybe_unused]], bool skip_zk_encryption_keys [[maybe_unused]])
+{
 #if USE_SSL
     /* Some callers (e.g. during very early server startup) will not have access to Zookeeper. Such callers can specify `skip_zk_encryption_keys = false`
     (but they will not be able to decrypt encrypted elements). If there are no `encryption_codecs` tags with `from_zk` attributes, we can decrypt anyways.

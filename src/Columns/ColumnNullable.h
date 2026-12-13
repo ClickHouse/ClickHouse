@@ -7,6 +7,8 @@
 
 #include "config.h"
 
+#include <optional>
+
 
 class Collator;
 
@@ -15,7 +17,6 @@ namespace DB
 
 using NullMap = ColumnUInt8::Container;
 using NullMapView = ColumnUInt8::ContainerView;
-using ConstNullMapPtr = const NullMap *;
 
 /// Class that specifies nullable columns. A nullable column represents
 /// a column, which may have any type, provided with the possibility of
@@ -148,6 +149,7 @@ public:
 #endif
 
     int compareAtWithCollation(size_t n, size_t m, const IColumn & rhs, int null_direction_hint, const Collator &) const override;
+    void compareColumn(const IColumn & rhs, size_t rhs_row_num, PaddedPODArray<UInt64> * row_indexes, PaddedPODArray<Int8> & compare_results, int direction, int nan_direction_hint) const override;
     size_t getEqualRangeEndAssumeSorted(size_t begin, size_t end, int nan_direction_hint) const override;
     void getPermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                         size_t limit, int null_direction_hint, Permutation & res) const override;
@@ -247,7 +249,7 @@ public:
     const ColumnUInt8 & getNullMapColumn() const { return assert_cast<const ColumnUInt8 &>(*null_map); }
 
     NullMap & getNullMapData() { return getNullMapColumn().getData(); }
-    const NullMap & getNullMapData() const { return getNullMapColumn().getData(); }
+    NullMapView getNullMapData() const { return getNullMapColumn().getData(); }
 
     ColumnPtr getNestedColumnWithDefaultOnNull() const;
 
