@@ -82,7 +82,10 @@ When the radiotap header of an IEEE 802.11 frame has the data padding flag
 is skipped, and the packet is decoded after it. When the radiotap header has
 the flag of a frame check sequence at the end of the frame (`0x10`), its four
 bytes are not a part of any layer, and a frame that failed the check (`0x40`)
-is not dissected past the radiotap header.
+is not dissected past the radiotap header. When the snapshot length cut the
+frame check sequence, only the bytes of it that were captured are removed.
+The data of an 802.11 fragment other than the first one is not dissected,
+because the fragments are not reassembled.
 </Note>
 
 <Note>
