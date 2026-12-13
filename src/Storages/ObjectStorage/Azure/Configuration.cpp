@@ -80,7 +80,7 @@ namespace ErrorCodes
 
 String StorageAzureConfiguration::getRawURI() const
 {
-    /// A disk adds its key prefix, which the URL does not name, so only the grant on the whole source passes.
+    /// A disk adds a key prefix that the URL does not name.
     if (disk)
         return {};
     return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), blob_path.path);
