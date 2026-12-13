@@ -512,9 +512,9 @@ IndexDescription createImplicitMinMaxIndexDescription(
     const String & column_name, const ColumnsDescription & columns, bool escape_index_filenames, ContextPtr context)
 {
     auto index_ast = createImplicitMinMaxIndexAST(column_name);
-    /// Built by the server itself over a single plain column, so there is nothing to validate.
+    /// Over an ALIAS the expression is expanded, so check it like a fresh definition: an expression with IN a table is not indexed.
     return IndexDescription::getIndexFromAST(
-        index_ast, columns, /* is_implicitly_created */ true, escape_index_filenames, context, /* validate_expressions = */ false);
+        index_ast, columns, /* is_implicitly_created */ true, escape_index_filenames, context, /* validate_expressions = */ true);
 }
 
 }

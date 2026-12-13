@@ -50,11 +50,11 @@ enum BasicFeatureMask : UInt8
     ExactSum = 1u << 3,
 };
 
-const NullMap * tryGetNullMap(const IColumn & column)
+std::optional<NullMapView> tryGetNullMap(const IColumn & column)
 {
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-        return &nullable->getNullMapData();
-    return nullptr;
+        return nullable->getNullMapData();
+    return std::nullopt;
 }
 
 /// Sum byte lengths of *non-NULL* values in `column`. `Const`, `Sparse` and `LowCardinality` columns are not
@@ -89,7 +89,7 @@ UInt64 sumNonNullStringBytes(const ColumnPtr & column)
         return bytes;
     }
 
-    const NullMap * null_map = tryGetNullMap(*column);
+    std::optional<NullMapView> null_map = tryGetNullMap(*column);
 
     ColumnPtr values = column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(values.get()))

@@ -100,6 +100,20 @@ _GH_TOKEN_MINTER = Components.GitHubTokenMinter(
     },
     repositories=[PROJECT_NAME],
 )
+
+_GH_TOKEN_MINTER_MIN = Components.GitHubTokenMinter(
+    name="gh-token-min",
+    role_name="gh-token-min-role",
+    permissions={
+        "checks": "write",
+        "contents": "read",
+        "issues": "write",
+        "metadata": "read",
+        "pull_requests": "write",
+        "statuses": "write",
+    },
+    repositories=[PROJECT_NAME],
+)
 _IMAGE_BUILDERS = _image_builders()
 _IMAGE_BUILDERS_BY_NAME = {builder.name: builder for builder in _IMAGE_BUILDERS}
 
@@ -305,6 +319,7 @@ PROJECTS = [
             # ),
         ],
         report_pages=[Components.report_page_config],
+        github_token_minters=[_GH_TOKEN_MINTER, _GH_TOKEN_MINTER_MIN],
         # macOS runners: fixed-capacity dedicated-host pools (no autoscaling).
         dedicated_runner_pools=[
             _mac_runner_pool(

@@ -73,6 +73,7 @@ namespace ErrorCodes
     extern const int INVALID_STATE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_ENOUGH_SPACE;
+    extern const int NOT_IMPLEMENTED;
     extern const int TOO_MANY_ROWS_OR_BYTES;
 }
 
@@ -707,6 +708,19 @@ TemporaryFileProvider createTemporaryFileProvider(DistributedCacheTag)
     };
 }
 #endif
+
+TemporaryFileProvider createTemporaryFileProvider(NoTemporaryFiles no_files)
+{
+    return [reason = std::move(no_files.reason)](const TemporaryDataOnDiskSettings & settings, size_t /*max_size*/) -> std::unique_ptr<TemporaryFileHolder>
+    {
+        const auto & spilling_operator = settings.metrics.spilled_to_disk_operator;
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot write temporary data{} to disk: {}",
+            spilling_operator.empty() ? "" : fmt::format(" of `{}`", spilling_operator),
+            reason);
+    };
+}
 
 TemporaryDataOnDiskScopePtr TemporaryDataOnDiskScope::childScope(TemporaryDataMetrics metrics_, UInt64 buffer_size_, String compression_codec_)
 {

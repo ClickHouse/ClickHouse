@@ -50,6 +50,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المهام النشطة أو الموجودة في قائمة الانتظار في مجمّع خيوط التنفيذ Aggregator.
 
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+الحجم الإجمالي لذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي، بالبايتات
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+إجمالي عدد العناصر في ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي
+
 ### AIRequestThreads {#airequestthreads}
 
 عدد خيوط التنفيذ في مجمّع خيوط التنفيذ المخصّص لطلبات الذكاء الاصطناعي.
@@ -1130,10 +1138,6 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مستهلكي Kafka النشطين المُعيَّن لهم بعض التقسيمات.
 
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-عدد خيوط librdkafka النشطة
-
 ### منتجو Kafka {#kafkaproducers}
 
 عدد مُنتجي Kafka النشطين الذين تم إنشاؤهم
@@ -2082,6 +2086,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المهام المصطفّة في قائمة الانتظار أو النشطة في مجمّع خيوط StartupSystemTables.
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+عدد خيوط التنفيذ في المجمّع المسؤول عن إرسال طلبات الاستئجار إلى خدمة اكتشاف العمال عديمي الحالة.
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+عدد خيوط التنفيذ التي تنفّذ طلبًا حاليًا ضمن المجمّع المسؤول عن إرسال طلبات الاستئجار إلى خدمة اكتشاف عامل عديم الحالة.
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+عدد طلبات الاستئجار الموجّهة إلى خدمة اكتشاف العمّال عديمي الحالة، سواء كانت في قائمة الانتظار أو قيد التنفيذ.
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 عدد العمال عديمي الحالة (stateless worker) الذين تم إخلاؤهم وما زالوا في انتظار الإزالة، حسب ما تتبعه خدمة اكتشاف العمال عديمي الحالة.
@@ -2105,6 +2121,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 عدد الـ stateless workers المستخدمة حالياً من قِبل الاستعلامات قيد التنفيذ.
+
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+عدد خيوط التنفيذ في المجمّع الذي يتحقق مما إذا كان يمكن الوصول إلى stateless worker المؤجَّرة حديثًا.
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+عدد خيوط التنفيذ التي تُجري فحصًا حاليًا ضمن المجمّع المسؤول عن التحقق من إمكانية الوصول إلى stateless worker المؤجَّرة حديثًا.
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+عدد عمليات فحص إمكانية الوصول، الموجودة في قائمة الانتظار أو قيد التنفيذ، الخاصة بعمّال stateless worker المؤجَّرين حديثًا.
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2293,6 +2321,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 عدد الملفات المؤقتة التي تم إنشاؤها للتجميع الخارجي
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+عدد الملفات المؤقتة التي تحتوي على كائنات الحزم لنسخة احتياطية محزَّمة نزّلها الأمر RESTORE
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 

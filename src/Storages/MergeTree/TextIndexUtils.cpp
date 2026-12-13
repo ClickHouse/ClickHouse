@@ -5,7 +5,9 @@
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/ThreadStatus.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -28,7 +30,6 @@
 #include <deque>
 #include <limits>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -148,6 +149,7 @@ BuildTextIndexTransform::BuildTextIndexTransform(
     , storage_settings(std::move(storage_settings_))
     , segment_numbers(indexes.size(), 0)
     , estimated_allocated_bytes(indexes.size(), 0)
+    , write_stats(indexes.size())
     , max_processed_tokens((*storage_settings)[MergeTreeSetting::text_index_max_processed_tokens_before_flush])
     , max_allocated_bytes((*storage_settings)[MergeTreeSetting::text_index_max_memory_usage_before_flush])
 {
@@ -183,6 +185,7 @@ void BuildTextIndexTransform::aggregate(const Block & block)
 
     for (size_t i = 0; i < indexes.size(); ++i)
     {
+        Stopwatch watch;
         size_t pos = 0;
         auto & aggregator_text = typeid_cast<MergeTreeIndexAggregatorText &>(*aggregators[i]);
         const auto memory_usage_before_update = getCurrentThreadMemoryUsage();
@@ -194,6 +197,9 @@ void BuildTextIndexTransform::aggregate(const Block & block)
 
         if (aggregator_text.getNumProcessedTokens() > max_processed_tokens || estimated_allocated_bytes[i] > max_allocated_bytes)
             writeTemporarySegment(i);
+
+        write_stats[i].rows += block.rows();
+        write_stats[i].build_us += watch.elapsedMicroseconds();
     }
 }
 
@@ -202,8 +208,20 @@ void BuildTextIndexTransform::finalize()
     for (size_t i = 0; i < indexes.size(); ++i)
     {
         if (!aggregators[i]->empty())
+        {
+            Stopwatch watch;
             writeTemporarySegment(i);
+            write_stats[i].build_us += watch.elapsedMicroseconds();
+        }
     }
+}
+
+DataSkippingIndexWriteStatsByName BuildTextIndexTransform::getWriteStats() const
+{
+    DataSkippingIndexWriteStatsByName result;
+    for (size_t i = 0; i < indexes.size(); ++i)
+        result[indexes[i]->index.name].add(write_stats[i]);
+    return result;
 }
 
 std::vector<TextIndexSegment> BuildTextIndexTransform::getSegments(const String & index_name, size_t part_idx) const
@@ -247,7 +265,10 @@ void BuildTextIndexTransform::writeTemporarySegment(size_t i)
     granule->serializeBinaryWithMultipleStreams(streams);
 
     for (auto & stream : streams_holders)
+    {
         stream->finalize();
+        write_stats[i].temporary_bytes += stream->plain_hashing.count() + stream->marks_hashing.count();
+    }
 
     ProfileEvents::increment(ProfileEvents::TextIndexTemporarySegmentsWritten);
 }
@@ -491,7 +512,7 @@ void MergeTextIndexesTask::PositionsMerge::append(size_t source_idx, size_t coun
         {
             const size_t block_idx = reader.next_rank / block_size;
             block_ranks.resize(reader.directory.docsInBlock(block_idx));
-            std::iota(block_ranks.begin(), block_ranks.end(), UInt32{0});
+            iota(block_ranks.data(), block_ranks.size(), UInt32{0});
 
             reader.offsets.resize(1);
             reader.offsets[0] = 0;
@@ -643,7 +664,7 @@ MergeTextIndexesTask::~MergeTextIndexesTask() noexcept
 
 Block MergeTextIndexesTask::getHeader() const
 {
-    return Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "token"}};
+    return Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "token"}};
 }
 
 void MergeTextIndexesTask::initializeTokensQueue()
@@ -1310,6 +1331,23 @@ bool MergeTextIndexesTask::isNewToken(const TokenSortCursor & cursor) const
 }
 
 bool MergeTextIndexesTask::executeStep()
+{
+    Stopwatch watch;
+    bool has_more_steps = executeStepImpl();
+    elapsed_us += watch.elapsedMicroseconds();
+
+    if (!has_more_steps)
+    {
+        /// Without merged part offsets the segments were built from the rows of the new part.
+        new_data_part->addSkipIndexWriteStats(index_ptr->index.name, DataSkippingIndexWriteStats{
+            .mode = merged_part_offsets ? DataSkippingIndexWriteStats::Mode::Merged : DataSkippingIndexWriteStats::Mode::Calculated,
+            .merge_us = elapsed_us});
+    }
+
+    return has_more_steps;
+}
+
+bool MergeTextIndexesTask::executeStepImpl()
 {
     if (!is_initialized)
     {
