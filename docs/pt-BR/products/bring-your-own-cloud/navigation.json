@@ -43,13 +43,21 @@
       "group": "Reference",
       "pages": [
         "pt-BR/products/bring-your-own-cloud/reference/network-security",
-        "pt-BR/products/bring-your-own-cloud/reference/privilege",
+        {
+          "group": "Privilege",
+          "root": "pt-BR/products/bring-your-own-cloud/reference/privilege",
+          "pages": [
+            "pt-BR/products/bring-your-own-cloud/reference/privilege-aws",
+            "pt-BR/products/bring-your-own-cloud/reference/privilege-gcp"
+          ]
+        },
         "pt-BR/products/bring-your-own-cloud/reference/clickhouse-data-access",
         "pt-BR/products/bring-your-own-cloud/reference/observability-aws",
         "pt-BR/products/bring-your-own-cloud/reference/billable-aws-services",
         "pt-BR/products/bring-your-own-cloud/reference/cost-model-aws",
         "pt-BR/products/bring-your-own-cloud/reference/aws-service-limits",
         "pt-BR/products/bring-your-own-cloud/reference/security-shared-responsibility",
+        "pt-BR/products/bring-your-own-cloud/reference/encryption",
         "pt-BR/products/bring-your-own-cloud/reference/faq",
         {
           "group": "Connector Mode",

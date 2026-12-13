@@ -365,7 +365,6 @@ ln -sf $SRC_PATH/config.d/filesystem_read_prefetches_log.yaml $DEST_SERVER_PATH/
 ln -sf $SRC_PATH/config.d/session_log.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/background_schedule_pool_log.yaml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/system_unfreeze.xml $DEST_SERVER_PATH/config.d/
-ln -sf $SRC_PATH/config.d/nlp.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/forbidden_headers.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/enable_keeper_map.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/custom_disks_base_path.xml $DEST_SERVER_PATH/config.d/
@@ -377,7 +376,6 @@ cp $SRC_PATH/config.d/storage_conf_backups.xml $DEST_SERVER_PATH/config.d/
 cp $SRC_PATH/config.d/backups.xml $DEST_SERVER_PATH/config.d/
 cp $SRC_PATH/config.d/filesystem_caches_path.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/query_result_cache_on_disk.xml $DEST_SERVER_PATH/config.d/
-ln -sf $SRC_PATH/config.d/validate_tcp_client_information.xml $DEST_SERVER_PATH/config.d/
 # distributed_query.xml sets distributed_query.streaming_exchange_port, which the server rejects on
 # platforms without the streaming exchange (only Linux and macOS support it); install it there only.
 case "$(uname -s)" in
@@ -428,10 +426,7 @@ if [ "$FAST_TEST" != "1" ]; then
    ln -sf "$SRC_PATH/config.d/legacy_geobase.xml" "$DEST_SERVER_PATH/config.d/"
 fi
 
-# The encrypted storage for named collections requires SSL, which fasttest builds without.
-if [ "$FAST_TEST" != "1" ]; then
-    ln -sf $SRC_PATH/config.d/named_collections_storage.xml $DEST_SERVER_PATH/config.d/
-fi
+ln -sf $SRC_PATH/config.d/named_collections_storage.xml $DEST_SERVER_PATH/config.d/
 
 ln -sf $SRC_PATH/users.d/log_queries.xml $DEST_SERVER_PATH/users.d/
 ln -sf $SRC_PATH/users.d/readonly.xml $DEST_SERVER_PATH/users.d/
@@ -444,6 +439,7 @@ ln -sf $SRC_PATH/users.d/session_log_test.xml $DEST_SERVER_PATH/users.d/
 ln -sf $SRC_PATH/users.d/memory_profiler.xml $DEST_SERVER_PATH/users.d/
 ln -sf $SRC_PATH/users.d/no_fsync_metadata.xml $DEST_SERVER_PATH/users.d/
 ln -sf $SRC_PATH/users.d/filelog.xml $DEST_SERVER_PATH/users.d/
+ln -sf $SRC_PATH/users.d/allow_delta_lake_writes.xml $DEST_SERVER_PATH/users.d/
 ln -sf $SRC_PATH/users.d/enable_blobs_check.xml $DEST_SERVER_PATH/users.d/
 ln -sf $SRC_PATH/users.d/marks.xml $DEST_SERVER_PATH/users.d/
 ln -sf $SRC_PATH/users.d/insert_keeper_retries.xml $DEST_SERVER_PATH/users.d/
@@ -454,6 +450,10 @@ ln -sf $SRC_PATH/users.d/replicated_ddl_entry.xml $DEST_SERVER_PATH/users.d/
 # A marker setting for merges and mutations, which take their settings from the background profile.
 ln -sf $SRC_PATH/users.d/background_profile.xml $DEST_SERVER_PATH/users.d/
 ln -sf $SRC_PATH/users.d/limits.yaml $DEST_SERVER_PATH/users.d/
+# The setting appeared in 26.11, and the previous-release server of the upgrade check must stay bootable.
+if check_clickhouse_version 26.11; then
+    ln -sf $SRC_PATH/users.d/automatic_parallel_replicas_ignore_thresholds.xml $DEST_SERVER_PATH/users.d/
+fi
 # The `url_prefix` handler option is introduced by this feature and is not present in any
 # released version before 26.8, so gate on 26.8 (the first version that can contain it) to
 # keep the previous-release server of the upgrade check bootable.
@@ -511,10 +511,6 @@ ln -sf $SRC_PATH/top_level_domains $DEST_SERVER_PATH/
 ln -sf $SRC_PATH/regions_hierarchy.txt $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/regions_names_en.txt $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/regions_names_es.txt $DEST_SERVER_PATH/config.d/
-
-ln -sf $SRC_PATH/ext-en.txt $DEST_SERVER_PATH/config.d/
-ln -sf $SRC_PATH/ext-ru.txt $DEST_SERVER_PATH/config.d/
-ln -sf $SRC_PATH/lem-en.bin $DEST_SERVER_PATH/config.d/
 
 
 ln -sf $SRC_PATH/server.key $DEST_SERVER_PATH/
@@ -690,8 +686,18 @@ if [[ "$USE_PARALLEL_REPLICAS" == "1" ]]; then
     ln -sf $SRC_PATH/config.d/enable_parallel_replicas.xml $DEST_SERVER_PATH/config.d/
 fi
 
+# `users.d` is kept between installations into the same directory, so remove the profile of the other implementation:
+# loaded after this one in filename order, it would override `parallel_replicas_plan_based`.
 if [[ "$USE_PARALLEL_REPLICAS_PLAN_BASED" == "1" ]]; then
+    rm -f $DEST_SERVER_PATH/users.d/parallel_replicas_query_based.xml
     ln -sf $SRC_PATH/users.d/enable_parallel_replicas_plan_based.xml $DEST_SERVER_PATH/users.d/
+elif [[ "$USE_PARALLEL_REPLICAS" == "1" ]]; then
+    # The query-based parallel replicas job covers query-based parallel replicas and applies its blacklist, also when
+    # plan-based parallel replicas is the default. The automatic parallel replicas job runs with the default one.
+    rm -f $DEST_SERVER_PATH/users.d/enable_parallel_replicas_plan_based.xml
+    ln -sf $SRC_PATH/users.d/parallel_replicas_query_based.xml $DEST_SERVER_PATH/users.d/
+else
+    rm -f $DEST_SERVER_PATH/users.d/parallel_replicas_query_based.xml
 fi
 
 # The `parallel_replicas` cluster this profile points at is defined in config.d/clusters.xml,
@@ -723,10 +729,6 @@ if [[ "$USE_DATABASE_REPLICATED" == "1" ]]; then
     # so that `..` is resolved the same way as by the commands below.
     refuse_if_dest_aliases_source "$ch_server_1_path" "$ch_server_1_path/config.d" "$ch_server_1_path/users.d" \
         "$ch_server_2_path" "$ch_server_2_path/config.d" "$ch_server_2_path/users.d"
-#    chown clickhouse $ch_server_1_path
-#    chown clickhouse $ch_server_2_path
-#    chgrp clickhouse $ch_server_1_path
-#    chgrp clickhouse $ch_server_2_path
     cp -r $DEST_SERVER_PATH/* $ch_server_1_path
     cp -r $DEST_SERVER_PATH/* $ch_server_2_path
 
@@ -739,11 +741,6 @@ if [[ "$USE_DATABASE_REPLICATED" == "1" ]]; then
     cat $DEST_SERVER_PATH/config.d/transactions.xml | sed "s|/test/clickhouse/txn|/test/clickhouse/txn1|" > $ch_server_1_path/config.d/transactions.xml
     cat $DEST_SERVER_PATH/config.d/transactions.xml | sed "s|/test/clickhouse/txn|/test/clickhouse/txn2|" > $ch_server_2_path/config.d/transactions.xml
 
-#    ch_server_lib_1=$DEST_SERVER_PATH/../../var/lib/clickhouse1
-#    ch_server_lib_2=$DEST_SERVER_PATH/../../var/lib/clickhouse2
-#    mkdir -p $ch_server_lib_1 $ch_server_lib_2
-#    chown clickhouse $ch_server_lib_1 $ch_server_lib_2
-#    chgrp clickhouse $ch_server_lib_1 $ch_server_lib_2
     sed -i "s|<filesystem_caches_path>/var/lib/clickhouse/filesystem_caches/</filesystem_caches_path>|<filesystem_caches_path>/var/lib/clickhouse/filesystem_caches_1/</filesystem_caches_path>|" $ch_server_1_path/config.d/filesystem_caches_path.xml
     sed -i "s|<filesystem_caches_path>/var/lib/clickhouse/filesystem_caches/</filesystem_caches_path>|<filesystem_caches_path>/var/lib/clickhouse/filesystem_caches_2/</filesystem_caches_path>|" $ch_server_2_path/config.d/filesystem_caches_path.xml
     sed -i "s|<custom_cached_disks_base_directory replace=\"replace\">/var/lib/clickhouse/filesystem_caches/</custom_cached_disks_base_directory>|<custom_cached_disks_base_directory replace=\"replace\">/var/lib/clickhouse/filesystem_caches_1/</custom_cached_disks_base_directory>|" $ch_server_1_path/config.d/filesystem_caches_path.xml
@@ -754,6 +751,8 @@ if [[ "$USE_DATABASE_REPLICATED" == "1" ]]; then
     rm -f $ch_server_2_path/config.d/ssh.xml $ch_server_2_path/config.d/ssh_host_rsa_key
     # Same for the Arrow Flight port.
     rm -f $ch_server_1_path/config.d/arrowflight.xml $ch_server_2_path/config.d/arrowflight.xml
+    # Same for the gRPC port: gRPC binds it with SO_REUSEPORT, so all servers would share it and a connection would reach any of them.
+    rm -f $ch_server_1_path/config.d/grpc_protocol.xml $ch_server_2_path/config.d/grpc_protocol.xml
 fi
 
 ln -sf $SRC_PATH/config.d/wasm_udf.xml $DEST_SERVER_PATH/config.d/
@@ -766,6 +765,7 @@ if [[ "$BUGFIX_VALIDATE_CHECK" -eq 1 || "$PREVIOUS_RELEASE_CONFIG" -eq 1 ]]; the
 
     remove_keeper_config "nuraft_use_bg_thread_for_snapshot_io" "[[:digit:]]\+"
     remove_keeper_config "log_readahead_commit_window_bytes" "[[:digit:]]\+"
+    remove_keeper_config "write_log_entry_version" "[[:digit:]]\+"
 fi
 
 if [[ $REMOTE_DATABASE_DISK -eq 1 ]]; then

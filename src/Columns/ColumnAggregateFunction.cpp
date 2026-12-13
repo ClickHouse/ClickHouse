@@ -285,7 +285,7 @@ bool ColumnAggregateFunction::structureEquals(const IColumn & to) const
     const IAggregateFunction & func_this = *func;
     const IAggregateFunction & func_to = *to_concrete->func;
 
-    return typeid(func_this) == typeid(func_to);
+    return typeidEquals(typeid(func_this), typeid(func_to));
 }
 
 
@@ -302,7 +302,14 @@ void ColumnAggregateFunction::doInsertRangeFrom(const IColumn & from, size_t sta
                         "in ColumnAggregateFunction::insertRangeFrom method (data.size() = {}).",
                         toString(start), toString(length), toString(from_concrete.data.size()));
 
-    if (force_data_ownership || (!empty() && src.get() != &from_concrete))
+    /// Nothing to share; on a self-insert the column would hold itself as src.
+    if (length == 0)
+        return;
+
+    /// `from` is a view of our source: its states are already kept alive by `src`.
+    const bool same_source = src && src == from_concrete.src;
+
+    if (force_data_ownership || (!empty() && src.get() != &from_concrete && !same_source))
     {
         /// Must create new states of aggregate function and take ownership of it,
         ///  because ownership of states of aggregate function cannot be shared for individual rows,
@@ -314,8 +321,12 @@ void ColumnAggregateFunction::doInsertRangeFrom(const IColumn & from, size_t sta
     }
     else
     {
-        /// Keep shared ownership of aggregation states.
-        src = from_concrete.getPtr();
+        /// Keep shared ownership of aggregation states. Hold the source of a view rather than the view itself,
+        /// so that later views of the same source still match.
+        if (from_concrete.src && !same_source)
+            src = from_concrete.src;
+        else if (!same_source)
+            src = from_concrete.getPtr();
 
         size_t old_size = data.size();
         data.resize(old_size + length);
@@ -324,7 +335,7 @@ void ColumnAggregateFunction::doInsertRangeFrom(const IColumn & from, size_t sta
 }
 
 
-ColumnPtr ColumnAggregateFunction::filter(const Filter & filter, ssize_t result_size_hint) const
+ColumnPtr ColumnAggregateFunction::filter(FilterView filter, ssize_t result_size_hint) const
 {
     size_t size = data.size();
     if (size != filter.size())
@@ -350,7 +361,7 @@ ColumnPtr ColumnAggregateFunction::filter(const Filter & filter, ssize_t result_
     return res;
 }
 
-void ColumnAggregateFunction::filter(const Filter & filt)
+void ColumnAggregateFunction::filter(FilterView filt)
 {
     size_t size = data.size();
     if (size != filt.size())
@@ -381,7 +392,7 @@ void ColumnAggregateFunction::filter(const Filter & filt)
     data.resize_assume_reserved(write_pos);
 }
 
-void ColumnAggregateFunction::expand(const Filter & mask, bool inverted)
+void ColumnAggregateFunction::expand(FilterView mask, bool inverted)
 {
     ensureOwnership();
     Arena & arena = createOrGetArena();
@@ -446,7 +457,7 @@ void ColumnAggregateFunction::expand(const Filter & mask, bool inverted)
     data.swap(new_data);
 }
 
-ColumnPtr ColumnAggregateFunction::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnAggregateFunction::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -457,7 +468,7 @@ ColumnPtr ColumnAggregateFunction::index(const IColumn & indexes, size_t limit) 
 }
 
 template <typename Type>
-ColumnPtr ColumnAggregateFunction::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnAggregateFunction::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     auto res = createView();
@@ -499,7 +510,7 @@ void ColumnAggregateFunction::computeHashInto(size_t row_begin, size_t row_end, 
 void ColumnAggregateFunction::updateHashFast(SipHash & hash) const
 {
     WriteBufferFromOwnString wbuf;
-    const ColumnAggregateFunction::Container & vec = getData();
+    ColumnAggregateFunction::ContainerView vec = getData();
     func->serializeBatch(vec, 0, size(), wbuf);
     hash.update(wbuf.str().c_str(), wbuf.str().size());
 }
@@ -755,7 +766,7 @@ void ColumnAggregateFunction::popBackWithoutDestroy(size_t n)
     data.resize_assume_reserved(data.size() - n);
 }
 
-ColumnPtr ColumnAggregateFunction::replicate(const IColumn::Offsets & offsets) const
+ColumnPtr ColumnAggregateFunction::replicate(IColumn::OffsetsView offsets) const
 {
     size_t size = data.size();
     if (size != offsets.size())
@@ -781,7 +792,7 @@ ColumnPtr ColumnAggregateFunction::replicate(const IColumn::Offsets & offsets) c
     return res;
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnAggregateFunction::scatter(size_t num_columns, const IColumn::Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnAggregateFunction::scatter(size_t num_columns, IColumn::SelectorView selector) const
 {
     /// Columns with scattered values will point to this column as the owner of values.
     VectorWithMemoryTracking<MutableColumnPtr> columns(num_columns);
@@ -844,7 +855,11 @@ void ColumnAggregateFunction::getExtremes(Field & min, Field & max, size_t /*sta
 ColumnAggregateFunction::MutablePtr ColumnAggregateFunction::createView() const
 {
     auto res = create(func, concatArenas(foreign_arenas, my_arena), version);
-    res->src = getPtr();
+    /// A view of a view refers to the owner of the states, so all views of the same states have the same `src`.
+    if (src)
+        res->src = src;
+    else
+        res->src = getPtr();
     /// The view refers to the same states, so it must keep the state version:
     /// the version affects how the states are serialized (e.g. in `groupArray` over a state column).
     res->version = version;

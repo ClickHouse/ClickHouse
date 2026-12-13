@@ -86,6 +86,7 @@ def test_nats_select_empty(nats_cluster):
         """
     )
 
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
     assert int(instance.query("SELECT count() FROM test.nats")) == 0
 
 
@@ -632,7 +633,7 @@ def test_fetching_messages_without_mv(nats_cluster):
                 msg = await sub.next_msg(120)
                 insert_messages.append(msg.data.decode())
         except asyncio.exceptions.TimeoutError as ex:
-            logging.debug("recieve message timeout: " + str(ex))
+            logging.debug("receive message timeout: " + str(ex))
 
         await sub.drain()
         await nc.drain()
@@ -1142,7 +1143,7 @@ def test_nats_restore_failed_connection_without_losses_on_write(nats_cluster):
 
 
 def test_nats_no_connection_at_startup_1(nats_cluster):
-    assert "Cannot connect to Nats" in instance.query_and_get_error(
+    assert "Cannot connect to NATS" in instance.query_and_get_error(
         """
             CREATE TABLE test.cs (key UInt64, value UInt64)
                 ENGINE = NATS

@@ -244,7 +244,7 @@ std::shared_ptr<DB::KeyCondition> buildBboxKeyCondition(
         if (!extended_sample_block.has(name))
             return nullptr;
 
-    auto float64 = std::make_shared<DB::DataTypeFloat64>();
+    auto float64 = make_intrusive<DB::DataTypeFloat64>();
     DB::ActionsDAG dag;
 
     const auto & xmin_in = dag.addInput(xmin_col, float64);

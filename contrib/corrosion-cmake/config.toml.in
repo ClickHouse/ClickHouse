@@ -2,6 +2,7 @@
 [profile.release]
 debug = false
 strip = true
+@RUST_TRIM_PATHS@
 @RUST_RELEASE_PROFILE_EXTRA@
 
 # We use LTO to slightly decrease binary size
@@ -9,8 +10,10 @@ strip = true
 inherits = "release"
 lto = "thin"
 
+[profile.dev]
+@RUST_TRIM_PATHS@
 @RUST_DEV_PROFILE@
-# Features are resolved once for all members of the workspace in `contrib/rust-contrib-workspace`,
+# Features are resolved once for all members of the workspace in `contrib/Cargo.toml`,
 # so a crate that several members use is compiled once.
 [unstable]
 feature-unification = true
@@ -36,14 +39,19 @@ registry = 'sparse+https://index.crates.io/'
 replace-with = 'vendored-sources'
 
 # arrow-rs
-[source."git+https://github.com/ClickHouse/arrow-rs?branch=ClickHouse/58.4.1"]
+[source."git+https://github.com/ClickHouse/arrow-rs?branch=ClickHouse/60.2.0"]
 git = "https://github.com/ClickHouse/arrow-rs"
-branch = "ClickHouse/58.4.1"
+branch = "ClickHouse/60.2.0"
 replace-with = "vendored-sources"
 # ipnet
 [source."git+https://github.com/ClickHouse/ipnet?branch=ClickHouse/2.12.2"]
 git = "https://github.com/ClickHouse/ipnet"
 branch = "ClickHouse/2.12.2"
+replace-with = "vendored-sources"
+# crc-fast
+[source."git+https://github.com/ClickHouse/crc-fast-rust?branch=ClickHouse/1.10.0"]
+git = "https://github.com/ClickHouse/crc-fast-rust"
+branch = "ClickHouse/1.10.0"
 replace-with = "vendored-sources"
 # chdig
 [source."git+https://github.com/azat-rust/clickhouse-rs?branch=next"]

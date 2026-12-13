@@ -253,8 +253,8 @@ private:
 VirtualColumnsDescription StorageEmbeddedRocksDB::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -298,7 +298,7 @@ StorageEmbeddedRocksDB::StorageEmbeddedRocksDB(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path must be inside user-files path: {}", user_files_path.string());
     }
 
-    if (mode < LoadingStrictnessLevel::ATTACH)
+    if (!expectsExistingState(mode))
     {
         fs::create_directories(rocksdb_dir);
     }
@@ -499,7 +499,7 @@ void StorageEmbeddedRocksDB::mutate(const MutationCommands & commands, ContextPt
 
                 for (size_t j = 0; j < columns.size(); ++j)
                 {
-                    types[j]->getDefaultSerialization()->serializeBinary(*columns[j], i, wb_key, {});
+                    types[j]->getDefaultSerialization()->serializeBinary(*columns[j], i, wb_key, getDefaultFormatSettings());
                 }
                 auto status = batch.Delete(wb_key.str());
                 if (!status.ok())
@@ -1523,7 +1523,7 @@ Chunk StorageEmbeddedRocksDB::getByKeys(
                 null_map[i] = 0;
                 break;
             }
-            primary_key_types[pk_idx]->getDefaultSerialization()->serializeBinary(field, wb, {});
+            primary_key_types[pk_idx]->getDefaultSerialization()->serializeBinary(field, wb, getDefaultFormatSettings());
         }
         wb.finalize();
     }

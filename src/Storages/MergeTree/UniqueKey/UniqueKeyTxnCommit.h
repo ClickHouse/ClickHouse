@@ -57,7 +57,8 @@ public:
         /// The bitmaps the merge's input filter dropped rows by.
         const std::vector<ConstDeleteBitmapPtr> & snapshot_bitmaps;
         /// Where each row the input filter let through landed in `merged_part`.
-        const MergedPartOffsets & merged_part_offsets;
+        /// Null without a sorting key: the merge appends the sources in order.
+        const MergedPartOffsets * merged_part_offsets;
     };
 
     /// MERGE:
@@ -70,6 +71,8 @@ public:
         MergeTreeTransactionHolder & transaction;
         String partition_id;
         const DeleteRowsByPart & rows_by_part;
+        /// Out: on a kill conflict, the csn the retry's snapshot must include.
+        CSN * out_conflict_csn = nullptr;
     };
 
     /// DELETE: Stages a 0-row marker part to carry the commit's csn, and installs one delta
