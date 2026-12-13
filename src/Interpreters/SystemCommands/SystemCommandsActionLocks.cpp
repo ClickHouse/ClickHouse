@@ -5,6 +5,7 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/ActionLocksManager.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/logger_useful.h>
@@ -93,6 +94,12 @@ void startStopAction(SystemCommandContext & context, StorageActionBlockType acti
         auto table = DatabaseCatalog::instance().tryGetTable(context.table_id, context.getContext());
         if (table)
         {
+            /// An `Alias` forwards the action lock to its target, so the action needs the privilege on every table
+            /// the alias resolves through, as the other operations on an alias do.
+            if (const auto * alias = table->as<StorageAlias>())
+                for (const auto & [database_name, table_name] : alias->getTargetChain())
+                    access->checkAccess(required_access_type, database_name, table_name);
+
             if (start)
             {
                 manager->remove(table, action_type);
@@ -104,7 +111,7 @@ void startStopAction(SystemCommandContext & context, StorageActionBlockType acti
     }
     else
     {
-        for (auto & elem : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
+        for (const auto & elem : getDatabasesOwningLocalTables())
         {
             startStopActionInDatabase(action_type, start, elem.first, elem.second, context.getContext(), context.log);
         }
@@ -127,7 +134,17 @@ void startStopActionInDatabase(StorageActionBlockType action_type, bool start,
 
         if (!access->isGranted(required_access_type, database_name, iterator->name()))
         {
-            LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
+            /// The log is sent to the client with `send_logs_level`, so it must not name a table the user cannot see.
+            if (access->isGranted(AccessType::SHOW_TABLES, database_name, iterator->name()))
+                LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
+            continue;
+        }
+
+        /// See `startStopAction`: an `Alias` forwards the action lock to its target.
+        if (const auto * alias = table->as<StorageAlias>();
+            alias && !alias->isTargetTableGranted(local_context, required_access_type, {}))
+        {
+            LOG_INFO(log, "Access {} to the target denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
             continue;
         }
 
@@ -139,6 +156,15 @@ void startStopActionInDatabase(StorageActionBlockType action_type, bool start,
         else
             manager->add(table, action_type);
     }
+}
+
+Databases getDatabasesOwningLocalTables()
+{
+    Databases result;
+    for (const auto & [name, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false}))
+        if (database->ownsTables())
+            result.emplace(name, database);
+    return result;
 }
 
 void registerSystemCommandsActionLocks(SystemCommandFactory & factory)

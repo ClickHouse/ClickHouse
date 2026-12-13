@@ -1,0 +1,5 @@
+-- no privileges
+ok, remote server mentioned: no, local table named: no
+ok, remote server mentioned: no, local table named: no
+-- SHOW TABLES on the local database: its table is still visited and named
+ok, remote server mentioned: no, local table named: yes
