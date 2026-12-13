@@ -206,7 +206,8 @@ namespace
     {
         /// Replaces a stored key without an explicit `OVERRIDABLE`, which requires `SHOW NAMED COLLECTIONS SECRETS`.
         bool requires_privilege = false;
-        /// Replaces a stored key explicitly marked `OVERRIDABLE`: the creator of the collection allows anyone to replace it.
+        /// Replaces a stored key explicitly marked `OVERRIDABLE` with the same spelling: the creator of the collection
+        /// allows anyone to replace it. An alias such as `addresses_expr` for `host` can set more than the stored key.
         bool explicitly_overridable = false;
     };
 
@@ -231,10 +232,10 @@ namespace
             if (replaces_auto)
                 continue;
 
-            if (collection.isOverridable(stored_key, /* default_value= */ false))
-                result.explicitly_overridable = true;
-            else
+            if (!collection.isOverridable(stored_key, /* default_value= */ false))
                 result.requires_privilege = true;
+            else if (normalizeKey(stored_key) == normalized_key)
+                result.explicitly_overridable = true;
         }
         return result;
     }
