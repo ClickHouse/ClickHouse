@@ -6,6 +6,7 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/InDepthNodeVisitor.h>
+#include <Interpreters/misc.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
@@ -140,25 +141,27 @@ enum class ArgumentPosition : uint8_t
     Expression,
 };
 
-std::optional<String> findNiladicFunction(const ASTPtr & node, ArgumentPosition position, const NameSet & bound, const ContextPtr & context);
+/// Why a bare name that no enclosing lambda binds makes `node` non-deterministic: it calls a niladic function such as
+/// `today`, or it is a table on the right side of `IN`. An alias is not resolved, so it does not bind.
+std::optional<String> findNonDeterministicName(
+    const ASTPtr & node, ArgumentPosition position, const NameSet & bound, const ContextPtr & context);
 
-/// The first non-deterministic niladic function such as `today` that the expression `value` calls by a bare name that no
-/// enclosing lambda binds (an alias is not resolved, so it does not bind).
-std::optional<String> findNiladicFunctionInExpression(const ASTPtr & value, const NameSet & bound, const ContextPtr & context)
+std::optional<String> findNonDeterministicNameInExpression(const ASTPtr & value, const NameSet & bound, const ContextPtr & context)
 {
     const auto * identifier = value->as<ASTIdentifier>();
     if (!identifier)
-        return findNiladicFunction(value, ArgumentPosition::Expression, bound, context);
+        return findNonDeterministicName(value, ArgumentPosition::Expression, bound, context);
     if (bound.contains(identifier->name()))
         return {};
 
     const auto resolver = FunctionFactory::instance().tryGet(identifier->name(), context);
     if (resolver && resolver->allowsOmittingParentheses() && !resolver->isDeterministic() && resolver->getName() != "currentDatabase")
-        return resolver->getName();
+        return "calls the non-deterministic function " + resolver->getName();
     return {};
 }
 
-std::optional<String> findNiladicFunction(const ASTPtr & node, ArgumentPosition position, const NameSet & bound, const ContextPtr & context)
+std::optional<String> findNonDeterministicName(
+    const ASTPtr & node, ArgumentPosition position, const NameSet & bound, const ContextPtr & context)
 {
     const auto * function = node->as<ASTFunction>();
     if (!function || !function->arguments)
@@ -176,7 +179,14 @@ std::optional<String> findNiladicFunction(const ASTPtr & node, ArgumentPosition 
                     lambda_bound.insert(identifier->name());
             }
         }
-        return findNiladicFunctionInExpression(arguments[1], lambda_bound, context);
+        return findNonDeterministicNameInExpression(arguments[1], lambda_bound, context);
+    }
+
+    if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2)
+    {
+        const auto * set = arguments[1]->as<ASTIdentifier>();
+        if ((set && !bound.contains(set->name())) || arguments[1]->as<ASTTableIdentifier>())
+            return "reads a table with IN";
     }
 
     const auto properties = tryGetFunctionProperties(function->name, context);
@@ -187,8 +197,8 @@ std::optional<String> findNiladicFunction(const ASTPtr & node, ArgumentPosition 
 
     for (const auto & argument : arguments)
     {
-        auto found = reads_names ? findNiladicFunction(argument, arguments_position, bound, context)
-                                 : findNiladicFunctionInExpression(argument, bound, context);
+        auto found = reads_names ? findNonDeterministicName(argument, arguments_position, bound, context)
+                                 : findNonDeterministicNameInExpression(argument, bound, context);
         if (found)
             return found;
     }
@@ -220,10 +230,7 @@ void checkEngineArgumentsAreDeterministic(
         NonDeterministicArgumentMatcher::Data data{.context = context, .reason = {}};
         ConstInDepthNodeVisitor<NonDeterministicArgumentMatcher, true>(data).visit(argument);
         if (!data.reason)
-        {
-            if (const auto niladic = findNiladicFunction(argument, ArgumentPosition::Engine, /*bound=*/ {}, context))
-                data.reason = "calls the non-deterministic function " + *niladic;
-        }
+            data.reason = findNonDeterministicName(argument, ArgumentPosition::Engine, /*bound=*/ {}, context);
         /// The argument itself is not in the message: it can hold a secret.
         if (data.reason)
             throw Exception(
