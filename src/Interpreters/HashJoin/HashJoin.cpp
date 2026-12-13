@@ -510,7 +510,7 @@ struct HashJoin::DelayedBuild
     std::atomic<size_t> rows_taken = 0;
     /// Selected rows in registered blocks, including rows whose keys the sketch skips.
     std::atomic<size_t> sketched_rows = 0;
-    /// Claimed by the store that refreshes the estimate, so that other stores go on meanwhile.
+    /// Claimed by the store that refreshes the estimate, so that other stores go on meanwhile, see `tryAddBlockToJoin`.
     std::atomic<bool> refreshing = false;
 
     /// Only the thread that claimed `refreshing`, or `HashJoin::openRound` under the exclusive lock, touches it.
@@ -1716,12 +1716,22 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                 delayed->round_requested.store(true, std::memory_order_relaxed);
 
             const size_t waiting_rows = delayed->waiting_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
-            /// One stream refreshes the estimate each time the waiting rows grow by 1/16. Another one that comes meanwhile goes on.
+            /// One stream refreshes the estimate each time the waiting rows grow by 1/16. Another one that comes meanwhile goes on,
+            /// unless the rows have grown by 1/8 since the last refresh: it then waits for the refresh, so that the stores cannot run
+            /// far past the estimate that requests the rounds.
             const size_t rows_at_refresh = delayed->rows_at_refresh.load(std::memory_order_relaxed);
-            if (waiting_rows > rows_at_refresh + rows_at_refresh / 16 && !delayed->refreshing.exchange(true, std::memory_order_acquire))
+            if (waiting_rows > rows_at_refresh + rows_at_refresh / 16)
             {
-                SCOPE_EXIT({ delayed->refreshing.store(false, std::memory_order_release); });
-                refreshEstimate();
+                if (!delayed->refreshing.exchange(true, std::memory_order_acquire))
+                {
+                    SCOPE_EXIT({
+                        delayed->refreshing.store(false, std::memory_order_release);
+                        delayed->refreshing.notify_all();
+                    });
+                    refreshEstimate();
+                }
+                else if (waiting_rows > rows_at_refresh + rows_at_refresh / 8)
+                    delayed->refreshing.wait(true, std::memory_order_acquire);
             }
 
             /// The limits of the join are checked at the end of each round, see `checkSizeLimitsAfterRound`. A round runs once the
