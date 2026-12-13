@@ -6,6 +6,7 @@
 #include <Common/SetWithMemoryTracking.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/Serialization.h>
+#include <base/arithmeticOverflow.h>
 #include <base/sort.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
@@ -997,7 +998,12 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
     /// tasks, so it evaluates at most 2 / 8 = 25% more than its own marks need. Whether a task is that large is decided
     /// per task, when it starts (see `PartEvaluatedPerTask`): the size of the tasks is not known here (under parallel
     /// replicas the coordinator chooses it).
-    index_build_context->min_marks_to_evaluate_skip_indexes_per_task = max_granularity == 1 ? 0 : 8 * max_granularity;
+    size_t min_marks_to_evaluate = 0;
+    /// A granularity near the maximum of `size_t` saturates: no task is that large, so every task takes the result of
+    /// its part.
+    if (max_granularity > 1 && common::mulOverflow(max_granularity, size_t{8}, min_marks_to_evaluate))
+        min_marks_to_evaluate = std::numeric_limits<size_t>::max();
+    index_build_context->min_marks_to_evaluate_skip_indexes_per_task = min_marks_to_evaluate;
     if (index_build_context->min_marks_to_evaluate_skip_indexes_per_task)
         for (const auto & [part_index, _] : index_build_context->read_ranges)
             index_build_context->parts_evaluated_per_task.emplace(
