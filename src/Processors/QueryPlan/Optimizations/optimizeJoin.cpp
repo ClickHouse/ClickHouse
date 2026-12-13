@@ -127,7 +127,7 @@ struct RuntimeHashStatisticsContext
     }
 
     /// Runtime filters of other joins reduce a build, so a query without them reads and writes its own entries.
-    UInt64 getStatisticsKey(UInt64 cache_key) const
+    [[nodiscard]] UInt64 getStatisticsKey(UInt64 cache_key) const
     {
         if (!cache_key || runtime_filters_enabled)
             return cache_key;
