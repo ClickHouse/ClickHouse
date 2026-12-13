@@ -565,6 +565,27 @@ void ReadManager::addTasksToReadColumns(size_t row_group_idx, size_t row_subgrou
             }
         }
 
+        /// A column served from the columns cache has nothing to decode, but the rows of the subgroup are copied
+        /// out of the cached chunk unless the subgroup is the whole chunk, see `Reader::getOrFormOutputColumn`.
+        /// In the main step each such column gets a task, so the copies are made by the parsing threads, like the
+        /// decoding of the columns read from the file. Otherwise they are made on delivery, by the one thread that
+        /// reads from the format: a file of many columns that is wholly in the cache was read by one thread, and
+        /// took longer than decoding it by all of them. By the main step every filter is applied, so the tasks copy
+        /// the same rows as the delivery would.
+        if (!is_offset_index && step_idx == 0)
+        {
+            for (size_t idx = 0; idx < reader.sample_block->columns(); ++idx)
+            {
+                if (reader.copiesOutputColumnFromColumnsCache(row_group, row_subgroup, idx))
+                    add_tasks.push_back(Task {
+                        .stage = ReadStage::ColumnData,
+                        .step_idx = step_idx,
+                        .row_group_idx = row_group_idx,
+                        .row_subgroup_idx = row_subgroup_idx,
+                        .cached_idx_in_output_block = idx});
+            }
+        }
+
         if (add_tasks.empty() && is_offset_index)
         {
             /// Don't need to read offset index, move on to next stage (ColumnData).
@@ -1238,7 +1259,7 @@ void ReadManager::scheduleTask(Task task, bool is_first_in_group, MemoryUsageDif
         if (!row_subgroup.filter.memory)
             row_subgroup.filter.memory = MemoryUsageToken(row_subgroup.filter.rows_total, &diff);
 
-        /// The columns of this step served from the columns cache have no task, but forming them
+        /// The columns of this step served from the columns cache are not decoded, but forming them
         /// can copy their rows (see `Reader::getOrFormOutputColumn`), and the copies are kept until
         /// the subgroup is delivered. Account for them as for the columns that are decoded.
         if (!row_group.cached_columns.empty() && row_subgroup.filter.rows_pass > 0)
@@ -1343,7 +1364,14 @@ PruningMemoryReservation ReadManager::pruningMemoryReservation(const MemoryUsage
 void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
 {
     RowGroup & row_group = reader.row_groups.at(task.row_group_idx);
-    if (task.column_idx != UINT64_MAX)
+    if (task.cached_idx_in_output_block != UINT64_MAX)
+    {
+        /// The column is kept in the subgroup, and `Reader::formChunk` takes it from there.
+        RowSubgroup & row_subgroup = row_group.subgroups.at(task.row_subgroup_idx);
+        if (row_subgroup.filter.rows_pass > 0)
+            reader.getOrFormOutputColumn(row_group, row_subgroup, task.cached_idx_in_output_block);
+    }
+    else if (task.column_idx != UINT64_MAX)
     {
         ColumnChunk & column = row_group.columns.at(task.column_idx);
         const PrimitiveColumnInfo & column_info = reader.primitive_columns.at(task.column_idx);

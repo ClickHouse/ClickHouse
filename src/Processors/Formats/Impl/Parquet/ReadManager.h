@@ -95,6 +95,9 @@ private:
         size_t row_subgroup_idx = UINT64_MAX;
         size_t column_idx = UINT64_MAX;
         size_t cost_estimate_bytes = 0;
+        /// For a task that forms a column served from the columns cache, see `addTasksToReadColumns`: the index
+        /// of the column in the output block. Such a task has no `column_idx`.
+        size_t cached_idx_in_output_block = UINT64_MAX;
 
         struct Comparator
         {
