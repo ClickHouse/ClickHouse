@@ -7,42 +7,42 @@
       "versionId": "c33c082ec2260c6f4f3b7a67780dabde513078879bf6c10f878a75a00b604e2d",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-13T20:28:05.055Z",
+          "updatedAt": "2026-12-13T20:31:02.854Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "ar": {
-          "updatedAt": "2026-12-13T20:28:05.730Z",
+          "updatedAt": "2026-12-13T20:31:03.523Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "zh": {
-          "updatedAt": "2026-12-13T20:28:05.623Z",
+          "updatedAt": "2026-12-13T20:31:03.417Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-13T20:28:05.409Z",
+          "updatedAt": "2026-12-13T20:31:03.204Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "ru": {
-          "updatedAt": "2026-12-13T20:28:05.516Z",
+          "updatedAt": "2026-12-13T20:31:03.311Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "fr": {
-          "updatedAt": "2026-12-13T20:28:05.839Z",
+          "updatedAt": "2026-12-13T20:31:03.630Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "ja": {
-          "updatedAt": "2026-12-13T20:28:05.184Z",
+          "updatedAt": "2026-12-13T20:31:02.986Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "ko": {
-          "updatedAt": "2026-12-13T20:28:05.294Z",
+          "updatedAt": "2026-12-13T20:31:03.093Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         }
@@ -71106,47 +71106,47 @@
     },
     {
       "fileId": "b2b1c68bfafb20ca3c165039bcc0f1089bcde8d1899933be7ff6000e416ed529",
-      "versionId": "89933b9cf2396e0c20e1585b26d45d6abe2b577bd64762b0af88e210bbece726",
+      "versionId": "2ce6d9b138f6e4092b4b0b60e8072bd8712cba0c4e2bff7ee7d167febbb3bcd5",
       "translations": {
-        "zh": {
-          "updatedAt": "2026-12-08T12:00:34.738Z",
-          "fileName": "zh/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "803787113053e95cc4723f03f4e8974d108e4d0d9f4430241688415b73c67e3c"
-        },
-        "ar": {
-          "updatedAt": "2026-12-08T12:00:34.739Z",
-          "fileName": "ar/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "5f2188ee4572baa4be721b1d5fc04e958544c3bb1a5b50709dd05ac17e8ebac2"
-        },
-        "ru": {
-          "updatedAt": "2026-12-08T12:00:34.739Z",
-          "fileName": "ru/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "f7c6cb803b3fe25e466f3f49f1c87f62ad4e93f5c4442f67fdd478753ca2db55"
-        },
-        "ja": {
-          "updatedAt": "2026-12-08T12:00:34.739Z",
-          "fileName": "ja/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "f19f868af4ecaaecbe9350455eea073c3d844bae55682d14c84f3a95ebed8895"
-        },
         "pt-BR": {
-          "updatedAt": "2026-12-08T12:00:34.741Z",
+          "updatedAt": "2026-12-13T20:31:05.772Z",
           "fileName": "pt-BR/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "e0dd33adec7a53a794711092fa955f7475bea103b2097a23adfc455afe24b5b5"
+          "postProcessHash": "ee56ce9a0ba9964e614645886d308a1412a963621a44a92f7310ee4abf3cd6e2"
         },
-        "es": {
-          "updatedAt": "2026-12-08T12:00:34.742Z",
-          "fileName": "es/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "54fa60073617409899dd716c25a28b5772e08dccae232b7e6d329bec51baad07"
+        "zh": {
+          "updatedAt": "2026-12-13T20:31:05.773Z",
+          "fileName": "zh/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "ab2f4a2dc0914977d83b048dcd32977990641f8714d82312a90e620fa0cd8c4a"
         },
         "fr": {
-          "updatedAt": "2026-12-08T12:00:34.743Z",
+          "updatedAt": "2026-12-13T20:31:05.773Z",
           "fileName": "fr/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "8149b708677f246754e7d5f03af06049a9485da3d39da45b9c8d479e3b155edb"
+          "postProcessHash": "d55f11e61bca589c3fb6a93045640c541a0a50ef08bc8a974fa5afee6e5077f4"
+        },
+        "ja": {
+          "updatedAt": "2026-12-13T20:31:05.774Z",
+          "fileName": "ja/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "1a88305221b9c7f844828f149689bccff874da96945818155c1ec007d82d9928"
+        },
+        "ru": {
+          "updatedAt": "2026-12-13T20:31:05.774Z",
+          "fileName": "ru/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "2cd16e14dcac7669fd516bce66352e7c4c260c0f4a91c3f9f58e41fb9d220a08"
+        },
+        "es": {
+          "updatedAt": "2026-12-13T20:31:05.774Z",
+          "fileName": "es/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "34c42efee04513addb445608d0d3ff598d1dedb8599fa5a1e4ce1b0cfc1c2ee5"
         },
         "ko": {
-          "updatedAt": "2026-12-08T12:00:34.743Z",
+          "updatedAt": "2026-12-13T20:31:05.774Z",
           "fileName": "ko/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "6e8b9a189b9ea2a4676d7b09829bc80a6e949a28fa4e1c2fba9d3ac5c00b83df"
+          "postProcessHash": "41b8bedb6e8f896d85ee0301ab03d8cb10351613532d509d26fdc2c0f44f993d"
+        },
+        "ar": {
+          "updatedAt": "2026-12-13T20:31:05.775Z",
+          "fileName": "ar/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "939836d0a789f77faa29d99b310f88dba191ce4ed61445f120c36ac21cfb20d3"
         }
       },
       "fileName": "concepts/features/configuration/server-config/named-collections.mdx"

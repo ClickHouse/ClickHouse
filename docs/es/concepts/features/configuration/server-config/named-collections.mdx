@@ -8,12 +8,12 @@ doc_type: 'reference'
 
 Las colecciones con nombre ofrecen una forma de almacenar colecciones de pares clave-valor para
 configurar integraciones con fuentes externas. Puede usar colecciones con nombre con
-diccionarios, tables, funciones de table y almacenamiento de objetos.
+diccionarios, tablas, funciones de tabla y almacenamiento de objetos.
 
 <Note>
   Las colecciones con nombre creadas mediante DDL están en vista previa privada en ClickHouse Cloud. Póngase en contacto con Support para habilitarlas en su servicio. Las colecciones con nombre definidas en archivos de configuración no están disponibles porque los usuarios no pueden modificar los archivos de configuración del servidor en ClickHouse Cloud.
 
-  Las copias de seguridad de ClickHouse Cloud aún no admiten colecciones con nombre, por lo que la restauración de tables o diccionarios que las utilizan falla. Consulte [compatibilidad de Cloud](/es/products/cloud/guides/cloud-compatibility#named-collections) para saber qué hacer si necesita restaurar una copia de seguridad.
+  Las copias de seguridad de ClickHouse Cloud aún no admiten colecciones con nombre, por lo que la restauración de tablas o diccionarios que las utilizan falla. Consulte [compatibilidad de Cloud](/es/products/cloud/guides/cloud-compatibility#named-collections) para saber qué hacer si necesita restaurar una copia de seguridad.
 </Note>
 
 Las colecciones con nombre pueden configurarse mediante DDL o en archivos de configuración, y se aplican
@@ -21,10 +21,10 @@ cuando se inicia ClickHouse. Simplifican la creación de objetos y permiten ocul
 a usuarios sin acceso administrativo.
 
 Las claves de una colección con nombre deben coincidir con los nombres de los parámetros de la
-función, el motor de table, la base de datos, etc. correspondientes. En los ejemplos de abajo, se
+función, el motor de tabla, la base de datos, etc. correspondientes. En los ejemplos de abajo, se
 enlaza la lista de parámetros para cada tipo.
 
-Para sobrescribir un parámetro almacenado en una colección con nombre se requiere el privilegio `SHOW NAMED COLLECTIONS SECRETS` sobre esa colección, incluso cuando el parámetro está marcado como `OVERRIDABLE`. Las claves marcadas como `NOT OVERRIDABLE` en SQL o con `overridable="false"` en XML no pueden sobrescribirse. Añadir un parámetro que la colección no almacena no requiere este privilegio adicional. Los alias, como `addresses_expr` para `host`, cuentan como sobrescrituras del parámetro almacenado.
+Para sobrescribir un parámetro almacenado en una colección con nombre se requiere el privilegio `SHOW NAMED COLLECTIONS SECRETS` sobre esa colección, a menos que el parámetro esté marcado explícitamente como `OVERRIDABLE` en SQL o con `overridable="true"` en XML. Las claves marcadas como `NOT OVERRIDABLE` en SQL o con `overridable="false"` en XML no pueden sobrescribirse. Añadir un parámetro que la colección no almacena no requiere este privilegio adicional, a menos que el parámetro determine adónde se envían las credenciales almacenadas, como `url` para `url` y `s3`, o `host` y `port` para `remote` y las bases de datos externas. Los alias, como `addresses_expr` para `host`, cuentan como sobrescrituras del parámetro almacenado.
 
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
@@ -47,7 +47,7 @@ url = 'https://connection.url/'
 
 En el ejemplo anterior:
 
-* `key_1` pueden sobrescribirlo los usuarios con `SHOW NAMED COLLECTIONS SECRETS` sobre la colección.
+* `key_1` puede sobrescribirlo cualquier usuario que pueda usar la colección.
 * `key_2` nunca puede sobrescribirse.
 * `url` pueden sobrescribirlo los usuarios con `SHOW NAMED COLLECTIONS SECRETS` sobre la colección.
 
@@ -160,7 +160,7 @@ Cambiar el tipo de almacenamiento requiere un reinicio del servidor; `SYSTEM REL
 
 En el ejemplo anterior:
 
-* `key_1` pueden sobrescribirla los usuarios con `SHOW NAMED COLLECTIONS SECRETS` sobre la colección.
+* `key_1` puede sobrescribirla cualquier usuario que pueda usar la colección.
 * `key_2` nunca puede sobrescribirse.
 * `url` pueden sobrescribirla los usuarios con `SHOW NAMED COLLECTIONS SECRETS` sobre la colección.
 

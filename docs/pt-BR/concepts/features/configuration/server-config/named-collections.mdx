@@ -24,7 +24,7 @@ As chaves em uma coleção nomeada devem corresponder aos nomes dos parâmetros 
 função, motor de tabela, banco de dados etc. correspondentes. Nos exemplos abaixo, há um link para
 a lista de parâmetros de cada tipo.
 
-Sobrescrever um parâmetro armazenado em uma coleção nomeada exige o privilégio `SHOW NAMED COLLECTIONS SECRETS` nessa coleção, mesmo quando o parâmetro estiver marcado como `OVERRIDABLE`. Chaves marcadas como `NOT OVERRIDABLE` em SQL ou `overridable="false"` em XML não podem ser sobrescritas. Adicionar um parâmetro que não esteja armazenado na coleção não exige esse privilégio adicional. Aliases, como `addresses_expr` para `host`, contam como substituições do parâmetro armazenado.
+Sobrescrever um parâmetro armazenado em uma coleção nomeada exige o privilégio `SHOW NAMED COLLECTIONS SECRETS` nessa coleção, a menos que o parâmetro esteja explicitamente marcado como `OVERRIDABLE` em SQL ou `overridable="true"` em XML. Chaves marcadas como `NOT OVERRIDABLE` em SQL ou `overridable="false"` em XML não podem ser sobrescritas. Adicionar um parâmetro que não esteja armazenado na coleção não exige esse privilégio adicional, a menos que o parâmetro determine para onde as credenciais armazenadas são enviadas, como `url` para `url` e `s3`, ou `host` e `port` para `remote` e os bancos de dados externos. Aliases, como `addresses_expr` para `host`, contam como substituições do parâmetro armazenado.
 
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
@@ -47,7 +47,7 @@ url = 'https://connection.url/'
 
 No exemplo acima:
 
-* `key_1` pode ser sobrescrita por usuários com `SHOW NAMED COLLECTIONS SECRETS` na coleção.
+* `key_1` pode ser sobrescrita por qualquer usuário que possa usar a coleção.
 * `key_2` nunca pode ser sobrescrita.
 * `url` pode ser sobrescrita por usuários com `SHOW NAMED COLLECTIONS SECRETS` na coleção.
 
@@ -160,7 +160,7 @@ Alterar o tipo de armazenamento exige um restart do servidor; `SYSTEM RELOAD CON
 
 No exemplo acima:
 
-* `key_1` pode ser sobrescrito por usuários com `SHOW NAMED COLLECTIONS SECRETS` na coleção.
+* `key_1` pode ser sobrescrito por qualquer usuário que possa usar a coleção.
 * `key_2` nunca pode ser sobrescrito.
 * `url` pode ser sobrescrito por usuários com `SHOW NAMED COLLECTIONS SECRETS` na coleção.
 

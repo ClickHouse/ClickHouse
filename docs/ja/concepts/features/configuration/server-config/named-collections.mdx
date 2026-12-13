@@ -18,7 +18,7 @@ doc_type: 'reference'
 
 名前付きコレクション内のキーは、対応する関数、テーブルエンジン、データベースなどのパラメータ名と一致している必要があります。以下の例では、各タイプごとにパラメータ一覧へのリンクを示しています。
 
-名前付きコレクションに保存されたパラメータをオーバーライドするには、そのコレクションに対する `SHOW NAMED COLLECTIONS SECRETS` 権限が必要です。これはパラメータに `OVERRIDABLE` が指定されている場合も同様です。SQL で `NOT OVERRIDABLE`、または XML で `overridable="false"` が指定されたキーはオーバーライドできません。コレクションに保存されていないパラメータを追加する場合、この追加権限は不要です。`host` に対する `addresses_expr` のような別名も、保存されたパラメータのオーバーライドとして扱われます。
+名前付きコレクションに保存されたパラメータをオーバーライドするには、そのコレクションに対する `SHOW NAMED COLLECTIONS SECRETS` 権限が必要です。ただし、パラメータに SQL で `OVERRIDABLE`、または XML で `overridable="true"` が明示的に指定されている場合は除きます。SQL で `NOT OVERRIDABLE`、または XML で `overridable="false"` が指定されたキーはオーバーライドできません。コレクションに保存されていないパラメータを追加する場合、この追加権限は不要です。ただし、そのパラメータが保存された認証情報の送信先を決めるものである場合は除きます。たとえば、`url` および `s3` における `url`、`remote` および外部データベースにおける `host` と `port` がこれに該当します。`host` に対する `addresses_expr` のような別名も、保存されたパラメータのオーバーライドとして扱われます。
 
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
@@ -41,7 +41,7 @@ url = 'https://connection.url/'
 
 上記の例では:
 
-* `key_1` は、そのコレクションに対して `SHOW NAMED COLLECTIONS SECRETS` 権限を持つユーザーであればオーバーライドできます。
+* `key_1` は、そのコレクションを使用できるユーザーであれば誰でもオーバーライドできます。
 * `key_2` は一切オーバーライドできません。
 * `url` は、そのコレクションに対して `SHOW NAMED COLLECTIONS SECRETS` 権限を持つユーザーであればオーバーライドできます。
 
@@ -152,7 +152,7 @@ WHERE name = 'named_collections_storage.type';
 
 上記の例では:
 
-* `key_1` は、そのコレクションに対して `SHOW NAMED COLLECTIONS SECRETS` 権限を持つユーザーがオーバーライドできます。
+* `key_1` は、そのコレクションを使用できるすべてのユーザーがオーバーライドできます。
 * `key_2` はオーバーライドできません。
 * `url` は、そのコレクションに対して `SHOW NAMED COLLECTIONS SECRETS` 権限を持つユーザーがオーバーライドできます。
 

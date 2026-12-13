@@ -24,7 +24,7 @@ Les clés d’une collection nommée doivent correspondre aux noms des paramètr
 fonction, du table engine, de la base de données, etc. correspondants. Dans les exemples ci-dessous, un lien vers la liste des paramètres
 est fourni pour chaque type.
 
-Pour surcharger un paramètre stocké dans une collection nommée, le privilège `SHOW NAMED COLLECTIONS SECRETS` sur cette collection est requis, y compris lorsque le paramètre est marqué `OVERRIDABLE`. Les clés marquées `NOT OVERRIDABLE` en SQL ou `overridable="false"` en XML ne peuvent pas être surchargées. L’ajout d’un paramètre absent de la collection ne nécessite pas ce privilège supplémentaire. Les alias, tels que `addresses_expr` pour `host`, sont considérés comme des surcharges du paramètre stocké.
+Pour surcharger un paramètre stocké dans une collection nommée, le privilège `SHOW NAMED COLLECTIONS SECRETS` sur cette collection est requis, sauf si le paramètre est explicitement marqué `OVERRIDABLE` en SQL ou `overridable="true"` en XML. Les clés marquées `NOT OVERRIDABLE` en SQL ou `overridable="false"` en XML ne peuvent pas être surchargées. L’ajout d’un paramètre absent de la collection ne nécessite pas ce privilège supplémentaire, sauf si ce paramètre détermine la destination des identifiants stockés, comme `url` pour `url` et `s3`, ou `host` et `port` pour `remote` et les bases de données externes. Les alias, tels que `addresses_expr` pour `host`, sont considérés comme des surcharges du paramètre stocké.
 
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
@@ -47,7 +47,7 @@ url = 'https://connection.url/'
 
 Dans l’exemple ci-dessus :
 
-* `key_1` peut être surchargée par les utilisateurs disposant du privilège `SHOW NAMED COLLECTIONS SECRETS` sur la collection.
+* `key_1` peut être surchargée par tout utilisateur autorisé à utiliser la collection.
 * `key_2` ne peut jamais être surchargée.
 * `url` peut être surchargée par les utilisateurs disposant du privilège `SHOW NAMED COLLECTIONS SECRETS` sur la collection.
 
@@ -160,7 +160,7 @@ Changer le type de stockage nécessite un redémarrage du serveur ; `SYSTEM RELO
 
 Dans l’exemple ci-dessus :
 
-* `key_1` peut être surchargée par les utilisateurs disposant du privilège `SHOW NAMED COLLECTIONS SECRETS` sur la collection.
+* `key_1` peut être surchargée par tout utilisateur ayant accès à la collection.
 * `key_2` ne peut jamais être surchargée.
 * `url` peut être surchargée par les utilisateurs disposant du privilège `SHOW NAMED COLLECTIONS SECRETS` sur la collection.
 
