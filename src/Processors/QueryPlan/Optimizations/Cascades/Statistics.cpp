@@ -259,6 +259,7 @@ UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidths(const R
     }
 
     const auto & header = *read_step.getOutputHeader();
+    const auto & table_columns = read_step.getStorageSnapshot()->metadata->getColumns();
     UnorderedMapWithMemoryTracking<String, Float64> widths;
     for (const auto & column_name : read_step.getAllColumnNames())
     {
@@ -270,6 +271,9 @@ UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidths(const R
         }
         if (const auto * header_column = header.findByName(column_name))
             widths[column_name] = estimateColumnWidthFromType(*header_column->type) * type_width_scale;
+        /// A column that the read needs only for its filter is not in the output header; its type is in the table.
+        else if (auto table_column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name))
+            widths[column_name] = estimateColumnWidthFromType(*table_column->type) * type_width_scale;
     }
     return widths;
 }

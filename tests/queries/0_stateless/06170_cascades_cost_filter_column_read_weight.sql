@@ -53,9 +53,26 @@ SELECT 'column statistics, weight 1';
 SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 1}';
 EXPLAIN SELECT count() FROM t_cost_filter_column_stats WHERE s LIKE '%b%';
 
+-- The same choice for a compact part. It has no size for each column, so the width of the filter column comes
+-- from its type and from the size of the part.
+DROP TABLE IF EXISTS t_cost_filter_column_compact;
+CREATE TABLE t_cost_filter_column_compact (k UInt64, s String) ENGINE = MergeTree ORDER BY k
+    SETTINGS auto_statistics_types = '', index_granularity = 8192, index_granularity_bytes = '10Mi',
+             min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
+INSERT INTO t_cost_filter_column_compact SELECT number, repeat('a', 1000) FROM numbers(20000);
+
+SELECT 'compact part, weight 0';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 0}';
+EXPLAIN SELECT count() FROM t_cost_filter_column_compact WHERE s LIKE '%b%';
+
+SELECT 'compact part, weight 1';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 1}';
+EXPLAIN SELECT count() FROM t_cost_filter_column_compact WHERE s LIKE '%b%';
+
 SELECT 'a negative value is not accepted';
 SET param__internal_cascades_cost_config = '{"filter_column_read_weight": -1}';
 EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%'; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE t_cost_filter_column;
 DROP TABLE t_cost_filter_column_stats;
+DROP TABLE t_cost_filter_column_compact;
