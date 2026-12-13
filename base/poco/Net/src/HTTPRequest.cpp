@@ -19,7 +19,6 @@
 #include "Poco/Ascii.h"
 #include "Poco/String.h"
 #include "Poco/Exception.h"
-#include "Poco/URI.h"
 
 
 using Poco::NumberFormatter;
@@ -114,7 +113,7 @@ void HTTPRequest::setHost(const std::string& host, Poco::UInt16 port)
 		value.append(host);
 	}    
 
-    if (port)
+	if (port != 80 && port != 443)
 	{
 		value.append(":");
 		NumberFormatter::append(value, port);
@@ -122,20 +121,7 @@ void HTTPRequest::setHost(const std::string& host, Poco::UInt16 port)
 	setHost(value);
 }
 
-
-void HTTPRequest::setHost(const std::string& host, Poco::UInt16 port, std::string_view scheme)
-{
-    const bool default_port = (port == 80 && scheme == "http") || (port == 443 && scheme == "https");
-    setHost(host, default_port ? 0 : port);
-}
-
-
-void HTTPRequest::setHost(const Poco::URI& uri)
-{
-    setHost(uri.getHost(), uri.getPort(), uri.getScheme());
-}
-
-
+	
 const std::string& HTTPRequest::getHost() const
 {
 	return get(HOST);
@@ -233,21 +219,6 @@ void HTTPRequest::write(std::ostream& ostr) const
 	ostr << _method << " " << _uri << " " << getVersion() << "\r\n";
 	HTTPMessage::write(ostr);
 	ostr << "\r\n";
-}
-
-
-void HTTPRequest::write(std::string& out) const
-{
-	checkNoLineBreaks(*this);
-
-	out.append(_method);
-	out.append(" ", 1);
-	out.append(_uri);
-	out.append(" ", 1);
-	out.append(getVersion());
-	out.append("\r\n", 2);
-	HTTPMessage::write(out);
-	out.append("\r\n", 2);
 }
 
 

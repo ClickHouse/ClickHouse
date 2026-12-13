@@ -2,14 +2,13 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
+#include <Processors/Executors/Runtime/PipelineExecutor.h>
 #include <Processors/Sinks/NullSink.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 
 #include <fmt/format.h>
 
 using namespace DB;
-using namespace DB::Runtime::V1;
 
 /// Regression test for the diagnostics of `ExecutingGraph::addEdge` when a connected peer is
 /// missing from the list of processors. The thrown `LOGICAL_ERROR` must name both endpoints of the
@@ -37,7 +36,7 @@ MalformedGraph makeGraphWithOmittedSink()
     columns.emplace_back(std::move(col));
     Chunk chunk(std::move(columns), 1);
 
-    SharedHeader header = std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnUInt8::create(), DB::make_intrusive<DataTypeUInt8>(), "x")});
+    SharedHeader header = std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "x")});
 
     auto source = std::make_shared<SourceFromSingleChunk>(std::move(header), std::move(chunk));
     auto sink = std::make_shared<NullSink>(source->getPort().getSharedHeader());

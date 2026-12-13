@@ -13,13 +13,17 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 هذه الإعدادات متاحة في [system.settings](/ar/reference/system-tables/settings)، وهي مُولَّدة تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## enable_software_prefetch_in_aggregation {#enable_software_prefetch_in_aggregation}
+<div id="enable_software_prefetch_in_aggregation">
+  ## enable_software_prefetch_in_aggregation
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-يفعّل الجلب المسبق البرمجي لخلايا جدول التجزئة أثناء `GROUP BY`. يُخفي الجلب المسبق زمن انتقال الذاكرة عندما لا يتسع جدول تجزئة التجميع في ذاكرة التخزين المؤقت لوحدة CPU، ولذلك لا يُستخدم إلا بعد أن يتجاوز حجم جدول التجزئة سعة ذاكرة التخزين المؤقت L2.
+تمكين استخدام الجلب المسبق البرمجي في التجميع
 
-## enable_software_prefetch_in_join {#enable_software_prefetch_in_join}
+<div id="enable_software_prefetch_in_join">
+  ## enable_software_prefetch_in_join
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 

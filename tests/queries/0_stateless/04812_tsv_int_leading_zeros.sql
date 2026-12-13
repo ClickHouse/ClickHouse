@@ -199,7 +199,6 @@ SELECT * FROM format(Values, 'a Int8', '(128)') SETTINGS input_format_values_ded
 -- above, and the comparison disagreed with it until now.
 SELECT 'group 14: a string literal compared with a numeric column';
 CREATE TABLE cmp_04812 (id UInt64, v Int64, INDEX bf_04812 v TYPE bloom_filter) ENGINE = MergeTree ORDER BY id
-    SETTINGS add_minmax_index_for_numeric_columns = 0
     AS SELECT number AS id, number AS v FROM numbers(8);
 SELECT v FROM cmp_04812 WHERE v = '007';
 SELECT v FROM cmp_04812 WHERE v = '+7';
@@ -225,7 +224,8 @@ SELECT {lone:Int64}; -- { serverError CANNOT_PARSE_NUMBER }
 SELECT {lone:Float64}; -- { serverError CANNOT_PARSE_NUMBER }
 -- Two carriers wrap the reader's error in a code of their own, unchanged here: `Values` re-reads the
 -- value with the SQL parser, and a `Map` subcolumn fails name resolution when its key does not read as
--- a number.
+-- a number. The map lives in a table because `enable_analyzer = 0` resolves a subcolumn against a
+-- storage only, and this file runs in the `old analyzer` lane too.
 SELECT 'group 15: two carriers that wrap the reader code in their own';
 SELECT * FROM format(Values, 'a Int64', '(+)'); -- { serverError SYNTAX_ERROR }
 CREATE TABLE map_04812 (m Map(Int64, String)) ENGINE = Memory;

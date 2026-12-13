@@ -24,7 +24,7 @@ namespace Poco {
 namespace XML {
 
 
-[[clang::no_destroy]] const XMLString DOMParser::FEATURE_FILTER_WHITESPACE = toXMLString("http://www.appinf.com/features/no-whitespace-in-element-content");
+const XMLString DOMParser::FEATURE_FILTER_WHITESPACE = toXMLString("http://www.appinf.com/features/no-whitespace-in-element-content");
 
 
 DOMParser::DOMParser(NamePool* pNamePool):
@@ -49,6 +49,24 @@ DOMParser::DOMParser(unsigned long namePoolSize):
 DOMParser::~DOMParser()
 {
 	if (_pNamePool) _pNamePool->release();
+}
+
+
+void DOMParser::setEncoding(const XMLString& encoding)
+{
+	_saxParser.setEncoding(encoding);
+}
+
+
+const XMLString& DOMParser::getEncoding() const
+{
+	return _saxParser.getEncoding();
+}
+
+
+void DOMParser::addEncoding(const XMLString& name, Poco::TextEncoding* pEncoding)
+{
+	_saxParser.addEncoding(name, pEncoding);
 }
 
 

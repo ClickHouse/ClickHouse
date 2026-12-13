@@ -7,7 +7,6 @@
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <IO/WriteBufferFromString.h>
-#include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
 
 
@@ -37,8 +36,6 @@ std::string readInvalidateQueryImpl(Pull && pull)
         throw Exception(ErrorCodes::RECEIVED_EMPTY_DATA, "Empty response");
 
     auto columns = block.columns();
-    if (columns == 0)
-        throw Exception(ErrorCodes::RECEIVED_EMPTY_DATA, "Expected single column in resultset, got 0");
     if (columns > 1)
         throw Exception(ErrorCodes::TOO_MANY_COLUMNS, "Expected single column in resultset, got {}", std::to_string(columns));
 
@@ -50,7 +47,7 @@ std::string readInvalidateQueryImpl(Pull && pull)
 
     WriteBufferFromOwnString out;
     auto & column_type = block.getByPosition(0);
-    column_type.type->getDefaultSerialization()->serializeTextQuoted(*column_type.column->convertToFullColumnIfConst(), 0, out, getDefaultFormatSettings());
+    column_type.type->getDefaultSerialization()->serializeTextQuoted(*column_type.column->convertToFullColumnIfConst(), 0, out, FormatSettings());
 
     while (pull(block))
         if (block.rows() > 0)
