@@ -442,11 +442,11 @@ Returns the part of the domain that includes top-level subdomains up to the firs
 **RFC 3986 parsing preserving www with custom TLD list**
 
 ```sql title=Query
-SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('https://www.subdomain.example.custom', 'public_suffix_list')
+SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('http://user:password@www.foo:8080/path', 'public_suffix_list')
 ```
 
 ```response title=Response
-example.custom
+www.foo
 ```
 
 ## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainRFC}

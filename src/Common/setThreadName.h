@@ -23,6 +23,7 @@ namespace DB
     M(ASYNC_METRICS, "AsyncMetrics") \
     M(ASYNC_TABLE_LOADER, "AsyncTblLoader") \
     M(ASYNC_TEXT_LOG, "AsyncTextLog") \
+    M(AUTOCOMPLETE, "Autocomplete") \
     M(AZURE_BACKUP_READER, "BackupRDAzure") \
     M(AZURE_BACKUP_WRITER, "BackupWRAzure") \
     M(AZURE_COPY_POOL, "AzureObjCopy") \
