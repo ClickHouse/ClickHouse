@@ -349,7 +349,7 @@ void optimizeTreeSecondPass(
             stack,
             nodes,
             optimization_settings.direct_read_from_text_index,
-            /*keep_read_filters_as_written=*/ true,
+            /*rewrite_read_filters=*/ false,
             optimization_settings.find_single_node_read,
             extra_settings);
 
@@ -530,7 +530,7 @@ void optimizeTreeSecondPass(
                 stack,
                 nodes,
                 optimization_settings.direct_read_from_text_index,
-                /*keep_read_filters_as_written=*/ false,
+                /*rewrite_read_filters=*/ true,
                 optimization_settings.find_single_node_read,
                 extra_settings);
         });
