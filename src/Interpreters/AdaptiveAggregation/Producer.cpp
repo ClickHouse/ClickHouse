@@ -1306,7 +1306,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
                 bytes,
                 adaptive_append_prefetch_distance,
                 [record_hashes, record_layout](size_t i) ALWAYS_INLINE { return record_layout.partitionOf(record_hashes[i]); },
-                [record_keys, positions, counts](size_t i, char * record) ALWAYS_INLINE
+                [=](size_t i, char * record) ALWAYS_INLINE
                 {
                     UInt32 count = 0;
                     if constexpr (Record::with_count)
@@ -1314,6 +1314,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
                     else
                         (void)counts;
                     memcpy(Record::writeHeader(record, 0, 0, count), record_keys + i * sizeof(RecordKey), sizeof(RecordKey));
+                    chassert(format.readKey(record, 0) == unalignedLoad<RecordKey>(record_keys + i * sizeof(RecordKey)));
+                    chassert(format.bytes(record) == bytes);
                     if constexpr (with_positions)
                         positions[i] = record;
                     else
@@ -1336,6 +1338,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
                             const UInt32 count = std::min(rest, Record::max_count);
                             record = partitions.append(partition, bytes);
                             memcpy(Record::writeHeader(record, 0, 0, count), record_keys + i * sizeof(RecordKey), sizeof(RecordKey));
+                            chassert(format.readKey(record, 0) == unalignedLoad<RecordKey>(record_keys + i * sizeof(RecordKey)));
+                            chassert(format.bytes(record) == bytes);
                             rest -= count;
                             if (rest)
                                 ++extra_records;
