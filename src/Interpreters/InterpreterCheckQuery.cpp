@@ -65,7 +65,7 @@ namespace
 
 Block getSingleValueBlock(UInt8 value)
 {
-    return Block{{ColumnUInt8::create(1, value), std::make_shared<DataTypeUInt8>(), "result"}};
+    return Block{{ColumnUInt8::create(1, value), make_intrusive<DataTypeUInt8>(), "result"}};
 }
 
 Block getHeaderForCheckResult(bool with_table_name)
@@ -73,13 +73,13 @@ Block getHeaderForCheckResult(bool with_table_name)
     NamesAndTypes names_and_types;
     if (with_table_name)
     {
-        names_and_types.emplace_back("database", std::make_shared<DataTypeString>());
-        names_and_types.emplace_back("table", std::make_shared<DataTypeString>());
+        names_and_types.emplace_back("database", make_intrusive<DataTypeString>());
+        names_and_types.emplace_back("table", make_intrusive<DataTypeString>());
     }
 
-    names_and_types.emplace_back("part_path", std::make_shared<DataTypeString>());
-    names_and_types.emplace_back("is_passed", std::make_shared<DataTypeUInt8>());
-    names_and_types.emplace_back("message", std::make_shared<DataTypeString>());
+    names_and_types.emplace_back("part_path", make_intrusive<DataTypeString>());
+    names_and_types.emplace_back("is_passed", make_intrusive<DataTypeUInt8>());
+    names_and_types.emplace_back("message", make_intrusive<DataTypeString>());
 
     ColumnsWithTypeAndName columns;
     for (const auto & [name, type] : names_and_types)

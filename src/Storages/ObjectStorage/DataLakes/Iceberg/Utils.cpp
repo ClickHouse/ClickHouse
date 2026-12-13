@@ -1332,7 +1332,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             return {fmt::format("decimal({}, {})", getDecimalPrecision(*type), getDecimalScale(*type)), true};
         case TypeIndex::Tuple:
         {
-            auto type_tuple = std::static_pointer_cast<const DataTypeTuple>(type);
+            auto type_tuple = boost::static_pointer_cast<const DataTypeTuple>(type);
             Poco::JSON::Object::Ptr result = new Poco::JSON::Object;
             result->set(Iceberg::f_type, "struct");
             Poco::JSON::Array::Ptr fields = new Poco::JSON::Array;
@@ -1357,7 +1357,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         }
         case TypeIndex::Array:
         {
-            auto type_array = std::static_pointer_cast<const DataTypeArray>(type);
+            auto type_array = boost::static_pointer_cast<const DataTypeArray>(type);
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "list");
@@ -1369,7 +1369,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         }
         case TypeIndex::Map:
         {
-            auto type_map = std::static_pointer_cast<const DataTypeMap>(type);
+            auto type_map = boost::static_pointer_cast<const DataTypeMap>(type);
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "map");
@@ -1384,7 +1384,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         }
         case TypeIndex::Nullable:
         {
-            auto type_nullable = std::static_pointer_cast<const DataTypeNullable>(type);
+            auto type_nullable = boost::static_pointer_cast<const DataTypeNullable>(type);
             return {getIcebergType(type_nullable->getNestedType(), iter).first, false};
         }
         case TypeIndex::Variant:
@@ -1537,7 +1537,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
             /// Iceberg manifest partition fields backed by ClickHouse `Nullable(T)`
             /// must be encoded as an Avro `["null", T]` union so the manifest can
             /// distinguish NULL from the inner type's default value (issue #105852).
-            auto type_nullable = std::static_pointer_cast<const DataTypeNullable>(type);
+            auto type_nullable = boost::static_pointer_cast<const DataTypeNullable>(type);
             Poco::JSON::Array::Ptr union_array = new Poco::JSON::Array;
             union_array->add("null");
             union_array->add(getAvroType(type_nullable->getNestedType(), field_id));
@@ -2838,7 +2838,7 @@ DataTypePtr getFunctionResultType(const String & iceberg_transform_name, DataTyp
 {
     if (iceberg_transform_name.starts_with("identity") || iceberg_transform_name.starts_with("truncate"))
         return source_type;
-    return std::make_shared<DataTypeInt32>();
+    return make_intrusive<DataTypeInt32>();
 }
 
 void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, SortDescription & result_sort_description, ContextPtr context)

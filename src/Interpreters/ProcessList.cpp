@@ -227,7 +227,7 @@ ProcessList::EntryPtr ProcessList::insert(
             // A link of another unit comes from a resource being recreated with another cost unit: run without a slot.
             // Parts of one query share its query slot, see `QuerySchedulingGroup`.
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
-                query_slot = query_context->getSchedulingGroup()->acquireQuerySlot(link, admission_deadline);
+                query_slot = query_context->getSchedulingGroup()->acquireQuerySlot(link, admission_deadline, client_info.current_query_id);
         }
         String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
         if (!memory_reservation_resource_name.empty())

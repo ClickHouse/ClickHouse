@@ -28,7 +28,8 @@ QuerySchedulingGroup::QuerySchedulingGroup(String workload_, const ClassifierSet
 {
 }
 
-std::shared_ptr<QuerySlot> QuerySchedulingGroup::acquireQuerySlot(ResourceLink link, std::chrono::steady_clock::time_point admission_deadline)
+std::shared_ptr<QuerySlot> QuerySchedulingGroup::acquireQuerySlot(
+    ResourceLink link, std::chrono::steady_clock::time_point admission_deadline, const String & query_id)
 {
     // Members are admitted one at a time: a member that comes while another one waits for admission
     // waits too and then joins the slot it got, so a group never holds two slots.
@@ -45,7 +46,7 @@ std::shared_ptr<QuerySlot> QuerySchedulingGroup::acquireQuerySlot(ResourceLink l
         return slot;
     }
 
-    auto slot = std::make_shared<QuerySlot>(link, admission_deadline);
+    auto slot = std::make_shared<QuerySlot>(link, admission_deadline, query_id);
     query_slot = slot;
     return slot;
 }

@@ -1,3 +1,4 @@
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -792,6 +793,9 @@ static BitSet predicateNullRejectingRelations(const ActionsDAG::Node * node, con
 
 void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit)
 {
+    /// Recurses through `addChildQueryGraph` and `optimizeJoinLogicalImpl` once per JOIN of a chain.
+    checkStackSize();
+
     auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
     if (!join_step)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStepLogical expected");
@@ -1659,16 +1663,36 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     return result;
 }
 
+/// The columns of a join graph as the join order optimizer would see them.
+struct JoinGraphColumns
+{
+    /// The output headers of the relations.
+    VectorWithMemoryTracking<SharedHeader> relation_headers;
+    /// The columns the graph computes from those of its relations: the outputs of its joins and of the
+    /// expressions merged into it that are not just their inputs.
+    ActionsDAG::NodeRawConstPtrs computed_columns;
+};
+
 static void collectJoinGraphRelationHeaders(
     const QueryPlan::Node * node,
     int join_steps_limit,
     const JoinSettings & join_settings,
     bool merge_expression_into_join,
-    VectorWithMemoryTracking<SharedHeader> & relation_headers,
+    JoinGraphColumns & columns,
     bool allow_semi_anti_children,
     bool below_null_supplying);
 
-/// Mirrors `buildQueryGraph` for a single join node: collects the output headers of the relations
+/// Appends the outputs of a join or an expression that are computed, not passed through from its inputs.
+static void addComputedColumns(const ActionsDAG::NodeRawConstPtrs & outputs, JoinGraphColumns & columns)
+{
+    for (const auto * output : outputs)
+    {
+        if (output->type != ActionsDAG::ActionType::INPUT && output->type != ActionsDAG::ActionType::COLUMN)
+            columns.computed_columns.push_back(output);
+    }
+}
+
+/// Mirrors `buildQueryGraph` for a single join node: collects the `JoinGraphColumns` of the relations
 /// that the join order optimizer would produce for it (descending into flattenable child joins).
 /// `allow_semi_anti_children` must match `addChildQueryGraph`'s flatten gate so this header shadow
 /// stays in sync when CD-A semi/anti reordering is enabled.
@@ -1677,32 +1701,35 @@ static void collectJoinGraphRelationHeadersForJoin(
     int join_steps_limit,
     const JoinSettings & join_settings,
     bool merge_expression_into_join,
-    VectorWithMemoryTracking<SharedHeader> & relation_headers,
+    JoinGraphColumns & columns,
     bool allow_semi_anti_children,
     bool below_null_supplying = false)
 {
     const auto * join_step = typeid_cast<const JoinStepLogical *>(join_node.step.get());
     if (!join_step || join_node.children.size() != 2)
     {
-        relation_headers.push_back(join_node.step->getOutputHeader());
+        columns.relation_headers.push_back(join_node.step->getOutputHeader());
         return;
     }
+
+    /// Only the top join of the graph has such outputs: a child join with them is not flattened.
+    addComputedColumns(join_step->getActionsAfterJoin(), columns);
 
     const auto join_kind = join_step->getJoinOperator().kind;
     const auto type_changing_sides = join_step->typeChangingSides();
 
     const bool allow_left_subgraph = !type_changing_sides.contains(JoinTableSide::Left)
         && isFlattenableJoinSide(join_kind, JoinTableSide::Left, allow_semi_anti_children);
-    const size_t lhs_before = relation_headers.size();
+    const size_t lhs_before = columns.relation_headers.size();
     collectJoinGraphRelationHeaders(
-        join_node.children[0], allow_left_subgraph ? join_steps_limit - 1 : 0, join_settings, merge_expression_into_join, relation_headers,
+        join_node.children[0], allow_left_subgraph ? join_steps_limit - 1 : 0, join_settings, merge_expression_into_join, columns,
         allow_semi_anti_children, below_null_supplying || isNullSupplyingSide(join_kind, JoinTableSide::Left));
-    const size_t lhs_count = relation_headers.size() - lhs_before;
+    const size_t lhs_count = columns.relation_headers.size() - lhs_before;
 
     const bool allow_right_subgraph = !type_changing_sides.contains(JoinTableSide::Right)
         && isFlattenableJoinSide(join_kind, JoinTableSide::Right, allow_semi_anti_children);
     collectJoinGraphRelationHeaders(
-        join_node.children[1], allow_right_subgraph ? static_cast<int>(join_steps_limit - lhs_count) : 0, join_settings, merge_expression_into_join, relation_headers,
+        join_node.children[1], allow_right_subgraph ? static_cast<int>(join_steps_limit - lhs_count) : 0, join_settings, merge_expression_into_join, columns,
         allow_semi_anti_children, below_null_supplying || isNullSupplyingSide(join_kind, JoinTableSide::Right));
 }
 
@@ -1713,17 +1740,19 @@ static void collectJoinGraphRelationHeaders(
     int join_steps_limit,
     const JoinSettings & join_settings,
     bool merge_expression_into_join,
-    VectorWithMemoryTracking<SharedHeader> & relation_headers,
+    JoinGraphColumns & columns,
     bool allow_semi_anti_children,
     bool below_null_supplying)
 {
     /// Peeling must match `addChildQueryGraph`, see `canFlattenThroughExpression`.
     const auto * effective = node;
+    const ExpressionStep * peeled_expression = nullptr;
     if (const auto * expression_step = typeid_cast<const ExpressionStep *>(effective->step.get());
         expression_step && effective->children.size() == 1
         && canFlattenThroughExpression(expression_step->getExpression(), merge_expression_into_join, below_null_supplying))
     {
         effective = effective->children[0];
+        peeled_expression = expression_step;
     }
 
     if (const auto * child_join_step = typeid_cast<const JoinStepLogical *>(effective->step.get());
@@ -1735,14 +1764,40 @@ static void collectJoinGraphRelationHeaders(
 
         if (child_join_step->getJoinSettings() == join_settings && join_steps_limit > 1 && allow_child_join_kind)
         {
+            /// The expression is merged into the graph, over the flattened child join.
+            if (peeled_expression)
+                addComputedColumns(peeled_expression->getExpression().getOutputs(), columns);
             collectJoinGraphRelationHeadersForJoin(
-                *effective, join_steps_limit, join_settings, merge_expression_into_join, relation_headers, allow_semi_anti_children,
+                *effective, join_steps_limit, join_settings, merge_expression_into_join, columns, allow_semi_anti_children,
                 below_null_supplying);
             return;
         }
     }
 
-    relation_headers.push_back(node->step->getOutputHeader());
+    columns.relation_headers.push_back(node->step->getOutputHeader());
+}
+
+/// Whether the column only changes the type of an input of the same name, like `toNullable` does for
+/// `join_use_nulls`. Reordering replaces that input with it, so the two never meet in one join.
+static bool keepsNameOfItsInput(const ActionsDAG::Node & column)
+{
+    const auto * node = &column;
+    while (node->type != ActionsDAG::ActionType::INPUT)
+    {
+        const ActionsDAG::Node * argument = nullptr;
+        for (const auto * child : node->children)
+        {
+            if (child->type == ActionsDAG::ActionType::COLUMN)
+                continue;
+            if (argument)
+                return false;
+            argument = child;
+        }
+        if (!argument)
+            return false;
+        node = argument;
+    }
+    return node->result_name == column.result_name;
 }
 
 /// The join order optimizer reconstructs join steps using `JoinExpressionActions`, which requires
@@ -1752,6 +1807,8 @@ static void collectJoinGraphRelationHeaders(
 /// query rewriting reuses table identifiers (e.g. both relations produce `__table1`), or when scalar
 /// subquery results collide with join table aliases. The unoptimized join handles such names
 /// correctly, so detect this up front and skip the reordering in that case.
+/// A computed column must not take another's name either: a view numbers its tables on its own, so an outer
+/// rename can produce the name of a column inside it, and a reordered join returning both confuses its parent.
 static bool joinGraphHasOverlappingColumnNames(
     const QueryPlan::Node & join_node,
     int join_steps_limit,
@@ -1759,11 +1816,11 @@ static bool joinGraphHasOverlappingColumnNames(
     bool merge_expression_into_join,
     bool allow_semi_anti_children)
 {
-    VectorWithMemoryTracking<SharedHeader> relation_headers;
-    collectJoinGraphRelationHeadersForJoin(join_node, join_steps_limit, join_settings, merge_expression_into_join, relation_headers, allow_semi_anti_children);
+    JoinGraphColumns columns;
+    collectJoinGraphRelationHeadersForJoin(join_node, join_steps_limit, join_settings, merge_expression_into_join, columns, allow_semi_anti_children);
 
     UnorderedSetWithMemoryTracking<std::string_view> seen_names;
-    for (const auto & header : relation_headers)
+    for (const auto & header : columns.relation_headers)
     {
         if (!header)
             continue;
@@ -1772,6 +1829,12 @@ static bool joinGraphHasOverlappingColumnNames(
             if (!seen_names.insert(column.name).second)
                 return true;
         }
+    }
+
+    for (const auto * column : columns.computed_columns)
+    {
+        if (!keepsNameOfItsInput(*column) && !seen_names.insert(column->result_name).second)
+            return true;
     }
     return false;
 }
@@ -1865,11 +1928,11 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     bool reorder_semi_anti = set_operation == JoinSetOperation::None && conflictDetectorReordersSemiAnti(optimization_settings);
     if (reorder_semi_anti)
     {
-        VectorWithMemoryTracking<SharedHeader> flattened_relations;
+        JoinGraphColumns flattened;
         collectJoinGraphRelationHeadersForJoin(
             node, query_graph_size_limit, join_step->getJoinSettings(),
-            optimization_settings.merge_expression_into_join, flattened_relations, /*allow_semi_anti_children=*/ true);
-        reorder_semi_anti = flattened_relations.size() <= DPSUB_MAX_RELATIONS;
+            optimization_settings.merge_expression_into_join, flattened, /*allow_semi_anti_children=*/ true);
+        reorder_semi_anti = flattened.relation_headers.size() <= DPSUB_MAX_RELATIONS;
     }
 
     /// For CD, semi/anti and `FULL` joins are fully reorderable rather than swap-only, so they keep the

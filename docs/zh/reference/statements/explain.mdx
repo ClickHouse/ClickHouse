@@ -1505,7 +1505,7 @@ Estimation:
   elapsed_us:       1126
 ```
 
-`marks` 和 `rows` 指PROJECTION自身读取时会涉及的标记和行，而不是基表读取量中的一部分，因为PROJECTION粒度与基表粒度包含的行不同。`read_ratio` 是这些标记数与基表标记数之比，因此 `0.02x` 表示读取工作量只有基表的五十分之一，`15x` 表示是基表的十五倍。`verdict` 按照优化器自身的规则判定——标记数少于基表，或标记数相同且PROJECTION能满足查询的 `ORDER BY` 要求——因此候选项即使是 `applicable`，也未必会被选中。
+`marks` 和 `rows` 指PROJECTION自身读取时会涉及的标记和行，而不是基表读取量中的一部分，因为PROJECTION粒度与基表粒度包含的行不同。`read_ratio` 是这些标记数与优化器用于和PROJECTION比较的基表标记数之比，因此 `0.02x` 表示读取工作量只有基表的五十分之一，`15x` 表示是基表的十五倍。基线显示的标记数可能比这更少：它统计的是应用表的跳过索引之后的标记数，而当 `use_skip_indexes_on_data_read = 1` 时，优化器可能会在应用跳过索引之前就与PROJECTION进行比较。`verdict` 按照优化器自身的规则判定——标记数少于基表，或标记数相同且PROJECTION能满足查询的 `ORDER BY` 要求——因此候选结果即使是 `applicable`，也未必会被选中。
 
 ### EXPLAIN CURRENT TRANSACTION {#explain-current-transaction}
 

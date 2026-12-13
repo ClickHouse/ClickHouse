@@ -44,7 +44,8 @@ public:
     /// Returns the query slot of the group, acquiring one through `link` if no member holds it.
     /// Waits while another member is being admitted. The slot is released when the last member
     /// holding it releases it.
-    std::shared_ptr<QuerySlot> acquireQuerySlot(ResourceLink link, std::chrono::steady_clock::time_point admission_deadline);
+    std::shared_ptr<QuerySlot> acquireQuerySlot(
+        ResourceLink link, std::chrono::steady_clock::time_point admission_deadline, const String & query_id);
 
 private:
     const UUID id;
