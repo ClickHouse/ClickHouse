@@ -30,7 +30,8 @@ GRANT SELECT, INSERT ON ${db}.src_06169 TO $inserter;
 GRANT READ ON REMOTE, CREATE TEMPORARY TABLE ON *.* TO $inserter;"
 
 echo "--- a shard refuses viewIfPermitted in its view that the query of a materialized view reads ---"
-out=$(${CLICKHOUSE_CLIENT} --user "$inserter" --query "INSERT INTO ${db}.src_06169 SETTINGS materialized_views_ignore_errors = 0, async_insert = 0, prefer_localhost_replica = 0 VALUES (1)" 2>&1)
+# The cluster() read of the push goes through HedgedConnections, the refresh below through MultiplexedConnections.
+out=$(${CLICKHOUSE_CLIENT} --user "$inserter" --query "INSERT INTO ${db}.src_06169 SETTINGS materialized_views_ignore_errors = 0, async_insert = 0, prefer_localhost_replica = 0, use_hedged_requests = 1 VALUES (1)" 2>&1)
 if [ -z "$out" ]; then echo "inserted"; else echo "$out" | grep -m1 -o "$MSG" || echo "$out"; fi
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.dst_06169"
 
