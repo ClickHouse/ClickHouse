@@ -1,6 +1,7 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupUtils.h>
+#include <Backups/IBackup.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -12,6 +13,7 @@
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Core/SettingsEnums.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -21,12 +23,18 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
 #include <ranges>
 
+
+namespace DB::ErrorCodes
+{
+    extern const int BACKUP_DAMAGED;
+}
 
 namespace DB::BackupUtils
 {
@@ -252,6 +260,8 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
         {
             /// Use the same mode as InterpreterCreateQuery uses during RESTORE.
             normalizeTimeSeriesDefinition(query, global_context, LoadingStrictnessLevel::RESTORE, /*is_restore_from_backup=*/true);
+            /// Compare as stored: a definition of version 0 is stored without `version`, which the normalization appends.
+            removeTimeSeriesVersionIfZero(query);
         };
         normalize_time_series(*query1);
         normalize_time_series(*query2);
@@ -423,6 +433,16 @@ bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_qu
 
     auto policy = context->tryGetStoragePolicy(policy_name->safeGet<String>());
     return policy && policy->isBackupMetadataOnly();
+}
+
+void openBaseBackups(const IBackup & backup)
+{
+    UnorderedSetWithMemoryTracking<UUID> opened{backup.getUUID()};
+    for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+    {
+        if (!opened.insert(base_backup->getUUID()).second)
+            throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup.getNameForLogging());
+    }
 }
 
 }

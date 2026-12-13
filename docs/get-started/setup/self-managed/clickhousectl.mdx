@@ -46,7 +46,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 | Tool | Command |
 | --- | --- |
-| npm | `npm install -g clickhousectl` |
+| npm | `npm install -g clickhousectl` or `npx clickhousectl` |
 | uv | `uv tool install clickhousectl` |
 | pipx | `pipx install clickhousectl` |
 | pip | `pip install clickhousectl` |
@@ -64,8 +64,9 @@ clickhousectl update --check
 clickhousectl update
 ```
 
-`update` replaces installs from the script, a download or Cargo. For npm, uv,
-pipx and pip installs, it prints the package-manager command to run instead.
+`update` replaces installs from the script, a download or Cargo, verifying the
+downloaded archive against the release `SHA256SUMS`. For npm, uv, pipx and pip
+installs, it prints the package-manager command to run instead.
 </Step>
 <Step title="Install ClickHouse" id="cli-install-clickhouse">
 
@@ -212,12 +213,17 @@ Stopping preserves the server's data for the next `clickhousectl local clickhous
   ```
 
 - **Connect to ClickHouse Cloud.** Create an account, or log in to an existing
-  one. Browser login is read-only; creating or changing Cloud resources needs an
-  API key, which `clickhousectl cloud auth login --interactive` prompts for.
+  one, then select an organization (every Cloud command requires `--org` or a
+  pinned organization). Browser login is read-only; for writes or API-key-only
+  commands (such as `cloud clickstack`), request a short-lived scoped key with
+  `clickhousectl cloud access request --purpose "..."` or save an existing API
+  key with `clickhousectl cloud auth login --interactive`.
 
   ```bash
   clickhousectl cloud auth signup
   clickhousectl cloud auth login
+  clickhousectl cloud org list
+  clickhousectl cloud use --org <ID_OR_NAME>
   ```
 
 - **Learn the rest of the CLI.** See the [clickhousectl reference](/concepts/features/interfaces/cli),

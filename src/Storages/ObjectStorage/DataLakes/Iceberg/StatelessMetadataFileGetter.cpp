@@ -197,6 +197,7 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     LoggerPtr log,
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id,
+    Int32 table_format_version,
     IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope)
 {
     auto cacheable_info = getManifestFile(
@@ -207,7 +208,8 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
         cache_key.manifest_file_path);
 
     return getManifestFileEntriesHandle(
-        cacheable_info, persistent_table_components, local_context, cache_key, table_snapshot_schema_id, std::move(legacy_schema_scope));
+        cacheable_info, persistent_table_components, local_context, cache_key, table_snapshot_schema_id, table_format_version,
+        std::move(legacy_schema_scope));
 }
 
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
@@ -216,22 +218,11 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     ContextPtr local_context,
     LoggerPtr log,
     const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id)
+    Int32 table_snapshot_schema_id,
+    Int32 table_format_version)
 {
     return getManifestFileEntriesHandle(
-        object_storage, persistent_table_components, local_context, log, cache_key, table_snapshot_schema_id,
-        persistent_table_components.schema_processor->getLegacySchemaScope());
-}
-
-Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
-    const ManifestFileCacheableInfo & manifest_file,
-    const PersistentTableComponents & persistent_table_components,
-    ContextPtr local_context,
-    const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id)
-{
-    return getManifestFileEntriesHandle(
-        manifest_file, persistent_table_components, local_context, cache_key, table_snapshot_schema_id,
+        object_storage, persistent_table_components, local_context, log, cache_key, table_snapshot_schema_id, table_format_version,
         persistent_table_components.schema_processor->getLegacySchemaScope());
 }
 
@@ -241,6 +232,20 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     ContextPtr local_context,
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id,
+    Int32 table_format_version)
+{
+    return getManifestFileEntriesHandle(
+        manifest_file, persistent_table_components, local_context, cache_key, table_snapshot_schema_id, table_format_version,
+        persistent_table_components.schema_processor->getLegacySchemaScope());
+}
+
+Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
+    const ManifestFileCacheableInfo & manifest_file,
+    const PersistentTableComponents & persistent_table_components,
+    ContextPtr local_context,
+    const ManifestFileCacheKey & cache_key,
+    Int32 table_snapshot_schema_id,
+    Int32 table_format_version,
     IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope)
 {
     auto iterator = Iceberg::ManifestFileIterator::create(
@@ -255,6 +260,7 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
         local_context,
         nullptr,
         table_snapshot_schema_id,
+        table_format_version,
         std::move(legacy_schema_scope));
 
     while (iterator->next())

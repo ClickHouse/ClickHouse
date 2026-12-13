@@ -309,7 +309,8 @@ void KeeperRequestDispatcher::drainAndCheckQueues(bool closed_all_connections)
     }
 }
 
-bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64)
+PutRequestResult KeeperRequestDispatcher::tryPutRequest(
+    const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry)
 {
     /// (We could check session liveness here, but we already check it when dequeueing, and
     ///  putRequest is called from a place where the session is very likely still alive.)
@@ -322,17 +323,33 @@ bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr
     request_info.session_id = session_id;
 
     if (keeper_context->isShutdownCalled())
-        return false;
+        return PutRequestResult::ShuttingDown;
 
-    request->spans.maybeInitialize(KeeperSpan::DispatcherRequestsQueue, request->tracing_context.get());
+    if (!is_retry)
+        request->spans.maybeInitialize(KeeperSpan::DispatcherRequestsQueue, request->tracing_context.get());
 
     int64_t max_request_queue_bytes = int64_t(keeper_context->getCoordinationSettings()[CoordinationSetting::max_request_queue_bytes_size]);
-    auto try_push = [&]
-    {
-        return requests_queue_bytes.load() <= max_request_queue_bytes && requests_queue.tryPush(request_info);
-    };
+    if (requests_queue_bytes.load() > max_request_queue_bytes || !requests_queue.tryPush(request_info))
+        return PutRequestResult::QueueFull;
 
-    if (!try_push())
+    /// We increment requests_queue_bytes after adding it to queue rather than before. So
+    ///  * it may briefly become negative if the other thread popped the request and decreased the
+    ///     counter very quickly,
+    ///  * we may go a little over the limit if multiple threads check the counter simultaneously,
+    ///     then increment it before seeing each other's changes.
+    /// This is all fine. Alternatively, we could pre-increment the counter and have these problems instead:
+    ///  * can get stuck if multiple threads try to enqueue requests whose total size is above the limit,
+    ///  * have to un-increment if failed to enqueue.
+    requests_queue_bytes.fetch_add(int64_t(getRequestBytesCost(*request)));
+    CurrentMetrics::add(CurrentMetrics::KeeperOutstandingRequests);
+
+    return PutRequestResult::Queued;
+}
+
+bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64)
+{
+    PutRequestResult result = tryPutRequest(request, session_id, use_xid_64, /* is_retry = */ false);
+    if (result == PutRequestResult::QueueFull)
     {
         /// Queue too big, busy-wait for it to get smaller.
         auto start_time = std::chrono::steady_clock::now();
@@ -343,10 +360,8 @@ bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr
             ///  shorter than the time it takes to process a full queue of requests.)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-            if (keeper_context->isShutdownCalled())
-                return false;
-
-            if (try_push())
+            result = tryPutRequest(request, session_id, use_xid_64, /* is_retry = */ true);
+            if (result != PutRequestResult::QueueFull)
                 break;
 
             std::chrono::milliseconds operation_timeout = saturatedWaitMilliseconds(
@@ -362,18 +377,7 @@ bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr
         }
     }
 
-    /// We increment requests_queue_bytes after adding it to queue rather than before. So
-    ///  * it may briefly become negative if the other thread popped the request and decreased the
-    ///     counter very quickly,
-    ///  * we may go a little over the limit if multiple threads check the counter simultaneously,
-    ///     then increment it before seeing each other's changes.
-    /// This is all fine. Alternatively, we could pre-increment the counter and have these problems instead:
-    ///  * can get stuck if multiple threads try to enqueue requests whose total size is above the limit,
-    ///  * have to un-increment if failed to enqueue.
-    requests_queue_bytes.fetch_add(int64_t(getRequestBytesCost(*request)));
-    CurrentMetrics::add(CurrentMetrics::KeeperOutstandingRequests);
-
-    return true;
+    return result == PutRequestResult::Queued;
 }
 
 bool KeeperRequestDispatcher::tryPopRequest(KeeperRequestForSession & request)

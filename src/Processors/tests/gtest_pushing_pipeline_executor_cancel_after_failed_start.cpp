@@ -22,7 +22,7 @@ namespace DB::ErrorCodes
 TEST(PushingPipelineExecutor, CancelFinalizesAfterFailedStart)
 {
     auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "x")});
     QueryPipeline pipeline(Chain(std::make_shared<NullSinkToStorage>(header)));
     auto executor = std::make_unique<PushingPipelineExecutor>(pipeline);
 

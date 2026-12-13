@@ -69,6 +69,11 @@ public:
     /// `restoreNamedCollections`).
     bool doesInitiatorTakeNamedCollectionsAccessDecisions() const;
 
+    /// Whether the initiating host of a RESTORE ON CLUSTER query requires what restoring SQL-defined handlers needs
+    /// of the initiating user before dispatching the query, which its coordination version shows
+    /// (see `restoreSQLDefinedHandlers`).
+    bool doesInitiatorCheckSQLDefinedHandlersRestoreRights() const;
+
     /// Returns a printable name of a specific host. For empty host the function returns "initiator".
     static String getHostDesc(const String & host);
     static String getHostsDesc(const Strings & hosts);
