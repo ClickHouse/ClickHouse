@@ -198,7 +198,7 @@ void sortRangesByColumn(
     else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped))
     {
         const IColumn & nested_column = nullable->getNestedColumn();
-        const NullMap & null_map = nullable->getNullMapData();
+        NullMapView null_map = nullable->getNullMapData();
 
         if (const auto * nested_string = checkAndGetColumn<ColumnString>(&nested_column))
             sortRanges(

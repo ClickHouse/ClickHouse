@@ -33,7 +33,7 @@ struct NullablePrefixKeyGetter
 };
 
 template <bool positive, typename NestedGetString>
-NullablePrefixKeyGetter<positive, NestedGetString> makeNullablePrefixKeyGetter(NestedGetString nested, const NullMap & null_map)
+NullablePrefixKeyGetter<positive, NestedGetString> makeNullablePrefixKeyGetter(NestedGetString nested, NullMapView null_map)
 {
     return {nested, null_map.data()};
 }
