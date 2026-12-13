@@ -1,0 +1,15 @@
+--- the function in a query
+ACCESS_DENIED
+--- a table without and with a list of columns
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+--- the table can be written to, so reading the target is not enough
+ACCESS_DENIED
+--- nothing was created
+0
+--- a target that the user may read and write
+mine
+mine
+--- a table that exists is loaded without the check
+mine

@@ -27,6 +27,8 @@ public:
 
     bool needStructureConversion() const override { return false; }
 
+    void checkCanBeUsedToCreateTable(const ContextPtr & context) const override;
+
 private:
 
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;

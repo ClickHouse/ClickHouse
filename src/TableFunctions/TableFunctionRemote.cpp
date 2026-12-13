@@ -10,6 +10,8 @@
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -42,6 +44,26 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
     /// Validate the settings early, so that a misspelled setting is reported during parsing
     /// rather than at the first read from the storage.
     DistributedSettings{}.applyChanges(settings_changes);
+}
+
+void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context) const
+{
+    /// `executeImpl` checks the access to the target on a local shard. But for `CREATE TABLE ... AS remote(...)` it is
+    /// called with the global context, which is allowed everything, and with `ON CLUSTER` or in a `Replicated` database
+    /// it is called by a host that executes the query without the user. So the user who defines the table is checked
+    /// here, for what the `Remote` table engine requires of such a user: the table can be used for both reading and
+    /// writing, and a query to it can come back to this server with the credentials of the function, not with the
+    /// user's (e.g. with `prefer_localhost_replica = 0`). With a table function as the target, `remote_table_id` names nothing.
+    if (arguments_from_stored_definition || remote_table_function_ptr)
+        return;
+
+    chassert(cluster);
+    const auto & shards = cluster->getShardsInfo();
+    if (std::ranges::any_of(shards, [](const auto & shard) { return shard.isLocal(); }))
+    {
+        context->checkAccess(AccessType::SELECT, remote_table_id);
+        context->checkAccess(AccessType::INSERT, remote_table_id);
+    }
 }
 
 StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const

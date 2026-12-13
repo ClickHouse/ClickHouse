@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+
+# The `remote` table function checks the access of the user to its target when the target is on this server,
+# because a query to it can come back to this server with the credentials of the function, not with the
+# user's (e.g. with `prefer_localhost_replica = 0`). The table of `CREATE TABLE ... AS remote(...)` is built
+# with full access, or, in a `Replicated` database, by a replica that executes the query without the user.
+# So the user who defines the table has to be checked for it, as the `Remote` table engine does.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+user="u_${CLICKHOUSE_DATABASE}"
+secret_database="${CLICKHOUSE_DATABASE}_secret"
+
+function cleanup()
+{
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${user}"
+    $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${secret_database}"
+}
+trap cleanup EXIT
+
+$CLICKHOUSE_CLIENT -q "
+    CREATE DATABASE ${secret_database};
+    CREATE TABLE ${secret_database}.t (s String) ENGINE = MergeTree ORDER BY s;
+    INSERT INTO ${secret_database}.t VALUES ('canary');
+    CREATE TABLE ${secret_database}.readable (s String) ENGINE = MergeTree ORDER BY s;
+    CREATE TABLE own (s String) ENGINE = MergeTree ORDER BY s;
+    INSERT INTO own VALUES ('mine');
+
+    CREATE USER ${user} IDENTIFIED WITH no_password;
+    GRANT CREATE TABLE, SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.* TO ${user};
+    GRANT SELECT ON ${secret_database}.readable TO ${user};
+    GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${user};
+"
+
+# Prints the name of the error, or the output of the query.
+function as_user()
+{
+    local output
+    output=$($CLICKHOUSE_CLIENT --user "${user}" -q "$1" 2>&1)
+    if [[ "${output}" == *"Exception"* ]]
+    then
+        echo "${output}" | grep -o -m1 -E "ACCESS_DENIED" | head -n1
+    elif [[ -n "${output}" ]]
+    then
+        echo "${output}"
+    fi
+}
+
+echo "--- the function in a query"
+as_user "SELECT * FROM remote('127.0.0.1', ${secret_database}.t)"
+
+echo "--- a table without and with a list of columns"
+as_user "CREATE TABLE leak_1 AS remote('127.0.0.1', ${secret_database}.t)"
+as_user "CREATE TABLE leak_2 (s String) AS remote('127.0.0.1', ${secret_database}.t)"
+as_user "CREATE TABLE leak_3 (s String) AS cluster('test_shard_localhost', ${secret_database}.t)"
+
+echo "--- the table can be written to, so reading the target is not enough"
+as_user "CREATE TABLE leak_4 (s String) AS remote('127.0.0.1', ${secret_database}.readable)"
+
+echo "--- nothing was created"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'leak%'"
+
+echo "--- a target that the user may read and write"
+as_user "CREATE TABLE remote_own (s String) AS remote('127.0.0.1', ${CLICKHOUSE_DATABASE}.own)"
+as_user "SELECT * FROM remote_own"
+as_user "SELECT * FROM remote_own SETTINGS prefer_localhost_replica = 0"
+
+echo "--- a table that exists is loaded without the check"
+$CLICKHOUSE_CLIENT -q "REVOKE SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.own FROM ${user}"
+$CLICKHOUSE_CLIENT -q "DETACH TABLE remote_own; ATTACH TABLE remote_own"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM remote_own"
