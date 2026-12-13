@@ -27,6 +27,9 @@ def start_cluster():
 
 
 def create_tables(cluster, table_name, skip_last_replica):
+    for node in (node1, node2, node3):
+        node.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
+
     node1.query(
         f"CREATE TABLE {table_name} (key Int64, value String) Engine=ReplicatedMergeTree('/test_parallel_replicas/shard1/{table_name}', 'r1') ORDER BY (key)"
     )
@@ -96,7 +99,11 @@ def test_skip_replicas_without_table(start_cluster, parallel_replicas_plan_based
 def test_skip_replicas_without_table_of_in_set(start_cluster):
     """Plan-based parallel replicas ship the plan of an `IN` set with the fragment, so a replica reads the table of the
     set too. A replica without it fails when it deserializes the plan, and is excluded. Query-based parallel replicas
-    check only the table of the read when connecting, so they fail on such a replica."""
+    check only the table of the read when connecting, so they fail on such a replica.
+
+    The subquery of the set runs without parallel replicas, so the read of `tt` is the only read with them: the failpoint
+    fires once, and a read it does not cover cancels an unused replica, possibly before that replica reports the missing
+    table."""
     cluster_name = "test_1_shard_3_replicas"
     create_tables(cluster_name, "tt", skip_last_replica=False)
     create_tables(cluster_name, "st", skip_last_replica=True)
@@ -105,7 +112,7 @@ def test_skip_replicas_without_table_of_in_set(start_cluster):
     log_comment = uuid.uuid4()
     assert (
         node1.query(
-            "SELECT key, count() FROM tt WHERE key IN (SELECT key FROM st WHERE key < 2) GROUP BY key ORDER BY key",
+            "SELECT key, count() FROM tt WHERE key IN (SELECT key FROM st WHERE key < 2 SETTINGS enable_parallel_replicas = 0) GROUP BY key ORDER BY key",
             settings={
                 "enable_parallel_replicas": 2,
                 "max_parallel_replicas": 3,

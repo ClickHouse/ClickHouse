@@ -105,7 +105,7 @@ SELECT arraySort(groupArray((s, k))) FROM t_pair WHERE (s, k) IN (SELECT toFixed
 
 SELECT 'the shape of the report';
 CREATE TABLE t_hex (c1 String) ENGINE = MergeTree ORDER BY c1 SETTINGS index_granularity = 128;
-INSERT INTO t_hex SELECT concat(hex(MD5(toString(number))), hex(MD5(toString(number + 7)))) FROM numbers(10000);
+INSERT INTO t_hex SELECT concat(hex(sipHash128(toString(number))), hex(sipHash128(toString(number + 7)))) FROM numbers(10000);
 CREATE TABLE t_hex_set (c1 FixedString(64)) ENGINE = MergeTree ORDER BY c1;
 INSERT INTO t_hex_set SELECT toFixedString(c1, 64) FROM t_hex ORDER BY c1 LIMIT 5;
 SELECT count() FROM t_hex WHERE c1 IN (SELECT c1 FROM t_hex_set);

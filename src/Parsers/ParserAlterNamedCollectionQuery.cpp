@@ -5,6 +5,8 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ASTAlterNamedCollectionQuery.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -28,7 +30,7 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
 
     ASTPtr collection_name;
 
-    std::vector<std::string> delete_keys;
+    VectorWithMemoryTracking<std::string> delete_keys;
 
     if (!s_alter.ignore(pos, expected))
         return false;
@@ -49,7 +51,7 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
     }
 
     SettingsChanges changes;
-    std::unordered_map<String, bool> overridability;
+    UnorderedMapWithMemoryTracking<String, bool> overridability;
     if (s_set.ignore(pos, expected))
     {
         while (true)
@@ -96,9 +98,9 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
     return true;
 }
 
-std::map<String, Documentation> ParserAlterNamedCollectionQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserAlterNamedCollectionQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["ALTER NAMED COLLECTION"] =
     {

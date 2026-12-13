@@ -62,7 +62,11 @@ include (cmake/utils.cmake)
 macro (export)
 endmacro ()
 
-set(CMAKE_EXPORT_COMPILE_COMMANDS 1) # Write compile_commands.json
+# Write compile_commands.json, unless it is disabled with -DCMAKE_EXPORT_COMPILE_COMMANDS=OFF to generate faster.
+# CMake always defines the variable in the cache, empty if it is not given.
+if ("${CMAKE_EXPORT_COMPILE_COMMANDS}" STREQUAL "")
+    set(CMAKE_EXPORT_COMPILE_COMMANDS 1)
+endif()
 set(CMAKE_LINK_DEPENDS_NO_SHARED 1) # Do not relink all depended targets on .so
 
 # Enable the ability to organize targets into hierarchies of "folders" for capable GUI-based IDEs.

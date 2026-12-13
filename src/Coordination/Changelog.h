@@ -207,7 +207,7 @@ struct LogFileSettings
 struct FlushSettings
 {
     uint64_t max_flush_batch_size = 1000;
-    uint64_t min_time_between_fsyncs_ms = 5;
+    uint64_t min_time_between_fsyncs_ms = 0;
 };
 
 struct LogLocation
@@ -640,6 +640,8 @@ public:
 
     std::shared_ptr<bool> flushAsync();
 
+    void shutdownWriteThreads();
+    void shutdownAppendCompletionThread();
     void shutdown();
 
     uint64_t size() const;
