@@ -60,6 +60,14 @@ struct CostConfig
     Float64 unknown_leaf_cost = 100500;
     Float64 funnel_sequential_cost_per_row = 1.0; /// Gather/scatter push every row through one stream endpoint.
     Float64 merge_sequential_cost_per_row = 1.0;  /// N-way merge of sorted streams advances one cursor at a time.
+    /// The cost of the work on one row in a hash table or a sort, in the units of one scanned byte. Scans and
+    /// materialization are counted in bytes and these operators in rows; this factor makes the two comparable.
+    /// It also applies to the sequential terms, which are row counts. Expressions and filters are vectorized and
+    /// much cheaper for each row, so they keep their own `expression_cost_per_row`.
+    Float64 row_cost = 1.0;
+    /// The cost of the start of one task, in sequential rows. An exchange pays it for each task of its larger
+    /// side, so a plan for more nodes has a larger fixed cost.
+    Float64 task_start_overhead = 0.0;
 
     [[nodiscard]] String dump() const;
 };
@@ -82,7 +90,7 @@ struct Cost
 
         return work * config.work_weight
              + network * config.network_weight
-             + sequential * config.sequential_weight;
+             + sequential * config.sequential_weight * config.row_cost;
     }
 
     static Cost infinity()
