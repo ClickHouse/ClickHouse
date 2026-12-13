@@ -488,7 +488,9 @@ public:
     [[nodiscard]] bool mayUseNarrowKeys() const { return narrow_keys_possible; }
 
     /// Converts the lookup table of packed keys, if the table is one, to the table of the chosen method.
-    void finishNarrowKeys(AggregatedDataVariants & result) const;
+    /// The keys of the table are added to the counter of the keys of an adaptive producer, if it is passed: they are
+    /// not counted while they are in the lookup table (see `AdaptiveDistinctKeyCounter`).
+    void finishNarrowKeys(AggregatedDataVariants & result, AdaptiveDistinctKeyCounter * distinct_key_counter = nullptr) const;
 
     /// Creates the shared state of an adaptive aggregation over `producers` streams: their partition layout, the scope
     /// of the spill streams when the aggregation may spill, and the count bins of the top-K pruning when the
@@ -1601,14 +1603,17 @@ private:
     /// Speculative aggregation in a lookup table of packed keys (see `AggregationNarrowKeys`).
     /// Replaces the key columns of the block with the column of packed keys and returns true,
     /// or leaves the table in the chosen method (converting it if needed) and returns false.
+    /// The column of the packed keys of the block is put into `packed_keys`. For an adaptive producer, the lookup table
+    /// only stands for a table that is learning its keys and is below the bounds at which it freezes.
     bool prepareNarrowKeys(
         AggregatedDataVariants & result,
         ColumnRawPtrs & key_columns,
-        Columns & materialized_columns,
+        ColumnPtr & packed_keys,
         size_t row_begin,
         size_t row_end,
         bool all_keys_are_const,
-        const AggregationKeyHints * key_hints) const;
+        const AggregationKeyHints * key_hints,
+        const AdaptiveAggregationProducer * adaptive) const;
 
     /// The packed keys of a lookup table of packed keys and their states.
     static void readNarrowKeys(
@@ -1616,12 +1621,16 @@ private:
 
     /// Makes the lookup table of packed keys fit the keys of a block with these ranges: with a wider layout,
     /// or, if the keys do not fit in a lookup table, as the table of the chosen method. Then returns false.
-    bool repackNarrowKeys(AggregatedDataVariants & result, const VectorWithMemoryTracking<IntegerRangeHint> & block_ranges) const;
+    bool repackNarrowKeys(
+        AggregatedDataVariants & result,
+        const VectorWithMemoryTracking<IntegerRangeHint> & block_ranges,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     void convertNarrowKeysToChosenMethod(
         AggregatedDataVariants & result,
         const PaddedPODArray<UInt16> & packed_keys,
-        const PaddedPODArray<AggregateDataPtr> & places) const;
+        const PaddedPODArray<AggregateDataPtr> & places,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     /// Puts the states with the keys of the rows of `key_columns` into an empty table of the method.
     template <typename Method>
@@ -1630,7 +1639,8 @@ private:
         Arena * pool,
         const ColumnRawPtrs & key_columns,
         const PaddedPODArray<AggregateDataPtr> & places,
-        size_t & num_inserted) const;
+        size_t & num_inserted,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     /// Aggregation by runs of equal keys: one lookup and one `addBatchSinglePlace` for a run.
     /// Returns false if the block does not consist of long runs, then it is aggregated as usual.
@@ -1639,7 +1649,8 @@ private:
         size_t row_begin,
         size_t row_end,
         const ColumnRawPtrs & key_columns,
-        AggregateFunctionInstruction * aggregate_instructions) const;
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     template <typename Method>
     void executeByRunsImpl(
@@ -1648,7 +1659,8 @@ private:
         const ColumnRawPtrs & run_key_columns,
         const PaddedPODArray<UInt64> & run_ends,
         size_t row_begin,
-        AggregateFunctionInstruction * aggregate_instructions) const;
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     /// For case when there are no keys (all aggregate into one row).
     void executeWithoutKeyImpl(

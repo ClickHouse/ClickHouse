@@ -26,6 +26,10 @@ namespace
 template <typename F>
 bool dispatchIntegerColumn(const IColumn & column, F && f)
 {
+    /// The other columns (strings, `Dynamic`, `Nothing`, ...) do not have the values as one array: `getRawData` throws.
+    if (!column.isFixedAndContiguous())
+        return false;
+
     const char * data = column.getRawData().data();
     switch (column.getDataType())
     {
@@ -68,8 +72,9 @@ IntegerRangeHint calculateRange(const T * data, size_t row_begin, size_t row_end
 /// The packed part of a key is `value - base`. The difference fits in `Out`, so it is calculated in `Out`:
 /// the conversion of the value to `Out` keeps the low bits (and extends the sign of a narrower signed type).
 /// The differences in the type of the values are accumulated to check that all of them fit in `bits`.
+/// The differences wrap on purpose: for a value below the base, and for the two's complement bits of a signed value.
 template <typename T, typename Out>
-bool packColumn(const T * data, size_t row_begin, size_t row_end, const AggregationNarrowKeys::Key & key, Out * out, bool first, bool checked)
+NO_SANITIZE_UNSIGNED_OVERFLOW bool packColumn(const T * data, size_t row_begin, size_t row_end, const AggregationNarrowKeys::Key & key, Out * out, bool first, bool checked)
 {
     using Unsigned = std::make_unsigned_t<T>;
     const Out out_base = static_cast<Out>(key.base);
@@ -157,7 +162,8 @@ IntegerRangeHint calculateIntegerRange(const IColumn & column, size_t row_begin,
     return res;
 }
 
-bool AggregationNarrowKeys::setLayout(const VectorWithMemoryTracking<IntegerRangeHint> & ranges)
+/// The bounds are two's complement bits (see `IntegerRangeHint`), and the arithmetic on them wraps on purpose.
+NO_SANITIZE_UNSIGNED_OVERFLOW bool AggregationNarrowKeys::setLayout(const VectorWithMemoryTracking<IntegerRangeHint> & ranges)
 {
     const size_t num_keys = ranges.size();
     chassert(num_keys == keys.size());
@@ -180,20 +186,47 @@ bool AggregationNarrowKeys::setLayout(const VectorWithMemoryTracking<IntegerRang
 
     packed_bits = required_bits <= 8 && (prefer_8_bits || max_packed_bits == 8) ? 8 : 16;
 
-    /// The spare bits are a reserve for the values of the next blocks, shared between the keys.
+    /// The fewer bits the keys take, the closer to each other the cells of the table that are in use are, and the fewer
+    /// keys the table can hold (see `used_bits`). So only the keys whose values have outgrown a layout get the spare
+    /// bits, shared between them, as a reserve for the values of the next blocks: every new layout costs a new table.
     size_t spare_bits = packed_bits - required_bits;
-    for (size_t i = 0; spare_bits; i = (i + 1) % num_keys)
+    while (spare_bits)
     {
-        ++keys[i].bits;
-        --spare_bits;
+        bool given = false;
+        for (size_t i = 0; i < num_keys && spare_bits; ++i)
+        {
+            auto & key = keys[i];
+            if (key.grows && key.bits < key.value_size * 8)
+            {
+                ++key.bits;
+                --spare_bits;
+                given = true;
+            }
+        }
+        if (!given)
+            break;
+    }
+    used_bits = static_cast<UInt8>(packed_bits - spare_bits);
+
+    /// The keys with a reserve take the high bits of the packed key: the unused part of their span is at the end of
+    /// the table then, and not between the cells of the other keys.
+    UInt8 shift = 0;
+    for (const bool with_reserve : {false, true})
+    {
+        for (size_t i = 0; i < num_keys; ++i)
+        {
+            auto & key = keys[i];
+            if (key.grows == with_reserve)
+            {
+                key.shift = shift;
+                shift += key.bits;
+            }
+        }
     }
 
-    UInt8 shift = 0;
     for (size_t i = 0; i < num_keys; ++i)
     {
         auto & key = keys[i];
-        key.shift = shift;
-        shift += key.bits;
 
         /// The bounds of the type of the values, as 64-bit two's complement bits.
         const size_t type_bits = key.value_size * 8;
@@ -260,6 +293,7 @@ MutableColumns AggregationNarrowKeys::unpack(const PaddedPODArray<UInt16> & pack
     return res;
 }
 
+NO_SANITIZE_UNSIGNED_OVERFLOW
 VectorWithMemoryTracking<IntegerRangeHint> AggregationNarrowKeys::getRanges(const PaddedPODArray<UInt16> & packed) const
 {
     VectorWithMemoryTracking<IntegerRangeHint> res(keys.size());
@@ -312,12 +346,16 @@ size_t findRunsOfEqualKeys(const ColumnRawPtrs & key_columns, size_t row_begin, 
         {
             const auto & offsets = column_string->getOffsets();
             const auto & chars = column_string->getChars();
+            /// The offset before the first row is zero: `offsets[-1]`.
+            size_t prev_begin = offsets[static_cast<ssize_t>(row_begin) - 1];
             for (size_t i = row_begin + 1; i < row_end; ++i)
             {
-                const size_t size = offsets[i] - offsets[i - 1];
-                const size_t prev_size = offsets[i - 1] - offsets[i - 2];
-                const bool differs = size != prev_size || 0 != memcmp(&chars[offsets[i - 1]], &chars[offsets[i - 2]], size);
+                const size_t begin = offsets[i - 1];
+                const size_t size = offsets[i] - begin;
+                const size_t prev_size = begin - prev_begin;
+                const bool differs = size != prev_size || 0 != memcmp(&chars[begin], &chars[prev_begin], size);
                 mask[i] = first ? differs : (mask[i] | differs);
+                prev_begin = begin;
             }
         }
         else if (const auto * column_fixed_string = typeid_cast<const ColumnFixedString *>(column))

@@ -4,6 +4,7 @@
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/ChunkHints.h>
+#include <base/defines.h>
 #include <base/types.h>
 
 #include <optional>
@@ -49,15 +50,22 @@ struct AggregationNarrowKeys
         UInt64 base = 0;
         UInt8 bits = 0;
         UInt8 shift = 0;
+        /// The values of the key did not fit in a layout: the next layouts keep a reserve of bits for it.
+        bool grows = false;
 
-        [[nodiscard]] bool fits(const IntegerRangeHint & range) const
+        /// The values and the base are two's complement bits (see `IntegerRangeHint`): the differences with the base
+        /// wrap on purpose, and a value below the base gives a difference that is not less than the span.
+        [[nodiscard]] NO_SANITIZE_UNSIGNED_OVERFLOW bool fits(const IntegerRangeHint & range) const
         {
             const UInt64 low = range.min - base;
             const UInt64 high = range.max - base;
             return low <= high && (high >> bits) == 0;
         }
 
-        [[nodiscard]] UInt64 unpack(UInt16 packed) const { return base + ((static_cast<UInt64>(packed) >> shift) & ((1ULL << bits) - 1)); }
+        [[nodiscard]] NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 unpack(UInt16 packed) const
+        {
+            return base + ((static_cast<UInt64>(packed) >> shift) & ((1ULL << bits) - 1));
+        }
     };
 
     VectorWithMemoryTracking<Key> keys;
@@ -66,6 +74,8 @@ struct AggregationNarrowKeys
     /// The widest packed key that is better than the keys of the method chosen by the types of the keys:
     /// 8 bits if that method is already a lookup table of 65536 cells for one key.
     UInt8 max_packed_bits = max_bits;
+    /// The bits of the packed key that the keys take: the table holds at most `1 << used_bits` keys.
+    UInt8 used_bits = 0;
     /// Whether a lookup table of 256 cells is preferred when the keys fit in 8 bits. It adds the rows with
     /// `addBatchLookupTable8`, one aggregate function after another and without the compiled functions, which
     /// is faster than the table of 65536 cells for one function, and slower for several.
@@ -87,7 +97,7 @@ struct AggregationNarrowKeys
     [[nodiscard]] VectorWithMemoryTracking<IntegerRangeHint> getRanges(const PaddedPODArray<UInt16> & packed) const;
 
     /// The packed key of another layout for the same key values.
-    [[nodiscard]] UInt16 repack(UInt16 packed, const AggregationNarrowKeys & to) const
+    [[nodiscard]] NO_SANITIZE_UNSIGNED_OVERFLOW UInt16 repack(UInt16 packed, const AggregationNarrowKeys & to) const
     {
         UInt64 res = 0;
         for (size_t i = 0; i < keys.size(); ++i)

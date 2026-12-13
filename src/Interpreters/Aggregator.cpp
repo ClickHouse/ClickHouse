@@ -23,6 +23,7 @@
 #include <Columns/ColumnString.h>
 #include <Common/memcpySmall.h>
 #include <bit>
+#include <bitset>
 #include <unordered_set>
 #include <base/memcmpSmall.h>
 #include <Columns/ColumnTuple.h>
@@ -1047,9 +1048,12 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     }
 
     /// The choices of the algorithm for each block (see `AggregationKeyHints.h`) are limited to the plain aggregation:
-    /// the other modes read or restrict the table between the blocks.
+    /// the other modes read or restrict the table between the blocks. A limit of the keys that throws
+    /// (`max_rows_to_group_by` with `group_by_overflow_mode = 'throw'`) is a part of it: it only reads the number of
+    /// the keys in the table, which does not depend on what the table is.
+    const bool keys_are_not_dropped = !params.max_rows_to_group_by || params.group_by_overflow_mode == OverflowMode::THROW;
     const bool plain_aggregation = !params.only_merge && params.keys_size && params.aggregates_size && !params.overflow_row
-        && !params.max_rows_to_group_by && !params.top_k && !params.threshold_top_k && !params.aggregation_in_order;
+        && keys_are_not_dropped && !params.top_k && !params.threshold_top_k && !params.aggregation_in_order;
 
     if (plain_aggregation && params.use_key_range_hints)
     {
@@ -2695,11 +2699,12 @@ static constexpr size_t min_rows_to_start_with_wide_packed_keys = 4096;
 bool Aggregator::prepareNarrowKeys(
     AggregatedDataVariants & result,
     ColumnRawPtrs & key_columns,
-    Columns & materialized_columns,
+    ColumnPtr & packed_keys,
     size_t row_begin,
     size_t row_end,
     bool all_keys_are_const,
-    const AggregationKeyHints * key_hints) const
+    const AggregationKeyHints * key_hints,
+    const AdaptiveAggregationProducer * adaptive) const
 {
     /// Const key columns hold one row.
     const size_t key_begin = all_keys_are_const ? 0 : row_begin;
@@ -2715,6 +2720,17 @@ bool Aggregator::prepareNarrowKeys(
         return key_hints && key_hints->ranges[i] ? &*key_hints->ranges[i] : nullptr;
     };
 
+    /// A table of an adaptive producer (see `AdaptiveAggregationProducer`) freezes at its bounds: it keeps about
+    /// `adaptive_aggregator_freeze_threshold` keys, and the rows of the other keys are staged for the merge, instead of
+    /// every thread collecting all the keys with their states. A lookup table does not freeze, so it only stands for
+    /// a table that is learning its keys and is below the bounds: when it gets there, the table of the chosen method
+    /// takes its place and freezes (see also `executeOnBlock`).
+    const bool bounded_by_freeze = adaptive && !adaptive->isBaseline();
+
+    /// The keys of the lookup table are counted for a limit of the keys when the table is converted (see
+    /// `convertNarrowKeysToChosenMethod`).
+    AdaptiveDistinctKeyCounter * const distinct_key_counter = adaptive ? adaptive->distinct_key_counter.get() : nullptr;
+
     if (result.empty())
     {
         /// The ranges of an empty block are unknown, and the next block will not be the first one.
@@ -2724,9 +2740,11 @@ bool Aggregator::prepareNarrowKeys(
             return false;
         }
 
-        /// A lone `count` over one key of 4 bytes counts by the runs of equal keys (see `countRowsByRunsOfEqualKeys`)
-        /// about as fast as the keys of the rows can be packed. If the first block has such runs, nothing is to gain.
-        if (is_simple_count && method_chosen == AggregatedDataVariants::Type::key32)
+        /// A lone `count` over one key of 4 or 8 bytes counts by the runs of equal keys (see
+        /// `countRowsByRunsOfEqualKeys`) faster than the keys of the rows can be packed. If the first block has such
+        /// runs, nothing is to gain.
+        if (is_simple_count
+            && (method_chosen == AggregatedDataVariants::Type::key32 || method_chosen == AggregatedDataVariants::Type::key64))
         {
             IColumn::Filter run_starts;
             const size_t num_runs = findRunsOfEqualKeys(key_columns, key_begin, key_end, run_starts);
@@ -2742,6 +2760,24 @@ bool Aggregator::prepareNarrowKeys(
         if (method_chosen == AggregatedDataVariants::Type::key16)
             narrow_keys->max_packed_bits = 8;
         narrow_keys->prefer_8_bits = params.aggregates_size == 1;
+
+        /// The cells of a lookup table are what `adaptive_aggregator_freeze_threshold_bytes` bounds in a table of
+        /// an adaptive producer, and a producer that does not learn its keys has no use for a table that it cannot
+        /// freeze (see `bounded_by_freeze` below).
+        if (bounded_by_freeze)
+        {
+            const size_t max_bytes = params.adaptive_aggregator_freeze_threshold_bytes;
+            const auto table_fits = [&](size_t bits) { return !max_bytes || (sizeof(AggregateDataPtr) << bits) < max_bytes; };
+
+            if (!adaptive->isLearning() || !params.adaptive_aggregator_freeze_threshold || !table_fits(8))
+            {
+                speculation.narrow_keys_rejected = true;
+                return false;
+            }
+            if (!table_fits(16))
+                narrow_keys->max_packed_bits = 8;
+        }
+
         VectorWithMemoryTracking<IntegerRangeHint> ranges(num_keys);
         size_t num_hinted_ranges = 0;
         for (size_t i = 0; i < num_keys; ++i)
@@ -2826,15 +2862,56 @@ bool Aggregator::prepareNarrowKeys(
         for (size_t i = 0; i < num_keys; ++i)
             block_ranges[i] = calculateIntegerRange(*key_columns[i], key_begin, key_end);
 
-        if (!repackNarrowKeys(result, block_ranges))
+        if (!repackNarrowKeys(result, block_ranges, distinct_key_counter))
             return false;
 
         packed = speculation.narrow_keys->pack(key_columns, key_begin, key_end, /*checked=*/ false);
     }
 
+    /// A learning table slices its first blocks to freeze right at the bound of the keys (see `adaptiveLearningSlices`),
+    /// because what a block adds over the bound is repeated in every thread. For that time, a block that would take
+    /// the lookup table over the bound is left to the table of the chosen method. After that, the blocks are not
+    /// checked, as they are not sliced: the table gains keys slowly, and the check between the blocks is enough.
+    if (bounded_by_freeze && adaptive->isLearning() && adaptiveLearningSlices(*adaptive))
+    {
+        const size_t max_keys = params.adaptive_aggregator_freeze_threshold;
+        const size_t table_size = result.sizeWithoutOverflowRow();
+        const size_t capacity = 1ULL << speculation.narrow_keys->used_bits;
+        if (capacity > max_keys && table_size + (key_end - key_begin) > max_keys)
+        {
+            /// The number of the keys of the block that the table does not have, counted up to `limit + 1`.
+            const size_t limit = max_keys > table_size ? max_keys - table_size : 0;
+            const auto count_new_keys = [&](const auto & table, const auto & keys)
+            {
+                std::bitset<1ULL << AggregationNarrowKeys::max_bits> seen;
+                size_t num_new_keys = 0;
+                for (size_t i = key_begin; i < key_end && num_new_keys <= limit; ++i)
+                {
+                    const auto key = keys[i];
+                    if (!seen[key])
+                    {
+                        seen[key] = true;
+                        num_new_keys += !table.has(key);
+                    }
+                }
+                return num_new_keys;
+            };
+
+            const size_t num_new_keys = result.type == AggregatedDataVariants::Type::key8
+                ? count_new_keys(result.key8->data, assert_cast<const ColumnUInt8 &>(*packed).getData())
+                : count_new_keys(result.key16->data, assert_cast<const ColumnUInt16 &>(*packed).getData());
+
+            if (num_new_keys > limit)
+            {
+                finishNarrowKeys(result, distinct_key_counter);
+                return false;
+            }
+        }
+    }
+
     ProfileEvents::increment(ProfileEvents::AggregationBlocksWithNarrowKeys);
-    materialized_columns.push_back(std::move(packed));
-    key_columns[0] = materialized_columns.back().get();
+    packed_keys = std::move(packed);
+    key_columns[0] = packed_keys.get();
     return true;
 }
 
@@ -2858,7 +2935,10 @@ void Aggregator::readNarrowKeys(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected method {} of the aggregation by packed keys", result.getMethodName());
 }
 
-bool Aggregator::repackNarrowKeys(AggregatedDataVariants & result, const VectorWithMemoryTracking<IntegerRangeHint> & block_ranges) const
+bool Aggregator::repackNarrowKeys(
+    AggregatedDataVariants & result,
+    const VectorWithMemoryTracking<IntegerRangeHint> & block_ranges,
+    AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     auto & narrow_keys = *result.speculation->narrow_keys;
 
@@ -2876,9 +2956,11 @@ bool Aggregator::repackNarrowKeys(AggregatedDataVariants & result, const VectorW
     }
 
     AggregationNarrowKeys new_narrow_keys = narrow_keys;
+    for (size_t i = 0; i < ranges.size(); ++i)
+        new_narrow_keys.keys[i].grows |= !narrow_keys.keys[i].fits(ranges[i]);
     if (!new_narrow_keys.setLayout(ranges))
     {
-        convertNarrowKeysToChosenMethod(result, packed_keys, places);
+        convertNarrowKeysToChosenMethod(result, packed_keys, places, distinct_key_counter);
         return false;
     }
 
@@ -2920,11 +3002,15 @@ void Aggregator::insertStatesByKeys(
     Arena * pool,
     const ColumnRawPtrs & key_columns,
     const PaddedPODArray<AggregateDataPtr> & places,
-    size_t & num_inserted) const
+    size_t & num_inserted,
+    AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     if constexpr (MapAggregationMethod<Method> && !MergeBlocksOnlyAggregationMethod<Method>)
     {
         typename Method::StateNoCache state(key_columns, key_sizes, aggregation_state_cache, ColumnsHashing::RowRange{});
+        const DistinctKeyCounterFeed<typename Method::Data, typename Method::StateNoCache> distinct_key_feed{
+            distinct_key_counter, method.data, state, *pool};
+
         for (size_t i = 0; i < places.size(); ++i)
         {
             auto emplace_result = state.emplaceKey(method.data, i, *pool);
@@ -2932,6 +3018,8 @@ void Aggregator::insertStatesByKeys(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Duplicate key in the lookup table of packed aggregation keys");
             emplace_result.setMapped(places[i]);
             ++num_inserted;
+            if (distinct_key_feed.counter)
+                distinct_key_feed.addRow(i);
         }
     }
     else
@@ -2939,7 +3027,10 @@ void Aggregator::insertStatesByKeys(
 }
 
 void Aggregator::convertNarrowKeysToChosenMethod(
-    AggregatedDataVariants & result, const PaddedPODArray<UInt16> & packed_keys, const PaddedPODArray<AggregateDataPtr> & places) const
+    AggregatedDataVariants & result,
+    const PaddedPODArray<UInt16> & packed_keys,
+    const PaddedPODArray<AggregateDataPtr> & places,
+    AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     auto & speculation = *result.speculation;
 
@@ -2965,7 +3056,7 @@ void Aggregator::convertNarrowKeysToChosenMethod(
 
 #define M(NAME, IS_TWO_LEVEL) \
         else if (result.type == AggregatedDataVariants::Type::NAME) \
-            insertStatesByKeys(*result.NAME, result.aggregates_pool, unpacked_key_columns, places, num_inserted);
+            insertStatesByKeys(*result.NAME, result.aggregates_pool, unpacked_key_columns, places, num_inserted, distinct_key_counter);
 
         if (false) {} // NOLINT
         APPLY_FOR_AGGREGATED_VARIANTS(M)
@@ -2986,7 +3077,7 @@ void Aggregator::convertNarrowKeysToChosenMethod(
     LOG_TRACE(log, "Aggregation method: {}, converted from the packed keys with {} keys", result.getMethodName(), places.size());
 }
 
-void Aggregator::finishNarrowKeys(AggregatedDataVariants & result) const
+void Aggregator::finishNarrowKeys(AggregatedDataVariants & result, AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     if (!result.speculation || !result.speculation->narrow_keys)
         return;
@@ -2994,7 +3085,7 @@ void Aggregator::finishNarrowKeys(AggregatedDataVariants & result) const
     PaddedPODArray<UInt16> packed_keys;
     PaddedPODArray<AggregateDataPtr> places;
     readNarrowKeys(result, packed_keys, places);
-    convertNarrowKeysToChosenMethod(result, packed_keys, places);
+    convertNarrowKeysToChosenMethod(result, packed_keys, places, distinct_key_counter);
 }
 
 bool Aggregator::tryExecuteByRuns(
@@ -3002,7 +3093,8 @@ bool Aggregator::tryExecuteByRuns(
     size_t row_begin,
     size_t row_end,
     const ColumnRawPtrs & key_columns,
-    AggregateFunctionInstruction * aggregate_instructions) const
+    AggregateFunctionInstruction * aggregate_instructions,
+    AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     /// Blocks without long runs make the next attempts rarer.
     static constexpr size_t max_blocks_to_skip = 63;
@@ -3077,7 +3169,8 @@ bool Aggregator::tryExecuteByRuns(
 
 #define M(NAME, IS_TWO_LEVEL) \
     else if (result.type == AggregatedDataVariants::Type::NAME) \
-        executeByRunsImpl(*result.NAME, result.aggregates_pool, run_key_columns, run_ends, row_begin, aggregate_instructions);
+        executeByRunsImpl( \
+            *result.NAME, result.aggregates_pool, run_key_columns, run_ends, row_begin, aggregate_instructions, distinct_key_counter);
 
     if (false) {} // NOLINT
     APPLY_FOR_AGGREGATED_VARIANTS(M)
@@ -3095,7 +3188,8 @@ void NO_INLINE Aggregator::executeByRunsImpl(
     const ColumnRawPtrs & run_key_columns,
     const PaddedPODArray<UInt64> & run_ends,
     size_t row_begin,
-    AggregateFunctionInstruction * aggregate_instructions) const
+    AggregateFunctionInstruction * aggregate_instructions,
+    AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     if constexpr (MapAggregationMethod<Method> && !MergeBlocksOnlyAggregationMethod<Method>)
     {
@@ -3107,6 +3201,8 @@ void NO_INLINE Aggregator::executeByRunsImpl(
 
         /// The keys of the neighbor runs differ, so there is nothing for the cache of the last key.
         typename Method::StateNoCache state(run_key_columns, key_sizes, aggregation_state_cache, ColumnsHashing::RowRange{});
+        const DistinctKeyCounterFeed<typename Method::Data, typename Method::StateNoCache> distinct_key_feed{
+            distinct_key_counter, method.data, state, *aggregates_pool};
 
         size_t run_begin = row_begin;
 
@@ -3117,7 +3213,11 @@ void NO_INLINE Aggregator::executeByRunsImpl(
                 const size_t run_end = run_ends[run];
                 auto emplace_result = state.emplaceKey(method.data, run, *aggregates_pool);
                 if (emplace_result.isInserted())
+                {
                     getInlineCountState(emplace_result.getMapped()) = run_end - run_begin;
+                    if (distinct_key_feed.counter)
+                        distinct_key_feed.addRow(run);
+                }
                 else
                     getInlineCountState(emplace_result.getMapped()) += run_end - run_begin;
                 run_begin = run_end;
@@ -3138,6 +3238,8 @@ void NO_INLINE Aggregator::executeByRunsImpl(
                 aggregate_data = aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
                 createAggregateStates(aggregate_data, use_compiled_functions);
                 emplace_result.setMapped(aggregate_data);
+                if (distinct_key_feed.counter)
+                    distinct_key_feed.addRow(run);
             }
             else
                 aggregate_data = emplace_result.getMapped();
@@ -3501,6 +3603,10 @@ bool Aggregator::executeOnBlock(Columns columns,
     std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
     MemoryTracker * aggregator_tracker = switchToOwnTracker(result, memory_tracker_switcher);
 
+    /// The packed keys of the block for a lookup table of packed keys (see `prepareNarrowKeys`). The column is allocated
+    /// next to the table, under the tracker of the table, and it is declared here to be released under it as well.
+    ColumnPtr packed_keys_column;
+
     /// The block's materialized columns and the staged records of an adaptive producer are not part of this table: the
     /// table's tracker measures what writing the table releases, so they live under the aggregator's tracker instead.
     /// Only an adaptive producer reads the table's tracker on its own. The other decisions read the aggregator's
@@ -3619,10 +3725,18 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_columns);
 
-    if (try_narrow_keys
-        && !prepareNarrowKeys(result, key_columns, materialized_columns, row_begin, row_end, all_keys_are_const, key_hints)
-        && result.empty())
-        init_chosen_method();
+    if (try_narrow_keys)
+    {
+        /// The lookup table of packed keys, and the table that takes its place, are parts of the table of the thread
+        /// and not temporaries of the block: they are charged to the tracker of the table.
+        std::optional<MemoryTrackerSwitcher> table_scope;
+        if (block_columns_scope)
+            table_scope.emplace(result.memory_tracker.get());
+
+        if (!prepareNarrowKeys(result, key_columns, packed_keys_column, row_begin, row_end, all_keys_are_const, key_hints, adaptive)
+            && result.empty())
+            init_chosen_method();
+    }
 
     prepareAggregateInstructions(columns, aggregate_columns, materialized_columns, aggregate_functions_instructions, nested_columns_holder);
     block_columns_scope.reset();
@@ -3706,12 +3820,20 @@ bool Aggregator::executeOnBlock(Columns columns,
         const bool counts_by_runs_itself = is_simple_count
             && (result.type == AggregatedDataVariants::Type::key32 || result.type == AggregatedDataVariants::Type::key64);
         const bool runs_wanted = packed_keys || (key_runs_possible && !counts_by_runs_itself);
-        const bool by_runs = runs_wanted && !no_more_keys && !all_keys_are_const && !(adaptive && adaptive->distinct_key_counter)
-            && tryExecuteByRuns(result, row_begin, row_end, key_columns, aggregate_functions_instructions.data());
+        /// An adaptive producer under a limit of the keys counts its keys by their hashes in the table of the chosen
+        /// method (see `AdaptiveDistinctKeyCounter`). The keys of a lookup table of packed keys have no such hashes:
+        /// they are counted when the table is converted (see `convertNarrowKeysToChosenMethod`). Until then, the size
+        /// of the table itself is checked below, and the counter is behind by the keys of the table: 65536 at most,
+        /// which only defers a throw of the counter to that check or to the merge.
+        AdaptiveDistinctKeyCounter * const distinct_key_counter
+            = adaptive && !packed_keys ? adaptive->distinct_key_counter.get() : nullptr;
+        const bool by_runs = runs_wanted && !no_more_keys && !all_keys_are_const
+            && tryExecuteByRuns(
+                result, row_begin, row_end, key_columns, aggregate_functions_instructions.data(), distinct_key_counter);
         if (!by_runs)
             executeImpl(
                 result, row_begin, row_end, key_columns, aggregate_functions_instructions.data(), no_more_keys, all_keys_are_const,
-                overflow_row_ptr, adaptive ? adaptive->distinct_key_counter.get() : nullptr);
+                overflow_row_ptr, distinct_key_counter);
     }
 
     size_t result_size = result.sizeWithoutOverflowRow();
@@ -3723,6 +3845,15 @@ bool Aggregator::executeOnBlock(Columns columns,
     Int64 current_memory_usage = getCurrentQueryMemoryUsage();
     const bool over_external_threshold = params.max_bytes_before_external_group_by
         && current_memory_usage > static_cast<Int64>(params.max_bytes_before_external_group_by);
+
+    /// The rows are aggregated, and the packed keys are released before the memory of the table is looked at.
+    packed_keys_column.reset();
+
+    /// A lookup table of packed keys (see `AggregationNarrowKeys`) does not freeze. Once it has as many keys as a table
+    /// of an adaptive producer freezes at, the table of the chosen method takes its place, and freezes below.
+    if (adaptive && adaptive->isLearning() && result.speculation && result.speculation->narrow_keys
+        && result_size >= params.adaptive_aggregator_freeze_threshold)
+        finishNarrowKeys(result, adaptive->distinct_key_counter.get());
 
     /// An adaptive producer advances its phase in place of the conversion below, until it is on the baseline path. Like
     /// the baseline, it checks the limits after the transition and before its table goes to disk.
@@ -3759,7 +3890,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// A lookup table of packed keys (see `AggregationNarrowKeys`) has no two-level form. It has few keys, but their
     /// states can be large: once the table of the chosen method would become two-level, it takes over.
     if (worth_convert_to_two_level)
-        finishNarrowKeys(result);
+        finishNarrowKeys(result, adaptive ? adaptive->distinct_key_counter.get() : nullptr);
 
     /** Converting to a two-level data structure.
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.
@@ -3889,6 +4020,11 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
 
 bool Aggregator::canSpill(const AggregatedDataVariants & variants) const
 {
+    /// A lookup table of packed keys (see `AggregationNarrowKeys`) is converted to the table of the chosen method
+    /// before it is written (see `spill`), so the chosen method tells whether it can be.
+    if (variants.speculation && variants.speculation->narrow_keys)
+        return AggregatedDataVariants::isConvertibleToTwoLevel(method_chosen) && !params.spill_keeps_single_level;
+
     return variants.isTwoLevel() || (variants.isConvertibleToTwoLevel() && !params.spill_keeps_single_level);
 }
 

@@ -538,7 +538,7 @@ void Aggregator::spillAdaptiveTable(
 
     /// Only a table of the chosen method goes to disk: a lookup table of packed keys (see `AggregationNarrowKeys`)
     /// is converted to it first, and the producer continues with the chosen method.
-    finishNarrowKeys(result);
+    finishNarrowKeys(result, adaptive.distinct_key_counter.get());
 
     /// The table goes to disk as a part of the ordinary external aggregation, which the merge reads next to the staged
     /// records. The producer then learns its keys again in an empty single-level table, which the frozen kernel pairs
@@ -572,7 +572,12 @@ size_t Aggregator::spillAdaptiveProducer(
     if (released >= at_least_bytes)
         return released;
     if (adaptive.isBaseline())
+    {
+        /// The keys of a lookup table of packed keys are counted when the table is converted (see `finishNarrowKeys`).
+        if (result.hasData())
+            finishNarrowKeys(result, adaptive.distinct_key_counter.get());
         return released + spill(result, no_more_keys);
+    }
     if (!result.hasData())
         return released;
 

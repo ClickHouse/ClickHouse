@@ -3,6 +3,7 @@
 #include <Columns/IColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Chunk.h>
+#include <base/defines.h>
 #include <base/types.h>
 
 #include <optional>
@@ -14,6 +15,7 @@ namespace DB
 /// Bounds of the values of an integer-like column: `min <= v <= max` for every value `v`.
 /// The bounds are a guarantee, not an estimation, but they are not necessarily tight.
 /// The values are kept as 64-bit two's complement bits and ordered as signed or unsigned numbers.
+/// The arithmetic on them wraps on purpose: the difference of two numbers is the same for both orders.
 struct IntegerRangeHint
 {
     bool is_signed = false;
@@ -31,7 +33,7 @@ struct IntegerRangeHint
     }
 
     /// The number of the values in the range minus one.
-    [[nodiscard]] UInt64 width() const { return max - min; }
+    [[nodiscard]] NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 width() const { return max - min; }
 };
 
 /** Hints of a chunk: properties of its data that are known without looking at the data.
