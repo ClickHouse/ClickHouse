@@ -1593,8 +1593,7 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         protocol::CancelFlightInfoResult result;
         result.set_status(protocol::CANCEL_STATUS_NOT_CANCELLABLE);
 
-        /// The queries of the session are registered under the session context's user. User names are reusable,
-        /// so the query is found by the user ID.
+        /// The queries of the session are registered under the session context's user, whose name another user can reuse.
         const auto user_id = session->sessionOrGlobalContext()->getUserID();
         auto & process_list = server.context()->getProcessList();
         const auto own_query = (!query_id.empty() && user_id) ? process_list.tryGetOwnRunningQuery(query_id, *user_id) : std::nullopt;

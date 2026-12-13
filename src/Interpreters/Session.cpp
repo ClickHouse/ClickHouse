@@ -776,7 +776,7 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setCurrentAddress(*prepared_client_info->current_address);
     }
 
-    /// The session's client info has the names from the login, and the user can have been renamed since then.
+    /// The session's client info has the names from the login, and the user may have been renamed since.
     if (session_context && user_id)
     {
         if (auto user_name = global_context->getAccessControl().tryReadName(*user_id))
