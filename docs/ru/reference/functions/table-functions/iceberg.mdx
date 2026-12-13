@@ -47,7 +47,7 @@ SELECT * FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_tab
 ```
 
 <Warning>
-  ClickHouse поддерживает чтение формата Iceberg версий v1 и v2 через табличные функции `icebergS3`, `icebergAzure`, `icebergHDFS` и `icebergLocal`, а также через движки таблиц `IcebergS3`, `IcebergAzure`, `IcebergHDFS` и `IcebergLocal`. Поддержка v3 является частичной: чтение векторов удаления поддерживается; компакция манифестов не поддерживается.
+  ClickHouse поддерживает чтение формата Iceberg версий v1 и v2 через табличные функции `icebergS3`, `icebergAzure`, `icebergHDFS` и `icebergLocal`, а также через движки таблиц `IcebergS3`, `IcebergAzure`, `IcebergHDFS` и `IcebergLocal`. Поддержка v3 является частичной: векторы удаления поддерживаются; компакция манифестов не поддерживается.
 </Warning>
 
 ## Определение именованной коллекции {#defining-a-named-collection}
@@ -127,7 +127,7 @@ ClickHouse поддерживает путешествие во времени �
 
 ClickHouse поддерживает таблицы Iceberg с [position deletes](https://iceberg.apache.org/spec/#position-delete-files) и [equality deletes](https://iceberg.apache.org/spec/#equality-delete-files). Equality deletes поддерживаются начиная с v25.8.
 
-ClickHouse также поддерживает чтение [векторов удаления](https://iceberg.apache.org/spec/#deletion-vectors) (появившихся в v3). Эта поддержка доступна только для чтения: ClickHouse не записывает, не обновляет и не уплотняет векторы удаления, а `ALTER TABLE ... DELETE` и `ALTER TABLE ... UPDATE` не поддерживаются для таблиц Iceberg формата версии 3.
+ClickHouse также поддерживает [векторы удаления](https://iceberg.apache.org/spec/#deletion-vectors) (появившиеся в v3) и умеет их читать. Для `ALTER TABLE ... DELETE` и `ALTER TABLE ... UPDATE` требуются формат записи `Parquet` и файлы данных `Parquet` в текущем снимке. Для таблиц с format-version 2 эти команды записывают файлы позиционного удаления, а для таблиц с format-version 3 — векторы удаления. ClickHouse не уплотняет векторы удаления.
 
 ### Базовое использование {#basic-usage}
 
@@ -317,6 +317,8 @@ SELECT * FROM spark_catalog.db.time_travel_example_3 TIMESTAMP AS OF ts; -- Fini
 * Выбирается файл с наибольшим номером версии
 
 * (Версия обозначается как `V` в именах файлов формата `V.metadata.json` или `V-uuid.metadata.json`)
+
+* При чтении файл, в имени которого нет номера версии (то есть имя не соответствует шаблонам `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` или `<N>-<uuid>.metadata.json`), пропускается
 
 **Примечание**: Все упомянутые настройки, кроме `iceberg_list_only_v_prefixed_metadata_files`, относятся к настройкам табличной функции (а не к глобальным настройкам или настройкам уровня запроса) и должны быть указаны, как показано ниже:
 

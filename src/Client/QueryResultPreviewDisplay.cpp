@@ -65,10 +65,10 @@ bool QueryResultPreviewDisplay::setPreview(const Block & block, ContextPtr conte
     format_settings.pretty.fallback_to_vertical = false;
     format_settings.pretty.multiline_fields = false;
     format_settings.pretty.display_footer_column_names = 0;
-    /// The control characters of the values and the names are made visible, whatever the output is:
-    /// an escape sequence would break the cursor arithmetic of the preview, and the output may be not
-    /// trusted with the terminal at all (see the result of an unconfirmed AI query in `ClientBase`).
-    format_settings.sanitize_data_for_terminal = true;
+    /// The control characters of the values and the names are made visible, whatever the setting is:
+    /// a control character or an escape sequence that moves the cursor would break the cursor arithmetic
+    /// of the preview. A complete SGR sequence is kept, as it only sets the colors and takes no width.
+    format_settings.pretty.display_control_characters = true;
     /// The preview must fit under the progress bar without scrolling the terminal.
     format_settings.pretty.max_rows = terminal_height - 7;
     format_settings.pretty.max_value_width = std::min<UInt64>(format_settings.pretty.max_value_width, terminal_width);

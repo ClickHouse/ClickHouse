@@ -24,9 +24,11 @@ ClickStack 支持基于原始 SQL 查询的可视化。这让你能够完全控�
 接下来：
 
 1. 选择一个要用于运行查询的 **ClickHouse 连接**。
-2. 也可以选择一个 **Source** —— 这样就能通过 `$__filters` 宏将仪表盘级过滤器应用到图表。
-3. 在编辑器中编写 SQL 查询，使用查询参数和宏与仪表盘的时间范围、过滤器及变量集成。
+2. 也可以选择一个 **Source** —— 这样就能通过 `$__filters` 宏将仪表盘级筛选条件应用到图表，查询中也可以使用 `$__sourceTable`。
+3. 在编辑器中编写 SQL 查询，使用查询参数和宏与仪表盘的时间范围、筛选条件及变量集成。
 4. 点击 **play** 按钮预览结果，然后点击 **Save**。
+
+连接和 source 也可以设为[连接变量或数据源变量](/zh/clickstack/features/dashboards/overview#source-connection-variables)，由查看者自行选择该卡片查询的连接或 source。
 
 <div id="query-parameters">
   ## 查询参数 {#query-parameters}
@@ -40,21 +42,21 @@ ClickStack 支持基于原始 SQL 查询的可视化。这让你能够完全控�
 
 可用参数取决于图表类型：
 
-**折线图和堆叠条形图：**
+**时间序列图表 (包括堆叠条形图和堆叠折线图) ：**
 
-| 参数                              | 类型    | 描述                        |
-| ------------------------------- | ----- | ------------------------- |
-| `{startDateMilliseconds:Int64}` | Int64 | 仪表板日期范围的开始时间 (自纪元以来的毫秒数)  |
-| `{endDateMilliseconds:Int64}`   | Int64 | 仪表板日期范围的结束时间 (自纪元以来的毫秒数)  |
-| `{intervalSeconds:Int64}`       | Int64 | 时间分桶大小 (以秒为单位，基于粒度)       |
-| `{intervalMilliseconds:Int64}`  | Int64 | 时间分桶大小 (以毫秒为单位，基于粒度)      |
+| 参数                              | 类型    | 描述                       |
+| ------------------------------- | ----- | ------------------------ |
+| `{startDateMilliseconds:Int64}` | Int64 | 仪表盘日期范围的开始时间 (自纪元以来的毫秒数) |
+| `{endDateMilliseconds:Int64}`   | Int64 | 仪表盘日期范围的结束时间 (自纪元以来的毫秒数) |
+| `{intervalSeconds:Int64}`       | Int64 | 时间分桶大小 (以秒为单位，基于粒度)      |
+| `{intervalMilliseconds:Int64}`  | Int64 | 时间分桶大小 (以毫秒为单位，基于粒度)     |
 
 **表格、饼图和数值图表：**
 
-| 参数                              | 类型    | 描述                        |
-| ------------------------------- | ----- | ------------------------- |
-| `{startDateMilliseconds:Int64}` | Int64 | 仪表板日期范围的开始时间 (自纪元以来的毫秒数)  |
-| `{endDateMilliseconds:Int64}`   | Int64 | 仪表板日期范围的结束时间 (自纪元以来的毫秒数)  |
+| 参数                              | 类型    | 描述                       |
+| ------------------------------- | ----- | ------------------------ |
+| `{startDateMilliseconds:Int64}` | Int64 | 仪表盘日期范围的开始时间 (自纪元以来的毫秒数) |
+| `{endDateMilliseconds:Int64}`   | Int64 | 仪表盘日期范围的结束时间 (自纪元以来的毫秒数) |
 
 <div id="macros">
   ## 宏 {#macros}
@@ -97,13 +99,11 @@ TimestampTime >= toDateTime(fromUnixTimestamp64Milli({startDateMilliseconds:Int6
 AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:Int64}))
 ```
 
-<div id="time-interval-macros">
-  ### 时间间隔宏 {#time-interval-macros}
-</div>
+### 时间间隔宏 {#time-interval-macros}
 
-这些宏会将时间戳列分组到与仪表板粒度相匹配的时间间隔中。它们通常用于时间序列图表的 `SELECT` 和 `GROUP BY` 子句。仅适用于 折线图 和 Stacked-bar 可视化。
+这些宏会将时间戳列分组到与仪表盘粒度相匹配的时间间隔中。它们通常用于时间序列图表的 `SELECT` 和 `GROUP BY` 子句。仅适用于 **时间序列** 可视化，包括堆叠条形图和堆叠折线图。
 
-| Macro                        | Description                                      |
+| 宏                        | 描述                                      |
 | ---------------------------- | ------------------------------------------------ |
 | `$__timeInterval(column)`    | 将 `DateTime` 列按 `intervalSeconds` 的时间间隔分组        |
 | `$__timeInterval_ms(column)` | 将 `DateTime64` 列按 `intervalMilliseconds` 的时间间隔分组 |
@@ -115,22 +115,23 @@ toStartOfInterval(toDateTime(TimestampTime), INTERVAL {intervalSeconds:Int64} se
 ```
 
 <div id="dashboard-filter-macro">
-  ### 仪表板过滤器宏 {#dashboard-filter-macro}
+  ### 仪表盘筛选条件宏 {#dashboard-filter-macro}
 </div>
 
-| Macro        | Description                 |
-| ------------ | --------------------------- |
-| `$__filters` | 替换为仪表板级过滤条件 (需要选择一个 Source) |
+| Macro            | 描述                                                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$__filters`     | 替换为仪表盘级筛选条件 (需要选择一个 Source)                                                                                                                                                           |
+| `$__sourceTable` | 替换为所选 Source 对应表的完全限定名称，例如 `default.otel_logs`。对于指标类 source，请使用 `$__sourceTable(<metric type>)`，其中指标类型可以是 `gauge`、`histogram`、`sum`、`summary` 或 `exponential histogram`。需要选择一个 Source |
 
-当在图表中选择了 **Source** 且仪表板过滤器已启用时，`$__filters` 会展开为对应的 SQL `WHERE` 条件。未选择 Source 或未应用任何过滤器时，它会展开为 `(1=1)`，因此始终可以安全地将其包含在 `WHERE` 子句中。
+当在图表中选择了 **Source** 且仪表盘筛选条件已启用时，`$__filters` 会展开为对应的 SQL `WHERE` 条件。未选择 Source 或未应用任何筛选条件时，它会展开为 `(1=1)`，因此始终可以安全地将其包含在 `WHERE` 子句中。
 
-只有启用了 **Broadcast filter condition** 的过滤器才会由 `$__filters` 应用。作为变量公开的过滤器会被显式引用，如下所述。
+`$__filters` 会应用两类条件：已启用 **Broadcast filter condition** 的 SQL 表达式值筛选条件中的选中值，以及适用于该卡片 source 的[临时筛选条件](/zh/clickstack/features/dashboards/overview#adhoc-filters)条件。作为变量公开的筛选条件会被显式引用，如下所述。
 
 <div id="dashboard-variables">
-  ### 仪表板变量宏 {#dashboard-variables}
+  ### 仪表盘变量宏 {#dashboard-variables}
 </div>
 
-当仪表板过滤器[可用作变量](/zh/clickstack/features/dashboards/overview#dashboard-variables)时，可在查询的任何位置引用其选中值。只有属于声明了至少一个变量的仪表板的卡片才能使用这些宏。
+当仪表盘筛选条件[可用作变量](/zh/clickstack/features/dashboards/overview#dashboard-variables)时 (即已启用 **Available as variable** 的 SQL 表达式值筛选条件，或任意静态值、SQL 查询值或 PromQL 标签值筛选条件) ，可在查询的任何位置引用其选中值。只有属于声明了至少一个变量的仪表盘的卡片才能使用这些宏。
 
 | 宏                                             | 描述                                                                                  |
 | --------------------------------------------- | ----------------------------------------------------------------------------------- |
@@ -146,15 +147,13 @@ toStartOfInterval(toDateTime(TimestampTime), INTERVAL {intervalSeconds:Int64} se
 
 ClickStack 会根据列类型，自动将查询结果中的列映射到图表元素。映射规则因图表类型而异。
 
-<div id="line-and-stacked-bar-charts">
-  ### 折线图和堆叠条形图 {#line-and-stacked-bar-charts}
-</div>
+### 时间序列图表 {#line-and-stacked-bar-charts}
 
-| 角色       | 列类型                       | 说明                             |
+| 角色       | 列类型                       | 描述                             |
 | -------- | ------------------------- | ------------------------------ |
 | **时间戳**  | 第一个 `Date` 或 `DateTime` 列 | 用作 x 轴。                        |
-| **系列值**  | 所有数值列                     | 每个数值列都会绘制为单独的 series。这些通常是聚合值。 |
-| **分组名称** | String、Map 或 Array 列      | 可选。分组值不同的行会绘制为单独的 series。      |
+| **系列值**  | 所有数值列                     | 每个数值列都会绘制为单独的数据系列。这些通常是聚合值。 |
+| **分组名称** | String、Map 或 Array 列      | 可选。分组值不同的行会绘制为单独的数据系列。      |
 
 <div id="pie-chart">
   ### 饼图 {#pie-chart}
