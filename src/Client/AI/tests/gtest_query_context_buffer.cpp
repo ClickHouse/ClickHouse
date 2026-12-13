@@ -30,7 +30,7 @@ Block makeBlock(size_t start, size_t rows)
     auto column = ColumnUInt64::create();
     for (size_t i = 0; i < rows; ++i)
         column->insertValue(start + i);
-    return Block{ColumnWithTypeAndName{std::move(column), std::make_shared<DataTypeUInt64>(), "n"}};
+    return Block{ColumnWithTypeAndName{std::move(column), DB::make_intrusive<DataTypeUInt64>(), "n"}};
 }
 
 }
@@ -77,7 +77,7 @@ TEST(QueryContextBuffer, ConstColumnIsNotMaterializedWhole)
     /// whole before sampling; only the sampled rows may be.
     auto value = ColumnString::create();
     value->insert(String(1024 * 1024, 'x'));
-    Block block{ColumnWithTypeAndName{ColumnConst::create(std::move(value), 1000000), std::make_shared<DataTypeString>(), "s"}};
+    Block block{ColumnWithTypeAndName{ColumnConst::create(std::move(value), 1000000), DB::make_intrusive<DataTypeString>(), "s"}};
 
     QueryContextBuffer buffer;
     buffer.startQuery("SELECT repeat('x', 1048576) FROM numbers(1000000)", false);
@@ -303,8 +303,8 @@ TEST(QueryContextBuffer, SampleOfAHugeValueIsBounded)
     QueryContextBuffer buffer;
     buffer.startQuery("SELECT range(1000000), 'after'", false);
     buffer.addBlock(Block{
-        ColumnWithTypeAndName{std::move(array), std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "a"},
-        ColumnWithTypeAndName{std::move(string), std::make_shared<DataTypeString>(), "s"}});
+        ColumnWithTypeAndName{std::move(array), DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt64>()), "a"},
+        ColumnWithTypeAndName{std::move(string), DB::make_intrusive<DataTypeString>(), "s"}});
     buffer.finishQuery(0.1, false);
 
     const String text = buffer.format(0, false);
@@ -324,7 +324,7 @@ TEST(QueryContextBuffer, AggregateFunctionStateIsNotSampled)
     /// are still sampled.
     tryRegisterAggregateFunctions();
 
-    const DataTypes argument_types{std::make_shared<DataTypeUInt64>()};
+    const DataTypes argument_types{DB::make_intrusive<DataTypeUInt64>()};
     AggregateFunctionProperties properties;
     const auto function = AggregateFunctionFactory::instance().get("groupArray", NullsAction::EMPTY, argument_types, {}, properties);
 
@@ -343,8 +343,8 @@ TEST(QueryContextBuffer, AggregateFunctionStateIsNotSampled)
     QueryContextBuffer buffer;
     buffer.startQuery("SELECT groupArrayState(number), 'after' FROM numbers(100000)", false);
     buffer.addBlock(Block{
-        ColumnWithTypeAndName{std::move(state), std::make_shared<DataTypeAggregateFunction>(function, argument_types, Array{}), "a"},
-        ColumnWithTypeAndName{std::move(string), std::make_shared<DataTypeString>(), "s"}});
+        ColumnWithTypeAndName{std::move(state), DB::make_intrusive<DataTypeAggregateFunction>(function, argument_types, Array{}), "a"},
+        ColumnWithTypeAndName{std::move(string), DB::make_intrusive<DataTypeString>(), "s"}});
     buffer.finishQuery(0.1, false);
 
     const String text = buffer.format(0, false);
@@ -373,8 +373,8 @@ TEST(QueryContextBuffer, SampleOfAHugeJSONIsBounded)
     buffer.startQuery("SELECT j, [j], 'after'", false);
     buffer.addBlock(Block{
         ColumnWithTypeAndName{std::move(json), type, "j"},
-        ColumnWithTypeAndName{std::move(array), std::make_shared<DataTypeArray>(type), "a"},
-        ColumnWithTypeAndName{std::move(string), std::make_shared<DataTypeString>(), "s"}});
+        ColumnWithTypeAndName{std::move(array), DB::make_intrusive<DataTypeArray>(type), "a"},
+        ColumnWithTypeAndName{std::move(string), DB::make_intrusive<DataTypeString>(), "s"}});
     buffer.finishQuery(0.1, false);
 
     const String text = buffer.format(0, false);
@@ -400,8 +400,8 @@ TEST(QueryContextBuffer, SampleOfAHugeJSONIsBounded)
     short_buffer.startQuery("SELECT j, [j], 'after'", false);
     short_buffer.addBlock(Block{
         ColumnWithTypeAndName{std::move(short_json), type, "j"},
-        ColumnWithTypeAndName{std::move(short_array), std::make_shared<DataTypeArray>(type), "a"},
-        ColumnWithTypeAndName{std::move(short_string), std::make_shared<DataTypeString>(), "s"}});
+        ColumnWithTypeAndName{std::move(short_array), DB::make_intrusive<DataTypeArray>(type), "a"},
+        ColumnWithTypeAndName{std::move(short_string), DB::make_intrusive<DataTypeString>(), "s"}});
     short_buffer.finishQuery(0.1, false);
 
     const String short_text = short_buffer.format(0, false);
@@ -427,7 +427,7 @@ TEST(QueryContextBuffer, JSONWithSharedDataIsNotSampled)
     buffer.startQuery("SELECT j, 'after'", false);
     buffer.addBlock(Block{
         ColumnWithTypeAndName{std::move(json), type, "j"},
-        ColumnWithTypeAndName{std::move(string), std::make_shared<DataTypeString>(), "s"}});
+        ColumnWithTypeAndName{std::move(string), DB::make_intrusive<DataTypeString>(), "s"}});
     buffer.finishQuery(0.1, false);
 
     const String text = buffer.format(0, false);
@@ -460,7 +460,7 @@ TEST(QueryContextBuffer, JSONWithMapIsNotSampled)
         buffer.startQuery("SELECT j, 'after'", false);
         buffer.addBlock(Block{
             ColumnWithTypeAndName{std::move(json), type, "j"},
-            ColumnWithTypeAndName{std::move(string), std::make_shared<DataTypeString>(), "s"}});
+            ColumnWithTypeAndName{std::move(string), DB::make_intrusive<DataTypeString>(), "s"}});
         buffer.finishQuery(0.1, false);
 
         const String text = buffer.format(0, false);
@@ -486,7 +486,7 @@ TEST(QueryContextBuffer, QBitIsNotSampled)
         buffer.startQuery("SELECT q, 'after'", false);
         buffer.addBlock(Block{
             ColumnWithTypeAndName{std::move(qbit), type, "q"},
-            ColumnWithTypeAndName{std::move(string), std::make_shared<DataTypeString>(), "s"}});
+            ColumnWithTypeAndName{std::move(string), DB::make_intrusive<DataTypeString>(), "s"}});
         buffer.finishQuery(0.1, false);
 
         const String text = buffer.format(0, false);
@@ -503,7 +503,7 @@ TEST(QueryContextBuffer, SampleOfALineAtTheLimitIsNotCut)
 
         QueryContextBuffer buffer;
         buffer.startQuery("SELECT x", false);
-        buffer.addBlock(Block{ColumnWithTypeAndName{std::move(string), std::make_shared<DataTypeString>(), "s"}});
+        buffer.addBlock(Block{ColumnWithTypeAndName{std::move(string), DB::make_intrusive<DataTypeString>(), "s"}});
         buffer.finishQuery(0.1, false);
 
         const String text = buffer.format(0, false);

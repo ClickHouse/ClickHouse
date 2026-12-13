@@ -90,8 +90,8 @@ public:
                             getName());
         }
 
-        DataTypes item_data_types = {std::make_shared<DataTypeString>(), col->isNullable() ? makeNullableSafe(first_element_type) : first_element_type};
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(item_data_types));
+        DataTypes item_data_types = {make_intrusive<DataTypeString>(), col->isNullable() ? makeNullableSafe(first_element_type) : first_element_type};
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(item_data_types));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

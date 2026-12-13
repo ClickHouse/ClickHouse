@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/getOSUserName.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -132,16 +133,16 @@ String detectClientAgent()
     };
 
     for (const auto & [env_name, agent_id] : agent_env_markers)
-        if (nullptr != std::getenv(env_name)) // NOLINT(concurrency-mt-unsafe)
+        if (nullptr != clickhouseGetEnv(env_name))
             return String(agent_id);
 
     /// Cursor CLI also identifies itself via a role marker that must have a specific value.
-    if (const char * cursor_role = std::getenv("CURSOR_EXTENSION_HOST_ROLE"); // NOLINT(concurrency-mt-unsafe)
+    if (const char * cursor_role = clickhouseGetEnv("CURSOR_EXTENSION_HOST_ROLE");
         cursor_role != nullptr && 0 == std::strcmp(cursor_role, "agent-exec"))
         return "cursor-cli";
 
     /// Generic convention: any tool may advertise itself via the standard AGENT environment variable.
-    if (const char * generic_agent = std::getenv("AGENT"); // NOLINT(concurrency-mt-unsafe)
+    if (const char * generic_agent = clickhouseGetEnv("AGENT");
         generic_agent != nullptr && generic_agent[0] != '\0')
         return String(generic_agent);
 
@@ -766,14 +767,14 @@ constexpr bool isNamed(const Mapping & mapping, Enum value)
 
 DataTypePtr getClientInterfaceEnum()
 {
-    return std::make_shared<DataTypeEnum8>(enumValues(interface_names));
+    return make_intrusive<DataTypeEnum8>(enumValues(interface_names));
 }
 
 DataTypePtr getReportedClientInterfaceEnum()
 {
     auto values = enumValues(interface_names);
     values.emplace_back("Unknown", 0);
-    return std::make_shared<DataTypeEnum8>(std::move(values));
+    return make_intrusive<DataTypeEnum8>(std::move(values));
 }
 
 Int8 reportedClientInterfaceEnumValue(ClientInfo::Interface interface)
@@ -784,7 +785,7 @@ Int8 reportedClientInterfaceEnumValue(ClientInfo::Interface interface)
 
 DataTypePtr getClientHTTPMethodEnum()
 {
-    return std::make_shared<DataTypeEnum8>(enumValues(http_method_names));
+    return make_intrusive<DataTypeEnum8>(enumValues(http_method_names));
 }
 
 Int8 reportedClientHTTPMethodEnumValue(ClientInfo::HTTPMethod method)

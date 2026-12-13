@@ -53,9 +53,9 @@ import RowBinaryFormatSettings from '/snippets/ja/common-row-binary-format-setti
 
 `String`、`Array`、`Map` などの可変サイズのデータ型の長さを符号化するために使われる、**符号なしリトルエンディアン**の可変長整数エンコーディングです。実装例は [LEB128 の Wikipedia ページ](https://en.wikipedia.org/wiki/LEB128#Decode_unsigned_integer)で確認できます。
 
-### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256 {#integer-types}
+### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256, (U)Int512 {#integer-types}
 
-すべての整数型は、適切なバイト数で **リトルエンディアン** 形式にエンコードされます。符号付き型 (`Int8` から `Int256`) では、**2 の補数** 表現が使われます。ほとんどの言語では、組み込み機能または広く使われているライブラリを利用して、このような整数をバイト配列から取り出せます。大半の言語のネイティブな整数サイズを超える `Int128`/`Int256` および `UInt128`/`UInt256` については、独自にデシリアライズする必要がある場合があります。
+すべての整数型は、適切なバイト数で **little-endian** 形式にエンコードされます。符号付き型 (`Int8` から `Int512`) では、**2 の補数** 表現が使われます。ほとんどの言語では、組み込み機能または広く使われているライブラリを利用して、このような整数をバイト配列から取り出せます。大半の言語のネイティブな整数サイズを超える `Int128`/`Int256`/`Int512` および `UInt128`/`UInt256`/`UInt512` (16、32、64 バイト) については、独自にデシリアライズする必要がある場合があります。
 
 ### Bool {#bool}
 
@@ -101,20 +101,21 @@ SELECT CAST(1.25, 'BFloat16')
 0xA0, 0x3F, // BFloat16 における 1.25
 ```
 
-### Decimal32, Decimal64, Decimal128, Decimal256 {#decimal}
+### Decimal32, Decimal64, Decimal128, Decimal256, Decimal512 {#decimal}
 
-Decimal 型は、それぞれのビット幅に対応する**リトルエンディアン**の整数として表現されます。
+Decimal 型は、それぞれのビット幅に対応する**little-endian**の整数として表現されます。
 
 * `Decimal32` - 4 バイト、つまり `Int32`
 * `Decimal64` - 8 バイト、つまり `Int64`
 * `Decimal128` - 16 バイト、つまり `Int128`
 * `Decimal256` - 32 バイト、つまり `Int256`
+* `Decimal512` - 64 バイト、つまり `Int512`
 
 Decimal 値をデシリアライズする際は、整数部と小数部を次の擬似コードで求められます。
 
 ```text
 let scale_multiplier = 10 ** scale
-let whole_part = trunc(value / scale_multiplier)  // ゼロ方向に切り捨て
+let whole_part = trunc(value / scale_multiplier)  // truncate toward zero
 let fractional_part = value % scale_multiplier
 let result = Decimal(whole_part, fractional_part)
 ```

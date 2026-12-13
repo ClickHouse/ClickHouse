@@ -34,7 +34,7 @@ struct ArrayCompactImpl
 
     static DataTypePtr getReturnType(const DataTypePtr & , const DataTypePtr & array_element)
     {
-        return std::make_shared<DataTypeArray>(array_element);
+        return make_intrusive<DataTypeArray>(array_element);
     }
 
     template <typename T>
