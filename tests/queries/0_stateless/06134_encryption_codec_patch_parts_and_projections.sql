@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS t_patch SYNC;
 DROP TABLE IF EXISTS t_patch_rename SYNC;
 DROP TABLE IF EXISTS t_patch_type SYNC;
 DROP TABLE IF EXISTS t_patch_default SYNC;
+DROP TABLE IF EXISTS t_patch_nested SYNC;
 DROP TABLE IF EXISTS t_proj SYNC;
 DROP TABLE IF EXISTS t_sz3 SYNC;
 DROP TABLE IF EXISTS t_sz3_reserved SYNC;
@@ -181,6 +182,40 @@ GROUP BY column ORDER BY column;
 SELECT count(), sum(p.bb), countIf(q.bb LIKE 'UPD-%'), sum(d.bb.UInt64), sum(f.a)
 FROM t_patch_default SETTINGS apply_patch_parts = 1;
 
+SELECT 'patch parts merged after a type change, nested Multiple';
+
+CREATE TABLE t_patch_nested
+(
+    id UInt64,
+    v UInt32 CODEC(FirstApplicable(Multiple(Multiple(T64, LZ4)), ZSTD(1))),
+    n UInt32 CODEC(FirstApplicable(Multiple(Multiple(T64, LZ4), AES_128_GCM_SIV), ZSTD(1))),
+    m UInt32
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_adaptive_codec_selection = 0,
+         default_compression_codec = 'FirstApplicable(Multiple(Multiple(T64, LZ4)), ZSTD(1))',
+         enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
+         max_bytes_to_merge_at_max_space_in_pool = 1;
+
+INSERT INTO t_patch_nested SELECT number, number, number, number FROM numbers(10000);
+UPDATE t_patch_nested SET v = id + 1000000, n = id + 1000000, m = id + 1000000 WHERE id % 2 = 0;
+UPDATE t_patch_nested SET v = id + 2000000, n = id + 2000000, m = id + 2000000 WHERE id % 3 = 0;
+
+ALTER TABLE t_patch_nested MODIFY COLUMN v UInt64 CODEC(FirstApplicable(Multiple(Multiple(T64, LZ4)), ZSTD(1)));
+ALTER TABLE t_patch_nested MODIFY COLUMN n UInt64 CODEC(FirstApplicable(Multiple(Multiple(T64, LZ4), AES_128_GCM_SIV), ZSTD(1)));
+ALTER TABLE t_patch_nested MODIFY COLUMN m UInt64;
+
+OPTIMIZE TABLE t_patch_nested PARTITION ID 'patch-cd84e091992d987e34b58c4d5fd56c3c-all' FINAL SETTINGS optimize_throw_if_noop = 1;
+
+SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't_patch_nested' AND active AND startsWith(partition_id, 'patch-');
+
+SELECT column, min(notEmpty(codec_block_counts) AND arrayAll(k -> position(k, 'AES') > 0, mapKeys(codec_block_counts))) AS encrypted
+FROM mergeTreeCodecBlockCounts(currentDatabase(), t_patch_nested)
+WHERE startsWith(part_name, 'patch-') AND column IN ('v', 'n', 'm')
+GROUP BY column ORDER BY column;
+
+SELECT count(), sum(v), sum(n), sum(m) FROM t_patch_nested SETTINGS apply_patch_parts = 1;
+
 SELECT 'projections';
 
 CREATE TABLE t_proj
@@ -278,6 +313,7 @@ DROP TABLE t_patch SYNC;
 DROP TABLE t_patch_rename SYNC;
 DROP TABLE t_patch_type SYNC;
 DROP TABLE t_patch_default SYNC;
+DROP TABLE t_patch_nested SYNC;
 DROP TABLE t_proj SYNC;
 DROP TABLE t_sz3 SYNC;
 DROP TABLE t_sz3_reserved SYNC;

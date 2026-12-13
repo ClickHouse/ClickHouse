@@ -125,6 +125,19 @@ ISerialization::SubstreamPath getSubstreamPathWithoutBuckets(const ISerializatio
     return path_without_buckets;
 }
 
+/// Appends the chain element `element` to `out`, a `Multiple` (possibly nested) as the codecs it consists of.
+void appendWithoutMultiple(const ASTPtr & element, ASTs & out)
+{
+    const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
+    if (!equalsCaseInsensitive(name, "Multiple") || !arguments)
+    {
+        out.push_back(element);
+        return;
+    }
+    for (const auto & codec : arguments->children)
+        appendWithoutMultiple(codec, out);
+}
+
 /// The first codec chain with an encryption codec among `codec`, the alternatives of its `FirstApplicable` and, for `Default`,
 /// `default_codec`; nullptr if there is none. The chain is returned without `FirstApplicable`, which selects for a type.
 ASTPtr findEncryptingCodec(const ASTPtr & codec, const CompressionCodecPtr & default_codec)
@@ -133,21 +146,20 @@ ASTPtr findEncryptingCodec(const ASTPtr & codec, const CompressionCodecPtr & def
     if (!function || !function->arguments)
         return nullptr;
 
+    ASTs elements;
+    for (const auto & element : function->arguments->children)
+        appendWithoutMultiple(element, elements);
+
     ASTs codecs;
     ASTs alternatives;
     bool encrypts = false;
-    for (const auto & element : function->arguments->children)
+    for (const auto & element : elements)
     {
         const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
         if (CompressionCodecFirstApplicable::isFirstApplicable(element))
         {
             for (const auto & alternative : arguments->children)
-            {
-                const auto [alternative_name, alternative_arguments] = CompressionCodecFactory::getCodecNameAndArguments(alternative);
-                alternatives.push_back(equalsCaseInsensitive(alternative_name, "Multiple")
-                    ? makeASTFunction("CODEC", ASTs(alternative_arguments->children.begin(), alternative_arguments->children.end()))
-                    : makeASTFunction("CODEC", alternative->clone()));
-            }
+                alternatives.push_back(makeASTFunction("CODEC", alternative->clone()));
             continue;
         }
 

@@ -36,6 +36,12 @@ f	1
 p	1
 q	1
 10000	10050995000	3333	10050995000	10050995000
+patch parts merged after a type change, nested Multiple
+1
+m	0
+n	1
+v	0
+10000	10050995000	10050995000	10050995000
 projections
 main	plain	0
 main	secret	1
