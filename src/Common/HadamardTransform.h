@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/clickhouseGetEnv.h>
 #include <base/types.h>
 #include <base/sanitizer_defs.h>
 #include <Common/PODArray.h>
@@ -436,7 +437,7 @@ inline FwhtKernel selectKernel()
 {
     static const FwhtKernel kernel = []
     {
-        if (const char * env = std::getenv("CLICKHOUSE_RHT_KERNEL"))  /// NOLINT(concurrency-mt-unsafe)
+        if (const char * env = clickhouseGetEnv("CLICKHOUSE_RHT_KERNEL"))
         {
             if (std::string_view(env) == "scalar")
                 return FwhtKernel::Scalar;
