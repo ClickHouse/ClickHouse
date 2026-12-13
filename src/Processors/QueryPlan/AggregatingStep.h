@@ -30,6 +30,12 @@ bool aggregationCanUsePackedStringKeys(const Block & header, const Names & keys,
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
+/// The same for the serialized methods (see `AggregatedDataVariants::isSerialized`), whose key is the concatenation
+/// of the values serialized by `IColumn::serializeValueIntoArena`. The methods of fixed-width keys and one `String`
+/// key count as well, because the aggregation takes a serialized method instead of them when
+/// `enable_fixed_and_packed_string_keys_in_aggregation` is off.
+bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+
 /// Whether `dag` forwards the column `name` unchanged (possibly through aliases). Guards the GROUP BY top-K
 /// optimization: the heap ranks the aggregation keys, so every expression between the aggregation and the sort
 /// must hand the sorted key through untouched. If such an expression computed a new value and published it under
@@ -105,7 +111,19 @@ public:
         params.bucket_top_k_rank_index = rank_index;
     }
 
-    void disableBucketTopK() { params.bucket_top_k = 0; }
+    void enableResultBucketTopK(size_t n, int direction, int nulls_direction, size_t rank_index)
+    {
+        params.result_bucket_top_k = n;
+        params.result_bucket_top_k_direction = direction;
+        params.result_bucket_top_k_nulls_direction = nulls_direction;
+        params.result_bucket_top_k_rank_index = rank_index;
+    }
+
+    void disableBucketTopK()
+    {
+        params.bucket_top_k = 0;
+        params.result_bucket_top_k = 0;
+    }
 
     /// See `Aggregator::Params::having_prefilter_op`; called by the plan optimization.
     void enableHavingPrefilter(Aggregator::Params::HavingPrefilterOp op, UInt64 threshold, size_t count_index)
@@ -232,6 +250,8 @@ public:
 
 private:
     void updateOutputHeader() override;
+
+    void transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings);
 
     /// Replaces the aggregation by the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`), if `canUseRadixUniqExact`.
     void buildRadixUniqExact(

@@ -1,6 +1,5 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
 
-#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -21,6 +20,8 @@ namespace DB::PrometheusQueryToSQL
 
 SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & context)
 {
+    chassert(!(query_piece.metric_name_dropped && query_piece.single_metric_name));
+
     if (query_piece.type != ResultType::INSTANT_VECTOR)
     {
         /// toVectorGrid() can only be called for an instant vector.
@@ -33,28 +34,12 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
     {
         case StoreMethod::EMPTY:
         {
-            /// SELECT * FROM null('group UInt64, values Array(Nullable(Float64))')
-            SelectQueryBuilder builder;
-            builder.select_list.push_back(make_intrusive<ASTAsterisk>());
-
-            String structure = fmt::format("{} UInt64, {} Array(Nullable(Float64))", ColumnNames::Group, ColumnNames::Values);
-
-            builder.from_table_function = makeASTFunction("null", make_intrusive<ASTLiteral>(std::move(structure)));
-
-            query_piece.select_query = builder.getSelectQuery();
-            query_piece.store_method = StoreMethod::VECTOR_GRID;
-            query_piece.metric_name_dropped = true;
-
-            /// An empty piece has no time grid of its own, so it takes the evaluation range of its node.
-            const auto & node_range = context.node_range_getter.get(query_piece.node);
-            if (!node_range.empty())
-            {
-                query_piece.start_time = node_range.start_time;
-                query_piece.end_time = node_range.end_time;
-                query_piece.step = node_range.step;
-            }
-
-            return std::move(query_piece);
+            /// An empty piece has no time grid of its own, and the range of its node can differ from the grid its consumer
+            /// works on: for the root of a step-invariant subtree it's the first step only. So the callers handle an empty
+            /// piece before converting.
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "toVectorGrid: Cannot convert expression {} to {} because it's empty and has no time grid",
+                            getPromQLText(query_piece, context), StoreMethod::VECTOR_GRID);
         }
 
         case StoreMethod::CONST_SCALAR:
@@ -91,7 +76,9 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
             query_piece.select_query = builder.getSelectQuery();
             query_piece.store_method = StoreMethod::VECTOR_GRID;
             query_piece.scalar_value = {};
+            chassert(!query_piece.single_metric_name);
             query_piece.metric_name_dropped = true;
+            query_piece.single_metric_name = false;
 
             return std::move(query_piece);
         }
@@ -112,7 +99,9 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
 
             query_piece.select_query = builder.getSelectQuery();
             query_piece.store_method = StoreMethod::VECTOR_GRID;
+            chassert(!query_piece.single_metric_name);
             query_piece.metric_name_dropped = true;
+            query_piece.single_metric_name = false;
 
             return std::move(query_piece);
         }

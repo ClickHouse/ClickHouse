@@ -5,6 +5,8 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
 #include <boost/range/adaptor/map.hpp>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -19,7 +21,7 @@ namespace ErrorCodes
 RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(const NamesAndTypesList & names_and_types_)
   : names_and_types(names_and_types_), types(names_and_types_.getTypes())
 {
-    std::unordered_map<std::string_view, std::vector<size_t>> nested_groups; /// Nested prefix -> column indices.
+    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> nested_groups; /// Nested prefix -> column indices.
     size_t i = 0;
     for (auto it = names_and_types_.begin(); it != names_and_types_.end(); ++it, ++i)
     {
@@ -37,7 +39,7 @@ RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(const NamesAndTypesLi
 RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(const Names & names, const DataTypes & types_)
   : types(types_)
 {
-    std::unordered_map<std::string_view, std::vector<size_t>> nested_groups; /// Nested prefix -> column indices.
+    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> nested_groups; /// Nested prefix -> column indices.
     for (size_t i = 0; i != names.size(); ++i)
     {
         if (isArray(types[i]))
@@ -54,7 +56,7 @@ RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(const Names & names, 
 RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(size_t count, const std::string_view * names, const DataTypePtr * types_, bool check_nested)
   : types(types_, types_ + count)
 {
-    std::unordered_map<std::string_view, std::vector<size_t>> nested_groups; /// Nested prefix -> column indices.
+    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> nested_groups; /// Nested prefix -> column indices.
     for (size_t i = 0; i != count; ++i)
     {
         if (check_nested && isArray(types[i]))
@@ -68,7 +70,7 @@ RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(size_t count, const s
     setNestedGroups(std::move(nested_groups), count);
 }
 
-void RowInputMissingColumnsFiller::setNestedGroups(std::unordered_map<std::string_view, std::vector<size_t>> && nested_groups, size_t num_columns)
+void RowInputMissingColumnsFiller::setNestedGroups(UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> && nested_groups, size_t num_columns)
 {
     if (!nested_groups.empty())
     {
@@ -77,7 +79,7 @@ void RowInputMissingColumnsFiller::setNestedGroups(std::unordered_map<std::strin
         {
             if (nested_group.size() <= 1)
                 continue;
-            auto nested_group_shared = std::make_shared<std::vector<size_t>>(std::move(nested_group));
+            auto nested_group_shared = std::make_shared<VectorWithMemoryTracking<size_t>>(std::move(nested_group));
             for (size_t i : *nested_group_shared)
                 column_infos[i].nested_group = nested_group_shared;
         }

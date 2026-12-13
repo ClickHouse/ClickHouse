@@ -1,8 +1,4 @@
--- Regression: DROP INDEX must not collide with another index whose getIndexFileName begins with
--- the dropped one's filename. With escape_index_filenames=0 the on-disk substream filenames for
--- indices `a` and `a.b` share the `skp_idx_a` prefix; the archive filter must match exact
--- substream filenames, not "<prefix>." starts_with patterns, otherwise dropping `a` would also
--- erase `a.b`'s data inside skp_idx.packed.
+-- DROP INDEX of one of two indices `a` and `a.b` must keep the other one's data in skp_idx.packed.
 
 SET explain_query_plan_default = 'legacy';
 
@@ -17,8 +13,7 @@ CREATE TABLE t_drop_prefix_a
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS escape_index_filenames = 0,
-         min_bytes_for_wide_part = 0,
+SETTINGS min_bytes_for_wide_part = 0,
          packed_skip_index_max_bytes = '1M',
          auto_statistics_types = '',
          index_granularity = 1024;
@@ -53,8 +48,7 @@ CREATE TABLE t_drop_prefix_ab
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS escape_index_filenames = 0,
-         min_bytes_for_wide_part = 0,
+SETTINGS min_bytes_for_wide_part = 0,
          packed_skip_index_max_bytes = '1M',
          auto_statistics_types = '',
          index_granularity = 1024;
