@@ -32,7 +32,7 @@ constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
 
 std::unique_ptr<AggregatingStep> makeAggregatingStep(bool group_by_each_block_no_merge)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr type = make_intrusive<DataTypeUInt64>();
     Block header({ColumnWithTypeAndName(type->createColumn(), type, "k")});
 
     Aggregator::Params params(
@@ -42,7 +42,6 @@ std::unique_ptr<AggregatingStep> makeAggregatingStep(bool group_by_each_block_no
         /*max_threads=*/1,
         /*max_block_size=*/65536,
         /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*serialize_string_with_zero_byte=*/false,
         /*enable_packed_string_keys=*/true,
         /*enable_fixed_and_packed_string_keys=*/true);
     params.group_by_each_block_no_merge = group_by_each_block_no_merge;
