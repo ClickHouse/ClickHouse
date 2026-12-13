@@ -3663,15 +3663,15 @@ bool Aggregator::executeOnBlock(Columns columns,
     {
         /// This is where data is written that does not fit in `max_rows_to_group_by` with `group_by_overflow_mode = any`.
         AggregateDataPtr overflow_row_ptr = params.overflow_row ? result.without_key : nullptr;
-        /// A lone `count` counts by the runs of equal keys itself if the table has one key of 4 or 8 bytes (see
-        /// `countRowsByRunsOfEqualKeys`). A lookup table of packed keys replaces such a table as well, so the runs
-        /// are found for it even if they are not asked for: otherwise it would lose to the table it replaces.
+        /// A lookup table of packed keys replaces a hash table that has its own ways with repeated keys: the cache
+        /// of the last key, and for a lone `count` over one key of 4 or 8 bytes, counting by the runs of equal keys
+        /// (see `countRowsByRunsOfEqualKeys`). The lookup table has neither, so the runs are found for it even if
+        /// they are not asked for: otherwise it would lose to the table it replaces on sorted or clustered data.
+        /// A lone `count` over such a hash table is left to its own counting by runs.
         const bool packed_keys = result.speculation && result.speculation->narrow_keys;
-        const bool runs_wanted = is_simple_count
-            ? (packed_keys
-                || (key_runs_possible && result.type != AggregatedDataVariants::Type::key32
-                    && result.type != AggregatedDataVariants::Type::key64))
-            : key_runs_possible;
+        const bool counts_by_runs_itself = is_simple_count
+            && (result.type == AggregatedDataVariants::Type::key32 || result.type == AggregatedDataVariants::Type::key64);
+        const bool runs_wanted = packed_keys || (key_runs_possible && !counts_by_runs_itself);
         const bool by_runs = runs_wanted && !no_more_keys && !all_keys_are_const && !(adaptive && adaptive->distinct_key_counter)
             && tryExecuteByRuns(result, row_begin, row_end, key_columns, aggregate_functions_instructions.data());
         if (!by_runs)
