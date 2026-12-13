@@ -106,6 +106,9 @@ public:
     bool is_secure = false;
     /// The connection was accepted on the introspection port.
     bool is_from_introspection_port = false;
+    /// The query came over a connection authenticated by the interserver secret. Set by `TCPHandler`, not serialized:
+    /// `interface` is reported by the peer.
+    bool is_interserver_authenticated = false;
     String certificate;
     /// The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS
     /// handshake, on the connection that the initial query came through. Empty if that connection is not
