@@ -356,7 +356,7 @@ namespace
         for (const auto & subnet : subnets)
             updateTreeHashField(hash_state, subnet.toString());
 
-        auto update_strings = [&](const std::vector<String> & values)
+        auto update_strings = [&](const auto & values)
         {
             hash_state.update(values.size());
             for (const auto & value : values)
