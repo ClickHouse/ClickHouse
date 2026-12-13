@@ -469,6 +469,80 @@ namespace
         return target;
     }
 
+    /// Replaces a NULL element with the default value of its target type `target`, laid out like its source type
+    /// `source`, and returns the type to use as the hint for it. The parts of the default that are NULL themselves
+    /// (`Dynamic`, `Variant`, `Nullable`) and the empty arrays and maps are values of any type, so they get their
+    /// source type as the hint: otherwise merging the hints with the other elements of an `Array` or a `Map` would
+    /// make the other elements lose their source type, and a `DateTime64` stored into `Dynamic` would become a
+    /// `Decimal`. The elements of a named tuple are ordered like in the source, where they are matched by name
+    /// later (in `castColumn`), so that a positional merge with the other elements does not swap the members.
+    /// Only the other non-NULL scalars of the default get the target type: the `Time` default is not a value of
+    /// the source `DateTime('Asia/Tokyo')`.
+    DataTypePtr replaceNullWithDefaultInSourceLayout(Field & value, const DataTypePtr & target, const DataTypePtr & source)
+    {
+        checkStackSize();
+
+        value = target->getDefault();
+        if (!source)
+            return target;
+        if (value.isNull())
+            return canContainNull(*source) ? source : makeNullableSafe(source);
+
+        const IDataType * bare_source = unwrapNullableAndLowCardinality(source.get());
+        const IDataType * bare_target = unwrapNullableAndLowCardinality(target.get());
+
+        if (const auto * target_tuple = typeid_cast<const DataTypeTuple *>(bare_target))
+        {
+            const auto * source_tuple = typeid_cast<const DataTypeTuple *>(bare_source);
+            const auto & target_elements = target_tuple->getElements();
+            if (!source_tuple || source_tuple->getElements().size() != target_elements.size()
+                || value.getType() != Field::Types::Tuple)
+                return target;
+
+            const size_t size = target_elements.size();
+            const auto & source_elements = source_tuple->getElements();
+
+            /// The source position of each target element: by name when both tuples have the same names, otherwise
+            /// by position.
+            VectorWithMemoryTracking<size_t> source_positions(size);
+            for (size_t i = 0; i < size; ++i)
+                source_positions[i] = i;
+            if (target_tuple->hasExplicitNames() && source_tuple->hasExplicitNames())
+            {
+                bool all_found = true;
+                for (size_t i = 0; i < size && all_found; ++i)
+                {
+                    auto position = source_tuple->tryGetPositionByName(target_tuple->getElementNames()[i]);
+                    if (position)
+                        source_positions[i] = *position;
+                    else
+                        all_found = false;
+                }
+                if (!all_found)
+                    for (size_t i = 0; i < size; ++i)
+                        source_positions[i] = i;
+            }
+
+            Tuple result(size);
+            DataTypes hints(size);
+            for (size_t i = 0; i < size; ++i)
+            {
+                const size_t j = source_positions[i];
+                hints[j] = replaceNullWithDefaultInSourceLayout(result[j], target_elements[i], source_elements[j]);
+            }
+            value = std::move(result);
+            return source_tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(hints, source_tuple->getElementNames())
+                                                    : make_intrusive<DataTypeTuple>(hints);
+        }
+
+        /// The default of an `Array` or a `Map` is empty.
+        if ((typeid_cast<const DataTypeArray *>(bare_target) && typeid_cast<const DataTypeArray *>(bare_source))
+            || (typeid_cast<const DataTypeMap *>(bare_target) && typeid_cast<const DataTypeMap *>(bare_source)))
+            return source;
+
+        return target;
+    }
+
     /// One element of a composite value: the element itself, its target type, and its source type.
     struct CompositeElement
     {
@@ -488,7 +562,8 @@ namespace
     /// the `Date` default would be read as a `Decimal64` of a `DateTime64`. So when an element was replaced (also
     /// inside a nested composite):
     /// - for a `Tuple` (`per_element_types`), the returned type is a `Tuple` of the types of its elements afterwards:
-    ///   the target type for a replaced element, and the source type for the others;
+    ///   the type from `replaceNullWithDefaultInSourceLayout` for a replaced element, and the source type for the
+    ///   others;
     /// - for an `Array` or a `Map`, whose elements share one type, the types of the elements afterwards are merged
     ///   into one (see `mergeElementHints`), every element is converted here from its own type to the merged one, and
     ///   the composite of the merged type is returned. Converting the elements to the target type instead would lose
@@ -510,20 +585,9 @@ namespace
         {
             if (element.value.isNull() && !element.type->isNullable())
             {
-                element.value = element.type->getDefault();
-                if (element.value.isNull())
-                {
-                    /// The default of the target type is NULL itself (`Dynamic`, `Variant`, `LowCardinality(Nullable)`):
-                    /// nothing was replaced, so the element keeps its source type as the hint. Otherwise the other
-                    /// elements would lose their source type: a `DateTime64` stored into `Dynamic` would become a `Decimal`.
-                    hints.push_back(element.source_type);
-                }
-                else
-                {
-                    /// The element is already a value of its target type.
-                    hints.push_back(element.type);
-                    hints_changed = true;
-                }
+                hints.push_back(replaceNullWithDefaultInSourceLayout(element.value, element.type, element.source_type));
+                hints_changed |= hints.back() != element.source_type
+                    && (!element.source_type || !hints.back()->equals(*element.source_type));
             }
             else
             {

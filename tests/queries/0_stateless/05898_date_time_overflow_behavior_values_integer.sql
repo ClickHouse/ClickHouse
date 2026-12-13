@@ -256,6 +256,25 @@ INSERT INTO t_null_nullable_tuple_dynamic VALUES (
 SELECT a.x, dynamicType(a[1].y), a[1].y, dynamicType(a[2].y), a[2].y, m['a'].x, m['b'].x, dynamicType(m['b'].y), m['b'].y FROM t_null_nullable_tuple_dynamic;
 DROP TABLE t_null_nullable_tuple_dynamic;
 
+-- A replaced NULL tuple keeps the source type for the parts of its default that are NULL, so a `Dynamic` neighbour
+-- keeps its source type too.
+DROP TABLE IF EXISTS t_null_whole_tuple_dynamic;
+CREATE TABLE t_null_whole_tuple_dynamic (a Array(Tuple(d Dynamic)), m Map(String, Tuple(d Dynamic))) ENGINE = Memory;
+INSERT INTO t_null_whole_tuple_dynamic VALUES (
+    [CAST(NULL AS Nullable(Tuple(Nullable(DateTime64(3, 'UTC'))))), toNullable(tuple(toDateTime64('2020-01-03', 3, 'UTC')))],
+    map('a', CAST(NULL AS Nullable(Tuple(Nullable(DateTime64(3, 'UTC'))))), 'b', toNullable(tuple(toDateTime64('2020-01-03', 3, 'UTC')))));
+SELECT a[1], dynamicType(a[2].d), a[2].d, m['a'], dynamicType(m['b'].d), m['b'].d FROM t_null_whole_tuple_dynamic;
+DROP TABLE t_null_whole_tuple_dynamic;
+
+-- A replaced NULL named tuple is laid out like its source, so the members of a non-NULL neighbour are not swapped.
+DROP TABLE IF EXISTS t_null_named_tuple_order;
+CREATE TABLE t_null_named_tuple_order (a Array(Tuple(x Dynamic, y Dynamic))) ENGINE = Memory;
+INSERT INTO t_null_named_tuple_order VALUES (
+    [CAST(NULL AS Nullable(Tuple(y Nullable(UInt8), x Nullable(UInt8)))),
+     CAST(tuple(toUInt8(5), toUInt8(7)) AS Nullable(Tuple(y Nullable(UInt8), x Nullable(UInt8))))]);
+SELECT a[1], a[2].x, a[2].y FROM t_null_named_tuple_order;
+DROP TABLE t_null_named_tuple_order;
+
 -- A `Bool` element holding another byte than 0 or 1 is normalized, also when another element needs a conversion.
 SET input_format_null_as_default = 0;
 DROP TABLE IF EXISTS t_bool_normalized;
