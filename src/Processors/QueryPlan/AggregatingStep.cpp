@@ -17,6 +17,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Processors/ISimpleTransform.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
@@ -170,6 +171,18 @@ bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
 {
     return aggregationCanChooseMethod(header, keys, grouping_sets_params, AggregatedDataVariants::isKeysAndPackedString);
+}
+
+bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
+{
+    return aggregationCanChooseMethod(
+        header,
+        keys,
+        grouping_sets_params,
+        [](AggregatedDataVariants::Type type)
+        {
+            return AggregatedDataVariants::isSerialized(type) || AggregatedDataVariants::isKeysAndPackedString(type);
+        });
 }
 
 bool isSortKeyPassThrough(const ActionsDAG & dag, const String & name)
@@ -608,7 +621,65 @@ void AggregatingStep::buildRadixUniqExact(
         result_header, state, aggregator_params.empty_result_for_aggregation_by_empty_set));
 }
 
+namespace
+{
+
+/// Turns the blocks of a two-level aggregation into single-level ones: they keep their groups, but lose the number of
+/// the bucket. See `AggregatingStep::transformPipeline`.
+class ForgetAggregationBucketsTransform final : public ISimpleTransform
+{
+public:
+    explicit ForgetAggregationBucketsTransform(SharedHeader header)
+        : ISimpleTransform(header, header, false)
+    {
+    }
+
+    String getName() const override { return "ForgetAggregationBucketsTransform"; }
+
+protected:
+    void transform(Chunk & chunk) override
+    {
+        auto info = chunk.getChunkInfos().extract<AggregatedChunkInfo>();
+        if (!info)
+            return;
+
+        /// The info may be shared with another chunk, so it is not modified in place.
+        auto single_level_info = std::make_shared<AggregatedChunkInfo>();
+        single_level_info->is_overflows = info->is_overflows;
+        single_level_info->chunk_num = info->chunk_num;
+        chunk.getChunkInfos().add(std::move(single_level_info));
+    }
+};
+
+}
+
 void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
+{
+    /// Both thresholds at `0` disable two-level aggregation, and this is also how the servers of a cluster fence
+    /// the two-level buckets off when they could number them differently: an initiator or a shard of an older
+    /// revision (`DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD`), a serialized plan from an
+    /// older initiator (see `deserialize`), or a setting of the aggregation method changed by the constraints of a
+    /// shard. But a spill to disk converts the table to two-level regardless of the thresholds (see
+    /// `Aggregator::spill`), and the external merge then emits numbered buckets. The server that merges them would
+    /// combine them with its own buckets of the same numbers, and return a group once per numbering. So the numbers
+    /// are dropped from the result of a partial aggregation, and the server that merges it splits the blocks into
+    /// buckets itself.
+    const bool forget_buckets = !final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0;
+
+    transformPipelineImpl(pipeline, settings);
+
+    if (forget_buckets)
+    {
+        QueryPipelineProcessorsCollector collector(pipeline, this);
+        pipeline.addSimpleTransform([](const SharedHeader & header) { return std::make_shared<ForgetAggregationBucketsTransform>(header); });
+        auto added_processors = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
+        /// The last of the lists that `describePipeline` prints.
+        auto & processors = !aggregating.empty() ? aggregating : (!aggregating_sorted.empty() ? aggregating_sorted : aggregating_in_order);
+        processors.insert(processors.end(), added_processors.begin(), added_processors.end());
+    }
+}
+
+void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     size_t new_merge_threads = merge_threads;
     size_t new_temporary_data_merge_threads = temporary_data_merge_threads;
@@ -1416,9 +1487,11 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY)
         settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by] = params.min_bytes_before_external_group_by;
 
-    /// Both values, every version: a peer predating the name serializes String keys the way `false` does, so
-    /// omitting either one would silently leave it on the other layout.
-    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = params.serialize_string_with_zero_byte;
+    /// The `String` values inside the keys are serialized in memory without a zero byte at the end. A peer that still
+    /// has the `serialize_string_in_memory_with_zero_byte` setting takes the layout from this name, and the plan
+    /// default of the name is `true`: the layout with the byte. So `false` is written for every peer, and such a peer
+    /// numbers the two-level buckets the way this server does.
+    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
 
     /// A peer whose query-plan serialization version knows the name (this `version` is already the minimum of ours
     /// and the peer's) receives the value whenever the legacy method is requested, so the setting always takes
@@ -1751,14 +1824,29 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats],
         ctx.settings[QueryPlanSerializationSetting::max_size_to_preallocate_for_aggregation]);
 
+    size_t group_by_two_level_threshold = ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold];
+    size_t group_by_two_level_threshold_bytes = ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold_bytes];
+
+    /// A plan with `serialize_string_in_memory_with_zero_byte` on comes from an initiator that serializes the `String`
+    /// values inside the keys with a zero byte at the end, which this server does not do anymore. The hash of a
+    /// serialized key numbers the two-level buckets, so this server would number them differently from the initiator.
+    /// With both thresholds at `0` the step produces only single-level blocks (see `serializeSettings`), and the
+    /// server that merges them splits them into buckets itself.
+    if (ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte]
+        && aggregationCanUseSerializedKeys(input_header, keys, grouping_sets_params))
+    {
+        group_by_two_level_threshold = 0;
+        group_by_two_level_threshold_bytes = 0;
+    }
+
     Aggregator::Params params{
         keys,
         aggregates,
         overflow_row,
         ctx.settings[QueryPlanSerializationSetting::max_rows_to_group_by],
         ctx.settings[QueryPlanSerializationSetting::group_by_overflow_mode],
-        ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold],
-        ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold_bytes],
+        group_by_two_level_threshold,
+        group_by_two_level_threshold_bytes,
         ctx.settings[QueryPlanSerializationSetting::max_bytes_before_external_group_by],
         ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY
             ? size_t(ctx.settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by])
@@ -1776,7 +1864,6 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
         stats_collecting_params,
         ctx.settings[QueryPlanSerializationSetting::enable_producing_buckets_out_of_order_in_aggregation],
-        ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte],
         ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge],
         ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge_by_index],
         ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
