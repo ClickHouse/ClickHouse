@@ -216,12 +216,8 @@ def check_functional_test_cases(files):
     NOTE: it is not that accurate, but at least something.
     """
 
-    patterns = [
-        re.compile(
-            r"(?i)where.*?\bevent_date\s*(=|>=)\s*today\(\)(?!\s*-\s*1)",
-            re.IGNORECASE | re.DOTALL,
-        )
-    ]
+    # Matched only after the first `where`: a lazy `where.*?` prefix rescans the rest of the file from every `where`.
+    event_date_today = re.compile(r"\bevent_date\s*(=|>=)\s*today\(\)(?!\s*-\s*1)", re.IGNORECASE)
 
     errors = []
     for test_case in files:
@@ -232,7 +228,8 @@ def check_functional_test_cases(files):
                 )  # Combine lines into a single string
 
             # Check if any pattern matches in the concatenated string
-            if any(pattern.search(file_content) for pattern in patterns):
+            first_where = file_content.lower().find("where")
+            if first_where >= 0 and event_date_today.search(file_content, first_where):
                 errors.append(
                     f"event_date should be filtered using >=yesterday() in {test_case} (to avoid flakiness)"
                 )
