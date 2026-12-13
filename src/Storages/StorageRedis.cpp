@@ -43,6 +43,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int INTERNAL_REDIS_ERROR;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
 class RedisDataSource final : public ISource
@@ -109,29 +110,29 @@ public:
         if (iterator == 0)
             return {};
 
-        RedisArray scan_keys;
+        RedisKeys scan_keys;
         RedisIterator next_iterator = 0;
 
         std::tie(next_iterator, scan_keys) = storage.scan(iterator == -1 ? 0 : iterator, pattern, max_block_size);
         iterator = next_iterator;
 
         /// redis scan can return nothing
-        if (scan_keys.isNull() || scan_keys.size() == 0)
+        if (scan_keys.empty())
             return generateFullScan();
 
         const auto & sample_block = getPort().getHeader();
         MutableColumns columns = sample_block.cloneEmptyColumns();
 
-        RedisArray values = storage.multiGet(scan_keys);
+        const auto values = storage.multiGet(scan_keys);
         for (size_t i = 0; i < scan_keys.size(); ++i)
         {
             /// MGET answers by position, and a scanned key can hold another Redis type or expire
             /// before the MGET runs, so a nil marks one absent value, not the end of the batch.
-            if (values.get<RedisBulkString>(i).isNull())
+            if (values[i].isNilBulkString())
                 continue;
 
-            fillColumns(scan_keys.get<RedisBulkString>(i).value(),
-                        values.get<RedisBulkString>(i).value(),
+            fillColumns(scan_keys[i],
+                        values[i].getBulkString(),
                         primary_key_pos, sample_block, columns
             );
         }
@@ -194,7 +195,7 @@ void RedisSink::consume(Chunk & chunk)
     WriteBufferFromOwnString wb_key;
     WriteBufferFromOwnString wb_value;
 
-    RedisArray data;
+    RedisKeys data;
     for (size_t i = 0; i < rows; ++i)
     {
         wb_key.restart();
@@ -203,11 +204,11 @@ void RedisSink::consume(Chunk & chunk)
         size_t idx = 0;
         for (const auto & elem : block)
         {
-            elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, {});
+            elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, getDefaultFormatSettings());
             ++idx;
         }
-        data.add(wb_key.str());
-        data.add(wb_value.str());
+        data.push_back(wb_key.str());
+        data.push_back(wb_value.str());
     }
 
     storage.multiSet(data);
@@ -232,8 +233,8 @@ StorageRedis::StorageRedis(
 VirtualColumnsDescription StorageRedis::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -443,22 +444,14 @@ namespace
 
 Chunk StorageRedis::getBySerializedKeys(const std::vector<std::string> & keys, PaddedPODArray<UInt8> * null_map) const
 {
-    RedisArray redis_keys;
-    for (const auto & key : keys)
-        redis_keys.add(key);
-    return getBySerializedKeys(redis_keys, null_map);
-}
-
-Chunk StorageRedis::getBySerializedKeys(const RedisArray & keys, PaddedPODArray<UInt8> * null_map) const
-{
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
     Block sample_block = metadata_snapshot->getSampleBlock();
 
     size_t primary_key_pos = getPrimaryKeyPos(sample_block, getPrimaryKey());
     MutableColumns columns = sample_block.cloneEmptyColumns();
 
-    RedisArray values = multiGet(keys);
-    if (values.isNull() || values.size() == 0)
+    const auto values = multiGet(keys);
+    if (values.empty())
         return Chunk(std::move(columns), 0);
 
     if (null_map && null_map->size() != keys.size())
@@ -475,10 +468,10 @@ Chunk StorageRedis::getBySerializedKeys(const RedisArray & keys, PaddedPODArray<
             continue;
         }
 
-        if (!values.get<RedisBulkString>(i).isNull())
+        if (!values[i].isNilBulkString())
         {
-            fillColumns(keys.get<RedisBulkString>(i).value(),
-                        values.get<RedisBulkString>(i).value(),
+            fillColumns(keys[i],
+                        values[i].getBulkString(),
                         primary_key_pos, sample_block, columns
             );
         }
@@ -499,66 +492,80 @@ Chunk StorageRedis::getBySerializedKeys(const RedisArray & keys, PaddedPODArray<
     return Chunk(std::move(columns), num_rows);
 }
 
-std::pair<RedisIterator, RedisArray> StorageRedis::scan(RedisIterator iterator, const String & pattern, uint64_t max_count)
+std::pair<RedisIterator, RedisKeys> StorageRedis::scan(RedisIterator iterator, const String & pattern, uint64_t max_count)
 {
     auto connection = getRedisConnection(pool, configuration);
     RedisCommand scan("SCAN");
-    scan << toString(iterator) << "MATCH" << pattern << "COUNT" << toString(max_count);
+    scan.add(toString(iterator)).add("MATCH").add(pattern).add("COUNT").add(toString(max_count));
 
-    const auto & result = connection->client->execute<RedisArray>(scan);
-    RedisIterator next = parse<RedisIterator>(result.get<RedisBulkString>(0).value());
+    RedisReply reply = connection->client->execute(scan);
+    auto & result = reply.getArray();
+    if (result.size() < 2)
+        throw Exception(
+            ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Redis table {} returned {} elements for SCAN, expected an iterator and keys",
+            getStorageID().getFullNameNotQuoted(),
+            result.size());
 
-    return {next, result.get<RedisArray>(1)};
+    RedisIterator next = parse<RedisIterator>(result[0].getBulkString());
+
+    RedisKeys keys;
+    for (auto & key : result[1].getArray())
+        keys.push_back(std::move(key.getBulkString()));
+
+    return {next, std::move(keys)};
 }
 
-RedisArray StorageRedis::multiGet(const RedisArray & keys) const
+VectorWithMemoryTracking<RedisReply> StorageRedis::multiGet(std::span<const String> keys) const
 {
-    if (keys.isNull() || keys.size() == 0)
+    if (keys.empty())
         return {};
 
     auto connection = getRedisConnection(pool, configuration);
 
     RedisCommand cmd_mget("MGET");
-    for (size_t i = 0; i < keys.size(); ++i)
-        cmd_mget.add(keys.get<RedisBulkString>(i));
+    for (const auto & key : keys)
+        cmd_mget.add(key);
 
-    RedisArray values = connection->client->execute<RedisArray>(cmd_mget);
+    RedisReply reply = connection->client->execute(cmd_mget);
+    auto & values = reply.getArray();
 
     /// Callers pair the reply with the request by position, into arrays sized from `keys`.
-    if (values.isNull() || values.size() != keys.size())
+    if (values.size() != keys.size())
         throw Exception(
             ErrorCodes::INTERNAL_REDIS_ERROR,
             "Redis table {} returned {} values for MGET of {} keys",
             getStorageID().getFullNameNotQuoted(),
-            values.isNull() ? 0 : values.size(),
+            values.size(),
             keys.size());
 
-    return values;
+    return std::move(values);
 }
 
-void StorageRedis::multiSet(const RedisArray & data) const
+void StorageRedis::multiSet(std::span<const String> data) const
 {
     auto connection = getRedisConnection(pool, configuration);
 
-    RedisCommand cmd_mget("MSET");
-    for (size_t i = 0; i < data.size(); ++i)
-        cmd_mget.add(data.get<RedisBulkString>(i));
+    RedisCommand cmd_mset("MSET");
+    for (const auto & elem : data)
+        cmd_mset.add(elem);
 
-    auto ret = connection->client->execute<RedisSimpleString>(cmd_mget);
+    const RedisReply reply = connection->client->execute(cmd_mset);
+    const auto & ret = reply.getSimpleString();
     if (ret != "OK")
         throw Exception(ErrorCodes::INTERNAL_REDIS_ERROR, "Fail to write to redis table {}, for {}", getStorageID().getFullNameNotQuoted(), ret);
 }
 
-RedisInteger StorageRedis::multiDelete(const RedisArray & keys) const
+Int64 StorageRedis::multiDelete(std::span<const String> keys) const
 {
     auto connection = getRedisConnection(pool, configuration);
 
     RedisCommand cmd("DEL");
-    for (size_t i = 0; i < keys.size(); ++i)
-        cmd.add(keys.get<RedisBulkString>(i));
+    for (const auto & key : keys)
+        cmd.add(key);
 
-    auto ret = connection->client->execute<RedisInteger>(cmd);
-    if (ret != static_cast<RedisInteger>(keys.size()))
+    const Int64 ret = connection->client->execute(cmd).getInteger();
+    if (ret != static_cast<Int64>(keys.size()))
         LOG_DEBUG(
             log,
             "Try to delete {} rows but actually deleted {} rows from redis table {}.",
@@ -616,7 +623,8 @@ void StorageRedis::truncate(const ASTPtr & query, const StorageMetadataPtr &, Co
     if (!truncate_query->sync)
         cmd_flush_db.add("ASYNC");
 
-    auto ret = connection->client->execute<RedisSimpleString>(cmd_flush_db);
+    const RedisReply reply = connection->client->execute(cmd_flush_db);
+    const auto & ret = reply.getSimpleString();
 
     if (ret != "OK")
         throw Exception(ErrorCodes::INTERNAL_REDIS_ERROR, "Fail to truncate redis table {}, for {}", getStorageID().getFullNameNotQuoted(), ret);
@@ -670,13 +678,13 @@ void StorageRedis::mutate(const MutationCommands & commands, ContextPtr context_
             auto column = column_type_name.column;
             auto size = column->size();
 
-            RedisArray keys;
+            RedisKeys keys;
             WriteBufferFromOwnString wb_key;
             for (size_t i = 0; i < size; ++i)
             {
                 wb_key.restart();
-                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, {});
-                keys.add(wb_key.str());
+                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, getDefaultFormatSettings());
+                keys.push_back(wb_key.str());
             }
             multiDelete(keys);
         }
@@ -714,6 +722,7 @@ void registerStorageRedis(StorageFactory & factory)
         .supports_sort_order = true,
         .supports_parallel_insert = true,
         .source_access_type = AccessTypeObjects::Source::REDIS,
+        .named_collection_argument = true,
     };
 
     /// Redis('host:port', 'db_index', 'password', 'pool_size')

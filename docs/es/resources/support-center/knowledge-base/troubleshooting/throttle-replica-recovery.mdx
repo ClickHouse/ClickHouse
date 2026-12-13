@@ -1,0 +1,120 @@
+---
+title: 'Cómo limitar la recuperación de una réplica'
+sidebarTitle: 'Limitar la recuperación de réplicas'
+slug: /resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery
+description: 'Una réplica en recuperación descarga todas las partes desde otras réplicas sin límite de ancho de banda. Descubra qué ajustes limitan la velocidad de red y el número de recuperaciones en paralelo.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Deployments and Scaling', 'Server Admin', 'Settings']
+keywords: ['recuperación de réplicas', 'replicación', 'recuperaciones', 'max_replicated_fetches_network_bandwidth', 'background_fetches_pool_size', 'ReplicatedMergeTree']
+---
+
+Una réplica nueva o restaurada de una tabla `ReplicatedMergeTree` en ClickHouse autogestionado no vuelve a ejecutar las inserciones ni las fusiones anteriores. En su lugar, descarga (recupera) las partes de datos existentes desde otra réplica. De forma predeterminada, las recuperaciones no tienen límite de ancho de banda y pueden ejecutarse hasta 16 en paralelo, lo que puede saturar la red o los discos de las réplicas implicadas. Para limitar la recuperación, restrinja la velocidad de recuperación en la réplica que se está recuperando, la velocidad de envío en las réplicas de origen o el número de recuperaciones en paralelo.
+
+## Qué hace una réplica en recuperación {#what-a-recovering-replica-does}
+
+Cuando una réplica se crea vacía o se restaura tras una pérdida de datos (consulte [Recuperación tras fallos](/es/reference/engines/table-engines/mergetree-family/replication#recovery-after-failures)), añade a su cola de replicación una entrada `GET_PART` por cada parte de una réplica de origen. Revise la cola en el servidor que se está recuperando:
+
+```sql
+SELECT
+    type,
+    count() AS entries,
+    countIf(is_currently_executing) AS executing
+FROM system.replication_queue
+GROUP BY type
+ORDER BY entries DESC;
+```
+
+Durante la recuperación, casi todas las entradas son de tipo `GET_PART`. También pueden aparecer algunas entradas `MERGE_PARTS` o `MUTATE_PART`.
+
+## Ajustes que limitan las recuperaciones {#settings-that-throttle-the-fetches}
+
+| Ajuste                                                                                                                                                                   | Dónde configurarlo                                       | Qué limita                                                                    | Valor predeterminado |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- | ----------------------------------------------------------------------------- | -------------------- |
+| [`max_replicated_fetches_network_bandwidth_for_server`](/es/reference/settings/server-settings/settings/max-replicated#max_replicated_fetches_network_bandwidth_for_server) | Configuración del servidor de la réplica en recuperación | Velocidad de todas las recuperaciones del servidor, en bytes por segundo               | 0 (ilimitado)        |
+| [`max_replicated_sends_network_bandwidth_for_server`](/es/reference/settings/server-settings/settings/max-replicated#max_replicated_sends_network_bandwidth_for_server)     | Configuración del servidor de las réplicas de origen     | Velocidad de todas las partes enviadas a otras réplicas, en bytes por segundo | 0 (ilimitado)        |
+| [`background_fetches_pool_size`](/es/reference/settings/server-settings/settings/background#background_fetches_pool_size)                                                   | Configuración del servidor de la réplica en recuperación | Número de recuperaciones que se ejecutan simultáneamente                               | 16                   |
+| [`max_replicated_fetches_network_bandwidth`](/es/reference/settings/merge-tree-settings/max-replicated#max_replicated_fetches_network_bandwidth)                            | Parámetro de configuración `MergeTree` de una tabla      | Velocidad de recuperación de una tabla, en bytes por segundo                         | 0 (ilimitado)        |
+| [`max_replicated_sends_network_bandwidth`](/es/reference/settings/merge-tree-settings/max-replicated#max_replicated_sends_network_bandwidth)                                | Parámetro de configuración `MergeTree` de una tabla      | Velocidad de envío de una tabla, en bytes por segundo                         | 0 (ilimitado)        |
+
+Los ajustes del servidor se definen en el nivel superior de la configuración del servidor, por ejemplo, en un archivo dentro de `config.d`. Este ejemplo limita las recuperaciones del servidor a 50 MiB por segundo y a un máximo de cuatro simultáneas:
+
+```xml
+<clickhouse>
+    <max_replicated_fetches_network_bandwidth_for_server>52428800</max_replicated_fetches_network_bandwidth_for_server>
+    <background_fetches_pool_size>4</background_fetches_pool_size>
+</clickhouse>
+```
+
+El servidor lee los dos ajustes de ancho de banda durante el inicio, y `background_fetches_pool_size` no se puede reducir mientras el servidor está en ejecución. Configure los límites antes de iniciar el servidor que se va a recuperar, o bien reinícielo.
+
+Los ajustes a nivel de tabla pueden especificarse en la cláusula `SETTINGS` de `CREATE TABLE`, modificarse con `ALTER TABLE` o establecerse para todas las tablas en la sección [`merge_tree`](/es/reference/settings/server-settings/settings/merge#merge_tree) de la configuración del servidor:
+
+```sql
+ALTER TABLE db.events MODIFY SETTING max_replicated_fetches_network_bandwidth = 10485760;
+```
+
+```xml
+<clickhouse>
+    <merge_tree>
+        <max_replicated_fetches_network_bandwidth>10485760</max_replicated_fetches_network_bandwidth>
+    </merge_tree>
+</clickhouse>
+```
+
+Una tabla lee su límite al cargarse, por lo que un valor modificado se aplica tras el siguiente reinicio del servidor. Si se establecen tanto un límite de tabla como un límite de servidor, la recuperación queda limitada por ambos. Los límites no se respetan con total exactitud.
+
+## Pausar los fetch sin reinicio {#pause-the-fetches-without-a-restart}
+
+Para detener los fetch durante un tiempo, por ejemplo en horas punta, utilice [`SYSTEM STOP FETCHES`](/es/reference/statements/system#stop-fetches) en la réplica en recuperación, ya sea para una tabla o para todas las tablas. Las entradas de la cola se conservan y se ejecutan tras `SYSTEM START FETCHES`:
+
+```sql
+SYSTEM STOP FETCHES db.events;
+SYSTEM START FETCHES db.events;
+```
+
+## Supervisar la recuperación {#monitor-the-recovery}
+
+Las recuperaciones en curso se muestran en [`system.replicated_fetches`](/es/reference/system-tables/replicated_fetches):
+
+```sql
+SELECT
+    database,
+    `table`,
+    result_part_name,
+    round(progress * 100, 1) AS progress_percent,
+    formatReadableSize(total_size_bytes_compressed) AS part_size,
+    source_replica_hostname,
+    round(elapsed) AS elapsed_seconds
+FROM system.replicated_fetches
+ORDER BY elapsed DESC;
+```
+
+Las entradas que quedan en espera debido a un límite indican el motivo en la columna `postpone_reason` de [`system.replication_queue`](/es/reference/system-tables/replication_queue), por ejemplo:
+
+```text
+Not executing fetch of part all_0_0_0 because 4 fetches already executing, max 4.
+Not executing fetch of part all_0_0_0 because fetches have already throttled by network settings <max_replicated_fetches_network_bandwidth> or <max_replicated_fetches_network_bandwidth_for_server>.
+```
+
+La recuperación habrá finalizado cuando la cola esté vacía:
+
+```sql
+SELECT
+    database,
+    `table`,
+    queue_size,
+    inserts_in_queue,
+    absolute_delay
+FROM system.replicas
+ORDER BY queue_size DESC
+LIMIT 10;
+```
+
+El grupo de recuperación y los límites de todo el servidor también se aplican a la replicación habitual de las partes recién insertadas. Elimine los límites cuando la réplica se haya puesto al día o manténgalos lo bastante altos para la tasa normal de inserción.
+
+## Páginas relacionadas {#related-pages}
+
+* [Replicación de datos](/es/reference/engines/table-engines/mergetree-family/replication)
+* [Cómo restaurar una réplica tras un fallo de almacenamiento](/es/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure)
+* [`system.replication_queue`](/es/reference/system-tables/replication_queue)

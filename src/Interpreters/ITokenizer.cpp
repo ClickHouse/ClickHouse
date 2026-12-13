@@ -812,7 +812,7 @@ ColumnPtr tokenizeToArray(
     if (const auto * col_array = typeid_cast<const ColumnArray *>(&input))
     {
         const IColumn & data = col_array->getData();
-        const IColumn::Offsets & src_offsets = col_array->getOffsets();
+        IColumn::OffsetsView src_offsets = col_array->getOffsets();
         const bool data_is_nullable = isColumnNullableOrLowCardinalityNullable(data);
 
         for (size_t i = from; i < from + rows; ++i)

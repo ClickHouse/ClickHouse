@@ -1,0 +1,97 @@
+---
+title: 'Como criar um usuário e uma função com acesso total a um único banco de dados no ClickHouse Cloud'
+sidebarTitle: 'Usuário e função com acesso total a um banco de dados'
+slug: /resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database
+description: 'Crie uma função com todos os privilégios que você pode conceder em um banco de dados usando GRANT CURRENT GRANTS, atribua-a a um usuário e verifique o que o usuário pode ou não fazer.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'Managing Cloud']
+keywords: ['GRANT', 'CURRENT GRANTS', 'role', 'user', 'database', 'privileges', 'RBAC']
+---
+
+Para conceder a um usuário acesso total a um único banco de dados e a nada mais, crie uma função e execute `GRANT CURRENT GRANTS ON <database>.* TO <role>`. A função recebe todos os privilégios que você mesmo possui com a opção de concessão (grant option) e que podem ser restritos a um banco de dados. Não é preciso listar os privilégios, nem usar `GRANT ALL`, que [não é suportado no ClickHouse Cloud](/pt-BR/reference/statements/grant#all).
+
+## Crie a função e o usuário {#create-the-role-and-the-user}
+
+Execute as instruções como o usuário `default` ou como outro usuário com `default_role` e substitua `<password>` por uma senha forte:
+
+```sql
+CREATE DATABASE IF NOT EXISTS app_db;
+
+CREATE ROLE app_db_admin;
+GRANT CURRENT GRANTS ON app_db.* TO app_db_admin;
+
+CREATE USER app_user IDENTIFIED WITH sha256_password BY '<password>';
+GRANT app_db_admin TO app_user;
+```
+
+Todas as funções concedidas a um novo usuário são suas funções padrão; portanto, `app_db_admin` fica ativa assim que `app_user` se conecta:
+
+```sql
+SHOW GRANTS FOR app_user;
+```
+
+```text
+GRANT app_db_admin TO app_user
+```
+
+Para ver os privilégios concedidos à função, execute:
+
+```sql
+SHOW GRANTS FOR app_db_admin;
+```
+
+O resultado é uma única instrução `GRANT ... ON app_db.* TO app_db_admin`. Sua lista de privilégios depende dos privilégios do usuário que executou `GRANT CURRENT GRANTS`. Ela inclui `SHOW`, `SELECT`, `INSERT`, `ALTER`, `CREATE TABLE`, `DROP TABLE`, `TRUNCATE` e `OPTIMIZE`, caso esse usuário os possua com a opção de concessão (grant option).
+
+## Verifique o acesso {#check-the-access}
+
+Conecte-se como `app_user`. É possível criar, alterar, ler e remover tabelas em `app_db`:
+
+```sql
+CREATE TABLE app_db.events (id UInt64, message String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO app_db.events VALUES (1, 'created'), (2, 'updated');
+ALTER TABLE app_db.events ADD COLUMN level String DEFAULT 'info';
+SELECT * FROM app_db.events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─message─┬─level─┐
+1. │  1 │ created │ info  │
+2. │  2 │ updated │ info  │
+   └────┴─────────┴───────┘
+```
+
+```sql
+DROP TABLE app_db.events;
+```
+
+Qualquer acesso fora do banco de dados é negado:
+
+```sql
+CREATE DATABASE other_db;
+```
+
+A instrução falha com o erro `ACCESS_DENIED`: `Not enough privileges. To execute this query, it's necessary to have the grant CREATE DATABASE ON other_db.*`.
+
+## Se o usuário não conseguir criar tabelas {#if-the-user-cannot-create-tables}
+
+Em um servidor que exige concessões para motores de tabela, o `CREATE TABLE` executado pelo novo usuário falha com `Not enough privileges. To execute this query, it's necessary to have the grant TABLE ENGINE ON MergeTree`. O privilégio [`TABLE ENGINE`](/pt-BR/reference/statements/grant#table-engine) é concedido por nome de motor, e não por banco de dados; por isso, `GRANT CURRENT GRANTS ON app_db.*` não o inclui. Conceda-o separadamente à função, para todos os motores ou apenas para aqueles de que o usuário precisa:
+
+```sql
+GRANT TABLE ENGINE ON * TO app_db_admin;
+```
+
+## O que a função pode e não pode fazer {#what-the-role-can-and-cannot-do}
+
+* A função não inclui privilégios que não possam ser limitados a um banco de dados, mesmo que você os tenha: por exemplo, criar usuários e funções, `KILL QUERY`, `CREATE FUNCTION` ou ler de fontes externas, como `S3` e `URL`. Conceda-os separadamente se o usuário precisar deles.
+* A função pode remover o próprio `app_db` e recriá-lo. Para evitar isso, execute `REVOKE DROP DATABASE ON app_db.* FROM app_db_admin`.
+* Os privilégios são copiados no momento em que você executa a instrução. Se você receber mais privilégios posteriormente, execute `GRANT CURRENT GRANTS ON app_db.* TO app_db_admin` novamente para adicioná-los à função. Executar a instrução novamente apenas adiciona privilégios. Um privilégio que você perdeu permanece na função até que um usuário que o detenha com a opção de concessão o revogue, por exemplo, com `REVOKE DROP TABLE ON app_db.* FROM app_db_admin`.
+* As concessões referenciam o banco de dados pelo nome. Elas continuam em vigor se o banco de dados for removido e recriado.
+* Para permitir que o usuário conceda esses privilégios a outros usuários e funções, adicione `WITH GRANT OPTION` à instrução `GRANT CURRENT GRANTS`.
+
+## Páginas relacionadas {#related-pages}
+
+* [Instrução `GRANT`](/pt-BR/reference/statements/grant#grant-current-grants-syntax)
+* [Gerenciar usuários do banco de dados](/pt-BR/products/cloud/guides/security/cloud-access-management/manage-database-users)
+* [Consultas comuns de gerenciamento de acesso](/pt-BR/products/cloud/guides/security/cloud-access-management/common-access-management-queries)
+* [Consultas comuns de RBAC](/pt-BR/resources/support-center/knowledge-base/security/common-rbac-queries)

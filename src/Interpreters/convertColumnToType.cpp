@@ -262,12 +262,12 @@ std::optional<ColumnPtr> tryConvertToDateColumnNative(
     /// `Date` (UInt16): accurate range-checked conversion, identical to `convertNumericType<UInt16>`.
     /// A `UInt16` result column is exactly a `Date` column.
     if (which_to.isDate())
-        return tryConvertNumericColumnNative(value, from, std::make_shared<DataTypeUInt16>(), /*strict=*/ false, convert_inexact_floats);
+        return tryConvertNumericColumnNative(value, from, make_intrusive<DataTypeUInt16>(), /*strict=*/ false, convert_inexact_floats);
 
     /// `Date32` (Int32 day number): accurate to `Int64`, then restrict to the representable window.
     if (which_to.isDate32())
     {
-        auto as_int64 = tryConvertNumericColumnNative(value, from, std::make_shared<DataTypeInt64>(), /*strict=*/ false, convert_inexact_floats);
+        auto as_int64 = tryConvertNumericColumnNative(value, from, make_intrusive<DataTypeInt64>(), /*strict=*/ false, convert_inexact_floats);
         if (!as_int64 || !*as_int64)
             return as_int64;  // std::nullopt (n/a) or null `ColumnPtr` (out of `Int64` range)
         const Int64 day_num = (*as_int64)->getInt(0);
@@ -283,7 +283,7 @@ std::optional<ColumnPtr> tryConvertToDateColumnNative(
     /// A `UInt32` result column is exactly a `DateTime` column. `Int64` sources are not handled there,
     /// so leave them on the `Field` path.
     if (which_to.isDateTime() && which_from.isNativeUInt())
-        return tryConvertNumericColumnNative(value, from, std::make_shared<DataTypeUInt32>(), /*strict=*/ false, convert_inexact_floats);
+        return tryConvertNumericColumnNative(value, from, make_intrusive<DataTypeUInt32>(), /*strict=*/ false, convert_inexact_floats);
 
     return std::nullopt;
 }
@@ -588,17 +588,17 @@ ColumnPtr convertColumnToTypeOrThrow(
 
 ColumnPtr convertColumnToTypeOrNull(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to)
 {
-    return convertColumnToTypeOrNull(value, from, to, FormatSettings{});
+    return convertColumnToTypeOrNull(value, from, to, getDefaultFormatSettings());
 }
 
 ColumnPtr tryConvertColumnToTypeOrNull(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to)
 {
-    return tryConvertColumnToTypeOrNull(value, from, to, FormatSettings{});
+    return tryConvertColumnToTypeOrNull(value, from, to, getDefaultFormatSettings());
 }
 
 ColumnPtr convertColumnToTypeOrThrow(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to)
 {
-    return convertColumnToTypeOrThrow(value, from, to, FormatSettings{});
+    return convertColumnToTypeOrThrow(value, from, to, getDefaultFormatSettings());
 }
 
 ConstantValue resolveActiveAlternative(const ConstantValue & value)
