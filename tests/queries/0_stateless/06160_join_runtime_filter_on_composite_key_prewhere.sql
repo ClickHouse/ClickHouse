@@ -91,6 +91,8 @@ DROP TABLE build;
 
 -- The filter on the tuple keeps the place of a key expression that may throw: it must not be moved to PREWHERE
 -- before a condition that guards it and stays in WHERE, even after the other conditions have read all its columns.
+-- With `query_plan_merge_filters = 0` the runtime filters stay in their own step below the WHERE filter, so the key
+-- expression runs before the guard regardless of PREWHERE (on master too); the filters must be merged for this case.
 CREATE TABLE probe_guarded (s String, k UInt64) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE build_guarded (a UInt64, b UInt64) ENGINE = Memory;
 INSERT INTO probe_guarded VALUES ('', 1), ('1', 1), ('2', 2);
@@ -99,7 +101,7 @@ INSERT INTO build_guarded VALUES (1, 1), (2, 2);
 SELECT count()
 FROM probe_guarded AS p INNER JOIN build_guarded AS b ON toUInt64(p.s) = b.a AND p.k = b.b
 WHERE length(p.s) + p.k > 1 AND p.s != 'foo' AND p.k > 0
-SETTINGS join_algorithm = 'hash', move_all_conditions_to_prewhere = 1, allow_reorder_prewhere_conditions = 1;
+SETTINGS join_algorithm = 'hash', move_all_conditions_to_prewhere = 1, allow_reorder_prewhere_conditions = 1, query_plan_merge_filters = 1;
 
 DROP TABLE probe_guarded;
 DROP TABLE build_guarded;
