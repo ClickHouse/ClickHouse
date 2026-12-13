@@ -407,10 +407,27 @@ namespace
         return type;
     }
 
+    DataTypePtr mergeElementHintsImpl(const DataTypePtr & lhs, const DataTypePtr & rhs, const DataTypePtr & target);
+
     /// Merges the types of two elements of an `Array` or a `Map` after the replacement of NULL elements: equal parts
     /// are kept, the elements of tuples, arrays and maps are merged recursively, and a part that differs (a replaced
     /// element has the target type, the others have the source type) becomes the target type.
+    /// The `Nullable` and `LowCardinality` wrappers are looked through: a replaced element has the bare target type,
+    /// while the others can have a `Nullable(Tuple(...))` source type, and their common parts must still be kept.
+    /// The merged type is `Nullable` when one of the sides is, because such an element can still be NULL.
     DataTypePtr mergeElementHints(const DataTypePtr & lhs, const DataTypePtr & rhs, const DataTypePtr & target)
+    {
+        if (lhs == rhs || lhs->equals(*rhs))
+            return lhs;
+
+        const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
+        DataTypePtr merged = mergeElementHintsImpl(remove_wrappers(lhs), remove_wrappers(rhs), remove_wrappers(target));
+        if (isNullableOrLowCardinalityNullable(lhs) || isNullableOrLowCardinalityNullable(rhs) || isNullableOrLowCardinalityNullable(target))
+            merged = makeNullableSafe(merged);
+        return merged;
+    }
+
+    DataTypePtr mergeElementHintsImpl(const DataTypePtr & lhs, const DataTypePtr & rhs, const DataTypePtr & target)
     {
         if (lhs == rhs || lhs->equals(*rhs))
             return lhs;

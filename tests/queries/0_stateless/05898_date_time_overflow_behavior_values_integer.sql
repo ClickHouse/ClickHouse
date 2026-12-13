@@ -246,3 +246,20 @@ INSERT INTO t_null_tuple_dynamic VALUES (
     map('a', tuple(CAST(NULL AS Nullable(UInt8)), toDateTime64('2020-01-02 00:00:00', 3, 'UTC'))));
 SELECT a.x, dynamicType(a[1].y), a[1].y, dynamicType(a[2].y), a[2].y, m['a'].x, dynamicType(m['a'].y), m['a'].y FROM t_null_tuple_dynamic;
 DROP TABLE t_null_tuple_dynamic;
+
+-- The same for non-NULL `Nullable(Tuple)` elements: their common parts with a replaced element keep the source type.
+DROP TABLE IF EXISTS t_null_nullable_tuple_dynamic;
+CREATE TABLE t_null_nullable_tuple_dynamic (a Array(Tuple(x UInt8, y Dynamic)), m Map(String, Tuple(x UInt8, y Dynamic))) ENGINE = Memory;
+INSERT INTO t_null_nullable_tuple_dynamic VALUES (
+    [toNullable(tuple(CAST(NULL AS Nullable(UInt8)), toDateTime64('2020-01-02', 3, 'UTC'))), toNullable(tuple(toNullable(toUInt8(5)), toDateTime64('2020-01-03', 3, 'UTC')))],
+    map('a', toNullable(tuple(CAST(NULL AS Nullable(UInt8)), toDateTime64('2020-01-02', 3, 'UTC'))), 'b', toNullable(tuple(toNullable(toUInt8(5)), toDateTime64('2020-01-03', 3, 'UTC')))));
+SELECT a.x, dynamicType(a[1].y), a[1].y, dynamicType(a[2].y), a[2].y, m['a'].x, m['b'].x, dynamicType(m['b'].y), m['b'].y FROM t_null_nullable_tuple_dynamic;
+DROP TABLE t_null_nullable_tuple_dynamic;
+
+-- A `Bool` element holding another byte than 0 or 1 is normalized, also when another element needs a conversion.
+SET input_format_null_as_default = 0;
+DROP TABLE IF EXISTS t_bool_normalized;
+CREATE TABLE t_bool_normalized (a Tuple(Bool, UInt16), b Array(Tuple(Bool, UInt16))) ENGINE = Memory;
+INSERT INTO t_bool_normalized VALUES (tuple(reinterpret(toUInt8(2), 'Bool'), toUInt8(1)), [tuple(reinterpret(toUInt8(2), 'Bool'), toUInt8(1))]);
+SELECT toUInt8(a.1), a.1 = true, toUInt8(b[1].1), b[1].1 = true FROM t_bool_normalized;
+DROP TABLE t_bool_normalized;
