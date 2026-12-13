@@ -40,7 +40,7 @@ ColumnPtr convertColumn(const ColumnWithTypeAndName & column, const DataTypePtr 
     ColumnsWithTypeAndName arguments
     {
         column,
-        {DataTypeString().createColumnConst(column.column->size(), type->getName()), std::make_shared<DataTypeString>(), ""},
+        {DataTypeString().createColumnConst(column.column->size(), type->getName()), make_intrusive<DataTypeString>(), ""},
     };
 
     const auto cast = createInternalCast(column, type, CastType::nonAccurate, {}, nullptr);

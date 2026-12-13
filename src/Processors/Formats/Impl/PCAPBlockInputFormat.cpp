@@ -64,46 +64,46 @@ enum PcapColumn
 
 static DataTypePtr nullable(DataTypePtr t)
 {
-    return std::make_shared<DataTypeNullable>(std::move(t));
+    return make_intrusive<DataTypeNullable>(std::move(t));
 }
 
 static DataTypePtr lowCardinalityString()
 {
-    return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    return make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
 }
 
 static NamesAndTypesList getHeaderForPCAP()
 {
     NamesAndTypes cols(COL_COUNT);
-    cols[COL_NUMBER] = {"number", std::make_shared<DataTypeUInt64>()};
+    cols[COL_NUMBER] = {"number", make_intrusive<DataTypeUInt64>()};
     /// Nanosecond precision covers both microsecond and nanosecond captures.
-    cols[COL_TIMESTAMP] = {"timestamp", std::make_shared<DataTypeDateTime64>(9)};
-    cols[COL_CAPTURE_LENGTH] = {"capture_length", std::make_shared<DataTypeUInt32>()};
-    cols[COL_ORIGINAL_LENGTH] = {"original_length", std::make_shared<DataTypeUInt32>()};
+    cols[COL_TIMESTAMP] = {"timestamp", make_intrusive<DataTypeDateTime64>(9)};
+    cols[COL_CAPTURE_LENGTH] = {"capture_length", make_intrusive<DataTypeUInt32>()};
+    cols[COL_ORIGINAL_LENGTH] = {"original_length", make_intrusive<DataTypeUInt32>()};
     cols[COL_LINK_TYPE] = {"link_type", lowCardinalityString()};
-    cols[COL_PROTOCOLS] = {"protocols", std::make_shared<DataTypeArray>(lowCardinalityString())};
+    cols[COL_PROTOCOLS] = {"protocols", make_intrusive<DataTypeArray>(lowCardinalityString())};
 
-    cols[COL_ETH_SRC] = {"eth_src", nullable(std::make_shared<DataTypeString>())};
-    cols[COL_ETH_DST] = {"eth_dst", nullable(std::make_shared<DataTypeString>())};
+    cols[COL_ETH_SRC] = {"eth_src", nullable(make_intrusive<DataTypeString>())};
+    cols[COL_ETH_DST] = {"eth_dst", nullable(make_intrusive<DataTypeString>())};
     cols[COL_ETH_TYPE] = {"eth_type", lowCardinalityString()};
-    cols[COL_VLAN_ID] = {"vlan_id", nullable(std::make_shared<DataTypeUInt16>())};
+    cols[COL_VLAN_ID] = {"vlan_id", nullable(make_intrusive<DataTypeUInt16>())};
 
-    cols[COL_IP_VERSION] = {"ip_version", nullable(std::make_shared<DataTypeUInt8>())};
-    cols[COL_SRC_ADDR] = {"src_addr", nullable(std::make_shared<DataTypeIPv6>())};
-    cols[COL_DST_ADDR] = {"dst_addr", nullable(std::make_shared<DataTypeIPv6>())};
+    cols[COL_IP_VERSION] = {"ip_version", nullable(make_intrusive<DataTypeUInt8>())};
+    cols[COL_SRC_ADDR] = {"src_addr", nullable(make_intrusive<DataTypeIPv6>())};
+    cols[COL_DST_ADDR] = {"dst_addr", nullable(make_intrusive<DataTypeIPv6>())};
     cols[COL_IP_PROTOCOL] = {"ip_protocol", lowCardinalityString()};
-    cols[COL_IP_TTL] = {"ip_ttl", nullable(std::make_shared<DataTypeUInt16>())};
+    cols[COL_IP_TTL] = {"ip_ttl", nullable(make_intrusive<DataTypeUInt16>())};
 
-    cols[COL_SRC_PORT] = {"src_port", nullable(std::make_shared<DataTypeUInt16>())};
-    cols[COL_DST_PORT] = {"dst_port", nullable(std::make_shared<DataTypeUInt16>())};
+    cols[COL_SRC_PORT] = {"src_port", nullable(make_intrusive<DataTypeUInt16>())};
+    cols[COL_DST_PORT] = {"dst_port", nullable(make_intrusive<DataTypeUInt16>())};
 
-    cols[COL_TCP_FLAGS] = {"tcp_flags", nullable(std::make_shared<DataTypeString>())};
-    cols[COL_TCP_SEQ] = {"tcp_seq", nullable(std::make_shared<DataTypeUInt32>())};
-    cols[COL_TCP_ACK] = {"tcp_ack", nullable(std::make_shared<DataTypeUInt32>())};
+    cols[COL_TCP_FLAGS] = {"tcp_flags", nullable(make_intrusive<DataTypeString>())};
+    cols[COL_TCP_SEQ] = {"tcp_seq", nullable(make_intrusive<DataTypeUInt32>())};
+    cols[COL_TCP_ACK] = {"tcp_ack", nullable(make_intrusive<DataTypeUInt32>())};
 
-    cols[COL_PAYLOAD_LENGTH] = {"payload_length", std::make_shared<DataTypeUInt32>()};
-    cols[COL_PAYLOAD] = {"payload", std::make_shared<DataTypeString>()};
-    cols[COL_RAW] = {"raw", std::make_shared<DataTypeString>()};
+    cols[COL_PAYLOAD_LENGTH] = {"payload_length", make_intrusive<DataTypeUInt32>()};
+    cols[COL_PAYLOAD] = {"payload", make_intrusive<DataTypeString>()};
+    cols[COL_RAW] = {"raw", make_intrusive<DataTypeString>()};
 
     return NamesAndTypesList(cols.begin(), cols.end());
 }
@@ -241,7 +241,7 @@ Chunk PCAPBlockInputFormat::read()
             need_dissection = true;
 
     /// LowCardinality(String) columns are built directly via insertData.
-    static const auto lc_string_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    static const auto lc_string_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     auto make_lc = [] { return lc_string_type->createColumn(); };
 
     auto col_number = ColumnUInt64::create();

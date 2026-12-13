@@ -54,7 +54,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -226,7 +226,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

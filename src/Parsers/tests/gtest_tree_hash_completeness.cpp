@@ -129,6 +129,13 @@ TEST(TreeHashCompleteness, StreamSettingsAreSignificant)
 
     const std::string watermark_timeout = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 IDLE TIMEOUT INTERVAL 5 SECOND";
     EXPECT_NE(hashOf(watermark_a), hashOf(watermark_timeout));
+
+    const std::string tumble_minute = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 TUMBLE INTERVAL 1 MINUTE";
+    const std::string tumble_hour = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 TUMBLE INTERVAL 1 HOUR";
+    const std::string hop_minute = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 HOP INTERVAL 1 MINUTE EVERY INTERVAL 1 SECOND";
+    EXPECT_NE(hashOf(watermark_a), hashOf(tumble_minute));
+    EXPECT_NE(hashOf(tumble_minute), hashOf(tumble_hour));
+    EXPECT_NE(hashOf(tumble_minute), hashOf(hop_minute));
 }
 
 TEST(TreeHashCompleteness, GroupingSetsFlagIsSignificant)

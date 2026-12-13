@@ -38,11 +38,15 @@ S3 또는 Azure에서 경로로 읽는 Iceberg 테이블(Iceberg table)의 최�
 
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Iceberg 테이블 속성 `commit.manifest.min-count-to-merge`의 문서화된 기본값(100)에 맞춤, https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/ 참조."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "Iceberg 테이블의 매니페스트 compaction을 제어하는 새로운 설정."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Iceberg 테이블 속성 `commit.manifest.min-count-to-merge`의 문서화된 기본값(100)에 맞춤, https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/ 참조."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "Iceberg 테이블의 매니페스트 컴팩션을 제어하는 새로운 설정."}]}]} />
 
-OPTIMIZE TABLE ... MANIFEST를 통해 매니페스트만 compaction하는 작업을 트리거하는 데 필요한 매니페스트 파일의 최소 개수입니다.
-현재 매니페스트 파일 수가 이 임계값보다 작거나 같으면 compaction을 건너뜁니다.
-allow&#95;experimental&#95;iceberg&#95;compaction이 활성화되어 있어야 합니다.
+`OPTIMIZE TABLE ... MANIFEST`를 통해 매니페스트만 컴팩션하는 작업을 트리거하는 데 필요한 매니페스트 파일의 최소 개수입니다.
+현재 매니페스트 파일 수가 이 임계값보다 작거나 같으면 컴팩션을 건너뜁니다.
+`OPTIMIZE TABLE ... MANIFEST`를 사용하려면 `allow_experimental_iceberg_compaction`이 활성화되어 있어야 합니다.
+
+Iceberg 테이블에 `INSERT`할 때 새 스냅샷의 작은 데이터 매니페스트 파일 수가 이 임계값을 초과하게 되면, 현재 스냅샷의 해당 파일들을 동일한 커밋 내에서 머지합니다.
+단, [iceberg&#95;insert&#95;merge&#95;manifests](/ko/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests)가 비활성화되어 있으면 머지하지 않습니다. `INSERT` 시에는 Iceberg 테이블 속성
+`commit.manifest.min-count-to-merge`가 이 설정보다 우선합니다.
 
 기본값은 Iceberg 테이블 속성 `commit.manifest.min-count-to-merge`의 문서화된 기본값(100)을 따릅니다.
 https://iceberg.apache.org/docs/1.5.2/configuration/ 를 참조하십시오.
