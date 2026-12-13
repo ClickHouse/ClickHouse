@@ -785,6 +785,56 @@ const IDataType * unknownElementSourceHint(const IDataType * from_type_hint, boo
     return unknown_element_type.get();
 }
 
+/// Whether two types that `equals` each other agree on which of their (nested) parts are `Bool`. `Bool` is `UInt8`
+/// with a custom name, so `equals` does not tell them apart, but a `Bool` holds only 0 or 1.
+bool sameBoolLayout(const IDataType & lhs, const IDataType & rhs)
+{
+    const auto is_bool = [](const IDataType & type) { return type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type); };
+    if (is_bool(lhs) != is_bool(rhs))
+        return false;
+    if (const auto * lhs_nullable = typeid_cast<const DataTypeNullable *>(&lhs))
+        if (const auto * rhs_nullable = typeid_cast<const DataTypeNullable *>(&rhs))
+            return sameBoolLayout(*lhs_nullable->getNestedType(), *rhs_nullable->getNestedType());
+    if (const auto * lhs_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&lhs))
+        if (const auto * rhs_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&rhs))
+            return sameBoolLayout(*lhs_low_cardinality->getDictionaryType(), *rhs_low_cardinality->getDictionaryType());
+    if (const auto * lhs_array = typeid_cast<const DataTypeArray *>(&lhs))
+        if (const auto * rhs_array = typeid_cast<const DataTypeArray *>(&rhs))
+            return sameBoolLayout(*lhs_array->getNestedType(), *rhs_array->getNestedType());
+    if (const auto * lhs_map = typeid_cast<const DataTypeMap *>(&lhs))
+        if (const auto * rhs_map = typeid_cast<const DataTypeMap *>(&rhs))
+            return sameBoolLayout(*lhs_map->getKeyType(), *rhs_map->getKeyType())
+                && sameBoolLayout(*lhs_map->getValueType(), *rhs_map->getValueType());
+    if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(&lhs))
+    {
+        if (const auto * rhs_tuple = typeid_cast<const DataTypeTuple *>(&rhs))
+        {
+            const auto & lhs_elements = lhs_tuple->getElements();
+            const auto & rhs_elements = rhs_tuple->getElements();
+            if (lhs_elements.size() != rhs_elements.size())
+                return false;
+            for (size_t i = 0; i < lhs_elements.size(); ++i)
+                if (!sameBoolLayout(*lhs_elements[i], *rhs_elements[i]))
+                    return false;
+        }
+    }
+    return true;
+}
+
+/// Whether a constant of `from_type_hint` is already a value of `type`, so that it is returned as is. A materialization
+/// caller (`convert_inexact_floats`, not `strict`) stores the value, so a `UInt8` (also as an element of a composite,
+/// which gets its source element type as the hint, see `compositeSourceHint`) stored into a `Bool` is not an identity:
+/// it is normalized to 0 or 1 like `CAST`, and `tuple(toUInt8(2))` becomes `(true)` in a `Tuple(Bool)`. An exact caller
+/// keeps comparing the raw value, as before.
+bool isIdentityConversion(const IDataType * from_type_hint, const IDataType & type, bool strict, bool convert_inexact_floats)
+{
+    if (!from_type_hint || !from_type_hint->equals(type))
+        return false;
+    if (strict || !convert_inexact_floats)
+        return true;
+    return sameBoolLayout(*from_type_hint, type);
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -807,7 +857,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             from_type_hint = unwrapped_hint;
     }
 
-    if (from_type_hint && from_type_hint->equals(type))
+    if (isIdentityConversion(from_type_hint, type, strict, convert_inexact_floats))
     {
         return src;
     }
@@ -2005,7 +2055,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
     if (from_value.isNull())
         return from_value;
 
-    if (from_type_hint && from_type_hint->equals(to_type))
+    if (isIdentityConversion(from_type_hint, to_type, strict, convert_inexact_floats))
         return from_value;
 
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&to_type))
@@ -2018,7 +2068,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
         if (WhichDataType(nested_type).isNothing())
             return {};
 
-        if (from_type_hint && from_type_hint->equals(nested_type))
+        if (isIdentityConversion(from_type_hint, nested_type, strict, convert_inexact_floats))
             return from_value;
         return convertFieldToTypeImpl(from_value, nested_type, from_type_hint, format_settings, strict, convert_inexact_floats);
     }
