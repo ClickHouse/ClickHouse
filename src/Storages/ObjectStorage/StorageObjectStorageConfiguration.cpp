@@ -315,6 +315,16 @@ void StorageObjectStorageConfiguration::setSchemaHash(const String & hash)
 namespace
 {
 
+bool hasAlias(const IAST & ast)
+{
+    if (!ast.tryGetAlias().empty())
+        return true;
+    for (const auto & child : ast.children)
+        if (hasAlias(*child))
+            return true;
+    return false;
+}
+
 /// A stored definition with `PARTITION BY`, no `partition_strategy` and a path with neither a glob nor
 /// `{_partition_id}` was created either before 26.6, with no partition strategy (`PARTITION BY` was ignored),
 /// or since, with the implicit `hive` strategy. The text of the two is the same. A table of the first kind
@@ -331,11 +341,18 @@ namespace
 /// The result must not depend on anything a load can change in the stored definition: the load does not store
 /// the strategy it picks, and an `ATTACH` replaces a format `auto` with the format it infers, so the format
 /// is not checked.
+///
+/// An alias anywhere in the key changes what its names refer to (in `tuple(toString(x) AS k, k AS v)` the second
+/// `k` is `toString(x)`, not the column `k`), which is not known without analyzing the key. So a key with an alias
+/// is left to `hive`, as before this check.
 std::optional<String> whyImplicitHiveCanNotTakePartitionKey(
     const ASTPtr & partition_by, const NamesAndTypesList & ordinary_columns, bool path_has_schema_hash)
 {
     if (path_has_schema_hash)
         return "the path has a `{_schema_hash}` placeholder";
+
+    if (hasAlias(*partition_by))
+        return std::nullopt;
 
     ASTs key_elements;
     if (const auto * tuple = partition_by->as<ASTFunction>(); tuple && tuple->name == "tuple")
@@ -349,24 +366,17 @@ std::optional<String> whyImplicitHiveCanNotTakePartitionKey(
     NameSet key_columns;
     for (const auto & key_element : key_elements)
     {
-        /// As in the analyzed key (`getAliasOrColumnName`), an element names a column by its alias, else by its result name:
-        /// `toString(k)` names a column `toString(k)`, and `toString(k) AS p` names a column `p`.
-        const auto name = key_element->getAliasOrColumnName();
-        if (!ordinary_columns.tryGetByName(name))
+        /// As in the analyzed key, an element names a column by its result name: `toString(k)` names a column `toString(k)`.
+        const auto name = key_element->getColumnName();
+        const auto column = ordinary_columns.tryGetByName(name);
+        if (!column)
             return fmt::format("`{}` is not an ordinary column of the table", name);
 
-        /// The type of an expression is not known without analyzing it, so only the type of a column the element reads is
-        /// checked: in `k AS p` it is the type of `k`.
-        if (const auto * identifier = key_element->as<ASTIdentifier>())
-        {
-            const auto column = ordinary_columns.tryGetByName(identifier->name());
-            if (!column)
-                return fmt::format("`{}` is not an ordinary column of the table", identifier->name());
-
-            const auto & type = column->type;
-            if (!isInteger(type) && !isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) && !isStringOrFixedString(type))
-                return fmt::format("column `{}` has type `{}`", identifier->name(), type->getName());
-        }
+        /// The type of an expression is not known without analyzing it, so only the type of a column is checked.
+        const auto & type = column->type;
+        if (key_element->as<ASTIdentifier>()
+            && !isInteger(type) && !isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) && !isStringOrFixedString(type))
+            return fmt::format("column `{}` has type `{}`", name, type->getName());
 
         key_columns.insert(name);
     }
