@@ -50,6 +50,8 @@ Strings readSegments(const fs::path & root, const PathPolicy & policy)
     }
 
     Strings res;
+    /// The directories as the file system has them, whatever way they are written in the file.
+    SetWithMemoryTracking<String> canonical_paths;
     const char * pos = content.data();
     const char * end = pos + content.size();
     while (pos < end)
@@ -72,6 +74,17 @@ Strings readSegments(const fs::path & root, const PathPolicy & policy)
         if (!fs::is_directory(segment, ec))
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "The file {} lists the segment {}, which is not a directory", pathToString(segments_file), pathToString(segment));
+
+        /// The partitions of a segment that is listed twice would be found twice, and every row of their tables read twice.
+        fs::path canonical = fs::canonical(segment, ec);
+        if (ec)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The file {} lists the segment {}, and its path cannot be resolved: {}",
+                pathToString(segments_file), pathToString(segment), ec.message());
+        if (!canonical_paths.insert(pathToString(canonical)).second)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The file {} lists the segment {} more than once", pathToString(segments_file), pathToString(segment));
+
         res.push_back(pathToString(segment));
     }
 

@@ -551,6 +551,39 @@ void ColumnFiles::undo()
 }
 
 
+namespace
+{
+
+void checkNameOfColumn(const String & name)
+{
+    if (!isSafeFileName(name))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'{}' cannot be the name of a column of a kdb+ table: every column is a file with the name of the column", name);
+}
+
+/// The list of symbols is a file in the directory of the database, where a table is a file or a directory with its name,
+/// or such a directory in the partitions: a table with the name of the list could not be found after the list is created.
+void checkNameOfTableWithSymbols(const String & table_path, const String & domain_name)
+{
+    if (pathToString(pathFromString(table_path).filename()) == domain_name)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "A kdb+ table with a column of symbols cannot have the name '{}': it is the name of the list of the symbols, "
+            "which is a file in the directory of the database", domain_name);
+}
+
+}
+
+void checkColumnsOfNewTable(const NamesAndTypesList & columns, const String & table_path)
+{
+    for (const auto & column : columns)
+    {
+        checkNameOfColumn(column.name);
+        /// The symbols of a new table are in the list with the default name.
+        if (getKindForDataType(column.type) == ColumnKind{TypeCode::Symbol, 0})
+            checkNameOfTableWithSymbols(table_path, default_enum_domain);
+    }
+}
+
 std::optional<PartitionKind> getPartitionKindForInsert(
     const TableLocation & location, const String & table_name, std::optional<PartitionKind> requested_partition_kind)
 {
@@ -906,9 +939,7 @@ void TableWriter::prepareAppend(TableAppend & append, const String & table_path,
         checkColumnsForNewPartition(block);
         append.names = existing_names.empty() ? block.getNames() : existing_names;
         for (const auto & name : append.names)
-            if (!isSafeFileName(name))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "'{}' cannot be the name of a column of a kdb+ table: every column is a file with the name of the column", name);
+            checkNameOfColumn(name);
 
         for (fs::path missing = append.directory; !missing.empty() && !fs::exists(missing); missing = missing.parent_path())
             append.created_directories.push_back(missing);
@@ -1142,12 +1173,7 @@ void TableWriter::serializeEnum(
             "in the directory of the database. For a table in a partition of a partitioned database, "
             "specify the directory of the database and the name of the table", column.name, location.path, domain_path);
 
-    /// The list of symbols is a file in the directory of the database, where a table is a file or a directory with its name,
-    /// or such a directory in the partitions: a table with the name of the list could not be found after the list is created.
-    if (pathToString(pathFromString(location.path).filename()) == domain_name)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "A kdb+ table with a column of symbols cannot have the name '{}': it is the name of the list of the symbols, "
-            "which is a file in the directory {}", domain_name, location.root);
+    checkNameOfTableWithSymbols(location.path, domain_name);
 
     size_t rows = column.column->size();
     ColumnPtr symbols_column = castForWrite(column, {TypeCode::Symbol, 0});

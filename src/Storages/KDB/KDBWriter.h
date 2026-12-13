@@ -4,6 +4,7 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Block.h>
+#include <Core/NamesAndTypes.h>
 #include <Storages/KDB/KDBFile.h>
 #include <Storages/KDB/KDBFormat.h>
 #include <Storages/KDB/KDBTable.h>
@@ -76,6 +77,12 @@ struct ColumnFiles
 /// Nothing, if it is not partitioned. Throws if the table cannot be written to or is not what is requested.
 std::optional<PartitionKind> getPartitionKindForInsert(
     const TableLocation & location, const String & table_name, std::optional<PartitionKind> requested_partition_kind);
+
+
+/// What an `INSERT` requires of the columns of a table that it creates, whatever its rows are: the name of a column is
+/// a file name, kdb+ has a type for its values, and a table with symbols does not have the name of the list of the symbols.
+/// A `CREATE TABLE` query checks it for a table without files, so that a table that no `INSERT` can write is not created.
+void checkColumnsOfNewTable(const NamesAndTypesList & columns, const String & table_path);
 
 
 /// Appends blocks to a splayed or a partitioned table. Creates the table and the partitions that do not exist.

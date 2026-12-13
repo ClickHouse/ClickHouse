@@ -433,34 +433,47 @@ StorageKDB::StorageKDB(
 
 void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
 {
-    if (!configuration.requested_partition_kind)
-        return;
-
-    /// What `PARTITION BY` requires whatever files there are. A table without it could be created,
-    /// and then no query could insert into it.
-    String partition_column_name = partitionColumnName(*configuration.requested_partition_kind);
-    if (configuration.table_name.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "A kdb+ table with PARTITION BY {} is a table of a partitioned database: "
-            "specify the directory of the database and the name of the table",
-            partition_column_name);
-
     auto metadata = getInMemoryMetadataPtr(context, false);
     const auto & columns = metadata->getColumns();
-    if (!columns.hasPhysical(partition_column_name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "A kdb+ table with PARTITION BY {} has to have the column `{}` that is stored (not `ALIAS` or `EPHEMERAL`), "
-            "and the columns that it stores are: {}",
-            partition_column_name, partition_column_name, fmt::join(columns.getNamesOfPhysical(), ", "));
 
-    /// The same as what `write` requires, so that a table that no `INSERT` can write is not created. A table with files
-    /// can be read with any type of the column of its partitions and with only this column, so this is only for a table
-    /// that does not exist yet: inserting into it is the only use it has.
-    if (locateTable(configuration).exists)
+    String partition_column_name;
+    if (configuration.requested_partition_kind)
+    {
+        /// What `PARTITION BY` requires whatever files there are. A table without it could be created,
+        /// and then no query could insert into it.
+        partition_column_name = partitionColumnName(*configuration.requested_partition_kind);
+        if (configuration.table_name.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "A kdb+ table with PARTITION BY {} is a table of a partitioned database: "
+                "specify the directory of the database and the name of the table",
+                partition_column_name);
+
+        if (!columns.hasPhysical(partition_column_name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "A kdb+ table with PARTITION BY {} has to have the column `{}` that is stored (not `ALIAS` or `EPHEMERAL`), "
+                "and the columns that it stores are: {}",
+                partition_column_name, partition_column_name, fmt::join(columns.getNamesOfPhysical(), ", "));
+    }
+
+    /// What is wrong with the path or with the name of the table is found as every query to the table would find it.
+    TableLocation location = locateTable(configuration);
+
+    /// The rest is what `write` requires of a table that it creates, so that a table that no `INSERT` can write is not created.
+    /// A table with files can be read with other types of its columns, with any type of the column of its partitions
+    /// and with only this column, so this is only for a table that does not exist yet: inserting into it is the only use it has.
+    if (location.exists)
         return;
-    if (columns.getAllPhysical().size() < 2)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "A partitioned kdb+ table has to have columns besides the column of its partitions");
-    checkTypeOfPartitionColumnToInsert(*configuration.requested_partition_kind, columns.getPhysical(partition_column_name).type);
+
+    NamesAndTypesList stored_columns = columns.getAllPhysical();
+    if (configuration.requested_partition_kind)
+    {
+        if (stored_columns.size() < 2)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "A partitioned kdb+ table has to have columns besides the column of its partitions");
+        checkTypeOfPartitionColumnToInsert(*configuration.requested_partition_kind, columns.getPhysical(partition_column_name).type);
+        /// It is not a file: its values are the names of the directories of the partitions.
+        stored_columns.remove_if([&](const NameAndTypePair & column) { return column.name == partition_column_name; });
+    }
+    checkColumnsOfNewTable(stored_columns, location.path);
 }
 
 std::optional<PartitionKind> StorageKDB::parsePartitionBy(const ASTPtr & partition_by)
@@ -799,6 +812,8 @@ ENGINE = KDB('/db', 'trade') PARTITION BY date;
 
 A `CREATE TABLE` query with `PARTITION BY` is refused if it does not specify the name of the table, or if the table does not have the column of the partitions among the columns that it stores: nothing could be inserted into such a table. If the table does not exist on disk yet, it is also refused if the type of the column of the partitions is not one that an `INSERT` takes (see below), or if the table stores no other column. A table over the files that exist can be for reading, so it can declare the column of the partitions with another type, or only this column.
 
+A `CREATE TABLE` query finds the table as the queries to it do, so it is refused if the name of the table cannot be a name of a kdb+ table, or if the path is not a place for a table. If the table does not exist on disk yet, only an `INSERT` can use it, so the query is also refused if an `INSERT` could not create the table: a column has a type that is not stored in kdb+ tables or a name that cannot be the name of a file (see "Inserting").
+
 An `INSERT` creates the directories of the new partitions and appends rows to the tables in the partitions that exist. The partitions by year are from 0 to 9999, and the partitions by number are from 0 to 2147483647.
 
 The values of the column of the partitions that an `INSERT` gets have to be of the type `Date` or `Date32` for `date` and `month`, and integers for `year` and `int`: convert the values of other types in the query. A value that cannot be a partition, such as the year 10000 or a negative number, is not inserted, and neither are the other rows of its block: the query fails.
@@ -809,7 +824,7 @@ A partition has a table if the directory of the table has the file `.d` there. A
 
 ### Segmented databases {#segmented-databases}
 
-If the directory of the database has the file `par.txt`, its lines are the directories of the segments, where the partitions are. A line is an absolute path or a path from the directory of the database. On a server every segment has to be inside of `user_files_path` as well.
+If the directory of the database has the file `par.txt`, its lines are the directories of the segments, where the partitions are. A line is an absolute path or a path from the directory of the database. On a server every segment has to be inside of `user_files_path` as well. A directory that is listed twice, in whatever way it is written, is an error: the rows of its tables would be read twice.
 
 A new partition is created in the segment with the number that is the remainder of the division of the value of the partition, as kdb+ counts it, by the number of the segments. It is what `.Q.par` of kdb+ does.
 
