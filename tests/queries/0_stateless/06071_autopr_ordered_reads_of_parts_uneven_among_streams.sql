@@ -15,7 +15,7 @@ SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel
     max_parallel_replicas = 2, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
 SET max_threads = 2, max_streams_to_max_threads_ratio = 1, optimize_aggregation_in_order = 1;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
-SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 0;
 -- 2 streams on each of 2 replicas need 4 tasks. A piece of a part is not smaller than the 64 marks of
 -- `merge_tree_min_rows_for_concurrent_read`, so one stream reads two parts and the other one. A request takes 64 marks
 -- of a pool: 32 of each of the two parts, which last for 2 requests, and all 64 of the single part, which lasts for

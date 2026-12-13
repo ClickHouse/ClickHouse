@@ -1459,7 +1459,8 @@ static bool decideAtBoundary(
             /// small to be worth distributing is decided by `automatic_parallel_replicas_min_bytes_per_replica`.
             const size_t streams = std::max<size_t>(source_reading_step->getNumStreams(), 1);
             const size_t tasks = source_reading_step->getTasksForParallelReplicas(analysis->parts_with_ranges, streams, num_replicas);
-            const bool enough_tasks = tasks >= num_replicas * streams;
+            const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
+                || tasks >= num_replicas * streams;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
             /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
             /// bounded top-N per replica instead makes every replica ship the whole `output_bytes`:
