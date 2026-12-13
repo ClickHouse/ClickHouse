@@ -632,7 +632,14 @@ StorageDistributed::StorageDistributed(
                 "Sharding expression cannot contain arrayJoin, because it changes the number of rows");
 
         /// Check that sharding_key exists in the table and has numeric type.
-        checkShardingKeyExistsAndIsNumeric(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical());
+        ///
+        /// The analysis runs the scalar subqueries of the key, replacing them with their results in the definition,
+        /// and builds its functions, some of which check the grants when they are built (`joinGet`, `dictGet`).
+        /// So a definition the user supplies now is analyzed with the context of that user, and not with the global
+        /// context this storage holds, which is allowed everything. A definition read back from metadata has no user.
+        checkShardingKeyExistsAndIsNumeric(
+            sharding_key_, is_fresh_definition ? context_ : getContext(), storage_metadata.getColumns().getAllPhysical());
+        /// The expression lives as long as the table, so it is built with the global context.
         sharding_key_expr = buildShardingKeyExpression(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical(), false);
         sharding_key_has_unbuilt_set = expressionActionsContainSet(
             sharding_key_expr, [](const FutureSet & future_set) { return typeid_cast<const FutureSetFromSubquery *>(&future_set) != nullptr; });
@@ -2699,7 +2706,8 @@ void registerStorageDistributed(StorageFactory & factory)
             remote_database,
             remote_table,
             cluster_name,
-            context,
+            /// The sharding key of a fresh definition is analyzed with this context.
+            local_context,
             sharding_key_ast,
             storage_policy,
             args.relative_data_path,
@@ -3157,7 +3165,8 @@ void registerStorageRemote(StorageFactory & factory)
             parsed.remote_table_id.database_name,
             parsed.remote_table_id.table_name,
             /* cluster_name_ = */ String{},
-            args.getContext(),
+            /// The sharding key of a fresh definition is analyzed with this context.
+            args.getLocalContext(),
             parsed.sharding_key,
             /* storage_policy_name_ = */ "default",
             args.relative_data_path,
