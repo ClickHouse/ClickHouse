@@ -121,8 +121,8 @@ struct FilterNames
     {
         if (const auto * table = ast.as<ASTTableIdentifier>())
             return reads(*table, ctes);
-        /// loop(db, 't') can name any table, view(SELECT ...) is decided by its query
-        if (const auto * expression = ast.as<ASTTableExpression>(); expression && expression->table_function && !hasQuery(*expression->table_function))
+        /// loop(db, 't') can name any table, a function over a query is decided by the query
+        if (const auto * function = ast.as<ASTFunction>(); function && function->getKind() == ASTFunction::Kind::TABLE_FUNCTION && !hasQuery(*function))
             return true;
         auto children_read = [&](const Ctes & level, bool from)
         {
