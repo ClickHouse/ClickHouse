@@ -1023,9 +1023,10 @@ void ExpressionActions::executeAction(
                     arguments[i] = columns[action.arguments[i].pos];
             }
 
-            if (shouldExecuteLazily(action_index))
+            if (has_execution_hooks ? shouldExecuteLazily(action_index) : action.is_lazy_executed)
             {
-                onLazyExecution(action_index, num_rows, dry_run);
+                if (has_execution_hooks)
+                    onLazyExecution(action_index, num_rows, dry_run);
                 res_column.column = ColumnFunction::create(
                     num_rows,
                     action.node->function_base,
@@ -1044,7 +1045,10 @@ void ExpressionActions::executeAction(
                 if (action.node->is_function_compiled)
                     ProfileEvents::increment(ProfileEvents::CompiledFunctionExecute);
 
-                res_column.column = executeFunction(action_index, arguments, res_column.type, num_rows, dry_run);
+                if (has_execution_hooks)
+                    res_column.column = executeFunction(action_index, arguments, res_column.type, num_rows, dry_run);
+                else
+                    res_column.column = action.node->function->execute(arguments, res_column.type, num_rows, dry_run);
                 if (!columnMatchesType(*res_column.column, *res_column.type))
                 {
                     throw Exception(
@@ -1281,7 +1285,8 @@ void ExpressionActions::execute(
     block.swap(res);
 
     num_rows = execution_context.num_rows;
-    finalizeBlockExecution(input_num_rows, dry_run);
+    if (has_execution_hooks)
+        finalizeBlockExecution(input_num_rows, dry_run);
 }
 
 VectorWithMemoryTracking<ssize_t> ExpressionActions::getInputPositions(const Block & header) const
@@ -1397,7 +1402,8 @@ Columns ExpressionActions::executeOnColumns(
     }
 
     num_rows = execution_context.num_rows;
-    finalizeBlockExecution(input_num_rows, dry_run);
+    if (has_execution_hooks)
+        finalizeBlockExecution(input_num_rows, dry_run);
     return res;
 }
 
@@ -1655,12 +1661,14 @@ AdaptiveExpressionActions::AdaptiveExpressionActions(
     std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag)
     : ExpressionActions(std::move(actions_dag_), settings_, project_inputs_, uncompiled_actions_dag)
 {
+    has_execution_hooks = true;
     initActionStates();
 }
 
 AdaptiveExpressionActions::AdaptiveExpressionActions(ExpressionActions && base)
     : ExpressionActions(std::move(base))
 {
+    has_execution_hooks = true;
     initActionStates();
 }
 

@@ -549,8 +549,12 @@ ColumnPtr IExecutableFunction::executeWithoutLowCardinalityColumns(
     ColumnPtr res;
     if (dry_run)
         res = executeDryRunImpl(args, result_type, input_rows_count);
-    else
+    else if (profile)
         res = executeImplWithProfile(args, result_type, input_rows_count, profile);
+    else
+        /// Keep the unprofiled path, which is used by almost every expression, as cheap as it was:
+        /// `executeImplWithProfile` adds a dispatch through the adaptor and its own stack frame.
+        res = executeImpl(args, result_type, input_rows_count);
 
     if (!res)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty column was returned by function {}", getName());

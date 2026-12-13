@@ -114,6 +114,11 @@ protected:
 
     bool project_inputs = false;
 
+    /// Whether the execution hooks below (`shouldExecuteLazily`, `onLazyExecution`, `executeFunction`,
+    /// `finalizeBlockExecution`) are overridden. A plain instance does not call them at all, so that the
+    /// ordinary execution path does not pay for the virtual dispatch on every action of every block.
+    bool has_execution_hooks = false;
+
     ExpressionActionsSettings settings;
 
 public:
