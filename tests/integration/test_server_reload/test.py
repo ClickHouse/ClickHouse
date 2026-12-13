@@ -382,9 +382,19 @@ def test_change_protocol_host(cluster, initial_host):
 
 def protocol_type_config(endpoint):
     return (
-        "<clickhouse><protocols><probe_http><type>http</type></probe_http>"
-        f"<reload_probe>{endpoint}<port>9010</port></reload_probe></protocols></clickhouse>"
+        "<clickhouse><protocols>"
+        "<probe_http><type>http</type></probe_http>"
+        "<probe_tcp><type>tcp</type></probe_tcp>"
+        f"<reload_probe>{endpoint}<port>9010</port></reload_probe>"
+        "</protocols></clickhouse>"
     )
+
+
+def assert_native_protocol(cluster, url):
+    response = requests.get(url, params={"query": "SELECT 1"}, timeout=10)
+    assert response.status_code == 400
+    assert "is for clickhouse-client program" in response.text
+    assert get_client(cluster, port=9010).query("SELECT 1", timeout=60) == "1\n"
 
 
 def test_change_protocol_type(cluster):
@@ -401,10 +411,7 @@ def test_change_protocol_type(cluster):
             PROTOCOLS_CONFIG, protocol_type_config("<type>tcp</type>")
         )
         instance.query("SYSTEM RELOAD CONFIG")
-        response = requests.get(url, params={"query": "SELECT 1"}, timeout=10)
-        assert response.status_code == 400
-        assert "is for clickhouse-client program" in response.text
-        assert get_client(cluster, port=9010).query("SELECT 1", timeout=60) == "1\n"
+        assert_native_protocol(cluster, url)
 
         # The endpoint now takes its stack from another module through `impl`.
         instance.replace_config(
@@ -412,6 +419,13 @@ def test_change_protocol_type(cluster):
         )
         instance.query("SYSTEM RELOAD CONFIG")
         assert instance.http_query("SELECT 1", port=9010) == "1\n"
+
+        # Only the module the endpoint references changes.
+        instance.replace_config(
+            PROTOCOLS_CONFIG, protocol_type_config("<impl>probe_tcp</impl>")
+        )
+        instance.query("SYSTEM RELOAD CONFIG")
+        assert_native_protocol(cluster, url)
     finally:
         instance.replace_config(PROTOCOLS_CONFIG, "<clickhouse/>")
         instance.query("SYSTEM RELOAD CONFIG")
