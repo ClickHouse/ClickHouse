@@ -28,7 +28,7 @@ MutableColumnPtr DataTypeMacAddress::createColumn() const
 
 void registerDataTypeMacAddress(DataTypeFactory & factory)
 {
-    factory.registerSimpleDataType("MacAddress", [] { return DataTypePtr(std::make_shared<DataTypeMacAddress>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("MacAddress", [] { return DataTypePtr(make_intrusive<DataTypeMacAddress>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = R"DOCS_MD(
 :::note
