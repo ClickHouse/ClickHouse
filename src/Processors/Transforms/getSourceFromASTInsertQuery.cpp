@@ -526,11 +526,13 @@ String getInsertDataSchemaMismatchDescriptionImpl(
     /// (e.g. `"(1,2)",1.5` into `(a Nullable(Tuple(UInt8, UInt8)), n UInt8)`). Stay inconclusive for a
     /// `Tuple` destination in the formats that read fields with the `CSV` escaping rule.
     {
-        bool format_reads_csv_fields = format_name.starts_with("CSV")
-            || (format_name.starts_with("CustomSeparated") && format_settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV)
-            || (format_name == "Regexp" && format_settings.regexp.escaping_rule == FormatSettings::EscapingRule::CSV)
+        /// Format names are case-insensitive (`FormatFactory` accepts `csv` as `CSV`).
+        const String lower_format_name = Poco::toLower(format_name);
+        bool format_reads_csv_fields = lower_format_name.starts_with("csv")
+            || (lower_format_name.starts_with("customseparated") && format_settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV)
+            || (lower_format_name == "regexp" && format_settings.regexp.escaping_rule == FormatSettings::EscapingRule::CSV)
             /// The escaping rules of `Template` are given per field in the template itself.
-            || format_name.starts_with("Template");
+            || lower_format_name.starts_with("template");
         if (format_reads_csv_fields
             && std::ranges::any_of(
                 expected,
@@ -980,8 +982,9 @@ String getInsertDataSchemaMismatchDescriptionImpl(
         /// `Avro` infers a logical `date` / `timestamp-*` as `Date32` / `DateTime64`, but the value is
         /// physically an `int` / `long`, which `AvroDeserializer` reads with `insertNumber` into every
         /// column that function supports (see `readsLogicalDateTimeValuesAsNumbers`), e.g. a `date` into
-        /// a `UInt8` column. Such a pair shares no supertype, so without this rule it would be reported
-        /// as a mismatch for a valid field.
+        /// a `UInt8` column. `XLSX` / `XLS` infer a date-formatted cell the same way, while the cell
+        /// holds the serial number that the parser stores into a numeric column. Such a pair shares no
+        /// supertype, so without this rule it would be reported as a mismatch for a valid field.
         if (format_reads_logical_date_time_values_as_numbers && (which_inferred.isDate32() || which_inferred.isDateTime64())
             && (which_expected.isNativeInt() || which_expected.isNativeUInt() || which_expected.isFloat()
                 || which_expected.isDateOrDate32() || which_expected.isDateTime() || which_expected.isDateTime64()
@@ -1604,12 +1607,30 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                     return true;
                 /// As for `Bool` above, an empty field of a flat-text format is filled with the default
                 /// of the nested destination (e.g. `[]` with `input_format_csv_empty_as_default`), and
-                /// the replay under the inferred `String` type cannot tell it from an empty string. So
-                /// only a non-empty sampled value is a genuine mismatch there.
+                /// the replay under the inferred `String` type cannot tell it from an empty string. A
+                /// non-empty field is not a mismatch either when it is a valid text of the destination:
+                /// schema inference keeps an unquoted complex `CSV` field such as `[1]` (and any field
+                /// with best-effort inference disabled) as `String`, while the flat-text deserializers of
+                /// `Array` / `Map` / `Tuple` (`deserializeTextCSV`, `deserializeTextEscaped`, and
+                /// `deserializeWholeText` for `XLSX` string cells) parse its content. So only a non-empty
+                /// sampled value that is not a valid text of the destination is a genuine mismatch there.
                 if (!format_reads_typed_json_value_tokens && !format_stores_typed_numeric_values && evidence.column_index)
+                {
+                    const auto nested_destination = removeLowCardinality(expected_type);
+                    const auto nested_serialization = nested_destination->getDefaultSerialization();
                     return sampled_string_values_satisfy(
-                               *evidence.column_index, evidence.path, [](const String & text) { return text.empty(); })
+                               *evidence.column_index,
+                               evidence.path,
+                               [&](const String & text)
+                               {
+                                   if (text.empty())
+                                       return true;
+                                   auto column = nested_destination->createColumn();
+                                   ReadBufferFromString buffer(text);
+                                   return nested_serialization->tryDeserializeWholeText(*column, buffer, format_settings);
+                               })
                         .value_or(true);
+                }
                 return false;
             }
 

@@ -296,7 +296,9 @@ public:
     /// while `AvroDeserializer` inserts the raw integer with `insertNumber` into a `UInt8`, `Int64`,
     /// `Float64`, `Decimal32`, `IPv4`, ... column. A caller comparing an inferred schema against an
     /// expected one uses this to know that such an inferred type is not a structure mismatch for
-    /// those destinations, even though it shares no supertype with them.
+    /// those destinations, even though it shares no supertype with them. The same holds for `XLSX` /
+    /// `XLS`, where a date-formatted cell is inferred as `Date32` / `DateTime64` but stores the serial
+    /// number that `Excel::insertNotNullCell` writes into a numeric destination.
     [[nodiscard]] virtual bool readsLogicalDateTimeValuesAsNumbers() const { return false; }
 
     /// True when the parser skips input fields that are absent from the destination unconditionally,
