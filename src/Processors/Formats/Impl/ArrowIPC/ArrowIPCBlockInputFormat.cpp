@@ -694,7 +694,7 @@ const ArrowIPC::ArrowField * childField(const ArrowIPC::ArrowField * field, size
 /// Only row-aligned levels propagate it — an Array/Map child lives in a different row space.
 std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     const ColumnPtr & col, const DataTypePtr & from_type, const DataTypePtr & to_type,
-    const NullMap * ancestor_nulls, bool case_insensitive, const ArrowIPC::ArrowField * field,
+    const std::optional<NullMapView> & ancestor_nulls, bool case_insensitive, const ArrowIPC::ArrowField * field,
     const FormatSettings & format_settings, bool repair_variants,
     DroppedStructNulls dropped_struct_nulls = DroppedStructNulls::Impossible)
 {
@@ -715,7 +715,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             /// The peeled wrapper's nulls make the rows under them invisible for every row-aligned
             /// descendant; compose them into the inherited set.
             NullMap combined_storage;
-            const NullMap * combined = ArrowIPC::unionNullMaps(col_nullable->getNullMapData(), ancestor_nulls, combined_storage);
+            std::optional<NullMapView> combined = ArrowIPC::unionNullMaps(col_nullable->getNullMapData(), ancestor_nulls, combined_storage);
             auto [new_nested, new_nested_type]
                 = reinterpretRawBytes(
                     col_nullable->getNestedColumnPtr(), from_no_null, to_type, combined, case_insensitive, field, format_settings,
@@ -726,7 +726,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
                 return {col, from_type};
             if (new_nested->canBeInsideNullable())
                 return {ColumnNullable::create(new_nested, col_nullable->getNullMapColumnPtr()),
-                        std::make_shared<DataTypeNullable>(new_nested_type)};
+                        make_intrusive<DataTypeNullable>(new_nested_type)};
             return {std::move(new_nested), std::move(new_nested_type)};
         }
     }
@@ -738,14 +738,14 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             return {col, from_type};
         const auto & col_arr = assert_cast<const ColumnArray &>(*col);
         auto [new_data, new_data_type] = reinterpretRawBytes(
-            col_arr.getDataPtr(), from_arr->getNestedType(), elem_target, /*ancestor_nulls=*/nullptr, case_insensitive,
+            col_arr.getDataPtr(), from_arr->getNestedType(), elem_target, /*ancestor_nulls=*/std::nullopt, case_insensitive,
             childField(field, 0), format_settings, repair_variants, belowArray(dropped_struct_nulls));
         if (new_data.get() == col_arr.getDataPtr().get() && new_data_type.get() == from_arr->getNestedType().get())
             return {col, from_type};
         /// The immutable factory shares both children; `IColumn::mutate` here would deep-clone the
         /// (possibly unchanged and shared) element column just to rewrap it.
         auto new_arr = ColumnArray::create(new_data, col_arr.getOffsetsPtr());
-        return {std::move(new_arr), std::make_shared<DataTypeArray>(new_data_type)};
+        return {std::move(new_arr), make_intrusive<DataTypeArray>(new_data_type)};
     }
 
     if (from_tup)
@@ -783,8 +783,8 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         if (!changed)
             return {col, from_type};
         DataTypePtr new_tuple_type = from_tup->hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(new_types, from_names)
-            : std::make_shared<DataTypeTuple>(new_types);
+            ? make_intrusive<DataTypeTuple>(new_types, from_names)
+            : make_intrusive<DataTypeTuple>(new_types);
         return {ColumnTuple::create(new_cols), std::move(new_tuple_type)};
     }
 
@@ -796,15 +796,15 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         const auto & col_entries = assert_cast<const ColumnMap &>(*col).getNestedColumn();
         /// A Map is physically an Array(Tuple(key, value)); recurse into the entries so raw-byte keys/values
         /// convert, then rewrap. The entries are never NULL, so no struct covers the keys and values.
-        auto from_entries = std::make_shared<DataTypeTuple>(DataTypes{from_map->getKeyType(), from_map->getValueType()});
+        auto from_entries = make_intrusive<DataTypeTuple>(DataTypes{from_map->getKeyType(), from_map->getValueType()});
         auto [new_entries, new_entries_type] = reinterpretRawBytes(
-            col_entries.getDataPtr(), from_entries, entries_target, /*ancestor_nulls=*/nullptr, case_insensitive,
+            col_entries.getDataPtr(), from_entries, entries_target, /*ancestor_nulls=*/std::nullopt, case_insensitive,
             childField(field, 0), format_settings, repair_variants,
             dropped_struct_nulls == DroppedStructNulls::Impossible ? dropped_struct_nulls : DroppedStructNulls::Element);
         if (new_entries.get() == col_entries.getDataPtr().get() && new_entries_type.get() == from_entries.get())
             return {col, from_type};
         const auto & new_tuple = assert_cast<const DataTypeTuple &>(*new_entries_type);
-        auto new_map_type = std::make_shared<DataTypeMap>(new_tuple.getElement(0), new_tuple.getElement(1));
+        auto new_map_type = make_intrusive<DataTypeMap>(new_tuple.getElement(0), new_tuple.getElement(1));
         return {ColumnMap::create(ColumnArray::create(new_entries, col_entries.getOffsetsPtr())), std::move(new_map_type)};
     }
 
@@ -823,24 +823,26 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
 
     const auto * nullable = typeid_cast<const ColumnNullable *>(col.get());
     const IColumn & nested = nullable ? nullable->getNestedColumn() : *col;
-    const NullMap * null_map = nullable ? &nullable->getNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (nullable)
+        null_map = nullable->getNullMapData();
     /// A rewritten leaf keeps the source column's Nullable wrapper; the request's own wrappers are
     /// restored by the later cast.
     const auto with_source_nullability = [&](DataTypePtr type) -> DataTypePtr
     {
-        return nullable ? std::make_shared<DataTypeNullable>(std::move(type)) : type;
+        return nullable ? make_intrusive<DataTypeNullable>(std::move(type)) : type;
     };
 
     /// A `date32` under a Decimal hint was read as the raw day number (`date32_as_number` in the
     /// decoder), and no `Date32` -> Decimal cast exists; re-declare the (physically `Int32`) column as
     /// `Int32` so the ordinary Int -> Decimal cast finishes the conversion.
     if (WhichDataType(from_no_null).isDate32() && isDecimal(to_leaf))
-        return {col, with_source_nullability(std::make_shared<DataTypeInt32>())};
+        return {col, with_source_nullability(make_intrusive<DataTypeInt32>())};
 
     /// The leaf's undefined rows are those null at its own level or at any enclosing level; both must be
     /// exempt from the width sniff and decode as defaults.
     NullMap combined_storage;
-    const auto undefined_rows = [&]() -> const NullMap *
+    const auto undefined_rows = [&]() -> std::optional<NullMapView>
     {
         return null_map ? ArrowIPC::unionNullMaps(*null_map, ancestor_nulls, combined_storage) : ancestor_nulls;
     };
@@ -858,7 +860,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             {
                 if (nullable && to_leaf->canBeInsideNullable())
                     return {ColumnNullable::create(std::move(typed), nullable->getNullMapColumnPtr()),
-                            std::make_shared<DataTypeNullable>(to_leaf)};
+                            make_intrusive<DataTypeNullable>(to_leaf)};
                 return {ColumnPtr(std::move(typed)), to_leaf};
             }
         }
@@ -886,7 +888,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     }
     else if (const auto * str = typeid_cast<const ColumnString *>(&nested))
     {
-        const NullMap * undefined = undefined_rows();
+        std::optional<NullMapView> undefined = undefined_rows();
         NullMap with_dropped_struct_nulls;
         if (dropped_struct_nulls == DroppedStructNulls::Above)
         {
@@ -897,7 +899,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             with_dropped_struct_nulls.resize(rows);
             for (size_t i = 0; i < rows; ++i)
                 with_dropped_struct_nulls[i] = (undefined && (*undefined)[i]) || str->getDataAt(i).empty();
-            undefined = &with_dropped_struct_nulls;
+            undefined = with_dropped_struct_nulls;
         }
         typed = ArrowIPC::reinterpretStringLeaf(*str, undefined, to_leaf);
     }
@@ -949,7 +951,7 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
             /// values are those under a NULL struct inside it (see `DroppedStructNulls`).
             /// No field: a union is decoded without consulting its children's `clickhouse.opaque` tags.
             std::tie(element, element_type) = reinterpretRawBytes(
-                element, from_element, target, /*ancestor_nulls=*/nullptr, case_insensitive, /*field=*/nullptr,
+                element, from_element, target, /*ancestor_nulls=*/std::nullopt, case_insensitive, /*field=*/nullptr,
                 format_settings, /*repair_variants=*/true, dropped_struct_nulls);
             /// By name, not `equals`: `Bool` and `UInt8` compare equal yet the element must end up under
             /// exactly the requested one.
@@ -965,7 +967,7 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
         new_types[local] = std::move(element_type);
     }
 
-    auto new_variant_type = std::make_shared<DataTypeVariant>(new_types);
+    auto new_variant_type = make_intrusive<DataTypeVariant>(new_types);
     const DataTypes & new_alternatives = new_variant_type->getVariants();
     chassert(new_alternatives.size() == new_types.size());
     VectorWithMemoryTracking<ColumnVariant::Discriminator> new_local_to_global(num_elements);
@@ -991,7 +993,7 @@ void reinterpretRawByteColumnsImpl(
     const auto * constant = typeid_cast<const ColumnConst *>(column.column.get());
     auto [new_column, new_type] = reinterpretRawBytes(
         constant ? constant->getDataColumnPtr() : column.column, column.type, to_type,
-        /*ancestor_nulls=*/nullptr, format_settings.arrow.case_insensitive_column_matching, field, format_settings, repair_variants);
+        /*ancestor_nulls=*/std::nullopt, format_settings.arrow.case_insensitive_column_matching, field, format_settings, repair_variants);
     if (constant)
         new_column = ColumnConst::create(new_column, constant->size());
     column.column = std::move(new_column);
@@ -1108,6 +1110,8 @@ Chunk ArrowIPC::buildChunk(
         /// Set only for a column taken whole from the batch. A column extracted out of a flattened Nested
         /// table below is a piece of another field, so it has no field of its own to read metadata from.
         const ArrowIPC::ArrowField * src_field = nullptr;
+        /// The name of the column in the file, the key of the GeoParquet metadata.
+        String name_in_file;
         const auto decoded_index = find_decoded(header_column.name);
         if (!decoded_index)
         {
@@ -1121,7 +1125,7 @@ Chunk ArrowIPC::buildChunk(
                 if (extractor_it == nested_extractors.end())
                 {
                     auto & src = decoded[*nested_index];
-                    ColumnWithTypeAndName nested_column(src.column, src.type, nested_table_name);
+                    ColumnWithTypeAndName nested_column(src.column, src.type, src.name);
 
                     auto block = std::make_shared<Block>(Block({std::move(nested_column)}));
                     auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
@@ -1129,7 +1133,7 @@ Chunk ArrowIPC::buildChunk(
                 }
                 /// The requested spelling, not the lower-cased one: the helper matches names
                 /// case-insensitively itself, and an exact element name outranks a folded match.
-                if (auto nested_column = extractor_it->second.second->extractColumn(header_column.name))
+                if (auto nested_column = extractor_it->second.second->extractColumn(header_column.name, &name_in_file))
                 {
                     column = *nested_column;
                     if (case_insensitive)
@@ -1149,13 +1153,12 @@ Chunk ArrowIPC::buildChunk(
             auto & src = decoded[*decoded_index];
             column = ColumnWithTypeAndName(src.column, src.type, src.name);
             src_field = src.field;
+            name_in_file = src.name;
         }
 
         /// GeoParquet: parse the WKB/WKT binary column into the geo type (declared in the schema-level
         /// "geo" metadata, or implied by a `Geometry` header type hint).
-        /// The metadata is keyed by the name in the file, which differs from the requested one with
-        /// case-insensitive matching.
-        auto geo_it = geo_columns.find(src_field ? column.name : header_column.name);
+        auto geo_it = geo_columns.find(name_in_file);
         /// A native (GeoArrow) encoding is nested lists of `struct<x, y>` with the same layout as
         /// the geo type, so it is converted to the geo type by a cast (and then to the requested
         /// type, e.g. `Geometry`, below).

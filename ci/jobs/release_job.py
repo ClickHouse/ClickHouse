@@ -24,6 +24,7 @@ from ci.praktika.result import Result
 from ci.praktika.secret import Secret
 from ci.praktika.utils import Shell, Utils
 from ci.jobs.scripts.buildx import (
+    APT_MIRROR_REGION,
     build_rotating_apt_mirrors,
     buildx_timeout,
     with_timeout,
@@ -445,6 +446,8 @@ def main():
             f" ./ci/tools/changelog.py -v --debug-helpers"
             f' --gh-user-or-token "$GH_TOKEN"'
             f" --jobs=5"
+            # An entry of an AI agent says who merged the pull request, which takes a token that can read the private membership of the organization. Whether the robot token can is not known here, and a release must not fail over a citation: without it these entries are written as before, and changelog.py logs an error.
+            f" --allow-missing-merged-by"
             f" --reuse-entries-from={changelog_on_master}"
             f" --output=./docs/changelogs/{release_info.release_tag}.md {release_info.release_tag}",
             f"git add ./docs/changelogs/{release_info.release_tag}.md",
@@ -631,7 +634,7 @@ def main():
                     log_files.append(build_log)
                     result = build_rotating_apt_mirrors(
                         f"{image}:{label_version}",
-                        "us-east-1",
+                        APT_MIRROR_REGION,
                         # A mirror that keeps trickling bytes is not bounded by apt's
                         # inactivity timeout, so bound each build to half of what is left,
                         # which keeps room for the build against the next mirror. The
