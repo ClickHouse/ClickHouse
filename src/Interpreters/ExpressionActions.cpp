@@ -1736,6 +1736,12 @@ ColumnPtr AdaptiveExpressionActions::executeFunction(
         if (action_states[action_index].is_short_circuit_function
             && action.node->function_base->isShortCircuit(short_circuit_settings, arguments.size()))
         {
+            /// The static schedule may have chosen another argument to be executed first (a cheap one in front of
+            /// a heavy one, see `processShortCircuitFunctions`), the same as `ColumnFunction::reduce` respects it.
+            /// Reducing the original first argument instead would execute the heavy one on all the rows.
+            if (action.short_circuit_eager_argument)
+                short_circuit_settings.arguments_with_disabled_lazy_execution = {*action.short_circuit_eager_argument};
+
             for (size_t i : short_circuit_settings.arguments_with_disabled_lazy_execution)
                 reduce_argument(i);
         }
