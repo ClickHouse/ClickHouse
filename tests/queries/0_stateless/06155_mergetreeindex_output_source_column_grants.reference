@@ -23,6 +23,11 @@ ACCESS_DENIED
 OK: alice@example.com
 OK: 1
 ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+OK: xy
+OK: 5
+ACCESS_DENIED
 -- the generated part and granule columns are not authorized by real columns with the same names
 OK: all
 OK: 3

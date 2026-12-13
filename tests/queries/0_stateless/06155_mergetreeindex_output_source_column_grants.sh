@@ -20,6 +20,10 @@ CREATE TABLE mt_key (k UInt64, email String) ENGINE = MergeTree ORDER BY lower(e
 INSERT INTO mt_key VALUES (1, 'Alice@Example.com');
 CREATE TABLE mt_key2 (k UInt64, email String) ENGINE = MergeTree ORDER BY (k, lower(email));
 INSERT INTO mt_key2 VALUES (1, 'x@y');
+CREATE TABLE mt_key3 (k UInt64, a String, b String, c String) ENGINE = MergeTree ORDER BY concat(a, b);
+INSERT INTO mt_key3 VALUES (1, 'x', 'y', 'z');
+CREATE TABLE mt_key_sub (k UInt64, t Tuple(a UInt64, b String)) ENGINE = MergeTree ORDER BY t.a;
+INSERT INTO mt_key_sub VALUES (1, (5, 'x'));
 CREATE TABLE mt_virt (k UInt64, part_name String, mark_number UInt64, rows_in_granule UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO mt_virt VALUES (1, 'P', 7, 9), (2, 'P', 7, 9), (3, 'P', 7, 9);
 CREATE USER $user;
@@ -29,6 +33,10 @@ GRANT SELECT(k) ON $CLICKHOUSE_DATABASE.mt_key TO $user2;
 GRANT SELECT(k) ON $CLICKHOUSE_DATABASE.mt_key2 TO $user;
 GRANT SELECT(k) ON $CLICKHOUSE_DATABASE.mt_virt TO $user;
 GRANT SELECT(part_name) ON $CLICKHOUSE_DATABASE.mt_virt TO $user2;
+GRANT SELECT(a) ON $CLICKHOUSE_DATABASE.mt_key3 TO $user2;
+GRANT SELECT(b) ON $CLICKHOUSE_DATABASE.mt_key3 TO $user;
+GRANT SELECT(\`t.a\`) ON $CLICKHOUSE_DATABASE.mt_key_sub TO $user;
+GRANT SELECT(k) ON $CLICKHOUSE_DATABASE.mt_key_sub TO $user2;
 "
 
 function run_as()
@@ -71,6 +79,12 @@ $CLICKHOUSE_CLIENT -q "GRANT SELECT(email) ON $CLICKHOUSE_DATABASE.mt_key TO $us
 run_as "$user" "SELECT DISTINCT \`lower(email)\` FROM mergeTreeIndex('$CLICKHOUSE_DATABASE', 'mt_key')"
 run_as "$user" "SELECT DISTINCT k FROM mergeTreeIndex('$CLICKHOUSE_DATABASE', 'mt_key2')"
 run_as "$user" "SELECT \`lower(email)\` FROM mergeTreeIndex('$CLICKHOUSE_DATABASE', 'mt_key2') FORMAT Null"
+run_as "$user2" "SELECT DISTINCT \`concat(a, b)\` FROM mergeTreeIndex('$CLICKHOUSE_DATABASE', 'mt_key3')"
+run_as "$user" "SELECT DISTINCT \`concat(a, b)\` FROM mergeTreeIndex('$CLICKHOUSE_DATABASE', 'mt_key3')"
+$CLICKHOUSE_CLIENT -q "GRANT SELECT(a) ON $CLICKHOUSE_DATABASE.mt_key3 TO $user"
+run_as "$user" "SELECT DISTINCT \`concat(a, b)\` FROM mergeTreeIndex('$CLICKHOUSE_DATABASE', 'mt_key3')"
+run_as "$user" "SELECT DISTINCT \`t.a\` FROM mergeTreeIndex('$CLICKHOUSE_DATABASE', 'mt_key_sub')"
+run_as "$user2" "SELECT DISTINCT \`t.a\` FROM mergeTreeIndex('$CLICKHOUSE_DATABASE', 'mt_key_sub')"
 
 echo "-- the generated part and granule columns are not authorized by real columns with the same names"
 run_as "$user" "SELECT DISTINCT splitByChar('_', part_name)[1] FROM mergeTreeIndex('$CLICKHOUSE_DATABASE', 'mt_virt')"
