@@ -352,7 +352,9 @@ Block NativeReader::read()
             index_column_it = index_block_it->columns.begin();
     }
 
-    if (rows && !header.empty())
+    /// A block without rows is brought to the header as well: otherwise it would go on with the columns written
+    /// in the data instead of the columns of the header. A block with neither rows nor columns marks the end of the data.
+    if (!header.empty() && (rows || columns))
     {
         /// Allow to skip columns. We will fill them with default values later.
         Block tmp_res;
