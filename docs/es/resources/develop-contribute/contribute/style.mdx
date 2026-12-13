@@ -744,9 +744,9 @@ auto func(const E<G> & e) // tipo de retorno auto (C++14)
 
 Pero, en igualdad de condiciones, se prefiere el código multiplataforma o portable.
 
-**2.** Lenguaje: C++20 (consulte la lista de [funcionalidades disponibles de C++20](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B20_features)).
+**2.** Lenguaje: C++23 (consulte la lista de [características disponibles de C++23](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B23_features)).
 
-**3.** Compilador: `clang`. En el momento de redactar esto (marzo de 2025), el código se compila con clang versión &gt;= 19.
+**3.** Compilador: `clang`, versión &gt;= 22 (exigida por `CLANG_MINIMUM_VERSION` en `cmake/tools.cmake`). Las compilaciones de CI usan clang 23.
 
 Se utiliza la biblioteca estándar (`libc++`).
 
@@ -792,7 +792,7 @@ Si tu código en la rama `master` aún no compila, exclúyelo de la compilación
 
 ## Bibliotecas {#libraries}
 
-**1.** Se usa la biblioteca estándar de C++20 (se permiten extensiones experimentales), así como los frameworks `boost` y `Poco`.
+**1.** Se usa la biblioteca estándar de C++23 (se permiten extensiones experimentales), así como los frameworks `boost` y `Poco`.
 
 **2.** No se permite usar bibliotecas de paquetes del sistema operativo. Tampoco se permite usar bibliotecas preinstaladas. Todas las bibliotecas deben incluirse como código fuente en el directorio `contrib` y compilarse con ClickHouse. Consulta [Directrices para añadir nuevas bibliotecas de terceros](/es/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries) para más detalles.
 
