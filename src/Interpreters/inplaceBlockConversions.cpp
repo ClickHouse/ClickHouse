@@ -783,9 +783,7 @@ void fillMissingColumns(
     }
 }
 
-/// Whether `ast` calls a function whose result its arguments do not determine. A function that is not known here, such
-/// as a user-defined one, is taken as one, and a subquery and an `IN` with a set read from a table as well.
-static bool callsNonDeterministicFunction(const IAST & ast, const ContextPtr & context)
+bool callsNonDeterministicFunction(const IAST & ast, const ContextPtr & context)
 {
     if (ast.as<ASTSubquery>())
         return true;
