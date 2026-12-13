@@ -31,6 +31,7 @@ class QueryNode;
 class JoinNode;
 class ColumnNode;
 class FunctionNode;
+class MatcherNode;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
