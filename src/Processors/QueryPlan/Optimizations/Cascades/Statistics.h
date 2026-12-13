@@ -119,9 +119,9 @@ std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node);
 /// tiny stand-in tables whose physical selection says nothing about the pretended size.
 void fillPhysicalReadBytes(ExpressionStatistics & statistics, Float64 physical_selected_rows);
 
-/// Sets `physical_filter_read_bytes` from the widths of the columns that the read needs and does not output.
-/// Call it after the column widths of the read are in `statistics`.
-void fillPhysicalFilterReadBytes(ExpressionStatistics & statistics, const ReadFromMergeTree & read_step, Float64 physical_selected_rows);
+/// The same for a `MergeTree` read, and it also sets `physical_filter_read_bytes` from the widths of the columns
+/// that the read needs and does not output. `statistics` must be those of the read itself.
+void fillMergeTreeReadBytes(ExpressionStatistics & statistics, const ReadFromMergeTree & read_step, Float64 physical_selected_rows);
 
 
 }

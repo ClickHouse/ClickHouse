@@ -34,8 +34,28 @@ SELECT 'weight 1: the bytes of the filter column count';
 SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 1}';
 EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%';
 
+-- The same choice for a table with column statistics. The read then gets its statistics when the plan goes into
+-- the memo, not from the derivation that the cases above use.
+SET use_statistics = 1;
+SET materialize_statistics_on_insert = 1;
+
+DROP TABLE IF EXISTS t_cost_filter_column_stats;
+CREATE TABLE t_cost_filter_column_stats (k UInt64, s String) ENGINE = MergeTree ORDER BY k
+    SETTINGS auto_statistics_types = 'basic, uniq_v2', index_granularity = 8192, index_granularity_bytes = '10Mi',
+             min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_cost_filter_column_stats SELECT number, repeat('a', 1000) FROM numbers(20000);
+
+SELECT 'column statistics, weight 0';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 0}';
+EXPLAIN SELECT count() FROM t_cost_filter_column_stats WHERE s LIKE '%b%';
+
+SELECT 'column statistics, weight 1';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "filter_column_read_weight": 1}';
+EXPLAIN SELECT count() FROM t_cost_filter_column_stats WHERE s LIKE '%b%';
+
 SELECT 'a negative value is not accepted';
 SET param__internal_cascades_cost_config = '{"filter_column_read_weight": -1}';
 EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%'; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE t_cost_filter_column;
+DROP TABLE t_cost_filter_column_stats;

@@ -305,8 +305,10 @@ void fillPhysicalReadBytes(ExpressionStatistics & statistics, Float64 physical_s
     statistics.physical_read_bytes = physical_rows * statistics.estimated_bytes_per_row;
 }
 
-void fillPhysicalFilterReadBytes(ExpressionStatistics & statistics, const ReadFromMergeTree & read_step, Float64 physical_selected_rows)
+void fillMergeTreeReadBytes(ExpressionStatistics & statistics, const ReadFromMergeTree & read_step, Float64 physical_selected_rows)
 {
+    fillPhysicalReadBytes(statistics, physical_selected_rows);
+
     const auto & header = *read_step.getOutputHeader();
     Float64 filter_row_width = 0;
     for (const auto & column_name : read_step.getAllColumnNames())
@@ -500,8 +502,12 @@ std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node)
 
             auto analyzed_result = read_step->getAnalyzedResult();
             analyzed_result = analyzed_result ? analyzed_result : read_step->selectRangesToRead();
-            fillPhysicalReadBytes(*stats,
-                analyzed_result ? Float64(analyzed_result->selected_rows) : 0);
+            const Float64 physical_selected_rows = analyzed_result ? Float64(analyzed_result->selected_rows) : 0;
+            /// The statistics of a filter over the read have the columns of the filter, not those of the read.
+            if (filter_step)
+                fillPhysicalReadBytes(*stats, physical_selected_rows);
+            else
+                fillMergeTreeReadBytes(*stats, *read_step, physical_selected_rows);
         }
     }
 
