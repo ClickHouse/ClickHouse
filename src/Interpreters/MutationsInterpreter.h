@@ -99,7 +99,10 @@ void checkNoRowPolicyForSetOperands(
 /// that the policies hide, and find out about them.
 
 /// Rejects a mutation of a table whose rows are restricted for the user.
-void checkNoRowPolicyForMutatedTable(const String & database, const String & table, const ContextPtr & context);
+/// `hosts_run_without_user` is for the initiator of an `ON CLUSTER` query whose hosts do not run it as the initiating user:
+/// then nobody but the initiator checks the row policies, and a table that the initiator does not have cannot be checked.
+void checkNoRowPolicyForMutatedTable(
+    const String & database, const String & table, const ContextPtr & context, bool hosts_run_without_user = false);
 
 /// Rejects a mutation with a subquery that reads, directly or through a view, a table function, a `Merge` table
 /// and so on, a table whose rows are restricted for the user.

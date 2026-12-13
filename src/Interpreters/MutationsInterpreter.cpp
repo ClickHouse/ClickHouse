@@ -180,15 +180,34 @@ void checkNoRowPolicyForSetOperands(
     check(ast, check);
 }
 
-void checkNoRowPolicyForMutatedTable(const String & database, const String & table, const ContextPtr & context)
+void checkNoRowPolicyForMutatedTable(const String & database, const String & table, const ContextPtr & context, bool hosts_run_without_user)
 {
     /// The table may be absent here: with `ON CLUSTER` it is not required on the initiator.
     RowPolicyFilterPtr filter;
     if (auto storage = DatabaseCatalog::instance().tryGetTable(StorageID(database, table), context))
+    {
         filter = getEffectiveRowPolicyFilter(*storage, context);
-    else if (auto filter_by_name = context->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
-        filter_by_name && !filter_by_name->isAlwaysTrue())
-        filter = filter_by_name;
+    }
+    else
+    {
+        /// Which tables a table reads (an `Alias`, a `Merge` table), and so which row policies apply to its rows, is known
+        /// only where the table is. If a row policy restricts some rows for the user, and the hosts are not going
+        /// to check it as the user, nobody can tell that the mutation does not reach such rows.
+        if (hosts_run_without_user && context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
+            throw Exception(
+                ErrorCodes::UNKNOWN_TABLE,
+                "Table {}.{} does not exist on the initiator. The other hosts do not run the query as the initiating user. "
+                "So the initiator must check whether a row policy restricts for the user the rows of the table that "
+                "the mutation works with, and it cannot do it for a table that it does not have. Run the query on a host "
+                "that has this table. Alternatively, let every host check the table as the initiating user. For that, "
+                "enable the server setting distributed_ddl_use_initial_user_and_roles on every host, and set "
+                "distributed_ddl_entry_format_version to at least {}",
+                backQuoteIfNeed(database), backQuoteIfNeed(table), DDLLogEntry::INITIATOR_USER_VERSION);
+
+        if (auto filter_by_name = context->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
+            filter_by_name && !filter_by_name->isAlwaysTrue())
+            filter = filter_by_name;
+    }
 
     if (filter)
         throw Exception(
@@ -248,6 +267,15 @@ void checkNoRowPolicyForValidatedMutation(const MutationCommands & commands, con
             if (!hasSubquery(*expression))
                 continue;
 
+            /// The mutation computes `if(condition, expression, column)`, and for a constant condition the analysis
+            /// forgives the branch that is not taken whatever cannot be analyzed in it: the expression of
+            /// `UPDATE x = now(exists((SELECT 1))) WHERE NULL` is never computed, and the validation has accepted it.
+            /// So analyze the expression in the same place, and ask nothing of its type: only the subqueries
+            /// that the analysis executes are of interest here.
+            expression = makeASTFunction("ignore", std::move(expression));
+            if (alter->predicate)
+                expression = makeASTFunction("if", alter->predicate->clone(), std::move(expression), make_intrusive<ASTLiteral>(Field(static_cast<UInt8>(0))));
+
             normalizeSetOperations(expression, context);
 
             auto select = make_intrusive<ASTSelectQuery>();
@@ -284,7 +312,8 @@ void checkNoRowPolicyForMutationOnCluster(
     const ContextPtr & context,
     bool check_subqueries)
 {
-    checkNoRowPolicyForMutatedTable(database, table, context);
+    /// `check_subqueries` means that the hosts do not run the query as this user.
+    checkNoRowPolicyForMutatedTable(database, table, context, /*hosts_run_without_user=*/ check_subqueries);
 
     /// No row policy restricts the user, so there are no rows that the mutation could reach around a policy.
     if (!check_subqueries || !context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))

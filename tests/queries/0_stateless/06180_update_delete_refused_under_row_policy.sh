@@ -97,6 +97,9 @@ update_as_restricted "'from a function'" "(SELECT number FROM numbers(2) WHERE n
 update_as_restricted "'from an expression'" "(WITH restricted AS (SELECT 1 AS id) SELECT id FROM restricted)"
 # A view that is read as its definer is read this way by the mutation as well.
 update_as_restricted "(SELECT 'from a view of a definer with ' || count() || ' rows' FROM restricted_view_of_definer)" "(SELECT 1)"
+# An assignment under a constant condition is not computed, and the mutation is accepted whatever is written in it.
+# The check does not ask more of it.
+run_as "${restricted_user}" "ALTER TABLE plain UPDATE value = toString(now(exists((SELECT 1)))) WHERE NULL"
 run_as "${restricted_user}" "ALTER TABLE plain DELETE WHERE id = 2"
 run_as "${restricted_user}" "DELETE FROM plain WHERE id = 3"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM plain ORDER BY id"
