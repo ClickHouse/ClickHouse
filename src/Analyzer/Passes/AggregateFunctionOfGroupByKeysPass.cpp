@@ -5,6 +5,7 @@
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
@@ -12,6 +13,8 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Functions/IFunctionAdaptors.h>
+
+#include <algorithm>
 
 
 namespace DB
@@ -85,6 +88,15 @@ public:
         else if (query_node->isGroupByWithTotals() || query_node->isGroupByWithCube() || query_node->isGroupByWithRollup())
         {
             /// Keep aggregator if group by is with totals/cube/rollup.
+            group_by_keys_stack.push_back({});
+        }
+        else if (std::ranges::any_of(query_node->getOrderBy().getNodes(), [](const QueryTreeNodePtr & sort_node)
+        {
+            return sort_node->as<SortNode &>().withFill();
+        }))
+        {
+            /// `WITH FILL` gives aggregates their default values in synthesized rows.
+            /// Replacing an aggregate with a fill key would give it the generated key value.
             group_by_keys_stack.push_back({});
         }
         else if (query_node->isGroupByWithGroupingSets() && getSettings()[Setting::group_by_use_nulls])
