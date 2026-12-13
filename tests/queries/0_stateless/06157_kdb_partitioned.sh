@@ -40,10 +40,6 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     INSERT INTO FUNCTION kdb('$DIR/db', 'trade') VALUES ('2024-01-05', 'TSLA', 252, 800);
     SELECT date, arraySort(groupArray(sym)), sum(size) FROM trade GROUP BY date ORDER BY date;
     SELECT * FROM trade WHERE date = '2024-01-02' ORDER BY size SETTINGS max_threads = 1;
-
-    SELECT '--- A table of one partition';
-    DESCRIBE kdb('$DIR/db/2024.01.02/trade') SETTINGS describe_compact_output = 1 FORMAT TSV;
-    SELECT * FROM kdb('$DIR/db/2024.01.02/trade') ORDER BY size;
 "
 
 echo "--- The partitions that a query does not need are not read"

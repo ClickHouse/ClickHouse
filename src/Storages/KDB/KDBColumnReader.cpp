@@ -27,6 +27,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int FILE_DOESNT_EXIST;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -39,8 +40,6 @@ namespace KDB
 namespace
 {
 
-/// To tell what the lists of a column are made of, the rows are looked at until one of them tells it: a column whose
-/// first rows are empty lists still has a kind, and the rows after them have to be read with it.
 /// A list at this depth has lists inside, so the rows are deeper than `max_kind_depth`.
 constexpr size_t max_depth_to_infer_kind = max_kind_depth - 1;
 
@@ -126,9 +125,10 @@ std::optional<ColumnKind> inferRowKind(const Object & object, size_t depth, bool
     if (depth >= max_depth_to_infer_kind)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are nested too deep", path);
 
-    for (size_t i = 0; i < object.items.size(); ++i)
+    /// Any item can be the one that tells: the items before it can be empty lists.
+    for (const auto & item : object.items)
     {
-        if (auto kind = inferRowKind(object.items[i], depth + 1, accept_empty, path))
+        if (auto kind = inferRowKind(item, depth + 1, accept_empty, path))
         {
             ++kind->depth;
             return kind;
@@ -206,6 +206,11 @@ SymbolDomainPtr SymbolDomainCache::get(const String & path)
     auto it = domains.find(path);
     if (it != domains.end())
         return it->second;
+    if (!fs::exists(pathFromString(path)))
+        throw Exception(ErrorCodes::FILE_DOESNT_EXIST,
+            "A column of the kdb+ table has symbols of the list {}, and there is no such file. The lists of symbols are files "
+            "in the directory of the database. For a table in a partition of a partitioned database, "
+            "specify the directory of the database and the name of the table", path);
     auto domain = std::make_shared<SymbolDomain>(path);
     domains.emplace(path, domain);
     return domain;
@@ -293,9 +298,11 @@ std::optional<ColumnKind> inferKind(const Object & object, const String & path)
     if (object.type != TypeCode::List)
         return ColumnKind{getTypeOfValues(object), 0};
 
+    /// The first row that is not empty tells the kind, wherever it is: the rows before it can be empty lists,
+    /// and they are read as the empty lists of that kind.
     for (bool accept_empty : {false, true})
-        for (size_t i = 0; i < object.items.size(); ++i)
-            if (auto kind = inferRowKind(object.items[i], 0, accept_empty, path))
+        for (const auto & item : object.items)
+            if (auto kind = inferRowKind(item, 0, accept_empty, path))
                 return kind;
     return {};
 }
@@ -379,6 +386,8 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
             if (fs::exists(pathFromString(path + "##")))
                 arena_symbols.emplace(path + "##");
 
+            /// The first row that is not empty tells the kind, wherever it is: the rows before it can be empty lists,
+            /// and they are read as the empty lists of that kind. Only a column of empty lists is looked through to its end.
             std::optional<ColumnKind> inferred;
             for (bool accept_empty : {false, true})
             {
@@ -646,6 +655,7 @@ std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth
     if (depth >= max_depth_to_infer_kind)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are nested too deep", path);
 
+    /// Any item can be the one that tells: the items before it can be empty lists.
     PODArray<UInt64> slots(object.count);
     companion->read(object.data_offset, reinterpret_cast<char *>(slots.data()), object.count * 8);
     for (size_t i = 0; i < object.count; ++i)

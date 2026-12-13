@@ -20,13 +20,6 @@ size	Nullable(Int64)
 2024-01-02	AAPL	185.5	100
 2024-01-02	MSFT	371	300
 2024-01-02	TSLA	250	600
---- A table of one partition
-sym	LowCardinality(String)
-price	Float64
-size	Nullable(Int64)
-AAPL	185.5	100
-MSFT	371	300
-TSLA	250	600
 --- The partitions that a query does not need are not read
 4	1057.5
 6	1449.5

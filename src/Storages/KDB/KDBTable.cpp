@@ -99,25 +99,6 @@ Int64 getPartitionValueOfKDB(PartitionKind kind, Int64 value)
     }
 }
 
-/// A directory with the name of a partition is a partition only if it has nothing but the directories of tables.
-/// A database has the files with the lists of symbols, so a database with the name `2024` is not taken for a partition
-/// of the directory that has it.
-bool isPartitionDirectory(const fs::path & directory)
-{
-    PartitionKind kind = PartitionKind::Int;
-    Int64 value = 0;
-    if (!tryParsePartitionName(pathToString(directory.filename()), kind, value))
-        return false;
-
-    std::error_code ec;
-    if (!fs::is_directory(directory, ec))
-        return true;
-    for (const auto & entry : fs::directory_iterator(directory))
-        if (!entry.is_directory(ec))
-            return false;
-    return true;
-}
-
 struct TableOfObject
 {
     const Object * names = nullptr;
@@ -173,11 +154,11 @@ TableLocation locateTable(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The path {} does not end with the name of a kdb+ table", path_string);
 
         res.path = path_string;
-        fs::path parent = path.parent_path();
-        /// A table in a partition of a database: the lists of symbols are in the directory of the database.
-        if (isPartitionDirectory(parent))
-            parent = parent.parent_path();
-        res.root = pathToString(parent);
+        /// The directory where the table is is the directory of its database, as it is for the table that is told by the directory
+        /// and the name: the lists of symbols are there. Nothing tells a database in a directory with the name of a partition
+        /// from a partition: not the name, and not what the directory has (a database without symbols yet has nothing
+        /// but the directories of its tables, and the lists of a segmented database are not next to its partitions).
+        res.root = pathToString(path.parent_path());
         policy.check(res.root);
 
         auto status = fs::status(path, ec);

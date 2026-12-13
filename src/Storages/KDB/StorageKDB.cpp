@@ -756,12 +756,13 @@ The files do not belong to the table of ClickHouse: `DROP TABLE` does not remove
 | `KDB('/db', 'trade')` | `/db/trade` is such a directory. | The same table. |
 | `KDB('/db', 'trade')` | `/db` has the directories `2024.01.02/trade`, `2024.01.03/trade`, ... | A table of a partitioned database. |
 | `KDB('/db', 'trade')` | `/db` has the file `par.txt`. | A table of a segmented database. |
-| `KDB('/db/2024.01.02/trade')` | A directory of a table inside of a partition. | The rows of one partition, without the column of the partition. |
 | `KDB('/db/trades')` | `/db/trades` is a file. | A table, or a keyed table, that is serialized into a file. Such a table can only be read, and it is loaded into memory as a whole. |
 
 A table that does not exist yet is created by the first `INSERT`, in a directory that does not exist or is empty. A directory that has files and does not have the file `.d` is not a table, and nothing is written there: the `INSERT` fails.
 
-The columns of symbols of kdb+ tables are enumerations over a list of symbols, usually the file `sym` in the directory of the database. ClickHouse looks for the file with the name of the list in the directory that is `path` if `table` is specified, in the parent directory of the table otherwise, and in the directory of the database if the table is inside of a partition. New symbols are appended to the file, as kdb+ does it. A table with a column of symbols cannot have the name of the list (`sym`): the list is the file with this name in the directory of the database, where the tables are looked for by their names.
+The columns of symbols of kdb+ tables are enumerations over a list of symbols, usually the file `sym` in the directory of the database. ClickHouse looks for the file with the name of the list in the directory that is `path` if `table` is specified, and in the parent directory of the table otherwise: `KDB('/db/trade')` and `KDB('/db', 'trade')` are the same table with the same lists of symbols. New symbols are appended to the file, as kdb+ does it. A table with a column of symbols cannot have the name of the list (`sym`): the list is the file with this name in the directory of the database, where the tables are looked for by their names.
+
+The directory of a table inside of a partition (`/db/2024.01.02/trade`) is not a table by itself: its lists of symbols are in the directory of the database, not in the directory of the partition, and nothing tells if a directory is a partition or a database. Read a partition as a table of the database, `KDB('/db', 'trade')`, with a condition on the column of the partitions. If a column has symbols of a list that is not found, a query that reads the column fails, and so does an `INSERT` into a table that has rows: a new list is created only for the columns that have no rows yet.
 
 ### Partitioned databases {#partitioned-databases}
 
@@ -787,7 +788,7 @@ CREATE TABLE trade (date Date32, sym LowCardinality(String), price Float64, size
 ENGINE = KDB('/db', 'trade') PARTITION BY date;
 ```
 
-A `CREATE TABLE` query with `PARTITION BY` is refused if it does not specify the name of the table, or if the table does not have the column of the partitions among the columns that it stores: nothing could be inserted into such a table.
+A `CREATE TABLE` query with `PARTITION BY` is refused if it does not specify the name of the table, or if the table does not have the column of the partitions among the columns that it stores: nothing could be inserted into such a table. If the table does not exist on disk yet, it is also refused if the type of the column of the partitions is not one that an `INSERT` takes (see below), or if the table stores no other column. A table over the files that exist can be for reading, so it can declare the column of the partitions with another type, or only this column.
 
 An `INSERT` creates the directories of the new partitions and appends rows to the tables in the partitions that exist. The partitions by year are from 0 to 9999, and the partitions by number are from 0 to 2147483647.
 
@@ -830,9 +831,9 @@ A new partition is created in the segment with the number that is the remainder 
 | A list of values of another type      | `Array(T)`; a symbol in a list is a `String` |
 | A list of lists                       | `Array(Array(T))`, `Array(String)`          |
 
-A column whose rows are lists has to have lists of one type in all rows. A column with rows of different types, with dictionaries or with tables in its rows cannot be read, but it does not prevent from reading the other columns of the table. Create a `KDB` table with the columns listed in the `CREATE TABLE` query: without that column, or with it, and do not select it then. The columns of a table with dictionaries or tables in the rows of a column are not found automatically, so the `kdb` table function does not read such table.
+A column whose rows are lists has to have lists of one type in all rows. The first list that is not empty tells the type, wherever it is in the column. A column with rows of different types, with dictionaries or with tables in its rows cannot be read, but it does not prevent from reading the other columns of the table. Create a `KDB` table with the columns listed in the `CREATE TABLE` query: without that column, or with it, and do not select it then. The columns of a table with dictionaries or tables in the rows of a column are not found automatically, so the `kdb` table function does not read such table.
 
-If all lists of a column are empty, or the table has no rows, nothing tells what the lists are made of. Such a column is a column of strings, unless the column is told to be an array: in the list of the columns of a `CREATE TABLE` query, or by the type of the column that an `INSERT` into the `kdb` table function inserts.
+If all lists of a column are empty, or the table has no rows, nothing tells what the lists are made of. In a partitioned table it is the latest partition that tells the columns, so it is enough that all lists of the column are empty there: if the earlier partitions have lists with values, list the columns in a `CREATE TABLE` query. Such a column is a column of strings, unless the column is told to be an array: in the list of the columns of a `CREATE TABLE` query, or by the type of the column that an `INSERT` into the `kdb` table function inserts.
 
 ### Nulls and infinities {#nulls-and-infinities}
 

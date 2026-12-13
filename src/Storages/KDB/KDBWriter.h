@@ -107,7 +107,9 @@ private:
     void appendAnyMapColumn(ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column);
 
     /// Fills `data` with the indices of the symbols of the rows, of `index_size` bytes each.
-    void serializeEnum(const ColumnWithTypeAndName & column, const String & domain_name, size_t index_size, PODArray<char> & data);
+    /// `domain_is_in_use` tells that the table has rows with the symbols of the list, so the list has to be there.
+    void serializeEnum(
+        const ColumnWithTypeAndName & column, const String & domain_name, size_t index_size, bool domain_is_in_use, PODArray<char> & data);
 
     /// What a column that a new directory gets is written as.
     ColumnKind getKindForNewColumn(const ColumnWithTypeAndName & column);

@@ -42,6 +42,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_OPEN_FILE;
+    extern const int FILE_DOESNT_EXIST;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -936,7 +937,7 @@ std::unique_ptr<ColumnFiles> TableWriter::createColumn(
             check_old_format_is_not_compressed();
 
         PODArray<char> data;
-        serializeEnum(column, domain, index_size, data);
+        serializeEnum(column, domain, index_size, like_enum && like->rows, data);
         auto & file = files->files.emplace_back(std::make_unique<FileWriter>(column_path, compression, replace));
         String file_header = index_size == 8 ? makeEnumFileHeader(domain, rows) : makeOldEnumFileHeader(domain, rows);
         file->append(file_header.data(), file_header.size());
@@ -1014,11 +1015,21 @@ void TableWriter::appendValuesColumn(
     file->append(data);
 }
 
-void TableWriter::serializeEnum(const ColumnWithTypeAndName & column, const String & domain_name, size_t index_size, PODArray<char> & data)
+void TableWriter::serializeEnum(
+    const ColumnWithTypeAndName & column, const String & domain_name, size_t index_size, bool domain_is_in_use, PODArray<char> & data)
 {
     /// The name of the file is taken from the header of a file, so it cannot be trusted.
     if (!isSafeFileName(domain_name))
         throw Exception(ErrorCodes::INCORRECT_DATA, "A column of a kdb+ table refers to a list of symbols with an incorrect name");
+
+    /// The rows that the table has are the numbers of their symbols in the list. A new list in place of the one
+    /// that is not found would give these numbers to other symbols.
+    String domain_path = pathToString(pathFromString(location.root) / domain_name);
+    if (domain_is_in_use && !fs::exists(pathFromString(domain_path)))
+        throw Exception(ErrorCodes::FILE_DOESNT_EXIST,
+            "The column {} of the kdb+ table {} has symbols of the list {}, and there is no such file. The lists of symbols are files "
+            "in the directory of the database. For a table in a partition of a partitioned database, "
+            "specify the directory of the database and the name of the table", column.name, location.path, domain_path);
 
     /// The list of symbols is a file in the directory of the database, where a table is a file or a directory with its name,
     /// or such a directory in the partitions: a table with the name of the list could not be found after the list is created.
@@ -1055,7 +1066,7 @@ void TableWriter::serializeEnum(const ColumnWithTypeAndName & column, const Stri
     }
 
     PODArray<UInt64> positions;
-    getSymbolsFileWriter(pathToString(pathFromString(location.root) / domain_name)).enumerate(names, positions);
+    getSymbolsFileWriter(domain_path).enumerate(names, positions);
 
     data.resize(rows * index_size);
     for (size_t i = 0; i < rows; ++i)
@@ -1081,7 +1092,7 @@ void TableWriter::appendEnumColumn(
     ColumnFiles & files, const String & column_path, const ColumnFileInfo & info, const ColumnWithTypeAndName & column)
 {
     PODArray<char> data;
-    serializeEnum(column, info.enum_domain, info.item_size, data);
+    serializeEnum(column, info.enum_domain, info.item_size, info.rows != 0, data);
 
     auto & file = files.files.emplace_back(std::make_unique<FileWriter>(column_path));
     prepareHeaderForAppend(*file, info, info.rows + column.column->size());

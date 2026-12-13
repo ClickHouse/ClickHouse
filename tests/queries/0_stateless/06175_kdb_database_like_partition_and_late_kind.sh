@@ -20,13 +20,6 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT sym FROM kdb('$DIR/2024', 't');
 "
 
-echo "--- A table of a partitioned database by the path of its partition"
-$CLICKHOUSE_CLIENT --enable_kdb 1 -q "
-    INSERT INTO FUNCTION kdb('$DIR/db', 'p') PARTITION BY date
-    SELECT toDate32('2024-01-01') AS date, CAST('b', 'LowCardinality(String)') AS sym;
-    SELECT sym FROM kdb('$DIR/db/2024.01.01/p');
-"
-
 echo "--- Empty lists in the first rows"
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     INSERT INTO FUNCTION kdb('$DIR/lists', 't')
