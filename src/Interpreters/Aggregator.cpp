@@ -2253,7 +2253,8 @@ bool compiledFunctionsAreFasterThanLookupTables8(size_t num_compiled_functions, 
     static constexpr size_t vector_size = 64;
     static constexpr size_t piece = 256;
     static constexpr size_t step = 4096;
-    using Vector = UInt8 __attribute__((vector_size(vector_size)));
+    using Vector = UInt8 __attribute__((ext_vector_type(vector_size)));
+    using Lanes = bool __attribute__((ext_vector_type(vector_size)));
 
     size_t num_sampled_rows = 0;
     size_t num_changes = 0;
@@ -2265,8 +2266,9 @@ bool compiledFunctionsAreFasterThanLookupTables8(size_t num_compiled_functions, 
             Vector previous;
             memcpy(&current, key + i, vector_size);
             memcpy(&previous, key + i - 1, vector_size);
-            /// A comparison gives -1 in the bytes where it holds.
-            num_changes += __builtin_reduce_add(static_cast<Vector>(current != previous) & 1);
+            /// Converting to `bool` lanes is `!= 0`; a comparison of the vectors would depend on `-faltivec-src-compat` on PowerPC.
+            const Lanes differs = __builtin_convertvector(current ^ previous, Lanes);
+            num_changes += __builtin_reduce_add(__builtin_convertvector(differs, Vector));
         }
         num_sampled_rows += piece;
     }
