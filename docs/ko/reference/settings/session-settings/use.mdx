@@ -11,6 +11,7 @@ doc_type: 'reference'
 import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/ExperimentalBadge.jsx";
+import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
 
 이러한 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며, [소스 코드](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)에서 자동 생성됩니다.
 
@@ -21,6 +22,16 @@ import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/Exp
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "1"},{"label": "`GROUP BY`의 2단계 변환 시 `group_by_two_level_threshold_bytes`를 전용 메모리 트래커로 측정한 집계 상태(aggregation state)의 메모리와만 비교합니다(https:\/\/github.com\/ClickHouse\/ClickHouse\/pull\/107490). 26.7 이전에는 전체 쿼리의 메모리 사용량(memory usage) 증가분을 기준으로 삼았습니다."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "`GROUP BY`의 2단계 변환에서 집계 메모리를 측정하는 방식을 선택하는 새로운 설정입니다. 이 설정이 제어하는 변경 사항은 26.7에 반영되었으며, 이로 인한 메모리 회귀 오류는 26.9에서 수정되었습니다."}]}]} />
 
 `group_by_two_level_threshold_bytes`와 비교할 집계 상태의 크기를 집계 전용 메모리 트래커로 측정합니다. 비활성화하면 집계가 생성된 이후 전체 쿼리의 메모리 사용량 증가분으로 크기를 측정하므로, 상태가 작은 집계도 2단계로 변환될 수 있습니다.
+
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "새로운 설정"}]}]} />
+
+이 설정이 활성화되면 AI 함수는 동일한 사용자가 보낸 동일한 요청에 대해 서버가 현재 쿼리나 이전 쿼리에서 이미 받은 응답이 있으면, provider에 요청을 다시 보내지 않고 해당 응답을 재사용합니다. `temperature`가 0이 아닌 요청은 항상 전송됩니다. 캐시 크기는 서버 설정 [`ai_call_result_cache_size`](/ko/reference/settings/server-settings/settings)로 지정합니다.
 
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
@@ -46,11 +57,11 @@ materialized view 쿼리를 async 방식으로, 필요에 따라 멀티스레드
 
 ## use_columns_cache {#use_columns_cache}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "MergeTree 테이블에서 컬럼 캐시를 활성화하는 새 실험적 설정이며, 기본적으로 비활성화되어 있습니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "컬럼 캐시가 베타로 전환되었습니다."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "MergeTree 테이블에서 컬럼 캐시를 활성화하는 새 실험적 설정이며, 기본적으로 비활성화되어 있습니다."}]}]} />
 
 컬럼 캐시 사용 여부를 지정합니다. 0 또는 1을 사용할 수 있으며, 기본값은 0(비활성화)입니다.
 컬럼 캐시는 `MergeTree` 테이블에서 역직렬화된 컬럼을 저장하므로, 자주 사용되는 데이터를 반복해서 압축 해제하고 역직렬화하는 작업이 사라집니다. 따라서 동일한 데이터에 반복적으로 실행되는 쿼리의 지연 시간을 크게 줄일 수 있습니다. 캐시는 테이블 UUID, 데이터 파트 이름, 컬럼명, 그리고 약 65536개 행으로 구성된 연속 그래뉼의 스트라이프(stripe)를 키로 사용합니다.

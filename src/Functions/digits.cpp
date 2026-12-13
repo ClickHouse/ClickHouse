@@ -144,7 +144,7 @@ public:
              "Int8/Int16/Int32/Int64/UInt8/UInt16/UInt32/UInt64"}};
         validateFunctionArguments(*this, args_without_nullable, mandatory_args, optional_args);
 
-        DataTypePtr result = std::make_shared<DataTypeUInt64>();
+        DataTypePtr result = make_intrusive<DataTypeUInt64>();
         if (has_nullable)
             return makeNullable(result);
         return result;
@@ -154,7 +154,7 @@ public:
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         if (arguments[0].column->onlyNull())
-            return makeNullable(std::make_shared<DataTypeUInt64>())->createColumnConstWithDefaultValue(input_rows_count);
+            return makeNullable(make_intrusive<DataTypeUInt64>())->createColumnConstWithDefaultValue(input_rows_count);
 
         auto combined_null_map = ColumnUInt8::create(input_rows_count, static_cast<UInt8>(0));
         auto & null_map_data = combined_null_map->getData();
