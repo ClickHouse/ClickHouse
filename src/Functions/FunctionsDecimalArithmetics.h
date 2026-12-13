@@ -27,16 +27,8 @@ namespace ErrorCodes
 
 struct DecimalOpHelpers
 {
-    /* These functions perform main arithmetic logic.
-     * The integer type `Wide` is the native type of the result: `Int256`, or `Int512` when an argument is `Decimal512`.
-     * As soon as intermediate results may not fit Decimal256 (e.g. 1e36, scale 10),
-     * we may not operate with Decimals. Later on this big number may be shrunk (e.g. result scale is 0 in the case above).
-     * That's why we need to store intermediate results in a flexible extendable storage (here we use std::vector)
-     * Here we operate on numbers using simple digit arithmetic.
-     * This is the reason these functions are slower than traditional ones.
-     *
-     * Here and below we use UInt8 for storing digits (0-9 range with maximum carry of 9 will definitely fit this)
-     */
+    /// `multiplyDecimal` stores the intermediate product as decimal digits.
+    /// The product can exceed the result precision before rescaling.
     static VectorWithMemoryTracking<UInt8> multiply(const VectorWithMemoryTracking<UInt8> & num1, const VectorWithMemoryTracking<UInt8> & num2)
     {
         const auto len1 = static_cast<UInt16>(num1.size());
@@ -113,91 +105,6 @@ struct DecimalOpHelpers
         return result;
     }
 
-    /// The digits of the quotient of `number` and `divisor`, without leading zeros. The divisor is not zero,
-    /// and it is the absolute value of a signed number of the type `Wide` (see `magnitude`).
-    /// It is long division, a digit of the number at a time: the remainder is multiplied by ten, the next digit is added,
-    /// and the result is divided by the divisor. The remainder is below the divisor, so nothing overflows as long as
-    /// ten times the divisor fits into `Wide`, and this is the usual and the fast way. A larger divisor, one of almost
-    /// the maximum number of digits, takes the way without the multiplication (`divideByLargeDivisor`):
-    /// it used to overflow and to give a wrong quotient.
-    template <typename Wide>
-    static VectorWithMemoryTracking<UInt8> divide(const VectorWithMemoryTracking<UInt8> & number, const make_unsigned_t<Wide> & unsigned_divisor)
-    {
-        using Unsigned = make_unsigned_t<Wide>;
-        static const Unsigned max_divisor_to_multiply = static_cast<Unsigned>(std::numeric_limits<Wide>::max() / 10);
-        if (unsigned_divisor > max_divisor_to_multiply)
-            return divideByLargeDivisor<Unsigned>(number, unsigned_divisor);
-
-        /// The division of the signed type is the fast one: see `digitsOfMagnitude`.
-        const Wide divisor = static_cast<Wide>(unsigned_divisor);
-
-        VectorWithMemoryTracking<UInt8> result;
-        const auto max_index = number.size() - 1;
-
-        UInt16 idx = 0;
-        Wide temp = 0;
-
-        while (temp < divisor && max_index >= idx)
-        {
-            temp = temp * 10 + number[idx];
-            ++idx;
-        }
-
-        if (unlikely(temp == 0))
-            return {0};
-
-        while (max_index >= idx)
-        {
-            result.push_back(static_cast<UInt8>(temp / divisor));
-            temp = (temp % divisor) * 10 + number[idx];
-            ++idx;
-        }
-        result.push_back(static_cast<UInt8>(temp / divisor));
-
-        return result;
-    }
-
-    /// The same as `divide`, for a divisor so large that ten times the remainder does not fit into the type.
-    /// The multiplication is replaced with ten additions of the remainder, and the divisor is subtracted whenever
-    /// the sum reaches it. The sum stays below twice the divisor (below the divisor plus ten when the digit is added),
-    /// which fits into the unsigned type.
-    template <typename Unsigned>
-    static VectorWithMemoryTracking<UInt8> divideByLargeDivisor(const VectorWithMemoryTracking<UInt8> & number, const Unsigned & divisor)
-    {
-        VectorWithMemoryTracking<UInt8> result;
-        Unsigned remainder = 0;
-        for (const UInt8 digit : number)
-        {
-            Unsigned sum = 0;
-            UInt8 quotient_digit = 0;
-            for (size_t i = 0; i < 10; ++i)
-            {
-                sum += remainder;
-                if (sum >= divisor)
-                {
-                    sum -= divisor;
-                    ++quotient_digit;
-                }
-            }
-
-            sum += digit;
-            while (sum >= divisor)
-            {
-                sum -= divisor;
-                ++quotient_digit;
-            }
-
-            remainder = sum;
-            if (quotient_digit != 0 || !result.empty())
-                result.push_back(quotient_digit);
-        }
-
-        if (result.empty())
-            return {0};
-
-        return result;
-    }
-
     template <typename Wide>
     static VectorWithMemoryTracking<UInt8> toDigits(Wide x)
     {
@@ -224,53 +131,6 @@ struct DecimalOpHelpers
 };
 
 
-template <typename ResultType, typename Transform>
-struct Processor
-{
-    const Transform transform;
-
-    explicit Processor(Transform transform_)
-        : transform(std::move(transform_))
-    {}
-
-    template <typename FirstArgVectorType, typename SecondArgType>
-    void NO_INLINE
-    vectorConstant(const FirstArgVectorType & vec_first, const SecondArgType second_value,
-                   PaddedPODArray<typename ResultType::FieldType> & vec_to, UInt16 scale_a, UInt16 scale_b, UInt16 result_scale,
-                   size_t input_rows_count) const
-    {
-        vec_to.resize(input_rows_count);
-
-        for (size_t i = 0; i < input_rows_count; ++i)
-            vec_to[i] = transform.template execute<typename ResultType::FieldType>(vec_first[i], second_value, scale_a, scale_b, result_scale);
-    }
-
-    template <typename FirstArgVectorType, typename SecondArgVectorType>
-    void NO_INLINE
-    vectorVector(const FirstArgVectorType & vec_first, const SecondArgVectorType & vec_second,
-                 PaddedPODArray<typename ResultType::FieldType> & vec_to, UInt16 scale_a, UInt16 scale_b, UInt16 result_scale,
-                 size_t input_rows_count) const
-    {
-        vec_to.resize(input_rows_count);
-
-        for (size_t i = 0; i < input_rows_count; ++i)
-            vec_to[i] = transform.template execute<typename ResultType::FieldType>(vec_first[i], vec_second[i], scale_a, scale_b, result_scale);
-    }
-
-    template <typename FirstArgType, typename SecondArgVectorType>
-    void NO_INLINE
-    constantVector(const FirstArgType & first_value, const SecondArgVectorType & vec_second,
-                   PaddedPODArray<typename ResultType::FieldType> & vec_to, UInt16 scale_a, UInt16 scale_b, UInt16 result_scale,
-                   size_t input_rows_count) const
-    {
-        vec_to.resize(input_rows_count);
-
-        for (size_t i = 0; i < input_rows_count; ++i)
-            vec_to[i] = transform.template execute<typename ResultType::FieldType>(first_value, vec_second[i], scale_a, scale_b, result_scale);
-    }
-};
-
-
 template <typename FirstArgType, typename SecondArgType, typename ResultType, typename Transform>
 struct DecimalArithmeticsImpl
 {
@@ -282,11 +142,11 @@ struct DecimalArithmeticsImpl
         using SecondArgColumnType = typename SecondArgType::ColumnType;
         using ResultColumnType = typename ResultType::ColumnType;
 
-        auto scale_a = static_cast<UInt16>(getDecimalScale(*arguments[0].type));
-        auto scale_b = static_cast<UInt16>(getDecimalScale(*arguments[1].type));
-        auto result_scale = static_cast<UInt16>(getDecimalScale(*result_type->getPtr()));
+        const auto scale_a = static_cast<UInt16>(getDecimalScale(*arguments[0].type));
+        const auto scale_b = static_cast<UInt16>(getDecimalScale(*arguments[1].type));
+        const auto result_scale = static_cast<UInt16>(getDecimalScale(*result_type->getPtr()));
 
-        auto op = Processor<ResultType, Transform>{std::move(transform)};
+        const auto op = transform.template prepare<typename ResultType::FieldType>(scale_a, scale_b, result_scale);
 
         auto result_col = result_type->createColumn();
         auto col_to = assert_cast<ResultColumnType *>(result_col.get());
@@ -296,16 +156,29 @@ struct DecimalArithmeticsImpl
         const auto * first_col_const = typeid_cast<const ColumnConst *>(arguments[0].column.get());
         const auto * second_col_const = typeid_cast<const ColumnConst *>(arguments[1].column.get());
 
-        if (first_col)
+        auto & result = col_to->getData();
+        result.resize(input_rows_count);
+
+        if (first_col && second_col)
         {
-            if (second_col_const)
-                op.vectorConstant(first_col->getData(), second_col_const->template getValue<SecondArgValueType>(), col_to->getData(), scale_a, scale_b, result_scale, input_rows_count);
-            else
-                op.vectorVector(first_col->getData(), second_col->getData(), col_to->getData(), scale_a, scale_b, result_scale, input_rows_count);
+            const auto & lhs = first_col->getData();
+            const auto & rhs = second_col->getData();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                result[i] = op(lhs[i], rhs[i]);
         }
-        else if (first_col_const)
+        else if (first_col && second_col_const)
         {
-            op.constantVector(first_col_const->template getValue<FirstArgValueType>(), second_col->getData(), col_to->getData(), scale_a, scale_b, result_scale, input_rows_count);
+            const auto & lhs = first_col->getData();
+            const auto rhs = second_col_const->template getValue<SecondArgValueType>();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                result[i] = op(lhs[i], rhs);
+        }
+        else if (first_col_const && second_col)
+        {
+            const auto lhs = first_col_const->template getValue<FirstArgValueType>();
+            const auto & rhs = second_col->getData();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                result[i] = op(lhs, rhs[i]);
         }
         else
         {
@@ -334,7 +207,7 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return Transform::suitable_for_short_circuit; }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return Transform::valid_on_default_arguments; }
-    /// `divideDecimal` throws on a zero divisor, `multiplyDecimal` on overflow.
+    /// Both functions can overflow. `divideDecimal` also throws on division by zero.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Documentation-only — arithmetic on two `Decimal` operands; the optional
