@@ -334,7 +334,7 @@ private:
 
     void validateSortingKeyType(const DataTypePtr & sorting_key_type, const IdentifierResolveScope & scope) const;
 
-    QueryTreeNodes getProjectionNodesForPositionalArguments(QueryNode & query_node_typed, IdentifierResolveScope & scope);
+    QueryTreeNodes getProjectionNodesForPositionalArguments(QueryNode & query_node_typed, IdentifierResolveScope & scope, size_t required_columns);
 
     void resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types);
 
