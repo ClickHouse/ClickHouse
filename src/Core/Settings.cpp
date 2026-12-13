@@ -952,6 +952,8 @@ Enables s3 request settings validation.
 Possible values:
 - 1 — validate settings.
 - 0 — do not validate settings.
+
+Even with 0, writes to S3 without `s3_strict_upload_part_size` reject a zero `s3_min_upload_part_size`, an `s3_max_upload_part_size` below it, and a zero `s3_upload_part_size_multiply_factor` or `s3_upload_part_size_multiply_parts_count_threshold`.
 )", 0, \
         {"24.6", true, true, "Allow to disable S3 request settings validation"}) \
     DECLARE(Bool, compatibility_s3_presigned_url_query_in_path, false, R"(
@@ -1816,6 +1818,18 @@ See also:
 
 - [GROUP BY clause](/reference/statements/select/group-by)
 )", 0) \
+    \
+    DECLARE(Bool, group_by_unwrap_nested_tuples, true, R"(
+Unwraps nested tuples of a `GROUP BY` key at every level, so `GROUP BY ((a, b), c)` groups by the keys `a`, `b` and `c`, as `GROUP BY a, b, c` does.
+
+It does not apply to `WITH ROLLUP`, `WITH CUBE` and `GROUPING SETS`, where `(a, b)` stays one key. The element of a one-element `tuple(...)` always stays one key.
+
+Possible values:
+
+- 0 - Only the outer tuple is unwrapped, so `(a, b)` stays one key, as in versions before 26.12.
+- 1 - Tuples are unwrapped at every level.
+)", 0, \
+        {"26.12", false, true, "Nested tuples of a GROUP BY key are unwrapped at every level, except with ROLLUP, CUBE and GROUPING SETS. `compatibility` with an earlier version keeps `(a, b)` of `GROUP BY ((a, b), c)` as one key."}) \
     \
     DECLARE(Bool, skip_unavailable_shards, false, R"(
 Enables or disables silently skipping of unavailable shards.
@@ -10366,6 +10380,18 @@ Skip the Parquet row groups and pages of any read from object storage (`s3`, `az
 Requires [enable_join_runtime_filters_index_analysis](#enable_join_runtime_filters_index_analysis). Skipping Iceberg data files also requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning). Row groups also require [input_format_parquet_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_filter_push_down), and pages require it and [input_format_parquet_page_filter_push_down](/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down).
 )", 0, \
         {"26.11", false, true, "New setting to prune Iceberg data files, Parquet row groups and pages by JOIN runtime filters."}) \
+    DECLARE(Bool, use_iceberg_top_k_file_pruning, true, R"(
+Read the data files of an `ORDER BY ... LIMIT` over an Iceberg table in the order of their manifest bounds of the first `ORDER BY` column. The data files that cannot hold a row of the result are skipped without being opened.
+
+Requires [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering) and a table in the `Parquet` format (the default).
+
+The data files are read in manifest order, as without this setting, when:
+- the read has more than one data manifest, fewer than two data files, or more than 100000 manifest entries,
+- the manifest list does not record the number of files of the manifest,
+- the first `ORDER BY` column has a floating-point type or a collation,
+- the type of the column in the table differs from its type in the Iceberg schema, for example `Int64` for an optional `long` field.
+)", 0, \
+        {"26.12", false, true, "New setting to order and skip Iceberg data files by their manifest bounds for ORDER BY ... LIMIT."}) \
     DECLARE(Bool, use_datalake_metadata_statistics, true, R"(
 With [`use_statistics`](#use_statistics) enabled, estimate a data lake read for join reordering from the table metadata, without reading data. Only Iceberg is supported: the estimate comes from the manifest files of its data files left after partition and min-max pruning by the query filter, the rows from their `record_count`, and the number of distinct values, min/max and NULL fraction of the columns it returns from their identity partition values, value bounds and NULL counts. The filter, `PREWHERE` and row policy of the read are estimated on these statistics, as for MergeTree tables with column statistics; if no requested column has statistics, a filter that prunes no file gives no estimate, as for MergeTree tables without them. The row estimate is exact without a filter and without delete files. Pruning by the filter requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning) to be enabled.
 )", 0, \
@@ -10480,7 +10506,7 @@ The automatic threshold of bytes to read per replica (`automatic_parallel_replic
 )", 0, \
         {"26.12", 16_MiB, 16_MiB, "New setting"}) \
     DECLARE(Bool, automatic_parallel_replicas_ignore_thresholds, false, R"(
-For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the cap on how many threads a read can usefully occupy (derived from `merge_tree_min_bytes_per_task_for_remote_reading`), which clamps both sides of the comparison to the same value for a read too small to occupy `max_threads`. The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
+For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the requirement that a read has at least one task for every thread of every replica (`max_threads` times the number of replicas; a task is the fewest marks a stream reads at a time, see `merge_tree_min_read_task_size` and `merge_tree_min_rows_for_concurrent_read`). The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
 
 It does not change read task sizing, or suppress the recollection of statistics that have drifted.
 )", 0, \
@@ -11472,11 +11498,6 @@ Possible values:
 - negative integer - never.
 )", 0, \
         {"25.11", -1, 256, "Replace with scalar and use hash as a name for large constants (size is estimated by name length)"}) \
-    DECLARE(Bool, serialize_string_in_memory_with_zero_byte, true, R"(
-Serialize String values during aggregation with zero byte at the end. Enable to keep compatibility when querying cluster of incompatible versions.
-)", 0, \
-        {"25.12", true, true, "New setting"}, \
-        {"25.8", true, true, "New setting"}) \
     DECLARE(UInt64, s3_path_filter_limit, 1000, R"(
 Maximum number of `_path` values that can be extracted from query filters to use for file iteration
 instead of glob listing. 0 means disabled.
@@ -12847,6 +12868,10 @@ grouping lanes on the device as there are readers, up to eight.
     MAKE_OBSOLETE(M, Bool, enable_adaptive_memory_spill_scheduler, false, \
         {"26.12", false, false, "Obsolete: the adaptive memory spill scheduler has been removed. Memory reservations of workloads spill processors to disk under memory pressure instead."}, \
         {"25.2", false, false, "New setting. Enable spill memory data into external storage adaptively."}) \
+    MAKE_OBSOLETE(M, Bool, serialize_string_in_memory_with_zero_byte, false, \
+        {"26.12", true, false, "Obsolete: the `String` values inside the keys of `GROUP BY` are always serialized in memory without a zero byte at the end. The byte was kept for clusters with servers of the versions before 25.8."}, \
+        {"25.12", true, true, "New setting"}, \
+        {"25.8", true, true, "New setting"}) \
     MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_env, false, \
         {"26.12", false, false, "Obsolete setting: `from_env` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
         {"26.5", false, false, "New setting to allow `from_env` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default for security."}) \

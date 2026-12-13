@@ -11,8 +11,6 @@ from ci.defs.defs import (
 )
 from ci.defs.job_configs import JobConfigs
 
-# TODO: add alert on workflow failure
-
 # SQLancer, SQLancer++ and the data lake fuzzer (`tests/datalake_fuzzer`) run against two builds,
 # and the SQLLogic and SQLStorm suites against the release one:
 #   * arm_release      - the wrong-result hunt. A sanitizer binary executes SQL
@@ -45,7 +43,7 @@ workflow = Workflow.Config(
             for j in JobConfigs.release_build_jobs
             if "arm_release" in j.name
         ],
-        JobConfigs.libfuzzer_job,
+        *JobConfigs.libfuzzer_jobs,
         asan_ubsan_build_job,
         *JobConfigs.sqlancer_master_jobs,
         *JobConfigs.sqlancer_pp_jobs,
@@ -58,10 +56,11 @@ workflow = Workflow.Config(
         JobConfigs.sqlstorm_test_job,
     ],
     dockers=DOCKERS,
-    # `SLACK_WEBHOOK_CORE_QA` (same webhook as NightlySchemaReplay in
-    # clickhouse-private) is used by ci/jobs/scripts/sqlancer_notify.py to alert
-    # #core-team-qa-alerts about failures a SQLancer job has never reported before.
-    # The jobs run fine without it - the notifier just prints what it would have sent.
+    # `SLACK_WEBHOOK_CORE_QA` (#core-team-qa-alerts, the same webhook as NightlySchemaReplay
+    # in clickhouse-private) is used by ci/jobs/scripts/libfuzzer_notify.py and
+    # ci/jobs/scripts/sqlancer_notify.py to alert about failures that were not reported
+    # before, and about a libFuzzer shard that fuzzed nothing. The jobs run fine without
+    # it - the notifiers just print what they would have sent.
     secrets=[
         *SECRETS,
         Secret.Config(
