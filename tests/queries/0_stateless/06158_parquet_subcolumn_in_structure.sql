@@ -88,3 +88,10 @@ SETTINGS schema_inference_make_columns_nullable = 0, input_format_null_as_defaul
 
 -- A wrapper that a map key cannot have does not change how the key is decoded.
 SELECT * FROM file(currentDatabase() || '_w.parquet', Parquet, 'id UInt64, `k.keys` Array(Nullable(UInt256)), `s.m.keys` Array(LowCardinality(Nullable(String))), `s.m.values` Array(Nullable(Int128))') ORDER BY id;
+
+-- A subcolumn inside the keys or the values of a map is read with its requested type too.
+INSERT INTO FUNCTION file(currentDatabase() || '_wn.parquet', Parquet)
+SELECT number AS id, map('a', map(toUInt256(7), toInt128(-3))) AS m,
+    map('b', tuple(toInt128(12850), 'y'))::Map(String, Tuple(t Int128, u String)) AS mt
+FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_wn.parquet', Parquet, 'id UInt64, `m.values.keys` Array(Array(UInt256)), `m.values.values` Array(Array(Int128)), `mt.values.t` Array(Int128)') ORDER BY id;

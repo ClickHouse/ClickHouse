@@ -1688,28 +1688,58 @@ static DataTypePtr getTypeInArrays(DataTypePtr type, const VectorWithMemoryTrack
     return type;
 }
 
-/// `node_type`, a map in zero or more arrays, with the element type of `request_type` (an `Array` per array around the
-/// map, then the `Array` of the keys or values) as the type of its keys or values; nullptr for any other shape.
-static DataTypePtr withRequestedMapSide(const DataTypePtr & node_type, bool keys, const DataTypePtr & request_type)
+/// `type` with `request_type` as the type of its subcolumn `subcolumn` (an `Array` per array around it in both) when the
+/// subcolumn is the keys or the values of a map, or is inside them through maps and tuple elements; nullptr otherwise.
+static DataTypePtr withRequestedSubcolumnType(const DataTypePtr & type, std::string_view subcolumn, const DataTypePtr & request_type)
 {
     const auto * request_array = typeid_cast<const DataTypeArray *>(request_type.get());
-    if (!request_array)
-        return nullptr;
-    if (const auto * array = typeid_cast<const DataTypeArray *>(node_type.get()))
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
     {
-        DataTypePtr nested = withRequestedMapSide(array->getNestedType(), keys, request_array->getNestedType());
+        if (!request_array)
+            return nullptr;
+        DataTypePtr nested = withRequestedSubcolumnType(array->getNestedType(), subcolumn, request_array->getNestedType());
         if (!nested)
             return nullptr;
         return make_intrusive<DataTypeArray>(nested);
     }
-    const auto * map = typeid_cast<const DataTypeMap *>(node_type.get());
-    if (!map)
-        return nullptr;
-    const DataTypePtr & side = request_array->getNestedType();
-    if (!keys)
-        return make_intrusive<DataTypeMap>(map->getKeyType(), side);
-    /// A map key cannot be `Nullable`: the key is read without it, and the output is cast to the requested type.
-    return make_intrusive<DataTypeMap>(removeNullableOrLowCardinalityNullable(side), map->getValueType());
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+    {
+        const bool keys = subcolumn == "keys" || subcolumn.starts_with("keys.");
+        if (!request_array || (!keys && subcolumn != "values" && !subcolumn.starts_with("values.")))
+            return nullptr;
+        const std::string_view rest = subcolumn.substr(std::min<size_t>(subcolumn.size(), keys ? 5 : 7));
+        DataTypePtr side = request_array->getNestedType();
+        if (!rest.empty())
+            side = withRequestedSubcolumnType(keys ? map->getKeyType() : map->getValueType(), rest, side);
+        if (!side)
+            return nullptr;
+        if (!keys)
+            return make_intrusive<DataTypeMap>(map->getKeyType(), side);
+        /// A map key cannot be `Nullable`: the key is read without it, and the output is cast to the requested type.
+        return make_intrusive<DataTypeMap>(removeNullableOrLowCardinalityNullable(side), map->getValueType());
+    }
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        const Strings & names = tuple->getElementNames();
+        std::optional<size_t> found;
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            if (subcolumn != names[i] && !(subcolumn.starts_with(names[i]) && subcolumn.size() > names[i].size() && subcolumn[names[i].size()] == '.'))
+                continue;
+            if (found.has_value())
+                return nullptr;
+            found = i;
+        }
+        if (!found.has_value())
+            return nullptr;
+        DataTypes elements = tuple->getElements();
+        const std::string_view rest = subcolumn.substr(std::min(subcolumn.size(), names[*found].size() + 1));
+        elements[*found] = rest.empty() ? request_type : withRequestedSubcolumnType(elements[*found], rest, request_type);
+        if (!elements[*found])
+            return nullptr;
+        return make_intrusive<DataTypeTuple>(elements, names);
+    }
+    return nullptr;
 }
 
 bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
@@ -1851,16 +1881,18 @@ bool SchemaConverter::addSubcolumnOfNode(size_t pos)
     if (!node_column.isSubcolumn())
         return false;
     const String subcolumn = node_column.getSubcolumnName();
-    /// The keys or the values of a map are read alone, with their requested type, as a whole request of the map reads
-    /// them: e.g. a wide integer stored as FIXED_LEN_BYTE_ARRAY is decoded as one only with its type as the hint.
+    /// The keys or the values of a map, and a subcolumn inside them, are read with their requested type and without the other
+    /// side of the map, as a whole request of the map reads them: e.g. a wide integer stored as FIXED_LEN_BYTE_ARRAY is
+    /// decoded as one only with its type as the hint.
     DataTypePtr node_type = node_column.getTypeInStorage();
     std::optional<size_t> map_element_to_skip;
-    if (subcolumn == "keys" || subcolumn == "values")
+    const bool keys = subcolumn == "keys" || subcolumn.starts_with("keys.");
+    if (keys || subcolumn == "values" || subcolumn.starts_with("values."))
     {
-        if (DataTypePtr with_requested_side = withRequestedMapSide(node_type, subcolumn == "keys", request.type))
+        if (DataTypePtr with_request = withRequestedSubcolumnType(node_type, subcolumn, request.type))
         {
-            node_type = std::move(with_requested_side);
-            map_element_to_skip = subcolumn == "keys" ? 1 : 0;
+            node_type = std::move(with_request);
+            map_element_to_skip = keys ? 1 : 0;
         }
     }
     const NodeReadForSubcolumn read{
