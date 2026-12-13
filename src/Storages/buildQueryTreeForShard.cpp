@@ -79,6 +79,7 @@ namespace ErrorCodes
     extern const int INCOMPATIBLE_TYPE_OF_JOIN;
     extern const int DISTRIBUTED_IN_JOIN_SUBQUERY_DENIED;
     extern const int UNSUPPORTED_METHOD;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -401,6 +402,13 @@ private:
 
         if (distributed_product_mode == DistributedProductMode::LOCAL)
         {
+            /// A moved partition is not on the shard of its sharding key, so the local table of a table with partition
+            /// moves misses rows. Checked here, because every caller (also parallel replicas) builds the query this way.
+            if (distributed_storage->getPartitionMovesWatcher())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Table {} cannot be replaced by its local table with `distributed_product_mode = 'local'` because its partitions can be moved between shards",
+                    distributed_storage->getStorageID().getNameForLogs());
+
             std::optional<StorageID> resolved_remote_storage_id;
 
             bool database_can_be_changed = distributed_storage->getCluster()->maybeCrossReplication();
@@ -415,6 +423,7 @@ private:
 
             const auto & distributed_storage_columns = table_node_typed.getStorageSnapshot()->metadata->getColumns();
             auto storage = std::make_shared<StorageDummy>(*resolved_remote_storage_id, distributed_storage_columns);
+            storage->setReplacedDistributedTable(distributed_storage->getStorageID());
             auto replacement_table_expression = std::make_shared<TableNode>(std::move(storage), getContext());
             if (auto table_expression_modifiers = table_node_typed.getTableExpressionModifiers())
                 replacement_table_expression->setTableExpressionModifiers(*table_expression_modifiers);
