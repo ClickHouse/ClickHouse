@@ -13,5 +13,8 @@ SELECT positionCaseInsensitiveUTF8(repeat(repeat('я', 1024), 2048), concat(repe
 SELECT positionCaseInsensitiveUTF8(repeat(repeat('a', 1024), 4096), concat(repeat(repeat('a', 1024), 4095), repeat('a', 1023), 'b')) SETTINGS ast_fuzzer_runs = 0;
 SELECT positionCaseInsensitive(concat(repeat(repeat('a', 1024), 4096), repeat('a', 16)), concat(repeat(repeat('a', 1024), 4095), repeat('a', 1023), 'b')) SETTINGS ast_fuzzer_runs = 0;
 
+-- A haystack that ends with many continuation bytes (not valid UTF-8): the search after each match stays short.
+SELECT countSubstringsCaseInsensitiveUTF8(concat(repeat('a', 1000000), repeat('\x80', 1000000)), 'a') SETTINGS ast_fuzzer_runs = 0;
+
 -- A match can be shorter in bytes than its needle: `ⱥ` takes 3 bytes, `Ⱥ` takes 2.
 SELECT positionCaseInsensitiveUTF8(repeat('Ⱥ', 3), repeat('ⱥ', 3)), positionCaseInsensitiveUTF8(concat('x', repeat('Ⱥ', 3)), repeat('ⱥ', 3)), countSubstringsCaseInsensitiveUTF8(repeat('Ⱥ', 4), 'ⱥⱥ');

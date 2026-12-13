@@ -315,7 +315,9 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
         if (last_start <= haystack)
             return haystack_end;
         --last_start;
-        UTF8::syncBackward(last_start, haystack);
+        /// A code point has at most 3 continuation bytes: on invalid UTF-8 the walk stays O(needle).
+        for (size_t j = 0; j < 3 && last_start > haystack && UTF8::isContinuationOctet(*last_start); ++j)
+            --last_start;
     }
 
 #if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
