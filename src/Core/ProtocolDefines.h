@@ -208,7 +208,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 22;
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
-/// from such a peer is not deserialized.
+/// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
+/// so a worker reads the plans of every supported initiator.
 static constexpr auto DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION = 21;
 /// The parallel-replicas remote plan is serialized once (at DBMS_QUERY_PLAN_SERIALIZATION_VERSION) and
 /// that one blob is reused for every replica, so a replica below this version must be excluded up front
