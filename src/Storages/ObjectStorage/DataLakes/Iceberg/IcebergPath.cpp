@@ -166,11 +166,7 @@ BlobStorageDescription BlobStorageDescription::fromConfiguration(const DB::Stora
         .allow_foreign_namespaces = configuration.supportsFullyQualifiedPaths(),
         /// The native GCS object storage reads every key from the bucket it was created for.
         .reject_foreign_namespaces = configuration.getType() == DB::ObjectStorageType::GCS,
-        .check_access = [holder = configuration.getSourceAccessCheck()](const String & path, bool is_uri)
-        {
-            if (const auto check = holder->get())
-                check(path, is_uri);
-        },
+        .check_access = configuration.getSourceAccessCheck(),
     };
 }
 

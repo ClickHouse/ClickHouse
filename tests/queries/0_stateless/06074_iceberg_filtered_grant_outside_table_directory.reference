@@ -61,13 +61,15 @@ ACCESS_DENIED
 -- the same insert through viewIfPermitted, by a user whose READ grant has no filter
 ACCESS_DENIED
 0
--- the same insert into a table whose files are all in the directory
+-- the same insert into a table whose files are all in the directory: viewIfPermitted resolves the structure for a read, unless it is given
+ACCESS_DENIED
 2
 -- an insert with a structure, by a user whose WRITE grant has no filter, into a table whose manifest list is elsewhere
 ACCESS_DENIED
 1
 -- an insert by a user whose WRITE grant does not cover the version hint
-2
+for the file 'mine/whint/metadata/version-hint.text'
+1
 -- local
 ACCESS_DENIED
 secret

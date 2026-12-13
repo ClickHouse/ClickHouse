@@ -271,7 +271,7 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
     ContextPtr context_,
     LoggerPtr log)
 {
-    const auto check_access = configuration->getSourceAccessCheck()->get();
+    const auto & check_access = configuration->getSourceAccessCheck();
     const auto latest_metadata = getLatestOrExplicitMetadataFileAndVersion(
         object_storage, configuration->getPathForRead().path, *configuration->getDataLakeSettings(), cache_ptr, context_, log.get(),
         std::nullopt, CompressionMethod::None, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false,

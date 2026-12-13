@@ -318,6 +318,8 @@ IcebergWriteSession::IcebergWriteSession(
 {
     /// Once per insert, whatever the number of its sinks is.
     readLatestMetadata();
+    /// A commit can advance the version hint, so the source grant is checked for it before anything is written.
+    (void)path_resolver->resolve(filename_generator.generateVersionHint());
 }
 
 void IcebergWriteSession::readLatestMetadata()

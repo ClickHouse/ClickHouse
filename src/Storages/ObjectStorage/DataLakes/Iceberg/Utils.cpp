@@ -86,7 +86,6 @@ using namespace DB;
 
 namespace DB::ErrorCodes
 {
-extern const int ACCESS_DENIED;
 extern const int FILE_DOESNT_EXIST;
 extern const int BAD_ARGUMENTS;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
@@ -479,19 +478,7 @@ bool tryWriteVersionHintFile(
     bool assert_version_exactly)
 {
     auto storage_metadata_path = resolver.resolve(metadata_file_info.path);
-    String storage_version_hint_path;
-    try
-    {
-        storage_version_hint_path = resolver.resolve(version_hint_path);
-    }
-    catch (const Exception & e)
-    {
-        /// The source grant of the query can refuse the hint, which is not a part of the commit.
-        if (e.code() != ErrorCodes::ACCESS_DENIED)
-            throw;
-        LOG_DEBUG(getLogger("IcebergWrites"), "Cannot write the version hint: {}", e.message());
-        return false;
-    }
+    auto storage_version_hint_path = resolver.resolve(version_hint_path);
 
     /// Once any writer has created `version-hint.text`, every subsequent writer must keep it in
     /// sync, otherwise readers with `iceberg_use_version_hint = 1` observe stale data when a

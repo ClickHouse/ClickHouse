@@ -198,6 +198,20 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::checkP
         const auto access = access_context->getAccess();
         const bool check_read = !access->isGranted(AccessType::READ, toStringSource(*source));
         const bool check_write = is_insert_query && !access->isGranted(AccessType::WRITE, toStringSource(*source));
+
+        /// Decided once, before the metadata is built. Resolving the structure decides for a read, so an insert that resolved
+        /// it first, through `viewIfPermitted`, cannot check WRITE.
+        if (paths_checked_for_insert)
+        {
+            if (check_write && !*paths_checked_for_insert)
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "Not enough privileges. To execute this query, it's necessary to have the grant WRITE ON {} without a filter, "
+                    "or to pass the structure of the table, which was resolved for a read before the insert",
+                    toStringSource(*source));
+            return;
+        }
+        paths_checked_for_insert = is_insert_query;
         if (!check_read && !check_write)
             return;
 
@@ -296,8 +310,8 @@ ColumnsDescription TableFunctionObjectStorage<
 {
     if (configuration->structure == "auto")
     {
-        /// The metadata is initialized here, so the check is set before. Resolving the structure only reads, and `executeImpl`
-        /// sets the check of an insert. A table created from the function is not checked, as in `executeImpl`.
+        /// The metadata is initialized here, so the check is set before. Resolving the structure only reads: `DESCRIBE` passes
+        /// is_insert_query = true too. A table created from the function is not checked, as in `executeImpl`.
         if (!creates_table)
             checkPathsIfSourceGrantFiltered(context, /*is_insert_query*/ false);
         configuration->check(context);

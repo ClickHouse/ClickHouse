@@ -144,6 +144,7 @@ $CLICKHOUSE_CLIENT -q "
     GRANT READ ON S3('s3://other-bucket-06074/$DIR/allowed/.*') TO ${user}_pct;"
 as_user() { run --user "$user" "$@"; }
 f() { echo "icebergS3('$URL/mine/$1/', 'test', 'testtest')"; }
+fs() { echo "icebergS3('$URL/mine/$1/', 'test', 'testtest', 'Parquet', 's String, n Int64')"; }
 
 echo '-- an unfiltered grant reads the table, and the metadata cache holds its manifest list and manifests'
 run -q "SELECT s FROM icebergS3(s3_conn, filename = '$DIR/secret/')"
@@ -221,8 +222,9 @@ $CLICKHOUSE_CLIENT -q "
     GRANT WRITE ON S3('$URL/mine/.*') TO ${user}_w;"
 run --user "${user}_w" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION viewIfPermitted(SELECT * FROM system.users ELSE $(f wpath)) VALUES ('x', 1)"
 run -q "SELECT count() FROM s3(s3_conn, filename = '$DIR/outside/**', format = One)"
-echo '-- the same insert into a table whose files are all in the directory'
+echo '-- the same insert into a table whose files are all in the directory: viewIfPermitted resolves the structure for a read, unless it is given'
 run --user "${user}_w" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION viewIfPermitted(SELECT * FROM system.users ELSE $(f vip)) VALUES ('x', 1)"
+run --user "${user}_w" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION viewIfPermitted(SELECT * FROM system.users ELSE $(fs vip)) VALUES ('x', 1)"
 run -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/mine/vip/')"
 echo '-- an insert with a structure, by a user whose WRITE grant has no filter, into a table whose manifest list is elsewhere'
 $CLICKHOUSE_CLIENT -q "
@@ -237,8 +239,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE USER ${user}_wh;
     GRANT CREATE TEMPORARY TABLE ON *.*, READ ON S3 TO ${user}_wh;
     GRANT WRITE ON S3('$URL/mine/whint/(|metadata/|metadata/.*[.](json|avro)|data/.*)') TO ${user}_wh;"
-# The insert warns that it could not advance the version hint.
-run --user "${user}_wh" --send_logs_level=error --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION $(f whint) VALUES ('x', 1)"
+denied_file --user "${user}_wh" --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION $(f whint) VALUES ('x', 1)"
 run -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/mine/whint/')"
 
 echo '-- local'
