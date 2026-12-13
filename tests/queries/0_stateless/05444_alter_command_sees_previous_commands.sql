@@ -401,3 +401,18 @@ SELECT name, type FROM system.columns WHERE database = currentDatabase() AND tab
 SELECT position(create_table_query, 'CODEC') FROM system.tables WHERE database = currentDatabase() AND name = 't_alter_previous_commands_subcolumn_codec';
 SELECT * FROM t_alter_previous_commands_subcolumn_codec;
 DROP TABLE t_alter_previous_commands_subcolumn_codec;
+
+-- A drop of a Nested group keeps a column declared apart under a name with the same prefix, on compact and packed parts too.
+CREATE TABLE t_alter_previous_commands_group_apart (p UInt8, n Nested(a UInt32, b UInt32), x UInt8, `n.z` UInt8) ENGINE = MergeTree ORDER BY p
+SETTINGS min_rows_for_wide_part = 1000000000, min_bytes_for_wide_part = 1000000000, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_alter_previous_commands_group_apart VALUES (1, [1, 2], [3, 4], 9, 5);
+ALTER TABLE t_alter_previous_commands_group_apart DROP COLUMN n SETTINGS alter_sync = 2;
+SELECT * FROM t_alter_previous_commands_group_apart;
+DROP TABLE t_alter_previous_commands_group_apart;
+
+CREATE TABLE t_alter_previous_commands_group_apart (p UInt8, n Nested(a UInt32, b UInt32), x UInt8, `n.z` UInt8) ENGINE = MergeTree ORDER BY p
+SETTINGS min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 1000000000;
+INSERT INTO t_alter_previous_commands_group_apart VALUES (1, [1, 2], [3, 4], 9, 5);
+ALTER TABLE t_alter_previous_commands_group_apart DROP COLUMN n SETTINGS alter_sync = 2;
+SELECT * FROM t_alter_previous_commands_group_apart;
+DROP TABLE t_alter_previous_commands_group_apart;

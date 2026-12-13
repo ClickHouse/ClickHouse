@@ -79,3 +79,5 @@ id	UInt64
 e	Tuple(x UInt8, y UInt8)
 0
 1	(1,2)
+1	9	5
+1	9	5
