@@ -136,3 +136,4 @@ INTO OUTFILE is detected on run and on download: OK
 the query is run as a download: OK
 a response that is not the file is shown: OK
 the Download button submits the same way: OK
+Run all stops after a query with INTO OUTFILE: OK

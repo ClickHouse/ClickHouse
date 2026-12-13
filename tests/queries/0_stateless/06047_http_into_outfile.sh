@@ -107,3 +107,4 @@ page="$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOS
 echo "$page" | grep -q -F 'return postIntoOutfile(' && echo 'the query is run as a download: OK'
 echo "$page" | grep -q -F 'submitDownload(url, query, text =>' && echo 'a response that is not the file is shown: OK'
 echo "$page" | grep -q -F 'submitDownload(url, downloadQuery,' && echo 'the Download button submits the same way: OK'
+echo "$page" | grep -q -F 'if (had_error || download_started) break;' && echo 'Run all stops after a query with INTO OUTFILE: OK'

@@ -13229,10 +13229,13 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
     /// Execute groups sequentially; within a parallelizable group, execute all queries concurrently.
     /// Keep each statement's result so a small run can be snapshotted for restore (see below).
     let had_error = false;
+    /// The page cannot see when a download ends, so the run stops after one: a later statement could
+    /// reach the server before the export.
+    let download_started = false;
     const collected = new Array(parsed.length).fill(null);
     for (const group of groups) {
         if (posted_request_num != tab.reqNum) { cell.runElapsedBaseNs = null; return; }
-        if (had_error) break;
+        if (had_error || download_started) break;
 
         let group_base_ns = cell.progress?.elapsed_ns || 0;
         if (cell.resources) {
@@ -13265,6 +13268,15 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
             if (result.is_error || !result.response_ok) {
                 had_error = true;
             }
+            if (result.is_download) download_started = true;
+        }
+    }
+    if (download_started && !had_error) {
+        const reply = 'Not run: Run all stops after a query with INTO OUTFILE, because this page cannot see when its download ends. Run this query after the download is complete.';
+        for (let i = 0; i < parsed.length; ++i) {
+            if (collected[i] !== null) continue;
+            resultElements[i].updateRaw(reply);
+            collected[i] = { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_chart: false, is_image: false, is_error: false };
         }
     }
     cell.runElapsedBaseNs = null;
@@ -16394,7 +16406,7 @@ function postIntoOutfile(cell, posted_request_num, query, targetResultEl, url, p
     /// Only this message is kept as the result, so a history or tab restore never downloads again.
     const reply = 'The result of this query is sent to the browser as a download of the file named in INTO OUTFILE.';
     targetResultEl.updateRaw(reply);
-    return { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_chart: false, is_image: false, is_error: false };
+    return { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_chart: false, is_image: false, is_error: false, is_download: true };
 }
 
 /// Replace the workspace with the tabs described by a saved Markdown document. The current tabs are
