@@ -1,4 +1,5 @@
 #include <Client/AI/AIProviderSetup.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <Client/AI/AIAgentDisplay.h>
 #include <Client/AI/AIAgentTransport.h>
@@ -84,7 +85,7 @@ constexpr auto KEY_FOR_SERVER_WITHOUT_KEYS = "not-needed";
 
 const char * getFromEnvironment(const char * name)
 {
-    const char * value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * value = clickhouseGetEnv(name);
     return (value != nullptr && *value != '\0') ? value : nullptr;
 }
 
