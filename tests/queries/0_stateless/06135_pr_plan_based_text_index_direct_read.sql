@@ -78,6 +78,14 @@ SETTINGS query_plan_merge_filters = 0, query_plan_filter_push_down = 0, enable_o
     force_data_skipping_indices = 'ib';
 DROP TABLE t_text_two;
 
+-- The PREWHERE of a read is chosen after the rewrite, as on a single server, also for a read that stays local (a table that
+-- is not replicated, without `parallel_replicas_for_non_replicated_merge_tree`): both conjuncts are read directly.
+SELECT
+    (SELECT count() FROM (EXPLAIN actions = 1 SELECT count(), sum(k) FROM t_text_lower WHERE hasToken(s, 'error') AND (hasToken(s, 'disk') OR k < 10)
+        SETTINGS parallel_replicas_for_non_replicated_merge_tree = 0) WHERE explain LIKE '%\_\_text\_index\_idx\_hasToken\_%')
+    = (SELECT count() FROM (EXPLAIN actions = 1 SELECT count(), sum(k) FROM t_text_lower WHERE hasToken(s, 'error') AND (hasToken(s, 'disk') OR k < 10)
+        SETTINGS enable_parallel_replicas = 0) WHERE explain LIKE '%\_\_text\_index\_idx\_hasToken\_%');
+
 -- A function written on `lower(s)` without the tokenizer of the index uses its own tokenizer, not the one of the index.
 DROP TABLE IF EXISTS t_text_ngrams;
 CREATE TABLE t_text_ngrams (k UInt64, s String, INDEX idx s TYPE text(tokenizer = ngrams(3), preprocessor = lower(s)))

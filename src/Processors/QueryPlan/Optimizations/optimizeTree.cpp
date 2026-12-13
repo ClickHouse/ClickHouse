@@ -19,6 +19,7 @@
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Storages/IndicesDescription.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Common/CurrentThread.h>
@@ -298,6 +299,21 @@ void applyParallelReplicas(
     const QueryPlanOptimizationSettings & optimization_settings,
     const Optimization::ExtraSettings & extra_settings);
 
+/// Whether the node is a filter right above a read of a table with a text index. With plan-based parallel replicas, the filters
+/// of such a read are left as written until the read is known to stay local (see `processAndOptimizeTextIndexFunctions`), so
+/// its PREWHERE is chosen after the text index rewrite: by the replicas for a shipped read, after `applyParallelReplicas` for a
+/// local one, as on a single server.
+static bool isFilterOfReadWithTextIndex(const QueryPlan::Node & node)
+{
+    if (!typeid_cast<const FilterStep *>(node.step.get()) || node.children.size() != 1)
+        return false;
+
+    const auto * read = typeid_cast<const ReadFromMergeTree *>(node.children.front()->step.get());
+    return read
+        && std::ranges::any_of(
+            read->getStorageMetadata()->getSecondaryIndices(), [](const auto & index) { return index.type == TEXT_INDEX_NAME; });
+}
+
 /// Rule for passes under `make_distributed_plan`: a pass that can turn a serializable step into a
 /// non-serializable one, or insert one (read-in-order, distinct-in-order, aggregation-in-order,
 /// lazy materialization and lazy FINAL, the scattered full-sorting merge join), must not run while
@@ -512,7 +528,8 @@ void optimizeTreeSecondPass(
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                optimizePrewhere(frame_node, optimization_settings.remove_unused_columns);
+                if (!optimization_settings.enable_parallel_replicas || !isFilterOfReadWithTextIndex(frame_node))
+                    optimizePrewhere(frame_node, optimization_settings.remove_unused_columns);
             });
     }
 
@@ -545,6 +562,16 @@ void optimizeTreeSecondPass(
                     optimization_settings.find_single_node_read,
                     extra_settings);
             });
+
+        if (optimization_settings.optimize_prewhere)
+        {
+            traverseQueryPlan(stack, root,
+                [&](auto & frame_node)
+                {
+                    if (isFilterOfReadWithTextIndex(frame_node))
+                        optimizePrewhere(frame_node, optimization_settings.remove_unused_columns);
+                });
+        }
     }
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
