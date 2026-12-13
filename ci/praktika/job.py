@@ -80,10 +80,6 @@ class Job:
 
         run_in_docker: str = ""
 
-        # Plain host jobs can opt out of automatic Docker-build ordering.
-        # Keep the default for workflows that rely on the existing ordering.
-        wait_for_dockers: bool = True
-
         always_run: bool = False
 
         # If True, the job failure does not block PR merge, but the job
@@ -101,6 +97,16 @@ class Job:
         enable_commit_status: bool = False
 
         enable_gh_auth: bool = False
+
+        # If set, `GHAuth` mints this job's GitHub token by invoking this AWS
+        # Lambda, overriding both `Workflow.Config.gh_auth_lambda_name` and the
+        # global `Settings.GH_AUTH_LAMBDA_NAME`. Lets a single job opt into a
+        # different (e.g. more privileged) token scope than the rest of its
+        # workflow. The runner role must be granted `lambda:InvokeFunction` on
+        # the named Lambda.
+        gh_auth_lambda_name: str = ""
+        # Job-level `concurrency.group` with `queue: max`: jobs of any workflow with the same group run one at a time, none is cancelled.
+        concurrency_group: str = ""
 
         # If False, `actions/checkout` is generated with
         # `persist-credentials: false`, so the workflow token is not written

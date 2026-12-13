@@ -10,9 +10,6 @@
 [submodule "contrib/lz4"]
 	path = contrib/lz4
 	url = https://github.com/lz4/lz4
-[submodule "contrib/librdkafka"]
-	path = contrib/librdkafka
-	url = https://github.com/ClickHouse/librdkafka
 [submodule "contrib/cctz"]
 	path = contrib/cctz
 	url = https://github.com/ClickHouse/cctz
@@ -46,9 +43,6 @@
 [submodule "contrib/snappy"]
 	path = contrib/snappy
 	url = https://github.com/ClickHouse/snappy
-[submodule "contrib/cppkafka"]
-	path = contrib/cppkafka
-	url = https://github.com/ClickHouse/cppkafka
 [submodule "contrib/brotli"]
 	path = contrib/brotli
 	url = https://github.com/ClickHouse/brotli
@@ -79,9 +73,6 @@
 [submodule "contrib/flatbuffers"]
 	path = contrib/flatbuffers
 	url = https://github.com/google/flatbuffers
-[submodule "contrib/replxx"]
-	path = contrib/replxx
-	url = https://github.com/ClickHouse/replxx
 [submodule "contrib/avro"]
 	path = contrib/avro
 	url = https://github.com/ClickHouse/avro
@@ -98,9 +89,6 @@
 [submodule "contrib/krb5"]
 	path = contrib/krb5
 	url = https://github.com/ClickHouse/krb5
-[submodule "contrib/cyrus-sasl"]
-	path = contrib/cyrus-sasl
-	url = https://github.com/ClickHouse/cyrus-sasl
 [submodule "contrib/croaring"]
 	path = contrib/croaring
 	url = https://github.com/RoaringBitmap/CRoaring
@@ -110,9 +98,6 @@
 [submodule "contrib/rocksdb"]
 	path = contrib/rocksdb
 	url = https://github.com/ClickHouse/rocksdb
-[submodule "contrib/xz"]
-	path = contrib/xz
-	url = https://github.com/tukaani-project/xz
 [submodule "contrib/abseil-cpp"]
 	path = contrib/abseil-cpp
 	url = https://github.com/abseil/abseil-cpp.git
@@ -161,9 +146,6 @@
 [submodule "contrib/azure"]
 	path = contrib/azure
 	url = https://github.com/ClickHouse/azure-sdk-for-cpp
-[submodule "contrib/minizip-ng"]
-	path = contrib/minizip-ng
-	url = https://github.com/ClickHouse/minizip-ng
 [submodule "contrib/wyhash"]
 	path = contrib/wyhash
 	url = https://github.com/wangyi-fudan/wyhash
@@ -264,9 +246,6 @@
 [submodule "contrib/pocketfft"]
 	path = contrib/pocketfft
 	url = https://github.com/mreineck/pocketfft.git
-[submodule "contrib/sqids-cpp"]
-	path = contrib/sqids-cpp
-	url = https://github.com/sqids/sqids-cpp.git
 [submodule "contrib/idna"]
 	path = contrib/idna
 	url = https://github.com/ClickHouse/idna
@@ -345,12 +324,6 @@
 [submodule "contrib/simdutf"]
 	path = contrib/simdutf
 	url = https://github.com/ClickHouse/simdutf
-[submodule "contrib/wagyu"]
-	path = contrib/wagyu
-	url = https://github.com/ClickHouse/wagyu
-[submodule "contrib/mapbox-geometry"]
-	path = contrib/mapbox-geometry
-	url = https://github.com/ClickHouse/geometry.hpp
 [submodule "contrib/pcodec"]
 	path = contrib/pcodec
 	url = https://github.com/ClickHouse/pcodec.git
@@ -424,3 +397,6 @@
 	path = contrib/gdeflate
 	url = https://github.com/ClickHouse/libdeflate.git
 	branch = gdeflate
+[submodule "contrib/misa77"]
+	path = contrib/misa77
+	url = https://github.com/welcome-to-the-sunny-side/misa77

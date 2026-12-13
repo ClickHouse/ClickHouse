@@ -2,7 +2,7 @@
 
 #if USE_GPU
 
-#include <GPU/CudfGroupBy.cuh>
+#include <GPU/GroupByStrategy.h>
 #include <GPU/GPUColumns.h>
 #include <GPU/GPUDevice.h>
 #include <GPU/GPUMemory.h>
@@ -51,47 +51,54 @@ constexpr size_t max_aggregating_streams = 8;
 
 using Layout = GPUAggregatingStep::Layout;
 
-/// The groups of a `GROUP BY` on a stream of their own, which outlives them, split into `num_buckets` buckets by a hash of the
-/// keys, as those of a two-level aggregation on the CPU.
-struct GPUGroups
-{
-    GPUGroups(const Layout & layout, size_t num_buckets)
-        : stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
-        , group_by(layout.key_types, layout.value_types, layout.aggregates, num_buckets, cuda::stream_ref{stream->get()})
-    {
-    }
-
-    const std::shared_ptr<GPU::StreamPtr> stream;
-    GPU::CudfGroupBy group_by;
-};
-
-using GPUGroupsPtr = std::shared_ptr<GPUGroups>;
-
-/// What the `GPUAggregatingTransform`s of a step share, as `ManyAggregatedData` on the CPU: the groups of each, and how many
-/// of them are done.
+/** What the `GPUAggregatingTransform`s of a step share, as `ManyAggregatedData` on the CPU: the groups of all of them, the
+  * streams that they and the parts of the groups are finalized on, and how many of them are done.
+  */
 struct GPUManyAggregatedData
 {
-    GPUManyAggregatedData(const Layout & layout, size_t num_streams, size_t num_buckets_)
-        : num_buckets(num_buckets_)
+    GPUManyAggregatedData(size_t num_streams, size_t num_part_streams, GPUGroupsStatistics statistics_)
+        : statistics(std::move(statistics_))
+        , own_stream(GPU::GPUDevice::instance().nextStream())
     {
-        variants.reserve(num_streams);
         for (size_t i = 0; i < num_streams; ++i)
-            variants.push_back(std::make_shared<GPUGroups>(layout, num_buckets));
+            streams.push_back(GPU::GPUDevice::instance().nextStream());
+        for (size_t i = 0; i < num_part_streams; ++i)
+            part_streams.push_back(GPU::GPUDevice::instance().nextStream());
     }
 
-    const size_t num_buckets;
-    std::vector<GPUGroupsPtr> variants;
+    /// Of a finalized part: once every part is, the groups of all of them are remembered for the next run of the query.
+    void partFinalized(size_t groups)
+    {
+        const size_t all_groups = num_groups.fetch_add(groups) + groups;
+        if (num_finalized_parts.fetch_add(1) + 1 == num_parts.load())
+            statistics.update(all_groups);
+    }
+
+    const GPUGroupsStatistics statistics;
+
+    /// Of the pool of the device, which may give one of them to several lanes, parts and queries. Every stream that
+    /// `group_by` takes outlives it.
+    const std::shared_ptr<GPU::StreamPtr> own_stream;
+    std::vector<std::shared_ptr<GPU::StreamPtr>> streams;
+    /// Of each `GPUFinalizingPartTransform`, which finalizes the parts it takes on it.
+    std::vector<std::shared_ptr<GPU::StreamPtr>> part_streams;
+    std::unique_ptr<GPU::IGroupByStrategy> group_by;
+
     std::atomic<size_t> num_finished = 0;
+    /// Of `group_by->finalize`, once the last lane is finished.
+    std::atomic<size_t> num_parts = 0;
+    std::atomic<size_t> num_finalized_parts = 0;
+    std::atomic<size_t> num_groups = 0;
 };
 
 using GPUManyAggregatedDataPtr = std::shared_ptr<GPUManyAggregatedData>;
 
-/// A bucket of the groups of every `GPUAggregatingTransform`, to merge.
-struct GPUBucketInfo : public ChunkInfoCloneable<GPUBucketInfo>
+/// A part of the groups of the step, to finalize.
+struct GPUPartInfo : public ChunkInfoCloneable<GPUPartInfo>
 {
-    GPUBucketInfo(GPUManyAggregatedDataPtr data_, size_t bucket_) : data(std::move(data_)), bucket(bucket_) { }
+    GPUPartInfo(GPUManyAggregatedDataPtr data_, size_t part_) : data(std::move(data_)), part(part_) { }
     GPUManyAggregatedDataPtr data;
-    size_t bucket;
+    size_t part;
 };
 
 template <typename Info>
@@ -112,9 +119,9 @@ std::vector<GPU::DeviceColumnView> columnsAt(const GPUChunk & chunk, const std::
     return columns;
 }
 
-/// Aggregates the rows of the chunks it takes into the groups of its stream, `variants[index]` of `data`, as
-/// `AggregatingTransform` on the CPU. The last of the transforms of the step to be done emits a chunk per bucket of the
-/// groups of all of them, for the merges.
+/// Adds the rows of the chunks it takes to the groups of the step, on stream `index` of it, as `AggregatingTransform` on the
+/// CPU, and emits at once the groups a batch finishes, of a strategy whose batches do. The last of the transforms of the
+/// step to be done finalizes the groups, and emits a chunk per part of them.
 class GPUAggregatingTransform : public IAccumulatingTransform
 {
 public:
@@ -122,7 +129,8 @@ public:
         : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
         , layout(std::move(layout_))
         , data(std::move(data_))
-        , groups(data->variants.at(index))
+        , lane(index)
+        , stream(data->streams.at(index))
     {
     }
 
@@ -132,14 +140,23 @@ protected:
     void consume(Chunk chunk) override
     {
         const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
-        device_batch->switchStream(groups->stream);
+        device_batch->switchStream(stream);
 
         Stopwatch watch;
-        groups->group_by.addBatch(
-            columnsAt(*device_batch, layout.key_positions), columnsAt(*device_batch, layout.value_positions), device_batch->filterMask());
+        data->group_by->addBatch(
+            lane,
+            columnsAt(*device_batch, layout.key_positions),
+            columnsAt(*device_batch, layout.value_positions),
+            device_batch->filterMask(),
+            cuda::stream_ref{stream->get()});
+        /// Alive until the next batch of the stream.
+        previous = device_batch;
         ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
         ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
+
+        if (std::shared_ptr<const GPU::IFinishedGroups> finished{data->group_by->takeFinishedGroups(lane)})
+            setReadyChunk(finishedGroupsChunk(std::move(finished)));
     }
 
     Chunk generate() override
@@ -147,23 +164,47 @@ protected:
         if (!done)
         {
             done = true;
-            is_last = data->num_finished.fetch_add(1) + 1 == data->variants.size();
+            previous.reset();
+            is_last = data->num_finished.fetch_add(1) + 1 == data->streams.size();
+            if (is_last)
+            {
+                Stopwatch watch;
+                num_parts = data->group_by->finalize();
+                data->num_parts = num_parts;
+                ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
+            }
         }
-        if (!is_last || next_bucket == data->num_buckets)
+        if (next_part == num_parts)
             return {};
 
         Chunk chunk(Columns{}, 1);
-        chunk.getChunkInfos().add(std::make_shared<GPUBucketInfo>(data, next_bucket++));
+        chunk.getChunkInfos().add(std::make_shared<GPUPartInfo>(data, next_part++));
         return chunk;
     }
 
 private:
+    /// On the stream of the lane, which the groups are made on.
+    Chunk finishedGroupsChunk(std::shared_ptr<const GPU::IFinishedGroups> finished)
+    {
+        data->num_groups.fetch_add(finished->rows());
+        auto groups = std::make_shared<GPUChunk>(stream, finished->rows());
+        for (size_t i = 0; i < layout.key_positions.size(); ++i)
+            groups->addColumn(finished->key(i), finished);
+        for (size_t i = 0; i < layout.aggregates.size(); ++i)
+            groups->addColumn(finished->value(i), finished);
+        return toChunk(std::move(groups));
+    }
+
     const Layout layout;
     const GPUManyAggregatedDataPtr data;
-    const GPUGroupsPtr groups;
+    const size_t lane;
+    const std::shared_ptr<GPU::StreamPtr> stream;
+    GPUChunkPtr previous;
     bool done = false;
     bool is_last = false;
-    size_t next_bucket = 0;
+    /// Of the last to be done.
+    size_t num_parts = 0;
+    size_t next_part = 0;
 };
 
 /// The row an aggregation without keys emits where no row came, on the device as its groups are.
@@ -204,58 +245,63 @@ GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElement
     return device_batch;
 }
 
-/// Merges a bucket of the groups of every `GPUAggregatingTransform`, on a stream of its own, and emits them, on the device, as
-/// `MergingAggregatedBucketTransform` on the CPU. The keys of different buckets differ, so the buckets are the groups of the
-/// aggregation.
-class GPUMergingAggregatedBucketTransform : public ISimpleTransform
+/// Finalizes the parts of the groups of the step that it takes, on stream `index` of the parts, and emits them, on the
+/// device, as `MergingAggregatedBucketTransform` on the CPU does its buckets. The groups of different parts differ.
+class GPUFinalizingPartTransform : public ISimpleTransform
 {
 public:
-    GPUMergingAggregatedBucketTransform(Layout layout_, std::optional<Columns> result_over_no_rows_)
+    GPUFinalizingPartTransform(Layout layout_, std::optional<Columns> result_over_no_rows_, size_t index_)
         : ISimpleTransform(gpuPortHeader(), gpuPortHeader(), /*skip_empty_chunks=*/true)
         , layout(std::move(layout_))
         , result_over_no_rows(std::move(result_over_no_rows_))
+        , index(index_)
     {
     }
 
-    String getName() const override { return "GPUMergingAggregatedBucketTransform"; }
+    String getName() const override { return "GPUFinalizingPartTransform"; }
 
 protected:
     void transform(Chunk & chunk) override
     {
-        const auto info = infoOrThrow<GPUBucketInfo>(chunk, getName());
+        /// The groups a batch finished, which are final already.
+        if (!chunk.getChunkInfos().has<GPUPartInfo>())
+            return;
+        const auto info = infoOrThrow<GPUPartInfo>(chunk, getName());
         chunk.clear();
+        GPUManyAggregatedData & data = *info->data;
+        const size_t part = info->part;
+        const auto & stream = data.part_streams.at(index);
 
         Stopwatch watch;
-        const auto merged = std::make_shared<GPUGroups>(layout, 1);
-        for (const auto & groups : info->data->variants)
-            merged->group_by.absorbPart(groups->group_by, info->bucket);
-        const size_t num_groups = merged->group_by.finalize();
+        const size_t num_groups = data.group_by->finalizePart(part, cuda::stream_ref{stream->get()});
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
+        data.partFinalized(num_groups);
 
         if (num_groups == 0)
         {
-            /// An aggregation without keys, of one bucket, emits its results over no rows.
+            /// An aggregation without keys, of one part, emits its results over no rows.
             if (result_over_no_rows)
             {
                 std::vector<GPU::GPUElementType> types;
                 for (const auto & aggregate : layout.aggregates)
                     types.push_back(aggregate.result_type);
-                chunk = toChunk(rowOverNoRows(*result_over_no_rows, types, merged->stream));
+                chunk = toChunk(rowOverNoRows(*result_over_no_rows, types, stream));
             }
             return;
         }
 
-        auto device_batch = std::make_shared<GPUChunk>(merged->stream, num_groups);
+        auto device_batch = std::make_shared<GPUChunk>(stream, num_groups);
         for (size_t i = 0; i < layout.key_positions.size(); ++i)
-            device_batch->addColumn(merged->group_by.key(i), merged);
+            device_batch->addColumn(data.group_by->key(part, i), info->data);
         for (size_t i = 0; i < layout.aggregates.size(); ++i)
-            device_batch->addColumn(merged->group_by.value(i), merged);
+            device_batch->addColumn(data.group_by->value(part, i), info->data);
         chunk = toChunk(std::move(device_batch));
     }
 
 private:
     const Layout layout;
     const std::optional<Columns> result_over_no_rows;
+    const size_t index;
 };
 
 }
@@ -265,11 +311,16 @@ GPUAggregatingStep::GPUAggregatingStep(
     SharedHeader output_header_,
     Names keys_,
     std::vector<Aggregate> aggregates_,
-    std::optional<Columns> result_over_no_rows_)
-    : ITransformingStep(std::move(input_header_), std::move(output_header_), gpuStepTraits(/*per_stream=*/false, /*preserves_number_of_rows=*/false))
+    std::optional<Columns> result_over_no_rows_,
+    GPUGroupsStatistics statistics_,
+    GPU::GroupByMethod method_)
+    : ITransformingStep(
+          std::move(input_header_), std::move(output_header_), gpuStepTraits(/*per_stream=*/false, /*preserves_number_of_rows=*/false))
     , keys(std::move(keys_))
     , aggregates(std::move(aggregates_))
     , result_over_no_rows(std::move(result_over_no_rows_))
+    , statistics(std::move(statistics_))
+    , method(method_)
 {
     const Block & input = *input_headers.front();
     if (aggregates.empty())
@@ -287,7 +338,7 @@ GPUAggregatingStep::GPUAggregatingStep(
         if (!key || !key->type->equals(*output_header->getByPosition(i).type))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Key {} of a GROUP BY on the GPU is not of the type it emits", keys[i]);
     }
-    /// `CudfGroupBy` groups at least a column of values, and also without keys as it does with them.
+    /// A `GROUP BY` on the device groups at least a column of values, and also without keys as it does with them.
     if (std::ranges::none_of(aggregates, [](const Aggregate & aggregate) { return aggregate.argument.has_value(); }))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of {} keys and aggregates of no column", keys.size());
     for (size_t i = 0; i < aggregates.size(); ++i)
@@ -312,7 +363,18 @@ GPUAggregatingStep::GPUAggregatingStep(
             aggregates.size(),
             result_over_no_rows->size());
 
-    layout.key_positions = positionsIn(input, keys, getName());
+    layout = layoutOf(input, *output_header, keys, aggregates);
+    if (!GPU::canGroupBy(method, layout.key_types, layout.value_types, layout.aggregates))
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of {} keys {}, which does not group them", keys.size(), GPU::toString(method));
+}
+
+GPUAggregatingStep::Layout
+GPUAggregatingStep::layoutOf(const Block & input, const Block & output, const Names & keys, const std::vector<Aggregate> & aggregates)
+{
+    static constexpr std::string_view step = "GPUAggregating";
+    Layout layout;
+    layout.key_positions = positionsIn(input, keys, step);
     DataTypes key_types;
     for (const size_t position : layout.key_positions)
         key_types.push_back(input.getByPosition(position).type);
@@ -328,7 +390,7 @@ GPUAggregatingStep::GPUAggregatingStep(
             const auto [value, inserted] = value_by_name.emplace(*aggregate.argument, static_cast<uint32_t>(layout.value_positions.size()));
             if (inserted)
             {
-                const size_t position = positionsIn(input, {*aggregate.argument}, getName()).front();
+                const size_t position = positionsIn(input, {*aggregate.argument}, step).front();
                 layout.value_positions.push_back(position);
                 layout.value_types.push_back(GPU::uploadTypeOrThrow(*input.getByPosition(position).type));
             }
@@ -337,25 +399,36 @@ GPUAggregatingStep::GPUAggregatingStep(
         layout.aggregates.push_back({
             .aggregation = aggregate.aggregation,
             .column = column,
-            .result_type = GPU::columnTypeOrThrow(*output_header->getByPosition(keys.size() + i).type),
+            .result_type = GPU::columnTypeOrThrow(*output.getByPosition(keys.size() + i).type),
         });
     }
+    return layout;
 }
 
 void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     const size_t num_streams = std::min(pipeline.getNumStreams(), max_aggregating_streams);
-    /// With keys, the groups are split into as many buckets as there are streams; without, the one group is one bucket.
-    const size_t num_buckets = keys.empty() ? 1 : num_streams;
-    auto data = std::make_shared<GPUManyAggregatedData>(layout, num_streams, num_buckets);
+    /// With keys, the parts of the groups are finalized in as many streams as aggregate them; without, the one group is one part.
+    const size_t num_part_streams = keys.empty() ? 1 : num_streams;
+
+    auto data = std::make_shared<GPUManyAggregatedData>(num_streams, num_part_streams, statistics);
+    GPU::GroupByOptions options{
+        .num_lanes = num_streams,
+        .num_part_streams = num_part_streams,
+        .expected_groups = statistics.expectedGroups(),
+        .method = method,
+        .stream = cuda::stream_ref{data->own_stream->get()},
+    };
+    data->group_by = GPU::makeGroupByStrategy(layout.key_types, layout.value_types, layout.aggregates, options);
 
     pipeline.resize(num_streams);
     size_t index = 0;
     pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUAggregatingTransform>(layout, data, index++); });
-    pipeline.resize(num_buckets);
+    pipeline.resize(num_part_streams);
+    size_t part_index = 0;
     pipeline.addSimpleTransform([&](const SharedHeader &)
     {
-        return std::make_shared<GPUMergingAggregatedBucketTransform>(layout, result_over_no_rows);
+        return std::make_shared<GPUFinalizingPartTransform>(layout, result_over_no_rows, part_index++);
     });
 }
 
@@ -368,6 +441,7 @@ void GPUAggregatingStep::describeActions(FormatSettings & format_settings) const
             format_settings.out << (i == 0 ? "" : ", ") << keys[i];
         format_settings.out << "\n";
     }
+    format_settings.out << format_settings.detail_prefix << "Method: " << GPU::toString(method) << "\n";
     format_settings.out << format_settings.detail_prefix << "Aggregates: ";
     for (size_t i = 0; i < aggregates.size(); ++i)
         format_settings.out << (i == 0 ? "" : ", ") << aggregates[i].description;
@@ -383,6 +457,7 @@ void GPUAggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
             keys_array->add(key);
         map.add("Keys", std::move(keys_array));
     }
+    map.add("Method", GPU::toString(method));
     auto aggregates_array = std::make_unique<JSONBuilder::JSONArray>();
     for (const auto & aggregate : aggregates)
         aggregates_array->add(aggregate.description);

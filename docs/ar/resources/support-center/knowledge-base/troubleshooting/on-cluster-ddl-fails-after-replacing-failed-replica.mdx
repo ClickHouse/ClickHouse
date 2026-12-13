@@ -1,0 +1,123 @@
+---
+title: 'فشل استعلامات ON CLUSTER بعد استبدال نسخة متماثلة معطّلة'
+sidebarTitle: 'فشل ON CLUSTER بعد استبدال نسخة متماثلة'
+slug: /resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica
+description: 'بعد فقدان نسخة متماثلة واستبدالها، تنتهي مهلة استعلامات ON CLUSTER أو تفشل على المضيف الجديد. حدّث تعريف العنقود، وأعد إنشاء الجداول على المضيف الجديد، واحذف النسخة المتماثلة المفقودة.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Deployments and Scaling', 'Server Admin']
+keywords: ['ON CLUSTER', 'distributed DDL', 'replace replica', 'distributed_ddl_queue', 'TIMEOUT_EXCEEDED', 'SYSTEM DROP REPLICA', 'distributed_ddl_task_timeout']
+---
+
+يُكتب استعلام [`ON CLUSTER`](/ar/reference/statements/distributed-ddl) في قائمة انتظار داخل ClickHouse Keeper مع قائمة المضيفين المدرجين في تعريف العنقود في تلك اللحظة. وينفّذ كلٌّ من هؤلاء المضيفين الاستعلام، بينما ينتظرهم جميعًا الخادم الذي استقبله. لذلك، عند فقدان نسخة متماثلة من عنقود مُدار ذاتيًا واستبدالها، تظهر مشكلتان مختلفتان:
+
+* ما دام المضيف المفقود مدرجًا في تعريف العنقود، ينتظره كل استعلام `ON CLUSTER` وينتهي بالخطأ `TIMEOUT_EXCEEDED`.
+* يبدأ المضيف البديل دون قواعد بيانات أو جداول، ولا تُنشئها قائمة الانتظار له، فتفشل على هذا المضيف استعلامات `ON CLUSTER` التي تتعامل مع جداول موجودة.
+
+لإصلاح المشكلتين، حدّث تعريف العنقود على جميع الخوادم، وأعد إنشاء المخطط على المضيف الجديد، واحذف النسخة المتماثلة المفقودة من الجداول المنسوخة نسخًا متماثلًا.
+
+تستخدم الأمثلة العنقود `my_cluster` بمقطع واحد، والمضيف المفقود `host-3` واسم نسخته المتماثلة `replica_3`، والمضيف البديل `host-4`.
+
+## انتهاء مهلة الاستعلام {#the-query-times-out}
+
+```sql
+ALTER TABLE db.events ON CLUSTER my_cluster ADD COLUMN level String;
+```
+
+```text
+Code: 159. DB::Exception: Distributed DDL task /clickhouse/task_queue/ddl/query-0000000042 is not finished on 1 of 3 hosts (0 of them are currently executing the task, 0 are inactive). They are going to execute the query in background. Was waiting for ... seconds, which is longer than distributed_ddl_task_timeout. (TIMEOUT_EXCEEDED)
+```
+
+نفّذت المضيفات العاملة الاستعلام، ولم يفشل سوى الانتظار: إذ انتظر الخادم مدة [`distributed_ddl_task_timeout`](/ar/reference/settings/session-settings/distributed-ddl#distributed_ddl_task_timeout) ثانية (180 افتراضيًا) لمضيف لن يستجيب أبدًا.
+
+أزِل المضيف المفقود من `remote_servers` في تهيئة كل خادم، أو ضع المضيف الجديد مكانه. يُعاد تحميل تعريفات العنقود دون الحاجة إلى إعادة التشغيل، ويجب أن تتطابق هذه التعريفات على جميع الخوادم. تحقّق من النتيجة على كل خادم:
+
+```sql
+SELECT cluster, shard_num, replica_num, host_name, port
+FROM system.clusters
+WHERE cluster = 'my_cluster'
+ORDER BY shard_num, replica_num;
+```
+
+إذا اضطررت إلى تشغيل استعلامات `ON CLUSTER` قبل إصلاح التهيئة، فغيّر الإعداد [`distributed_ddl_output_mode`](/ar/reference/settings/session-settings/distributed-ddl#distributed_ddl_output_mode) على مستوى الـ session. فمع القيمة `null_status_on_timeout` يُعيد الاستعلام الحالة `NULL` للمضيف الذي لم يُكمل التنفيذ بدلاً من رفع استثناء، ومع القيمة `throw_only_active` لا ينتظر الاستعلام المضيفات غير المتصلة.
+
+## فشل الاستعلام على المضيف البديل {#the-query-fails-on-the-replacement-host}
+
+بمجرد أن يصبح المضيف الجديد جزءًا من تعريف العنقود، يصل إليه استعلام `ALTER TABLE ... ON CLUSTER` نفسه فيفشل عليه، لأن المضيف لا يحتوي بعدُ على قاعدة البيانات أو الجدول المعنيَّين:
+
+```text
+Code: 81. DB::Exception: There was an error on [host-4:9000]: Code: 81. DB::Exception: Database db does not exist. (UNKNOWN_DATABASE) ...
+```
+
+نفّذت المضيفات الأخرى الاستعلام. لا تُحدِّث قائمة انتظار استعلامات `ON CLUSTER` المضيفَ الجديد، لأن كل إدخال موجَّه إلى المضيفات التي كانت ضمن تعريف العنقود لحظة إصدار الاستعلام:
+
+* المضيف البديل الذي يحمل اسم مضيف جديدًا لا يرد في الإدخالات الموجودة، ولذلك يتخطاها.
+* المضيف البديل الذي يعيد استخدام اسم المضيف والمنفذ الخاصين بالمضيف المفقود لا ينفّذ إلا الإدخالات التي لم يُكملها المضيف المفقود ولا تزال في قائمة الانتظار. تُزال الإدخالات عندما يتجاوز عمرها `task_max_lifetime` (7 أيام افتراضيًا) أو عندما تحتوي قائمة الانتظار على أكثر من `max_tasks_in_queue` إدخال (1000 افتراضيًا)؛ راجع [`distributed_ddl`](/ar/reference/settings/server-settings/settings/distributed-ddl#distributed_ddl).
+
+في كلتا الحالتين، تكون قواعد البيانات والجداول التي كانت موجودة قبل العطل مفقودة على المضيف الجديد. أنشئها عليه باستخدام العبارات نفسها، دون `ON CLUSTER`. احصل على التعريفات من نسخة متماثلة سليمة باستخدام `SHOW CREATE TABLE`. أما جدول `ReplicatedMergeTree`، فاتبع ما يلي:
+
+* استخدم المسار نفسه في ClickHouse Keeper الذي تستخدمه النسخ المتماثلة الأخرى، واسم نسخة متماثلة غير مسجَّل لهذا الجدول. إذا كانت وسيطات المحرك تحتوي على الماكرو `{shard}` و`{replica}`، فعرّف هذه الماكرو في تهيئة المضيف الجديد واترك العبارة دون تغيير.
+* إذا كان المسار يحتوي على الماكرو `{uuid}`، فيجب أن يكون للجدول معرّف UUID نفسه على جميع النسخ المتماثلة. تعرض العبارة `SHOW CREATE TABLE db.events SETTINGS show_table_uuid_in_table_create_query_if_not_nil = 1` التعريف مع عبارة `UUID` الخاصة به.
+
+بعد تنفيذ `CREATE TABLE`، تنسخ النسخة المتماثلة الجديدة البيانات من النسخ المتماثلة الأخرى تلقائيًا.
+
+إذا احتفظ المضيف الجديد باسم النسخة المتماثلة الخاص بالمضيف المفقود، فستفشل `CREATE TABLE` ما دامت النسخة المتماثلة المفقودة مسجَّلة:
+
+```text
+Code: 253. DB::Exception: Replica /clickhouse/tables/01/db/events/replicas/replica_3 already exists. (REPLICA_ALREADY_EXISTS)
+```
+
+إما أن تحذف النسخة المتماثلة المفقودة أولاً كما هو موضح في القسم التالي، وإما أن تستعيد النسخة المتماثلة باسمها القديم كما هو موضح في [كيفية استعادة نسخة متماثلة بعد تعطل التخزين](/ar/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure) و[الاسترداد بعد فقدان البيانات بالكامل](/ar/reference/engines/table-engines/mergetree-family/replication#recovery-after-complete-data-loss).
+
+## حذف النسخة المتماثلة المفقودة {#drop-the-lost-replica}
+
+لا تزال النسخة المتماثلة المفقودة مسجّلة في ClickHouse Keeper لكل جدول منسوخ نسخًا متماثلًا. وعند الاستعلام من نسخة متماثلة سليمة، يُظهرها `system.replicas` على أنها غير نشطة:
+
+```sql
+SELECT database, table, replica_name, replica_is_active
+FROM system.replicas
+WHERE database = 'db';
+```
+
+في خريطة `replica_is_active`، تكون قيمة النسخة المتماثلة المفقودة `0`. احذفها باستخدام [`SYSTEM DROP REPLICA`](/ar/reference/statements/system#drop-replica)، على أن يُنفَّذ الأمر على نسخة متماثلة سليمة:
+
+```sql
+SYSTEM DROP REPLICA 'replica_3' FROM TABLE db.events;
+```
+
+تؤدي العبارة `SYSTEM DROP REPLICA 'replica_3' FROM DATABASE db` الإجراء نفسه على جميع الجداول المنسوخة نسخًا متماثلًا في قاعدة البيانات، أما من دون عبارة `FROM` فتؤديه على جميع الجداول المنسوخة نسخًا متماثلًا في الخادم. تعمل هذه العبارة على جدول مرفق، ولا تحذف إلا نسخة متماثلة غير نشطة، ولا تمس البيانات المحلية مطلقًا.
+
+## الإدخالات المتبقية في قائمة الانتظار {#entries-left-in-the-queue}
+
+تبقى الاستعلامات التي صدرت أثناء تعطّل المضيف في قائمة الانتظار على أنها غير مكتملة لذلك المضيف. ويمكن الاطلاع عليها في الجدول [`system.distributed_ddl_queue`](/ar/reference/system-tables/distributed_ddl_queue):
+
+```sql
+SELECT entry, host, port, status, exception_code, query
+FROM system.distributed_ddl_queue
+WHERE status != 'Finished'
+ORDER BY entry, host;
+```
+
+المضيف الذي لم يُنفِّذ أي إدخال قطّ تكون حالته `Inactive`. ولا تحتاج هذه الصفوف إلى أي تنظيف، إذ لا تنتظرها المضيفات الأخرى، كما تُزال الإدخالات تلقائيًا على النحو الموضح أعلاه.
+
+## إذا لم يتمكن مضيف من تجاوز إدخال في قائمة الانتظار {#if-a-host-does-not-get-past-a-queue-entry}
+
+يعالج كل مضيف قائمة الانتظار بالترتيب. فإذا فشل عامل DDL الخاص به في معالجة إدخال ما بسبب error غير متوقع، فإنه يكتب `Unexpected error (N times in a row), will try to restart main thread` في سجل الخادم، ثم ينتظر ويعيد المحاولة من البداية. وبذلك لا تُنفَّذ الإدخالات اللاحقة لهذا الإدخال على هذا المضيف، وتنتهي مهلة استعلامات `ON CLUSTER` عليه. ويمكن تحديد الإدخال المعني من رسائل `DDLWorker` السابقة (`Checking task query-...`).
+
+1. أصلح السبب المذكور في رسالة error إن أمكن.
+2. بدءًا من الإصدار 26.2 من ClickHouse، يجعل الأمر [`SYSTEM RESET DDL WORKER`](/ar/reference/statements/system#reset-ddl-worker) عاملَ المضيف يتخلّى عن حالته ويعيد قراءة قائمة الانتظار.
+3. وكحلٍّ أخير، إذا كانت معالجة إدخال ما متعذّرة تمامًا، فاحذفه من ClickHouse Keeper باستخدام [`clickhouse-keeper-client`](/ar/concepts/features/tools-and-utilities/clickhouse-keeper-client):
+
+```bash
+clickhouse-keeper-client -h localhost -p 9181 -q "rmr '/clickhouse/task_queue/ddl/query-0000000042'"
+```
+
+<Warning>
+  عند إزالة إدخال، يُحذف من جميع المضيفين. ولن ينفّذه أبدًا أيٌّ من المضيفين الذين لم ينفّذوه بعد، لذا تحقّق أولًا في `system.distributed_ddl_queue` من المضيفين الذين لم يُكملوا التنفيذ، ثم نفّذ بنفسك عبارة الإدخال على هؤلاء المضيفين إذا كانت لا تزال مطلوبة.
+</Warning>
+
+## صفحات ذات صلة {#related-pages}
+
+* [استعلامات DDL الموزعة (`ON CLUSTER`)](/ar/reference/statements/distributed-ddl)
+* [replication للبيانات](/ar/reference/engines/table-engines/mergetree-family/replication)
+* [كيفية استعادة نسخة متماثلة بعد تعطّل التخزين](/ar/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure)
