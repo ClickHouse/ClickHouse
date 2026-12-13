@@ -1230,12 +1230,16 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
         return DecimalField<Time64>(Time64(local_seconds * to_scale_multiplier + fraction_to), time64_type.getScale());
     }
-    if (!strict && which_type.isTime() && which_from_type.isDateTime()
+    if (!strict && convert_inexact_floats && which_type.isTime() && which_from_type.isDateTime()
         && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
     {
         /// Same as the `DateTime` -> `Time64` branch above: a materialized `Time` is the local seconds-of-day of
         /// the source timezone, as `CAST` gives, not the unix timestamp read as a duration -
         /// `toDateTime('2026-01-02 12:34:56', 'UTC')` is `12:34:56`, not the greatest `Time`.
+        ///
+        /// Only for materialization callers (`convert_inexact_floats`): an exact lookup caller (for example the key
+        /// extraction of `EmbeddedRocksDB` / `KeeperMap` in `KVStorageUtils`) compares against the constant, and
+        /// `Time = DateTime` compares the raw seconds, so projecting would make it miss the matching rows.
         const Int64 utc_seconds = src.getType() == Field::Types::UInt64
             ? static_cast<Int64>(src.safeGet<UInt64>())
             : src.safeGet<Int64>();
