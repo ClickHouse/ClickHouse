@@ -331,9 +331,21 @@ std::unique_ptr<ReadBufferFromFileBase> SFTPObjectStorage::readObject( /// NOLIN
 
 std::optional<ObjectMetadata> SFTPObjectStorage::tryGetObjectMetadata(const std::string & path, bool) const
 {
+    /// A directory is not an object: a listing does not give it, so here it does not exist either. Otherwise a filter
+    /// by `_path` that names a directory under a glob would fail, while the same glob without the filter reads the files.
+    auto attributes = client->tryStat(getServerPath(path));
+    if (!attributes || attributes->type == SFTPFileAttributes::Type::Directory)
+        return {};
+
+    return makeObjectMetadata(*attributes);
+}
+
+ObjectMetadata SFTPObjectStorage::getObjectMetadata(const std::string & path, bool) const
+{
     auto attributes = client->tryStat(getServerPath(path));
     if (!attributes)
-        return {};
+        throw Exception(ErrorCodes::FILE_DOESNT_EXIST,
+            "File '{}' does not exist on SFTP server {}", path, client->getParameters().getDescription());
 
     if (attributes->type == SFTPFileAttributes::Type::Directory)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -341,15 +353,6 @@ std::optional<ObjectMetadata> SFTPObjectStorage::tryGetObjectMetadata(const std:
             path, client->getParameters().getDescription(), path.ends_with('/') ? path : path + '/');
 
     return makeObjectMetadata(*attributes);
-}
-
-ObjectMetadata SFTPObjectStorage::getObjectMetadata(const std::string & path, bool with_tags) const
-{
-    auto metadata = tryGetObjectMetadata(path, with_tags);
-    if (!metadata)
-        throw Exception(ErrorCodes::FILE_DOESNT_EXIST,
-            "File '{}' does not exist on SFTP server {}", path, client->getParameters().getDescription());
-    return *metadata;
 }
 
 void SFTPObjectStorage::listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const

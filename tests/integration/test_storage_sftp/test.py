@@ -489,6 +489,26 @@ def test_globs(sftp):
         == "0\n"
     )
 
+    # A path in a filter by `_path` that names a directory is not a file of the glob, as the listing does not give it.
+    # Only reading a directory by its own path is an error.
+    one_level = f"sftp('{sftp.endpoint}{sftp.data}/2026-02/*', 'CSVWithNames', 'id UInt32, name String', {auth})"
+    assert (
+        node.query(
+            f"SELECT id FROM {one_level} WHERE _path IN ('{sftp.data}/2026-02/other.csv', '{sftp.data}/2026-02/nested')"
+        )
+        == "32\n"
+    )
+    assert (
+        node.query(
+            f"SELECT count() FROM {one_level} WHERE _path = '{sftp.data}/2026-02/nested'"
+        )
+        == "0\n"
+    )
+    error = node.query_and_get_error(
+        f"SELECT count() FROM sftp('{sftp.endpoint}{sftp.data}/2026-02', 'CSVWithNames', 'id UInt32', {auth})"
+    )
+    assert "is a directory" in error, error
+
     # With `**` the listing is always done, and the filter is applied to it: a path through a link to a directory
     # names a file, but the listing does not give it.
     recursive = f"sftp('{sftp.endpoint}{sftp.data}/2026-02/**', 'CSVWithNames', 'id UInt32, name String', {auth})"
