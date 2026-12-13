@@ -154,8 +154,9 @@ private:
 
     PODArray<char> buffer;
 
-    /// How many bytes per row the strings of the rows that were read last took. The next rows take about as many.
-    double string_bytes_per_row = 0;
+    /// How many rows were read last, and how many bytes their strings took. The next rows take about as many.
+    UInt64 rows_read_last = 0;
+    size_t string_bytes_read_last = 0;
 };
 
 

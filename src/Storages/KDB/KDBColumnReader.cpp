@@ -788,11 +788,17 @@ ColumnPtr ColumnReader::readAnyMap(UInt64 offset, UInt64 count, UInt64 max_repea
         arena_budget = companion->size() + max_repeated_objects_size;
 
     ColumnBuilder builder(kind);
-    builder.reserveStringBytes(static_cast<size_t>(string_bytes_per_row * static_cast<double>(count)));
+    /// The place for the bytes of the strings is reserved by what the rows that were read last took.
+    /// It is never more than they took, so a few long rows do not make the reader ask for more than the rows need.
+    if (rows_read_last)
+        builder.reserveStringBytes(count >= rows_read_last
+            ? string_bytes_read_last
+            : static_cast<size_t>(
+                static_cast<double>(string_bytes_read_last) * static_cast<double>(count) / static_cast<double>(rows_read_last)));
     for (size_t i = 0; i < count; ++i)
         appendArenaObject(builder, unalignedLoadLittleEndian<UInt64>(&slots[i]), 0);
-    if (count)
-        string_bytes_per_row = static_cast<double>(builder.getStringBytes()) / static_cast<double>(count);
+    rows_read_last = count;
+    string_bytes_read_last = builder.getStringBytes();
     return builder.finish();
 }
 
