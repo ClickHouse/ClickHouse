@@ -19,6 +19,7 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -653,7 +654,10 @@ void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const String & datab
 /// `MOVE PARTITION ... TO TABLE` moves the parts of the table to another one. The parts are taken as they are stored,
 /// so the row policies of the table they come from do not filter the rows, and the user would read in the destination
 /// the rows that a row policy hides in the source. So the command is refused if a row policy restricts the source.
-void checkNoRowPolicyForPartitionSources(const ASTAlterQuery & alter, const String & database, const ContextPtr & context)
+/// `hosts_run_without_user` is for the initiator of an `ON CLUSTER` query whose hosts do not run it as the initiating user:
+/// then nobody but the initiator checks the row policies.
+void checkNoRowPolicyForPartitionSources(
+    const ASTAlterQuery & alter, const String & database, const ContextPtr & context, bool hosts_run_without_user)
 {
     for (const auto & child : alter.command_list->children)
     {
@@ -684,9 +688,27 @@ void checkNoRowPolicyForPartitionSources(const ASTAlterQuery & alter, const Stri
         /// The table may be absent here: with `ON CLUSTER` it is not required on the initiator.
         RowPolicyFilterPtr row_policy_filter;
         if (auto storage = DatabaseCatalog::instance().tryGetTable(source, context))
+        {
             row_policy_filter = getEffectiveRowPolicyFilter(*storage, context);
+        }
         else
+        {
+            /// Which tables a table reads (an `Alias`, a `Merge` table), and so which row policies apply to its rows, is known
+            /// only where the table is. If a row policy restricts some rows for the user, and the hosts are not going
+            /// to check it as the user, nobody can tell that the parts have no such rows.
+            if (hosts_run_without_user && context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
+                throw Exception(
+                    ErrorCodes::UNKNOWN_TABLE,
+                    "Table {}.{} does not exist on the initiator. The other hosts do not run the query as the initiating user. "
+                    "So the initiator must check whether a row policy restricts for the user the rows of the table whose parts "
+                    "are taken to another table, and it cannot do it for a table that it does not have. Run the query on a host "
+                    "that has this table. Alternatively, let every host check the table as the initiating user. For that, "
+                    "enable the server setting distributed_ddl_use_initial_user_and_roles on every host, and set "
+                    "distributed_ddl_entry_format_version to at least {}",
+                    backQuoteIfNeed(source.database_name), backQuoteIfNeed(source.table_name), DDLLogEntry::INITIATOR_USER_VERSION);
+
             row_policy_filter = context->getRowPolicyFilter(source.database_name, source.table_name, RowPolicyFilterType::SELECT_FILTER);
+        }
 
         if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
             throw Exception(
@@ -799,7 +821,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
             /// The hosts run the entry without the user, so the row policy is checked here before the entry is enqueued.
             checkNoRowPolicyForExport(captured_alter, default_database, context);
-            checkNoRowPolicyForPartitionSources(captured_alter, default_database, context);
+            checkNoRowPolicyForPartitionSources(captured_alter, default_database, context, /*hosts_run_without_user=*/ throw_if_unresolved);
 
             /// `throw_if_unresolved` means the hosts do not run the query as this user.
             if (throw_if_unresolved)
@@ -828,7 +850,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     }
 
     /// Also when the caller has checked the access by itself (`CREATE OR REPLACE TABLE ... CLONE AS`).
-    checkNoRowPolicyForPartitionSources(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext());
+    checkNoRowPolicyForPartitionSources(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext(), /*hosts_run_without_user=*/ false);
 
     if (!table_id)
         throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(alter.getDatabase()));

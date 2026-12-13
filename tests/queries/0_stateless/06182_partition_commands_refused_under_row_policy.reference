@@ -7,6 +7,11 @@
 (ACCESS_DENIED)
 0
 4
+--- on a cluster
+(ACCESS_DENIED)
+does not exist on the initiator
+does not exist on the initiator
+0
 --- a table without a row policy
 5	c
 --- a user whom no row policy restricts
