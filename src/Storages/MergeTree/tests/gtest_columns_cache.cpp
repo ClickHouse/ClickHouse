@@ -275,6 +275,52 @@ TEST(ColumnsCache, OversizedEntryRejected)
     EXPECT_EQ(countPresent(cache, c, 0, 2), 1u);
 }
 
+TEST(ColumnsCache, AdmissionIsAdjustedByBytes)
+{
+    /// One shard of 1 MiB and entries of about 128 KiB: 125 granules of 100 numbers, in an allocation rounded up
+    /// to a power of two. The cache holds seven of them.
+    const size_t cache_size = 1 << 20;
+    const size_t marks_per_entry = 125;
+    ASSERT_EQ(ColumnsCache::numberOfShards(cache_size), 1u);
+
+    auto count_admitted = [](ColumnsCache & cache)
+    {
+        size_t admitted = 0;
+        for (size_t i = 0; i < 10000; ++i)
+            admitted += cache.shouldAdmit();
+        return admitted;
+    };
+
+    TestColumn c(UUIDHelpers::generateV4(), "part_1", "col");
+    auto write = [&](ColumnsCache & cache, size_t stripe, bool read)
+    {
+        const auto generation = cache.getInvalidationGeneration(c.table_uuid);
+        EXPECT_GT(cache.setMany({makeEntry(c, stripe, stripe * marks_per_entry, (stripe + 1) * marks_per_entry)}, generation), 0u);
+        if (read)
+            EXPECT_TRUE(getOne(cache, c, stripe));
+    };
+
+    /// Entries that are read before they are evicted: whatever is evicted was used, and everything is admitted.
+    {
+        auto cache = makeCache(cache_size);
+        for (size_t stripe = 0; stripe < 64; ++stripe)
+            write(cache, stripe, true);
+        EXPECT_EQ(count_admitted(cache), 10000u);
+    }
+
+    /// Entries that nothing reads: all but the last seven are evicted unused. They are far fewer than a window of
+    /// entries, but several times the cache in bytes, so the admission probability is lowered: to 1/64 here.
+    auto cache = makeCache(cache_size);
+    for (size_t stripe = 0; stripe < 64; ++stripe)
+        write(cache, stripe, false);
+    EXPECT_LT(count_admitted(cache), 5000u);
+
+    /// And it comes back when what is admitted is used.
+    for (size_t stripe = 64; stripe < 256; ++stripe)
+        write(cache, stripe, true);
+    EXPECT_EQ(count_admitted(cache), 10000u);
+}
+
 TEST(ColumnsCache, RemoveTableInvalidatesEntriesAndInFlightWrites)
 {
     auto cache = makeCache();
