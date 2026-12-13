@@ -358,7 +358,7 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
 /// `keep_read_filters_as_written`: the read may be shipped to the replicas of plan-based parallel replicas, which rewrite
-/// its PREWHERE and the filter right above it themselves, so only the steps above them are rewritten here.
+/// its PREWHERE and the filters and expressions shipped with it themselves, so only the steps that may stay here are rewritten.
 void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,

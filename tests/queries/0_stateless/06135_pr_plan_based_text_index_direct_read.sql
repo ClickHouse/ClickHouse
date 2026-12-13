@@ -63,6 +63,21 @@ SELECT count(), sum(k) FROM t_text_map WHERE hasAllTokens(m['key'], 'error')
 SETTINGS force_data_skipping_indices = 'idx', query_plan_text_index_add_hint = 0;
 DROP TABLE t_text_map;
 
+-- Two text filters above the read, kept apart: both are shipped with it, so both are rewritten by the replicas.
+DROP TABLE IF EXISTS t_text_two;
+CREATE TABLE t_text_two
+(
+    k UInt64, a String, b String,
+    INDEX ia a TYPE text(tokenizer = 'splitByNonAlpha'),
+    INDEX ib b TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = reverse(b))
+)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
+INSERT INTO t_text_two SELECT number, if(number % 2 = 0, 'keep', 'skip'), if(number % 3 = 0, 'ERROR', 'ok') FROM numbers(100000);
+SELECT count(), sum(k) FROM (SELECT * FROM t_text_two WHERE hasToken(a, 'keep')) WHERE hasToken(b, 'ERROR')
+SETTINGS query_plan_merge_filters = 0, query_plan_filter_push_down = 0, enable_optimize_predicate_expression = 0,
+    force_data_skipping_indices = 'ib';
+DROP TABLE t_text_two;
+
 -- A function written on `lower(s)` without the tokenizer of the index uses its own tokenizer, not the one of the index.
 DROP TABLE IF EXISTS t_text_ngrams;
 CREATE TABLE t_text_ngrams (k UInt64, s String, INDEX idx s TYPE text(tokenizer = ngrams(3), preprocessor = lower(s)))
