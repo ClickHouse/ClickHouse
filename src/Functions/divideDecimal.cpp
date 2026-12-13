@@ -55,6 +55,75 @@ wide::integer<2 * bits, unsigned> multiplyFull(const wide::integer<bits, unsigne
     return product;
 }
 
+/// A divisor with trailing decimal zeros can keep the division in 128 bits.
+/// Cancel 10^k from both the scale factor and the divisor only when division is exact.
+class DecimalCancellation
+{
+    using Native = __int128;
+
+public:
+    explicit DecimalCancellation(int shift)
+    {
+        constexpr int digits = DecimalUtils::max_precision<Decimal128>;
+        /// Leave enough room for every signed 64-bit dividend, including its minimum.
+        constexpr int spare_digits = digits - std::numeric_limits<Int64>::digits10 - 1;
+        if (shift <= spare_digits || shift > 2 * digits)
+            return;
+
+        exponent = std::min(shift - spare_digits, digits);
+        const int remaining = shift - exponent;
+        bound = power(digits - remaining);
+        factor = power(remaining);
+
+        const Native divisor = power(exponent);
+        mask = (Native(1) << exponent) - 1;
+        inverse = invertOdd(divisor >> exponent);
+        limit = std::numeric_limits<Native>::max() / divisor;
+    }
+
+    /// On success, x / y gives the scaled quotient. Otherwise use wide division.
+    [[nodiscard]] bool tryScale(Native & x, Native & y) const
+    {
+        if (x <= -bound || x >= bound || (y & mask) != 0)
+            return false;
+
+        /// The mask checks divisibility by 2^k. Multiply by the inverse of 5^k
+        /// modulo 2^128 and keep the low bits. For a candidate q within the limit,
+        /// q * 5^k and y / 2^k both fit in signed 128 bits. They are congruent
+        /// modulo 2^128, so they must be equal.
+        Native quotient = 0;
+        (void)__builtin_mul_overflow(y >> exponent, inverse, &quotient);
+        if (quotient < -limit || quotient > limit)
+            return false;
+
+        x *= factor;
+        y = quotient;
+        return true;
+    }
+
+private:
+    static Native power(int exponent)
+    {
+        return static_cast<Native>(DecimalUtils::scaleMultiplier<Int128>(static_cast<UInt32>(exponent)));
+    }
+
+    /// Newton iteration modulo 2^128. Each step doubles the number of correct bits.
+    static Native NO_SANITIZE_UNSIGNED_OVERFLOW invertOdd(unsigned __int128 odd)
+    {
+        unsigned __int128 value = 1;
+        for (int bits = 1; bits < 128; bits *= 2)
+            value *= 2 - odd * value;
+        return static_cast<Native>(value);
+    }
+
+    int exponent = 0;
+    Native bound = 0;
+    Native factor = 0;
+    Native mask = 0;
+    Native inverse = 0;
+    Native limit = 0;
+};
+
 /// For stored integers x and y, truncate x * 10^shift / y toward zero.
 /// The shift is the divisor scale plus the result scale minus the dividend scale.
 /// For a negative shift, we can truncate x / 10^(-shift) before dividing by y.
@@ -75,6 +144,7 @@ struct DecimalDivider
     const Wide wide_bound;
     const Native narrow_bound;
     const Unsigned excess_factor;
+    const DecimalCancellation cancellation;
 
     /// A zero bound disables the corresponding fast path.
     template <typename T>
@@ -91,6 +161,7 @@ struct DecimalDivider
         , wide_bound(dividendBound<Wide>(precision, shift))
         , narrow_bound(static_cast<Native>(dividendBound<Int128>(narrow_precision, shift)))
         , excess_factor(static_cast<Unsigned>(DecimalUtils::scaleMultiplier<Wide>(static_cast<UInt32>(std::max(0, shift - precision)))))
+        , cancellation(shift)
     {
     }
 
@@ -112,12 +183,14 @@ struct DecimalDivider
 
         if constexpr (sizeof(A) <= sizeof(Native) && sizeof(B) <= sizeof(Native))
         {
-            const Native x = static_cast<Native>(a.value);
-            const Native y = static_cast<Native>(b.value);
+            Native x = static_cast<Native>(a.value);
+            Native y = static_cast<Native>(b.value);
             if (shift < 0)
                 return divideNarrow(x / static_cast<Native>(factor), y);
             if (x > -narrow_bound && x < narrow_bound)
                 return divideNarrow(x * static_cast<Native>(factor), y);
+            if (cancellation.tryScale(x, y))
+                return divideNarrow(x, y);
         }
 
         const Wide numerator = static_cast<Wide>(a.value);
