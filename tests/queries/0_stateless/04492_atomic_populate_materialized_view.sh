@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tags: long, no-replicated-database
-# Tag no-replicated-database: there the CREATE runs as a replicated DDL log entry, whose POPULATE is the legacy, non-atomic one (see 04814)
+# Tags: long
 
 # Test that CREATE MATERIALIZED VIEW ... POPULATE is atomic: rows inserted into the source table
 # concurrently with the population are delivered to the view exactly once - neither missed nor

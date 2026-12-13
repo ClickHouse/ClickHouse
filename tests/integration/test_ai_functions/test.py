@@ -7,7 +7,6 @@ for aiGenerate, aiClassify, aiFilter, aiExtract, and aiTranslate.
 
 import json
 import os
-import time
 import typing
 import uuid
 
@@ -20,11 +19,7 @@ MOCK_PORT = 18123
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
 cluster = ClickHouseCluster(__file__)
-instance = cluster.add_instance(
-    "node",
-    stay_alive=True,
-    user_configs=["configs/users.d/disable_ai_call_result_cache.xml"],
-)
+instance = cluster.add_instance("node", stay_alive=True)
 
 
 def run_mock_server():
@@ -80,9 +75,6 @@ def get_profile_events(query_id, query_type="QueryFinish"):
             ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens,
             ProfileEvents['AIRequestMicroseconds'] AS request_us,
             ProfileEvents['AIRetryBackoffMicroseconds'] AS retry_backoff_us,
-            ProfileEvents['AICallResultCacheHits'] AS cache_hits,
-            ProfileEvents['AICallResultCacheMisses'] AS cache_misses,
-            ProfileEvents['AICallResultCacheEvictions'] AS evictions,
             peak_threads_usage AS peak_threads
         FROM system.query_log
         WHERE query_id = '{query_id}' AND type = '{query_type}'
@@ -105,31 +97,6 @@ def started_cluster() -> typing.Generator[ClickHouseCluster, None, None]:
             f"CREATE NAMED COLLECTION ai_mock AS "
             f"provider = 'openai', "
             f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/completions', "
-            f"model = 'test-model', "
-            f"api_key = 'test-key'"
-        )
-        # Endpoint whose structured reply has every field `null`.
-        instance.query(
-            f"CREATE NAMED COLLECTION ai_mock_null_fields AS "
-            f"provider = 'openai', "
-            f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/completions_null_fields', "
-            f"model = 'test-model', "
-            f"api_key = 'test-key'"
-        )
-        # Endpoint that always replies with plain text, ignoring `response_format`, as a
-        # model/gateway that doesn't support structured output would.
-        instance.query(
-            f"CREATE NAMED COLLECTION ai_mock_no_structured_output AS "
-            f"provider = 'openai', "
-            f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/completions_no_structured_output', "
-            f"model = 'test-model', "
-            f"api_key = 'test-key'"
-        )
-        # Endpoint whose structured reply starts with whitespace.
-        instance.query(
-            f"CREATE NAMED COLLECTION ai_mock_leading_whitespace AS "
-            f"provider = 'openai', "
-            f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/completions_leading_whitespace', "
             f"model = 'test-model', "
             f"api_key = 'test-key'"
         )
@@ -165,22 +132,6 @@ def started_cluster() -> typing.Generator[ClickHouseCluster, None, None]:
             f"CREATE NAMED COLLECTION ai_error AS "
             f"provider = 'openai', "
             f"endpoint = 'http://localhost:{MOCK_PORT}/v1/error', "
-            f"model = 'test-model', "
-            f"api_key = 'test-key'"
-        )
-        # Endpoint returning a billed `200` whose body has no usable `choices`.
-        instance.query(
-            f"CREATE NAMED COLLECTION ai_no_choices AS "
-            f"provider = 'openai', "
-            f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/no_choices', "
-            f"model = 'test-model', "
-            f"api_key = 'test-key'"
-        )
-        # Anthropic endpoint returning a billed `200` with no `content` array.
-        instance.query(
-            f"CREATE NAMED COLLECTION ai_anthropic_no_content AS "
-            f"provider = 'anthropic', "
-            f"endpoint = 'http://localhost:{MOCK_PORT}/v1/anthropic/no_content', "
             f"model = 'test-model', "
             f"api_key = 'test-key'"
         )
@@ -387,7 +338,7 @@ def metrics_collection(started_cluster):
 
 
 @pytest.mark.parametrize("provider,write_tokens", [("openai", 0), ("anthropic", 30)])
-@pytest.mark.parametrize("mode", ["cached", "malformed", "truncated"])
+@pytest.mark.parametrize("mode", ["cached", "truncated"])
 @pytest.mark.parametrize("throw_on_error", [0, 1])
 def test_ai_metrics_cache_and_latency(
     metrics_collection, provider, write_tokens, mode, throw_on_error
@@ -1006,7 +957,7 @@ def test_classify_null_input(started_cluster):
 
 
 def test_filter_basic(started_cluster):
-    """aiFilter constrains the model to a JSON-schema boolean `match` field.
+    """aiFilter asks the model for a bare true/false response.
     The mock returns true for ordinary messages."""
     instance.query("TRUNCATE TABLE test_input")
     instance.query("INSERT INTO test_input VALUES ('The package never arrived')")
@@ -1038,6 +989,7 @@ def test_filter_where(started_cluster):
 
 
 PREWHERE_SETTINGS = {
+    "enable_analyzer": 1,
     "optimize_move_to_prewhere": 1,
     "move_all_conditions_to_prewhere": 1,
     "allow_reorder_prewhere_conditions": 1,
@@ -1108,8 +1060,8 @@ def test_filter_truncated_response_graceful(started_cluster):
     assert result.strip() == ""
 
 
-def test_filter_response_format(started_cluster):
-    """aiFilter sends a JSON-schema response_format constraining the model to a boolean `match` field."""
+def test_filter_no_response_format(started_cluster):
+    """aiFilter does not send a JSON-schema response_format; it asks for bare true/false."""
     instance.query("TRUNCATE TABLE test_input")
     instance.query("INSERT INTO test_input VALUES ('hello')")
     instance.query(
@@ -1121,41 +1073,9 @@ def test_filter_response_format(started_cluster):
         )
     )
     body = json.loads(last["body"])
-    assert body["response_format"]["type"] == "json_schema"
-    schema = body["response_format"]["json_schema"]["schema"]
-    assert schema["properties"]["match"]["type"] == "boolean"
-    assert schema["required"] == ["match"]
+    assert "response_format" not in body
     system = next(m["content"] for m in body["messages"] if m["role"] == "system")
-    assert "boolean text filter" in system.lower()
-
-
-def test_filter_no_structured_output(started_cluster):
-    """aiFilter still sends `response_format`, but a provider that ignores it and replies with plain
-    text must still be handled correctly by the fallback in `FunctionAiFilter::postProcessResponse`:
-    a bare `true` matches, `false` doesn't, and an unrecognized reply (neither) fails closed to no
-    match rather than matching."""
-    instance.query("TRUNCATE TABLE test_input")
-    instance.query(
-        "INSERT INTO test_input VALUES ('great product'), ('does not match'), ('gibberish reply')"
-    )
-    result = instance.query(
-        "SELECT x, aiFilter(x, 'positive feedback', map('credentials', 'ai_mock_no_structured_output')) "
-        "FROM test_input ORDER BY x",
-    )
-    lines = result.strip().split("\n")
-    assert lines == [
-        "does not match\t0",
-        "gibberish reply\t0",
-        "great product\t1",
-    ]
-
-    last = json.loads(
-        instance.exec_in_container(
-            ["curl", "-s", f"http://localhost:{MOCK_PORT}/last-request"]
-        )
-    )
-    body = json.loads(last["body"])
-    assert body["response_format"]["type"] == "json_schema"
+    assert "lowercase text true or false" in system.lower()
 
 
 def test_filter_null_input(started_cluster):
@@ -1307,25 +1227,6 @@ def test_extract_json_schema(started_cluster):
     assert "age" in parsed
 
 
-def test_extract_json_schema_sole_result_field(started_cluster):
-    """A schema whose only field is `result` returns the JSON object, also for a `null` value.
-    Only instruction mode unwraps `result`."""
-    schema = """'{"result": "the value"}'"""
-    assert (
-        instance.query(f"SELECT aiExtract('sample', {schema}, map('credentials', 'ai_mock'))")
-        == '{"result": "sample"}\n'
-    )
-    assert (
-        instance.query(f"SELECT aiExtract('sample', {schema}, map('credentials', 'ai_mock_null_fields'))")
-        == '{"result": null}\n'
-    )
-    # Instruction mode keeps returning an empty string for `null`.
-    assert (
-        instance.query("SELECT aiExtract('sample', 'the value', map('credentials', 'ai_mock_null_fields'))")
-        == "\n"
-    )
-
-
 def test_extract_multiple_rows(started_cluster):
     instance.query("TRUNCATE TABLE test_input")
     instance.query("INSERT INTO test_input VALUES ('text1'), ('text2'), ('text3')")
@@ -1348,29 +1249,6 @@ def test_extract_null_input(started_cluster):
     lines = result.strip().split("\n")
     assert "\\N" in lines
     assert len(lines) == 2
-
-
-def test_structured_output_leading_whitespace(started_cluster):
-    """A structured reply that starts with whitespace is still unwrapped by
-    aiClassify, aiFilter and aiExtract."""
-    instance.query("TRUNCATE TABLE test_input")
-    instance.query("INSERT INTO test_input VALUES ('The checkout page crashes')")
-    result = instance.query(
-        "SELECT aiClassify(x, ['bug', 'question'], map('credentials', 'ai_mock_leading_whitespace')), "
-        "aiFilter(x, 'is a bug report', map('credentials', 'ai_mock_leading_whitespace')), "
-        "aiExtract(x, 'the page', map('credentials', 'ai_mock_leading_whitespace')) FROM test_input",
-    )
-    assert result.strip() == "bug\t1\tThe checkout page crashes"
-
-
-def test_no_structured_output_strips_whitespace(started_cluster):
-    """A bare-text reply from a provider that ignores `response_format` is trimmed too."""
-    result = instance.query(
-        "SELECT hex(aiClassify('\\n\\nbug', ['bug', 'question'], map('credentials', 'ai_mock_no_structured_output'))), "
-        "hex(aiClassify(' {bug} ', [' {bug} '], map('credentials', 'ai_mock_no_structured_output'))), "
-        "hex(aiExtract('  the page\\n', 'the page', map('credentials', 'ai_mock_no_structured_output')))",
-    )
-    assert result == "627567\t7B6275677D\t7468652070616765\n"
 
 
 # ---------------------------------------------------------------------------
@@ -1688,186 +1566,6 @@ def test_embed_error_throw(started_cluster):
         "SELECT aiEmbed('hello', 'test-embed-model', map('credentials', 'ai_embed_error'))",
     )
     assert "RECEIVED_ERROR_FROM_REMOTE_IO_SERVER" in error
-
-
-def test_embed_quota_throw_records_input_tokens(started_cluster):
-    """With `ai_function_throw_on_quota_exceeded = 1` the second batch throws from `checkQuotas`, so
-    the tokens the first batch really consumed must still be reported. Pins `AIInputTokens`, which the
-    failed-request tests cannot: there the very first call fails, leaving nothing to count."""
-    instance.query("TRUNCATE TABLE test_input")
-    instance.query(
-        "INSERT INTO test_input SELECT 'row_' || toString(number) FROM numbers(4)"
-    )
-    qid = unique_query_id("embed_quota_throw")
-    # Batch size 1 and rows of length 5 ("row_0".."row_3"): the first batch consumes the whole
-    # 5-token cap, so the second trips the quota and raises instead of skipping.
-    error = instance.query_and_get_error(
-        "SELECT aiEmbed(x, 'test-embed-model', map('credentials', 'ai_embed')) FROM test_input",
-        settings={
-            # One request at a time, so the token quota is seen before the next request.
-            "ai_function_max_concurrent_requests_per_thread": 1,
-            "ai_function_embedding_max_batch_size": 1,
-            "ai_function_max_input_tokens_per_query": 5,
-            "ai_function_throw_on_quota_exceeded": 1,
-        },
-        query_id=qid,
-    )
-    assert "LIMIT_EXCEEDED" in error
-    events = get_profile_events(qid, query_type="ExceptionWhileProcessing")
-    assert int(events["api_calls"]) == 1
-    assert int(events["input_tokens"]) == 5  # "row_0"
-
-
-def test_embed_quota_throw_records_rows_processed(started_cluster):
-    """Same throw, seen through the row counters: `aiEmbed` embeds one text per row, so the rows the
-    first batch did embed must survive `embedTexts` throwing on the second."""
-    instance.query("TRUNCATE TABLE test_input")
-    instance.query(
-        "INSERT INTO test_input SELECT 'row_' || toString(number) FROM numbers(4)"
-    )
-    qid = unique_query_id("embed_quota_throw_rows")
-    error = instance.query_and_get_error(
-        "SELECT aiEmbed(x, 'test-embed-model', map('credentials', 'ai_embed')) FROM test_input",
-        settings={
-            # One request at a time, so the token quota is seen before the next request.
-            "ai_function_max_concurrent_requests_per_thread": 1,
-            "ai_function_embedding_max_batch_size": 1,
-            "ai_function_max_input_tokens_per_query": 5,
-            "ai_function_throw_on_quota_exceeded": 1,
-        },
-        query_id=qid,
-    )
-    assert "LIMIT_EXCEEDED" in error
-    events = get_profile_events(qid, query_type="ExceptionWhileProcessing")
-    assert int(events["rows_processed"]) == 1  # "row_0" was embedded before the quota tripped
-    assert int(events["rows_skipped"]) == 0  # the quota raised instead of skipping
-
-
-def test_embed_malformed_response_records_input_tokens(started_cluster):
-    """A `200` body the provider billed for but that fails validation still consumed tokens, so they must
-    reach `system.query_log` and `AIQuotaTracker` rather than being lost with the rejected payload."""
-    qid = unique_query_id("embed_malformed_tokens")
-    error = instance.query_and_get_error(
-        "SELECT aiEmbed(x, 'test-embed-model', map('credentials', 'ai_embed_dup_index')) FROM (SELECT arrayJoin(['a', 'b']) AS x)",
-        settings={"ai_function_max_retries": 0},
-        query_id=qid,
-    )
-    assert "MALFORMED_AI_PROVIDER_RESPONSE" in error
-    events = get_profile_events(qid, query_type="ExceptionWhileProcessing")
-    assert int(events["api_calls"]) == 1
-    assert int(events["input_tokens"]) == 2  # the mock bills one token per input character: "a", "b"
-
-
-def test_generate_malformed_response_records_input_tokens(started_cluster):
-    """Same guarantee on the text path: a chat `200` the provider billed for still reports its tokens when
-    the body fails validation. Uses `ai_function_throw_on_error = 0` so the query reaches `QueryFinish`."""
-    qid = unique_query_id("generate_malformed_tokens")
-    result = instance.query(
-        "SELECT aiGenerate('hi', map('credentials', 'ai_no_choices'))",
-        settings={
-            "ai_function_throw_on_error": 0,
-            "ai_function_max_retries": 0,
-        },
-        query_id=qid,
-    )
-    assert result.strip() == ""  # the rejected response yields no output
-    events = get_profile_events(qid)
-    assert int(events["api_calls"]) == 1
-    assert int(events["input_tokens"]) == 7  # `usage.prompt_tokens` of the rejected body
-
-
-def test_generate_malformed_response_counts_tokens_against_quota(started_cluster):
-    """The tokens of a billed-but-rejected response must reach `AIQuotaTracker`, not only `system.query_log`:
-    the first row spends the whole input-token cap, so the second row is never dispatched."""
-    instance.query("TRUNCATE TABLE test_input")
-    instance.query("INSERT INTO test_input VALUES ('a'), ('b')")
-    qid = unique_query_id("generate_malformed_quota")
-    instance.query(
-        "SELECT aiGenerate(x, map('credentials', 'ai_no_choices')) FROM test_input",
-        settings={
-            # One request at a time, so the token quota is seen before the next request.
-            "ai_function_max_concurrent_requests_per_thread": 1,
-            "ai_function_throw_on_error": 0,
-            "ai_function_throw_on_quota_exceeded": 0,
-            "ai_function_max_retries": 0,
-            "ai_function_max_input_tokens_per_query": 7,
-        },
-        query_id=qid,
-    )
-    events = get_profile_events(qid)
-    # One request only: the first response's 7 rejected-but-billed tokens met the cap.
-    assert int(events["api_calls"]) == 1
-    assert int(events["input_tokens"]) == 7
-    assert int(events["rows_skipped"]) == 2  # one rejected response, one row never dispatched
-
-
-def test_anthropic_malformed_response_records_input_tokens(started_cluster):
-    """Same guarantee through `AnthropicProvider`, whose body shape and usage keys differ from OpenAI's."""
-    qid = unique_query_id("anthropic_malformed_tokens")
-    result = instance.query(
-        "SELECT aiGenerate('hi', map('credentials', 'ai_anthropic_no_content'))",
-        settings={
-            "ai_function_throw_on_error": 0,
-            "ai_function_max_retries": 0,
-        },
-        query_id=qid,
-    )
-    assert result.strip() == ""  # the rejected response yields no output
-    assert int(get_profile_events(qid)["input_tokens"]) == 9  # `usage.input_tokens` of the rejected body
-
-
-def test_similarity_row_counters_stay_zero_on_throw(started_cluster):
-    """`aiSimilarity` scores rows only once every batch is embedded, so a throw mid-embedding leaves no
-    scored row to report even though the first row's pair was embedded and billed. Pins that split: the
-    embedding counters are reported, the row counters are zero because no row was scored."""
-    qid = unique_query_id("sim_throw_rows")
-    # Batch size 2 over rows ('a','b') and ('c','d'): the first batch embeds row 0's pair and consumes the
-    # 2-token cap, so the second batch raises instead of embedding row 1.
-    error = instance.query_and_get_error(
-        "SELECT aiSimilarity(p.1, p.2, 'test-embed-model', map('credentials', 'ai_embed')) "
-        "FROM (SELECT arrayJoin([('a', 'b'), ('c', 'd')]) AS p)",
-        settings={
-            # One request at a time, so the token quota is seen before the next request.
-            "ai_function_max_concurrent_requests_per_thread": 1,
-            "ai_function_embedding_max_batch_size": 2,
-            "ai_function_max_input_tokens_per_query": 2,
-            "ai_function_throw_on_quota_exceeded": 1,
-        },
-        query_id=qid,
-    )
-    assert "LIMIT_EXCEEDED" in error
-    events = get_profile_events(qid, query_type="ExceptionWhileProcessing")
-    assert int(events["api_calls"]) == 1
-    assert int(events["input_tokens"]) == 2  # "a" and "b" were embedded and billed
-    assert int(events["rows_processed"]) == 0
-    assert int(events["rows_skipped"]) == 0
-
-
-def test_embed_error_throw_records_api_calls(started_cluster):
-    """The provider was called and charged for it, so `embedTexts` must report the usage counters even
-    though it rethrows. They used to be lost with the `EmbeddingResult` that never reached the caller."""
-    qid = unique_query_id("embed_error_throw_events")
-    error = instance.query_and_get_error(
-        "SELECT aiEmbed('hello', 'test-embed-model', map('credentials', 'ai_embed_error'))",
-        settings={"ai_function_max_retries": 0},
-        query_id=qid,
-    )
-    assert "RECEIVED_ERROR_FROM_REMOTE_IO_SERVER" in error
-    # The query threw, so its log row is an exception row rather than QueryFinish.
-    events = get_profile_events(qid, query_type="ExceptionWhileProcessing")
-    assert int(events["api_calls"]) == 1  # one attempt, retries disabled
-
-
-def test_similarity_error_throw_records_api_calls(started_cluster):
-    """Same guarantee through the other `embedTexts` caller, which counts rows differently."""
-    qid = unique_query_id("similarity_error_throw_events")
-    instance.query_and_get_error(
-        "SELECT aiSimilarity('a', 'b', 'test-embed-model', map('credentials', 'ai_embed_error'))",
-        settings={"ai_function_max_retries": 0},
-        query_id=qid,
-    )
-    events = get_profile_events(qid, query_type="ExceptionWhileProcessing")
-    assert int(events["api_calls"]) == 1
 
 
 def test_embed_error_graceful(started_cluster):
@@ -2577,8 +2275,8 @@ def run_and_count_calls(sql, prefix, extra_settings=None):
 
 
 # `expected` is what the implementation does today; `ideal` is what a maximally lazy
-# implementation would do. They differ only for dedup: the AI call result cache is disabled
-# for these tests, so identical inputs are embedded once per row.
+# implementation would do. They differ only for dedup, which does not exist: identical
+# inputs are embedded once per row (`aiEmbed.cpp`, the live-row collection loop).
 @pytest.mark.parametrize(
     "case, sql, expected, ideal, settings",
     [
@@ -3046,21 +2744,11 @@ def test_kill_query_stops_issuing_requests(started_cluster):
     wait_condition(
         _concurrency_stats, lambda stats: stats["requests"] >= 2, max_attempts=100, delay=0.1
     )
-    # Polling the mock goes through `docker exec`, which can take seconds on a loaded host, so the
-    # query may have sent many requests before the kill. Bound the requests by the count just before
-    # the kill instead: the one in flight finishes, and few more fit into the time `KILL` takes.
-    kill_started = time.monotonic()
-    requests_before_kill = _concurrency_stats()["requests"]
     instance.query(f"KILL QUERY WHERE query_id = '{qid}' SYNC")
-    kill_seconds = time.monotonic() - kill_started
 
     assert "Query was cancelled" in request.get_error()
     requests = _concurrency_stats()["requests"]
-    allowed = requests_before_kill + 2 + int(kill_seconds / 0.5)
-    assert requests < 400 and requests <= allowed, (
-        f"the killed query kept sending requests: {requests} of 400 were sent, "
-        f"{requests_before_kill} before the kill, which took {kill_seconds:.1f}s"
-    )
+    assert requests < 40, f"the killed query kept sending requests: {requests} of 400 were sent"
 
     instance.query("SYSTEM FLUSH LOGS")
     exception_code = instance.query(
@@ -3173,491 +2861,3 @@ def test_shutdown_after_cancelling_query_with_request_in_flight(started_cluster)
 
     instance.restart_clickhouse()
     assert instance.query("SELECT aiGenerate('x', map('credentials', 'ai_slow'))").strip() != ""
-
-
-# ---------------------------------------------------------------------------
-# AI call result cache (`use_ai_call_result_cache`), shared by all queries of the server.
-# It is disabled for the other tests by `configs/users.d/disable_ai_call_result_cache.xml`. The model
-# is part of the cache key, so each test sends its requests with its own model name and does not see the
-# responses that other tests left in the cache. The mock server ignores the model name.
-# ---------------------------------------------------------------------------
-
-CACHE_ON = {
-    "use_ai_call_result_cache": 1,
-    "max_threads": 1,
-    "max_block_size": 8,
-    "preferred_block_size_bytes": 0,
-}
-
-
-def unique_model():
-    return f"result-cache-{uuid.uuid4().hex[:8]}"
-
-
-def same_text_classify(rows, model, credentials="ai_mock"):
-    return (
-        "SELECT aiClassify(materialize('same'), ['positive', 'negative'], "
-        f"map('credentials', '{credentials}', 'model', '{model}')) FROM numbers({rows})"
-    )
-
-
-def test_result_cache_chat_across_blocks(started_cluster):
-    """Copies of one text in several blocks cost one request. The mock bills 10 input and 5 output tokens per call."""
-    qid = unique_query_id("result_cache_blocks")
-    result = instance.query(
-        same_text_classify(8, unique_model()),
-        settings={**CACHE_ON, "max_block_size": 2},
-        query_id=qid,
-    )
-    assert result.splitlines() == ["positive"] * 8
-    events = get_profile_events(qid)
-    assert int(events["api_calls"]) == 1
-    assert int(events["cache_hits"]) == 7
-    assert int(events["cache_misses"]) == 1
-    assert int(events["input_tokens"]) == 10
-    assert int(events["output_tokens"]) == 5
-    assert int(events["rows_processed"]) == 8
-
-
-def test_result_cache_is_shared_between_queries(started_cluster):
-    """A later query reuses the responses of an earlier one and sends no request."""
-    sql = same_text_classify(4, unique_model())
-    qid_first = unique_query_id("result_cache_first")
-    instance.query(sql, settings=CACHE_ON, query_id=qid_first)
-    assert int(get_profile_events(qid_first)["api_calls"]) == 1
-
-    qid_second = unique_query_id("result_cache_second")
-    result = instance.query(sql, settings=CACHE_ON, query_id=qid_second)
-    assert result.splitlines() == ["positive"] * 4
-    events = get_profile_events(qid_second)
-    assert int(events["api_calls"]) == 0
-    assert int(events["cache_hits"]) == 4
-    assert int(events["cache_misses"]) == 0
-    assert int(events["rows_processed"]) == 4
-
-
-def test_result_cache_key_covers_the_request(started_cluster):
-    """Requests with different categories or models do not share responses."""
-    model = unique_model()
-    for prefix, sql in (
-        (
-            "result_cache_categories",
-            f"SELECT aiClassify('same', ['positive', 'negative'], map('credentials', 'ai_mock', 'model', '{model}')), "
-            f"aiClassify('same', ['yes', 'no'], map('credentials', 'ai_mock', 'model', '{model}'))",
-        ),
-        (
-            "result_cache_models",
-            f"SELECT aiClassify('same', ['positive', 'negative'], map('credentials', 'ai_mock', 'model', '{unique_model()}')), "
-            f"aiClassify('same', ['positive', 'negative'], map('credentials', 'ai_mock', 'model', '{unique_model()}'))",
-        ),
-    ):
-        qid = unique_query_id(prefix)
-        instance.query(sql, settings=CACHE_ON, query_id=qid)
-        events = get_profile_events(qid)
-        assert int(events["api_calls"]) == 2
-        assert int(events["cache_hits"]) == 0
-
-
-def test_result_cache_does_not_use_api_call_quota(started_cluster):
-    """A cached response does not spend an API call, so a cap of one call accepts the query.
-    The same rows without the cache hit the cap."""
-    sql = same_text_classify(5, unique_model())
-    qid = unique_query_id("result_cache_quota")
-    instance.query(sql, settings={**CACHE_ON, "ai_function_max_api_calls_per_query": 1}, query_id=qid)
-    events = get_profile_events(qid)
-    assert int(events["api_calls"]) == 1
-    assert int(events["cache_hits"]) == 4
-    assert int(events["rows_processed"]) == 5
-
-    error = instance.query_and_get_error(
-        sql,
-        settings={**CACHE_ON, "use_ai_call_result_cache": 0, "ai_function_max_api_calls_per_query": 1},
-    )
-    assert "LIMIT_EXCEEDED" in error
-
-
-def test_result_cache_does_not_store_failures(started_cluster):
-    """A failed request is not cached, so the same input in a later block is sent again.
-    HTTP 500 is retried once, so each request spends two API calls."""
-    qid = unique_query_id("result_cache_error")
-    result = instance.query(
-        same_text_classify(3, unique_model(), credentials="ai_error"),
-        settings={
-            **CACHE_ON,
-            "max_block_size": 1,
-            "ai_function_throw_on_error": 0,
-            "ai_function_max_retries": 1,
-            "ai_function_retry_initial_delay_ms": 1,
-        },
-        query_id=qid,
-    )
-    assert result.splitlines() == ["", "", ""]
-    events = get_profile_events(qid)
-    assert int(events["api_calls"]) == 6
-    assert int(events["cache_hits"]) == 0
-    assert int(events["cache_misses"]) == 3
-    assert int(events["rows_skipped"]) == 3
-
-
-def test_result_cache_shares_failure_within_wave(started_cluster):
-    """Rows of one wave with the same input share its one request. When it fails, they all get the
-    default value and count as misses, not hits. HTTP 500 is retried once: two API calls."""
-    qid = unique_query_id("result_cache_wave_error")
-    result = instance.query(
-        same_text_classify(3, unique_model(), credentials="ai_error"),
-        settings={
-            **CACHE_ON,
-            "ai_function_throw_on_error": 0,
-            "ai_function_max_retries": 1,
-            "ai_function_retry_initial_delay_ms": 1,
-            "ai_function_max_concurrent_requests_per_thread": 8,
-        },
-        query_id=qid,
-    )
-    assert result.splitlines() == ["", "", ""]
-    events = get_profile_events(qid)
-    assert int(events["api_calls"]) == 2
-    assert int(events["cache_hits"]) == 0
-    assert int(events["cache_misses"]) == 3
-    assert int(events["rows_skipped"]) == 3
-
-
-def test_result_cache_embed_preserves_order(started_cluster):
-    """Repeated texts are embedded once. The mock bills one token per input character, so the
-    total is the sum of the distinct strings. Row order still matches the input."""
-    sql = (
-        "SELECT number + 1 AS id, "
-        "aiEmbed(transform(number, [0, 1, 2, 3, 4], ['alpha', 'beta', 'alpha', 'beta', 'gamma'], ''), "
-        f"'{unique_model()}', map('credentials', 'ai_embed')) "
-        "FROM numbers(5) ORDER BY id"
-    )
-    qid_off = unique_query_id("result_cache_embed_off")
-    off_result = instance.query(sql, settings={**CACHE_ON, "use_ai_call_result_cache": 0}, query_id=qid_off)
-    qid_on = unique_query_id("result_cache_embed_on")
-    on_result = instance.query(sql, settings=CACHE_ON, query_id=qid_on)
-
-    def rows(raw):
-        parsed = []
-        for line in raw.splitlines():
-            row_id, vec = line.split("\t")
-            parsed.append((int(row_id), parse_embedding(vec)))
-        return parsed
-
-    on_rows = rows(on_result)
-    assert [row_id for row_id, _ in on_rows] == [1, 2, 3, 4, 5]
-    assert on_rows == rows(off_result)
-
-    # 'alpha' + 'beta' + 'alpha' + 'beta' + 'gamma' = 5+4+5+4+5. Distinct is 5+4+5.
-    assert int(get_profile_events(qid_off)["input_tokens"]) == 23
-    on_events = get_profile_events(qid_on)
-    assert int(on_events["api_calls"]) == 1
-    assert int(on_events["input_tokens"]) == 14
-    assert int(on_events["cache_hits"]) == 2
-    assert int(on_events["cache_misses"]) == 3
-    assert int(on_events["rows_processed"]) == 5
-
-
-def test_result_cache_embed_shares_failure_within_block(started_cluster):
-    """Copies of one text in a block are embedded once. When that fails, every copy gets NULL and
-    counts as a miss."""
-    qid = unique_query_id("result_cache_embed_error")
-    result = instance.query(
-        "SELECT aiSimilarity(materialize('a'), materialize('b'), "
-        f"'{unique_model()}', map('credentials', 'ai_embed_error')) FROM numbers(3)",
-        settings={**CACHE_ON, "ai_function_throw_on_error": 0, "ai_function_max_retries": 0},
-        query_id=qid,
-    )
-    assert [parse_nullable_float(line) for line in result.splitlines()] == [None] * 3
-    events = get_profile_events(qid)
-    assert int(events["api_calls"]) == 1
-    assert int(events["cache_hits"]) == 0
-    assert int(events["cache_misses"]) == 6
-    assert int(events["rows_skipped"]) == 3
-
-
-def test_result_cache_constant_operand(started_cluster):
-    """https://github.com/ClickHouse/ClickHouse/issues/130734: a constant operand is embedded once,
-    not once per row. The mock bills one token per input character."""
-    instance.query("TRUNCATE TABLE test_input")
-    instance.query("INSERT INTO test_input VALUES ('a'), ('b'), ('c')")
-    sql = (
-        f"SELECT aiSimilarity(x, 'q', '{unique_model()}', map('credentials', 'ai_embed')) "
-        "FROM test_input ORDER BY x"
-    )
-
-    qid_off = unique_query_id("result_cache_const_off")
-    instance.query(sql, settings={**CACHE_ON, "use_ai_call_result_cache": 0}, query_id=qid_off)
-    assert int(get_profile_events(qid_off)["input_tokens"]) == 6  # a, q, b, q, c, q
-
-    qid_on = unique_query_id("result_cache_const_on")
-    result = instance.query(sql, settings=CACHE_ON, query_id=qid_on)
-    scores = [parse_nullable_float(line) for line in result.splitlines()]
-    assert scores == [pytest.approx(expected_similarity(x, "q"), abs=1e-4) for x in ("a", "b", "c")]
-    events = get_profile_events(qid_on)
-    assert int(events["api_calls"]) == 1
-    assert int(events["input_tokens"]) == 4  # a, q, b, c
-    assert int(events["cache_hits"]) == 2
-    assert int(events["cache_misses"]) == 4
-    assert int(events["rows_processed"]) == 3
-
-
-def test_result_cache_skips_non_zero_temperature(started_cluster):
-    """A non-zero `temperature` asks the model for a new sample with every request, so such requests bypass
-    the cache. `aiGenerate` uses 0.7 by default."""
-    model = unique_model()
-    for params, api_calls, cache_hits in (
-        (f"'credentials', 'ai_mock', 'model', '{model}'", 3, 0),
-        (f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0'", 1, 2),
-    ):
-        qid = unique_query_id("result_cache_temperature")
-        instance.query(f"SELECT aiGenerate(materialize('same'), map({params})) FROM numbers(3)", settings=CACHE_ON, query_id=qid)
-        events = get_profile_events(qid)
-        assert int(events["api_calls"]) == api_calls
-        assert int(events["cache_hits"]) == cache_hits
-
-
-def test_result_cache_is_per_user(started_cluster):
-    """A user is never answered from the responses cached for the requests of another user."""
-    user = f"result_cache_user_{uuid.uuid4().hex[:8]}"
-    instance.query(f"CREATE USER {user} IDENTIFIED WITH plaintext_password BY 'password'")
-    try:
-        instance.query(f"GRANT AI FUNCTIONS ON *.* TO {user}")
-        instance.query(f"GRANT NAMED COLLECTION ON ai_mock TO {user}")
-        sql = f"SELECT aiClassify('same', ['positive', 'negative'], map('credentials', 'ai_mock', 'model', '{unique_model()}'))"
-        other_user = {"user": user, "password": "password"}
-        for prefix, credentials, api_calls in (
-            ("result_cache_default_user", {}, 1),
-            ("result_cache_other_user", other_user, 1),
-            ("result_cache_other_user_again", other_user, 0),
-        ):
-            qid = unique_query_id(prefix)
-            instance.query(sql, settings=CACHE_ON, query_id=qid, **credentials)
-            assert int(get_profile_events(qid)["api_calls"]) == api_calls
-    finally:
-        instance.query(f"DROP USER IF EXISTS {user}")
-
-
-def run_with_cache(sql, prefix, extra_settings=None):
-    """Runs `sql` with the cache enabled and returns its AI counters."""
-    qid = unique_query_id(prefix)
-    instance.query(sql, settings={**CACHE_ON, **(extra_settings or {})}, query_id=qid)
-    return get_profile_events(qid)
-
-
-def _chat_params(model, credentials="ai_mock", **params):
-    pairs = {"credentials": credentials, "model": model, "temperature": "0", **params}
-    return "map(" + ", ".join(f"'{k}', '{v}'" for k, v in pairs.items()) + ")"
-
-
-_EXTRACT_SCHEMA_A = '{"name": "person name"}'
-_EXTRACT_SCHEMA_B = '{"name": "person name", "age": "person age"}'
-
-# Each case is a pair of calls with the same input that differ in one part of the request. `{m}` is the model.
-_RESULT_CACHE_KEY_CASES = {
-    "function": (
-        "aiGenerate('x', {chat})",
-        "aiTranslate('x', 'French', {chat})",
-    ),
-    "named_collection": (
-        "aiGenerate('x', {chat})",
-        "aiGenerate('x', {chat_other_endpoint})",
-    ),
-    "api_key": (
-        "aiGenerate('x', {chat})",
-        "aiGenerate('x', {chat_other_key})",
-    ),
-    "max_tokens": (
-        "aiGenerate('x', {chat_100_tokens})",
-        "aiGenerate('x', {chat_200_tokens})",
-    ),
-    "dimensions": (
-        "aiEmbed('x', '{m}', map('credentials', 'ai_embed', 'dimensions', '4'))",
-        "aiEmbed('x', '{m}', map('credentials', 'ai_embed', 'dimensions', '8'))",
-    ),
-    "target_language": (
-        "aiTranslate('x', 'French', {chat})",
-        "aiTranslate('x', 'German', {chat})",
-    ),
-    "response_format": (
-        f"aiExtract('x', '{_EXTRACT_SCHEMA_A}', {{chat}})",
-        f"aiExtract('x', '{_EXTRACT_SCHEMA_B}', {{chat}})",
-    ),
-    "identical": (
-        "aiGenerate('x', {chat_100_tokens})",
-        "aiGenerate('x', {chat_100_tokens})",
-    ),
-}
-
-
-@pytest.mark.parametrize("case", list(_RESULT_CACHE_KEY_CASES))
-def test_result_cache_key_parts(started_cluster, case):
-    """A wrong hit silently returns a wrong answer: requests that differ in any part of the key are each sent
-    to the provider. A repeat of an identical request is a hit."""
-    # The same mock, under another endpoint string.
-    instance.query(
-        f"CREATE NAMED COLLECTION IF NOT EXISTS ai_mock_loopback_ip AS "
-        f"provider = 'openai', "
-        f"endpoint = 'http://127.0.0.1:{MOCK_PORT}/v1/chat/completions', "
-        f"model = 'test-model', "
-        f"api_key = 'test-key'"
-    )
-    # The same endpoint and model as `ai_mock`, under another API key.
-    instance.query(
-        f"CREATE NAMED COLLECTION IF NOT EXISTS ai_mock_other_key AS "
-        f"provider = 'openai', "
-        f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/completions', "
-        f"model = 'test-model', "
-        f"api_key = 'other-test-key'"
-    )
-    model = unique_model()
-    substitutions = {
-        "m": model,
-        "chat": _chat_params(model),
-        "chat_other_endpoint": _chat_params(model, credentials="ai_mock_loopback_ip"),
-        "chat_other_key": _chat_params(model, credentials="ai_mock_other_key"),
-        "chat_100_tokens": _chat_params(model, max_tokens=100),
-        "chat_200_tokens": _chat_params(model, max_tokens=200),
-    }
-    first, second = _RESULT_CACHE_KEY_CASES[case]
-    for name, value in substitutions.items():
-        first = first.replace(f"{{{name}}}", value)
-        second = second.replace(f"{{{name}}}", value)
-
-    events = run_with_cache(f"SELECT {first}", "result_cache_key_first")
-    assert (int(events["api_calls"]), int(events["cache_hits"])) == (1, 0)
-
-    events = run_with_cache(f"SELECT {second}", "result_cache_key_second")
-    if case == "identical":
-        assert (int(events["api_calls"]), int(events["cache_hits"])) == (0, 1)
-    else:
-        assert (int(events["api_calls"]), int(events["cache_hits"]), int(events["cache_misses"])) == (1, 0, 1)
-
-
-@pytest.mark.parametrize("credentials", ["ai_truncated", "ai_content_filter", "ai_refusal", "ai_tool_calls"])
-def test_result_cache_does_not_store_rejected_responses(started_cluster, credentials):
-    """An HTTP 200 response that is rejected (truncated, withheld by a content filter, a refusal, or a request
-    to call a tool) is not cached."""
-    sql = f"SELECT aiGenerate('hello', {_chat_params(unique_model(), credentials=credentials)})"
-    settings = {"ai_function_throw_on_error": 0, "ai_function_max_retries": 0}
-    for prefix in ("result_cache_rejected_first", "result_cache_rejected_second"):
-        events = run_with_cache(sql, prefix, settings)
-        assert int(events["api_calls"]) == 1
-        assert int(events["cache_hits"]) == 0
-        assert int(events["rows_skipped"]) == 1
-
-
-def test_result_cache_shared_by_embed_and_similarity(started_cluster):
-    """`aiEmbed` and `aiSimilarity` send the same request for a text, so `aiSimilarity` reuses the embedding
-    `aiEmbed` received and sends only the other text. The mock bills one token per input character."""
-    model = unique_model()
-    events = run_with_cache(f"SELECT aiEmbed('shared', '{model}', map('credentials', 'ai_embed'))", "result_cache_embed_fill")
-    assert int(events["api_calls"]) == 1
-
-    qid = unique_query_id("result_cache_similarity")
-    result = instance.query(
-        f"SELECT aiSimilarity('shared', 'other', '{model}', map('credentials', 'ai_embed'))",
-        settings=CACHE_ON,
-        query_id=qid,
-    )
-    assert parse_nullable_float(result) == pytest.approx(expected_similarity("shared", "other"), abs=1e-4)
-    events = get_profile_events(qid)
-    assert int(events["api_calls"]) == 1
-    assert int(events["input_tokens"]) == len("other")
-    assert int(events["cache_hits"]) == 1
-    assert int(events["cache_misses"]) == 1
-
-
-def test_result_cache_does_not_use_input_token_quota(started_cluster):
-    """A cached response spends no tokens, so a quota that fits only the first request accepts the query.
-    The same rows without the cache hit the quota. The mock bills 10 input tokens per chat call."""
-    sql = same_text_classify(5, unique_model())
-    settings = {"ai_function_max_input_tokens_per_query": 10, "ai_function_max_concurrent_requests_per_thread": 1}
-    events = run_with_cache(sql, "result_cache_token_quota", settings)
-    assert int(events["api_calls"]) == 1
-    assert int(events["cache_hits"]) == 4
-    assert int(events["rows_processed"]) == 5
-
-    error = instance.query_and_get_error(sql, settings={**CACHE_ON, **settings, "use_ai_call_result_cache": 0})
-    assert "LIMIT_EXCEEDED" in error
-
-
-@pytest.mark.parametrize("function", ["aiEmbed", "aiGenerate"])
-def test_result_cache_mixed_block(started_cluster, function):
-    """One block with a cache hit, a miss, a repeat of the miss, `NULL` and an empty string. Rows keep their order.
-    `aiEmbed` sends neither `NULL` nor the empty string, a chat function sends the empty string."""
-    model = unique_model()
-    if function == "aiEmbed":
-        call = lambda arg: f"aiEmbed({arg}, '{model}', map('credentials', 'ai_embed'))"
-    else:
-        call = lambda arg: f"aiGenerate({arg}, {_chat_params(model)})"
-
-    run_with_cache(f"SELECT {call(repr('hit'))}", "result_cache_mixed_fill")
-
-    qid = unique_query_id("result_cache_mixed")
-    result = instance.query(
-        f"SELECT {call('x')} FROM (SELECT arrayJoin(['hit', NULL, 'miss', '', 'miss']::Array(Nullable(String))) AS x)",
-        settings={**CACHE_ON, "ai_function_max_concurrent_requests_per_thread": 8},
-        query_id=qid,
-    )
-    lines = result.splitlines()
-    events = get_profile_events(qid)
-    if function == "aiEmbed":
-        rows = [parse_embedding(line) for line in lines]
-        expected = [mock_embedding("hit", 4), [], mock_embedding("miss", 4), [], mock_embedding("miss", 4)]
-        assert rows == [pytest.approx(v, abs=1e-3) for v in expected]
-        # 'hit' and the repeat of 'miss' are hits. `NULL` and '' are not sent and not counted.
-        assert (int(events["api_calls"]), int(events["cache_hits"]), int(events["cache_misses"])) == (1, 2, 1)
-        assert (int(events["rows_processed"]), int(events["rows_skipped"])) == (3, 0)
-    else:
-        assert lines == ["hit", "\\N", "miss", "", "miss"]
-        # 'hit' and the repeat of 'miss' are hits, 'miss' and '' are sent.
-        assert (int(events["api_calls"]), int(events["cache_hits"]), int(events["cache_misses"])) == (2, 2, 2)
-        assert (int(events["rows_processed"]), int(events["rows_skipped"])) == (4, 0)
-
-
-AI_RESULT_CACHE_CONFIG = "/etc/clickhouse-server/config.d/ai_call_result_cache.xml"
-
-
-def _set_ai_result_cache_config(**settings):
-    body = "".join(f"<{name}>{value}</{name}>" for name, value in settings.items())
-    instance.replace_config(AI_RESULT_CACHE_CONFIG, f"<clickhouse>{body}</clickhouse>")
-    instance.query("SYSTEM RELOAD CONFIG")
-
-
-def test_result_cache_clear_ttl_and_evictions(started_cluster):
-    """`SYSTEM CLEAR AI CALL RESULT CACHE` drops the cached responses. A response older than
-    `ai_call_result_cache_ttl` is sent again and counts as an eviction, as does a response dropped
-    because the cache is full."""
-    try:
-        sql = same_text_classify(1, unique_model())
-        assert int(run_with_cache(sql, "result_cache_clear_fill")["api_calls"]) == 1
-        assert int(run_with_cache(sql, "result_cache_clear_hit")["cache_hits"]) == 1
-        instance.query("SYSTEM CLEAR AI CALL RESULT CACHE")
-        events = run_with_cache(sql, "result_cache_clear_after")
-        assert (int(events["api_calls"]), int(events["cache_hits"])) == (1, 0)
-
-        _set_ai_result_cache_config(ai_call_result_cache_ttl=1)
-        sql = same_text_classify(1, unique_model())
-        assert int(run_with_cache(sql, "result_cache_ttl_fill")["api_calls"]) == 1
-        events = wait_condition(
-            lambda: run_with_cache(sql, "result_cache_ttl"),
-            lambda e: int(e["cache_hits"]) == 0,
-            max_attempts=60,
-            delay=0.5,
-        )
-        assert (int(events["api_calls"]), int(events["cache_misses"]), int(events["evictions"])) == (1, 1, 1)
-
-        # Each response of about 3 KB, so the second one does not fit next to the first.
-        _set_ai_result_cache_config(ai_call_result_cache_size=4096, ai_call_result_cache_ttl=0)
-        # Small responses of earlier queries can still fit, and would be evicted too.
-        instance.query("SYSTEM CLEAR AI CALL RESULT CACHE")
-        model = unique_model()
-        first = f"SELECT aiGenerate(repeat('a', 3000), {_chat_params(model)}) FORMAT Null"
-        second = f"SELECT aiGenerate(repeat('b', 3000), {_chat_params(model)}) FORMAT Null"
-        assert int(run_with_cache(first, "result_cache_evict_first")["evictions"]) == 0
-        events = run_with_cache(second, "result_cache_evict_second")
-        assert (int(events["api_calls"]), int(events["evictions"])) == (1, 1)
-        assert int(run_with_cache(first, "result_cache_evict_again")["api_calls"]) == 1
-    finally:
-        instance.exec_in_container(["rm", "-f", AI_RESULT_CACHE_CONFIG])
-        instance.query("SYSTEM RELOAD CONFIG")

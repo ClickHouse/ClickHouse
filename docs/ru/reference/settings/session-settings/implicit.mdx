@@ -14,45 +14,9 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются из [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## implicit_merge_of_aggregate_function_states {#implicit_merge_of_aggregate_function_states}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка: агрегатная функция выполняет слияние состояний той же агрегатной функции, переданных ей в качестве единственного аргумента, поэтому `sum(state)` эквивалентно `sumMerge(state)`. Ранее состояние всегда обрабатывалось как обычное значение; это поведение восстанавливается при значении `compatibility` ниже 26.12."}]}]} />
-
-Если агрегатная функция вызывается с единственным аргументом, который является состоянием той же агрегатной функции (значением типа [`AggregateFunction`](/ru/reference/data-types/aggregatefunction)), функция выполняет слияние состояний так, как если бы она была вызвана с комбинатором [`-Merge`](/ru/reference/functions/aggregate-functions/combinators#-merge): `sum(state)` эквивалентно `sumMerge(state)`.
-
-Это правило действует и при использовании других комбинаторов: `sumIf(state, cond)` эквивалентно `sumMergeIf(state, cond)`, а `sumState(state)` эквивалентно `sumMergeState(state)`. При использовании комбинатора `-Tuple` слияние состояний выполняется, если каждый элемент кортежа является состоянием этой функции: `sumTuple((state1, state2))` эквивалентно `sumMergeTuple((state1, state2))`.
-
-Состояние должно быть совместимо с функцией, как и в случае комбинатора `-Merge`: `quantile(0.9)(state)` выполняет слияние состояний типа `AggregateFunction(quantile(0.5), UInt64)`, тогда как `uniqCombined(12)(state)` генерирует исключение для состояния типа `AggregateFunction(uniqCombined(17), String)`.
-Состояние другой агрегатной функции не подвергается слиянию: функции, которые это поддерживают, обрабатывают его как обычное значение, в противном случае запрос завершается с ошибкой.
-Чтобы выполнить слияние состояний независимо от функции, используйте агрегатную функцию [`merge`](/ru/reference/functions/aggregate-functions/merge).
-
-Настройка применяется к вызовам агрегатных функций в запросе, включая оконные функции. Функции, принимающие имя агрегатной функции в качестве аргумента, например `arrayReduce` и `initializeAggregation`, используют функцию ровно с тем именем, которое указано: чтобы выполнить слияние состояний, передайте им `'sumMerge'` или `'merge'`.
-Настройка также не применяется к запросу [проекции](/ru/reference/engines/table-engines/mergetree-family/mergetree#projections), поскольку в частях хранится результат этого запроса: используйте в нём комбинатор `-Merge`. Запрос с `sum(state)` использует проекцию с `sumMerge(state)`.
-
-Если настройка отключена, состояние всегда обрабатывается как обычное значение, как в версиях ClickHouse до 26.12.
-Это существенно для функций, принимающих значения любого типа: для состояния типа `AggregateFunction(count)` функция `count(state)` возвращает результат слияния счётчиков, если настройка включена, и количество строк, если она отключена.
-
-**Пример**
-
-```sql
-SELECT sum(s), uniq(u), quantileExact(0.9)(q)
-FROM
-(
-    SELECT sumState(number) AS s, uniqState(number % 7) AS u, quantileExactState(number) AS q
-    FROM numbers(100)
-    GROUP BY number % 10
-);
-```
-
-```text
-┌─sum(s)─┬─uniq(u)─┬─quantileExact(0.9)(q)─┐
-│   4950 │       7 │                    90 │
-└────────┴─────────┴───────────────────────┘
-```
-
-## implicit_select {#implicit_select}
+<div id="implicit_select">
+  ## implicit_select
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -62,7 +26,9 @@ FROM
 
 В `clickhouse-local` эта возможность включена по умолчанию, но ее можно явно отключить.
 
-## implicit_table_at_top_level {#implicit_table_at_top_level}
+<div id="implicit_table_at_top_level">
+  ## implicit_table_at_top_level
+</div>
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": ""},{"label": "Новая настройка, используется в clickhouse-local"}]}]} />
 
@@ -78,7 +44,9 @@ FROM
 Настройка принимает имя таблицы (тогда таблица определяется из текущей базы данных) или полное имя в виде &#39;database.table&#39;.
 Имена database и table должны быть без кавычек — допускаются только простые идентификаторы.
 
-## implicit_transaction {#implicit_transaction}
+<div id="implicit_transaction">
+  ## implicit_transaction
+</div>
 
 <ExperimentalBadge />
 

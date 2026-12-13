@@ -1,7 +1,0 @@
-raw	1	1	1
-symbolized	1	1	1	1
-collapsed	0	1	1	1
-collapsed	1	1	1	0
-denied raw ACCESS_DENIED
-denied symbolized ACCESS_DENIED
-denied collapsed ACCESS_DENIED

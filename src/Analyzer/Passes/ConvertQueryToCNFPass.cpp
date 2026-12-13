@@ -12,8 +12,6 @@
 
 #include <Core/Settings.h>
 
-#include <DataTypes/DataTypeNullable.h>
-
 #include <Storages/IStorage.h>
 
 #include <Functions/FunctionFactory.h>
@@ -126,9 +124,10 @@ bool checkIfGroupAlwaysTrueAtoms(const Analyzer::CNF::OrGroup & group)
     {
         auto negated(atom);
         negated.negative = !atom.negative;
-        /// `A OR NOT A` is NULL, not true, when `A` is NULL.
-        if (group.contains(negated) && !canContainNull(*atom.node_with_hash.node->getResultType()))
+        if (group.contains(negated))
+        {
             return true;
+        }
     }
     return false;
 }
@@ -298,11 +297,6 @@ Analyzer::CNF::OrGroup createIndexHintGroup(
     Analyzer::CNF::OrGroup result;
     for (const auto & atom : group)
     {
-        /// A negated ordered comparison - `NOT (A < C)`, which is not `A >= C` when an argument can be a
-        /// `NaN` - says nothing about where `A` sits relative to `C`, so no hint follows from it.
-        if (atom.negative)
-            return {};
-
         const auto * function_node = atom.node_with_hash.node->as<FunctionNode>();
         if (!function_node || !getRelationMap().contains(function_node->getFunctionName()))
             continue;
