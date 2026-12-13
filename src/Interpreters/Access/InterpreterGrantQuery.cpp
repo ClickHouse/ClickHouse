@@ -11,6 +11,9 @@
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/quoteString.h>
 #include <boost/range/algorithm/copy.hpp>
 #include <boost/range/algorithm/set_algorithm.hpp>
 #include <Storages/StorageFactory.h>
@@ -21,6 +24,7 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int INVALID_GRANT;
     extern const int LOGICAL_ERROR;
 }
 
@@ -406,6 +410,83 @@ namespace
         rights.makeIntersection(current_user_grantable_rights);
     }
 
+    using TableNames = SetWithMemoryTracking<std::pair<String, String>>;
+
+    /// A user who may rename a column that it may not read, in a table where it may read other columns, can give
+    /// the hidden column the name of a readable one and read it. Returns the tables in which `access` allows that.
+    /// The columns of a table have different rights only if a grant or a partial revoke names the table with
+    /// a list of columns, so only such tables are looked at.
+    TableNames getTablesWithRenameOfUnreadableColumn(const AccessRights & access)
+    {
+        MapWithMemoryTracking<std::pair<String, String>, SetWithMemoryTracking<String>> named_columns;
+        for (const auto & element : access.getElements())
+            if (!element.anyColumn() && !element.anyTable())
+                named_columns[{element.database, element.table}].insert(element.columns.begin(), element.columns.end());
+
+        TableNames res;
+        for (const auto & [table, columns] : named_columns)
+        {
+            const auto & [database_name, table_name] = table;
+
+            /// What a column gets if no grant and no revoke names it.
+            const auto & any_named_column = *columns.begin();
+            bool can_read_some_column = access.isGrantedInherited(AccessType::SELECT, database_name, table_name, any_named_column);
+            bool can_rename_unreadable_column = !can_read_some_column
+                && access.isGrantedInherited(AccessType::ALTER_RENAME_COLUMN, database_name, table_name, any_named_column);
+
+            for (const auto & column : columns)
+            {
+                bool can_read = access.isGranted(AccessType::SELECT, database_name, table_name, column);
+                can_read_some_column |= can_read;
+                can_rename_unreadable_column |= !can_read
+                    && access.isGranted(AccessType::ALTER_RENAME_COLUMN, database_name, table_name, column);
+            }
+
+            if (can_read_some_column && can_rename_unreadable_column)
+                res.emplace(table);
+        }
+        return res;
+    }
+
+    const AccessRights * tryGetAccessRights(const IAccessEntity & entity)
+    {
+        if (const auto * user = typeid_cast<const User *>(&entity))
+            return &user->access;
+        if (const auto * role = typeid_cast<const Role *>(&entity))
+            return &role->access;
+        return nullptr;
+    }
+
+    /// `ALTER RENAME COLUMN` on a table and `SELECT` on a part of its columns do not go together: the first one makes
+    /// the restriction of the second one void. A query that brings a grantee to this state is refused,
+    /// in whichever order the two are granted, and also when `SELECT` on a column is revoked from a grantee who
+    /// may rename the columns. The grants that are already there, e.g. made by an older version, keep working.
+    void checkRenameColumnIsNotCombinedWithRestrictedSelect(const IAccessEntity & old_grantee, const IAccessEntity & new_grantee)
+    {
+        const auto * old_access = tryGetAccessRights(old_grantee);
+        const auto * new_access = tryGetAccessRights(new_grantee);
+        if (!old_access || !new_access)
+            return;
+
+        auto new_tables = getTablesWithRenameOfUnreadableColumn(*new_access);
+        if (new_tables.empty())
+            return;
+
+        auto old_tables = getTablesWithRenameOfUnreadableColumn(*old_access);
+        for (const auto & table : new_tables)
+        {
+            if (old_tables.contains(table))
+                continue;
+
+            throw Exception(ErrorCodes::INVALID_GRANT,
+                "{} would have the privilege ALTER RENAME COLUMN on a column of table {}.{} that it has no SELECT on, "
+                "while it has SELECT on other columns of this table. Renaming the columns would let it read "
+                "the columns that it must not read. Revoke ALTER RENAME COLUMN on this table first, "
+                "or grant SELECT on the whole table",
+                new_grantee.formatTypeWithName(), backQuoteIfNeed(table.first), backQuoteIfNeed(table.second));
+        }
+    }
+
     /// Updates grants of a specified user or role.
     void updateFromQuery(IAccessEntity & grantee, const ASTGrantQuery & query)
     {
@@ -540,8 +621,14 @@ BlockIO InterpreterGrantQuery::execute()
             grantCurrentGrants(*clone, new_rights, elements_to_revoke);
         else
             updateGrantedAccessRightsAndRoles(*clone, elements_to_grant, elements_to_revoke, roles_to_grant, roles_to_revoke, query.admin_option);
+        checkRenameColumnIsNotCombinedWithRestrictedSelect(*entity, *clone);
         return clone;
     };
+
+    /// Check all the grantees before any of them is updated, so that a query that is refused changes nothing.
+    for (const auto & grantee_id : grantees)
+        if (auto grantee = access_control.tryRead(grantee_id))
+            update_func(grantee, grantee_id);
 
     access_control.update(grantees, update_func);
 
