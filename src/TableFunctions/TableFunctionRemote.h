@@ -27,6 +27,8 @@ public:
 
     bool needStructureConversion() const override { return false; }
 
+    void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override;
+
     void checkCanBeUsedToCreateTable(const ContextPtr & context) const override;
 
 private:

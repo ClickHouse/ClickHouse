@@ -46,6 +46,27 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
     DistributedSettings{}.applyChanges(settings_changes);
 }
 
+void TableFunctionRemote::evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const
+{
+    /// Parsing the arguments replaces the expressions among them with their values. `checkCanBeUsedToCreateTable` checks
+    /// the access to the target that these values name, so the definition has to keep them: otherwise each host of
+    /// `ON CLUSTER`, each replica of a `Replicated` database, and each load of the table would evaluate the expressions
+    /// again, with nobody to check, and could get another target.
+    if (!ast_function.arguments)
+        return;
+
+    auto parsed = parseRemoteFunctionArguments(
+        ast_function.arguments->children, context, name, is_cluster_function, secure, help_message,
+        /* dependent_table_id = */ nullptr, glob_caller);
+
+    /// So do the arguments of a table function that is the target.
+    if (parsed.remote_table_function_ptr)
+    {
+        auto target_function = TableFunctionFactory::instance().get(parsed.remote_table_function_ptr, context);
+        target_function->evaluateArgumentsOfTableDefinition(parsed.remote_table_function_ptr->as<ASTFunction &>(), context);
+    }
+}
+
 void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context) const
 {
     /// `executeImpl` checks the access to the target on a local shard. But for `CREATE TABLE ... AS remote(...)` it is
@@ -53,17 +74,25 @@ void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context
     /// it is called by a host that executes the query without the user. So the user who defines the table is checked
     /// here, for what the `Remote` table engine requires of such a user: the table can be used for both reading and
     /// writing, and a query to it can come back to this server with the credentials of the function, not with the
-    /// user's (e.g. with `prefer_localhost_replica = 0`). With a table function as the target, `remote_table_id` names nothing.
-    if (arguments_from_stored_definition || remote_table_function_ptr)
+    /// user's (e.g. with `prefer_localhost_replica = 0`).
+    if (arguments_from_stored_definition)
         return;
 
     chassert(cluster);
     const auto & shards = cluster->getShardsInfo();
-    if (std::ranges::any_of(shards, [](const auto & shard) { return shard.isLocal(); }))
+    if (std::ranges::none_of(shards, [](const auto & shard) { return shard.isLocal(); }))
+        return;
+
+    if (remote_table_function_ptr)
     {
-        context->checkAccess(AccessType::SELECT, remote_table_id);
-        context->checkAccess(AccessType::INSERT, remote_table_id);
+        /// With a table function as the target, `remote_table_id` names nothing. The function is analyzed as the user,
+        /// which checks the access of the user to what the function reads, also when the columns of the table are given.
+        getStructureOfRemoteTable(*cluster, remote_table_id, context, remote_table_function_ptr);
+        return;
     }
+
+    context->checkAccess(AccessType::SELECT, remote_table_id);
+    context->checkAccess(AccessType::INSERT, remote_table_id);
 }
 
 StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const

@@ -1097,9 +1097,11 @@ void throwIfTableFunctionCannotBeUsedToCreateTable(const ASTPtr & table_function
 {
     if (!table_function.canBeUsedToCreateTable())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' cannot be used to create a table", table_function.getName());
-    table_function.checkCanBeUsedToCreateTable(context);
 
+    /// The nested functions are vetoed before the check of the function itself, which may analyze them (`remote` does).
     throwIfNestedTableFunctionDependsOnCurrentUserGrants(table_function_ast, context);
+
+    table_function.checkCanBeUsedToCreateTable(context);
 }
 
 /// Whether `database_replicated_allow_only_replicated_engine` restricts the table being defined.
@@ -4695,6 +4697,15 @@ BlockIO InterpreterCreateQuery::execute()
     {
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
+    }
+
+    /// So are the arguments of the table function that a table is created from: the access to its source is checked for
+    /// the values of this evaluation, and the definition that is stored and sent to other hosts has to keep these values.
+    if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
+    {
+        auto & function = create.as_table_function->as<ASTFunction &>();
+        if (auto table_function = TableFunctionFactory::instance().tryGet(function.name, getContext()))
+            table_function->evaluateArgumentsOfTableDefinition(function, getContext());
     }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))

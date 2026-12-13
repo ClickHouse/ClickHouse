@@ -25,6 +25,8 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${secret_database}.t (s String) ENGINE = MergeTree ORDER BY s;
     INSERT INTO ${secret_database}.t VALUES ('canary');
     CREATE TABLE ${secret_database}.readable (s String) ENGINE = MergeTree ORDER BY s;
+    CREATE TABLE ${secret_database}.own (s String) ENGINE = MergeTree ORDER BY s;
+    INSERT INTO ${secret_database}.own VALUES ('canary');
     CREATE TABLE own (s String) ENGINE = MergeTree ORDER BY s;
     INSERT INTO own VALUES ('mine');
 
@@ -41,7 +43,7 @@ function as_user()
     output=$($CLICKHOUSE_CLIENT --user "${user}" -q "$1" 2>&1)
     if [[ "${output}" == *"Exception"* ]]
     then
-        echo "${output}" | grep -o -m1 -E "ACCESS_DENIED" | head -n1
+        echo "${output}" | grep -o -m1 -E "ACCESS_DENIED|BAD_ARGUMENTS" | head -n1
     elif [[ -n "${output}" ]]
     then
         echo "${output}"
@@ -59,6 +61,12 @@ as_user "CREATE TABLE leak_3 (s String) AS cluster('test_shard_localhost', ${sec
 echo "--- the table can be written to, so reading the target is not enough"
 as_user "CREATE TABLE leak_4 (s String) AS remote('127.0.0.1', ${secret_database}.readable)"
 
+echo "--- a table function as the target is analyzed as the user, also when the columns are given"
+# `merge` finds no table that the user may see.
+as_user "CREATE TABLE leak_5 (s String) AS remote('127.0.0.1', merge('${secret_database}', '^t\$'))"
+as_user "CREATE TABLE leak_6 (s String) AS remote('127.0.0.1', view(SELECT * FROM ${secret_database}.t))"
+as_user "CREATE TABLE leak_7 AS remote('127.0.0.1', view(SELECT * FROM ${secret_database}.t))"
+
 echo "--- nothing was created"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'leak%'"
 
@@ -66,6 +74,15 @@ echo "--- a target that the user may read and write"
 as_user "CREATE TABLE remote_own (s String) AS remote('127.0.0.1', ${CLICKHOUSE_DATABASE}.own)"
 as_user "SELECT * FROM remote_own"
 as_user "SELECT * FROM remote_own SETTINGS prefer_localhost_replica = 0"
+
+echo "--- a table function over what the user may read"
+as_user "CREATE TABLE remote_function (s String) AS remote('127.0.0.1', view(SELECT * FROM ${CLICKHOUSE_DATABASE}.own))"
+as_user "SELECT * FROM remote_function"
+
+echo "--- the definition keeps the target that was checked: an expression is not evaluated again by whoever loads the table"
+as_user "CREATE TABLE remote_expression (s String) AS remote('127.0.0.1', if(currentUser() = '${user}', '${CLICKHOUSE_DATABASE}', '${secret_database}'), 'own')"
+$CLICKHOUSE_CLIENT -q "DETACH TABLE remote_expression; ATTACH TABLE remote_expression"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM remote_expression"
 
 echo "--- a table that exists is loaded without the check"
 $CLICKHOUSE_CLIENT -q "REVOKE SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.own FROM ${user}"

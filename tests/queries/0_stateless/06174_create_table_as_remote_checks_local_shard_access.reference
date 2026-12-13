@@ -6,10 +6,18 @@ ACCESS_DENIED
 ACCESS_DENIED
 --- the table can be written to, so reading the target is not enough
 ACCESS_DENIED
+--- a table function as the target is analyzed as the user, also when the columns are given
+BAD_ARGUMENTS
+ACCESS_DENIED
+ACCESS_DENIED
 --- nothing was created
 0
 --- a target that the user may read and write
 mine
+mine
+--- a table function over what the user may read
+mine
+--- the definition keeps the target that was checked: an expression is not evaluated again by whoever loads the table
 mine
 --- a table that exists is loaded without the check
 mine

@@ -50,6 +50,8 @@ echo "--- a table without and with a list of columns"
 as_user "CREATE TABLE leak_1 ON CLUSTER test_shard_localhost AS remote('127.0.0.1', ${secret_database}.t)"
 as_user "CREATE TABLE leak_2 ON CLUSTER test_shard_localhost (s String) AS remote('127.0.0.1', ${secret_database}.t)"
 
+as_user "CREATE TABLE leak_3 ON CLUSTER test_shard_localhost (s String) AS remote('127.0.0.1', view(SELECT * FROM ${secret_database}.t))"
+
 echo "--- nothing was created"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'leak%'"
 
