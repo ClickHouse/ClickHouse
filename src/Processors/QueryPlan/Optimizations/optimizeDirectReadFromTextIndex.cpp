@@ -1257,10 +1257,10 @@ void processAndOptimizeTextIndexFunctions(
     /// register any read column.
     bool already_has_direct_read = !read_from_merge_tree_step->getIndexReadTasks().empty();
 
-    /// The filters of the read itself, its PREWHERE and the filter right above it, are where the direct read applies. For a read
-    /// that may be shipped to the replicas of plan-based parallel replicas they are left as written: each replica rewrites them
+    /// The filters of the read itself, its PREWHERE and the filter right above it, are where the direct read applies. Before
+    /// `applyParallelReplicas`, which may ship the read to the replicas, they are left as written: each replica rewrites them
     /// when it optimizes the plan fragment, as for a read of its own, and so does the pass after `applyParallelReplicas` for a
-    /// read that stays local.
+    /// read that stays here.
 
     /// --- PREWHERE ---
     bool prewhere_optimized = false;
@@ -1315,8 +1315,8 @@ void processAndOptimizeTextIndexFunctions(
     };
 
     /// The filters and expressions right above the read, up to the first other step, are shipped together with it, since the
-    /// split of parallel replicas is always lifted through them. Like the PREWHERE, they are left as written for a read that
-    /// may be shipped: the replicas analyze the indexes over them too. The steps from the first other step on may stay here.
+    /// split of parallel replicas is always lifted through them. Like the PREWHERE, they are left as written before
+    /// `applyParallelReplicas`: the replicas analyze the indexes over them too. The steps from the first other step on may stay here.
     bool in_shipped_steps = keep_read_filters_as_written;
 
     /// Walk the steps above the scan; traverse row-preserving pass-throughs (liftUpFunctions may hoist a projection above a sort) and stop where the column set changes (aggregation, join).

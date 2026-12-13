@@ -20,9 +20,6 @@
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Storages/IndicesDescription.h>
-#include <Storages/MergeTree/MergeTreeIndexConditionText.h>
-#include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Common/CurrentThread.h>
@@ -302,57 +299,6 @@ void applyParallelReplicas(
     const QueryPlanOptimizationSettings & optimization_settings,
     const Optimization::ExtraSettings & extra_settings);
 
-/// Whether the node is a filter right above a read, whose predicate uses a column of a text index of the table, or the virtual
-/// column of its direct read. With plan-based parallel replicas, the filters of such a read are left as written until the read
-/// is known to stay local (see `processAndOptimizeTextIndexFunctions`), so its PREWHERE is chosen after the text index rewrite:
-/// by the replicas for a shipped read, after `applyParallelReplicas` for a local one, as on a single server. A predicate that
-/// uses no such column is not changed by the rewrite.
-static bool isFilterOfReadWithTextIndex(const QueryPlan::Node & node)
-{
-    const auto * filter_step = typeid_cast<const FilterStep *>(node.step.get());
-    if (!filter_step || node.children.size() != 1)
-        return false;
-
-    const auto * read = typeid_cast<const ReadFromMergeTree *>(node.children.front()->step.get());
-    if (!read)
-        return false;
-
-    /// The columns of the predicate, not the columns that only pass through the filter.
-    UnorderedSetWithMemoryTracking<String> predicate_columns;
-    {
-        const auto & dag = filter_step->getExpression();
-        VectorWithMemoryTracking<const ActionsDAG::Node *> stack{&dag.findInOutputs(filter_step->getFilterColumnName())};
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
-        while (!stack.empty())
-        {
-            const auto * dag_node = stack.back();
-            stack.pop_back();
-            if (!visited.insert(dag_node).second)
-                continue;
-            if (dag_node->type == ActionsDAG::ActionType::INPUT)
-            {
-                /// The virtual column of the direct read, after the rewrite.
-                if (dag_node->result_name.starts_with(TEXT_INDEX_VIRTUAL_COLUMN_PREFIX))
-                    return true;
-                predicate_columns.insert(dag_node->result_name);
-            }
-            for (const auto * child : dag_node->children)
-                stack.push_back(child);
-        }
-    }
-
-    /// A predicate reads a subcolumn of an indexed column under its own name, e.g. `json.a` of `json`.
-    auto uses_column = [&](const String & column)
-    {
-        return std::ranges::any_of(predicate_columns, [&](const auto & name) { return name == column || name.starts_with(column + "."); });
-    };
-
-    return std::ranges::any_of(read->getStorageMetadata()->getSecondaryIndices(), [&](const auto & index)
-    {
-        return index.type == TEXT_INDEX_NAME && index.expression && std::ranges::any_of(index.expression->getRequiredColumns(), uses_column);
-    });
-}
-
 /// Rule for passes under `make_distributed_plan`: a pass that can turn a serializable step into a
 /// non-serializable one, or insert one (read-in-order, distinct-in-order, aggregation-in-order,
 /// lazy materialization and lazy FINAL, the scattered full-sorting merge join), must not run while
@@ -396,14 +342,14 @@ void optimizeTreeSecondPass(
 
         updateQueryConditionCache(stack, optimization_settings);
 
-        /// Must be executed after index analysis and before PREWHERE optimization.
-        /// The filters of a read that plan-based parallel replicas may ship are rewritten by whoever reads the parts: by the
-        /// replicas, or below if the read stays local.
+        /// After index analysis. Only the steps above the filters of a read: `applyParallelReplicas` may leave them on the
+        /// initiator, where the pass after it does not reach them. The read and its filters are rewritten after
+        /// `applyParallelReplicas`, by whoever reads the parts.
         processAndOptimizeTextIndexFunctions(
             stack,
             nodes,
             optimization_settings.direct_read_from_text_index,
-            /*keep_read_filters_as_written=*/ optimization_settings.enable_parallel_replicas,
+            /*keep_read_filters_as_written=*/ true,
             optimization_settings.find_single_node_read,
             extra_settings);
 
@@ -561,21 +507,6 @@ void optimizeTreeSecondPass(
         }
     }
 
-    /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down
-    if (optimization_settings.optimize_prewhere)
-    {
-        traverseQueryPlan(stack, root,
-            [&](auto & frame_node)
-            {
-                if (!optimization_settings.enable_parallel_replicas || !isFilterOfReadWithTextIndex(frame_node))
-                    optimizePrewhere(
-                        frame_node,
-                        optimization_settings.remove_unused_columns,
-                        /*suppress_for_vector_search=*/true,
-                        &optimization_settings.find_single_node_read);
-            });
-    }
-
     /// Some plans are optimized more than once (e.g. StorageMerge child plans, set subplans). The
     /// tryMakeDistributed* transforms are not idempotent - a second pass would wrap the same steps
     /// into exchanges again - so run them only on a plan that has no exchanges yet.
@@ -589,36 +520,34 @@ void optimizeTreeSecondPass(
 
     applyParallelReplicas(query_plan, nodes, optimization_settings, extra_settings);
 
-    /// The text index rewrite of the filters of the reads that have stayed local, which the results depend on, and the
-    /// direct read. A shipped read is not in the plan anymore: each replica rewrites its filters when it optimizes the plan
-    /// fragment, and so does the local replica when its plan is optimized.
-    if (optimization_settings.enable_parallel_replicas)
+    /// The text index rewrite of the filters of the reads, which the results depend on, and the direct read, whose index read
+    /// tasks cannot be serialized. A read shipped by `applyParallelReplicas` is not in the plan anymore: each replica rewrites
+    /// its filters when it optimizes the plan fragment.
+    traverseQueryPlan(stack, root,
+        [&](auto &)
+        {
+            processAndOptimizeTextIndexFunctions(
+                stack,
+                nodes,
+                optimization_settings.direct_read_from_text_index,
+                /*keep_read_filters_as_written=*/ false,
+                optimization_settings.find_single_node_read,
+                extra_settings);
+        });
+
+    /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down, and after the
+    /// text index rewrite, which changes the filters. A shipped read gets its PREWHERE on the replicas.
+    if (optimization_settings.optimize_prewhere)
     {
         traverseQueryPlan(stack, root,
-            [&](auto &)
+            [&](auto & frame_node)
             {
-                processAndOptimizeTextIndexFunctions(
-                    stack,
-                    nodes,
-                    optimization_settings.direct_read_from_text_index,
-                    /*keep_read_filters_as_written=*/ false,
-                    optimization_settings.find_single_node_read,
-                    extra_settings);
+                optimizePrewhere(
+                    frame_node,
+                    optimization_settings.remove_unused_columns,
+                    /*suppress_for_vector_search=*/true,
+                    &optimization_settings.find_single_node_read);
             });
-
-        if (optimization_settings.optimize_prewhere)
-        {
-            traverseQueryPlan(stack, root,
-                [&](auto & frame_node)
-                {
-                    if (isFilterOfReadWithTextIndex(frame_node))
-                        optimizePrewhere(
-                            frame_node,
-                            optimization_settings.remove_unused_columns,
-                            /*suppress_for_vector_search=*/true,
-                            &optimization_settings.find_single_node_read);
-                });
-        }
     }
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
