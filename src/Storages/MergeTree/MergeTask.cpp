@@ -1907,7 +1907,9 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         /// selected by the projection was re-pointed by ALTER; see projectionPartHasRequiredColumns).
         /// Merging it directly would bake default values into the merged part, so rebuild from the parent
         /// instead. A parent TABLE column the parent part also lacks is a legitimate late-add and does
-        /// not count.
+        /// not count, unless the parent part records a default for it (see `tryGetFrozenColumnDefault`)
+        /// that the projection part does not record: the projection part would bake in the current
+        /// default of the table instead of the frozen one.
         const auto projection_columns = projection.metadata->getColumns().getAllPhysical();
         const auto & parent_table_columns = global_ctx->metadata_snapshot->getColumns();
         bool projection_part_misses_column = false;
@@ -1921,9 +1923,15 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             {
                 for (const auto & column : projection_columns)
                 {
-                    if (!it->second->tryGetColumn(column.name)
-                        && (part->tryGetColumn(column.name)
-                            || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name)))
+                    if (it->second->tryGetColumn(column.name))
+                        continue;
+
+                    const auto * parent_frozen = part->getSerializationInfos().getMissingColumnInfo(column.name);
+                    const auto * projection_frozen = it->second->getSerializationInfos().getMissingColumnInfo(column.name);
+
+                    if (part->tryGetColumn(column.name)
+                        || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name)
+                        || (parent_frozen && !(projection_frozen && *projection_frozen == *parent_frozen)))
                     {
                         projection_part_misses_column = true;
                         break;

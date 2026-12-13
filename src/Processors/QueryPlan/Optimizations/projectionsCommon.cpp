@@ -356,7 +356,10 @@ size_t filterPartsByProjection(
 ///       drift, read from the parent instead.
 ///   (4) the projection part lacks it, the parent part lacks it too, and it is a parent TABLE column:
 ///       legitimate, the column was added after the part was written, so the default fill is correct
-///       and identical on either read path (see 04412).
+///       and identical on either read path (see 04412), unless the parent part records a default for
+///       the column (see `tryGetFrozenColumnDefault`) that the projection part does not record: the
+///       mutation that recorded it hardlinks the projection part unchanged, so the projection would
+///       fill the current default of the table instead of the frozen one. Read from the parent then.
 static bool projectionPartHasRequiredColumns(
     const IMergeTreeDataPart & projection_part,
     const IMergeTreeDataPart & parent_part,
@@ -391,7 +394,14 @@ static bool projectionPartHasRequiredColumns(
             || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
             return false;
 
-        /// (4) Legitimate late-added table column, missing from both parts; the default fill matches.
+        /// (4) Late-added table column, missing from both parts; the default fill matches, unless the parts record
+        /// different defaults for it.
+        const auto column_in_table = parent_table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        const String name_in_storage = column_in_table ? column_in_table->getNameInStorage() : name;
+        const auto * parent_frozen = parent_part.getSerializationInfos().getMissingColumnInfo(name_in_storage);
+        const auto * projection_frozen = projection_part.getSerializationInfos().getMissingColumnInfo(name_in_storage);
+        if (parent_frozen && !(projection_frozen && *projection_frozen == *parent_frozen))
+            return false;
     }
 
     return true;

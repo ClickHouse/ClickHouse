@@ -1,0 +1,8 @@
+base	-1
+projection	-1
+before merge	-2	1
+before merge	-1	10
+after merge, base	-2	1
+after merge, base	-1	10
+after merge, projection	-2	1
+after merge, projection	-1	10
