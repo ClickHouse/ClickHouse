@@ -434,7 +434,7 @@ public:
         if (n > old_size)
         {
             this->reserve(n);
-            std::fill(t_end(), t_end() + n - old_size, value);
+            std::fill(t_end(), t_end() + (n - old_size), value);
         }
         this->c_end = this->c_start + PODArrayDetails::byte_size(n, sizeof(T));
     }
