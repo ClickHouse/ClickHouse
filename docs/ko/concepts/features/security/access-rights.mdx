@@ -53,9 +53,10 @@ ClickHouse를 이제 막 사용하기 시작했다면 다음 시나리오를 고
   ### 현재 솔루션의 특징 {#access-control-properties}
 </div>
 
-* 데이터베이스와 테이블이 아직 존재하지 않더라도 접근 권한을 부여할 수 있습니다.
-* 테이블이 삭제되더라도 해당 테이블에 대한 모든 접근 권한이 취소되지는 않습니다. 즉, 나중에 같은 이름의 새 테이블을 생성하더라도 모든 접근 권한은 계속 유효합니다. 삭제된 테이블에 대한 접근 권한을 취소하려면, 예를 들어 `REVOKE ALL PRIVILEGES ON db.table FROM ALL` 쿼리를 실행해야 합니다.
-* 접근 권한에는 유효 기간 설정이 없습니다.
+* 데이터베이스와 테이블이 아직 존재하지 않더라도 권한을 부여할 수 있습니다.
+* 테이블이 삭제되더라도 해당 테이블에 대한 모든 권한이 철회되지는 않습니다. 즉, 나중에 같은 이름의 새 테이블을 생성하더라도 모든 권한은 계속 유효합니다. 삭제된 테이블에 대한 권한을 철회하려면, 예를 들어 `REVOKE ALL PRIVILEGES ON db.table FROM ALL` 쿼리를 실행해야 합니다.
+* 권한에는 유효 기간 설정이 없습니다.
+* 권한 철회나 row policy의 추가 및 변경과 같은 접근 권한 변경 사항은 이미 [쿼리 캐시](/ko/concepts/features/performance/caches/query-cache#changes-of-access-rights)에 저장된 쿼리 결과에는 적용되지 않습니다. 따라서 쿼리 실행에 필요한 권한이 철회된 후에도 캐시 엔트리가 만료되거나 제거되기 전까지는 사용자가 해당 쿼리의 캐시된 결과를 받을 수 있습니다.
 
 <div id="user-account-management">
   ### 사용자 계정 {#user-account-management}
@@ -126,7 +127,7 @@ ClickHouse를 이제 막 사용하기 시작했다면 다음 시나리오를 고
 행 정책은 쿼리가 반환하는 행을 필터링할 뿐, 행 수(row count)까지 숨기지는 않습니다. [`system.tables`](/ko/reference/system-tables/tables)의 `total_rows`, [`system.parts`](/ko/reference/system-tables/parts)의 `rows` 같은 테이블 메타데이터와 [`EXPLAIN ESTIMATE`](/ko/reference/statements/explain#explain-estimate), 쿼리 진행 상황의 `read_rows`, [`max_rows_to_read`](/ko/reference/settings/session-settings/max-rows#max_rows_to_read) 제한 같은 쿼리 통계에는 정책으로 숨겨진 행도 포함될 수 있습니다.
 
 <Note>
-  행 정책은 readonly 권한이 있는 경우에만 의미가 있습니다. 테이블을 수정하거나 테이블 간에 파티션을 복사할 수 있으면 행 정책의 제한은 무력화됩니다.
+  행 정책은 서버 전체에 대해 읽기 전용 권한만 가진 사용자에 한해서만 신뢰해야 합니다. 다른 테이블에 대한 권한이라도 쓰기(write) 또는 DDL 권한이 있으면 행 정책을 우회할 수 있습니다.
 </Note>
 
 관리 쿼리(Management queries):

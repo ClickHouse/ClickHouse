@@ -25,7 +25,7 @@ namespace DB::ErrorCodes
 namespace ProfileEvents
 {
 
-std::shared_ptr<DB::DataTypeEnum8> TypeEnum = std::make_shared<DB::DataTypeEnum8>(DB::DataTypeEnum8::Values{
+boost::intrusive_ptr<DB::DataTypeEnum8> TypeEnum = DB::make_intrusive<DB::DataTypeEnum8>(DB::DataTypeEnum8::Values{
     { "increment", static_cast<Int8>(INCREMENT)},
     { "gauge",     static_cast<Int8>(GAUGE)},
 });
@@ -151,12 +151,12 @@ DB::Block getSampleBlock()
 {
     using namespace DB;
     static const NamesAndTypesList column_names_and_types = {
-        {"host_name", std::make_shared<DataTypeString>()},
-        {"current_time", std::make_shared<DataTypeDateTime>()},
-        {"thread_id", std::make_shared<DataTypeUInt64>()},
+        {"host_name", make_intrusive<DataTypeString>()},
+        {"current_time", make_intrusive<DataTypeDateTime>()},
+        {"thread_id", make_intrusive<DataTypeUInt64>()},
         {"type", TypeEnum},
-        {"name", std::make_shared<DataTypeString>()},
-        {"value", std::make_shared<DataTypeInt64>()},
+        {"name", make_intrusive<DataTypeString>()},
+        {"value", make_intrusive<DataTypeInt64>()},
     };
 
     ColumnsWithTypeAndName temp_columns;

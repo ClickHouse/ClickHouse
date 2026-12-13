@@ -21,34 +21,82 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-bool ASTTTLElement::hasSecretParts() const
-{
-    auto has_secret_parts = [](const ASTPtr & ast) { return ast->hasSecretParts(); };
-    return std::ranges::any_of(group_by_key, has_secret_parts)
-        || std::ranges::any_of(group_by_assignments, has_secret_parts)
-        || (recompression_codec && recompression_codec->hasSecretParts())
-        || childrenHaveSecretParts();
-}
-
 ASTPtr ASTTTLElement::clone() const
 {
     auto clone = make_intrusive<ASTTTLElement>(*this);
     clone->children.clear();
     clone->ttl_expr_pos = -1;
     clone->where_expr_pos = -1;
+    clone->group_by_key.clear();
+    clone->group_by_assignments.clear();
+    clone->recompression_codec.reset();
 
+    /// In the order of `ParserTTLElement`, so that the clone has the same tree hash.
     clone->setExpression(clone->ttl_expr_pos, getExpression(ttl_expr_pos, true));
     clone->setExpression(clone->where_expr_pos, getExpression(where_expr_pos, true));
 
-    for (auto & expr : clone->group_by_key)
-        expr = expr->clone();
-    for (auto & expr : clone->group_by_assignments)
-        expr = expr->clone();
-    /// Not a child either, so the copy constructor left it shared with the source.
-    if (clone->recompression_codec)
-        clone->recompression_codec = clone->recompression_codec->clone();
+    ASTs keys;
+    keys.reserve(group_by_key.size());
+    for (const auto & expr : group_by_key)
+        keys.push_back(expr->clone());
+    ASTs assignments;
+    assignments.reserve(group_by_assignments.size());
+    for (const auto & expr : group_by_assignments)
+        assignments.push_back(expr->clone());
+    clone->setGroupBy(std::move(keys), std::move(assignments));
+
+    if (recompression_codec)
+        clone->setRecompressionCodec(recompression_codec->clone());
 
     return clone;
+}
+
+void ASTTTLElement::removeChild(const ASTPtr & child)
+{
+    const auto it = std::find(children.begin(), children.end(), child);
+    if (it == children.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "AST subtree not found in children");
+
+    const auto index = static_cast<int>(it - children.begin());
+    children.erase(it);
+    if (ttl_expr_pos > index)
+        --ttl_expr_pos;
+    if (where_expr_pos > index)
+        --where_expr_pos;
+}
+
+void ASTTTLElement::setGroupBy(ASTs keys, ASTs assignments)
+{
+    for (const auto & expr : group_by_key)
+        removeChild(expr);
+    for (const auto & expr : group_by_assignments)
+        removeChild(expr);
+
+    group_by_key = std::move(keys);
+    group_by_assignments = std::move(assignments);
+
+    children.insert(children.end(), group_by_key.begin(), group_by_key.end());
+    children.insert(children.end(), group_by_assignments.begin(), group_by_assignments.end());
+}
+
+void ASTTTLElement::setRecompressionCodec(ASTPtr codec)
+{
+    if (recompression_codec)
+        removeChild(recompression_codec);
+
+    recompression_codec = std::move(codec);
+
+    if (recompression_codec)
+        children.push_back(recompression_codec);
+}
+
+void ASTTTLElement::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+{
+    for (auto & expr : group_by_key)
+        f(nullptr, &expr);
+    for (auto & expr : group_by_assignments)
+        f(nullptr, &expr);
+    f(nullptr, &recompression_codec);
 }
 
 void ASTTTLElement::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
@@ -60,19 +108,11 @@ void ASTTTLElement::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases
     hash_state.update(destination_name);
     hash_state.update(if_exists);
 
-    /// `group_by_key`, `group_by_assignments` and `recompression_codec` are not stored
-    /// in `children`, so the generic tree walk does not reach them.
+    /// The keys and the assignments of `GROUP BY` and the codec of `RECOMPRESS` are children and
+    /// are hashed as such; their numbers tell which child is which.
     hash_state.update(group_by_key.size());
-    for (const auto & expr : group_by_key)
-        expr->updateTreeHash(hash_state, ignore_aliases);
-
     hash_state.update(group_by_assignments.size());
-    for (const auto & expr : group_by_assignments)
-        expr->updateTreeHash(hash_state, ignore_aliases);
-
     hash_state.update(recompression_codec != nullptr);
-    if (recompression_codec)
-        recompression_codec->updateTreeHash(hash_state, ignore_aliases);
 
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
 }
@@ -138,6 +178,7 @@ void ASTTTLElement::readJSON(const Poco::JSON::Object & json)
         setWhere(std::move(where_child));
     }
 
+    ASTs keys;
     auto arr = r.getArray("group_by_key");
     if (arr)
     {
@@ -146,10 +187,11 @@ void ASTTTLElement::readJSON(const Poco::JSON::Object & json)
             auto child_obj = arr->getObject(i);
             if (!child_obj)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Null element at index {} in 'group_by_key' array during AST JSON deserialization", i);
-            group_by_key.push_back(IAST::createFromJSON(*child_obj));
+            keys.push_back(IAST::createFromJSON(*child_obj));
         }
     }
 
+    ASTs assignments;
     arr = r.getArray("group_by_assignments");
     if (arr)
     {
@@ -162,16 +204,19 @@ void ASTTTLElement::readJSON(const Poco::JSON::Object & json)
             /// `TTLDescription::getTTLFromAST` does `ast->as<const ASTAssignment &>()` for each element.
             if (!assignment || !assignment->as<ASTAssignment>())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Element at index {} in 'group_by_assignments' must be an assignment during AST JSON deserialization", i);
-            group_by_assignments.push_back(std::move(assignment));
+            assignments.push_back(std::move(assignment));
         }
     }
+
+    /// As `ParserTTLElement` does, they are added to `children` after the `TTL` and `WHERE` expressions.
+    setGroupBy(std::move(keys), std::move(assignments));
 
     /// `RECOMPRESS` is not a free-form expression slot: `ParserTTLElement` always fills it through
     /// `ParserCodec`, so it is a `CODEC(...)` function with a non-empty argument list, and
     /// `TTLDescription::getTTLFromAST` hands the node to `CompressionCodecFactory::validateCodecAndGetPreprocessedAST`,
     /// which assumes that shape. Only `RECOMPRESS` carries a codec; `formatImpl` drops it for every other
     /// mode, so a codec on a non-`RECOMPRESS` element would be silently lost.
-    recompression_codec = r.readSpecialFunctionChild("recompression_codec", "CODEC");
+    setRecompressionCodec(r.readSpecialFunctionChild("recompression_codec", "CODEC"));
     if (mode == TTLMode::RECOMPRESS && !recompression_codec)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Required field 'recompression_codec' is missing for RECOMPRESS mode during AST JSON deserialization");
     if (mode != TTLMode::RECOMPRESS && recompression_codec)

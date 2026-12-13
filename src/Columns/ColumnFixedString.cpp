@@ -297,7 +297,7 @@ void ColumnFixedString::updatePermutation(IColumn::PermutationSortDirection dire
         updatePermutationImpl(limit, res, equal_ranges, ComparatorDescendingStable(*this), comparator_equal, sort_desc, sort_desc);
 }
 
-size_t ColumnFixedString::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnFixedString::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -333,7 +333,7 @@ void ColumnFixedString::doInsertRangeFrom(const IColumn & src, size_t start, siz
 }
 
 void ColumnFixedString::insertFromEither(
-    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, const IColumn::Filter & condition)
+    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
 {
     const ColumnFixedString & src_true = assert_cast<const ColumnFixedString &>(src_true_);
     const ColumnFixedString & src_false = assert_cast<const ColumnFixedString &>(src_false_);
@@ -361,7 +361,7 @@ void ColumnFixedString::insertFromEither(
     }
 }
 
-ColumnPtr ColumnFixedString::filter(const IColumn::Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnFixedString::filter(IColumn::FilterView filt, ssize_t result_size_hint) const
 {
     size_t col_size = size();
     if (col_size != filt.size())
@@ -426,7 +426,7 @@ ColumnPtr ColumnFixedString::filter(const IColumn::Filter & filt, ssize_t result
     return res;
 }
 
-void ColumnFixedString::filter(const IColumn::Filter & filt)
+void ColumnFixedString::filter(IColumn::FilterView filt)
 {
     size_t col_size = size();
     if (col_size != filt.size())
@@ -485,7 +485,7 @@ void ColumnFixedString::filter(const IColumn::Filter & filt)
     chars.resize_assume_reserved(res_chars_size);
 }
 
-void ColumnFixedString::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnFixedString::expand(IColumn::FilterView mask, bool inverted)
 {
     if (mask.size() < size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
@@ -513,7 +513,7 @@ void ColumnFixedString::expand(const IColumn::Filter & mask, bool inverted)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Not enough bytes in mask");
 }
 
-ColumnPtr ColumnFixedString::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnFixedString::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -526,7 +526,7 @@ ColumnPtr ColumnFixedString::index(const IColumn & indexes, size_t limit) const
 
 
 template <typename Type>
-ColumnPtr ColumnFixedString::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnFixedString::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -545,7 +545,7 @@ ColumnPtr ColumnFixedString::indexImpl(const PaddedPODArray<Type> & indexes, siz
     return res;
 }
 
-ColumnPtr ColumnFixedString::replicate(const Offsets & offsets) const
+ColumnPtr ColumnFixedString::replicate(OffsetsView offsets) const
 {
     size_t col_size = size();
     if (col_size != offsets.size())
@@ -639,7 +639,7 @@ bool ColumnFixedString::hasOnlyTypeDefaults() const
     return memoryIsZero(chars.data(), 0, chars.size());
 }
 
-ColumnPtr ColumnFixedString::createWithOffsets(const Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+ColumnPtr ColumnFixedString::createWithOffsets(OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     if (offsets.size() + shift != size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,

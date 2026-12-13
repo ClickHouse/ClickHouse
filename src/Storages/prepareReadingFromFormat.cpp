@@ -16,6 +16,7 @@
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/IStorage.h>
+#include <Storages/SelectQueryInfo.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/ConcatProcessor.h>
@@ -563,7 +564,7 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
             if (!available.has(hive_column.name))
                 available.insert({hive_column.type->createColumn(), hive_column.type, hive_column.name});
         if (!available.columns())
-            available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), "_dummy"});
+            available.insert({DataTypeUInt8().createColumn(), make_intrusive<DataTypeUInt8>(), "_dummy"});
 
         auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
         if (dag && dag->hasNonDeterministicOrStatefulFunctions())
@@ -741,6 +742,14 @@ bool formatNeedsEagerKeyConditionSets(const String & format_name)
 bool formatSkipsDataByStatistics(const String & format_name, const FormatSettings & format_settings)
 {
     return boost::iequals(format_name, "Parquet") && format_settings.parquet.filter_push_down;
+}
+
+bool formatSupportsTopKDynamicFilter(const String & format_name, const DataTypePtr & sort_column_type, const FormatSettings & format_settings)
+{
+    if (boost::iequals(format_name, "Parquet"))
+        return true;
+    return boost::iequals(format_name, "Vortex") && format_settings.vortex.filter_push_down
+        && (isNativeInteger(sort_column_type) || isDateOrDate32OrDateTimeOrDateTime64(sort_column_type));
 }
 
 void prepareEagerKeyConditionSets(
@@ -1033,7 +1042,7 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
     for (const auto & column : info.source_header)
         if (!lazy_names.contains(column.name))
             main_source_header.insert(column);
-    main_source_header.insert({std::make_shared<DataTypeUInt64>(), "__global_row_index"});
+    main_source_header.insert({make_intrusive<DataTypeUInt64>(), "__global_row_index"});
 
     Block main_format_header;
     for (const auto & column : info.format_header)
@@ -1068,6 +1077,12 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
     split_maps(info.map_columns_read_by_values, lazy_info.map_columns_read_by_values);
 
     return lazy_info;
+}
+
+bool readsOnlyRowCount(const SelectQueryInfo & query_info, const ReadFromFormatInfo & info)
+{
+    return query_info.optimize_trivial_count && query_info.trivial_count_without_arguments
+        && info.requested_virtual_columns.empty() && info.hive_partition_columns_to_read_from_file_path.empty();
 }
 
 }

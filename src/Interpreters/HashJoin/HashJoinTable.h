@@ -182,8 +182,8 @@ public:
     using Cursor = std::any;
 
     /// `key_class` is the key type of a one-bucket map. A two-level `layout` turns it into the two-level type.
-    /// `robin_hood_allowed` is the setting `enable_robin_hood_hash_for_joins`: a two-level map may switch to the Robin Hood mode
-    /// when it grows large.
+    /// `robin_hood_mode` says when a two-level map may switch to the Robin Hood mode.
+    /// In the mode `OnMemoryPressure` the buckets ask `growth_budget`, which must outlive the table.
     HashJoinTable(
         Type key_class,
         Sizes key_sizes_,
@@ -191,7 +191,8 @@ public:
         JoinStrictness strictness,
         JoinMapsKind maps_kind,
         const HashJoinBuildLayout & layout,
-        bool robin_hood_allowed);
+        RobinHoodMode robin_hood_mode,
+        HashTableGrowthBudget * growth_budget);
 
     /// The key type of the maps. Only `tryConvertToFixedHashMap` changes it.
     Type type() const { return key_type; }
@@ -220,7 +221,7 @@ public:
         const ColumnRawPtrs & key_columns;
         const ScatteredBlock::Selector & selector;
         UInt32 stored_block_no;
-        ConstNullMapPtr null_map;
+        std::optional<NullMapView> null_map;
         const JoinCommon::JoinMask & join_mask;
     };
 
@@ -317,6 +318,13 @@ public:
     /// Clears the buckets of an `ASOF` map in `num_jobs` jobs and passes them to `schedule`.
     /// `schedule` must run them before the table is destroyed.
     void clearInParallel(size_t num_jobs, absl::FunctionRef<void(std::function<void()>)> schedule);
+
+    /// The bytes that `halveBucket` would free now. Only the buckets of a two-level map with the Robin Hood grower are halved,
+    /// see `HashTable::halveInRobinHoodMode`.
+    size_t bytesFreedByHalvingBucket(size_t bucket) const;
+
+    /// Halves the bucket `bucket` if its keys fit in half its cells, and returns the bytes freed. Different buckets can be halved at once.
+    size_t halveBucket(size_t bucket);
 
     /// Frees the maps. The table stays, so that a concurrent `keys` stays valid.
     void releaseMaps();

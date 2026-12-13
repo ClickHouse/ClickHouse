@@ -1,10 +1,12 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsDateTime.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/array/arraySort.h>
+#include <Functions/array/arraySortKeys.h>
 #include <Functions/array/arraySortPrefixKeys.h>
 #include <Common/NaNUtils.h>
 #include <Common/iota.h>
@@ -21,6 +23,7 @@ namespace ErrorCodes
 namespace
 {
 
+/// Compares rows by the values of a column of a concrete type, so `compareAt` is not a virtual call.
 template <bool positive, typename ColumnType>
 struct Less
 {
@@ -44,9 +47,9 @@ template <bool positive, typename ColumnType>
 struct NullableLess
 {
     const ColumnType & nested_column;
-    const NullMap & null_map;
+    NullMapView null_map;
 
-    explicit NullableLess(const IColumn & nested_column_, const NullMap & null_map_)
+    explicit NullableLess(const IColumn & nested_column_, NullMapView null_map_)
         : nested_column(assert_cast<const ColumnType &>(nested_column_))
         , null_map(null_map_)
     {
@@ -86,6 +89,140 @@ struct GenericLess
     }
 };
 
+/// Compares rows by their keys, see `getSortKeys`. The keys are already in the order of the requested direction,
+/// so there is one comparator, and one copy of the sorting algorithms, per size of the values of numeric columns.
+template <typename Key>
+struct KeyLess
+{
+    const Key * keys;
+
+    bool operator()(size_t lhs, size_t rhs) const
+    {
+        return keys[lhs] < keys[rhs];
+    }
+};
+
+/// NULLs are equal to each other and go after all other values in both directions.
+template <typename Key>
+struct NullableKeyLess
+{
+    const Key * keys;
+    const UInt8 * null_map;
+
+    bool operator()(size_t lhs, size_t rhs) const
+    {
+        bool lhs_is_null = null_map[lhs];
+        bool rhs_is_null = null_map[rhs];
+
+        if (lhs_is_null) [[unlikely]]
+            return false;
+        if (rhs_is_null) [[unlikely]]
+            return true;
+
+        return keys[lhs] < keys[rhs];
+    }
+};
+
+/// Sorts the range of every array in the permutation with `sort` (see `DefaultSort` and `PrefixKeySort`).
+/// Without `limit_column`, and for a limit of zero, it is the full sort.
+template <typename Comparator, typename Sort = DefaultSort>
+void sortRanges(
+    ColumnArray::OffsetsView offsets, const IColumn * limit_column, IColumn::Permutation & permutation, Comparator less, Sort sort = {})
+{
+    size_t * const indexes = permutation.data();
+    const size_t size = offsets.size();
+
+    ColumnArray::Offset current_offset = 0;
+    for (size_t i = 0; i < size; ++i)
+    {
+        const auto next_offset = offsets[i];
+        /// The limit may differ from row to row when it is passed as a non-constant column.
+        const size_t limit = limit_column ? limit_column->getUInt(i) : 0;
+        if (limit)
+        {
+            const auto effective_limit = std::min<size_t>(limit, next_offset - current_offset);
+            sort(indexes + current_offset, indexes + current_offset + effective_limit, indexes + next_offset, less);
+        }
+        else
+            sort(indexes + current_offset, indexes + next_offset, less);
+        current_offset = next_offset;
+    }
+}
+
+/// Sorts by the rows of `mapped` if it is a column of numbers, possibly with NULLs. Returns false otherwise.
+bool trySortRangesByKeys(
+    ColumnArray::OffsetsView offsets, const IColumn & mapped, bool positive, const IColumn * limit_column, IColumn::Permutation & permutation)
+{
+    const IColumn * values = &mapped;
+    const UInt8 * null_map = nullptr;
+    if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped))
+    {
+        values = &nullable->getNestedColumn();
+        null_map = nullable->getNullMapData().data();
+    }
+
+    const size_t key_size = getSortKeySize(*values);
+    if (!key_size)
+        return false;
+
+    callWithSortKeyType(key_size, [&]<typename Key>()
+    {
+        PaddedPODArray<Key> holder;
+        const Key * keys = getSortKeys<Key>(*values, positive, holder);
+        if (null_map)
+            sortRanges(offsets, limit_column, permutation, NullableKeyLess<Key>{keys, null_map});
+        else
+            sortRanges(offsets, limit_column, permutation, KeyLess<Key>{keys});
+    });
+    return true;
+}
+
+/// Sorts by the rows of `mapped` with the comparison of the column.
+/// Strings are sorted by their prefix keys first, see `PrefixKeySort`.
+template <bool positive>
+void sortRangesByColumn(
+    ColumnArray::OffsetsView offsets, const IColumn & mapped, const IColumn * limit_column, IColumn::Permutation & permutation)
+{
+    if (const auto * column_string = checkAndGetColumn<ColumnString>(&mapped))
+    {
+        sortRanges(
+            offsets, limit_column, permutation, Less<positive, ColumnString>(mapped),
+            makePrefixKeySort<positive>(prefixKeyGetter(*column_string)));
+    }
+    else if (const auto * column_fixed_string = checkAndGetColumn<ColumnFixedString>(&mapped))
+    {
+        sortRanges(
+            offsets, limit_column, permutation, Less<positive, ColumnFixedString>(mapped),
+            makePrefixKeySort<positive>(prefixKeyGetter(*column_fixed_string)));
+    }
+    else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped))
+    {
+        const IColumn & nested_column = nullable->getNestedColumn();
+        const NullMap & null_map = nullable->getNullMapData();
+
+        if (const auto * nested_string = checkAndGetColumn<ColumnString>(&nested_column))
+            sortRanges(
+                offsets, limit_column, permutation, NullableLess<positive, ColumnString>(nested_column, null_map),
+                makePrefixKeySort<positive>(makeNullablePrefixKeyGetter<positive>(prefixKeyGetter(*nested_string), null_map)));
+        else if (const auto * nested_fixed_string = checkAndGetColumn<ColumnFixedString>(&nested_column))
+            sortRanges(
+                offsets, limit_column, permutation, NullableLess<positive, ColumnFixedString>(nested_column, null_map),
+                makePrefixKeySort<positive>(makeNullablePrefixKeyGetter<positive>(prefixKeyGetter(*nested_fixed_string), null_map)));
+        else
+            sortRanges(offsets, limit_column, permutation, GenericLess<positive>(mapped));
+    }
+    else
+    {
+        GenericLess<positive> less(mapped);
+        bool sorted_by_prefix_keys = callWithGenericStringPrefixKeyGetter(mapped, [&](auto get_key)
+        {
+            sortRanges(offsets, limit_column, permutation, less, makePrefixKeySort<positive>(get_key));
+        });
+        if (!sorted_by_prefix_keys)
+            sortRanges(offsets, limit_column, permutation, less);
+    }
+}
+
 template <bool positive, typename ColumnType>
 ColumnPtr sortNumericValues(const ColumnType & column, const ColumnArray & array)
 {
@@ -97,7 +234,8 @@ ColumnPtr sortNumericValues(const ColumnType & column, const ColumnArray & array
     else
         res_nested = ColumnType::create();
     typename ColumnType::Container & data = res_nested->getData();
-    data.assign(column.getData());
+    const auto & src_data = column.getData();
+    data.assign(src_data.begin(), src_data.end());
 
     auto sort_range = [](T * from, T * to)
     {
@@ -107,7 +245,7 @@ ColumnPtr sortNumericValues(const ColumnType & column, const ColumnArray & array
             ::sort(from, to, std::greater<T>());
     };
 
-    const ColumnArray::Offsets & offsets = array.getOffsets();
+    ColumnArray::OffsetsView offsets = array.getOffsets();
     T * base = data.data();
     ColumnArray::Offset current_offset = 0;
     for (auto next_offset : offsets)
@@ -163,9 +301,7 @@ ColumnPtr ArraySortImpl<positive, is_partial>::execute(
     ColumnPtr mapped,
     const ColumnWithTypeAndName * fixed_arguments)
 {
-    /// The limit (how many elements to partially sort) may differ from row to row when it is passed
-    /// as a non-constant column, so it is read per-row inside the loop below.
-    [[maybe_unused]] const IColumn * limit_column = nullptr;
+    const IColumn * limit_column = nullptr;
     if constexpr (is_partial)
     {
         if (!fixed_arguments)
@@ -175,8 +311,7 @@ ColumnPtr ArraySortImpl<positive, is_partial>::execute(
 
         limit_column = fixed_arguments[0].column.get();
     }
-
-    if constexpr (!is_partial)
+    else
     {
         /// `mapped` is the array's own data when there is no lambda (and when an identity lambda
         /// returns its input column unchanged), so sorting a permutation by `mapped` and permuting
@@ -188,136 +323,22 @@ ColumnPtr ArraySortImpl<positive, is_partial>::execute(
         }
     }
 
-    const ColumnArray::Offsets & offsets = array.getOffsets();
-
-    size_t size = offsets.size();
     size_t nested_size = array.getData().size();
     IColumn::Permutation permutation(nested_size);
     iota(permutation.data(), nested_size, IColumn::Permutation::value_type(0));
 
-    ColumnArray::Offset current_offset = 0;
-
-#define APPLY_COMPARATOR(CMP, SORT) \
-    for (size_t i = 0; i < size; ++i) \
-    { \
-        auto next_offset = offsets[i]; \
-        if constexpr (is_partial) \
-        { \
-            const size_t limit = limit_column->getUInt(i); \
-            if (limit) \
-            { \
-                const auto effective_limit = std::min<size_t>(limit, next_offset - current_offset); \
-                SORT(&permutation[current_offset], &permutation[current_offset + effective_limit], &permutation[next_offset], CMP); \
-            } \
-            else \
-                SORT(&permutation[current_offset], &permutation[next_offset], CMP); \
-        } \
-        else \
-            SORT(&permutation[current_offset], &permutation[next_offset], CMP); \
-        current_offset = next_offset; \
-    }
-
-#define DISPATCH_FOR_NONNULLABLE_COLUMN(TYPE) \
-    else if (checkAndGetColumn<TYPE>(mapped.get())) \
-    { \
-        Less<positive, TYPE> cmp(*mapped); \
-        APPLY_COMPARATOR(cmp, DefaultSort{}) \
-    }
-
-    if (false)
-        ;
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnUInt8)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnUInt16)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnUInt32)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnUInt64)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnInt8)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnInt16)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnInt32)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnInt64)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnFloat32)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnFloat64)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnDateTime64)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnDecimal<Decimal32>)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnDecimal<Decimal64>)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnDecimal<Decimal128>)
-    DISPATCH_FOR_NONNULLABLE_COLUMN(ColumnDecimal<Decimal256>)
-#undef DISPATCH_FOR_NONNULLABLE_COLUMN
-
-#define DISPATCH_FOR_NONNULLABLE_STRING_COLUMN(TYPE) \
-    else if (checkAndGetColumn<TYPE>(mapped.get())) \
-    { \
-        Less<positive, TYPE> cmp(*mapped); \
-        auto prefix_key_sort = makePrefixKeySort<positive>(prefixKeyGetter(assert_cast<const TYPE &>(*mapped))); \
-        APPLY_COMPARATOR(cmp, prefix_key_sort) \
-    }
-
-    DISPATCH_FOR_NONNULLABLE_STRING_COLUMN(ColumnString)
-    DISPATCH_FOR_NONNULLABLE_STRING_COLUMN(ColumnFixedString)
-#undef DISPATCH_FOR_NONNULLABLE_STRING_COLUMN
-
-    else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(mapped.get()))
-    {
-        const auto & null_map = nullable->getNullMapData();
-
-#define DISPATCH_FOR_NULLABLE_COLUMN(TYPE) \
-    else if (checkAndGetColumn<TYPE>(&nullable->getNestedColumn())) \
-    { \
-        NullableLess<positive, TYPE> cmp(nullable->getNestedColumn(), null_map); \
-        APPLY_COMPARATOR(cmp, DefaultSort{}) \
-    }
-
-        if (false)
-            ;
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnUInt8)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnUInt16)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnUInt32)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnUInt64)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnInt8)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnInt16)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnInt32)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnInt64)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnFloat32)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnFloat64)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnDateTime64)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnDecimal<Decimal32>)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnDecimal<Decimal64>)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnDecimal<Decimal128>)
-        DISPATCH_FOR_NULLABLE_COLUMN(ColumnDecimal<Decimal256>)
-#undef DISPATCH_FOR_NULLABLE_COLUMN
-
-#define DISPATCH_FOR_NULLABLE_STRING_COLUMN(TYPE) \
-    else if (checkAndGetColumn<TYPE>(&nullable->getNestedColumn())) \
-    { \
-        const auto & nested_column = assert_cast<const TYPE &>(nullable->getNestedColumn()); \
-        NullableLess<positive, TYPE> cmp(nested_column, null_map); \
-        auto prefix_key_sort = makePrefixKeySort<positive>(makeNullablePrefixKeyGetter<positive>(prefixKeyGetter(nested_column), null_map)); \
-        APPLY_COMPARATOR(cmp, prefix_key_sort) \
-    }
-
-        DISPATCH_FOR_NULLABLE_STRING_COLUMN(ColumnString)
-        DISPATCH_FOR_NULLABLE_STRING_COLUMN(ColumnFixedString)
-#undef DISPATCH_FOR_NULLABLE_STRING_COLUMN
-        else
-        {
-            GenericLess<positive> cmp(*mapped);
-            APPLY_COMPARATOR(cmp, DefaultSort{})
-        }
-    }
-    else
-    {
-        GenericLess<positive> cmp(*mapped);
-        bool sorted_by_prefix_keys = callWithGenericStringPrefixKeyGetter(*mapped, [&](auto get_key)
-        {
-            auto prefix_key_sort = makePrefixKeySort<positive>(get_key);
-            APPLY_COMPARATOR(cmp, prefix_key_sort)
-        });
-        if (!sorted_by_prefix_keys)
-            APPLY_COMPARATOR(cmp, DefaultSort{})
-    }
-#undef APPLY_COMPARATOR
+    ColumnArray::OffsetsView offsets = array.getOffsets();
+    if (!trySortRangesByKeys(offsets, *mapped, positive, limit_column, permutation))
+        sortRangesByColumn<positive>(offsets, *mapped, limit_column, permutation);
 
     return ColumnArray::create(array.getData().permute(permutation, 0), array.getOffsetsPtr());
 }
+
+/// `execute` is defined only here, and the functions over `Map` in another file call it as well.
+template struct ArraySortImpl<true, false>;
+template struct ArraySortImpl<false, false>;
+template struct ArraySortImpl<true, true>;
+template struct ArraySortImpl<false, true>;
 
 REGISTER_FUNCTION(ArraySort)
 {
@@ -367,8 +388,8 @@ the arguments of `func` will correspond to.
 
 If the array to sort contains `-Inf`, `NULL`, `NaN`, or `Inf` they will be sorted in the following order:
 
-1. `-Inf`
-2. `Inf`
+1. `Inf`
+2. `-Inf`
 3. `NaN`
 4. `NULL`
 
