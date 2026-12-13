@@ -42,6 +42,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
 #include <limits>
 
 
@@ -236,8 +237,7 @@ void normalizeRawBoolBytesInPlace(ColumnPtr & column, const IDataType & type)
     {
         if (auto * bool_column = typeid_cast<ColumnUInt8 *>(&column->assumeMutableRef()))
             for (auto & value : bool_column->getData())
-                if (value > 1)
-                    value = 1;
+                value = std::min<UInt8>(value, 1);
         return;
     }
 
