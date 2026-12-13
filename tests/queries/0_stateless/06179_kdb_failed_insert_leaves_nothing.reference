@@ -1,0 +1,36 @@
+--- A new table: the rows of the second partition cannot be written
+what is left: 0 files
+--- The first INSERT into a new table: the second column cannot be written
+what is left: 0 and 0 files
+directories: 0
+--- A table with rows: a partition that exists, a new partition, and a partition whose rows cannot be written
+./2024.01.01/
+./2024.01.01/t/
+./2024.01.01/t/.d 14
+./2024.01.01/t/l 4104
+./2024.01.01/t/l# 4102
+./2024.01.01/t/l## 10
+./2024.01.01/t/s 4104
+./2024.01.01/t/x 24
+./2024.01.02/
+./2024.01.02/t/
+./2024.01.02/t/.d 14
+./2024.01.02/t/l 4104
+./2024.01.02/t/l# 4098
+./2024.01.02/t/l## 8
+./2024.01.02/t/s 4104
+./2024.01.02/t/x 24
+./sym 12
+symbols: a b
+2024-01-01	a	['p']	1
+2024-01-02	b	[]	2
+the files of the table are as they were
+symbols: a b c d e f
+--- The table can be written to after that
+2024-01-01	a	['p']	1
+2024-01-01	c	['q']	3
+2024-01-02	b	[]	2
+2024-01-03	d	['r']	4
+--- The second block of an INSERT fails: the list of symbols that the first block created stays with its rows
+good	0
+symbols: good

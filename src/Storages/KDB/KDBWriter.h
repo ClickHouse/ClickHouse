@@ -23,22 +23,37 @@ namespace DB::KDB
 class SymbolsFileWriter
 {
 public:
-    explicit SymbolsFileWriter(const String & path_);
+    /// `shared_` tells that it is a list of the database: the columns of many tables refer to it, and so do other programs.
+    SymbolsFileWriter(const String & path_, bool shared_);
 
     /// Sets `positions` to the numbers of the names in the list. The names that the list does not have
     /// are appended to the file at once, under a lock on the file, as kdb+ does it.
     void enumerate(const VectorWithMemoryTracking<std::string_view> & names, PODArray<UInt64> & positions);
 
-    /// The file had nothing before this writer: it was created here.
-    [[nodiscard]] bool hasCreatedFile() const { return created_file; }
+    /// The file was created or got names for rows that are not written yet.
+    [[nodiscard]] bool hasChanges() const { return created_file || size_before_changes.has_value(); }
+    /// The rows that the file was changed for are written.
+    void keepChanges();
+    /// The rows that the file was changed for are not going to be written. A file that was created is removed.
+    /// A file of the symbols of a column is cut back to what it was, as the other files of the column are.
+    /// A list of the database that was there keeps the new names: no row refers to them, and such a list only grows,
+    /// because other programs can refer to its names as soon as they are there.
+    /// Nothing is done if the file has more than this writer has put there. The writer cannot be used after that.
+    void undoChanges();
 
 private:
     void indexLoadedNames();
 
     String path;
+    bool shared = false;
     /// The file is known to exist: an enumeration refers to it also when it has no values.
     bool file_exists = false;
+    /// The file had nothing before this writer: it was created here, for rows that are not written yet.
     bool created_file = false;
+    /// The size of the file before the first of the names that were added for rows that are not written yet.
+    std::optional<UInt64> size_before_changes;
+    /// The size of the file after the last time this writer wrote to it.
+    UInt64 size_after_changes = 0;
     SymbolDomain domain;
     Arena arena;
     HashMapWithSavedHash<std::string_view, UInt64, StringViewHash> positions_by_name;
@@ -91,7 +106,31 @@ private:
     /// so what is found is what the block is checked against and written to.
     void refreshLocation();
 
-    void appendToSplayedTable(const String & table_path, const Block & block);
+    /// The rows of a block that go to one table: a splayed table, or the table in one partition.
+    struct TableAppend
+    {
+        std::filesystem::path directory;
+        bool is_new_table = false;
+        Names names;
+        /// The directories that are created for a new table, from the directory of the table up.
+        VectorWithMemoryTracking<std::filesystem::path> created_directories;
+        VectorWithMemoryTracking<std::unique_ptr<ColumnFiles>> columns;
+        /// The new table has got the list of its columns, so it is seen.
+        bool has_created_columns_file = false;
+    };
+
+    /// Appends the rows of the blocks to the tables in the directories: to all of them or to none.
+    /// A block of a partitioned table has rows of many partitions. If the rows of one of them cannot be written,
+    /// the other partitions do not get their rows either, and what the block has created is removed.
+    void appendToTables(const VectorWithMemoryTracking<String> & table_paths, const VectorWithMemoryTracking<Block> & blocks);
+
+    /// Makes what the files of the table get out of the rows of the block, and keeps it in memory.
+    /// Everything that can be wrong with the rows is found here, before the rows get to the files.
+    void prepareAppend(TableAppend & append, const String & table_path, const Block & block);
+    /// Writes the rows to the files. A new table gets the list of its columns.
+    void finishAppend(TableAppend & append);
+    /// Brings the files of the table back to what they were, also after `finishAppend`.
+    void undoAppend(TableAppend & append);
 
     std::unique_ptr<ColumnFiles> appendColumn(
         const String & column_path, const ColumnWithTypeAndName & column, UInt64 old_rows, bool is_new_table);
@@ -123,11 +162,12 @@ private:
     /// throws if the columns of the block are other ones.
     void checkColumnsForNewPartition(const Block & block);
 
-    SymbolsFileWriter & getSymbolsFileWriter(const String & path);
+    /// `shared` tells that it is a list of the database, not the file of the symbols of a column.
+    SymbolsFileWriter & getSymbolsFileWriter(const String & path, bool shared);
 
-    /// After a failed attempt to create a table in `directory`: removes the files of the symbols of lists that were created
-    /// for it, so that the directory is left as it was.
-    void removeCreatedSymbolsFiles(const std::filesystem::path & directory);
+    /// After a block that failed: brings back the files of symbols that were changed for its rows,
+    /// so that the directories are left as they were.
+    void undoChangesOfSymbolsFiles();
 
     /// What `locateTable` takes.
     String target_path;

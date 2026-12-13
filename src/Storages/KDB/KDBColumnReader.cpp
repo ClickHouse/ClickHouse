@@ -109,27 +109,23 @@ void appendSymbols(ColumnBuilder & builder, const Object & object, const SymbolS
     }
 }
 
-/// With `accept_empty`, an empty vector tells the kind as well. It is the last resort:
-/// in a column of lists of numbers, an empty row can be an empty vector of another type.
-std::optional<ColumnKind> inferRowKind(const Object & object, size_t depth, bool accept_empty, const String & path)
+/// A vector tells the kind by its type, an empty one as well: an empty vector of kdb+ has the type of its values.
+/// Only the empty lists without a type, `()`, tell nothing, so the rows are looked through up to the first one that is not such a list.
+std::optional<ColumnKind> inferRowKind(const Object & object, size_t depth, const String & path)
 {
     if (object.type == TypeCode::Table || object.type == TypeCode::Dict)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are tables or dictionaries, which is not supported", path);
 
     if (object.type != TypeCode::List)
-    {
-        if (!accept_empty && isEmptyVector(object))
-            return {};
         return ColumnKind{getTypeOfValues(object), 1};
-    }
 
     if (depth >= max_depth_to_infer_kind)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are nested too deep", path);
 
-    /// Any item can be the one that tells: the items before it can be empty lists.
+    /// Any item can be the one that tells: the items before it can be empty lists without a type.
     for (const auto & item : object.items)
     {
-        if (auto kind = inferRowKind(item, depth + 1, accept_empty, path))
+        if (auto kind = inferRowKind(item, depth + 1, path))
         {
             ++kind->depth;
             return kind;
@@ -299,12 +295,11 @@ std::optional<ColumnKind> inferKind(const Object & object, const String & path)
     if (object.type != TypeCode::List)
         return ColumnKind{getTypeOfValues(object), 0};
 
-    /// The first row that is not empty tells the kind, wherever it is: the rows before it can be empty lists,
+    /// The first row that has a type tells the kind, wherever it is: the rows before it can be empty lists without a type,
     /// and they are read as the empty lists of that kind.
-    for (bool accept_empty : {false, true})
-        for (const auto & item : object.items)
-            if (auto kind = inferRowKind(item, 0, accept_empty, path))
-                return kind;
+    for (const auto & item : object.items)
+        if (auto kind = inferRowKind(item, 0, path))
+            return kind;
     return {};
 }
 
@@ -387,19 +382,18 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
             if (fs::exists(pathFromString(path + "##")))
                 arena_symbols.emplace(path + "##");
 
-            /// The first row that is not empty tells the kind, wherever it is: the rows before it can be empty lists,
-            /// and they are read as the empty lists of that kind. Only a column of empty lists is looked through to its end.
+            /// The first row that has a type tells the kind, wherever it is: the rows before it can be empty lists without a type,
+            /// and they are read as the empty lists of that kind. An empty vector has a type, so a column of strings
+            /// or of arrays of numbers is told by its first row, whatever it is, and only a column of empty lists without a type
+            /// is looked through to its end. It matters: the kind is asked for by every query, and by every block of an insert.
             std::optional<ColumnKind> inferred;
-            for (bool accept_empty : {false, true})
+            HashSet<UInt64> lists_without_kind;
+            for (UInt64 i = 0; i < num_rows && !inferred; ++i)
             {
-                HashSet<UInt64> lists_without_kind;
-                for (UInt64 i = 0; i < num_rows && !inferred; ++i)
-                {
-                    UInt64 slot = unalignedLoadLittleEndian<UInt64>(file.view(info.data_offset + i * 8, 8));
-                    inferred = inferArenaKind(slot, 0, accept_empty, lists_without_kind);
-                }
+                UInt64 slot = unalignedLoadLittleEndian<UInt64>(file.view(info.data_offset + i * 8, 8));
+                inferred = inferArenaKind(slot, 0, lists_without_kind);
             }
-            /// If all rows are empty lists, they can be anything.
+            /// If all rows are empty lists without a type, they can be anything.
             kind = inferred ? *inferred : getKindOfEmptyLists(hint);
             kind_is_told = inferred.has_value();
             break;
@@ -634,15 +628,11 @@ ColumnReader::ArenaObject ColumnReader::readArenaObject(UInt64 slot)
     return res;
 }
 
-std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth, bool accept_empty, HashSet<UInt64> & lists_without_kind)
+std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth, HashSet<UInt64> & lists_without_kind)
 {
     ArenaObject object = readArenaObject(slot);
     if (!object.is_list)
-    {
-        if (!accept_empty && !object.is_atom && object.count == 0)
-            return {};
         return ColumnKind{object.type, 1};
-    }
 
     if (depth >= max_depth_to_infer_kind)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are nested too deep", path);
@@ -657,12 +647,12 @@ std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth
     if (lists_without_kind.has(offset))
         return {};
 
-    /// Any item can be the one that tells: the items before it can be empty lists.
+    /// Any item can be the one that tells: the items before it can be empty lists without a type.
     PODArray<UInt64> slots(object.count);
     companion->read(object.data_offset, reinterpret_cast<char *>(slots.data()), object.count * 8);
     for (size_t i = 0; i < object.count; ++i)
     {
-        if (auto res = inferArenaKind(unalignedLoadLittleEndian<UInt64>(&slots[i]), depth + 1, accept_empty, lists_without_kind))
+        if (auto res = inferArenaKind(unalignedLoadLittleEndian<UInt64>(&slots[i]), depth + 1, lists_without_kind))
         {
             ++res->depth;
             return res;

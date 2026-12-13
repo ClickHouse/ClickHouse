@@ -67,7 +67,7 @@ private:
 };
 
 
-/// The kind of a column that a serialized object makes; nothing, if the object does not tell it, like a list of empty lists does.
+/// The kind of a column that a serialized object makes; nothing, if the object does not tell it, like a list of empty lists without a type.
 std::optional<ColumnKind> inferKind(const Object & object, const String & path);
 
 /// The number of rows in the file of a column. What the rows are is not looked at,
@@ -117,7 +117,7 @@ private:
     ColumnPtr readAnyMap(UInt64 offset, UInt64 count, UInt64 max_repeated_objects_size);
 
     ArenaObject readArenaObject(UInt64 slot);
-    std::optional<ColumnKind> inferArenaKind(UInt64 slot, size_t depth, bool accept_empty, HashSet<UInt64> & lists_without_kind);
+    std::optional<ColumnKind> inferArenaKind(UInt64 slot, size_t depth, HashSet<UInt64> & lists_without_kind);
     void appendArenaObject(ColumnBuilder & builder, UInt64 slot, size_t level);
     std::string_view getArenaSymbol(const char * index_data);
 

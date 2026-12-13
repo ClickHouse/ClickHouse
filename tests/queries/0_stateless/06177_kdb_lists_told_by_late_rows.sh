@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
-# What the lists of a column of a kdb+ table are made of is told by the first list that is not empty, wherever it is:
-# after any number of rows with empty lists, and after any number of empty lists inside of a row.
+# What the lists of a column of a kdb+ table are made of is told by the first list that has a type, wherever it is:
+# after any number of rows with empty lists without a type, and after any number of such lists inside of a row.
+# An empty vector has a type, so it tells as well.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -36,8 +37,8 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT length(lists), lists[301], length(strings), strings[301] FROM kdb('$DIR/items');
 "
 
-# The files of kdb+ have what ClickHouse does not write: columns that are one serialized list, where an empty list has no type
-# or has a type of its own. Here the rows are 1500 empty lists and one list with values.
+# The files of kdb+ have what ClickHouse does not write: columns that are one serialized list, and rows that are empty lists
+# without a type where ClickHouse writes an empty vector. Here the rows are 1500 empty lists and one list with values.
 python3 - "$DIR" <<'EOF'
 import os
 import struct
@@ -71,15 +72,16 @@ floats = vector(9, 'd', [0.5, 1.5])
 write('serialized/.d', serialized(symbols(['untyped', 'typed', 'nested'])))
 # Empty lists without a type, then a list of longs.
 write('serialized/untyped', serialized(general([general([])] * ROWS + [longs])))
-# Empty lists of longs, then a list of floats: it is a column of lists of floats.
-write('serialized/typed', serialized(general([vector(7, 'q', [])] * ROWS + [floats])))
+# Empty vectors of floats tell that it is a column of lists of floats. An empty vector of another type after them is an empty list.
+typed = [vector(9, 'd', [])] * (ROWS - 1) + [vector(7, 'q', [])] + [floats]
+write('serialized/typed', serialized(general(typed)))
 # A row with empty lists before its list of longs, after the rows that are empty.
 write('serialized/nested', serialized(general([general([])] * ROWS + [general([general([])] * 300 + [longs])])))
 
 # The same columns as a table in one file.
 write('flat', serialized(b'\x62\x00\x63' + symbols(['untyped', 'typed']) + general([
     general([general([])] * ROWS + [longs]),
-    general([vector(7, 'q', [])] * ROWS + [floats])])))
+    general(typed)])))
 EOF
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
