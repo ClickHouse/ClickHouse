@@ -48,6 +48,8 @@ using ColumnsHashing::HashMethodContextPtr;
 using ColumnsHashing::LastElementCacheStats;
 
 class CompiledAggregateFunctionsHolder;
+struct AggregationKeyHints;
+struct IntegerRangeHint;
 struct MemoryTrackerSwitcher;
 class NativeWriter;
 struct OutputBlockColumns;
@@ -169,6 +171,13 @@ public:
         bool enable_prefetch = false;
         bool optimize_group_by_constant_keys = false;
         const float min_hit_rate_to_use_consecutive_keys_optimization = 0.;
+
+        /// Choices of the algorithm by the properties of the data of each block (see `AggregationKeyHints.h`).
+        /// Kept out of the constructor and off the wire: they do not change the result.
+        /// Aggregate in a lookup table of packed keys while the ranges of the integer keys are narrow.
+        bool use_key_range_hints = false;
+        /// Add a run of rows with equal keys to its state at once if the block consists of long runs.
+        bool use_key_run_hints = false;
         StatsCollectingParams stats_collecting_params;
 
         bool enable_adaptive_aggregator = false;
@@ -475,7 +484,15 @@ public:
         AggregateColumns & aggregate_columns, /// Passed to not create them anew for each block
         bool & no_more_keys,
         AdaptiveAggregationProducer * adaptive,
-        const std::atomic<bool> * is_cancelled = nullptr) const;
+        const std::atomic<bool> * is_cancelled = nullptr,
+        const AggregationKeyHints * key_hints = nullptr) const;
+
+    /// Whether `executeOnBlock` may aggregate in a lookup table of packed keys (see `AggregationNarrowKeys`).
+    /// Then `finishNarrowKeys` must be called before the table is used by anything but `executeOnBlock`.
+    bool mayUseNarrowKeys() const { return narrow_keys_possible; }
+
+    /// Converts the lookup table of packed keys, if the table is one, to the table of the chosen method.
+    void finishNarrowKeys(AggregatedDataVariants & result) const;
 
     /// Creates the shared state of an adaptive aggregation over `producers` streams: their partition layout, the scope
     /// of the spill streams when the aggregation may spill, and the count bins of the top-K pruning when the
@@ -868,6 +885,11 @@ private:
     mutable SharedTopKBoundary top_k_shared_boundary;
 
     AggregatedDataVariants::Type method_chosen;
+
+    /// The keys are integers and nothing else prevents the aggregation in a lookup table of packed keys.
+    bool narrow_keys_possible = false;
+    /// Nothing prevents the aggregation by runs of equal keys.
+    bool key_runs_possible = false;
 
     /// The aggregation method used by the per-run in-order path (`executeOnBlockSmall` /
     /// `mergeOnBlockSmall`, called only from `AggregatingInOrderTransform`). It equals
@@ -1579,6 +1601,58 @@ private:
         bool all_keys_are_const,
         bool all_places_are_non_null,
         bool use_compiled_functions) const;
+
+    /// Speculative aggregation in a lookup table of packed keys (see `AggregationNarrowKeys`).
+    /// Replaces the key columns of the block with the column of packed keys and returns true,
+    /// or leaves the table in the chosen method (converting it if needed) and returns false.
+    bool prepareNarrowKeys(
+        AggregatedDataVariants & result,
+        ColumnRawPtrs & key_columns,
+        Columns & materialized_columns,
+        size_t row_begin,
+        size_t row_end,
+        bool all_keys_are_const,
+        const AggregationKeyHints * key_hints) const;
+
+    /// The packed keys of a lookup table of packed keys and their states.
+    static void readNarrowKeys(
+        AggregatedDataVariants & result, PaddedPODArray<UInt16> & packed_keys, PaddedPODArray<AggregateDataPtr> & places);
+
+    /// Makes the lookup table of packed keys fit the keys of a block with these ranges: with a wider layout,
+    /// or, if the keys do not fit in a lookup table, as the table of the chosen method. Then returns false.
+    bool repackNarrowKeys(AggregatedDataVariants & result, const VectorWithMemoryTracking<IntegerRangeHint> & block_ranges) const;
+
+    void convertNarrowKeysToChosenMethod(
+        AggregatedDataVariants & result,
+        const PaddedPODArray<UInt16> & packed_keys,
+        const PaddedPODArray<AggregateDataPtr> & places) const;
+
+    /// Puts the states with the keys of the rows of `key_columns` into an empty table of the method.
+    template <typename Method>
+    void insertStatesByKeys(
+        Method & method,
+        Arena * pool,
+        const ColumnRawPtrs & key_columns,
+        const PaddedPODArray<AggregateDataPtr> & places,
+        size_t & num_inserted) const;
+
+    /// Aggregation by runs of equal keys: one lookup and one `addBatchSinglePlace` for a run.
+    /// Returns false if the block does not consist of long runs, then it is aggregated as usual.
+    bool tryExecuteByRuns(
+        AggregatedDataVariants & result,
+        size_t row_begin,
+        size_t row_end,
+        const ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions) const;
+
+    template <typename Method>
+    void executeByRunsImpl(
+        Method & method,
+        Arena * aggregates_pool,
+        const ColumnRawPtrs & run_key_columns,
+        const PaddedPODArray<UInt64> & run_ends,
+        size_t row_begin,
+        AggregateFunctionInstruction * aggregate_instructions) const;
 
     /// For case when there are no keys (all aggregate into one row).
     void executeWithoutKeyImpl(

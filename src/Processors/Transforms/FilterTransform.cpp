@@ -456,6 +456,8 @@ FilterTransform::FilterTransform(
 {
     if (expression)
     {
+        hints_mapping.emplace(expression->getActionsDAG());
+
         if (optimize_constant_columns_after_filter.value_or(true))
             constant_columns_after_filter
                 = collectConstantColumnsAfterFilter(expression->getActionsDAG(), filter_column_name, transformed_header);
@@ -643,6 +645,9 @@ void markRangesInfoPartiallyFiltered(Chunk & chunk)
 
 void FilterTransform::doTransform(Chunk & chunk)
 {
+    if (hints_mapping)
+        hints_mapping->apply(chunk);
+
     size_t num_rows_before_filtration = chunk.getNumRows();
     auto columns = chunk.detachColumns();
     DataTypes types;

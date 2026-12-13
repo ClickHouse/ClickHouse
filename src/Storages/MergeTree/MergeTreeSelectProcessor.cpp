@@ -14,9 +14,11 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PredicateStatisticsLog.h>
 #include <Processors/Chunk.h>
+#include <Processors/ChunkHints.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Transforms/AggregatingTransform.h>
+#include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
@@ -80,6 +82,7 @@ namespace ProfileEvents
 {
 extern const Event ParallelReplicasAnnouncementMicroseconds;
 extern const Event ParallelReplicasReadRequestMicroseconds;
+extern const Event BlockHintsFromStatistics;
 }
 
 namespace DB
@@ -485,6 +488,72 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
     return prewhere_actions;
 }
 
+std::shared_ptr<ChunkHints> MergeTreeSelectProcessor::getHintsFromStatistics(const MergeTreeReadTask & read_task) const
+{
+    const auto & info = read_task.getInfo();
+    const auto part = info.data_part_info->getDataPart();
+    if (!part)
+        return nullptr;
+
+    auto [it, inserted] = hints_of_parts.try_emplace(part.get());
+    if (!inserted)
+        return it->second;
+
+    /// The statistics describe the values as they are stored in the part. Mutations on the fly, patch parts and
+    /// conversions of altered columns change the values that are read. What only removes rows (`PREWHERE`,
+    /// lightweight deletes, sampling) keeps the bounds.
+    if (read_task.appliesMutationsBeforePrewhere() || (info.alter_conversions && info.alter_conversions->hasMutations()))
+        return nullptr;
+
+    /// The integer-like columns of the result that the part stores with the same type.
+    NameSet names;
+    for (const auto & column : result_header)
+    {
+        const WhichDataType which(column.type);
+        if (!(which.isNativeInteger() || which.isDate() || which.isDate32() || which.isDateTime() || which.isEnum()))
+            continue;
+        const auto part_column = part->tryGetColumn(column.name);
+        if (part_column && part_column->type->equals(*column.type))
+            names.insert(column.name);
+    }
+    if (names.empty())
+        return nullptr;
+
+    auto hints = std::make_shared<ChunkHints>();
+    for (const auto & [name, estimate] : part->getEstimates(names))
+    {
+        /// Statistics that describe a different number of rows than the part cannot be trusted.
+        if (!names.contains(name) || estimate.rows_count != part->rows_count || !estimate.min_max_covers_all_values
+            || !estimate.estimated_min || !estimate.estimated_max)
+            continue;
+
+        /// Statistics written by old versions keep the bounds as `Float64`, which is not exact.
+        const auto & min = *estimate.estimated_min;
+        const auto & max = *estimate.estimated_max;
+        IntegerRangeHint range;
+        if (min.getType() == Field::Types::UInt64 && max.getType() == Field::Types::UInt64)
+        {
+            range.is_signed = false;
+            range.min = min.safeGet<UInt64>();
+            range.max = max.safeGet<UInt64>();
+        }
+        else if (min.getType() == Field::Types::Int64 && max.getType() == Field::Types::Int64)
+        {
+            range.is_signed = true;
+            range.min = static_cast<UInt64>(min.safeGet<Int64>());
+            range.max = static_cast<UInt64>(max.safeGet<Int64>());
+        }
+        else
+            continue;
+
+        hints->columns.emplace_back(name, ChunkHints::ColumnHints{.range = range});
+    }
+
+    if (!hints->columns.empty())
+        it->second = std::move(hints);
+    return it->second;
+}
+
 ChunkAndProgress
 MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMergeTreeSelectAlgorithm & task_algorithm) const
 {
@@ -516,6 +585,15 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
 
         if (add_part_level)
             chunk.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(data_part_info->getPartInfo().level));
+
+        if (reader_settings.use_statistics_for_block_hints)
+        {
+            if (auto hints = getHintsFromStatistics(current_task))
+            {
+                chunk.getChunkInfos().add(std::move(hints));
+                ProfileEvents::increment(ProfileEvents::BlockHintsFromStatistics);
+            }
+        }
 
         /// QueryConditionCache is keyed by the storage UUID, which is only available from a
         /// concrete part; borrowed parts (stateless worker) skip it.

@@ -1,4 +1,5 @@
 #pragma once
+#include <Processors/ChunkHints.h>
 #include <Processors/ISimpleTransform.h>
 #include <Columns/FilterDescription.h>
 #include <Storages/MergeTree/MarkRange.h>
@@ -88,6 +89,10 @@ private:
     std::optional<bool> optimize_constant_columns_after_filter;
 
     bool are_prepared_sets_initialized = false;
+
+    /// The hints of the chunks hold for the columns that the expression passes as they are:
+    /// the filter only removes rows.
+    std::optional<ChunkHintsMapping> hints_mapping;
 
     void doTransform(Chunk & chunk);
     void removeFilterIfNeed(Columns & columns) const;

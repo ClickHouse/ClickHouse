@@ -15,6 +15,8 @@
 namespace DB
 {
 
+class ChunkHints;
+
 struct PrewhereExprInfo;
 
 struct LazilyReadInfo;
@@ -228,6 +230,11 @@ private:
 
     /// Should we add part level to produced chunk. Part level is useful for next steps if query has FINAL
     bool add_part_level = false;
+
+    /// The hints of the chunks of a data part: the bounds of the values of its columns from its statistics
+    /// (see `ChunkHints`). Calculated once for a part, nullptr if there is nothing to tell.
+    std::shared_ptr<ChunkHints> getHintsFromStatistics(const MergeTreeReadTask & read_task) const;
+    mutable UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, std::shared_ptr<ChunkHints>> hints_of_parts;
 
     /// Shared context used for building indexes during query execution.
     MergeTreeIndexBuildContextPtr merge_tree_index_build_context;

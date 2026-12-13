@@ -536,6 +536,10 @@ void Aggregator::spillAdaptiveTable(
 {
     chassert(result.hasData());
 
+    /// Only a table of the chosen method goes to disk: a lookup table of packed keys (see `AggregationNarrowKeys`)
+    /// is converted to it first, and the producer continues with the chosen method.
+    finishNarrowKeys(result);
+
     /// The table goes to disk as a part of the ordinary external aggregation, which the merge reads next to the staged
     /// records. The producer then learns its keys again in an empty single-level table, which the frozen kernel pairs
     /// with its two-level twin, and freezes again at the same bounds.
