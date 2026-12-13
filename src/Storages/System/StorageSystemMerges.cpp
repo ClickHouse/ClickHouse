@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Storages/MergeTree/MergeList.h>
 #include <Storages/System/StorageSystemMerges.h>
@@ -13,13 +14,31 @@
 namespace DB
 {
 
+namespace
+{
+
+/// The values of the `state` column.
+enum class MergeState : int8_t
+{
+    Running = 0,
+    WaitingForPoolSlot = 1,
+};
+
+}
+
 ColumnsDescription StorageSystemMerges::getColumnsDescription()
 {
+    auto state_type = make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values
+    {
+        {"Running", static_cast<Int8>(MergeState::Running)},
+        {"WaitingForPoolSlot", static_cast<Int8>(MergeState::WaitingForPoolSlot)},
+    });
+
     return ColumnsDescription
     {
         {"database", make_intrusive<DataTypeString>(), "The name of the database the table is in."},
         {"table", make_intrusive<DataTypeString>(), "Table name."},
-        {"elapsed", make_intrusive<DataTypeFloat64>(), "The time elapsed (in seconds) since the merge started."},
+        {"elapsed", make_intrusive<DataTypeFloat64>(), "The time elapsed (in seconds) since the merge started. For a merge that has not started yet, because it waits for a free slot of the background pool, it is the time elapsed since the merge was assigned."},
         {"progress", make_intrusive<DataTypeFloat64>(), "The percentage of completed work from 0 to 1."},
         {"num_parts", make_intrusive<DataTypeUInt64>(), "The number of parts to be merged."},
         {"source_part_names", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The list of source parts names."},
@@ -38,7 +57,7 @@ ColumnsDescription StorageSystemMerges::getColumnsDescription()
         {"rows_written", make_intrusive<DataTypeUInt64>(), "Number of rows written."},
         {"columns_written", make_intrusive<DataTypeUInt64>(), "Number of columns written (for Vertical merge algorithm)."},
         {"memory_usage", make_intrusive<DataTypeUInt64>(), "Memory consumption of the merge process."},
-        {"thread_id", make_intrusive<DataTypeUInt64>(), "Thread ID of the merge process."},
+        {"thread_id", make_intrusive<DataTypeUInt64>(), "The ID of the thread that executes the merge. Zero if the merge waits for a free slot of the background pool."},
         {"merge_type", make_intrusive<DataTypeString>(), "The type of current merge. Empty if it's a mutation."},
         {"merge_algorithm", make_intrusive<DataTypeString>(), "The algorithm used in current merge. Empty if it's a mutation."},
         {"current_projection", make_intrusive<DataTypeString>(), "The name of the projection currently being merged or rebuilt. Empty if not in the projection merge stage."},
@@ -47,6 +66,13 @@ ColumnsDescription StorageSystemMerges::getColumnsDescription()
         {"current_projection_parts_remaining", make_intrusive<DataTypeUInt64>(), "The number of projection parts remaining to be merged for the current projection."},
         {"projections_completed", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The list of projections that have been merged or rebuilt so far."},
         {"projections_remaining", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The list of projections that still need to be merged or rebuilt."},
+        {"state", std::move(state_type), "The state of the merge. `Running`: a thread is executing the merge. "
+            "`WaitingForPoolSlot`: the merge is not being executed at the moment, because it waits for a free slot of the background pool. "
+            "The pool accepts more merges and mutations than it has threads (see the server settings `background_pool_size` and `background_merges_mutations_concurrency_ratio`) "
+            "and executes them in steps, so a merge or mutation waits in the queue of the pool for a free thread after it is assigned and between its steps. "
+            "A merge of an `OPTIMIZE` query, which is executed by the query itself, is in this state while the query waits until the pool is able to accept one more merge. "
+            "A merge or mutation of a replicated table is listed from the moment the replica has taken its entry of the replication queue for execution, if the replica has all the source parts. "
+            "When the replica starts to execute the entry, it may still decide to fetch the result from another replica instead, and the merge is not listed any more then."},
     };
 }
 
@@ -100,6 +126,7 @@ void StorageSystemMerges::fillData(MutableColumns & res_columns, ContextPtr cont
         res_columns[i++]->insert(merge.current_projection_parts_remaining);
         res_columns[i++]->insert(merge.projections_completed);
         res_columns[i++]->insert(merge.projections_remaining);
+        res_columns[i++]->insert(static_cast<Int8>(merge.is_waiting_for_pool_slot ? MergeState::WaitingForPoolSlot : MergeState::Running));
     }
 }
 
