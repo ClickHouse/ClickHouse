@@ -12,7 +12,7 @@ doc_type: 'reference'
 
 默认情况下，工作负载调度是禁用的。要启用它，需要创建用于调度的资源，以及至少一个工作负载。所有资源彼此独立，可以任意组合使用。
 
-要启用 CPU 调度，需要为 MASTER 或 WORKER 线程创建 CPU 资源 (详见 [CPU scheduling](#cpu_scheduling)) ：
+要启用 CPU 调度，需要为 MASTER 或 WORKER 线程创建 CPU 资源 (详见 [CPU 调度](#cpu_scheduling)) ：
 
 ```sql
 CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)
@@ -47,8 +47,8 @@ CREATE RESOURCE all_io (READ ANY DISK, WRITE ANY DISK);
 
 资源按共享模式分类：
 
-* **时间共享资源** (CPU、IO、查询槽位) - 管理在调度层级结构叶子节点排队的资源请求。请求会按照层级中定义的策略和约束进行调度。当查询访问相应资源时，就会创建资源请求。例如，当查询从磁盘读取数据，或使用 CPU 进行处理时，系统会在每完成一个工作量子，或通过套接字发送或接收一定字节数时创建资源请求。
-* **空间共享资源** (内存) - 管理调度层级结构叶子节点上的资源分配。分配可能处于运行中或待处理状态。待处理的分配会被阻塞，直到释放出足够空间，或其他分配被驱逐 (killed) 。相关决策基于层级中定义的限制和策略。分配与查询 (或后台活动) 之间是一一对应的关系。分配会在查询开始执行时创建，并在查询结束时释放。运行中的分配其大小可以动态增减。
+* **分时共享资源** (CPU、IO) - 管理在调度层级结构叶子节点排队的资源请求。请求会按照层级中定义的策略和约束进行调度。当查询访问相应资源时，就会创建资源请求。例如，当查询从磁盘读取数据，或使用 CPU 进行处理时，系统会在每完成一个工作量子，或通过套接字发送或接收一定字节数时创建资源请求。
+* **空间共享资源** (内存、查询槽位) - 管理调度层级结构叶子节点上的资源分配。分配可能处于运行中或待处理状态。待处理的分配会被阻塞，直到释放出足够空间，或其他分配被驱逐 (killed) 。相关决策基于层级中定义的限制和策略。分配与查询 (或后台活动) 之间是一一对应的关系。分配会在查询开始执行时创建，并在查询结束时释放。运行中的分配其大小可以动态增减。
 
 ## 工作负载层级结构 {#workloads}
 
@@ -106,7 +106,7 @@ graph LR
 
 如需自定义工作负载，可以使用以下设置：
 
-* `priority` -  (仅限时间共享) 同级工作负载按静态值提供服务 (值越小，优先级越高) 。驱动抢占。
+* `priority` -  (仅限时间共享) 同级工作负载按静态值提供服务 (值越小，优先级越高) 。驱动抢占。关于查询槽位，请参阅 [查询槽位调度](#query_scheduling)。
 * `precedence` -  (仅限空间共享) 同级工作负载按静态值准入 (值越小，优先次序越高) 。驱动驱逐和准入。
 * `weight` - 具有相同静态优先级或 优先次序 的同级工作负载按权重以公平方式共享资源。影响抢占、驱逐和准入。
 * `max_io_requests` - 此工作负载中并发 IO 请求数量的上限。
@@ -389,6 +389,10 @@ CREATE WORKLOAD all SETTINGS max_concurrent_queries = 100, max_queries_per_secon
 
 工作负载设置 `max_waiting_queries` 用于限制该工作负载的等待中查询数。达到该限制时，服务器会返回错误 `SERVER_OVERLOADED`。请注意，`max_waiting_queries` 不会被子工作负载继承，并且仅对叶子工作负载有意义。
 
+查询槽位是一种 space-shared 资源：每个查询在运行期间都会占用一个槽位。查询在准入时获取槽位，并在查询执行结束后、最终清理之前立即释放。等待槽位的查询会在有槽位释放时获得准入；正在运行的查询绝不会为了让其他查询准入而被驱逐。当多个工作负载都有等待中的查询时，将根据 `precedence` 和 `weight` 决定准入顺序：优先次序较高的工作负载优先获得服务，优先次序相同的同级工作负载则按权重以 max-min 公平方式共享槽位 (正在运行的查询数除以权重所得值较低的工作负载优先获得服务)。同一工作负载内的查询按 FIFO 顺序准入。
+
+出于向后兼容性考虑，服务器设置 `query_slot_admission_uses_priority` 默认处于启用状态，此时查询槽位使用 `priority` 工作负载设置，而非 `precedence`。将其设为 `false` 即可按 `precedence` 确定查询准入顺序，与内存预留的方式相同。
+
 <Note>
   被阻塞的查询会无限期等待，并且在所有约束条件都满足之前，不会出现在 `SHOW PROCESSLIST` 中。
 </Note>
@@ -450,9 +454,9 @@ CREATE WORKLOAD all SETTINGS max_concurrent_queries = 100, max_queries_per_secon
   除非已执行 `CREATE WORKLOAD default`，否则不要将 `throw_on_unknown_workload` 设置为 `true`。如果在启动期间执行了未显式设置 `workload` 的查询，可能会导致服务器启动问题。
 </Note>
 
-### 调度节点层级 {#hierarchy}
+### 调度节点层次结构 {#hierarchy}
 
-从调度子系统的角度看，每个资源都对应一个调度节点层级。ClickHouse 会根据 WORKLOAD 和 RESOURCE 的定义自动创建所有必需的调度节点。调度节点属于底层实现细节，可通过 [system.scheduler](/zh/reference/system-tables/scheduler) 表查看。
+从调度子系统的角度看，每个资源都对应一个调度节点层次结构。ClickHouse 会根据 WORKLOAD 和 RESOURCE 的定义自动创建所有必需的调度节点。调度节点属于底层实现细节，可通过 [system.scheduler](/zh/reference/system-tables/scheduler) 表查看。
 
 ```sql
 CREATE RESOURCE network_write (WRITE DISK s3)
@@ -491,14 +495,15 @@ graph TD
 * `bandwidth_limit` (constraint) - 如果当前带宽超过 `max_speed` (0 表示不受限制) ，或突发量超过 `max_burst` (默认为 `max_speed`) ，则会阻塞；必须只有一个子节点。
 * `fair` (policy) - 按照最大最小公平原则，从其某个子节点中选择下一个要处理的请求；子节点可指定 `weight` (默认为 1) 。
 * `priority` (policy) - 按照静态优先级，从其某个子节点中选择下一个要处理的请求 (值越小，优先级越高) ；子节点应指定 `priority` (默认为 0) 。
-* `queue` - 层级结构中的叶节点，可容纳超出资源容量的请求。
+* `queue` - 层次结构中的叶节点，可容纳超出资源容量的请求。
 
 **空间共享节点类型：**
 
-* `limit` - 确保子节点的总分配量不超过限制；必要时会在子树中触发驱逐流程；必须只有一个子节点。
+* `limit` - 确保子节点的总分配量不超过限制；必要时会在子树中触发驱逐流程 (查询槽位永远不会被驱逐，待处理分配会转而等待) ；必须只有一个子节点。
+* `allocation_rate_limit` - 如果分配速率超过 `max_speed` 或突发量超过 `max_burst`，则会阻塞分配的准入和增长 (采用令牌桶算法，用于实现 `max_queries_per_second`) ；必须只有一个子节点。
 * `fair_allocation` - 按照最大最小公平原则执行驱逐；待处理分配绝不会驱逐正在运行的分配；子节点可指定 `weight` (默认为 1) 。
 * `precedence_allocation` - 按照静态优先次序执行驱逐 (值越小，优先次序越高) ；高优先次序的待处理分配会驱逐低优先次序的分配；子节点应指定 `precedence` (默认为 0) 。
-* `queue` - 层级结构中的叶节点，可容纳正在运行和待处理的分配。
+* `queue` - 层次结构中的叶节点，可容纳正在运行和待处理的分配。
 
 ## 备份和恢复 {#backup-restore}
 

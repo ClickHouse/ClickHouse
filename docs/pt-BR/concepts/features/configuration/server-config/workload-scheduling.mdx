@@ -47,8 +47,8 @@ CREATE RESOURCE all_io (READ ANY DISK, WRITE ANY DISK);
 
 Os recursos são classificados por modo de compartilhamento:
 
-* **Recursos compartilhados no tempo** (CPU, E/S, slots de consulta) - gerenciam solicitações de recursos enfileiradas nas folhas da hierarquia de escalonamento. As solicitações são agendadas de acordo com as políticas e restrições definidas pela hierarquia. As solicitações de recursos são criadas quando uma consulta acessa o recurso correspondente. Por exemplo, quando uma consulta lê dados do disco ou usa a CPU para processamento, são criadas solicitações de recursos para cada quantum de trabalho realizado ou para a quantidade de bytes enviados ou recebidos por um socket.
-* **Recursos compartilhados no espaço** (Memória) - gerenciam alocações de recursos nas folhas da hierarquia de escalonamento. As alocações podem estar em execução ou pendentes. As alocações pendentes ficam bloqueadas até que espaço suficiente seja liberado ou que outra alocação seja interrompida. As decisões se baseiam nos limites e nas políticas definidos pela hierarquia. Há uma correspondência de um para um entre alocações e consultas (ou atividades em segundo plano). Uma alocação é criada quando uma consulta começa a ser executada e é liberada quando termina. As alocações em execução podem aumentar ou diminuir de tamanho dinamicamente.
+* **Recursos compartilhados no tempo** (CPU, E/S) - gerenciam solicitações de recursos enfileiradas nas folhas da hierarquia de escalonamento. As solicitações são agendadas de acordo com as políticas e restrições definidas pela hierarquia. As solicitações de recursos são criadas quando uma consulta acessa o recurso correspondente. Por exemplo, quando uma consulta lê dados do disco ou usa a CPU para processamento, são criadas solicitações de recursos para cada quantum de trabalho realizado ou para a quantidade de bytes enviados ou recebidos por um socket.
+* **Recursos compartilhados no espaço** (Memória, slots de consulta) - gerenciam alocações de recursos nas folhas da hierarquia de escalonamento. As alocações podem estar em execução ou pendentes. As alocações pendentes ficam bloqueadas até que espaço suficiente seja liberado ou que outra alocação seja interrompida. As decisões se baseiam nos limites e nas políticas definidos pela hierarquia. Há uma correspondência de um para um entre alocações e consultas (ou atividades em segundo plano). Uma alocação é criada quando uma consulta começa a ser executada e é liberada quando termina. As alocações em execução podem aumentar ou diminuir de tamanho dinamicamente.
 
 ## Hierarquia de cargas de trabalho {#workloads}
 
@@ -106,19 +106,19 @@ O nome de uma carga de trabalho folha, sem filhos, pode ser usado nas configura�
 
 Para personalizar a carga de trabalho, as seguintes configurações podem ser usadas:
 
-* `priority` - (somente compartilhamento por tempo) cargas de trabalho irmãs são atendidas de acordo com valores de prioridade estáticos (um valor menor significa prioridade mais alta). Determina a preempção.
-* `precedence` - (somente compartilhamento por espaço) cargas de trabalho irmãs são admitidas de acordo com valores estáticos (um valor menor significa precedência mais alta). Determina a evicção e a admissão.
+* `priority` - (somente compartilhado no tempo) cargas de trabalho irmãs são atendidas de acordo com valores de prioridade estáticos (um valor menor significa prioridade mais alta). Determina a preempção. Para slots de consulta, consulte [Agendamento de slots de consulta](#query_scheduling).
+* `precedence` - (somente compartilhado no espaço) cargas de trabalho irmãs são admitidas de acordo com valores estáticos (um valor menor significa precedência mais alta). Determina a evicção e a admissão.
 * `weight` - cargas de trabalho irmãs com a mesma prioridade estática ou precedência compartilham recursos de acordo com os pesos, de forma justa. Afeta a preempção, a evicção e a admissão.
 * `max_io_requests` - o limite para o número de solicitações de E/S concorrentes nesta carga de trabalho.
 * `max_bytes_inflight` - o limite para o total de bytes em trânsito de solicitações concorrentes nesta carga de trabalho.
 * `max_bytes_per_second` - o limite da taxa de leitura ou gravação de bytes desta carga de trabalho.
-* `max_burst_bytes` - o número máximo de bytes que pode ser processado pela carga de trabalho sem sofrer limitação de taxa (para cada recurso de forma independente).
+* `max_burst_bytes` - o número máximo de bytes que pode ser processado pela carga de trabalho sem ficar com taxa limitada (para cada recurso de forma independente).
 * `max_concurrent_threads` - o limite para o número de threads de consultas nesta carga de trabalho.
 * `max_concurrent_threads_ratio_to_cores` - o mesmo que `max_concurrent_threads`, mas normalizado em relação ao número de núcleos de CPU disponíveis.
 * `max_cpus` - o limite para o número de núcleos de CPU para atender consultas nesta carga de trabalho.
 * `max_cpu_share` - o mesmo que `max_cpus`, mas normalizado em relação ao número de núcleos de CPU disponíveis.
-* `max_burst_cpu_seconds` - o número máximo de segundos de CPU que pode ser consumido pela carga de trabalho sem sofrer limitação devido a `max_cpus`.
-* `scheduler` - (somente compartilhamento por tempo) o algoritmo de escalonamento usado entre as consultas desta carga de trabalho: `fifo` (padrão, primeiro a chegar, primeiro a ser atendido), `fair` (enfileiramento justo ponderado), `las` (menor serviço obtido) ou `priority` (ordem estrita pela configuração `workload_priority` da consulta). Consulte [Escalonamento com reconhecimento de consultas](#query_aware_scheduling).
+* `max_burst_cpu_seconds` - o número máximo de segundos de CPU que pode ser consumido pela carga de trabalho sem ficar com taxa limitada devido a `max_cpus`.
+* `scheduler` - (somente compartilhado no tempo) o algoritmo de escalonamento usado entre as consultas desta carga de trabalho: `fifo` (padrão, primeiro a chegar, primeiro a ser atendido), `fair` (enfileiramento justo ponderado), `las` (menor serviço obtido) ou `priority` (ordem estrita pela configuração `workload_priority` da consulta). Consulte [Escalonamento com reconhecimento de consultas](#query_aware_scheduling).
 * `max_memory` - o limite para o total de memória reservada para esta carga de trabalho.
 * `max_memory_before_spill` - o limite flexível de memória acima do qual as consultas da carga de trabalho devem fazer spill da memória recuperável para o disco, antes que o limite rígido `max_memory` force a evicção. Experimental; consulte [Spill de memória recuperável](#spilling-reclaimable-memory).
 * `max_memory_to_spill_ratio` - o mesmo limite flexível que `max_memory_before_spill`, mas normalizado em relação ao `max_memory` desta carga de trabalho. Quando ambos são definidos, prevalece o menor limiar resultante.
@@ -376,7 +376,7 @@ O spill de memória recuperável é experimental e se baseia no escalonamento de
 
 ## Agendamento de slots de consulta {#query_scheduling}
 
-Para habilitar o agendamento de slots de consulta para cargas de trabalho, crie o recurso QUERY e defina um limite para o número de consultas simultâneas ou de consultas por segundo:
+Para habilitar o agendamento de slots de consulta para cargas de trabalho, crie o recurso QUERY e defina um limite para o número de consultas concorrentes ou de consultas por segundo:
 
 ```sql
 CREATE RESOURCE query (QUERY)
@@ -388,6 +388,10 @@ A configuração de carga de trabalho `max_concurrent_queries` limita o número 
 As configurações de carga de trabalho `max_queries_per_second` e `max_burst_queries` limitam o número de consultas da carga de trabalho usando um throttler de token bucket. Isso garante que, durante qualquer intervalo de tempo `T`, não mais que `max_queries_per_second * T + max_burst_queries` novas consultas iniciarão a execução.
 
 A configuração de carga de trabalho `max_waiting_queries` limita o número de consultas em espera para a carga de trabalho. Quando o limite é atingido, o servidor retorna o erro `SERVER_OVERLOADED`. Observe que `max_waiting_queries` não é herdada por cargas de trabalho filhas e faz sentido apenas para cargas de trabalho folha.
+
+Slots de consulta são um recurso compartilhado no espaço: cada consulta mantém a alocação de um slot enquanto está em execução. O slot é adquirido na admissão e liberado assim que a execução de consulta termina, antes da limpeza final da consulta. Uma consulta que aguarda um slot é admitida quando um slot é liberado; uma consulta em execução nunca é removida para admitir outra. Quando várias cargas de trabalho têm consultas em espera, elas são admitidas de acordo com `precedence` e `weight`: cargas de trabalho com maior precedência são atendidas primeiro, e cargas de trabalho irmãs com a mesma precedência compartilham os slots de acordo com seus pesos, segundo um critério de justiça max-min (é atendida primeiro a carga de trabalho com o menor número de consultas em execução dividido pelo seu peso). As consultas de uma mesma carga de trabalho são admitidas em ordem FIFO.
+
+Para fins de compatibilidade retroativa, a configuração do servidor `query_slot_admission_uses_priority` está habilitada por padrão e, nesse caso, a configuração de carga de trabalho `priority` é usada para slots de consulta em vez de `precedence`. Defina-a como `false` para ordenar a admissão de consultas por `precedence`, da mesma forma que nas reservas de memória.
 
 <Note>
   As consultas bloqueadas ficarão em espera indefinidamente e não aparecerão em `SHOW PROCESSLIST` até que todas as restrições sejam atendidas.
@@ -487,15 +491,16 @@ graph TD
 
 **Tipos de nó com compartilhamento de tempo:**
 
-* `inflight_limit` (restrição) - bloqueia se o número de solicitações simultâneas em andamento exceder `max_requests` ou se o custo total delas exceder `max_cost`; deve ter um único filho.
+* `inflight_limit` (restrição) - bloqueia se o número de solicitações concorrentes em andamento exceder `max_requests` ou se o custo total delas exceder `max_cost`; deve ter um único filho.
 * `bandwidth_limit` (restrição) - bloqueia se a largura de banda atual exceder `max_speed` (0 significa ilimitada) ou se o pico exceder `max_burst` (por padrão, é igual a `max_speed`); deve ter um único filho.
 * `fair` (política) - seleciona a próxima solicitação a ser atendida de um de seus nós filhos de acordo com a justiça max-min; os nós filhos podem especificar `weight` (o padrão é 1).
 * `priority` (política) - seleciona a próxima solicitação a ser atendida de um de seus nós filhos de acordo com prioridades estáticas (um valor menor significa prioridade mais alta); os nós filhos devem especificar `priority` (o padrão é 0).
 * `queue` - folha da hierarquia capaz de armazenar solicitações que excedem a capacidade de recursos.
 
-**Tipos de nó com compartilhamento de espaço:**
+**Tipos de nó compartilhado no espaço:**
 
-* `limit` - garante que a alocação total do filho nunca exceda um limite, iniciando o procedimento de evicção em uma subárvore, se necessário; deve ter um único filho.
+* `limit` - garante que a alocação total do filho nunca exceda um limite, iniciando o procedimento de evicção em uma subárvore, se necessário (slots de consulta nunca são removidos; em vez disso, a alocação pendente aguarda); deve ter um único filho.
+* `allocation_rate_limit` - bloqueia a admissão e o crescimento de alocações se a taxa delas exceder `max_speed` ou se o pico exceder `max_burst` (token bucket, usado para `max_queries_per_second`); deve ter um único filho.
 * `fair_allocation` - aplica a evicção de acordo com a justiça max-min; alocações pendentes nunca removem alocações em execução; os nós filhos podem especificar `weight` (o padrão é 1).
 * `precedence_allocation` - aplica a evicção de acordo com precedência estática (um valor menor significa precedência mais alta); uma alocação pendente de maior precedência remove alocações de menor precedência; os nós filhos devem especificar `precedence` (o padrão é 0).
 * `queue` - folha da hierarquia capaz de armazenar alocações em execução e pendentes.

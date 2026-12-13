@@ -10,27 +10,27 @@ Lorsque ClickHouse exécute plusieurs requêtes simultanément, elles utilisent 
 
 ## Ressources {#resources}
 
-Par défaut, l’ordonnancement des charges de travail est désactivé. Pour l’activer, vous devez créer des ressources qui seront utilisées pour la planification, ainsi qu’au moins un workload. Toutes les ressources sont indépendantes et peuvent être combinées librement.
+Par défaut, l’ordonnancement des charges de travail est désactivé. Pour l’activer, vous devez créer des ressources qui seront utilisées pour l’ordonnancement, ainsi qu’au moins une charge de travail. Toutes les ressources sont indépendantes et peuvent être combinées librement.
 
-Pour activer l’ordonnancement CPU, vous devez créer une ressource CPU pour les threads MASTER ou WORKER (voir [ordonnancement CPU](#cpu_scheduling) pour plus de détails) :
+Pour activer l’ordonnancement CPU, vous devez créer une ressource CPU pour les fils d’exécution MASTER ou WORKER (voir [ordonnancement CPU](#cpu_scheduling) pour plus de détails) :
 
 ```sql
 CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)
 ```
 
-Pour activer la réservation de mémoire pour les workloads, vous devez créer la ressource MEMORY (voir [Réservations de mémoire](#memory-reservations) pour plus de détails) :
+Pour activer la réservation de mémoire pour les charges de travail, vous devez créer la ressource MEMORY (voir [Réservations de mémoire](#memory-reservations) pour plus de détails) :
 
 ```sql
 CREATE RESOURCE memory (MEMORY RESERVATION)
 ```
 
-Pour activer l’ordonnancement des slots de requête, vous devez créer une ressource QUERY (voir [Ordonnancement des slots de requête](#query_scheduling) pour en savoir plus) :
+Pour activer l’ordonnancement des créneaux d’exécution des requêtes, vous devez créer une ressource QUERY (voir [Ordonnancement des créneaux d’exécution des requêtes](#query_scheduling) pour en savoir plus) :
 
 ```sql
 CREATE RESOURCE query (QUERY)
 ```
 
-Pour activer l’ordonnancement des E/S pour un disque spécifique, vous devez créer des ressources en lecture et en écriture pour les accès READ et WRITE :
+Pour activer l’ordonnancement des IO pour un disque spécifique, vous devez créer des ressources en lecture et en écriture pour les accès READ et WRITE :
 
 ```sql
 CREATE RESOURCE resource_name (WRITE DISK disk_name, READ DISK disk_name)
@@ -47,8 +47,8 @@ CREATE RESOURCE all_io (READ ANY DISK, WRITE ANY DISK);
 
 Les ressources sont classées par mode de partage :
 
-* **Ressources partagées dans le temps** (CPU, IO, slots de requête) - gèrent les requêtes de ressources mises en file d&#39;attente aux feuilles de la hiérarchie d&#39;ordonnancement. Les requêtes sont ordonnancées selon les politiques et les contraintes définies par la hiérarchie. Les requêtes de ressources sont créées lorsqu&#39;une requête accède à la ressource correspondante. Par exemple, lorsqu&#39;une requête lit des données sur le disque ou utilise le CPU pour le traitement, des requêtes de ressources sont créées pour chaque quantum de travail effectué ou pour chaque quantité d&#39;octets envoyés ou reçus via un socket.
-* **Ressources partagées dans l&#39;espace** (Memory) - gèrent les allocations de ressources aux feuilles de la hiérarchie d&#39;ordonnancement. Les allocations peuvent être actives ou en attente. Les allocations en attente sont bloquées jusqu&#39;à ce que suffisamment d&#39;espace soit libéré ou qu&#39;une autre allocation soit évincée (interrompue de force). Les décisions sont fondées sur les limites et les politiques définies par la hiérarchie. Il existe une correspondance un à un entre les allocations et les requêtes (ou les activités en arrière-plan). Une allocation est créée lorsqu&#39;une requête commence son exécution et elle est libérée lorsqu&#39;elle se termine. Les allocations en cours d’exécution peuvent augmenter ou diminuer leur taille de manière dynamique.
+* **Ressources partagées dans le temps** (CPU, IO) - gèrent les demandes de ressources mises en file d&#39;attente aux feuilles de la hiérarchie d&#39;ordonnancement. Les requêtes sont ordonnancées selon les politiques et les contraintes définies par la hiérarchie. Les demandes de ressources sont créées lorsqu&#39;une requête accède à la ressource correspondante. Par exemple, lorsqu&#39;une requête lit des données sur le disque ou utilise le CPU pour le traitement, des demandes de ressources sont créées pour chaque quantum de travail effectué ou pour chaque quantité d&#39;octets envoyés ou reçus via un socket.
+* **Ressources partagées dans l&#39;espace** (Memory, slots de requête) - gèrent les allocations de ressources aux feuilles de la hiérarchie d&#39;ordonnancement. Les allocations peuvent être actives ou en attente. Les allocations en attente sont bloquées jusqu&#39;à ce que suffisamment d&#39;espace soit libéré ou qu&#39;une autre allocation soit évincée (interrompue de force). Les décisions sont fondées sur les limites et les politiques définies par la hiérarchie. Il existe une correspondance un à un entre les allocations et les requêtes (ou les activités en arrière-plan). Une allocation est créée lorsqu&#39;une requête commence son exécution et elle est libérée lorsqu&#39;elle se termine. Les allocations en cours d’exécution peuvent augmenter ou diminuer leur taille de manière dynamique.
 
 ## Hiérarchie des charges de travail {#workloads}
 
@@ -106,14 +106,14 @@ Le nom d’une charge de travail feuille sans enfants peut être utilisé dans l
 
 Pour personnaliser une charge de travail, les paramètres suivants peuvent être utilisés :
 
-* `priority` - (partagé dans le temps uniquement) les charges de travail sœurs sont servies selon des valeurs statiques (une valeur plus faible signifie une priorité plus élevée). Détermine la préemption.
+* `priority` - (partagé dans le temps uniquement) les charges de travail sœurs sont servies selon des valeurs statiques (une valeur plus faible signifie une priorité plus élevée). Détermine la préemption. Pour les créneaux d’exécution des requêtes, consultez [Ordonnancement des créneaux d’exécution des requêtes](#query_scheduling).
 * `precedence` - (partagé dans l’espace uniquement) les charges de travail sœurs sont admises selon des valeurs statiques (une valeur plus faible signifie une préséance plus élevée). Détermine l’éviction et l’admission.
 * `weight` - les charges de travail sœurs ayant la même priorité statique ou la même préséance se partagent les ressources en fonction de leurs poids, de manière équitable. Affecte la préemption, l’éviction et l’admission.
 * `max_io_requests` - la limite du nombre de requêtes d’IO concurrentes dans cette charge de travail.
 * `max_bytes_inflight` - la limite du nombre total d’octets en cours de traitement pour les requêtes concurrentes dans cette charge de travail.
 * `max_bytes_per_second` - la limite du débit en octets en lecture ou en écriture de cette charge de travail.
 * `max_burst_bytes` - le nombre maximal d’octets pouvant être traités par la charge de travail sans être bridée (pour chaque ressource indépendamment).
-* `max_concurrent_threads` - la limite du nombre de threads pour les requêtes dans cette charge de travail.
+* `max_concurrent_threads` - la limite du nombre de fils d’exécution pour les requêtes dans cette charge de travail.
 * `max_concurrent_threads_ratio_to_cores` - identique à `max_concurrent_threads`, mais normalisé par rapport au nombre de cœurs CPU disponibles.
 * `max_cpus` - la limite du nombre de cœurs CPU pour servir les requêtes dans cette charge de travail.
 * `max_cpu_share` - identique à `max_cpus`, mais normalisé par rapport au nombre de cœurs CPU disponibles.
@@ -374,20 +374,24 @@ Le franchissement de la limite souple ne bloque ni n&#39;évince en soi les requ
 Le déversement de la mémoire récupérable est expérimental et repose sur la planification des réservations de mémoire (elle-même expérimentale). Parmi les opérateurs pris en charge figurent le tri externe, l&#39;agrégation, les jointures par hachage déversables, les `DISTINCT` et `LIMIT BY` externes et les sets `IN` issus de sous-requêtes. Ces sets peuvent être déversés aussi bien pendant leur construction que pendant leur utilisation, même lorsque les seuils de set externe par requête sont désactivés. La quantité de mémoire récupérable dépend de la phase d&#39;exécution en cours de chaque opérateur. Les estimations de mémoire récupérable inférieures au paramètre de requête `min_bytes_to_spill` sont ignorées. Lorsqu&#39;aucune mémoire récupérable n&#39;est signalée, la limite souple n&#39;a aucun effet et le comportement est identique à celui obtenu avec la seule limite stricte `max_memory`.
 :::
 
-## Ordonnancement des slots de requête {#query_scheduling}
+## Ordonnancement des créneaux d’exécution de requête {#query_scheduling}
 
-Pour activer l’ordonnancement des slots de requête pour les workloads, créez la ressource QUERY et définissez une limite sur le nombre de requêtes simultanées ou de requêtes par seconde :
+Pour activer l’ordonnancement des créneaux d’exécution de requête pour les charges de travail, créez la ressource QUERY et définissez une limite sur le nombre de requêtes simultanées ou de requêtes par seconde :
 
 ```sql
 CREATE RESOURCE query (QUERY)
 CREATE WORKLOAD all SETTINGS max_concurrent_queries = 100, max_queries_per_second = 10, max_burst_queries = 20
 ```
 
-Le paramètre de workload `max_concurrent_queries` limite le nombre de requêtes concurrentes pouvant s’exécuter simultanément pour un workload donné. Il s’agit de l’équivalent du paramètre de requête [`max_concurrent_queries_for_all_users`](/fr/reference/settings/session-settings/max-concurrent#max_concurrent_queries_for_all_users) et du paramètre du serveur [max&#95;concurrent&#95;queries](/fr/reference/settings/server-settings/settings/max-concurrent#max_concurrent_queries). Les requêtes async insert et certaines requêtes spécifiques, comme KILL, ne sont pas comptabilisées dans cette limite.
+Le paramètre de charge de travail `max_concurrent_queries` limite le nombre de requêtes concurrentes pouvant s’exécuter simultanément pour une charge de travail donnée. Il s’agit de l’équivalent du paramètre de requête [`max_concurrent_queries_for_all_users`](/fr/reference/settings/session-settings/max-concurrent#max_concurrent_queries_for_all_users) et du paramètre du serveur [max&#95;concurrent&#95;queries](/fr/reference/settings/server-settings/settings/max-concurrent#max_concurrent_queries). Les requêtes async insert et certaines requêtes spécifiques, comme KILL, ne sont pas comptabilisées dans cette limite.
 
-Les paramètres de workload `max_queries_per_second` et `max_burst_queries` limitent le nombre de requêtes pour le workload à l’aide d’un mécanisme de limitation de débit de type token bucket. Cela garantit que, sur tout intervalle de temps `T`, pas plus de `max_queries_per_second * T + max_burst_queries` nouvelles requêtes ne commenceront à s’exécuter.
+Les paramètres de charge de travail `max_queries_per_second` et `max_burst_queries` limitent le nombre de requêtes pour la charge de travail à l’aide d’un mécanisme de limitation de débit de type seau à jetons. Cela garantit que, sur tout intervalle de temps `T`, pas plus de `max_queries_per_second * T + max_burst_queries` nouvelles requêtes ne commenceront à s’exécuter.
 
-Le paramètre de workload `max_waiting_queries` limite le nombre de requêtes en attente pour le workload. Lorsque la limite est atteinte, le serveur renvoie une erreur `SERVER_OVERLOADED`. Notez que `max_waiting_queries` n’est pas hérité par les workloads enfants et n’a de sens que pour les workloads feuilles.
+Le paramètre de charge de travail `max_waiting_queries` limite le nombre de requêtes en attente pour la charge de travail. Lorsque la limite est atteinte, le serveur renvoie une erreur `SERVER_OVERLOADED`. Notez que `max_waiting_queries` n’est pas hérité par les charges de travail enfants et n’a de sens que pour les charges de travail feuilles.
+
+Les créneaux d’exécution de requête sont une ressource partagée dans l’espace : chaque requête occupe un créneau pendant toute la durée de son exécution. Le créneau est acquis lors de l’admission et libéré dès la fin de l’exécution de la requête, avant son nettoyage final. Une requête en attente d’un créneau est admise dès qu’un créneau se libère ; une requête en cours d’exécution n’est jamais évincée pour en admettre une autre. Lorsque plusieurs charges de travail ont des requêtes en attente, celles-ci sont admises selon `precedence` et `weight` : les charges de travail de préséance plus élevée sont servies en premier, et les charges de travail sœurs de même préséance se partagent les créneaux en fonction de leurs poids, selon une équité max-min (la charge de travail dont le nombre de requêtes en cours d’exécution divisé par son poids est le plus faible est servie en premier). Les requêtes d’une même charge de travail sont admises dans l’ordre FIFO.
+
+Pour des raisons de rétrocompatibilité, le paramètre du serveur `query_slot_admission_uses_priority` est activé par défaut ; c’est alors le paramètre de charge de travail `priority` qui est utilisé pour les créneaux d’exécution de requête, au lieu de `precedence`. Définissez-le à `false` pour ordonner l’admission des requêtes selon `precedence`, comme pour les réservations de mémoire.
 
 <Note>
   Les requêtes bloquées attendent indéfiniment et n’apparaissent pas dans `SHOW PROCESSLIST` tant que toutes les contraintes ne sont pas satisfaites.
@@ -493,9 +497,10 @@ graph TD
 * `priority` (politique) - sélectionne la prochaine requête à traiter dans l’un de ses nœuds enfants selon des priorités statiques (une valeur plus faible signifie une priorité plus élevée) ; les nœuds enfants doivent spécifier `priority` (la valeur par défaut est 0).
 * `queue` - feuille de la hiérarchie capable de contenir des requêtes qui dépassent la capacité des ressources.
 
-**Types de nœuds à espace partagé :**
+**Types de nœuds partagés dans l’espace :**
 
-* `limit` - garantit que l’allocation totale de l’enfant ne dépasse jamais une limite et déclenche, si nécessaire, une procédure d’éviction dans un sous-arbre ; doit avoir un seul enfant.
+* `limit` - garantit que l’allocation totale de l’enfant ne dépasse jamais une limite et déclenche, si nécessaire, une procédure d’éviction dans un sous-arbre (les créneaux d’exécution de requête ne sont jamais évincés ; une allocation en attente patiente alors) ; doit avoir un seul enfant.
+* `allocation_rate_limit` - bloque l’admission et la croissance des allocations si leur taux dépasse `max_speed` ou si la rafale dépasse `max_burst` (seau à jetons, utilisé pour `max_queries_per_second`) ; doit avoir un seul enfant.
 * `fair_allocation` - applique l’éviction selon l’équité max-min ; une allocation en attente n’évince jamais une allocation en cours d’exécution ; les nœuds enfants peuvent spécifier `weight` (la valeur par défaut est 1).
 * `precedence_allocation` - applique l’éviction selon une préséance statique (une valeur plus faible signifie une préséance plus élevée) ; une allocation en attente de préséance plus élevée évince les allocations de préséance plus faible ; les nœuds enfants doivent spécifier `precedence` (la valeur par défaut est 0).
 * `queue` - feuille de la hiérarchie capable de contenir des allocations en cours d’exécution et en attente.

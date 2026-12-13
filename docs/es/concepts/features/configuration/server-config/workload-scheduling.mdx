@@ -10,27 +10,27 @@ Cuando ClickHouse ejecuta varias consultas simultáneamente, estas utilizan recu
 
 ## Recursos {#resources}
 
-De forma predeterminada, la planificación de cargas de trabajo está desactivada. Para habilitarla, debe crear los recursos que se usarán para la planificación y al menos una carga de trabajo. Todos los recursos son independientes y pueden utilizarse en cualquier combinación.
+De forma predeterminada, la planificación de workloads está desactivada. Para habilitarla, debe crear los recursos que se usarán para la planificación y al menos un workload. Todos los recursos son independientes y pueden utilizarse en cualquier combinación.
 
-Para habilitar la planificación de CPU, debe crear un recurso de CPU para los hilos MASTER o WORKER (consulte [planificación de CPU](#cpu_scheduling) para más detalles):
+Para habilitar la planificación de CPU, debe crear un recurso de CPU para los threads MASTER o WORKER (consulte [planificación de CPU](#cpu_scheduling) para más detalles):
 
 ```sql
 CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)
 ```
 
-Para habilitar la reserva de memoria para las cargas de trabajo, debe crear el recurso MEMORY (consulte [Reservas de memoria](#memory-reservations) para obtener más información):
+Para habilitar la reserva de memoria para los workloads, debe crear el recurso MEMORY (consulte [Reservas de memoria](#memory-reservations) para obtener más información):
 
 ```sql
 CREATE RESOURCE memory (MEMORY RESERVATION)
 ```
 
-Para habilitar la planificación de slots de consulta, debe crear el recurso QUERY (consulte [Planificación de slots de consulta](#query_scheduling) para más detalles):
+Para habilitar la planificación de cupos de ejecución de consultas, debe crear el recurso QUERY (consulte [Planificación de cupos de ejecución de consultas](#query_scheduling) para más detalles):
 
 ```sql
 CREATE RESOURCE query (QUERY)
 ```
 
-Para habilitar la planificación de E/S para un disco específico, debe crear recursos de lectura y escritura para los accesos WRITE y READ:
+Para habilitar la planificación de IO para un disco específico, debe crear recursos de lectura y escritura para los accesos WRITE y READ:
 
 ```sql
 CREATE RESOURCE resource_name (WRITE DISK disk_name, READ DISK disk_name)
@@ -47,8 +47,8 @@ CREATE RESOURCE all_io (READ ANY DISK, WRITE ANY DISK);
 
 Los recursos se clasifican según el modo de compartición:
 
-* **Recursos de tiempo compartido** (CPU, E/S, slots de consulta): gestionan las solicitudes de recursos que se encolan en los nodos hoja de la jerarquía de planificación. Las solicitudes se planifican de acuerdo con las políticas y restricciones definidas por la jerarquía. Las solicitudes de recursos se crean cuando una consulta accede al recurso correspondiente. Por ejemplo, cuando una consulta lee datos del disco o usa la CPU para el procesamiento, se crean solicitudes de recursos por cada cuanto de trabajo realizado o por la cantidad de bytes enviados o recibidos a través de un socket.
-* **Recursos de espacio compartido** (Memoria): gestionan las asignaciones de recursos en los nodos hoja de la jerarquía de planificación. Las asignaciones pueden estar en ejecución o pendientes. Las asignaciones pendientes se bloquean hasta que se libere suficiente espacio o se desaloje (se termine) otra asignación. Las decisiones se basan en los límites y políticas definidos por la jerarquía. Existe una correspondencia uno a uno entre las asignaciones y las consultas (o actividades en segundo plano). Se crea una asignación cuando una consulta empieza a ejecutarse y se libera cuando finaliza. Las asignaciones en ejecución pueden aumentar o reducir su tamaño de forma dinámica.
+* **Recursos de tiempo compartido** (CPU, IO): gestionan las solicitudes de recursos que se encolan en los nodos hoja de la jerarquía de planificación. Las solicitudes se planifican de acuerdo con las políticas y restricciones definidas por la jerarquía. Las solicitudes de recursos se crean cuando una consulta accede al recurso correspondiente. Por ejemplo, cuando una consulta lee datos del disco o usa la CPU para el procesamiento, se crean solicitudes de recursos por cada cuanto de trabajo realizado o por la cantidad de bytes enviados o recibidos a través de un socket.
+* **Recursos de espacio compartido** (Memoria, cupos de consulta): gestionan las asignaciones de recursos en los nodos hoja de la jerarquía de planificación. Las asignaciones pueden estar en ejecución o pendientes. Las asignaciones pendientes se bloquean hasta que se libere suficiente espacio o se desaloje (se termine) otra asignación. Las decisiones se basan en los límites y políticas definidos por la jerarquía. Existe una correspondencia uno a uno entre las asignaciones y las consultas (o actividades en segundo plano). Se crea una asignación cuando una consulta empieza a ejecutarse y se libera cuando finaliza. Las asignaciones en ejecución pueden aumentar o reducir su tamaño de forma dinámica.
 
 ## Jerarquía de workloads {#workloads}
 
@@ -106,26 +106,26 @@ El nombre de un workload hoja sin workloads hijos se puede usar en el ajuste de 
 
 Para personalizar el workload, se pueden usar las siguientes opciones de configuración:
 
-* `priority` - (solo de tiempo compartido) los workloads hermanos se atienden según valores de prioridad estáticos (un valor menor significa una prioridad más alta). Determina la preempción.
+* `priority` - (solo de tiempo compartido) los workloads hermanos se atienden según valores de prioridad estáticos (un valor menor significa una prioridad más alta). Determina la preempción. Para los cupos de ejecución de consultas, consulta [Planificación de cupos de ejecución de consultas](#query_scheduling).
 * `precedence` - (solo de espacio compartido) los workloads hermanos se admiten según valores estáticos de precedencia (un valor menor significa una precedencia más alta). Determina el desalojo y la admisión.
 * `weight` - los workloads hermanos con la misma prioridad o precedencia estática comparten los recursos según sus pesos de manera justa. Afecta a la preempción, el desalojo y la admisión.
 * `max_io_requests` - el límite del número de solicitudes de IO concurrentes en este workload.
 * `max_bytes_inflight` - el límite del total de bytes en curso para las solicitudes concurrentes en este workload.
 * `max_bytes_per_second` - el límite de la tasa de lectura o escritura de bytes de este workload.
 * `max_burst_bytes` - el número máximo de bytes que el workload puede procesar sin que se limite su tasa (para cada recurso de forma independiente).
-* `max_concurrent_threads` - el límite del número de hilos para las consultas de este workload.
+* `max_concurrent_threads` - el límite del número de threads para las consultas de este workload.
 * `max_concurrent_threads_ratio_to_cores` - lo mismo que `max_concurrent_threads`, pero normalizado según el número de núcleos de CPU disponibles.
 * `max_cpus` - el límite del número de núcleos de CPU para atender consultas en este workload.
 * `max_cpu_share` - lo mismo que `max_cpus`, pero normalizado según el número de núcleos de CPU disponibles.
 * `max_burst_cpu_seconds` - el número máximo de segundos de CPU que el workload puede consumir sin que se limite su tasa debido a `max_cpus`.
-* `scheduler` - (solo de tiempo compartido) el algoritmo de planificación que se aplica entre las consultas de este workload: `fifo` (predeterminado, por orden de llegada), `fair` (encolado justo ponderado), `las` (menor servicio recibido) o `priority` (orden estricto según la configuración `workload_priority` de la consulta). Consulta [planificación con reconocimiento de consultas](#query_aware_scheduling).
+* `scheduler` - (solo de tiempo compartido) el algoritmo de planificación que se aplica entre las consultas de este workload: `fifo` (predeterminado, por orden de llegada), `fair` (encolamiento equitativo ponderado), `las` (menor servicio recibido) o `priority` (orden estricto según la configuración `workload_priority` de la consulta). Consulta [planificación con reconocimiento de consultas](#query_aware_scheduling).
 * `max_memory` - el límite de la memoria total reservada para este workload.
 * `max_memory_before_spill` - el límite flexible de memoria a partir del cual se pide a las consultas del workload que vuelquen a disco la memoria recuperable, antes de que el límite estricto `max_memory` fuerce el desalojo. Experimental, consulta [Volcado a disco de la memoria recuperable](#spilling-reclaimable-memory).
 * `max_memory_to_spill_ratio` - el mismo límite flexible que `max_memory_before_spill`, pero normalizado según el `max_memory` de este workload. Si ambos están configurados, prevalece el umbral resultante más bajo.
 
-Todos los límites especificados mediante la configuración del workload son independientes para cada recurso. Por ejemplo, un workload con `max_bytes_per_second = '10Mi'` tendrá un límite de ancho de banda de 10 MB/s para cada recurso de lectura y escritura de forma independiente. Si necesitas un límite común para la lectura y la escritura, considera usar el mismo recurso para el acceso READ y WRITE.
+Todos los límites especificados mediante los parámetros de configuración de la carga de trabajo son independientes para cada recurso. Por ejemplo, un workload con `max_bytes_per_second = '10Mi'` tendrá un límite de ancho de banda de 10 MB/s para cada recurso de lectura y escritura de forma independiente. Si necesitas un límite común para la lectura y la escritura, considera usar el mismo recurso para el acceso READ y WRITE.
 
-No es posible especificar jerarquías de workloads distintas para recursos diferentes. Sin embargo, sí se puede especificar un valor de configuración del workload diferente para un recurso concreto:
+No es posible especificar jerarquías de workloads distintas para recursos diferentes. Sin embargo, sí se puede especificar un valor del parámetro de configuración de la carga de trabajo diferente para un recurso concreto:
 
 ```sql
 CREATE OR REPLACE WORKLOAD all SETTINGS max_io_requests = 100, max_bytes_per_second = '1Mi' FOR network_read, max_bytes_per_second = '2Mi' FOR network_write
@@ -134,7 +134,7 @@ CREATE OR REPLACE WORKLOAD all SETTINGS max_io_requests = 100, max_bytes_per_sec
 Ten en cuenta también que un workload o un recurso no se puede eliminar si otro workload hace referencia a él. Para actualizar la definición de un workload, usa la consulta `CREATE OR REPLACE WORKLOAD`.
 
 <Note>
-  La configuración del workload se traduce en el conjunto correspondiente de nodos de planificación. Para obtener detalles de más bajo nivel, consulta la descripción de los [tipos y opciones](#hierarchy) de los nodos de planificación.
+  Los parámetros de configuración de la carga de trabajo se traducen en el conjunto correspondiente de nodos de planificación. Para obtener detalles de más bajo nivel, consulta la descripción de los [tipos y opciones](#hierarchy) de los nodos de planificación.
 </Note>
 
 ## Marcado de carga de trabajo {#workload-markup}
@@ -376,18 +376,22 @@ El volcado a disco de memoria recuperable es experimental y se basa en la planif
 
 ## Planificación de slots de consulta {#query_scheduling}
 
-Para habilitar la planificación de slots de consulta para las cargas de trabajo, cree el recurso QUERY y establezca un límite para el número de consultas simultáneas o de consultas por segundo:
+Para habilitar la planificación de slots de consulta para los workloads, cree el recurso QUERY y establezca un límite para el número de consultas simultáneas o de consultas por segundo:
 
 ```sql
 CREATE RESOURCE query (QUERY)
 CREATE WORKLOAD all SETTINGS max_concurrent_queries = 100, max_queries_per_second = 10, max_burst_queries = 20
 ```
 
-La configuración de carga de trabajo `max_concurrent_queries` limita la cantidad de consultas concurrentes que pueden ejecutarse simultáneamente para una carga de trabajo determinada. Es análoga a la configuración de consulta [`max_concurrent_queries_for_all_users`](/es/reference/settings/session-settings/max-concurrent#max_concurrent_queries_for_all_users) y a la configuración del servidor [max&#95;concurrent&#95;queries](/es/reference/settings/server-settings/settings/max-concurrent#max_concurrent_queries). Las consultas con async insert y algunas consultas específicas, como KILL, no cuentan para este límite.
+La configuración de workload `max_concurrent_queries` limita la cantidad de consultas concurrentes que pueden ejecutarse simultáneamente para un workload determinado. Es análoga al ajuste de consulta [`max_concurrent_queries_for_all_users`](/es/reference/settings/session-settings/max-concurrent#max_concurrent_queries_for_all_users) y al ajuste del servidor [max&#95;concurrent&#95;queries](/es/reference/settings/server-settings/settings/max-concurrent#max_concurrent_queries). Las consultas con async insert y algunas consultas específicas, como KILL, no cuentan para este límite.
 
-Las configuraciones de carga de trabajo `max_queries_per_second` y `max_burst_queries` limitan la cantidad de consultas de la carga de trabajo mediante un limitador de tasa de tipo token bucket. Esto garantiza que, durante cualquier intervalo de tiempo `T`, no se iniciará la ejecución de más de `max_queries_per_second * T + max_burst_queries` consultas nuevas.
+Las configuraciones de workload `max_queries_per_second` y `max_burst_queries` limitan la cantidad de consultas del workload mediante un limitador de tasa de tipo token bucket. Esto garantiza que, durante cualquier intervalo de tiempo `T`, no se iniciará la ejecución de más de `max_queries_per_second * T + max_burst_queries` consultas nuevas.
 
-La configuración de carga de trabajo `max_waiting_queries` limita la cantidad de consultas en espera para la carga de trabajo. Cuando se alcanza el límite, el servidor devuelve un error `SERVER_OVERLOADED`. Tenga en cuenta que `max_waiting_queries` no se hereda en las cargas de trabajo hijas y solo tiene sentido para las cargas de trabajo hoja.
+La configuración de workload `max_waiting_queries` limita la cantidad de consultas en espera para el workload. Cuando se alcanza el límite, el servidor devuelve un error `SERVER_OVERLOADED`. Tenga en cuenta que `max_waiting_queries` no se hereda en los workloads hijos y solo tiene sentido para los workloads hoja.
+
+Los cupos de consulta son un recurso de espacio compartido: cada consulta mantiene asignado un cupo mientras se ejecuta. El cupo se adquiere en la admisión y se libera en cuanto finaliza la ejecución de la consulta, antes de su limpieza final. Una consulta que espera un cupo se admite cuando se libera uno; una consulta en ejecución nunca se desaloja para admitir otra. Cuando varios workloads tienen consultas en espera, estas se admiten según `precedence` y `weight`: los workloads con mayor precedencia se atienden primero, y los workloads hermanos con la misma precedencia comparten los cupos según sus pesos de forma equitativa max-min (se atiende primero el workload con el menor número de consultas en ejecución dividido por su peso). Las consultas de un mismo workload se admiten en orden FIFO.
+
+Por compatibilidad con versiones anteriores, el ajuste del servidor `query_slot_admission_uses_priority` está habilitado de forma predeterminada, en cuyo caso se utiliza el parámetro de configuración del workload `priority` para los cupos de consulta en lugar de `precedence`. Establézcalo en `false` para ordenar la admisión de consultas por `precedence`, del mismo modo que en las reservas de memoria.
 
 <Note>
   Las consultas bloqueadas esperarán indefinidamente y no aparecerán en `SHOW PROCESSLIST` hasta que se cumplan todas las restricciones.
@@ -495,7 +499,8 @@ graph TD
 
 **Tipos de nodos de espacio compartido:**
 
-* `limit` - garantiza que la asignación total del hijo nunca supere un límite; inicia el procedimiento de desalojo en un subárbol si es necesario; debe tener un único hijo.
+* `limit` - garantiza que la asignación total del hijo nunca supere un límite; inicia el procedimiento de desalojo en un subárbol si es necesario (los cupos de consulta nunca se desalojan; en su lugar, la asignación pendiente espera); debe tener un único hijo.
+* `allocation_rate_limit` - bloquea la admisión y el crecimiento de las asignaciones si su tasa supera `max_speed` o si la ráfaga supera `max_burst` (token bucket, que se utiliza para `max_queries_per_second`); debe tener un único hijo.
 * `fair_allocation` - aplica el desalojo según la equidad max-min; una asignación pendiente nunca desaloja una asignación en ejecución; los nodos hijos pueden especificar `weight` (el valor por defecto es 1).
 * `precedence_allocation` - aplica el desalojo según la precedencia estática (un valor más bajo significa una precedencia más alta); la asignación pendiente de mayor precedencia desaloja las asignaciones de menor precedencia; los nodos hijos deben especificar `precedence` (el valor por defecto es 0).
 * `queue` - hoja de la jerarquía capaz de contener asignaciones en ejecución y pendientes.
