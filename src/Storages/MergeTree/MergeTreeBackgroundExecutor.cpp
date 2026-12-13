@@ -200,6 +200,8 @@ bool MergeTreeBackgroundExecutor<Queue>::trySchedule(ExecutableTaskPtr task)
     if (value.load() >= static_cast<int64_t>(max_tasks_count))
         return false;
 
+    /// From now on the task waits in the queue for a free thread.
+    task->setWaitingForPoolSlot(true);
     pending.push(std::make_shared<TaskRuntimeData>(std::move(task), metric, task_events));
 
     has_tasks.notify_one();
@@ -455,6 +457,8 @@ void MergeTreeBackgroundExecutor<Queue>::routine(TaskRuntimeDataPtr item)
             if (!item_->is_currently_deleting)
             {
                 erase_from_active(item_);
+                /// The task waits in the queue for a free thread again, until its next step.
+                item_->task->setWaitingForPoolSlot(true);
                 /// After the `guard` destruction `item` has to be in moved from state
                 /// Not to own the object it points to.
                 /// Otherwise the destruction of the task won't be ordered with the destruction of the
@@ -570,6 +574,8 @@ void MergeTreeBackgroundExecutor<Queue>::threadFunction()
 
                 item = std::move(pending.pop());
                 active.push_back(item);
+                /// The task has got a thread: it does not wait in the queue any more.
+                item->task->setWaitingForPoolSlot(false);
             }
 
             routine(std::move(item));

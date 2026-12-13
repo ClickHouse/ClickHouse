@@ -500,6 +500,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
         {
             required_access.append_range(named_collection_rights(create, replaced));
+            required_access.append_range(InterpreterCreateQuery::getFileAccessOfDictionary(create, replaced.external_dictionary_source));
         });
 
         for (const auto & [database_name, database_info] : database_infos)
