@@ -122,7 +122,7 @@ void ITableFunctionXDBC::parseArguments(const ASTPtr & ast_function, ContextPtr 
             "Table function '{0}' requires 1, 2 or 3 arguments: {0}(named_collection) or {0}('DSN', table) or {0}('DSN', schema, table)", getName());
 
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            ast_function->children.at(0)->children, context, true, nullptr, nullptr, /*settings=*/ nullptr, getUsedNamedCollectionNameForUpdate()))
+            ast_function->children.at(0)->children, context, xdbcSecretArguments(), true, nullptr, nullptr, /*settings=*/ nullptr, getUsedNamedCollectionNameForUpdate()))
     {
         if (Poco::toLower(getName()) == "jdbc")
         {

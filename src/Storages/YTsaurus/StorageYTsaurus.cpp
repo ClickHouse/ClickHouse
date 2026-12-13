@@ -136,6 +136,12 @@ YTsaurusStorageConfiguration StorageYTsaurus::processNamedCollectionResult(
     return configuration;
 }
 
+SecretArgumentsSpec ytsaurusSecretArguments()
+{
+    /// YTsaurus('http_proxy_url', 'cypress_path', 'oauth_token')
+    return {.positional_secret_slots = {2}, .secret_keys = {"oauth_token"}, .destination_keys = {"http_proxy_urls"}};
+}
+
 YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(
     ASTs engine_args,
     const YTsaurusSettings & settings,
@@ -143,7 +149,7 @@ YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(
     const StorageID * table_id,
     String * used_named_collection_name)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, true, nullptr, table_id, /*settings=*/ nullptr, used_named_collection_name))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, ytsaurusSecretArguments(), true, nullptr, table_id, /*settings=*/ nullptr, used_named_collection_name))
     {
         return StorageYTsaurus::processNamedCollectionResult(*named_collection, settings);
     }
@@ -186,8 +192,7 @@ void registerStorageYTsaurus(StorageFactory & factory)
             args.constraints,
             args.comment);
     },
-    /// YTsaurus('http_proxy_url', 'cypress_path', 'oauth_token')
-    SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"oauth_token"}},
+    ytsaurusSecretArguments(),
     {
         .supports_settings = true,
         .supports_named_collections = true,

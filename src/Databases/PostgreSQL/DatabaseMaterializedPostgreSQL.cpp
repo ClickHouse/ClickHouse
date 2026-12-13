@@ -797,7 +797,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", engine_name);
 
         const StorageID database_id = StorageID::createDatabaseOnly(args.database_name);
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, true, nullptr, &database_id))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3), true, nullptr, &database_id))
         {
             /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
             /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
