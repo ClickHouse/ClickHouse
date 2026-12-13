@@ -39,7 +39,15 @@ IProcessor::Status WaitForStreamingCursorTransform::prepare()
     if (input.isFinished())
     {
         if (cursor->hasPendingReports())
+        {
+#if defined(OS_LINUX) || defined(OS_DARWIN)
             return Status::Async;
+#else
+            /// The executor has no asynchronous polling here. Finishing now would let the target commit a cursor that
+            /// misses the pending reports, and the next refresh would read the same rows again.
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Waiting for the streaming cursor is not supported on this platform");
+#endif
+        }
 
         output.finish();
         return Status::Finished;

@@ -729,8 +729,9 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     /// Reached only when the async route was never eligible: build the ordinary synchronous
     /// `INSERT ... SELECT` tail directly on the `SELECT` pipeline.
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
     /// An incremental refresh: the target gets its input finished only after every read of the query reported its cursor.
+    /// Added on every platform: where the executor cannot wait asynchronously, the transform throws instead of letting the
+    /// target commit a cursor that misses late reports.
     if (auto streaming_cursor = context->getStreamingCursor())
     {
         pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
@@ -738,7 +739,6 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
             return std::make_shared<WaitForStreamingCursorTransform>(in_header, streaming_cursor);
         });
     }
-#endif
 
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
     {
