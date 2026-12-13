@@ -25,4 +25,5 @@ yes 'SELECT 1' 2>/dev/null | {
 
 wait
 
-${CLICKHOUSE_CLIENT} -q "DROP USER ${MISTER_USER}"
+# Reset max_memory_usage_for_user, so it will not affect other tests
+${CLICKHOUSE_CLIENT} --user ${MISTER_USER} --max_memory_usage_for_user=0 -q "SELECT 1 FORMAT Null"
