@@ -349,6 +349,10 @@ public:
     /// Rename alias, not the target table
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
+private:
+    /// The target, after checking the grants that `commands` need on it.
+    StoragePtr getTargetTableForPartitionCommands(const PartitionCommands & commands, const ContextPtr & local_context) const;
+
 protected:
     String target_database;
     String target_table;
