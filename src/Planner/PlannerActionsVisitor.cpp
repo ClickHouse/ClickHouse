@@ -75,10 +75,8 @@ String calculateActionNodeNameWithCastIfNeeded(const ConstantNode & constant_nod
     const auto & name = constant_node.getValueName({.optimize_const_name_size = optimize_const_name_size});
     bool requires_cast_call = constant_node.hasSourceExpression();
     if (!requires_cast_call)
-    {
-        auto field_type = applyVisitor(FieldToDataType(), constant_node.getValue());
-        requires_cast_call = ConstantNode::requiresCastCall(field_type, constant_node.getResultType());
-    }
+        requires_cast_call = ConstantNode::requiresCastCall(
+            ConstantNode::getTypeOfFormattedLiteral(constant_node.getValue()), constant_node.getResultType());
 
     WriteBufferFromOwnString buffer;
     if (requires_cast_call)
