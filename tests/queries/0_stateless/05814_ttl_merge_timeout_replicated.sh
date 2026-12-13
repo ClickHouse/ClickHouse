@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-random-detach
 # no-replicated-database: two replicas with explicit names; no-shared-merge-tree: every replica executes the merge.
+# no-random-detach: `SYSTEM STOP MERGES` is lost when a table is reattached, so the other replica executes the merge on its own.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
