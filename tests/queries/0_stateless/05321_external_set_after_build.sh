@@ -22,6 +22,7 @@ run()
     local out="${LOCAL_DIR}/${name}.out"
     local log="${LOCAL_DIR}/${name}.log"
     if ! ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --max_bytes_before_external_set 50331648 \
+        --enable_adaptive_set 0 \
         --max_untracked_memory 0 --max_block_size 1024 --send_logs_level trace --multiquery \
         > "${out}" 2> "${log}" <<SQL
 ${query};

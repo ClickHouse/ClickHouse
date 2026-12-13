@@ -1,9 +1,12 @@
 #pragma once
 
+#include <base/defines.h>
+#include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Core/Defines.h>
 #include <IO/ReadBuffer.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/PODArray.h>
+#include <Common/iota.h>
 #include <base/sort.h>
 #include <base/sanitizer_defs.h>
 
@@ -58,8 +61,8 @@ using Chain = std::vector<Run<Key>>;
 /// time. A run that starts with the last key of the previous run repeats that key, which the chain passes
 /// once. A chain reads one file at a time.
 ///
-/// A single chain passes its keys a batch at a time with `passTo`, and a tournament takes them one at a time
-/// with `current` and `advance`.
+/// A single chain passes its keys a batch at a time with `passTo`. A tournament takes them one at a time with
+/// `current` and `advance`, or a stretch of the current batch at once with `batch` and `advance`.
 template <typename Key>
 class ChainReader
 {
@@ -80,8 +83,19 @@ public:
     /// The next key of the chain, which exists until the chain ends.
     [[nodiscard]] const Key & current() const { return *position; }
 
-    /// Takes the current key and returns whether the chain has another.
-    bool advance() { return ++position != end || readBatch(); } /// Reads the next batch when this one ends
+    /// Takes the first `count` keys of `batch`, the current key first, and returns whether the chain has
+    /// another. The caller takes at most the keys of `batch`.
+    bool advance(size_t count)
+    {
+        chassert(count <= batch().size());
+        position += count;
+        return position != end || readBatch(); /// Reads the next batch when this one ends
+    }
+
+    /// The keys of the current batch that the merge has not taken, from the current key on, which are empty
+    /// once the chain ends. They stay valid until the chain takes a key: the next batch of a file reuses the
+    /// buffer.
+    [[nodiscard]] std::span<const Key> batch() const { return {position, end}; }
 
     /// Passes the keys that the merge has not taken, which ascend without repeats, to `out`, and returns
     /// false once `out` stops the merge.
@@ -97,9 +111,6 @@ public:
     }
 
 private:
-    /// The keys of the current batch that the merge has not taken, which are empty once the chain ends.
-    [[nodiscard]] std::span<const Key> batch() const { return {position, end}; }
-
     /// Moves to the next batch of the file being read or to the first batch of the next run, and returns
     /// whether the chain has one.
     bool readBatch()
@@ -189,17 +200,23 @@ private:
 /// R3, R4 and R5 join chain 1: R3 and R5 start after the chain ends, and R4 starts with the last key of the
 /// chain, which the chain passes once.
 ///
-/// This saves comparisons: a merge concatenates the runs of a chain without comparing their keys, so it
-/// compares keys only between the two chains instead of between the five runs.
-template <typename Key>
-std::vector<Chain<Key>> makeChains(std::vector<Run<Key>> runs)
+/// This saves comparisons and readers: a merge concatenates the runs of a chain without comparing their keys,
+/// and reads the files of a chain one at a time with one reader. Here it compares keys only between the two
+/// chains instead of between the five runs, and keeps at most two files open.
+///
+/// `runs` is any sequence of runs with keys `first` and `last`. Returns each chain as the indices of its runs
+/// in `runs`, in the order of their first keys.
+template <typename RunType>
+std::vector<std::vector<size_t>> splitIntoChains(std::span<const RunType> runs)
 {
-    ::sort(runs.begin(), runs.end(), [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
+    std::vector<size_t> order(runs.size());
+    iota(order.data(), order.size(), size_t{0});
+    ::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) { return runs[lhs].first < runs[rhs].first; });
 
     /// The last key of a chain, with the index of the chain.
     struct ChainEnd
     {
-        Key last;
+        decltype(RunType::last) last;
         size_t chain;
 
         bool operator>(const ChainEnd & other) const { return last > other.last; }
@@ -208,21 +225,36 @@ std::vector<Chain<Key>> makeChains(std::vector<Run<Key>> runs)
     /// The ends of the chains in a heap, with the chain that ends first on top.
     std::priority_queue<ChainEnd, std::vector<ChainEnd>, std::greater<>> ends;
 
-    std::vector<Chain<Key>> chains;
-    for (const auto & run : runs)
+    std::vector<std::vector<size_t>> chains;
+    for (const size_t run : order)
     {
-        if (!ends.empty() && ends.top().last <= run.first) /// The chain that ends first has ended
+        if (!ends.empty() && ends.top().last <= runs[run].first) /// The chain that ends first has ended
         {
             const size_t chain = ends.top().chain;
             ends.pop();
             chains[chain].push_back(run);
-            ends.push({run.last, chain}); /// The chain now ends with the run
+            ends.push({runs[run].last, chain}); /// The chain now ends with the run
         }
         else
         {
             chains.push_back({run}); /// A run that overlaps every chain starts a new one
-            ends.push({run.last, chains.size() - 1});
+            ends.push({runs[run].last, chains.size() - 1});
         }
+    }
+    return chains;
+}
+
+/// Returns the chains of `runs` (see `splitIntoChains`).
+template <typename Key>
+std::vector<Chain<Key>> makeChains(std::span<const Run<Key>> runs)
+{
+    std::vector<Chain<Key>> chains;
+    for (const auto & run_indices : splitIntoChains(runs))
+    {
+        auto & chain = chains.emplace_back();
+        chain.reserve(run_indices.size());
+        for (const size_t run : run_indices)
+            chain.push_back(runs[run]);
     }
     return chains;
 }
@@ -383,13 +415,48 @@ public:
     /// Passes each key of the chains once, in ascending order, to `out`, and returns false once `out` stops
     /// the merge. For example, chains [1, 4] and [4, 6] make `pop` take 1, 4, 4 and 6, and the second 4 does
     /// not pass.
+    ///
+    /// A chain that wins three times in a row may hold a stretch of keys below the smallest key of every
+    /// other chain, as the chains of keys that came in order do: such keys pass at once, without a match
+    /// each. Keys in random order rarely win three times in a row, so they rarely pay for the check, and its
+    /// branch stays predictable.
     template <typename Output>
     bool passTo(Output & out)
     {
         bool has_last = false;
         Key last{};
-        for (Key key{}; pop(key);)
+        auto previous_winner = static_cast<UInt32>(chains.size()); /// No chain has won yet.
+        size_t wins_in_a_row = 0; /// The wins of `previous_winner` before the current match.
+        while (true)
         {
+            /// A stretch of the winner passes at once.
+            if constexpr (tree_holds_keys)
+            {
+                wins_in_a_row = winner_chain == previous_winner ? wins_in_a_row + 1 : 0;
+                if (wins_in_a_row >= 2 && current[winner_chain] != largest_key)
+                {
+                    if (const std::span<const Key> stretch = winnerStretch(); !stretch.empty())
+                    {
+                        /// The key that passed last is a key of this chain, whose keys ascend, so no key
+                        /// of the stretch passed before. The stretch passes before the chain takes it,
+                        /// because the next batch of the chain reuses its buffer.
+                        chassert(!has_last || last < stretch.front());
+                        if (!out.add(stretch))
+                            return false;
+                        has_last = true;
+                        last = stretch.back();
+                        takeFromWinner(stretch.size());
+                        continue;
+                    }
+                }
+            }
+
+            /// Otherwise one key passes.
+            previous_winner = winner_chain;
+            Key key{};
+            if (!pop(key))
+                return true;
+
             /// Runs hold distinct keys, so a key that several chains hold comes out of `pop` several times in
             /// a row.
             if (has_last && key == last)
@@ -399,7 +466,6 @@ public:
             if (!out.add(key))
                 return false;
         }
-        return true;
     }
 
 private:
@@ -434,8 +500,42 @@ private:
             return true;
         }
 
+        takeFromWinner(1);
+        return true;
+    }
+
+    /// Takes `count` keys of the winner's chain, at most the keys of its batch, and replays the matches of the
+    /// chain with its next key, or with the largest key once it ends. It is inlined into `pop`, as
+    /// `replayPath` is.
+    ALWAYS_INLINE void takeFromWinner(size_t count)
+    {
         const UInt32 chain = winner_chain;
-        current[chain] = chains[chain].advance() ? chains[chain].current() : largest_key; /// Ended chains lose
+        current[chain] = chains[chain].advance(count) ? chains[chain].current() : largest_key; /// Ended chains lose
+        replayPath(chain);
+    }
+
+    /// The keys at the start of the winner's batch below the runner-up, when they are two or more, and an empty
+    /// span otherwise: a single key costs no more to pass with `pop`. They stay valid until the chain takes a
+    /// key (see `ChainReader::batch`).
+    [[nodiscard]] std::span<const Key> winnerStretch() const requires tree_holds_keys
+    {
+        const std::span<const Key> keys = chains[winner_chain].batch();
+        const TreeKey bound = runnerUp();
+        const auto is_below = [&](size_t i) { return toTreeKey(keys[i]) < bound; };
+
+        /// The keys of a batch ascend, so the keys below the runner-up are a prefix of it. The second key
+        /// settles a stretch of fewer than two keys with one comparison, and a longer one gets the search for
+        /// the end of a run.
+        if (keys.size() < 2 || !is_below(1))
+            return {};
+        return keys.first(findEqualRangeEndAssumeSorted(1, keys.size(), /*linear_probe=*/16, is_below));
+    }
+
+    /// Replays the matches of `chain`, the winner, whose current key changed, on its path from its leaf's
+    /// parent to the root. It is inlined into `pop`, which runs it for almost every key: as a call, the state
+    /// of the tournament goes through memory between the calls.
+    ALWAYS_INLINE void replayPath(UInt32 chain)
+    {
         winner_key = toTreeKey(current[chain]);
         for (size_t node = (chains.size() + chain) / 2; node > 0; node /= 2) /// From the leaf's parent to the root
         {
@@ -447,7 +547,18 @@ private:
             winner_key = selectWithoutBranch(loser_wins, loser_key, winner_key);
             winner_chain = selectWithoutBranch(loser_wins, loser_chain, winner_chain);
         }
-        return true;
+    }
+
+    /// The smallest key of the chains other than the winner: the second smallest of all, which lost a match
+    /// to the winner at a node on its path, so the smallest of the keys that the nodes of that path keep. The
+    /// nodes keep whole keys, so the smallest of them is the key itself.
+    [[nodiscard]] TreeKey runnerUp() const requires tree_holds_keys
+    {
+        size_t node = (chains.size() + winner_chain) / 2;
+        TreeKey smallest = loser_keys[node];
+        for (node /= 2; node > 0; node /= 2)
+            smallest = std::min(smallest, loser_keys[node]);
+        return smallest;
     }
 
     /// Returns `lhs` if `condition` holds and `rhs` otherwise, without a branch.
@@ -560,16 +671,13 @@ void merge(std::vector<Chain<Key>> chains, size_t batch_size, Consume && consume
         out.finish(); /// The last batch, unless `consume` stopped the merge
 }
 
-/// Returns the most memory that `merge` takes besides the runs in memory, when `file_runs` runs are in files
-/// that buffers of `buffer_size` bytes wrote, and batches take `batch_size` keys. A chain reads one file at a
-/// time, so the files take at most a reader each: a batch of keys, the compressed and the decompressed blocks
-/// of the buffer size, and a file buffer of at most `DBMS_DEFAULT_BUFFER_SIZE`. The batch being filled takes
-/// at most `batch_size` keys.
+/// Returns the memory of a reader of a run in a file that buffers of `buffer_size` bytes wrote: a batch of
+/// keys, the compressed and the decompressed blocks of the buffer size, and a file buffer of at most
+/// `DBMS_DEFAULT_BUFFER_SIZE`. A chain reads one file at a time, so `merge` takes at most a reader per chain.
 template <typename Key>
-size_t estimateMemoryToMerge(size_t file_runs, size_t batch_size, size_t buffer_size)
+size_t estimateMemoryToReadFile(size_t buffer_size)
 {
-    const size_t reader_bytes = keys_per_batch<Key> * sizeof(Key) + 2 * buffer_size + DBMS_DEFAULT_BUFFER_SIZE;
-    return file_runs * reader_bytes + batch_size * sizeof(Key);
+    return keys_per_batch<Key> * sizeof(Key) + 2 * buffer_size + DBMS_DEFAULT_BUFFER_SIZE;
 }
 
 }

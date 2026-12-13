@@ -18,7 +18,7 @@ YAML
 
 # A set spills only once it takes 16 MiB or the threshold, whichever is smaller; a smaller set stays in memory
 # whatever the rest of the query or spilling would need.
-${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --config-file "${LOCAL_DIR}/query-log.yaml" --log_queries 1 --multiquery <<'SQL'
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --enable_adaptive_set 0 --config-file "${LOCAL_DIR}/query-log.yaml" --log_queries 1 --multiquery <<'SQL'
 CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
 INSERT INTO t SELECT number FROM numbers(1000000);
 

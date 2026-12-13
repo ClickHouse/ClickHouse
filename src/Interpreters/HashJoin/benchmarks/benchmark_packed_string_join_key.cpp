@@ -1,16 +1,16 @@
-/// Microbenchmark of `PackedStringJoinKey::buildRange`, which builds the keys of a single `String` join key. Its inputs
-/// take each path of `buildRange`, have the lengths of real columns, or have one length with rare outliers. For each
-/// input:
+/// Microbenchmark of `PackedStringKey::buildRange`, which builds the keys of a single `String` join key. Its
+/// inputs take each path of `buildRange`, have the lengths of real columns, or have one length with rare
+/// outliers. For each input:
 ///   buildRange/<input>       all the keys in one call, as `HashMethodPackedStringJoinKey::buildAllKeys` builds them;
 ///   buildRange256/<input>    the keys from row 77 on, 256 rows per call into one reused buffer, as
 ///                            `HashMethodPackedStringJoinKey::buildNextKeys` builds them for a join loop;
 ///   buildRangeSmall/<input>  the keys in back-to-back calls of 16 to 256 rows, a random number per call, into one
 ///                            reused buffer, as for small blocks and short ranges of rows;
-///   buildPerRow/<input>      the same keys with `PackedStringJoinKey::build` per row;
+///   buildPerRow/<input>      the same keys with `PackedStringKey::build` per row;
 ///   hashRange/<input>        the hashing in `buildRange`: `SipHashStrings::hashRows` on the strings of each chunk that
 ///                            are longer than 15 bytes. It checks whether to sort the strings by length, sorts them if
 ///                            so, and hashes them a group at a time, then the rest one by one;
-///   hashPerRow/<input>       the same strings with `PackedStringJoinKey::build` per string.
+///   hashPerRow/<input>       the same strings with `PackedStringKey::build` per string.
 /// The time of `buildRange/<input>` minus that of `hashRange/<input>` is about the time of the rest of `buildRange`:
 /// the short keys, the length buckets and the list of the longer strings. `items_per_second` is the rows of the input
 /// per second, short rows included.
@@ -20,7 +20,7 @@
 ///   ./benchmark_packed_string_join_key --benchmark_filter='^(buildRange|hashRange)/'
 
 #include <Columns/ColumnString.h>
-#include <Interpreters/HashJoin/KeyGetter.h>
+#include <Interpreters/PackedStringKey.h>
 #include <Common/assert_cast.h>
 
 #if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
@@ -148,7 +148,7 @@ std::function<size_t(Rng &, size_t, size_t)> hitsLengths(const HitsColumn & colu
     };
 }
 
-/// The strings of an input, and their keys built by `PackedStringJoinKey::build`.
+/// The strings of an input, and their keys built by `PackedStringKey::build`.
 struct Data
 {
     ColumnPtr column;
@@ -230,7 +230,7 @@ Data makeData(const Input & input)
     for (size_t row = 0; row < column->size(); ++row)
     {
         const auto value = column->getDataAt(row);
-        expected[row] = PackedStringJoinKey::build(value.data(), value.size());
+        expected[row] = PackedStringKey::build(value.data(), value.size());
     }
     return {std::move(column), std::move(expected)};
 }
@@ -244,12 +244,12 @@ void buildRange(benchmark::State & state, const Data & data)
 {
     const auto & column = assert_cast<const ColumnString &>(*data.column);
     std::vector<UInt128> keys(column.size());
-    PackedStringJoinKey::buildRange(charsOf(column), column.getOffsets().data(), 0, column.size(), keys.data(), no_skip.data());
+    PackedStringKey::buildRange(charsOf(column), column.getOffsets().data(), 0, column.size(), keys.data(), no_skip.data());
     if (keys != data.expected)
         state.SkipWithError("buildRange differs from build");
     for (auto _ [[maybe_unused]] : state)
     {
-        PackedStringJoinKey::buildRange(charsOf(column), column.getOffsets().data(), 0, column.size(), keys.data(), no_skip.data());
+        PackedStringKey::buildRange(charsOf(column), column.getOffsets().data(), 0, column.size(), keys.data(), no_skip.data());
         benchmark::DoNotOptimize(keys.data());
         benchmark::ClobberMemory();
     }
@@ -264,7 +264,7 @@ void buildRange256(benchmark::State & state, const Data & data)
     for (size_t begin = join_loop_first_row; begin < column.size(); begin += join_loop_rows)
     {
         const size_t end = std::min(column.size(), begin + join_loop_rows);
-        PackedStringJoinKey::buildRange(charsOf(column), offsets, begin, end, keys.data(), no_skip.data());
+        PackedStringKey::buildRange(charsOf(column), offsets, begin, end, keys.data(), no_skip.data());
         if (!std::equal(keys.data(), keys.data() + (end - begin), data.expected.data() + begin))
         {
             state.SkipWithError("buildRange of 256 rows differs from build");
@@ -275,7 +275,7 @@ void buildRange256(benchmark::State & state, const Data & data)
     {
         for (size_t begin = join_loop_first_row; begin < column.size(); begin += join_loop_rows)
         {
-            PackedStringJoinKey::buildRange(
+            PackedStringKey::buildRange(
                 charsOf(column), offsets, begin, std::min(column.size(), begin + join_loop_rows), keys.data(), no_skip.data());
             benchmark::DoNotOptimize(keys.data());
         }
@@ -301,7 +301,7 @@ void buildRangeSmall(benchmark::State & state, const Data & data)
     size_t begin = 0;
     for (const size_t end : ends)
     {
-        PackedStringJoinKey::buildRange(charsOf(column), offsets, begin, end, keys.data(), no_skip.data());
+        PackedStringKey::buildRange(charsOf(column), offsets, begin, end, keys.data(), no_skip.data());
         if (!std::equal(keys.data(), keys.data() + (end - begin), data.expected.data() + begin))
         {
             state.SkipWithError("buildRange of a small range differs from build");
@@ -314,7 +314,7 @@ void buildRangeSmall(benchmark::State & state, const Data & data)
         begin = 0;
         for (const size_t end : ends)
         {
-            PackedStringJoinKey::buildRange(charsOf(column), offsets, begin, end, keys.data(), no_skip.data());
+            PackedStringKey::buildRange(charsOf(column), offsets, begin, end, keys.data(), no_skip.data());
             benchmark::DoNotOptimize(keys.data());
             begin = end;
         }
@@ -332,7 +332,7 @@ void buildPerRow(benchmark::State & state, const Data & data)
         for (size_t row = 0; row < column.size(); ++row)
         {
             const auto value = column.getDataAt(row);
-            keys[row] = PackedStringJoinKey::build(value.data(), value.size());
+            keys[row] = PackedStringKey::build(value.data(), value.size());
         }
         benchmark::DoNotOptimize(keys.data());
         benchmark::ClobberMemory();
@@ -369,7 +369,7 @@ NO_INLINE void hashLongRows(const char * chars, const UInt64 * offsets, size_t n
         /// `hashRows` changes the buckets.
         alignas(16) uint8_t buckets[chunk_rows + 32];
         std::copy(chunk.buckets, chunk.buckets + chunk.num_long, buckets);
-        SipHashStrings::hashRows<PackedStringJoinKey::hashed_flag>(
+        SipHashStrings::hashRows<PackedStringKey::hashed_flag>(
             chars, offsets + chunk_begin - 1, chunk.rows, buckets, chunk.num_long, keys + chunk_begin);
     }
 }
@@ -427,7 +427,7 @@ void hashPerRow(benchmark::State & state, const Data & data)
         for (const size_t row : long_rows.rows)
         {
             const auto value = column.getDataAt(row);
-            keys[row] = PackedStringJoinKey::build(value.data(), value.size());
+            keys[row] = PackedStringKey::build(value.data(), value.size());
         }
         benchmark::DoNotOptimize(keys.data());
         benchmark::ClobberMemory();

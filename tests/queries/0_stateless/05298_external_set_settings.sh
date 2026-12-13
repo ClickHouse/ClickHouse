@@ -18,7 +18,7 @@ YAML
 
 # With exact memory tracking, a threshold of 1 byte spills every set before its first chunk and writes each
 # chunk as a run. Failing queries do not stop the others, and the report tells how each one ended.
-${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --config-file "${LOCAL_DIR}/query-log.yaml" --log_queries 1 --max_untracked_memory 0 \
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --enable_adaptive_set 0 --config-file "${LOCAL_DIR}/query-log.yaml" --log_queries 1 --max_untracked_memory 0 \
     --ignore-error --multiquery 2> "${LOCAL_DIR}/errors.log" <<'SQL'
 -- A set on disk counts its temporary files and bytes and appears in `spilled_to_disk`; without a threshold,
 -- nothing is written.

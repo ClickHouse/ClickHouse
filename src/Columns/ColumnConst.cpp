@@ -73,6 +73,13 @@ ColumnPtr ColumnConst::convertToFullColumn() const
     return data->replicate(Offsets(1, s));
 }
 
+ColumnPtr ColumnConst::getValuesWithoutPositions() const
+{
+    if (empty())
+        return data->cloneEmpty();
+    return data->getValuesWithoutPositions();
+}
+
 ColumnPtr ColumnConst::convertToFullColumnIfLowCardinality() const
 {
     return ColumnConst::create(data->convertToFullColumnIfLowCardinality(), s);

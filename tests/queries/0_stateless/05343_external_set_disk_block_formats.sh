@@ -44,7 +44,7 @@ SETTINGS log_comment = 'strings';"
 # Hashes do not pack, and neither do the disk keys of strings, whose low 96 bits are hashes. A set of dense
 # numbers and hashes takes blocks of both kinds. The 1024 hashes of a set fill exactly two blocks, so the
 # last key completes the last block. Each query also counts the keys that it finds.
-${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --config-file "${LOCAL_DIR}/query-log.yaml" \
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --enable_adaptive_set 0 --config-file "${LOCAL_DIR}/query-log.yaml" \
     --max_bytes_before_external_set 1 --max_threads 1 --max_block_size 1000000 <<SQL
 ${DENSE}
 ${DENSE_32_BIT}
@@ -64,6 +64,6 @@ SQL
 # The blocks must not depend on how the merge splits the keys into batches. These sets are written again in
 # batches of 1000 keys, so that their blocks of each kind, and the switches between the kinds, span batches.
 # They take the same blocks. Each set logs a trace line with its number of blocks when it is written.
-${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/batches" --max_bytes_before_external_set 1 --max_threads 1 --max_block_size 1000 \
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/batches" --enable_adaptive_set 0 --max_bytes_before_external_set 1 --max_threads 1 --max_block_size 1000 \
     --send_logs_level trace <<< "${DENSE} ${HASHES} ${HASHES_FILLING_BLOCKS} ${DENSE_AND_HASHES}" 2>&1 >/dev/null \
     | grep -o -E 'Created set on disk with [0-9]+ keys of [0-9]+ bytes, [0-9]+ blocks'

@@ -208,6 +208,18 @@ public:
         return std::move(mutable_column);
     }
 
+    /// Returns the values that the rows hold, as a full column, for a consumer that needs each value and no row
+    /// positions, such as a set or a count of distinct values. A value may repeat, but the result holds no value
+    /// that no row holds. A wrapper gives fewer rows than it has:
+    /// - `ColumnConst`: its value, or none when it has no rows;
+    /// - `ColumnSparse`: its non-default values, and the default value when a row holds it;
+    /// - `ColumnReplicated`: the rows of its nested column that its indexes reference;
+    /// - `ColumnLowCardinality`: the values of its dictionary that its rows use, because a shared dictionary can
+    ///   be much larger than the column; they are `Nullable` for `LowCardinality(Nullable)`.
+    /// Any other column gives itself, materialized: a compound column keeps the rows of its subcolumns aligned.
+    /// For example, a `ColumnSparse` of 65,536 rows with 100 non-default values gives at most 101 values.
+    [[nodiscard]] virtual Ptr getValuesWithoutPositions() const { return convertToFullIfWrapped(); }
+
     /// Creates empty column with the same type.
     [[nodiscard]] virtual MutablePtr cloneEmpty() const { return cloneResized(0); }
 

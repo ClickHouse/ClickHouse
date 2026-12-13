@@ -17,7 +17,7 @@ memory_case()
     local query="$2"
     shift 2
     local out
-    if out=$(${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --max_threads 1 --max_untracked_memory 0 "$@" \
+    if out=$(${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --enable_adaptive_set 0 --max_threads 1 --max_untracked_memory 0 "$@" \
         --send_logs_level trace --multiquery 2> "${LOCAL_DIR}/${name}.log" <<SQL
 ${query};
 SELECT sum(value) FROM system.events WHERE event = 'SetsSpilledToDisk';

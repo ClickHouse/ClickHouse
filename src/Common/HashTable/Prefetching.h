@@ -55,13 +55,42 @@ private:
 };
 
 /// On aarch64 the address is kept in a register: otherwise clang folds a part of the index scaling into the prefetch
-/// (`prfm pldl1keep, [x9, x8, lsl #3]`), and on Neoverse V1 that form is slower than no prefetch at all.
+/// (`prfm pldl1keep, [x9, x8, lsl #3]`), and on Neoverse V1 that form is slower than no prefetch at all. With
+/// `for_write`, the line is prefetched for a store.
+template <bool for_write = false>
 ALWAYS_INLINE inline void prefetchAddress(const void * address)
 {
 #if defined(__aarch64__)
     __asm__("" : "+r"(address));
 #endif
-    __builtin_prefetch(address);
+    __builtin_prefetch(address, for_write);
+}
+
+/// Calls `visit(i, slot_of(i))` for every `i` in [0, count), where a slot is what the visit of `i` needs to find its
+/// cell, such as a hash or a home cell. While `i` is visited, the slot of `i + distance` is computed and given to
+/// `prefetch`, so the cache misses of `distance` visits overlap. Each slot is computed once and waits in a ring until
+/// its visit. The last `distance` visits prefetch nothing, so they have a loop of their own.
+template <size_t distance, typename SlotOf, typename Prefetch, typename Visit>
+ALWAYS_INLINE inline void forEachWithPrefetch(size_t count, SlotOf && slot_of, Prefetch && prefetch, Visit && visit)
+{
+    size_t slots[distance];
+    for (size_t i = 0; i < std::min(distance, count); ++i)
+    {
+        slots[i] = slot_of(i);
+        prefetch(slots[i]);
+    }
+
+    size_t i = 0;
+    for (; i + distance < count; ++i)
+    {
+        size_t & next = slots[i % distance];
+        const size_t slot = next;
+        next = slot_of(i + distance);
+        prefetch(next);
+        visit(i, slot);
+    }
+    for (; i < count; ++i)
+        visit(i, slots[i % distance]);
 }
 
 /// `min_bytes_for_prefetch` marks where a hash table whose cells carry an aggregate-state pointer

@@ -7,6 +7,7 @@
 -- separate, which is 7 such frames. With a threshold of 1 byte, each set spills before its first chunk, and
 -- a cache of 128 MiB keeps every block that the lookups read.
 SET max_threads = 1;
+SET enable_adaptive_set = 0;
 SET max_block_size = 65536;
 SET max_bytes_before_external_set = 1;
 SET max_bytes_for_external_set_cache = 134217728;

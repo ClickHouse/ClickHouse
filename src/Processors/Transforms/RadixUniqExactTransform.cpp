@@ -1,10 +1,7 @@
 #include <Processors/Transforms/RadixUniqExactTransform.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/CompressTable.h>
@@ -2061,21 +2058,9 @@ void RadixUniqExactRouteTransform::work()
     if (rows_before_aggregation)
         rows_before_aggregation->add(current_chunk.getNumRows());
 
-    ColumnPtr column = current_chunk.getColumns()[key_position];
-    /// A constant is routed once. An empty chunk of it routes nothing, so that the rows stay at zero.
-    if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
-        column = column_const->empty() ? column_const->getDataColumnPtr()->cloneEmpty() : column_const->getDataColumnPtr();
-    /// Only the values of a sparse column are routed: the default value is at position 0, followed by the other ones.
-    if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
-    {
-        const auto & values = column_sparse->getValuesPtr();
-        column = column_sparse->getNumberOfDefaultRows() ? values : values->cut(1, values->size() - 1);
-    }
-    column = column->convertToFullIfWrapped();
-    /// Only the distinct values of the dictionary that the rows use are routed: a shared dictionary can be much larger
-    /// than the chunk. They are `Nullable` for `LowCardinality(Nullable)`.
-    if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
-        column = column_low_cardinality->getMinimalDictionary(0, column_low_cardinality->size());
+    /// Only the values of the rows are routed, without their positions: a constant once, nothing for an empty chunk of
+    /// it, so that the rows stay at zero.
+    const ColumnPtr column = current_chunk.getColumns()[key_position]->getValuesWithoutPositions();
     {
         RADIX_UNIQ_EXACT_TRACK_MEMORY(state);
         if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
