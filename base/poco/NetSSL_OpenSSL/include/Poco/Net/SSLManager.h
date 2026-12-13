@@ -149,8 +149,10 @@ namespace Net
     ///      disabled. Valid protocol names are sslv2, sslv3, tlsv1, tlsv1_1, tlsv1_2, tlsv1_3.
     ///    - dhParamsFile (string): Specifies a file containing Diffie-Hellman parameters.
     ///      If not specified or empty, the default parameters are used.
-    ///    - ecdhCurve (string): Specifies the name of the curve to use for ECDH, based
-    ///      on the curve names specified in RFC 4492. Defaults to "prime256v1".
+    ///    - ecdhCurve (string): Specifies the TLS key exchange groups, as one name or a
+    ///      colon-separated list in preference order (for example
+    ///      "X25519MLKEM768:X25519:prime256v1"). If not specified or empty, OpenSSL's
+    ///      default groups are used, which include hybrid post-quantum ones since 3.5.
     {
     public:
         typedef Poco::SharedPtr<PrivateKeyPassphraseHandler> PrivateKeyPassphraseHandlerPtr;

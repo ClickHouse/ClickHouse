@@ -874,30 +874,17 @@ void Context::initDH(const std::string& dhParamsFile)
 
 void Context::initECDH(const std::string& curve)
 {
-#ifndef OPENSSL_NO_ECDH
-	int nid = 0;
-	if (!curve.empty())
-	{
-		nid = OBJ_sn2nid(curve.c_str());
-	}
-	else
-	{
-		nid = OBJ_sn2nid("prime256v1");
-	}
-	if (nid == 0)
-	{
-		throw SSLContextException("Unknown ECDH curve name", curve);
-	}
+	/// Without a configured curve, keep OpenSSL's default group list. Since
+	/// OpenSSL 3.5 it starts with the hybrid post-quantum X25519MLKEM768, then
+	/// X25519 and the NIST curves. SSL_CTX_set_tmp_ecdh with a single curve
+	/// would replace that list with prime256v1 alone.
+	if (curve.empty())
+		return;
 
-	EC_KEY* ecdh = EC_KEY_new_by_curve_name(nid);
-	if (!ecdh)
-	{
-		throw SSLContextException("Cannot create ECDH curve");
-	}
-	SSL_CTX_set_tmp_ecdh(_pSSLContext, ecdh);
-	SSL_CTX_set_options(_pSSLContext, SSL_OP_SINGLE_ECDH_USE);
-	EC_KEY_free(ecdh);
-#endif
+	/// One group or a colon-separated list in preference order, such as
+	/// "prime256v1" or "X25519MLKEM768:X25519:prime256v1".
+	if (SSL_CTX_set1_groups_list(_pSSLContext, curve.c_str()) != 1)
+		throw SSLContextException("Unknown ECDH curve name", curve);
 }
 
 

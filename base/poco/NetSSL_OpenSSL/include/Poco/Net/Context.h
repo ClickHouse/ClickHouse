@@ -165,9 +165,10 @@ namespace Net
             /// If empty, the default parameters are used.
 
             std::string ecdhCurve;
-            /// Specifies the name of the curve to use for ECDH, based
-            /// on the curve names specified in RFC 4492.
-            /// Defaults to "prime256v1".
+            /// Specifies the TLS key exchange groups, as one name or a
+            /// colon-separated list in preference order (for example
+            /// "X25519MLKEM768:X25519:prime256v1").
+            /// If empty, OpenSSL's default groups are used.
         };
 
         Context(Usage usage, const Params & params);
