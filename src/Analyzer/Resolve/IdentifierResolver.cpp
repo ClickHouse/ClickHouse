@@ -1468,6 +1468,9 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                 /// The subquery, union or table function without an alias that `column_source` is or wraps, as
                 /// `getUnaliasedSubqueryOrTableFunctionTableExpression` finds it; nothing for the merged key of a `USING`.
                 QueryTreeNodePtr unaliased_source = nullptr;
+                /// The name of the column (or subcolumn) of `column_source` that the reading binds the identifier to,
+                /// as the lookup resolves it: the identifier without the parts that address the table expression.
+                String column_name = {};
             };
 
             const auto compare_options = IQueryTreeNode::CompareOptions{.compare_aliases = false};
@@ -1670,15 +1673,20 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                     }
 
                     const bool left_wins_by_keys = sides_are_equated_inner_join_keys(*join_node, left, right);
+                    /** As in `tryResolveIdentifierFromJoin`, the identifier reads the merged key of a `USING` only when
+                      * both sides resolve it to columns of the same name, and that name is a key. The name is the one the
+                      * identifier resolves to, not its first part: `default.t` names the column `t` of a table expression
+                      * addressed by `default`, not the key `default`.
+                      */
                     bool binds_using_column = false;
-                    if (join_node->isUsingJoinExpression())
+                    if (join_node->isUsingJoinExpression() && !left.column_name.empty() && left.column_name == right.column_name)
                     {
                         if (const auto * using_list = join_node->getJoinExpression()->as<ListNode>())
                         {
                             for (const auto & using_node : using_list->getNodes())
                             {
                                 const auto * using_column = using_node->as<ColumnNode>();
-                                if (using_column && using_column->getColumnName() == identifier.front())
+                                if (using_column && using_column->getColumnName() == left.column_name)
                                     binds_using_column = true;
                             }
                         }
@@ -1724,12 +1732,13 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                             type = type->tryGetSubcolumnType(rest.getFullName());
 
                         const IQueryTreeNode * source = rest.empty() ? node.get() : nullptr;
+                        String column_name = rest.empty() ? alias_or_name : alias_or_name + "." + String(rest.getFullName());
                         switch (outerReadingOfType(type, identifier_lookup))
                         {
                             case OuterReading::READABLE:
-                                return {JoinTreeReading::READABLE, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope)};
+                                return {JoinTreeReading::READABLE, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope), std::move(column_name)};
                             case OuterReading::BLOCKS:
-                                return {JoinTreeReading::BLOCKS, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope)};
+                                return {JoinTreeReading::BLOCKS, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope), std::move(column_name)};
                             case OuterReading::ABSENT:
                                 break;
                         }
@@ -1801,11 +1810,18 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                     return tableExpressionDataReadingOfIdentifier(outer_table_expression_data, rest, identifier_lookup, outer_scope->context);
                 };
 
+                /// The number of leading parts stripped by the reading that binds the identifier.
+                size_t stripped_parts = 0;
+
                 auto reading_without_table_qualifier = [&]
                 {
                     OuterReading result = OuterReading::ABSENT;
                     for (size_t i = 0; i < table_qualifier_part_counts.size() && result == OuterReading::ABSENT; ++i)
+                    {
                         result = reading_without_qualifier(table_qualifier_part_counts[i]);
+                        if (result != OuterReading::ABSENT)
+                            stripped_parts = table_qualifier_part_counts[i];
+                    }
                     return result;
                 };
 
@@ -1826,14 +1842,22 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                     reading = reading_without_table_qualifier();
 
                 if (reading == OuterReading::ABSENT && database_qualifier_part_count)
+                {
                     reading = reading_without_qualifier(database_qualifier_part_count);
+                    if (reading != OuterReading::ABSENT)
+                        stripped_parts = database_qualifier_part_count;
+                }
+
+                IdentifierView column_identifier(identifier);
+                column_identifier.popFirst(stripped_parts);
+                String column_name(column_identifier.getFullName());
 
                 switch (reading)
                 {
                     case OuterReading::READABLE:
-                        return {JoinTreeReading::READABLE, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope)};
+                        return {JoinTreeReading::READABLE, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope), std::move(column_name)};
                     case OuterReading::BLOCKS:
-                        return {JoinTreeReading::BLOCKS, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope)};
+                        return {JoinTreeReading::BLOCKS, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope), std::move(column_name)};
                     case OuterReading::ABSENT:
                         return {};
                 }
