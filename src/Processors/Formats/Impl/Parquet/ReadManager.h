@@ -175,6 +175,8 @@ private:
     void scheduleTask(Task task, bool is_first_in_group, MemoryUsageDiff & diff, VectorWithMemoryTracking<Task> & out_tasks);
     /// The estimated memory of the output of the primitive column `column_idx` in the row subgroup.
     MemoryUsageToken reserveOutputColumnMemory(size_t column_idx, const RowGroup & row_group, const RowSubgroup & row_subgroup, MemoryUsageDiff & diff);
+    /// Charges an estimate of memory to the stage of `diff`, bounded by `Reader::memoryEstimateLimit`.
+    MemoryUsageToken reserveEstimatedMemory(double estimate, MemoryUsageDiff & diff) const;
     void runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff);
     /// A live reservation handle on the memory the dictionary-filter pruning path may still use: the
     /// reader's memory high watermark minus what the `Dictionary` stage already holds (the decoded

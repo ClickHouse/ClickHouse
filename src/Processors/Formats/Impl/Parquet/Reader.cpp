@@ -5271,6 +5271,16 @@ bool Reader::copiesOutputColumnFromColumnsCache(const RowGroup & row_group, cons
     return !is_whole_chunk;
 }
 
+double Reader::estimateCachedColumnMemoryBytes(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const
+{
+    const size_t chunk = row_subgroup.start_row_idx / COLUMNS_CACHE_CHUNK_ROWS;
+    const ColumnPtr & cached_column = row_group.cached_columns.at(idx_in_output_block).at(chunk);
+    if (cached_column->empty())
+        return 0;
+    return static_cast<double>(cached_column->byteSize()) * static_cast<double>(row_subgroup.filter.rows_pass)
+        / static_cast<double>(cached_column->size());
+}
+
 Chunk Reader::formChunk(const RowGroup & row_group, RowSubgroup & row_subgroup)
 {
     Columns output(sample_block->columns());

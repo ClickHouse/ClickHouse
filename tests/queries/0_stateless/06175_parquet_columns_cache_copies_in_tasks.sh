@@ -9,6 +9,10 @@
 # a block are copied out of the chunk. The copies are made by tasks of the parsing threads, one per column and
 # block, like the decoding of the columns read from the file. They used to be made on delivery, by the one
 # thread that reads from the format, and a block had a single task that did nothing.
+#
+# The tasks make the copies ahead of the delivery, as many as the memory of the reader allows. The memory of a
+# copy is counted by the size of the rows in the cached chunk, because the metadata of the file can tell far
+# too little, see the second part.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -45,5 +49,28 @@ $CLICKHOUSE_CLIENT -q "
     SELECT ProfileEvents['ColumnsCacheHits'] > 0, ProfileEvents['ColumnsCacheMisses'], ProfileEvents['ParquetDecodingTasks'] >= 3 * ${blocks}
     FROM system.query_log
     WHERE log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_second' AND type = 'QueryFinish' AND current_database = currentDatabase()"
+
+# 65536 dictionary-encoded strings of 512 bytes (32 MiB decoded) in one row group, without `size_statistics`:
+# written by PyArrow, and then `size_statistics` were removed from the footer, because the current versions of
+# PyArrow always write them. The length of such strings is guessed as 20 bytes until the dictionary is read, and
+# the dictionary of a column served from the cache is not read. The consumer is slow, so the copies wait for
+# it, and the copies of the whole chunk do not fit the memory limit of the query: counted by the guess, all of
+# them were made at once.
+cp "${CUR_DIR}/data_parquet/dictionary_medium_strings_without_size_statistics.parquet" "${FILE_PATH}"
+touch -d '1 minute ago' "${FILE_PATH}"
+$CLICKHOUSE_CLIENT -q "SELECT rg.columns.have_size_statistics FROM file('${FILE}', ParquetMetadata) ARRAY JOIN row_groups AS rg"
+$CLICKHOUSE_CLIENT -q "SYSTEM DROP COLUMNS CACHE"
+$CLICKHOUSE_CLIENT -q "
+    SELECT count(), sum(length(s)) FROM file('${FILE}', Parquet, 's String')
+    SETTINGS use_columns_cache = 1, max_threads = 1, max_memory_usage = '1Gi'"
+$CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_slow" -q "
+    SELECT count(), sum(length(s)), sum(ignore(sleep(0.02))) FROM file('${FILE}', Parquet, 's String')
+    SETTINGS use_columns_cache = 1, max_threads = 1, input_format_parquet_max_block_size = 1000,
+        input_format_parquet_memory_high_watermark = '4Mi', max_memory_usage = '12Mi'"
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT ProfileEvents['ColumnsCacheHits'] > 0, ProfileEvents['ColumnsCacheMisses']
+    FROM system.query_log
+    WHERE log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_slow' AND type = 'QueryFinish' AND current_database = currentDatabase()"
 
 rm -f "${FILE_PATH}"
