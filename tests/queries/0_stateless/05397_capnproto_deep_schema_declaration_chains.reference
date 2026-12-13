@@ -7,11 +7,11 @@ nested_suffix_chains
 alias_chain
 1
 const_chain
-1
+data	Int32					
 struct_chain_with_defaults
-1
+data	Int32					
 enum_annotation_chain
-1
+data	Int32					
 data	Int32					
 s	Tuple(\n    f Tuple(\n        f Tuple(\n            x Int32)))					
 e	Enum8(\'v\' = 0)					
