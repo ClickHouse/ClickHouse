@@ -242,6 +242,16 @@ ALTER TABLE tal12 MODIFY COLUMN tenant String; -- { serverError ALTER_OF_COLUMN_
 ALTER TABLE tal12 DROP COLUMN misc;
 SELECT 'loop policy after drop', arraySort(groupArray(id)) FROM al12 SETTINGS enable_parallel_replicas = 0;
 
+-- the else branch of viewIfPermitted too
+CREATE TABLE tal15 (id UInt32, tenant UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tal15 VALUES (1, 1), (2, 2);
+CREATE TABLE other15 (id UInt32, tenant UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO other15 VALUES (1, 1), (2, 2);
+CREATE TABLE al15 ENGINE = Alias(tal15);
+CREATE ROW POLICY pal15 ON $DB.al15 FOR SELECT USING id IN (SELECT id FROM viewIfPermitted(SELECT * FROM $DB.other15 ELSE loop('$DB', 'tal15')) WHERE tenant = 1 LIMIT 1) TO CURRENT_USER;
+ALTER TABLE tal15 DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT 'viewIfPermitted policy after a refused drop', arraySort(groupArray(id)) FROM al15 SETTINGS enable_parallel_replicas = 0;
+
 -- a SQL function can read the target in a subquery inside a subquery over another table
 CREATE TABLE tal9 (id UInt32, tenant UInt32, misc UInt32) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tal9 VALUES (1, 1, 0), (2, 2, 0);
@@ -371,7 +381,7 @@ DROP ROW POLICY
     ptt ON $DB.tt, ptl ON $DB.tl, ptl2 ON $DB.tl2, ptr ON $DB.tr, pd ON $DB.td, ps ON $DB.ts,
     psame ON $DB.tsame, ptal ON $DB.tal, pal ON $DB.al, pal2 ON $DB.al2, pal3 ON $DB.al3, pal4 ON $DB.al4,
     pal5 ON $DB.al5, pal6 ON $DB.al6, pal7 ON $DB.al7, pal8 ON $DB.al8, pal9 ON $DB.al9, pal10 ON $DB.al10,
-    pal11 ON $DB.al11, pal12 ON $DB.al12, pal13 ON $DB.al13, pal14 ON $DB.al14, pcap ON $DB.tcap, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
+    pal11 ON $DB.al11, pal12 ON $DB.al12, pal13 ON $DB.al13, pal14 ON $DB.al14, pal15 ON $DB.al15, pcap ON $DB.tcap, pc ON $DB.tc, png ON $DB.tng, pm ON $DB.tm;
 DROP FUNCTION $UDF;
 DROP FUNCTION ${UDF}_max;
 DROP FUNCTION ${UDF}_union;
