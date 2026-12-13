@@ -140,11 +140,12 @@ void HTTPDictionarySource::getUpdateFieldAndDate(Poco::URI & uri)
     }
 }
 
-void HTTPDictionarySource::checkCredentials() const
+void HTTPDictionarySource::checkForbiddenHeaders() const
 {
     /// Per request: a loaded source is kept and cloned across updates, and <http_forbid_headers> can change meanwhile.
     if (configuration.created_from_ddl)
     {
+        context->getHTTPHeaderFilter().checkHeaders(configuration.header_entries);
         Poco::Net::HTTPBasicCredentials credentials;
         credentials.setUsername(configuration.user);
         context->getHTTPHeaderFilter().checkBasicCredentials(credentials);
@@ -154,7 +155,7 @@ void HTTPDictionarySource::checkCredentials() const
 BlockIO HTTPDictionarySource::loadAll()
 {
     LOG_TRACE(log, "loadAll {}", toString());
-    checkCredentials();
+    checkForbiddenHeaders();
 
     Poco::URI uri(configuration.url);
 
@@ -174,7 +175,7 @@ BlockIO HTTPDictionarySource::loadAll()
 
 BlockIO HTTPDictionarySource::loadUpdatedAll()
 {
-    checkCredentials();
+    checkForbiddenHeaders();
     Poco::URI uri(configuration.url);
     getUpdateFieldAndDate(uri);
     String masked_uri = uri.toString();
@@ -199,7 +200,7 @@ BlockIO HTTPDictionarySource::loadUpdatedAll()
 BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & ids)
 {
     LOG_TRACE(log, "loadIds {} size = {}", toString(), ids.size());
-    checkCredentials();
+    checkForbiddenHeaders();
 
     auto block = blockForIds(dict_struct, ids);
 
@@ -231,7 +232,7 @@ BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & i
 BlockIO HTTPDictionarySource::loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows)
 {
     LOG_TRACE(log, "loadKeys {} size = {}", toString(), requested_rows.size());
-    checkCredentials();
+    checkForbiddenHeaders();
 
     auto block = blockForKeys(dict_struct, key_columns, requested_rows);
 

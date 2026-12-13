@@ -1272,6 +1272,40 @@ def test_loaded_http_dictionary_credentials_with_forbidden_authorization():
         node1.query(f"DROP DICTIONARY IF EXISTS {name}")
 
 
+def test_loaded_http_dictionary_headers_with_forbidden_authorization():
+    # The headers of a loaded dictionary are checked per request too.
+    name = "http_headers_loaded"
+    node1.query(
+        f"CREATE DICTIONARY {name} (id UInt64, name String) PRIMARY KEY id "
+        "SOURCE(HTTP(url 'http://resolver:8087/data/dictionary/data.tsv' format 'TabSeparated' "
+        "headers(header(name 'Authorization' value 'Bearer dict_secret_token')))) "
+        "LIFETIME(MIN 1 MAX 1) LAYOUT(FLAT())"
+    )
+    refused = f"last_exception LIKE '%Authorization%is forbidden%' FROM system.dictionaries WHERE name = '{name}'"
+    try:
+        reset_index_page_server_stats()
+        assert node1.query(f"SELECT dictGet('{name}', 'name', toUInt64(1))") == "one\n"
+        assert authorization_requests() > 0
+
+        with forbidden_authorization():
+            assert_eq_with_retry(node1, f"SELECT {refused}", "1", retry_count=60, sleep_time=0.5)
+            # The next update is refused as well, before it sends a request.
+            reset_index_page_server_stats()
+            start = node1.query(
+                f"SELECT toUnixTimestamp(loading_start_time) FROM system.dictionaries WHERE name = '{name}'"
+            ).strip()
+            assert_eq_with_retry(
+                node1,
+                f"SELECT toUnixTimestamp(loading_start_time) > {start} AND status = 'LOADED' AND {refused}",
+                "1",
+                retry_count=60,
+                sleep_time=0.5,
+            )
+            assert authorization_requests() == 0
+    finally:
+        node1.query(f"DROP DICTIONARY IF EXISTS {name}")
+
+
 @pytest.mark.parametrize(
     "registry_url",
     [
