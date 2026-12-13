@@ -392,7 +392,7 @@ def uses_thinlto_cache(info, cmake_cmd, release_type, official):
     """Whether this build links with the ThinLTO cache shared through S3.
 
     PR builds into master and the performance reference builds, which build master with the PR flags, share one cache per release type.
-    Official master `amd_release` builds keep a cache of their own. Official `arm_release` builds link without one: the
+    Official master and merge queue `amd_release` builds keep a cache of their own. Official `arm_release` builds link without one: the
     "Build profile diff" check (`CHECK_NAME` in build_profile_diff_job.py) needs every function of their link in the trace.
     """
     if info.is_local_run or "-DENABLE_THINLTO=1" not in cmake_cmd:
@@ -401,7 +401,13 @@ def uses_thinlto_cache(info, cmake_cmd, release_type, official):
         return False
     if release_type not in PERFORMANCE_REFERENCE_TO_RELEASE.values():
         return False
-    branch = info.base_branch if info.pr_number > 0 else info.git_branch
+    if info.pr_number > 0:
+        branch = info.base_branch
+    elif info.is_merge_queue_event:
+        # The merge queue builds `gh-readonly-queue/<base branch>/pr-<number>-<sha>`, which becomes the next master commit.
+        branch = info.git_branch.removeprefix("gh-readonly-queue/").split("/pr-")[0]
+    else:
+        branch = info.git_branch
     return branch == Settings.MAIN_BRANCH
 
 
