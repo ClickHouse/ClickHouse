@@ -1070,22 +1070,15 @@ namespace
 /// veto is applied to the engine arguments as well.
 void throwIfNestedTableFunctionDependsOnCurrentUserGrants(const ASTPtr & ast, const ContextPtr & context)
 {
-    for (const auto & child : ast->children)
+    forEachNestedTableFunction(ast, context, [](const ASTFunction & function, const ITableFunction & nested_table_function)
     {
-        if (const auto * function = child->as<ASTFunction>())
-        {
-            if (const auto nested_table_function = TableFunctionFactory::instance().tryGet(function->name, context);
-                nested_table_function && nested_table_function->dependsOnCurrentUserGrants())
-            {
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Table function '{}' cannot be used to create a table, neither directly nor nested in another table "
-                    "function or in a table engine argument",
-                    function->name);
-            }
-        }
-        throwIfNestedTableFunctionDependsOnCurrentUserGrants(child, context);
-    }
+        if (nested_table_function.dependsOnCurrentUserGrants())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Table function '{}' cannot be used to create a table, neither directly nor nested in another table "
+                "function or in a table engine argument",
+                function.name);
+    });
 }
 
 /// The veto for `CREATE TABLE ... AS f(...)` over a table function `f`. It has to run before the table function is
@@ -2876,6 +2869,12 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     // substitute possible UDFs with their definitions
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
+
+    /// The query of such a view would refuse these table functions when it runs.
+    if (create.select && create.isView() && isFreshDefinition(mode) && create.sql_security)
+        if (const auto type = create.sql_security->as<ASTSQLSecurity &>().type;
+            type == SQLSecurityType::DEFINER || type == SQLSecurityType::NONE)
+            checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(create.select->ptr(), getContext());
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);

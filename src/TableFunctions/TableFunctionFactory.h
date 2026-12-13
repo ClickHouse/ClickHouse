@@ -17,6 +17,7 @@ namespace DB
 {
 
 class Context;
+class ASTFunction;
 
 using TableFunctionCreator = std::function<TableFunctionPtr()>;
 
@@ -101,5 +102,12 @@ private:
     TableFunctions case_insensitive_table_functions;
     NameSet lowercase_names_with_argument_secrets;
 };
+
+/// Calls `visit` for every function below `ast` (not `ast` itself) that names a table function. Arguments are not parsed.
+void forEachNestedTableFunction(
+    const ASTPtr & ast, const ContextPtr & context, const std::function<void(const ASTFunction &, const ITableFunction &)> & visit);
+
+/// Throws if a table function below `ast` cannot be used in a query that runs with SQL SECURITY DEFINER or NONE.
+void checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(const ASTPtr & ast, const ContextPtr & context);
 
 }

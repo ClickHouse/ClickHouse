@@ -7,6 +7,11 @@
 # creator could read the source: a structure mismatch reported the source table's column names and
 # types to a user that cannot even `DESCRIBE` it. Creating such a table is now refused; using the
 # function directly in a query, where a user does exist, is unchanged.
+#
+# A view or a materialized view with SQL SECURITY DEFINER or NONE runs its query as the definer (or with
+# no user), not as the user who reads it. The creator's check of such a view took the `ELSE` branch, and
+# reading the view then returned the source rows under the definer's grants. The function cannot be used
+# in such a query: creating the view is refused, and so is running the query when it is reached otherwise.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -118,6 +123,90 @@ echo "--- control: a permitted user is still told about a structure mismatch ---
 out=$(${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT count() FROM viewIfPermitted(SELECT * FROM ${db}.src_05060 ELSE null('x UInt64'))" 2>&1)
 echo "$out" | grep -m1 -o "BAD_ARGUMENTS"
 echo "leaked: [$(echo "$out" | leaked)]"
+
+creator="creator_05060_${CLICKHOUSE_DATABASE}_$RANDOM"
+definer="definer_05060_${CLICKHOUSE_DATABASE}_$RANDOM"
+G="${db}.src_05060"
+E="null('secret_a UInt64')"
+MSG="cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE"
+
+# Prints the result of a query, or the reason it was refused.
+run() {
+    local out
+    if out=$(${CLICKHOUSE_CLIENT} "$@" 2>&1) && [[ "$out" != *"DB::Exception"* ]]; then
+        [ -n "$out" ] && echo "$out"
+    else
+        echo "$out" | grep -m1 -oE "ACCESS_DENIED|UNKNOWN_TABLE|${MSG}" || echo "$out"
+    fi
+}
+
+${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS $creator, $definer"
+${CLICKHOUSE_CLIENT} --query "
+CREATE USER $creator, $definer NOT IDENTIFIED;
+CREATE TABLE ${db}.own_05060 (secret_a UInt64) ENGINE = MergeTree ORDER BY secret_a;
+INSERT INTO ${db}.own_05060 VALUES (7);
+CREATE TABLE ${db}.sink_05060 (secret_a UInt64) ENGINE = MergeTree ORDER BY secret_a;
+GRANT SELECT ON ${db}.src_05060 TO $definer;
+GRANT SELECT ON ${db}.own_05060 TO $definer;
+GRANT INSERT ON ${db}.sink_05060 TO $definer;
+GRANT READ ON REMOTE, CREATE TEMPORARY TABLE ON *.* TO $definer;
+GRANT SELECT ON ${db}.v_inv_05060 TO $definer;
+GRANT CREATE VIEW ON ${db}.* TO $creator;
+GRANT SET DEFINER ON $definer TO $creator;
+GRANT SELECT ON ${db}.v_wrapped_05060 TO $creator;
+GRANT SELECT ON ${db}.v_inv_05060 TO $creator;
+GRANT SELECT ON ${db}.v_outer_05060 TO $creator;
+GRANT CREATE TABLE, INSERT ON ${db}.ctas_05060 TO $creator;
+GRANT TABLE ENGINE ON Memory TO $creator;"
+
+echo "--- a DEFINER view over a table its creator cannot read is refused ---"
+run --user "$creator" --query "CREATE VIEW ${db}.v_direct_05060 DEFINER = $definer SQL SECURITY DEFINER AS SELECT secret_a FROM $G"
+
+echo "--- so is the same view through viewIfPermitted, and nothing is left to read ---"
+run --user "$creator" --query "CREATE VIEW ${db}.v_wrapped_05060 DEFINER = $definer SQL SECURITY DEFINER AS SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E)"
+run --user "$creator" --query "SELECT count() FROM ${db}.v_wrapped_05060"
+
+echo "--- also with SQL SECURITY NONE, an explicit column list, or nested in a subquery ---"
+run --query "CREATE VIEW ${db}.v_none_05060 SQL SECURITY NONE AS SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E)"
+run --query "CREATE VIEW ${db}.v_cols_05060 (secret_a UInt64) DEFINER = $definer SQL SECURITY DEFINER AS SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E)"
+run --query "CREATE VIEW ${db}.v_nested_05060 DEFINER = $definer SQL SECURITY DEFINER AS SELECT secret_a FROM (SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E))"
+
+echo "--- also in a materialized view and in a refreshable one ---"
+run --query "CREATE MATERIALIZED VIEW ${db}.mv_bad_05060 TO ${db}.sink_05060 DEFINER = $definer SQL SECURITY DEFINER AS SELECT o.secret_a AS secret_a FROM ${db}.own_05060 AS o INNER JOIN viewIfPermitted(SELECT secret_a FROM $G ELSE $E) AS v ON o.secret_a = v.secret_a"
+run --query "CREATE MATERIALIZED VIEW ${db}.rmv_bad_05060 REFRESH EVERY 1 YEAR APPEND TO ${db}.sink_05060 EMPTY DEFINER = $definer SQL SECURITY DEFINER AS SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E)"
+
+echo "--- an SQL SECURITY INVOKER view still falls back to ELSE for each reader ---"
+run --user "$creator" --query "CREATE VIEW ${db}.v_inv_05060 SQL SECURITY INVOKER AS SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E)"
+run --user "$creator" --query "SELECT count() FROM ${db}.v_inv_05060"
+run --user "$definer" --query "SELECT count() FROM ${db}.v_inv_05060"
+
+echo "--- but not when a view with SQL SECURITY DEFINER reads it ---"
+run --user "$creator" --query "CREATE VIEW ${db}.v_outer_05060 DEFINER = $definer SQL SECURITY DEFINER AS SELECT secret_a FROM ${db}.v_inv_05060"
+run --user "$creator" --query "SELECT count() FROM ${db}.v_outer_05060"
+
+echo "--- nor once it is changed to SQL SECURITY DEFINER ---"
+run --query "ALTER TABLE ${db}.v_inv_05060 MODIFY SQL SECURITY DEFINER DEFINER = $definer"
+run --user "$creator" --query "SELECT count() FROM ${db}.v_inv_05060"
+
+echo "--- a materialized view whose query is changed to use it fails when it runs ---"
+run --query "CREATE MATERIALIZED VIEW ${db}.mv_ok_05060 TO ${db}.sink_05060 DEFINER = $definer SQL SECURITY DEFINER AS SELECT secret_a FROM ${db}.own_05060"
+run --query "ALTER TABLE ${db}.mv_ok_05060 MODIFY QUERY SELECT o.secret_a AS secret_a FROM ${db}.own_05060 AS o INNER JOIN viewIfPermitted(SELECT secret_a FROM $G ELSE $E) AS v ON o.secret_a = v.secret_a"
+run --query "INSERT INTO ${db}.own_05060 SETTINGS materialized_views_ignore_errors = 0, async_insert = 0 VALUES (1)"
+run --query "SELECT count() FROM ${db}.sink_05060"
+
+echo "--- also when it is nested in view(...) inside remote(...), which the other server resolves ---"
+run --query "ALTER TABLE ${db}.mv_ok_05060 MODIFY QUERY SELECT o.secret_a AS secret_a FROM ${db}.own_05060 AS o INNER JOIN remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', view(SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E))) AS v ON o.secret_a = v.secret_a"
+run --query "INSERT INTO ${db}.own_05060 SETTINGS materialized_views_ignore_errors = 0, async_insert = 0 VALUES (2)"
+run --query "SELECT count() FROM ${db}.sink_05060"
+
+echo "--- CREATE TABLE ... AS SELECT still falls back to ELSE, it runs as its creator ---"
+run --user "$creator" --query "CREATE TABLE ${db}.ctas_05060 ENGINE = Memory AS SELECT secret_a FROM viewIfPermitted(SELECT secret_a FROM $G ELSE $E)"
+run --query "SELECT count() FROM ${db}.ctas_05060"
+
+for t in mv_bad_05060 rmv_bad_05060 mv_ok_05060 v_outer_05060 v_direct_05060 v_wrapped_05060 v_none_05060 v_cols_05060 v_nested_05060 v_inv_05060 ctas_05060 own_05060 sink_05060; do
+    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${db}.$t"
+done
+${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS $creator, $definer"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${db}.dst1_05060"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${db}.dst2_05060"

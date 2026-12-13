@@ -24,6 +24,7 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/Access/ASTExecuteAsQuery.h>
 #include <Parsers/QueryParameterVisitor.h>
+#include <TableFunctions/TableFunctionFactory.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlerFromAST.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersFactory.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersMetadataStorage.h>
@@ -332,6 +333,9 @@ void validateHandlerQuery(ASTCreateHandlerQuery & handler, const ContextPtr & co
 
     for (ASTPtr * statement_ptr : getExecutedStatements(handler.query))
     {
+        if (runs_as_definer)
+            checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(*statement_ptr, context);
+
         ASTPtr & statement = *statement_ptr;
         const bool is_select = isSelectShapedStatement(*statement);
 

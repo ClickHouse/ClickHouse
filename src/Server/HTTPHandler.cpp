@@ -1671,6 +1671,7 @@ ContextMutablePtr HTTPHandler::makeSQLSecurityQueryContext(const ContextPtr & ca
 {
     auto query_context = Context::createCopy(server.context()->getGlobalContext());
     query_context->makeQueryContext();
+    query_context->setRunsWithOverriddenSQLSecurity(true);
     /// The client info of a normal query of this request: the query kind, the addresses, the interface.
     query_context->setClientInfo(caller_context->getClientInfo());
 

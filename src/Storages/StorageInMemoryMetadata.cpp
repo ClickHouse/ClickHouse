@@ -181,6 +181,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         new_context->setClientInfo(context->getClientInfo());
     new_context->makeQueryContext();
     new_context->setSQLSecurityOverriddenBody(true);
+    /// Only for the query of a view, not for other queries of a table with SQL security (the format schema query of `Kafka`).
+    if (select.select_query || select.inner_query)
+        new_context->setRunsWithOverriddenSQLSecurity(true);
 
     const auto & database = context->getCurrentDatabase();
     if (!database.empty() && database != new_context->getCurrentDatabase())

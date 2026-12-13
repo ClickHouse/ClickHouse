@@ -6592,6 +6592,14 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown table function {}", table_function_name);
     }
 
+    if (scope_context->runsWithOverriddenSQLSecurity())
+    {
+        table_function_ptr->checkCanBeUsedWithOverriddenSQLSecurity();
+        const auto & original_ast = table_function_node_typed.getOriginalAST();
+        checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(
+            original_ast ? original_ast : table_function_node_typed.toAST(), scope_context);
+    }
+
     QueryTreeNodes result_table_function_arguments;
 
     auto skip_analysis_arguments_indexes = table_function_ptr->skipAnalysisForArguments(table_function_node, scope_context);

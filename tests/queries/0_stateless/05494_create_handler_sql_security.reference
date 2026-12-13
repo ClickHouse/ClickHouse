@@ -197,3 +197,12 @@ OK
 (BAD_ARGUMENTS)
 (BAD_ARGUMENTS)
 1
+--- 25. viewIfPermitted cannot be used in the query of a handler with SQL SECURITY DEFINER
+(BAD_ARGUMENTS)
+OK
+OK
+(BAD_ARGUMENTS)
+OK
+1	a
+2	b
+(BAD_ARGUMENTS)

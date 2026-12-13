@@ -326,3 +326,13 @@ request -X POST -F "ext=@${CLICKHOUSE_TMP}/ext_${DB}.tsv" "${BASE}/${DB}/h24?ext
 # Refused before its data is read: the data does not match the structure.
 request -X POST -F "ext=@${CLICKHOUSE_TMP}/ext_${DB}.tsv" "${BASE}/${DB}/h24?ext_structure=v%20UInt8&param_p=a"
 request -X POST -F "param_p=a" "${BASE}/${DB}/h24"
+
+echo "--- 25. viewIfPermitted cannot be used in the query of a handler with SQL SECURITY DEFINER"
+as_user "${U_SD}" "CREATE HANDLER h25a_${DB} URL '/${DB}/h25a' DEFINER = ${U_DEF} SQL SECURITY DEFINER AS SELECT * FROM viewIfPermitted(SELECT * FROM ${DB_B}.t ELSE null('id UInt32, v String'))"
+as_default "CREATE VIEW ${DB}.v25 SQL SECURITY INVOKER AS SELECT * FROM viewIfPermitted(SELECT * FROM ${DB_B}.t ELSE null('id UInt32, v String'))"
+http_query "GRANT SELECT ON ${DB}.v25 TO ${U_SD}, ${U_DEF}"
+as_user "${U_SD}" "CREATE HANDLER h25b_${DB} URL '/${DB}/h25b' DEFINER = ${U_DEF} SQL SECURITY DEFINER AS SELECT * FROM ${DB}.v25"
+request "${BASE}/${DB}/h25b"
+as_default "CREATE HANDLER h25c_${DB} URL '/${DB}/h25c' AS SELECT * FROM viewIfPermitted(SELECT * FROM ${DB}.t ELSE null('id UInt32, v String')) ORDER BY id"
+request "${BASE}/${DB}/h25c"
+as_default "ALTER HANDLER h25c_${DB} DEFINER = ${U_DEF} SQL SECURITY DEFINER"

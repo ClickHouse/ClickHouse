@@ -60,6 +60,12 @@ TableFunctionPtr TableFunctionFactory::get(
         throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown table function {}", table_function->name);
     }
 
+    if (context->runsWithOverriddenSQLSecurity())
+    {
+        res->checkCanBeUsedWithOverriddenSQLSecurity();
+        checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(ast_function, context);
+    }
+
     res->setReplayedDefinition(is_replayed_definition);
     res->setCreatesTable(creates_table);
     res->parseArguments(ast_function, context);
@@ -175,6 +181,24 @@ TableFunctionFactory & TableFunctionFactory::instance()
 {
     static TableFunctionFactory ret;
     return ret;
+}
+
+void forEachNestedTableFunction(
+    const ASTPtr & ast, const ContextPtr & context, const std::function<void(const ASTFunction &, const ITableFunction &)> & visit)
+{
+    for (const auto & child : ast->children)
+    {
+        if (const auto * function = child->as<ASTFunction>())
+            if (const auto table_function = TableFunctionFactory::instance().tryGet(function->name, context))
+                visit(*function, *table_function);
+        forEachNestedTableFunction(child, context, visit);
+    }
+}
+
+void checkNestedTableFunctionsCanBeUsedWithOverriddenSQLSecurity(const ASTPtr & ast, const ContextPtr & context)
+{
+    forEachNestedTableFunction(
+        ast, context, [](const ASTFunction &, const ITableFunction & table_function) { table_function.checkCanBeUsedWithOverriddenSQLSecurity(); });
 }
 
 }

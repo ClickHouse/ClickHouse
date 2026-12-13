@@ -63,6 +63,15 @@ public:
     /// then decided under the connection's credentials instead of the reader's grants.
     bool dependsOnCurrentUserGrants() const override { return true; }
 
+    void checkCanBeUsedWithOverriddenSQLSecurity() const override
+    {
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Table function '{}' cannot be used in the query of a view or a handler with SQL SECURITY DEFINER or NONE, "
+            "because which query it runs would not depend on the user who reads it",
+            getName());
+    }
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const String & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
 

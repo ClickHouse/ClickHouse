@@ -91,3 +91,9 @@ ${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "
 
 echo "-- disabled again: the definitions are loaded as they were stored"
 ${CLICKHOUSE_LOCAL} "${disabled[@]}" --query "$(show d_before) $(show d_after) $(show d_none)"
+
+echo "-- enabled: the source query of a dictionary with the creator as its definer can use viewIfPermitted"
+${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "
+    CREATE DICTIONARY d_vip (k UInt64, v String) PRIMARY KEY k
+    SOURCE(CLICKHOUSE(QUERY 'SELECT * FROM viewIfPermitted(SELECT toUInt64(1) AS k, ''vip'' AS v ELSE null(''k UInt64, v String''))')) LAYOUT(DIRECT());
+    SELECT dictGet('d_vip', 'v', toUInt64(1));"
