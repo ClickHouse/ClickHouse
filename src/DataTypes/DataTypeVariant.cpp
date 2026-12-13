@@ -234,13 +234,13 @@ DataTypePtr DataTypeVariant::doCloneWithChildren(const DataTypes & new_children)
 
     /// The default constructor re-sorts the alternatives by name, which after a rename would silently
     /// permute the discriminators of an existing column. Keep the order this type already has.
-    return std::make_shared<DataTypeVariant>(new_children, FixedDiscriminatorOrder{});
+    return make_intrusive<DataTypeVariant>(new_children, FixedDiscriminatorOrder{});
 }
 
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeVariant>(DataTypes{});
+        return make_intrusive<DataTypeVariant>(DataTypes{});
 
     DataTypes nested_types;
     nested_types.reserve(arguments->children.size());
@@ -248,7 +248,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     for (const ASTPtr & child : arguments->children)
         nested_types.emplace_back(DataTypeFactory::instance().get(child));
 
-    return std::make_shared<DataTypeVariant>(nested_types);
+    return make_intrusive<DataTypeVariant>(nested_types);
 }
 
 bool isVariantExtension(const DataTypePtr & from_type, const DataTypePtr & to_type)

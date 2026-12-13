@@ -533,6 +533,21 @@ def test_concurrent_subscriptions_from_separate_tables(pulsar_cluster):
     # names with shared state. Subscribing from several tables at once must not race
     # on it (TSan builds terminate the server on such a race).
     num_tables = 8
+    suffix = uuid.uuid4().hex[:8]
+    topics = [f"concurrent_subscriptions_topic_{i}_{suffix}" for i in range(2)]
+    # The broker loads one topic at a time (docker_compose_pulsar.yml): load both before the concurrent subscriptions.
+    for topic in topics:
+        subprocess.check_call(
+            [
+                "docker",
+                "exec",
+                pulsar_cluster.pulsar_docker_id,
+                "bin/pulsar-admin",
+                "topics",
+                "create",
+                f"persistent://public/default/{topic}",
+            ]
+        )
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     tables = [f"test.pulsar_concurrent_{i}" for i in range(num_tables)]
     try:
@@ -542,7 +557,7 @@ def test_concurrent_subscriptions_from_separate_tables(pulsar_cluster):
                     instance.query,
                     pulsar_table(
                         table,
-                        f"concurrent_subscriptions_topic_{i % 2}",
+                        topics[i % 2],
                         f"concurrent_subscriptions_group_{i}",
                         extra_settings=", pulsar_num_consumers = 4",
                     ),

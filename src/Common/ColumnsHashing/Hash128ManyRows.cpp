@@ -51,12 +51,14 @@ bool isNumberColumn(const IColumn & column)
         ColumnVector<UInt64>,
         ColumnVector<UInt128>,
         ColumnVector<UInt256>,
+        ColumnVector<UInt512>,
         ColumnVector<Int8>,
         ColumnVector<Int16>,
         ColumnVector<Int32>,
         ColumnVector<Int64>,
         ColumnVector<Int128>,
         ColumnVector<Int256>,
+        ColumnVector<Int512>,
         ColumnVector<BFloat16>,
         ColumnVector<Float32>,
         ColumnVector<Float64>,
@@ -67,6 +69,7 @@ bool isNumberColumn(const IColumn & column)
         ColumnDecimal<Decimal64>,
         ColumnDecimal<Decimal128>,
         ColumnDecimal<Decimal256>,
+        ColumnDecimal<Decimal512>,
         ColumnDecimal<DateTime64>,
         ColumnDecimal<Time64>>(column);
 }

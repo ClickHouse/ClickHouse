@@ -17,9 +17,7 @@ Il existe plusieurs façons de supprimer des données dans ClickHouse, chacune p
 
 Voici un résumé des différentes façons de supprimer des données dans ClickHouse :
 
-<div id="lightweight-deletes">
-  ## Suppressions légères
-</div>
+## Suppressions légères {#lightweight-deletes}
 
 Les suppressions légères marquent immédiatement les lignes comme supprimées, ce qui permet de les filtrer automatiquement de toutes les requêtes `SELECT` ultérieures. La suppression effective de ces lignes a lieu ensuite lors des cycles naturels de fusion et entraîne donc moins d’E/S. Par conséquent, il est possible que, pendant une période indéterminée, les données ne soient pas réellement supprimées du stockage et soient seulement marquées comme supprimées. Si vous devez garantir la suppression des données, envisagez la commande de mutation ci-dessus.
 
@@ -36,9 +34,7 @@ En général, les suppressions légères sont à privilégier par rapport aux mu
 
 Pour en savoir plus sur les [suppressions légères](/fr/concepts/features/operations/delete/lightweight-delete).
 
-<div id="delete-mutations">
-  ## Mutations de suppression
-</div>
+## Mutations de suppression {#delete-mutations}
 
 Les mutations de suppression peuvent être exécutées à l’aide d’une commande `ALTER TABLE ... DELETE`, par exemple.
 
@@ -47,12 +43,12 @@ Les mutations de suppression peuvent être exécutées à l’aide d’une comma
 ALTER TABLE posts DELETE WHERE toYear(CreationDate) = 2018
 ```
 
-Celles-ci peuvent être exécutées soit de manière synchrone (par défaut si elles ne sont pas répliquées), soit de manière asynchrone (selon le paramètre [mutations&#95;sync](/fr/reference/settings/session-settings/mutations#mutations_sync)). Ces opérations sont extrêmement gourmandes en E/S, car elles réécrivent toutes les parts correspondant à l’expression `WHERE`. Ce processus n’offre aucune atomicité : les parts sont remplacées par des parts mutées dès qu’elles sont prêtes, et une requête `SELECT` qui commence à s’exécuter pendant une mutation verra à la fois les données des parts déjà mutées et celles des parts qui ne le sont pas encore. Les utilisateurs peuvent suivre l’état d’avancement via la table [system.mutations](/fr/reference/system-tables/mutations#monitoring-mutations). Ces opérations sont très intensives en E/S et doivent être utilisées avec parcimonie, car elles peuvent affecter les performances des `SELECT` sur le cluster.
+Celles-ci peuvent être exécutées soit de manière asynchrone (par défaut), soit de manière synchrone (selon le paramètre [mutations&#95;sync](/fr/reference/settings/session-settings/mutations#mutations_sync)). Ces opérations sont extrêmement gourmandes en E/S, car elles réécrivent toutes les parts correspondant à l’expression `WHERE`. Ce processus n’offre aucune atomicité : les parts sont remplacées par des parts mutées dès qu’elles sont prêtes, et une requête `SELECT` qui commence à s’exécuter pendant une mutation verra à la fois les données des parts déjà mutées et celles des parts qui ne le sont pas encore. Les utilisateurs peuvent suivre l’état d’avancement via la table [system.mutations](/fr/reference/system-tables/mutations#monitoring-mutations). Ces opérations sont très intensives en E/S et doivent être utilisées avec parcimonie, car elles peuvent affecter les performances des `SELECT` sur le cluster.
 
 Pour en savoir plus sur les [mutations de suppression](/fr/reference/statements/alter/delete).
 
 <div id="truncate-table">
-  ## Tronquer une table
+  ## Tronquer une table {#truncate-table}
 </div>
 
 Si toutes les données d&#39;une table doivent être supprimées, utilisez la commande `TRUNCATE TABLE` indiquée ci-dessous. Il s&#39;agit d&#39;une opération légère.
@@ -64,7 +60,7 @@ TRUNCATE TABLE posts
 Pour en savoir plus, consultez [TRUNCATE TABLE](/fr/reference/statements/truncate).
 
 <div id="drop-partition">
-  ## Supprimer une partition
+  ## Supprimer une partition {#drop-partition}
 </div>
 
 Si vous avez défini une clé de partitionnement personnalisée pour vos données, il est possible de supprimer efficacement les partitions. Évitez le partitionnement à forte cardinalité.
@@ -76,7 +72,7 @@ ALTER TABLE posts (DROP PARTITION '2008')
 Pour en savoir plus, consultez [DROP PARTITION](/fr/reference/statements/alter/partition).
 
 <div id="more-resources">
-  ## Ressources complémentaires
+  ## Ressources complémentaires {#more-resources}
 </div>
 
 * [Gérer les mises à jour et les suppressions dans ClickHouse](https://clickhouse.com/blog/handling-updates-and-deletes-in-clickhouse)

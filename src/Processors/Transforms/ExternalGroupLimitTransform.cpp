@@ -1,10 +1,14 @@
 #include <Processors/Transforms/ExternalGroupLimitTransform.h>
 
 #include <algorithm>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
+#include <Functions/castTypeToEither.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveDistinctKeyCounter.h>
 #include <Interpreters/Squashing.h>
 #include <Interpreters/sortBlock.h>
@@ -20,6 +24,8 @@
 #include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/PODArray.h>
+#include <Common/RadixSort.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
@@ -57,6 +63,96 @@ size_t estimateRunReadMemory(size_t max_block_bytes, size_t buffer_size)
     /// Compression blocks follow the writer's buffer size. The file reader separately uses at most
     /// `DBMS_DEFAULT_BUFFER_SIZE`, including when the configured writer buffer is smaller.
     return 4 * max_block_bytes + 2 * buffer_size + DBMS_DEFAULT_BUFFER_SIZE;
+}
+
+using IntegerColumns = TypeList<ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64, ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64>;
+
+template <typename Narrow, typename T>
+bool NO_SANITIZE_UNSIGNED_OVERFLOW trySortAsNarrowOffsets(PaddedPODArray<T> & data, T min_value, T max_value)
+{
+    using Unsigned = std::make_unsigned_t<T>;
+    const Unsigned base = static_cast<Unsigned>(min_value);
+    if (static_cast<Unsigned>(static_cast<Unsigned>(max_value) - base) > std::numeric_limits<Narrow>::max())
+        return false;
+
+    PaddedPODArray<Narrow> offsets(data.size());
+    for (size_t i = 0; i < data.size(); ++i)
+        offsets[i] = static_cast<Narrow>(static_cast<Unsigned>(data[i]) - base);
+    radixSortLSD(offsets.data(), offsets.size());
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] = static_cast<T>(static_cast<Unsigned>(base + offsets[i]));
+    return true;
+}
+
+template <typename T>
+void sortIntegers(PaddedPODArray<T> & data)
+{
+    if (data.size() > 1)
+    {
+        const auto [min_value, max_value] = std::ranges::minmax(data);
+        if constexpr (sizeof(T) > sizeof(UInt16))
+            if (trySortAsNarrowOffsets<UInt16>(data, min_value, max_value))
+                return;
+        if constexpr (sizeof(T) > sizeof(UInt32))
+            if (trySortAsNarrowOffsets<UInt32>(data, min_value, max_value))
+                return;
+    }
+    radixSortLSD(data.data(), data.size());
+}
+
+/// With the window end 1, every seen count is 1 and a seen run is ordered by its key alone (see
+/// `GroupLimitSpillLayout::getSeenRunSortDescription`), in which native integers sort as their values.
+bool sortsSeenKeysTogether(const Block & seen_run_header, UInt64 group_limit_end)
+{
+    if (group_limit_end != 1 || seen_run_header.columns() != 2)
+        return false;
+    auto keys = seen_run_header.getByPosition(0).type->createColumn();
+    return castTypeToEither(IntegerColumns{}, keys.get(), [](const auto &) { return true; });
+}
+
+Chunk sortSeenKeys(Chunks chunks, const Block & seen_run_header)
+{
+    chassert(!chunks.empty());
+    size_t rows = 0;
+    for (const auto & chunk : chunks)
+    {
+        rows += chunk.getNumRows();
+#ifndef NDEBUG
+        for (size_t row = 0; row < chunk.getNumRows(); ++row)
+            chassert(chunk.getColumns().back()->getUInt(row) == 1);
+#endif
+    }
+
+    MutableColumnPtr keys;
+    if (chunks.size() == 1)
+    {
+        keys = IColumn::mutate(std::move(chunks.front().detachColumns().front()));
+    }
+    else
+    {
+        keys = chunks.front().getColumns().front()->cloneEmpty();
+        keys->reserve(rows);
+        for (auto & chunk : chunks)
+        {
+            keys->insertRangeFrom(*chunk.getColumns().front(), 0, chunk.getNumRows());
+            chunk.clear();
+        }
+    }
+
+    const bool sorted = castTypeToEither(IntegerColumns{}, keys.get(), [&](const auto & column)
+    {
+        using Column = std::decay_t<decltype(column)>;
+        sortIntegers(assert_cast<Column &>(*keys).getData());
+        return true;
+    });
+    if (!sorted)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot sort the seen keys of type {} together", keys->getName());
+
+    Columns columns;
+    columns.reserve(2);
+    columns.push_back(std::move(keys));
+    columns.push_back(seen_run_header.getByPosition(1).type->createColumnConst(rows, Field(UInt64{1})));
+    return Chunk(std::move(columns), rows);
 }
 
 }
@@ -682,6 +778,8 @@ void ExternalGroupLimitTransform<Traits>::extractSeenRun(ExtractingSeenGroups & 
 {
     Chunks chunks;
     size_t bytes = 0;
+    const auto & seen_run_header = *spill_layout->getSeenRunHeader();
+    const bool sort_keys_together = sortsSeenKeysTogether(seen_run_header, params.group_limit_end);
 
     /// Bound working columns to one run while the extractor retains grouping state. A complete
     /// key can exceed the byte target, and sorting needs additional temporary buffers.
@@ -694,8 +792,21 @@ void ExternalGroupLimitTransform<Traits>::extractSeenRun(ExtractingSeenGroups & 
 
         auto chunk = spill_layout->prepareSeenChunk(std::move(seen));
         if (key_counter)
-            countKeys(chunk, *spill_layout->getSeenRunHeader());
-        Block block = spill_layout->getSeenRunHeader()->cloneWithColumns(chunk.detachColumns());
+            countKeys(chunk, seen_run_header);
+        if (sort_keys_together)
+        {
+            /// Shrunk to the size of the sorted copy kept below, so a run holds as many keys on both paths.
+            const auto rows = chunk.getNumRows();
+            auto columns = chunk.detachColumns();
+            auto keys = IColumn::mutate(std::move(columns.front()));
+            keys->shrinkToFit();
+            columns.front() = std::move(keys);
+            chunk.setColumns(std::move(columns), rows);
+            bytes += chunk.allocatedBytes();
+            chunks.push_back(std::move(chunk));
+            continue;
+        }
+        Block block = seen_run_header.cloneWithColumns(chunk.detachColumns());
         /// Stable sorting preserves the order of binary representatives with equal keys and counts.
         sortBlock(block, spill_layout->getSeenRunSortDescription(), /*limit=*/ 0, IColumn::PermutationSortStability::Stable);
         const auto rows = block.rows();
@@ -706,6 +817,13 @@ void ExternalGroupLimitTransform<Traits>::extractSeenRun(ExtractingSeenGroups & 
 
     if (isCancelled())
         return;
+
+    if (sort_keys_together && !chunks.empty())
+    {
+        auto sorted = sortSeenKeys(std::move(chunks), seen_run_header);
+        chunks.clear();
+        chunks.push_back(std::move(sorted));
+    }
 
     if (chunks.empty())
     {

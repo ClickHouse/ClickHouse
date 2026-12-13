@@ -45,9 +45,7 @@ For more information and documentation see https://clickhouse.com/.
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 ```
 
-By default, ClickHouse will be accessible only via the Docker network. See the **networking** section below.
-
-By default, the server instance runs as the `default` user without a password.
+By default, the server instance runs as the `default` user without a password. Without a password, the server listens only on the loopback interface inside the container, so it is accessible only from the container itself. See the **networking** section below.
 
 ### connect to it from a native client
 
@@ -76,7 +74,7 @@ docker rm some-clickhouse-server
 
 ### networking
 
-> ⚠️ Note: the predefined user `default` does not have the network access unless the password is set, see "How to create default database and user on starting" and "Managing `default` user" below
+> ⚠️ Note: unless a password is set, the server listens only on the loopback interface inside the container, and the predefined user `default` does not have the network access, see "How to create default database and user on starting", "Managing `default` user" and "Listening for connections from other hosts" below
 
 You can expose your ClickHouse running in docker by [mapping a particular port](https://docs.docker.com/config/containers/container-networking/) from inside the container using host ports:
 
@@ -96,7 +94,7 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
 
 `22.6.3.35`
 
-> ⚠️ Note: the user `default` in the example above is available only for the localhost requests
+> ⚠️ Note: no password is set in the example above, so the server listens only on the loopback interface of the host, and the user `default` is available only for the localhost requests
 
 ### Volumes
 
@@ -198,11 +196,26 @@ docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLIC
 
 With the stock configuration, if you use the `default` user without a password and leave `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` unset or set it to `0`, the user retains SQL access management and can connect only from localhost.
 
-`CLICKHOUSE_SKIP_USER_SETUP=1` skips user configuration even if you set a username, password, or access-management flag. With the stock configuration, this allows network connections as the `default` user without a password.
+A user without a password can connect only from localhost in the other cases as well: a user created with `CLICKHOUSE_USER` without `CLICKHOUSE_PASSWORD`, and the `default` user with `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` without `CLICKHOUSE_PASSWORD`.
+
+`CLICKHOUSE_SKIP_USER_SETUP=1` skips user configuration even if you set a username, password, or access-management flag. With the stock configuration, this allows network connections as the `default` user without a password, so use it only when the container is not reachable from untrusted networks, or when your own configuration protects the users.
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
+
+#### Listening for connections from other hosts
+
+The server accepts connections from other hosts only if the access is protected:
+
+- If a password is set with `CLICKHOUSE_PASSWORD` or `CLICKHOUSE_PASSWORD_FILE`, the server listens on all interfaces (`::` and `0.0.0.0`), and the user can connect from any host.
+- If no password is set, the server listens only on the loopback interface inside the container (`::1` and `127.0.0.1`), and the user (`default`, or the one from `CLICKHOUSE_USER`) can connect only from localhost. The server is available to `docker exec`, to the containers that share its network namespace (`--network=container:...`, the containers of the same Kubernetes pod), and, with `--network=host`, on the loopback interface of the host. Published ports and other containers, including the other servers of a cluster, cannot reach it.
+- If a mounted configuration file sets the password of the `default` user or removes the user, the server listens on all interfaces. If the `default` user has no password with your configuration files merged, that is, if the server would let it in with an empty password (`no_password`, an empty `password` or the hash of an empty password, also as one of several `auth_methods`: any of them lets the user in), the server listens only on the loopback interface, even if `CLICKHOUSE_PASSWORD` is set: a mounted file can define `default` again, after the user created from the environment variables. The same applies to the user from `CLICKHOUSE_USER`. A user that also needs a one-time password (`time_based_one_time_password`) is protected.
+- With `CLICKHOUSE_SKIP_USER_SETUP=1`, you manage the users yourself: the server listens on all interfaces, and it is up to you to make sure that no user can connect from other hosts without a password.
+
+The wildcard addresses are in `/etc/clickhouse-server/config.d/docker_related_config.xml`, and the entrypoint of the image enables them. A `listen_host` in your own configuration files is used as is, with or without a password. If the server is started without the setup of the entrypoint, it listens only on the loopback interface unless your configuration specifies `listen_host`. This is the case with another entrypoint (for example, a custom `command` in Kubernetes), and with a command that runs `clickhouse-server` itself instead of passing the server arguments that start with `--`.
+
+The entrypoint checks the users in the configuration that the server loads. In the images with the `-ubuntu` and `-alpine` suffixes, it does not read the server arguments: if they select another configuration file or other users files (`-- --config-file=...`, `-- --users_config=...`, `-- --user_directories...`), or if the configuration has several users files, the users cannot be checked, and the server listens only on the loopback interface. Select another configuration file with the `CLICKHOUSE_CONFIG` environment variable instead, or set `CLICKHOUSE_SKIP_USER_SETUP=1` if your configuration protects the users. Only the `default` user and the user from `CLICKHOUSE_USER` are checked, in the configuration files: other users, and users defined elsewhere (users created with SQL), are yours to protect. The entrypoint reads the configuration files as the server does, with the encrypted elements (`encrypted_by`) decrypted, but without ZooKeeper. If it cannot read the authentication of a user that it checks, for example, a password hash or an encryption key included from ZooKeeper with `from_zk`, the server listens only on the loopback interface: set `CLICKHOUSE_SKIP_USER_SETUP=1` in this case.
 
 ## How to extend this image
 
