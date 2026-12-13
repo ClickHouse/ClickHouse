@@ -764,12 +764,24 @@ bool integerFitsDateOrTimeAsIs(T value, const WhichDataType & which_type)
 /// hint, so that a typed `Date32` / `DateTime` element takes the same branches as such a scalar constant instead of
 /// being read as a raw integer: `values('a Array(Date)', [toDate32('2200-01-01')])` follows
 /// `date_time_overflow_behavior` like `CAST`. An exact caller keeps converting the elements without a hint.
+/// The composite value is not Null here, so a `Nullable` / `LowCardinality` wrapper of the source type is unwrapped:
+/// a `toNullable(tuple(...))` constant has fully known element types too.
 template <typename CompositeType>
 const CompositeType * compositeSourceHint(const IDataType * from_type_hint, bool strict, bool convert_inexact_floats)
 {
     if (strict || !convert_inexact_floats || !from_type_hint)
         return nullptr;
-    return typeid_cast<const CompositeType *>(from_type_hint);
+    const IDataType * unwrapped_hint = from_type_hint;
+    while (true)
+    {
+        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(unwrapped_hint))
+            unwrapped_hint = nullable_hint->getNestedType().get();
+        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(unwrapped_hint))
+            unwrapped_hint = low_cardinality_hint->getDictionaryType().get();
+        else
+            break;
+    }
+    return typeid_cast<const CompositeType *>(unwrapped_hint);
 }
 
 /// The hint for the elements of a composite constant whose source type is known but is not the matching composite type

@@ -196,3 +196,17 @@ CREATE TABLE t_bool_hint (a Tuple(Bool, UInt16)) ENGINE = Memory;
 INSERT INTO t_bool_hint VALUES (tuple(toUInt8(2), toUInt8(1)));
 SELECT toUInt8(a.1), a.1 = true FROM t_bool_hint;
 DROP TABLE t_bool_hint;
+
+-- A non-Null `Nullable(Tuple(...))` source has fully known element types: its integer element follows
+-- `date_time_overflow_behavior` like a plain `Tuple`, instead of becoming a default tuple.
+SET input_format_values_deduce_templates_of_expressions = 0;
+SET input_format_null_as_default = 1;
+DROP TABLE IF EXISTS t_nullable_tuple_overflow;
+CREATE TABLE t_nullable_tuple_overflow (a Tuple(Time)) ENGINE = Memory;
+SET date_time_overflow_behavior = 'saturate';
+INSERT INTO t_nullable_tuple_overflow VALUES (toNullable(tuple(toInt64(4000000))));
+INSERT INTO t_nullable_tuple_overflow VALUES (tuple(toInt64(4000000)));
+SELECT toInt32(a.1) FROM t_nullable_tuple_overflow;
+SET date_time_overflow_behavior = 'throw';
+INSERT INTO t_nullable_tuple_overflow VALUES (toNullable(tuple(toInt64(4000000)))); -- { error VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+DROP TABLE t_nullable_tuple_overflow;
