@@ -409,9 +409,9 @@ bool AggregatedDataVariants::isSingleLowCardinalityDictionary() const
         || type == Type::low_cardinality_single_dictionary_two_level;
 }
 
-bool AggregatedDataVariants::isSerialized() const
+bool AggregatedDataVariants::isSerialized(Type type_)
 {
-    switch (type)
+    switch (type_)
     {
         case Type::serialized:
         case Type::nullable_serialized:
