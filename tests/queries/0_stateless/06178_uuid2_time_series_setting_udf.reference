@@ -1,0 +1,2 @@
+CAST(tupleElement(id, 2), \'UUID2\')
+CAST(tupleElement(id, 2), \'UUID2\')

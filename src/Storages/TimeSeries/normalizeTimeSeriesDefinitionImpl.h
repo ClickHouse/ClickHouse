@@ -2,6 +2,7 @@
 
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Parsers/ASTViewTargets.h>
+#include <Parsers/IAST_fwd.h>
 #include <Storages/ColumnsDescription.h>
 #include <base/types.h>
 
@@ -53,6 +54,12 @@ struct NormalizeTimeSeriesDefinitionParams
     /// Must stay 1 (the historical `UUID`) unless the query is a primary user CREATE: an ATTACH, a restore from a backup
     /// or a replayed DDL query must keep the stored types as they are, see `normalizeTimeSeriesDefinition`.
     UInt64 uuid_type_version = 1;
+
+    /// Replaces the calls of SQL user-defined functions in an expression with their definitions. The expressions of the
+    /// settings which are stored as strings are not seen by the expansion of the whole query, so they are expanded with
+    /// this when `uuid_type_version` is materialized into them (see `materializeUUIDTypeVersionInExpressionSettings`).
+    /// May be empty.
+    std::function<void(ASTPtr &)> expand_user_defined_functions;
 };
 
 /// Normalizes a TimeSeries table definition using only the definition and `params`, without access to the database catalog.
@@ -70,6 +77,10 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
 /// replayed. Used for the SETTINGS clause of `CREATE` and for `ALTER TABLE ... MODIFY SETTING`. A setting is rewritten
 /// only if the rewrite changed something. An unparsable expression is left as is: `TimeSeriesSettings::loadFromQuery`
 /// reports it properly later.
-void materializeUUIDTypeVersionInExpressionSettings(SettingsChanges & changes, UInt64 uuid_type_version);
+/// The calls of SQL user-defined functions are expanded with `expand_user_defined_functions` (if it is not empty) when
+/// the materialization changes the expanded expression, as the expansion of the whole query does for an explicit
+/// `PARTITION BY` clause: a bare `UUID` in the body of a SQL function means `UUID2` with version 2.
+void materializeUUIDTypeVersionInExpressionSettings(
+    SettingsChanges & changes, UInt64 uuid_type_version, const std::function<void(ASTPtr &)> & expand_user_defined_functions);
 
 }

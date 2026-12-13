@@ -301,7 +301,7 @@ bool hasCommands(const CommandSegments & segments)
   * `MODIFY SAMPLE BY`, `MODIFY TTL`, `MODIFY QUERY`, added indices, constraints and projections, and in mutation
   * expressions such as `UPDATE ... = CAST(x, 'UUID')`.
   */
-void materializeUUIDTypeVersion(ASTAlterQuery & alter, UInt64 uuid_type_version)
+void materializeUUIDTypeVersion(ASTAlterQuery & alter, UInt64 uuid_type_version, const ContextPtr & context)
 {
     if (!alter.command_list)
         return;
@@ -310,11 +310,16 @@ void materializeUUIDTypeVersion(ASTAlterQuery & alter, UInt64 uuid_type_version)
 
     /// The `id_generator` and `*_partition_by` settings of `TimeSeries` hold expressions as strings, which the AST pass
     /// above does not see. No other engine has settings with these names, so the table does not need to be resolved here.
+    /// Neither does the expansion of SQL user-defined functions of the whole query, so they are expanded in them here.
+    std::function<void(ASTPtr &)> expand_user_defined_functions;
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+        expand_user_defined_functions = [&context](ASTPtr & ast) { UserDefinedSQLFunctionVisitor::visit(ast, context); };
     for (const auto & child : alter.command_list->children)
     {
         const auto * command = child->as<ASTAlterCommand>();
         if (command && command->type == ASTAlterCommand::MODIFY_SETTING && command->settings_changes)
-            materializeUUIDTypeVersionInExpressionSettings(command->settings_changes->as<ASTSetQuery &>().changes, uuid_type_version);
+            materializeUUIDTypeVersionInExpressionSettings(
+                command->settings_changes->as<ASTSetQuery &>().changes, uuid_type_version, expand_user_defined_functions);
     }
 }
 
@@ -739,7 +744,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     /// expansion above, so bare `UUID` carriers introduced by an expanded UDF body (`CAST(x, 'UUID')` and the like)
     /// are materialized as well.
     if (!getContext()->isDDLOrOnClusterInternal())
-        materializeUUIDTypeVersion(query_ptr->as<ASTAlterQuery &>(), settings[Setting::uuid_type_version]);
+        materializeUUIDTypeVersion(query_ptr->as<ASTAlterQuery &>(), settings[Setting::uuid_type_version], getContext());
 
     if (settings[Setting::use_legacy_to_time])
         normalizeLegacyToTimeInAlterMetadataDefinitions(query_ptr->as<ASTAlterQuery &>());

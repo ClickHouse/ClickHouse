@@ -3,6 +3,8 @@
 #include <Access/Common/AccessFlags.h>
 #include <Core/Settings.h>
 #include <Databases/IDatabase.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -109,7 +111,11 @@ void normalizeTimeSeriesDefinition(ASTCreateQuery & create_query, const ContextP
             && !context->isDDLOrOnClusterInternal()
             && !is_restore_from_backup;
         if (normalize_on_create)
+        {
             params.uuid_type_version = context->getSettingsRef()[Setting::uuid_type_version];
+            if (!UserDefinedSQLFunctionFactory::instance().empty())
+                params.expand_user_defined_functions = [&context](ASTPtr & ast) { UserDefinedSQLFunctionVisitor::visit(ast, context); };
+        }
     }
 
     normalizeTimeSeriesDefinitionImpl(create_query, params);

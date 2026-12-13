@@ -120,15 +120,32 @@ namespace
             if (!ParserFunction{}.parse(pos, expression_ast, expected) || !expression_ast || (pos->type != TokenType::EndOfStream))
                 continue;
 
-            if (rewrite(*expression_ast))
+            if (rewrite(expression_ast))
                 changes.setSetting(setting_name, Field(expression_ast->formatWithSecretsOneLine()));
         }
     }
 }
 
-void materializeUUIDTypeVersionInExpressionSettings(SettingsChanges & changes, UInt64 uuid_type_version)
+void materializeUUIDTypeVersionInExpressionSettings(
+    SettingsChanges & changes, UInt64 uuid_type_version, const std::function<void(ASTPtr &)> & expand_user_defined_functions)
 {
-    rewriteExpressionSettings(changes, [&](IAST & ast) { return applyUUIDTypeVersionInPlace(ast, uuid_type_version); });
+    rewriteExpressionSettings(changes, [&](ASTPtr & ast)
+    {
+        /// The expanded expression is kept only if the materialization changes it, so a setting with SQL functions
+        /// which have nothing to materialize keeps its text.
+        if (expand_user_defined_functions && uuid_type_version == 2)
+        {
+            ASTPtr expanded = ast->clone();
+            expand_user_defined_functions(expanded);
+            if (applyUUIDTypeVersionInPlace(*expanded, uuid_type_version))
+            {
+                ast = expanded;
+                return true;
+            }
+            return false;
+        }
+        return applyUUIDTypeVersionInPlace(*ast, uuid_type_version);
+    });
 }
 
 namespace
@@ -3040,7 +3057,8 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
             materializeUUIDTypeVersionInInnerTarget(create_query, kind, params.uuid_type_version);
         rewriteIdTypeSetting(create_query, [&](IAST & type_ast) { return applyUUIDTypeVersionInPlace(type_ast, params.uuid_type_version); });
         if (create_query.storage && create_query.storage->settings)
-            materializeUUIDTypeVersionInExpressionSettings(create_query.storage->settings->changes, params.uuid_type_version);
+            materializeUUIDTypeVersionInExpressionSettings(
+                create_query.storage->settings->changes, params.uuid_type_version, params.expand_user_defined_functions);
     }
 
     /// Resolve types timestamp_type, value_type, id_type.
@@ -3238,7 +3256,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         {
             rewriteIdTypeSetting(create_query, [](IAST & type_ast) { return pinHistoricalUUIDTypeName(type_ast); });
             if (create_query.storage && create_query.storage->settings)
-                rewriteExpressionSettings(create_query.storage->settings->changes, [](IAST & ast) { return pinHistoricalUUIDTypeName(ast); });
+                rewriteExpressionSettings(create_query.storage->settings->changes, [](ASTPtr & ast) { return pinHistoricalUUIDTypeName(*ast); });
         }
     }
     else if (params.is_restore_from_backup && isFreshDefinition(params.mode))
