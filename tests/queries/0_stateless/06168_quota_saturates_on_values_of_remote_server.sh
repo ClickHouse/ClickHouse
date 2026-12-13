@@ -207,9 +207,10 @@ $CLICKHOUSE_CLIENT -q "CREATE DICTIONARY dict_peer_read_rows (id UInt64, x UInt8
     LAYOUT(FLAT()) LIFETIME(0)"
 
 # $1: the case, $2: the limits of its quota.
+# The test profile limits the rows and bytes to read, which would refuse the queries of the peer before the quota does.
 create_user()
 {
-    ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U}_$1"
+    ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U}_$1 SETTINGS max_rows_to_read = 0, max_bytes_to_read = 0"
     ${CLICKHOUSE_CLIENT} -q "GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U}_$1"
     ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${U}_$1"
     ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q}_$1 FOR INTERVAL 100 year MAX $2 TO ${U}_$1"

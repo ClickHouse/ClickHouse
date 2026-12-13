@@ -27,7 +27,7 @@ struct EnabledQuota::Impl
     static QuotaValue addSaturating(std::atomic<QuotaValue> & counter, QuotaValue value)
     {
         QuotaValue old_value = counter.load();
-        QuotaValue new_value;
+        QuotaValue new_value = 0;
         do
         {
             if (common::addOverflow(old_value, value, new_value))

@@ -1115,7 +1115,7 @@ void QueryStatus::addRemoteProfileEvents(const Block & block, bool from_insert)
 static UInt64 addUpToMax(std::atomic<UInt64> & total, UInt64 value)
 {
     UInt64 old_total = total.load(std::memory_order_relaxed);
-    UInt64 added;
+    UInt64 added = 0;
     do
     {
         added = std::min(value, std::numeric_limits<UInt64>::max() - old_total);
