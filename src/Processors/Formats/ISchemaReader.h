@@ -90,7 +90,8 @@ public:
     /// schema therefore does not correspond to what is parsed. It is also false for `SQLite`, whose parser
     /// selects the expected columns by name and reads every value as text, ignoring the declared column
     /// order and types, and for `Freeform`, whose parser maps fields by name or by position depending
-    /// on whether the data names them. In these cases a caller comparing an inferred schema
+    /// on whether the data names them, and for `PCAP`, whose schema is the fixed list of all the columns
+    /// it can produce, of which the parser reads only the requested ones. In these cases a caller comparing an inferred schema
     /// against an expected one must not draw any conclusion from it.
     [[nodiscard]] virtual bool schemaDescribesParsedData() const { return true; }
 
@@ -98,7 +99,8 @@ public:
     /// trailing columns are filled with defaults and/or extra columns are skipped, so the number of columns
     /// present in the data is not by itself a reliable structure-mismatch signal. It is always true for the
     /// columnar `JSONCompactColumns` format and setting-gated for `CSV` / `TSV` / `CustomSeparated` /
-    /// `JSONCompactEachRow` (their `*_allow_variable_number_of_columns` settings). It is also consulted by
+    /// `JSONCompactEachRow` (their `*_allow_variable_number_of_columns` settings), and always true for
+    /// `XLSX` / `XLS`, whose parser reads the requested cells of each row. It is also consulted by
     /// `IRowSchemaReader::readSchema` to decide whether rows with a varying number of values are allowed.
     [[nodiscard]] virtual bool allowVariableNumberOfColumns() const { return false; }
 

@@ -1698,6 +1698,14 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                                    return true;
                                if (format_reads_string_values_as_whole_text)
                                    return false;
+                               /// The typed-token JSON parsers accept a quoted boolean word (`"true"`,
+                               /// `"false"`) into a numeric column: `SerializationNumber<T>::deserializeTextJSON`
+                               /// skips the opening quote before trying the word, always for the `UInt8` /
+                               /// `Int8` columns and under `input_format_json_read_bools_as_numbers` for
+                               /// the others. Both inference passes keep such a value as `String`.
+                               if (format_reads_typed_json_value_tokens && (text == "true" || text == "false")
+                                   && (which_expected.isUInt8() || which_expected.isInt8() || format_settings.json.read_bools_as_numbers))
+                                   return true;
                                if (is_valid_text(number_type, number_serialization, text))
                                    return true;
                                /// The parsers of these formats may skip whitespace around a numeric
