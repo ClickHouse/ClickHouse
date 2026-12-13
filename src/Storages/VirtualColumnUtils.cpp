@@ -212,18 +212,18 @@ void filterBlockWithExpression(const ExpressionActionsPtr & actions, Block & blo
 static NamesAndTypesList getCommonVirtualsForFileLikeStorage()
 {
     return {
-        {"_path", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_file", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_size", makeNullable(std::make_shared<DataTypeUInt64>())},
-        {"_time", makeNullable(std::make_shared<DataTypeDateTime>())},
-        {"_etag", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_tags", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())},
-        {"_data_lake_snapshot_version", makeNullable(std::make_shared<DataTypeUInt64>())},
-        {"_row_number", makeNullable(std::make_shared<DataTypeInt64>())},
-        {"_iceberg_metadata_file_path", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_last_updated_sequence_number", makeNullable(std::make_shared<DataTypeUInt64>())},
-        {"_row_id", makeNullable(std::make_shared<DataTypeUInt64>())},
+        {"_path", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_file", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_size", makeNullable(make_intrusive<DataTypeUInt64>())},
+        {"_time", makeNullable(make_intrusive<DataTypeDateTime>())},
+        {"_etag", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_tags", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>())},
+        {"_data_lake_snapshot_version", makeNullable(make_intrusive<DataTypeUInt64>())},
+        {"_row_number", makeNullable(make_intrusive<DataTypeInt64>())},
+        {"_iceberg_metadata_file_path", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_last_updated_sequence_number", makeNullable(make_intrusive<DataTypeUInt64>())},
+        {"_row_id", makeNullable(make_intrusive<DataTypeUInt64>())},
     };
 }
 
@@ -998,7 +998,7 @@ DataPartsVector filterDataPartsWithExpression(
     for (const auto & part : data_parts)
         all_part_names->insert(part->name);
 
-    Block filtered_block{{std::move(all_part_names), std::make_shared<DataTypeString>(), "part_name"}};
+    Block filtered_block{{std::move(all_part_names), make_intrusive<DataTypeString>(), "part_name"}};
     filterBlockWithExpression(virtual_columns_filter, filtered_block);
 
     if (!filtered_block.rows())

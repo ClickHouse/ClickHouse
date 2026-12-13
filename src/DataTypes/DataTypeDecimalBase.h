@@ -190,14 +190,14 @@ inline DataTypePtr createDecimal(UInt64 precision_value, UInt64 scale_value)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Negative scales and scales larger than precision are not supported");
 
     if (precision_value <= DataTypeDecimalBase<Decimal32>::maxPrecision())
-        return std::make_shared<DecimalType<Decimal32>>(precision_value, scale_value);
+        return make_intrusive<DecimalType<Decimal32>>(static_cast<UInt32>(precision_value), static_cast<UInt32>(scale_value));
     if (precision_value <= DataTypeDecimalBase<Decimal64>::maxPrecision())
-        return std::make_shared<DecimalType<Decimal64>>(precision_value, scale_value);
+        return make_intrusive<DecimalType<Decimal64>>(static_cast<UInt32>(precision_value), static_cast<UInt32>(scale_value));
     if (precision_value <= DataTypeDecimalBase<Decimal128>::maxPrecision())
-        return std::make_shared<DecimalType<Decimal128>>(precision_value, scale_value);
+        return make_intrusive<DecimalType<Decimal128>>(static_cast<UInt32>(precision_value), static_cast<UInt32>(scale_value));
     if (precision_value <= DataTypeDecimalBase<Decimal256>::maxPrecision())
-        return std::make_shared<DecimalType<Decimal256>>(precision_value, scale_value);
-    return std::make_shared<DecimalType<Decimal512>>(precision_value, scale_value);
+        return make_intrusive<DecimalType<Decimal256>>(static_cast<UInt32>(precision_value), static_cast<UInt32>(scale_value));
+    return make_intrusive<DecimalType<Decimal512>>(static_cast<UInt32>(precision_value), static_cast<UInt32>(scale_value));
 }
 
 }

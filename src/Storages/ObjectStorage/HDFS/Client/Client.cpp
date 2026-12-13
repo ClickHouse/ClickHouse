@@ -32,6 +32,7 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int SEEK_POSITION_OUT_OF_BOUND;
+    extern const int UNACCEPTABLE_URL;
 }
 
 namespace HDFS
@@ -60,9 +61,10 @@ bool isErasureCoded(const std::optional<ErasureCodingPolicy> & policy)
 }
 
 
-std::shared_ptr<Client> Client::create(const String & host, UInt16 port, Credentials credentials, const Configuration & configuration)
+std::shared_ptr<Client> Client::create(
+    const String & host, UInt16 port, Credentials credentials, const Configuration & configuration, DatanodeHostFilter datanode_host_filter)
 {
-    auto settings = std::make_shared<const ClientSettings>(configuration);
+    auto settings = std::make_shared<const ClientSettings>(configuration, std::move(datanode_host_filter));
 
     VectorWithMemoryTracking<std::pair<String, UInt16>> namenodes;
     if (port != 0)
@@ -388,6 +390,8 @@ struct InputStream::ReadState
         BlockReaderPtr reader;
         UInt64 position = 0;
         bool failed = false;
+        /// It failed because `remote_url_allow_hosts` does not allow its datanode.
+        bool not_allowed = false;
     };
     VectorWithMemoryTracking<Unit> units;
 };
@@ -461,6 +465,7 @@ UInt64 InputStream::readLastBlockLength(const LocatedBlock & block) const
 
     String errors;
     size_t replicas_not_found = 0;
+    size_t not_allowed = 0;
     for (const auto & datanode : block.locations)
     {
         try
@@ -475,6 +480,8 @@ UInt64 InputStream::readLastBlockLength(const LocatedBlock & block) const
         }
         catch (const Exception & e)
         {
+            if (e.code() == ErrorCodes::UNACCEPTABLE_URL)
+                ++not_allowed;
             errors += fmt::format("{}: {}; ", datanode.toString(), e.message());
         }
     }
@@ -482,6 +489,11 @@ UInt64 InputStream::readLastBlockLength(const LocatedBlock & block) const
     /// The block was allocated, but nothing was written to it yet.
     if (replicas_not_found == block.locations.size())
         return 0;
+    /// Not retried: the namenode would return the same datanodes again.
+    if (not_allowed == block.locations.size())
+        throw Exception(ErrorCodes::UNACCEPTABLE_URL,
+            "Cannot get the length of the last block of the HDFS file {}, which is being written: none of its {} datanodes is allowed: {}",
+            path, block.locations.size(), errors);
     throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "Cannot get the length of the last block of the HDFS file {}, which is being written: {}", path, errors);
 }
 
@@ -648,6 +660,7 @@ size_t InputStream::readReplicated(ReadState & state, const LocatedBlock & block
 
     const auto & settings = client->getSettings();
     String errors;
+    size_t not_allowed = 0;
     for (const auto & datanode : block.locations)
     {
         try
@@ -673,10 +686,16 @@ size_t InputStream::readReplicated(ReadState & state, const LocatedBlock & block
         {
             if (settings.not_retry_another_node && getCurrentExceptionCode() != ErrorCodes::CHECKSUM_DOESNT_MATCH)
                 throw;
+            if (getCurrentExceptionCode() == ErrorCodes::UNACCEPTABLE_URL)
+                ++not_allowed;
             errors += fmt::format("{}: {}; ", datanode.toString(), getCurrentExceptionMessage(false));
         }
         LOG_INFO(log, "Cannot read the block {} of the HDFS file {} from {}", block.block.block_id, path, datanode.toString());
     }
+    /// Not retried with new locations: the namenode that returned these would return them again.
+    if (not_allowed && not_allowed == block.locations.size())
+        throw Exception(ErrorCodes::UNACCEPTABLE_URL, "Cannot read the block {} of the HDFS file {}: none of its {} datanodes is allowed: {}",
+            block.block.block_id, path, block.locations.size(), errors);
     throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "Cannot read the block {} of the HDFS file {} from any of its {} datanodes: {}",
         block.block.block_id, path, block.locations.size(), errors);
 }
@@ -753,6 +772,8 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
         }
         catch (...)
         {
+            if (getCurrentExceptionCode() == ErrorCodes::UNACCEPTABLE_URL)
+                unit.not_allowed = true;
             LOG_INFO(log, "Cannot read the internal block {} of the HDFS file {} from {}: {}",
                 internal[index].block.block_id, path, internal[index].datanode.toString(), getCurrentExceptionMessage(false));
         }
@@ -826,9 +847,21 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
         }
     }
     if (available < data_units)
+    {
+        /// Not retried with new locations if the units at the datanodes that are allowed are not enough:
+        /// the namenode that returned the other datanodes would return them again.
+        size_t not_allowed = 0;
+        for (const auto & unit : state.units)
+            not_allowed += unit.not_allowed;
+        if (not_allowed && all_units - not_allowed < data_units)
+            throw Exception(ErrorCodes::UNACCEPTABLE_URL,
+                "Cannot read the block group {} of the HDFS file {}: {} of its {} units are at datanodes that are not allowed, "
+                "at least {} units are needed",
+                group.block.block_id, path, not_allowed, all_units, data_units);
         throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED,
             "Cannot read the block group {} of the HDFS file {}: only {} of its {} units are available, at least {} are needed",
             group.block.block_id, path, available, all_units, data_units);
+    }
 
     VectorWithMemoryTracking<StringWithMemoryTracking> decoded(erased.size(), StringWithMemoryTracking(range_size, '\0'));
     VectorWithMemoryTracking<UInt8 *> outputs;

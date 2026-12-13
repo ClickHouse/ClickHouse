@@ -1049,7 +1049,7 @@ TEST(AIAgent, RecentQueryContextDoesNotCrowdOutTheQuestion)
     auto values = ColumnString::create();
     for (size_t row = 0; row < 2 * QueryContextBuffer::head_rows; ++row)
         values->insert(String(QueryContextBuffer::max_line_bytes, '&'));
-    Block result{ColumnWithTypeAndName{std::move(values), std::make_shared<DataTypeString>(), "value"}};
+    Block result{ColumnWithTypeAndName{std::move(values), DB::make_intrusive<DataTypeString>(), "value"}};
 
     for (size_t i = 0; i < QueryContextBuffer::max_entries; ++i)
     {
