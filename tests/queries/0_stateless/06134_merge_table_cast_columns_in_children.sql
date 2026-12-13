@@ -54,6 +54,19 @@ DROP TABLE IF EXISTS m_op;
 DROP TABLE IF EXISTS t_pk;
 DROP TABLE IF EXISTS dist_pk;
 DROP TABLE IF EXISTS m_pk;
+DROP TABLE IF EXISTS t_json;
+DROP TABLE IF EXISTS dist_json;
+DROP TABLE IF EXISTS m_json;
+DROP TABLE IF EXISTS t_tz;
+DROP TABLE IF EXISTS dist_tz;
+DROP TABLE IF EXISTS m_tz;
+DROP TABLE IF EXISTS t_cn;
+DROP TABLE IF EXISTS t_cn_leaf;
+DROP TABLE IF EXISTS dist_cn;
+DROP TABLE IF EXISTS m_cn;
+DROP TABLE IF EXISTS t_range;
+DROP TABLE IF EXISTS dist_range;
+DROP TABLE IF EXISTS m_range;
 
 -- Four values per millisecond in `t_ns`, so the conversion collapses them.
 CREATE TABLE t_ns (ts DateTime64(9, 'UTC'), n UInt64, c String) ENGINE = MergeTree ORDER BY (ts, c);
@@ -160,6 +173,34 @@ INSERT INTO t_pk SELECT toDateTime64('2026-01-01 00:00:00', 9, 'UTC') + toInterv
 CREATE TABLE dist_pk AS t_pk ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_pk);
 CREATE TABLE m_pk (ts DateTime64(3, 'UTC')) ENGINE = Merge(currentDatabase(), '^dist_pk$');
 
+-- A `JSON` column, whose paths are subcolumns that its type does not list.
+CREATE TABLE t_json (id UInt64, ts DateTime64(9, 'UTC'), j JSON) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_json SELECT number, toDateTime64('2026-01-01 00:00:00', 9, 'UTC') + toIntervalNanosecond(number * 250000), toJSONString(map('b', toString(number))) FROM numbers(10);
+CREATE TABLE dist_json AS t_json ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_json);
+CREATE TABLE m_json (id UInt64, ts DateTime64(3, 'UTC'), j JSON) ENGINE = Merge(currentDatabase(), '^dist_json$');
+
+-- A `DateTime` without a time zone, which has the time zone of the server, next to an order-breaking column.
+CREATE TABLE t_tz (n UInt64, ts DateTime, x DateTime64(9, 'UTC')) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_tz SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + number * 60, toDateTime64('2026-01-01 00:00:00', 9, 'UTC') + toIntervalNanosecond(number * 250000) FROM numbers(100);
+CREATE TABLE dist_tz AS t_tz ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_tz);
+CREATE TABLE m_tz (n UInt64, ts DateTime, x DateTime64(3, 'UTC')) ENGINE = Merge(currentDatabase(), '^dist_tz$');
+
+-- A local child whose columns differ from the `Merge` types only in a custom name or a time zone, next to a `Distributed`
+-- sibling and an order-breaking column.
+CREATE TABLE t_cn (ts DateTime64(9, 'UTC'), n UInt64, b UInt8, g Ring, z DateTime('Asia/Tokyo')) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_cn VALUES ('2026-01-01 00:00:00.000250000', 1, 1, [(0, 0), (1, 0), (1, 1)], '2026-01-01 00:00:00');
+CREATE TABLE t_cn_leaf (ts DateTime64(3, 'UTC'), n UInt64, b Bool, g LineString, z DateTime('UTC')) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_cn_leaf VALUES ('2026-01-01 00:00:01', 2, true, [(0, 0), (1, 0), (1, 1)], '2026-01-01 00:00:00');
+CREATE TABLE dist_cn AS t_cn_leaf ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_cn_leaf);
+CREATE TABLE m_cn (ts DateTime64(3, 'UTC'), n UInt64, b Bool, g LineString, z DateTime('UTC')) ENGINE = Merge(currentDatabase(), '^(t_cn|dist_cn)$');
+
+-- Values out of the range of the declared types: the casts convert them as `date_time_overflow_behavior` says, and the
+-- default read saturates them.
+CREATE TABLE t_range (n UInt64, d Date32, dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_range VALUES (1, '1960-05-17', '1965-03-01 12:00:00');
+CREATE TABLE dist_range AS t_range ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_range);
+CREATE TABLE m_range (n UInt64, d Date, dt DateTime('UTC')) ENGINE = Merge(currentDatabase(), '^dist_range$');
+
 SELECT '-- default: the children only return their columns';
 SET merge_table_cast_columns_in_children = 0;
 SELECT 'children process the query';
@@ -167,6 +208,11 @@ SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m ORDER BY ts D
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT s.ts FROM m_sub ORDER BY s.ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_lc ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT k FROM m_decl ORDER BY k DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT id FROM m_json ORDER BY id DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_tz ORDER BY n DESC LIMIT 2 SETTINGS session_timezone = '') WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m ORDER BY ts DESC LIMIT 2 SETTINGS additional_table_filters = {'m': 'c = \'a\''}) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_cn ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_range ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT 'an ALIAS column, a tuple padded by position, a missing column or a cast in the query keeps the default';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_alias ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_al ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
@@ -175,6 +221,10 @@ SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_ma ORDER BY t
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_missing ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT _CAST(x, 'Nullable(DateTime64(3, \'UTC\'))') FROM m_sub ORDER BY _CAST(x, 'Nullable(DateTime64(3, \'UTC\'))') DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT _CAST(n, 'UInt64') FROM m ORDER BY _CAST(n, 'UInt64') DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT id, _CAST(j.b, 'Dynamic') FROM m_json ORDER BY id DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT 'so does a filter of additional_table_filters for a Merge table with a local child, or session_timezone with a DateTime without a time zone';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT id FROM m_sub ORDER BY id DESC LIMIT 2 SETTINGS additional_table_filters = {'m_sub': 'id < 5'}) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_tz ORDER BY n DESC LIMIT 2 SETTINGS session_timezone = 'Pacific/Chatham') WHERE explain ILIKE '%Merge sorted streams%';
 SELECT 'no conversion breaks the order: the setting changes nothing';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_nd ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_op ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
@@ -187,6 +237,11 @@ SELECT uniqExact(ts), min(ts), max(ts) FROM m;
 SELECT ts, n FROM m ORDER BY ts, n LIMIT 1 BY ts LIMIT 3;
 SELECT ts, n FROM m ORDER BY ts DESC, n DESC LIMIT 3;
 SELECT max(cnt) FROM (SELECT count() OVER (PARTITION BY ts) AS cnt FROM m);
+SELECT ts, c FROM m ORDER BY ts, c LIMIT 10;
+SELECT ts, c FROM m WHERE ts < '2026-01-01 00:00:00.002' ORDER BY ts DESC, c DESC LIMIT 10;
+SELECT DISTINCT ts, c FROM m ORDER BY ts, c LIMIT 4;
+SELECT ts, c FROM m ORDER BY ts, c LIMIT 1 BY ts, c LIMIT 4;
+SELECT ts, c, count() FROM m WHERE ts < '2026-01-01 00:00:00.002' GROUP BY ts, c ORDER BY ts, c SETTINGS optimize_aggregation_in_order = 1;
 SELECT count() FROM m WHERE ts < '2026-01-01 00:00:00.010' SETTINGS additional_table_filters = {'m': 'c = \'a\''};
 SELECT count() FROM m;
 SELECT count() FROM m WHERE toString(ts) = '2026-01-01 00:00:00.000' SETTINGS enable_analyzer = 0;
@@ -213,11 +268,17 @@ SELECT s, lowCardinalityIndices(s) > 0, toTypeName(s) FROM m_lc;
 SELECT lowCardinalityIndices(t.s) > 0, toTypeName(t), toTypeName(mm), mm['k'] FROM m_lc;
 SELECT id, toString(x), toString(_CAST(x, 'Nullable(DateTime64(3, \'UTC\'))')) FROM m_sub WHERE id IN (1, 6) ORDER BY id;
 SELECT id, toString(s.ts), toString(_CAST(s.ts, 'DateTime64(3, \'UTC\')')) FROM m_sub WHERE id IN (1, 6) ORDER BY id;
+SELECT id, toString(mm.key_k), toString(_CAST(mm.key_k, 'DateTime64(3, \'UTC\')')) FROM m_sub WHERE id IN (1, 6) ORDER BY id;
 SELECT n, _CAST(n, 'UInt64') FROM m ORDER BY n LIMIT 2;
 SELECT count() FROM m_decl WHERE toString(ts) = '2026-01-01 00:00:00.000' SETTINGS prefer_localhost_replica = 0;
 SELECT toString(ts), n, toString(n), k FROM m_decl SETTINGS prefer_localhost_replica = 0;
 SELECT toString(ts), n, toString(n), k FROM m_decl SETTINGS prefer_localhost_replica = 1;
 SELECT k, n FROM (SELECT k, n FROM m_decl ORDER BY k WITH FILL FROM 0 TO 3 INTERPOLATE (n AS n + 1)) ORDER BY k, n SETTINGS prefer_localhost_replica = 0;
+SELECT id, j.b, _CAST(j.b, 'Dynamic') FROM m_json ORDER BY ts, id LIMIT 3;
+SELECT arraySort(groupUniqArray(toHour(ts))) = (SELECT arraySort(groupUniqArray(toHour(ts))) FROM t_tz) FROM m_tz SETTINGS session_timezone = 'Pacific/Chatham';
+SELECT count() FROM m_sub SETTINGS additional_table_filters = {'m_sub': 'id < 5'};
+SELECT n, toString(b), wkt(g), toString(z) FROM m_cn ORDER BY n;
+SELECT n, d, dt FROM m_range WHERE d < '2000-01-01' SETTINGS date_time_overflow_behavior = 'saturate';
 
 SELECT '-- cast: the children evaluate the query in the `Merge` types, and every answer is the same';
 SET merge_table_cast_columns_in_children = 1;
@@ -226,6 +287,11 @@ SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m ORDER BY ts D
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT s.ts FROM m_sub ORDER BY s.ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_lc ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT k FROM m_decl ORDER BY k DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT id FROM m_json ORDER BY id DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_tz ORDER BY n DESC LIMIT 2 SETTINGS session_timezone = '') WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m ORDER BY ts DESC LIMIT 2 SETTINGS additional_table_filters = {'m': 'c = \'a\''}) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_cn ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_range ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT 'an ALIAS column, a tuple padded by position, a missing column or a cast in the query keeps the default';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_alias ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_al ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
@@ -234,6 +300,10 @@ SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_ma ORDER BY t
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_missing ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT _CAST(x, 'Nullable(DateTime64(3, \'UTC\'))') FROM m_sub ORDER BY _CAST(x, 'Nullable(DateTime64(3, \'UTC\'))') DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT _CAST(n, 'UInt64') FROM m ORDER BY _CAST(n, 'UInt64') DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT id, _CAST(j.b, 'Dynamic') FROM m_json ORDER BY id DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT 'so does a filter of additional_table_filters for a Merge table with a local child, or session_timezone with a DateTime without a time zone';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT id FROM m_sub ORDER BY id DESC LIMIT 2 SETTINGS additional_table_filters = {'m_sub': 'id < 5'}) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_tz ORDER BY n DESC LIMIT 2 SETTINGS session_timezone = 'Pacific/Chatham') WHERE explain ILIKE '%Merge sorted streams%';
 SELECT 'no conversion breaks the order: the setting changes nothing';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_nd ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_op ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
@@ -246,6 +316,11 @@ SELECT uniqExact(ts), min(ts), max(ts) FROM m;
 SELECT ts, n FROM m ORDER BY ts, n LIMIT 1 BY ts LIMIT 3;
 SELECT ts, n FROM m ORDER BY ts DESC, n DESC LIMIT 3;
 SELECT max(cnt) FROM (SELECT count() OVER (PARTITION BY ts) AS cnt FROM m);
+SELECT ts, c FROM m ORDER BY ts, c LIMIT 10;
+SELECT ts, c FROM m WHERE ts < '2026-01-01 00:00:00.002' ORDER BY ts DESC, c DESC LIMIT 10;
+SELECT DISTINCT ts, c FROM m ORDER BY ts, c LIMIT 4;
+SELECT ts, c FROM m ORDER BY ts, c LIMIT 1 BY ts, c LIMIT 4;
+SELECT ts, c, count() FROM m WHERE ts < '2026-01-01 00:00:00.002' GROUP BY ts, c ORDER BY ts, c SETTINGS optimize_aggregation_in_order = 1;
 SELECT count() FROM m WHERE ts < '2026-01-01 00:00:00.010' SETTINGS additional_table_filters = {'m': 'c = \'a\''};
 SELECT count() FROM m;
 SELECT count() FROM m WHERE toString(ts) = '2026-01-01 00:00:00.000' SETTINGS enable_analyzer = 0;
@@ -272,16 +347,35 @@ SELECT s, lowCardinalityIndices(s) > 0, toTypeName(s) FROM m_lc;
 SELECT lowCardinalityIndices(t.s) > 0, toTypeName(t), toTypeName(mm), mm['k'] FROM m_lc;
 SELECT id, toString(x), toString(_CAST(x, 'Nullable(DateTime64(3, \'UTC\'))')) FROM m_sub WHERE id IN (1, 6) ORDER BY id;
 SELECT id, toString(s.ts), toString(_CAST(s.ts, 'DateTime64(3, \'UTC\')')) FROM m_sub WHERE id IN (1, 6) ORDER BY id;
+SELECT id, toString(mm.key_k), toString(_CAST(mm.key_k, 'DateTime64(3, \'UTC\')')) FROM m_sub WHERE id IN (1, 6) ORDER BY id;
 SELECT n, _CAST(n, 'UInt64') FROM m ORDER BY n LIMIT 2;
 SELECT count() FROM m_decl WHERE toString(ts) = '2026-01-01 00:00:00.000' SETTINGS prefer_localhost_replica = 0;
 SELECT toString(ts), n, toString(n), k FROM m_decl SETTINGS prefer_localhost_replica = 0;
 SELECT toString(ts), n, toString(n), k FROM m_decl SETTINGS prefer_localhost_replica = 1;
 SELECT k, n FROM (SELECT k, n FROM m_decl ORDER BY k WITH FILL FROM 0 TO 3 INTERPOLATE (n AS n + 1)) ORDER BY k, n SETTINGS prefer_localhost_replica = 0;
+SELECT id, j.b, _CAST(j.b, 'Dynamic') FROM m_json ORDER BY ts, id LIMIT 3;
+SELECT arraySort(groupUniqArray(toHour(ts))) = (SELECT arraySort(groupUniqArray(toHour(ts))) FROM t_tz) FROM m_tz SETTINGS session_timezone = 'Pacific/Chatham';
+SELECT count() FROM m_sub SETTINGS additional_table_filters = {'m_sub': 'id < 5'};
+SELECT n, toString(b), wkt(g), toString(z) FROM m_cn ORDER BY n;
+SELECT n, d, dt FROM m_range WHERE d < '2000-01-01' SETTINGS date_time_overflow_behavior = 'saturate';
 
 SELECT '-- with the setting, the shards use the primary key through the cast, and read only the granules that can match';
 SELECT count() FROM m_pk WHERE ts < '2026-01-01 00:00:00.010' SETTINGS prefer_localhost_replica = 0, max_rows_to_read = 1000, merge_table_cast_columns_in_children = 0; -- { serverError TOO_MANY_ROWS }
 SELECT count() FROM m_pk WHERE ts < '2026-01-01 00:00:00.010' SETTINGS prefer_localhost_replica = 0, max_rows_to_read = 1000, merge_table_cast_columns_in_children = 1;
 
+DROP TABLE m_range;
+DROP TABLE dist_range;
+DROP TABLE t_range;
+DROP TABLE m_cn;
+DROP TABLE dist_cn;
+DROP TABLE t_cn_leaf;
+DROP TABLE t_cn;
+DROP TABLE m_tz;
+DROP TABLE dist_tz;
+DROP TABLE t_tz;
+DROP TABLE m_json;
+DROP TABLE dist_json;
+DROP TABLE t_json;
 DROP TABLE m_pk;
 DROP TABLE dist_pk;
 DROP TABLE t_pk;

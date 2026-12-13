@@ -2,14 +2,14 @@
 # Tags: shard, no-parallel, no-fasttest
 # Tag no-parallel: this test WAITS on a process-global PAUSEABLE failpoint, so a concurrent
 # instance pausing or resuming the same channel would break the synchronisation.
-# Tag no-fasttest: a fail point is server-global state, so the test must run alone.
 
 # With `merge_table_cast_columns_in_children`, `StorageMerge::getQueryProcessingStage` lets the children of a `Merge`
 # table process the query over an order-breaking conversion only when every child can evaluate it in the `Merge` types,
 # and then every child does. The tables can change after that decision and before the child plans are built. A child
 # that can still evaluate the query in the `Merge` types must do so, even when the table whose conversion breaks the
 # order is gone, and a child that no longer can must fail the query with a request to retry, not return the type
-# default of an expression.
+# default of an expression. So must a local table that starts matching the regexp of a `Merge` table with a filter of
+# `additional_table_filters`, which only a `Distributed` child applies then, instead of skipping the filter.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -96,9 +96,11 @@ run_with_change "
 " "ALTER TABLE a MODIFY COLUMN ts DateTime64(9, 'UTC')" "SELECT n, toString(ts) FROM m ORDER BY n"
 
 # A `DROP TABLE` waits for a query that holds the table, so in the next cases the first branch of a `UNION ALL` pauses,
-# after the stages of both branches are chosen and before the second one takes its tables. The conversion of `old`
-# breaks the order. The one of `z`, `DateTime` to `DateTime64(3)`, does not, but its shard must still filter in `DateTime64(3)`.
-# Without `old`, no conversion breaks the order and the setting changes nothing, so these cases are not retried.
+# after the stages of both branches are chosen and before the second one takes its tables. This relies on the planner
+# building the plans of the branches in order: otherwise the `DROP TABLE` waits for the paused query until
+# `lock_acquire_timeout`, and the test fails. The conversion of `old` breaks the order. The one of `z`, `DateTime` to
+# `DateTime64(3)`, does not, but its shard must still filter in `DateTime64(3)`. Without `old`, no conversion breaks
+# the order and the setting changes nothing, so these cases are not retried.
 echo "-- the child whose conversion breaks the order is dropped"
 run_with_change "
     CREATE TABLE first_leaf (x UInt64) ENGINE = Memory;
@@ -137,5 +139,24 @@ run_with_change "
     UNION ALL
     SELECT n, b + 1 FROM m
 " "" 0
+
+# The conversion of `z`, `Int16` to `UInt8`, breaks the order, and `a` starts matching the regexp of `m`.
+echo "-- a local table starts matching the regexp of a Merge table with a filter of additional_table_filters"
+run_with_change "
+    CREATE TABLE first_leaf (x UInt64) ENGINE = Memory;
+    INSERT INTO first_leaf VALUES (5);
+    CREATE TABLE first (x UInt64) ENGINE = Merge(currentDatabase(), '^first_leaf\$');
+    CREATE TABLE leaf (n Int16) ENGINE = Memory;
+    INSERT INTO leaf VALUES (1);
+    CREATE TABLE z AS leaf ENGINE = Distributed(test_shard_localhost, currentDatabase(), leaf);
+    CREATE TABLE m (n UInt8) ENGINE = Merge(currentDatabase(), '^(a|z)\$');
+" "
+    CREATE TABLE a (n UInt8) ENGINE = Memory;
+    INSERT INTO a VALUES (2);
+" "
+    SELECT sum(x) FROM first
+    UNION ALL
+    SELECT count() FROM m
+" "additional_table_filters = {'m': 'n < 2'}"
 
 drop_tables

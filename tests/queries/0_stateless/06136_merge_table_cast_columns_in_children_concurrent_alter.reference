@@ -14,3 +14,8 @@ INCOMPATIBLE_COLUMNS
 5
 -- the child whose conversion breaks the order is dropped, and another child loses a column
 INCOMPATIBLE_COLUMNS
+-- a local table starts matching the regexp of a Merge table with a filter of additional_table_filters
+INCOMPATIBLE_COLUMNS
+-- retried
+1
+5
