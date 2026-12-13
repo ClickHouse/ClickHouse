@@ -6,6 +6,7 @@
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/TableFunctionNode.h>
@@ -437,17 +438,9 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
     if (!query_node)
         return false;
 
-    /// `DISTINCT` uses all columns. Conservatively, `WITH FILL`, `INTERPOLATE` and grouping sets can use any column.
-    if (query_node->isDistinct() || query_node->hasInterpolate()
-        || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets())
+    /// `DISTINCT` uses all columns. `RemoveUnusedProjectionColumnsPass` does not prune them either.
+    if (query_node->isDistinct())
         return false;
-
-    if (query_node->hasOrderBy())
-    {
-        for (const auto & sort_node : query_node->getOrderBy().getNodes())
-            if (sort_node->as<SortNode &>().withFill())
-                return false;
-    }
 
     const auto & projection_nodes = query_node->getProjection().getNodes();
     if (column_index >= projection_nodes.size())
@@ -455,11 +448,31 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
 
     const auto & column = projection_nodes[column_index];
 
+    /// `RemoveUnusedProjectionColumnsPass` prunes an unused column also with `ROLLUP`, `CUBE`, `GROUPING SETS`,
+    /// `WITH FILL` and `INTERPOLATE`, so they do not prevent pruning here. A key of the aggregation is calculated anyway,
+    /// including a key of any of the grouping sets.
     if (query_node->hasGroupBy())
     {
-        for (const auto & key : query_node->getGroupBy().getNodes())
-            if (key->isEqualLocal(*column, {.compare_aliases = false}))
-                return false;
+        bool is_key = false;
+        auto find_key = [&](const QueryTreeNodePtr & key)
+        {
+            if (!is_key && key->isEqualLocal(*column, {.compare_aliases = false}))
+                is_key = true;
+        };
+
+        for (const auto & key_or_grouping_set : query_node->getGroupBy().getNodes())
+        {
+            if (query_node->isGroupByWithGroupingSets())
+            {
+                for (const auto & key : key_or_grouping_set->as<ListNode &>().getNodes())
+                    find_key(key);
+            }
+            else
+                find_key(key_or_grouping_set);
+        }
+
+        if (is_key)
+            return false;
     }
 
     /// The column is calculated anyway if other clauses of the subquery or other used columns use its expression
@@ -487,6 +500,8 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
         find_column(query_node->getHaving());
     if (query_node->hasQualify())
         find_column(query_node->getQualify());
+    if (query_node->hasInterpolate())
+        find_column(query_node->getInterpolate());
 
     return !is_used_elsewhere;
 }
