@@ -92,11 +92,10 @@ GeneralWindowFunctionPtr WindowFunctionFactory::get(const String & name, NullsAc
 {
     if (action == NullsAction::RESPECT_NULLS)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Function {} does not support RESPECT NULLS", name);
-
-    const Value & registration = find(name);
-    if (action == NullsAction::IGNORE_NULLS && registration.returns_argument_values)
+    if (action == NullsAction::IGNORE_NULLS)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Function {} does not support IGNORE NULLS", name);
 
+    const Value & registration = find(name);
     const String resolved_name = getAliasToOrName(name);
 
     const ContextPtr query_context = CurrentThread::tryGetQueryContext();

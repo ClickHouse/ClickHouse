@@ -28,8 +28,6 @@ struct WindowFunctionRegistration
     WindowFunctionCreator creator;
     FunctionDocumentation documentation;
     WindowFunctionArgumentTypesBinder binder {};
-    /// The function returns values of its argument, NULLs included, so IGNORE NULLS would change its result.
-    bool returns_argument_values = false;
 };
 
 class WindowFunctionFactory final : private boost::noncopyable, public IFactoryWithAliases<WindowFunctionRegistration>
