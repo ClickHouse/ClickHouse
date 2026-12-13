@@ -1,5 +1,6 @@
 #pragma clang diagnostic ignored "-Wreserved-identifier"
 
+#include <base/clickhouseGetEnv.h>
 #include <base/time.h>
 #include <base/pathToString.h>
 #include <base/defines.h>
@@ -90,7 +91,7 @@ using namespace DB;
 [[maybe_unused]] static bool getenvBool(const char * name)
 {
     bool res = false;
-    const char * env_var = getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * env_var = clickhouseGetEnv(name);
     if (env_var && 0 == strcmp(env_var, "1"))
         res = true;
     return res;
@@ -933,7 +934,7 @@ void systemdNotify(const std::string_view & command)
     if (notifyFilesystemIsolationSupervisor(command))
         return;
 
-    const char * path = getenv("NOTIFY_SOCKET");  // NOLINT(concurrency-mt-unsafe)
+    const char * path = clickhouseGetEnv("NOTIFY_SOCKET");
 
     if (path == nullptr)
         return; /// not using systemd
