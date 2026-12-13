@@ -360,6 +360,7 @@ void CSVFormatReader::setDataTypes(const DataTypes & types)
 {
     skip_whitespaces_before_field.resize(types.size());
     keep_empty_value_for_field.resize(types.size());
+    null_as_default_for_field.resize(types.size());
     for (size_t i = 0; i != types.size(); ++i)
     {
         skip_whitespaces_before_field[i]
@@ -368,6 +369,9 @@ void CSVFormatReader::setDataTypes(const DataTypes & types)
         /// Same condition as the one `readField` used to compute for every empty field.
         keep_empty_value_for_field[i] = format_settings.csv.missing_nullable_as_empty_string
             && isNullableOrLowCardinalityNullable(types[i]) && isString(removeLowCardinalityAndNullable(types[i]));
+
+        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i])
+            && !isCSVSeparateColumnsTuple(types[i], format_settings);
     }
 }
 
@@ -415,15 +419,17 @@ bool CSVFormatReader::readField(
         }
     }
 
+    chassert(column_index < null_as_default_for_field.size());
+    const bool null_as_default = null_as_default_for_field[column_index];
     if (format_settings.csv.use_default_on_bad_values)
-        return readFieldOrDefault(column, type, serialization);
-    return readFieldImpl(*buf, column, type, serialization);
+        return readFieldOrDefault(column, type, serialization, null_as_default);
+    return readFieldImpl(*buf, column, type, serialization, null_as_default);
 }
 
-bool CSVFormatReader::readFieldImpl(ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization)
+bool CSVFormatReader::readFieldImpl(
+    ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default)
 {
-    if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type)
-        && !isCSVSeparateColumnsTuple(type, format_settings))
+    if (null_as_default)
     {
         /// If value is null but type is not nullable then use default value instead.
         return SerializationNullable::deserializeNullAsDefaultOrNestedTextCSV(column, istr, format_settings, serialization, type.get());
@@ -434,7 +440,8 @@ bool CSVFormatReader::readFieldImpl(ReadBuffer & istr, DB::IColumn & column, con
     return true;
 }
 
-bool CSVFormatReader::readFieldOrDefault(DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization)
+bool CSVFormatReader::readFieldOrDefault(
+    DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default)
 {
     String field;
     readCSVField(field, *buf, format_settings.csv);
@@ -445,7 +452,7 @@ bool CSVFormatReader::readFieldOrDefault(DB::IColumn & column, const DB::DataTyp
     size_t col_size = column.size();
     try
     {
-        res = readFieldImpl(tmp_buf, column, type, serialization);
+        res = readFieldImpl(tmp_buf, column, type, serialization, null_as_default);
         /// Check if we parsed the whole field successfully.
         if (!field.empty() && !tmp_buf.eof())
             is_bad_value = true;
