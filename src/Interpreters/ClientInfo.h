@@ -9,6 +9,7 @@
 #include <base/types.h>
 #include <Common/HTTPFieldLess.h>
 #include <Common/OpenTelemetryTracingContext.h>
+#include <Core/UUID.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Poco/Net/SocketAddress.h>
 #include <base/sanitizer_defs.h>
@@ -185,6 +186,11 @@ public:
     /// Server-internal query (not user-issued), propagated to remote queries.
     /// Independent of `query_kind == SECONDARY_QUERY`: either can hold without the other.
     bool is_internal = false;
+    /// The `ServerUUID` of the server that sent the query, nil for a client application. Not forwarded.
+    UUID sender_server_uuid{};
+    /// The user on whose behalf this server sent the query to itself. Empty if the query came from elsewhere.
+    String sender_user;
+
     /// Not sent. A replay (`Context::setReplayNamedCollectionRights`) forwards an empty `initial_user`, which runs with full
     /// access on the next server over an interserver secret, so `Connection::sendQuery` refuses that.
     bool is_restricted_replay = false;
