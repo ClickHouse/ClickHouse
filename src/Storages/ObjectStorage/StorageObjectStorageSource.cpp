@@ -2006,6 +2006,19 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 object_info->setObjectMetadata(getObjectMetadataForRead(*object_storage, metadata_object, with_tags));
                 object_read_authorized = true;
             }
+
+            /// A file of `sftpCluster` is read up to the size that the listing on the initiator has given, as `sftp`
+            /// reads it, even if the file has changed since (see `StorageObjectStorageCluster::getTaskIteratorExtension`).
+            if (object_storage->getType() == ObjectStorageType::SFTP && !object_info->isArchive() && !metadata_from_table)
+            {
+                if (auto listed_size = object_info->getFileSizeHint())
+                {
+                    auto metadata = *object_info->getObjectMetadata();
+                    metadata.size_bytes = *listed_size;
+                    metadata.is_size_known = true;
+                    object_info->setObjectMetadata(metadata);
+                }
+            }
         }
 
         if (query_settings.skip_empty_files && object_info->getObjectMetadata()->size_bytes == 0

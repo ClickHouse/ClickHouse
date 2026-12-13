@@ -675,8 +675,13 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
         /* wait_for_owner */ std::chrono::milliseconds(local_context->getSettingsRef()[Setting::cluster_function_wait_for_replica_ms].totalMilliseconds()),
         local_context->getProcessListElementSafe());
 
+    /// A file on an SFTP server can change in place, and it is read only up to the size that the listing has given
+    /// (see `SFTPObjectStorage::readObject`). The worker asks the server for the attributes of the file again, so the
+    /// size from the listing of the initiator is sent along, and the worker reads up to it, as `sftp` does.
+    const bool send_listed_size = object_storage->getType() == ObjectStorageType::SFTP;
+
     auto callback = std::make_shared<TaskIterator>(
-        [task_distributor, local_context](size_t number_of_current_replica, const std::atomic_bool & stop_waiting) mutable -> ClusterFunctionReadTaskResponsePtr
+        [task_distributor, local_context, send_listed_size](size_t number_of_current_replica, const std::atomic_bool & stop_waiting) mutable -> ClusterFunctionReadTaskResponsePtr
         {
             fiu_do_on(FailPoints::storage_cluster_read_sleep,
             {
@@ -685,7 +690,17 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
 
             auto task = task_distributor->getNextTask(number_of_current_replica, &stop_waiting);
             if (task)
-                return std::make_shared<ClusterFunctionReadTaskResponse>(std::move(task), local_context);
+            {
+                std::optional<size_t> listed_size;
+                if (send_listed_size && !task->isArchive())
+                    if (const auto & metadata = task->getObjectMetadata(); metadata && metadata->is_fetched && metadata->is_size_known)
+                        listed_size = metadata->size_bytes;
+
+                auto response = std::make_shared<ClusterFunctionReadTaskResponse>(std::move(task), local_context);
+                if (listed_size && !response->file_size_hint)
+                    response->file_size_hint = listed_size;
+                return response;
+            }
             return std::make_shared<ClusterFunctionReadTaskResponse>();
         });
 
