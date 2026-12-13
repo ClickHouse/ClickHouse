@@ -1,3 +1,6 @@
+-- below (JoinLazyColumnsStep / LazilyReadFromMergeTree) is empty under the old analyzer; that
+-- CI variant also forbids changing enable_analyzer inside a subquery.
+--
 -- Regression test for issue #101567: OOB in splitExpressionStep and splitFilterStep during
 -- optimizeLazyMaterialization2. The first query covers splitExpressionStep over a projection;
 -- it absorbs its predicate into the projection PREWHERE, so no FilterStep survives to split.
@@ -59,18 +62,16 @@ INSERT INTO test_split_oob4_filter
 SELECT number, 'a' || toString(number), 'b' || toString(number), 'c' || toString(number)
 FROM numbers(20);
 
--- Without descriptions: the description of the filter depends on what it is merged with, and the one of
--- `ReadFromParallelReplicas` holds the plan of the replicas, with steps of its own.
 SELECT trimLeft(explain) AS s FROM (
-    EXPLAIN actions = 0, pretty = 0, description = 0
+    EXPLAIN actions = 0, pretty = 0
     SELECT a, b, c FROM test_split_oob4_filter WHERE id > 2 ORDER BY a LIMIT 5
-    SETTINGS optimize_move_to_prewhere = 0,
+    SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0,
         query_plan_optimize_lazy_materialization = 1,
         query_plan_max_limit_for_lazy_materialization = 1000
 ) WHERE s IN ('JoinLazyColumnsStep', 'LazilyReadFromMergeTree', 'Filter') ORDER BY s;
 
 SELECT a, b, c FROM test_split_oob4_filter WHERE id > 2 ORDER BY a LIMIT 5
-SETTINGS optimize_move_to_prewhere = 0,
+SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0,
     query_plan_optimize_lazy_materialization = 1,
     query_plan_max_limit_for_lazy_materialization = 1000;
 

@@ -1,5 +1,4 @@
 #include <Columns/ColumnString.h>
-#include <Formats/FormatSettings.h>
 #include <Columns/ColumnStringHelpers.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -11,12 +10,15 @@
 #include <Functions/IFunction.h>
 #include <Functions/formatString.h>
 #include <IO/WriteHelpers.h>
-#include <DataTypes/Serializations/ISerialization.h>
 
 #include <ranges>
 
 namespace DB
 {
+namespace ErrorCodes
+{
+extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
+}
 
 using namespace GatherUtils;
 
@@ -34,35 +36,32 @@ public:
         return std::make_shared<ConcatImpl>(name, is_injective);
     }
 
-    [[nodiscard]] String getName() const override { return function_name; }
+    String getName() const override { return function_name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
+    bool isVariadic() const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    size_t getNumberOfArguments() const override { return 0; }
 
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return injective; }
+    bool isInjective(const ColumnsWithTypeAndName &) const override { return injective; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        /// Accept zero or at least two arguments, but not exactly one: a single argument hits the
-        /// passthrough in `executeImpl` that returns the input column unchanged, which would
-        /// contradict the declared `String` result type (legacy rejected it with
-        /// `TOO_FEW_ARGUMENTS_FOR_FUNCTION`). The `concat` overload resolver routes a single
-        /// argument to `toString` separately, so only the direct `ConcatImpl`
-        /// (`concatAssumeInjective`) relies on this.
-        return "() -> String OR (Any, Any, ...) -> String";
+        if (arguments.size() == 1)
+            throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Number of arguments for function {} should not be 1", getName());
+
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         if (arguments.empty())
         {
@@ -85,7 +84,7 @@ private:
     const char * function_name;
     bool injective;
 
-    [[nodiscard]] ColumnPtr executeBinary(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    ColumnPtr executeBinary(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
     {
         const IColumn * c0 = arguments[0].column.get();
         const IColumn * c1 = arguments[1].column.get();
@@ -112,14 +111,14 @@ private:
         return col_res;
     }
 
-    [[nodiscard]] ColumnPtr executeFormatImpl(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    ColumnPtr executeFormatImpl(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
     {
         const size_t num_arguments = arguments.size();
         chassert(num_arguments >= 2);
 
         auto col_res = ColumnString::create();
-        VectorWithMemoryTracking<std::optional<ColumnString::CharsView>> data(num_arguments);
-        VectorWithMemoryTracking<std::optional<ColumnString::OffsetsView>> offsets(num_arguments);
+        VectorWithMemoryTracking<const ColumnString::Chars *> data(num_arguments);
+        VectorWithMemoryTracking<const ColumnString::Offsets *> offsets(num_arguments);
         VectorWithMemoryTracking<size_t> fixed_string_sizes(num_arguments);
         VectorWithMemoryTracking<std::optional<String>> constant_strings(num_arguments);
         VectorWithMemoryTracking<ColumnString::MutablePtr> converted_col_ptrs(num_arguments);
@@ -131,13 +130,13 @@ private:
             if (const ColumnString * col = checkAndGetColumn<ColumnString>(column.get()))
             {
                 has_column_string = true;
-                data[i] = col->getChars();
-                offsets[i] = col->getOffsets();
+                data[i] = &col->getChars();
+                offsets[i] = &col->getOffsets();
             }
             else if (const ColumnFixedString * fixed_col = checkAndGetColumn<ColumnFixedString>(column.get()))
             {
                 has_column_fixed_string = true;
-                data[i] = fixed_col->getChars();
+                data[i] = &fixed_col->getChars();
                 fixed_string_sizes[i] = fixed_col->getN();
             }
             else if (const ColumnConst * const_col = checkAndGetColumnConstStringOrFixedString(column.get()))
@@ -165,8 +164,8 @@ private:
 
                 /// Same as the normal `ColumnString` branch
                 has_column_string = true;
-                data[i] = converted_col_ptrs[i]->getChars();
-                offsets[i] = converted_col_ptrs[i]->getOffsets();
+                data[i] = &converted_col_ptrs[i]->getChars();
+                offsets[i] = &converted_col_ptrs[i]->getOffsets();
             }
         }
 
@@ -237,15 +236,15 @@ public:
             return_type);
     }
 
-    String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes &) const override
     {
-        /// We always return String from concat, even if arguments were fixed strings.
-        return "([Any], ...) -> String";
+        /// We always return Strings from concat, even if arguments were fixed strings.
+        return std::make_shared<DataTypeString>();
     }
 
     DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
 private:

@@ -55,6 +55,7 @@ list(APPEND EXAMPLES_SOURCES ../IO/examples/lzma_buffers.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/limit_read_buffer.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/limit_read_buffer2.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/parse_date_time_best_effort.cpp)
+list(APPEND EXAMPLES_SOURCES ../IO/examples/zlib_ng_bug.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/zstd_buffers.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/snappy_read_buffer.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/hadoop_snappy_read_buffer.cpp)
@@ -114,7 +115,7 @@ if (ENABLE_GOOGLE_CLOUD_CPP_KMS)
     list(APPEND EXAMPLES_SOURCES ../Core/examples/gcloud_kms.cpp)
 endif()
 
-if (USE_HDFS)
+if (TARGET ch_contrib::hdfs)
     list(APPEND EXAMPLES_SOURCES ../IO/examples/read_buffer_from_hdfs.cpp)
 endif()
 
@@ -124,15 +125,6 @@ target_link_libraries(clickhouse-examples PRIVATE dbms clickhouse_aggregate_func
 if (OS_LINUX)
     # Build as non-PIE so jemalloc heap profile addresses are stable across processes,
     # enabling cross-process batch symbolization with --symbolize-batch (needed by parser_memory_profiler).
-    if (USE_MUSL)
-        # musl executables are linked as static-PIE with the self-relocating rcrt1.o (see
-        # cmake/linux/default_libs.cmake), and the driver rejects `-no-pie` together with `-static-pie`.
-        # Link this one as a plain static executable with crt1.o instead. The variables are
-        # directory-scoped, so the replacement affects only the targets of this directory.
-        string (REPLACE "/rcrt1.o" "/crt1.o" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
-        string (REPLACE "-static-pie" "-static" CMAKE_CXX_STANDARD_LIBRARIES "${CMAKE_CXX_STANDARD_LIBRARIES}")
-        string (REPLACE "-static-pie" "-static" CMAKE_C_STANDARD_LIBRARIES "${CMAKE_C_STANDARD_LIBRARIES}")
-    endif ()
     target_link_options(clickhouse-examples PRIVATE -no-pie -Wl,-no-pie)
 endif()
 
@@ -144,6 +136,9 @@ if (ENABLE_HIVE)
 endif()
 if (TARGET ch_contrib::icu)
     target_link_libraries(clickhouse-examples PRIVATE ch_contrib::icu)
+endif()
+if (TARGET ch_contrib::hdfs)
+    target_link_libraries(clickhouse-examples PRIVATE ch_contrib::hdfs)
 endif()
 if (TARGET ch_contrib::librseq)
     target_link_libraries(clickhouse-examples PRIVATE ch_contrib::librseq)

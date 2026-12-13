@@ -19,6 +19,7 @@ class TypePromotion
 
 private:
     TypePromotion() = default;
+    // TypePromotion(const TypePromotion &) = default;
 
     /// Need a helper-struct to fight the lack of the function-template partial specialization.
     template <class T, bool is_const, bool is_ref = std::is_reference_v<T>>
@@ -57,7 +58,7 @@ public:
     }
 
     template <class Derived>
-    [[nodiscard]] auto as() const -> std::invoke_result_t<decltype(&CastHelper<Derived, true>::value), CastHelper<Derived, true>, const Base *>
+    auto as() const -> std::invoke_result_t<decltype(&CastHelper<Derived, true>::value), CastHelper<Derived, true>, const Base *>
     {
         // TODO: if we do downcast to base type, then just return |this|.
         return CastHelper<Derived, true>().value(static_cast<const Base *>(this));

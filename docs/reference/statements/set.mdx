@@ -27,14 +27,6 @@ SET force_index_by_date = 1
 SET force_index_by_date
 ```
 
-The value of a setting of type `Map`, such as [additional_table_filters](/reference/settings/session-settings/additional#additional_table_filters), is written either in curly braces or as a call of the [map](/reference/functions/regular-functions/tuple-map-functions#map) function. In both forms, the keys and the values are string literals.
-
-```sql
--- These are equivalent:
-SET additional_table_filters = {'table_1': 'x != 2'}
-SET additional_table_filters = map('table_1', 'x != 2')
-```
-
 ## SET TIME ZONE {#set-time-zone}
 
 ```sql
@@ -54,7 +46,7 @@ SET TIME ZONE 'America/New_York';
 SELECT getSetting('session_timezone');
 ```
 
-The time zone value must be a name that `system.time_zones` lists - the [IANA Time Zone Database](https://www.iana.org/time-zones) that is shipped with the server - or a fixed offset spelled `Fixed/UTC±HH:MM:SS`. Any other value, including a name that only the operating system's time zone database has, results in an error.
+The timezone value must be a valid name from the [IANA Time Zone Database](https://www.iana.org/time-zones). An invalid timezone name will result in an error.
 
 For more information about the `session_timezone` setting, see [session_timezone](/reference/settings/session-settings/other#session_timezone).
 

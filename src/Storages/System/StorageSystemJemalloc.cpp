@@ -10,8 +10,6 @@
 #include <Core/NamesAndAliases.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
-#include <Interpreters/Context.h>
-#include <Access/Common/AccessFlags.h>
 #include <fmt/core.h>
 
 #include <optional>
@@ -206,8 +204,8 @@ StorageSystemJemallocBins::StorageSystemJemallocBins(const StorageID & table_id_
 VirtualColumnsDescription StorageSystemJemallocBins::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -216,22 +214,22 @@ ColumnsDescription StorageSystemJemallocBins::getColumnsDescription(bool per_are
     ColumnsDescription description;
     if (per_arena)
     {
-        description.add({ "arena", make_intrusive<DataTypeUInt32>(), "Index of the arena. Joins to `system.jemalloc_sampled_allocations.arena`."});
-        description.add({ "purpose", make_intrusive<DataTypeString>(), "Purpose of a dedicated long-lived arena: 'mergetree' (part and table metadata), 'jit', 'cache'. Empty for general-purpose arenas. Dedicated arenas hold long-lived allocations by design; fragmentation reports usually exclude them."});
+        description.add({ "arena", std::make_shared<DataTypeUInt32>(), "Index of the arena. Joins to `system.jemalloc_sampled_allocations.arena`."});
+        description.add({ "purpose", std::make_shared<DataTypeString>(), "Purpose of a dedicated long-lived arena: 'mergetree' (part and table metadata), 'jit', 'cache'. Empty for general-purpose arenas. Dedicated arenas hold long-lived allocations by design; fragmentation reports usually exclude them."});
     }
 
     auto common = ColumnsDescription
     {
-        { "index",          make_intrusive<DataTypeUInt16>(), "Index of the bin ordered by size."},
-        { "large",          make_intrusive<DataTypeUInt8>(), "True for large allocations and False for small."},
-        { "size",           make_intrusive<DataTypeUInt64>(), "Size of allocations in this bin."},
-        { "allocations",    make_intrusive<DataTypeInt64>(), "Number of allocations."},
-        { "deallocations",  make_intrusive<DataTypeInt64>(), "Number of deallocations."},
-        { "nregs",          make_intrusive<DataTypeInt64>(), "Number of regions per slab."},
-        { "curslabs",       make_intrusive<DataTypeInt64>(), "Current number of slabs."},
-        { "curregs",        make_intrusive<DataTypeInt64>(), "Current number of regions for this size class."},
-        { "slab_size",      make_intrusive<DataTypeUInt64>(), "Size of each slab in bytes. Zero for large size classes, which are not slab-based."},
-        { "nonfull_slabs",  make_intrusive<DataTypeInt64>(), "Current number of slabs that contain at least one free region. Zero for large size classes."},
+        { "index",          std::make_shared<DataTypeUInt16>(), "Index of the bin ordered by size."},
+        { "large",          std::make_shared<DataTypeUInt8>(), "True for large allocations and False for small."},
+        { "size",           std::make_shared<DataTypeUInt64>(), "Size of allocations in this bin."},
+        { "allocations",    std::make_shared<DataTypeInt64>(), "Number of allocations."},
+        { "deallocations",  std::make_shared<DataTypeInt64>(), "Number of deallocations."},
+        { "nregs",          std::make_shared<DataTypeInt64>(), "Number of regions per slab."},
+        { "curslabs",       std::make_shared<DataTypeInt64>(), "Current number of slabs."},
+        { "curregs",        std::make_shared<DataTypeInt64>(), "Current number of regions for this size class."},
+        { "slab_size",      std::make_shared<DataTypeUInt64>(), "Size of each slab in bytes. Zero for large size classes, which are not slab-based."},
+        { "nonfull_slabs",  std::make_shared<DataTypeInt64>(), "Current number of slabs that contain at least one free region. Zero for large size classes."},
     };
     for (const auto & column : common)
         description.add(column);
@@ -239,9 +237,9 @@ ColumnsDescription StorageSystemJemallocBins::getColumnsDescription(bool per_are
     /// `waste` is clamped: the counters may come from two stats snapshots, making the
     /// difference transiently negative, and the cast to UInt64 would wrap it.
     description.setAliases({
-        {"availregs", make_intrusive<DataTypeUInt64>(), "nregs * curslabs"},
-        {"util", make_intrusive<DataTypeFloat64>(), "curregs / availregs"},
-        {"waste", make_intrusive<DataTypeUInt64>(), "greatest(curslabs * slab_size - curregs * size, 0)"},
+        {"availregs", std::make_shared<DataTypeUInt64>(), "nregs * curslabs"},
+        {"util", std::make_shared<DataTypeFloat64>(), "curregs / availregs"},
+        {"waste", std::make_shared<DataTypeUInt64>(), "greatest(curslabs * slab_size - curregs * size, 0)"},
     });
 
     return description;
@@ -251,12 +249,11 @@ Pipe StorageSystemJemallocBins::read(
     const Names & column_names,
     const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo &,
-    ContextPtr context,
+    ContextPtr /*context*/,
     QueryProcessingStage::Enum /*processed_stage*/,
     const size_t /*max_block_size*/,
     const size_t /*num_streams*/)
 {
-    context->checkAccess(AccessType::SYSTEM_JEMALLOC);
     storage_snapshot->check(column_names);
 
     auto header = storage_snapshot->metadata->getSampleBlockWithVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader);

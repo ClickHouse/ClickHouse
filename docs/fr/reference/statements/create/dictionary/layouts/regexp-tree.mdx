@@ -10,7 +10,9 @@ doc_type: 'reference'
 
 import { CloudNotSupportedBadge } from "/snippets/fr/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
-## Vue d’ensemble {#overview}
+<div id="overview">
+  ## Vue d’ensemble
+</div>
 
 Le dictionnaire `regexp_tree` vous permet d’associer des clés à des valeurs à partir de motifs hiérarchiques d’expressions régulières.
 Il est optimisé pour les recherches par correspondance de motifs (par exemple, pour classer des chaînes telles que des chaînes user agent en faisant correspondre des motifs regex) plutôt que pour la correspondance exacte des clés.
@@ -19,7 +21,9 @@ Il est optimisé pour les recherches par correspondance de motifs (par exemple, 
   <iframe src="https://www.youtube.com/embed/ESlAhUJMoz8?si=sY2OVm-zcuxlDRaX" title="Introduction aux dictionnaires d’arbres regex de ClickHouse" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
 </Frame>
 
-## Utiliser le dictionnaire en arbre d’expressions régulières avec la source YAMLRegExpTree {#use-regular-expression-tree-dictionary-in-clickhouse-open-source}
+<div id="use-regular-expression-tree-dictionary-in-clickhouse-open-source">
+  ## Utiliser le dictionnaire en arbre d’expressions régulières avec la source YAMLRegExpTree
+</div>
 
 <CloudNotSupportedBadge />
 
@@ -84,7 +88,9 @@ Par conséquent, la valeur de l’attribut `name` est `Android` (définie dans l
 À l’aide d’un fichier de configuration YAML sophistiqué, vous pouvez utiliser des dictionnaires regexp en arborescence comme parseur de chaînes user agent.
 ClickHouse prend en charge [uap-core](https://github.com/ua-parser/uap-core) et vous pouvez voir comment l’utiliser dans le test fonctionnel [02504&#95;regexp&#95;dictionary&#95;ua&#95;parser](https://github.com/ClickHouse/ClickHouse/blob/master/tests/queries/0_stateless/02504_regexp_dictionary_ua_parser.sh)
 
-### Récupération des valeurs d’attribut {#collecting-attribute-values}
+<div id="collecting-attribute-values">
+  ### Récupération des valeurs d’attribut
+</div>
 
 Il est parfois utile de renvoyer les valeurs de plusieurs expressions régulières correspondantes, plutôt que la seule valeur d’un nœud feuille. Dans ce cas, la fonction spécialisée [`dictGetAll`](/fr/reference/functions/regular-functions/ext-dict-functions#dictGetAll) peut être utilisée. Si un nœud possède une valeur d’attribut de type `T`, `dictGetAll` retourne un `Array(T)` contenant zéro, une ou plusieurs valeurs.
 
@@ -143,23 +149,27 @@ SELECT url, dictGetAll('regexp_dict', ('tag', 'topological_index', 'captured', '
 └────────────────────────────────────────┴───────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Modes de correspondance {#matching-modes}
+<div id="matching-modes">
+  ### Modes de correspondance
+</div>
 
 Le comportement de la correspondance de motifs peut être modifié à l’aide de certains paramètres du dictionnaire :
 
 * `regexp_dict_flag_case_insensitive` : utilise une correspondance insensible à la casse (par défaut `false`). Peut être redéfini dans des expressions individuelles avec `(?i)` et `(?-i)`.
 * `regexp_dict_flag_dotall` : autorise `.` à correspondre aux caractères de saut de ligne (par défaut `false`).
 
-## Utiliser un dictionnaire arborescent d’expressions régulières dans ClickHouse Cloud {#use-regular-expression-tree-dictionary-in-clickhouse-cloud}
+<div id="use-regular-expression-tree-dictionary-in-clickhouse-cloud">
+  ## Utiliser un dictionnaire regexp en arborescence dans ClickHouse Cloud
+</div>
 
 La source [`YAMLRegExpTree`](/fr/reference/statements/create/dictionary/sources/yamlregexptree) fonctionne dans ClickHouse Open Source, mais pas dans ClickHouse Cloud.
-Pour utiliser des dictionnaires arborescents d’expressions régulières dans ClickHouse Cloud, créez d&#39;abord localement, dans ClickHouse Open Source, un dictionnaire arborescent d’expressions régulières à partir d&#39;un fichier YAML, puis exportez ce dictionnaire vers un fichier CSV à l&#39;aide de la fonction de table `dictionary` et de la clause [INTO OUTFILE](/fr/reference/statements/select/into-outfile).
+Pour utiliser des dictionnaires regexp en arborescence dans ClickHouse Cloud, créez d&#39;abord localement, dans ClickHouse Open Source, un dictionnaire en arbre d&#39;expressions régulières à partir d&#39;un fichier YAML, puis exportez ce dictionnaire vers un fichier CSV à l&#39;aide de la fonction de table `dictionary` et de la clause [INTO OUTFILE](/fr/reference/statements/select/into-outfile).
 
 ```sql
 SELECT * FROM dictionary(regexp_dict) INTO OUTFILE('regexp_dict.csv')
 ```
 
-Le contenu du fichier CSV est le suivant :
+Le contenu du fichier CSV est le suivant :
 
 ```text
 1,0,"Linux/(\d+[\.\d]*).+tlinux","['version','name']","['\\1','TencentOS']"
@@ -170,15 +180,15 @@ Le contenu du fichier CSV est le suivant :
 6,2,"3[12]/tclwebkit","['version']","['10']"
 ```
 
-Le schéma du fichier exporté est :
+Le schéma du fichier exporté est :
 
-* `id UInt64` : l’identifiant du nœud RegexpTree.
-* `parent_id UInt64` : l’identifiant du parent d’un nœud.
-* `regexp String` : la chaîne d’expression régulière.
-* `keys Array(String)` : les noms des attributs définis par l’utilisateur.
-* `values Array(String)` : les valeurs des attributs définis par l’utilisateur, dans le même ordre que `keys`. Les deux tableaux doivent être de même taille.
+* `id UInt64` : l’identifiant du nœud RegexpTree.
+* `parent_id UInt64` : l’identifiant du parent d’un nœud.
+* `regexp String` : la chaîne d’expression régulière.
+* `keys Array(String)` : les noms des attributs définis par l’utilisateur.
+* `values Array(String)` : les valeurs des attributs définis par l’utilisateur.
 
-Pour créer le dictionnaire dans ClickHouse Cloud, créez d’abord une table `regexp_dictionary_source_table` avec la structure de table suivante :
+Pour créer le dictionnaire dans ClickHouse Cloud, créez d’abord une table `regexp_dictionary_source_table` avec la structure de table suivante :
 
 ```sql
 CREATE TABLE regexp_dictionary_source_table
@@ -204,7 +214,7 @@ clickhouse client \
     FORMAT CSV" < regexp_dict.csv
 ```
 
-Pour en savoir plus, vous pouvez consulter [Insérer des fichiers locaux](/fr/integrations/connectors/data-ingestion/insert-local-files). Après avoir initialisé la table source, nous pouvons créer un RegexpTree à partir de la table source :
+Pour en savoir plus, vous pouvez consulter [Insérer des fichiers locaux](/fr/integrations/connectors/data-ingestion/insert-local-files). Après avoir initialisé la table source, nous pouvons créer un RegexpTree à partir de la table source :
 
 ```sql
 CREATE DICTIONARY regexp_dict
