@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- Tag no-fasttest: the Kafka, NATS, RabbitMQ, MySQL and PostgreSQL engines are not built in the fast test.
+-- Tag no-fasttest: the Kafka, NATS, RabbitMQ, Pulsar, MySQL and PostgreSQL engines are not built in the fast test.
 
 -- `system.engine_settings` lists the settings a table takes from elsewhere unless its definition states them, with
 -- `inherited` = 1, and the settings the engine sets itself, with the value the engine uses and `inherited` = 0.
@@ -19,17 +19,19 @@ WHERE (engine_name = 'Kafka' AND name IN ('kafka_max_block_size', 'format_csv_de
         'min_insert_block_size_bytes_for_materialized_views'))
     OR (engine_name IN ('Executable', 'ExecutablePool') AND name = 'max_command_execution_time')
     OR (engine_name = 'RabbitMQ' AND name = 'rabbitmq_vhost')
+    OR (engine_name = 'Pulsar' AND name = 'pulsar_max_block_size')
 ORDER BY engine_name, name;
 
--- The format settings `Kafka`, `NATS` and `RabbitMQ` set themselves when a table does not state them.
+-- The format settings `Kafka`, `NATS` and `RabbitMQ` set themselves when a table does not state them. `Pulsar` always
+-- disables the parser's own error allowance.
 SELECT engine_name, name, value, changed, readonly, inherited FROM system.engine_settings
-WHERE engine_name IN ('Kafka', 'NATS', 'RabbitMQ')
+WHERE engine_name IN ('Kafka', 'NATS', 'RabbitMQ', 'Pulsar')
     AND name IN ('input_format_skip_unknown_fields', 'input_format_allow_errors_ratio', 'input_format_allow_errors_num')
 ORDER BY engine_name, name;
 
 -- The header detection the streaming engines always disable.
 SELECT engine_name, name, value, changed, readonly, inherited FROM system.engine_settings
-WHERE engine_name IN ('Kafka', 'FileLog', 'NATS', 'RabbitMQ')
+WHERE engine_name IN ('Kafka', 'FileLog', 'NATS', 'RabbitMQ', 'Pulsar')
     AND name IN ('input_format_csv_detect_header', 'input_format_tsv_detect_header', 'input_format_custom_detect_header')
 ORDER BY engine_name, name;
 
