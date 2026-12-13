@@ -31,6 +31,20 @@ def _elide(text, limit=_GH_DIAGNOSTIC_FIELD_LIMIT):
     return f"{text[:limit]}...(+{len(text) - limit} chars elided)"
 
 
+def _issue_search_query(terms):
+    """Build an ANDed GitHub search query: each multi-part name becomes a phrase of its parts."""
+    parts_list = []
+    for term in terms:
+        parts = [p for p in re.split(r"[^0-9A-Za-z]+", term) if p]
+        if len(parts) == 1:
+            parts_list.append(parts[0])
+        elif parts:
+            parts_list.append('"' + " ".join(parts) + '"')
+    if not parts_list:
+        raise ValueError(f"No searchable word in terms: {terms}")
+    return " ".join(parts_list)
+
+
 class GH:
     _changed_file_statuses_cache: Dict[str, Dict[str, str]] = {}
 
@@ -868,6 +882,50 @@ class GH:
                 break
             thread_cursor = page["pageInfo"]["endCursor"]
         return threads
+
+    @classmethod
+    def search_issues(cls, terms, repos=None, verbose=False):
+        """Search issues, open and closed, matching all terms.
+
+        ANDs the terms and turns each multi-part name into a phrase of its parts, because GitHub
+        search splits names on punctuation and `gh search issues` turns a quoted string into one
+        exact phrase.
+        """
+        query = _issue_search_query(terms)
+        if not repos:
+            repos = [_Environment.get().REPOSITORY]
+        issues = {}
+        for repo in repos:
+            argv = [
+                "gh", "api", "-X", "GET", "search/issues",
+                "-f", f"q={query} repo:{repo} type:issue",
+                "-f", "per_page=100",
+            ]  # fmt: skip
+            output = cls.get_output_with_retries(argv, verbose=verbose, strict=True)
+            result = json.loads(output)
+            # A partial result could omit the issue that tracks the defect.
+            if result["incomplete_results"]:
+                raise RuntimeError(f"Search for [{query}] in [{repo}] timed out with incomplete results")
+            if result["total_count"] > len(result["items"]):
+                raise RuntimeError(
+                    f"Search for [{query}] in [{repo}] matched {result['total_count']} issues, "
+                    f"more than the {len(result['items'])} returned; add a more specific --term"
+                )
+            for item in result["items"]:
+                issues.setdefault(
+                    item["html_url"],
+                    {
+                        "number": item["number"],
+                        "title": item["title"],
+                        "url": item["html_url"],
+                        "state": item["state"],
+                        "state_reason": item.get("state_reason"),
+                        "created_at": item["created_at"],
+                        "author": (item.get("user") or {}).get("login"),
+                        "repo": repo,
+                    },
+                )
+        return list(issues.values())
 
     @classmethod
     def list_pr_referencing_issues(cls, pr=None, repo=None, verbose=False):
@@ -2455,6 +2513,25 @@ if __name__ == "__main__":
         "--repo", default=None, help="Repository in owner/repo format"
     )
 
+    search_parser = subparsers.add_parser(
+        "search-issues",
+        help="Search open and closed issues for names, ANDed (prints JSON to stdout)",
+    )
+    search_parser.add_argument(
+        "--term",
+        action="append",
+        required=True,
+        dest="terms",
+        help="Name or word to search for, may be repeated; all must match",
+    )
+    search_parser.add_argument(
+        "--repo",
+        action="append",
+        default=None,
+        dest="repos",
+        help="Repository in owner/repo format, may be repeated",
+    )
+
     issue_parser = subparsers.add_parser(
         "create-issue",
         help="Create an issue with the title and body read from files (prints its URL)",
@@ -2547,6 +2624,14 @@ if __name__ == "__main__":
         if args.repo is not None:
             kwargs["repo"] = args.repo
         print(json.dumps(GH.list_pr_referencing_issues(**kwargs), indent=2))
+        sys.exit(0)
+    elif args.command == "search-issues":
+        try:
+            issues = GH.search_issues(args.terms, args.repos)
+        except RuntimeError as e:
+            print(f"ERROR: {e}")
+            sys.exit(1)
+        print(json.dumps(issues, indent=2))
         sys.exit(0)
     elif args.command == "create-issue":
         with open(args.title_file, "r", encoding="utf-8") as f:

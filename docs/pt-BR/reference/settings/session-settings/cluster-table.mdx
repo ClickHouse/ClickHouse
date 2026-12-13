@@ -43,12 +43,13 @@ Exige que todos os servidores do cluster ofereçam suporte a esse recurso: uma t
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "file"},{"label": "Nova configuração."}]}]} />
 
-Controla como os dados são divididos em tarefas ao executar uma CLUSTER TABLE FUNCTION.
+Controla como os dados são divididos em tarefas ao executar uma função de tabela cluster.
 
 Essa configuração define a granularidade da distribuição do trabalho no cluster:
 
 * `file` — cada tarefa processa um arquivo inteiro.
 * `bucket` — as tarefas são criadas para cada bloco de dados interno em um arquivo (por exemplo, grupos de linhas do Parquet).
+  Formatos sem blocos internos, como `CSV`, continuam com uma tarefa por arquivo.
 
 Escolher uma granularidade mais fina (como `bucket`) pode melhorar o paralelismo ao trabalhar com um pequeno número de arquivos grandes.
 Por exemplo, se um arquivo Parquet contiver vários grupos de linhas, ativar a granularidade `bucket` permite que cada grupo seja processado de forma independente por diferentes workers.

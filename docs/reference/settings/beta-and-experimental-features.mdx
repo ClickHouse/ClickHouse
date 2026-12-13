@@ -65,9 +65,8 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 
 | Name | Default |
 |------|--------|
-| [adaptive_codec_selection_period](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) | `8` |
 | [compute_exact_num_defaults_for_sparse_columns](/reference/settings/merge-tree-settings/other#compute_exact_num_defaults_for_sparse_columns) | `1` |
-| [enable_adaptive_codec_selection](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) | `0` |
+| [enable_text_index_phrase_search](/reference/settings/merge-tree-settings/enable#enable_text_index_phrase_search) | `1` |
 | [packed_skip_index_max_bytes](/reference/settings/merge-tree-settings/other#packed_skip_index_max_bytes) | `1048576` |
 | [use_columns_cache](/reference/settings/session-settings/use#use_columns_cache) | `0` |
 | [enable_reads_from_columns_cache](/reference/settings/session-settings/enable#enable_reads_from_columns_cache) | `1` |
@@ -105,6 +104,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [ai_function_text_default_credentials](/reference/settings/session-settings/ai-function#ai_function_text_default_credentials) | `` |
 | [ai_function_embedding_default_credentials](/reference/settings/session-settings/ai-function#ai_function_embedding_default_credentials) | `` |
 | [ai_function_allow_insecure_endpoint](/reference/settings/session-settings/ai-function#ai_function_allow_insecure_endpoint) | `0` |
+| [use_ai_call_result_cache](/reference/settings/session-settings/use#use_ai_call_result_cache) | `1` |
 | [enable_pco_codec](/reference/settings/session-settings/enable#enable_pco_codec) | `0` |
 | [enable_zxc_codec](/reference/settings/session-settings/enable#enable_zxc_codec) | `0` |
 | [enable_kusto_dialect](/reference/settings/session-settings/enable#enable_kusto_dialect) | `0` |
@@ -122,7 +122,6 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 |------|--------|
 | [allow_commit_order_projection](/reference/settings/merge-tree-settings/allow#allow_commit_order_projection) | `0` |
 | [allow_experimental_replacing_merge_with_cleanup](/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_replacing_merge_with_cleanup) | `0` |
-| [allow_experimental_text_index_phrase_search](/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) | `0` |
 | [allow_remote_fs_zero_copy_replication](/reference/settings/merge-tree-settings/allow#allow_remote_fs_zero_copy_replication) | `0` |
 | [cache_temporarily_for_merges](/reference/settings/merge-tree-settings/other#cache_temporarily_for_merges) | `0` |
 | [distributed_index_analysis_min_indexes_bytes_to_activate](/reference/settings/merge-tree-settings/distributed-index#distributed_index_analysis_min_indexes_bytes_to_activate) | `1073741824` |
@@ -149,6 +148,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [reader_executor_window_size](/reference/settings/session-settings/reader-executor#reader_executor_window_size) | `8388608` |
 | [reader_executor_block_size](/reference/settings/session-settings/reader-executor#reader_executor_block_size) | `1048576` |
 | [reader_executor_plan_look_ahead](/reference/settings/session-settings/reader-executor#reader_executor_plan_look_ahead) | `16777216` |
+| [compile_regular_expressions_to_bitstreams](/reference/settings/session-settings/compile#compile_regular_expressions_to_bitstreams) | `0` |
 | [group_by_top_k_optimization_observation_rows](/reference/settings/session-settings/group-by#group_by_top_k_optimization_observation_rows) | `65536` |
 | [log_query_plans](/reference/settings/session-settings/log-query#log_query_plans) | `0` |
 | [log_query_plans_probability](/reference/settings/session-settings/log-query#log_query_plans_probability) | `1` |
@@ -198,6 +198,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [enable_t64_codec_mask_variants](/reference/settings/session-settings/enable#enable_t64_codec_mask_variants) | `0` |
 | [enable_gdeflate_codec](/reference/settings/session-settings/enable#enable_gdeflate_codec) | `0` |
 | [enable_minlz_codec](/reference/settings/session-settings/enable#enable_minlz_codec) | `0` |
+| [enable_misa77_codec](/reference/settings/session-settings/enable#enable_misa77_codec) | `0` |
 | [throw_on_unsupported_query_inside_transaction](/reference/settings/session-settings/throw-on#throw_on_unsupported_query_inside_transaction) | `1` |
 | [wait_changes_become_visible_after_commit_mode](/reference/settings/session-settings/other#wait_changes_become_visible_after_commit_mode) | `wait_unknown` |
 | [wait_changes_become_visible_timeout_ms](/reference/settings/session-settings/other#wait_changes_become_visible_timeout_ms) | `10000` |
