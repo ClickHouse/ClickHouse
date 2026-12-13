@@ -6237,7 +6237,9 @@ void MergeTreeData::dropAllData()
                 removed_parts.push_back(part);
             }
         }
-        dropUniqueKeyBitmaps(removed_parts);
+        /// The parts that failed to be removed stay Deleting, which no read resolves.
+        if (unique_key_txn_manager)
+            uniqueKeyTxnManager().deleteBitmapStore().dropAllParts(all_parts);
         writePartRemovalLog(removed_parts);
 
         throw;

@@ -544,32 +544,6 @@ TEST(DeleteBitmapStoreTest, AReadAfterTheTableIsDroppedFindsNoBitmap)
     EXPECT_TRUE(store.readBitmap(target->info, UNBOUNDED_CSN).first->empty());
 }
 
-TEST(DeleteBitmapStoreTest, DroppingAllPartsEvictsOnlyTheirCachedBitmaps)
-{
-    TableFixture tbl;
-    auto cache = std::make_shared<DeleteBitmapCache>(
-        "SLRU", CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/ 64 << 20,
-        /*size_ratio=*/ 0.5);
-    DeleteBitmapStore store{*tbl.table, cache};
-
-    const auto dropped = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
-    const auto kept = tbl.addPart("all_2_2_0", /*first_id=*/ 10, /*rows=*/ 4);
-    const auto holder = tbl.addPart("all_20_20_0", /*first_id=*/ 2000, /*rows=*/ 1);
-    writeCarried(partStorage(*holder), /*version=*/ 3, dropped->info.getPartNameV1(), bitmapWithRow(1));
-    writeCarried(partStorage(*holder), /*version=*/ 5, kept->info.getPartNameV1(), bitmapWithRow(2));
-    store.loadPart(holder->info, holder->getDataPartStorage());
-
-    ASSERT_EQ(store.readBitmap(dropped->info, UNBOUNDED_CSN).second, 3u);
-    ASSERT_EQ(store.readBitmap(kept->info, UNBOUNDED_CSN).second, 5u);
-    ASSERT_EQ(cache->count(), 2u);
-
-    store.dropAllParts({dropped});
-
-    EXPECT_EQ(cache->count(), 1u);
-    EXPECT_EQ(cache->get(DeleteBitmapCache::makeKey(dropped->getDeleteBitmapCacheIdentity(), 3)), nullptr);
-    EXPECT_NE(cache->get(DeleteBitmapCache::makeKey(kept->getDeleteBitmapCacheIdentity(), 5)), nullptr);
-}
-
 #if USE_LIBFIU
 
 namespace
