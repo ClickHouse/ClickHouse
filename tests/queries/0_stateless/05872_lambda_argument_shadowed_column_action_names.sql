@@ -6,16 +6,17 @@ CREATE TABLE t_shadowed_names (value UInt64) ENGINE = MergeTree ORDER BY tuple()
 INSERT INTO t_shadowed_names VALUES (10), (20);
 
 -- A quoted lambda argument may coincide with the column identifier of a table column, here `__table1.value`.
-SELECT sum(arrayMap(`__table1.value` -> t.value + `__table1.value`, [toUInt8(1)])[1]) FROM t_shadowed_names AS t;
-SELECT t.value FROM t_shadowed_names AS t ORDER BY arrayMap(`__table1.value` -> t.value + `__table1.value`, [toUInt8(1)])[1] DESC;
-SELECT arrayMap(`__table1.value` -> t.value + `__table1.value`, [toUInt8(1)])[1] AS k, count() FROM t_shadowed_names AS t GROUP BY k ORDER BY k;
+-- Query-based parallel replicas send the query to the replicas as SQL text, where the argument and the column are not distinguished.
+SELECT sum(arrayMap(`__table1.value` -> t.value + `__table1.value`, [toUInt8(1)])[1]) FROM t_shadowed_names AS t SETTINGS enable_parallel_replicas = 0;
+SELECT t.value FROM t_shadowed_names AS t ORDER BY arrayMap(`__table1.value` -> t.value + `__table1.value`, [toUInt8(1)])[1] DESC SETTINGS enable_parallel_replicas = 0;
+SELECT arrayMap(`__table1.value` -> t.value + `__table1.value`, [toUInt8(1)])[1] AS k, count() FROM t_shadowed_names AS t GROUP BY k ORDER BY k SETTINGS enable_parallel_replicas = 0;
 SELECT max(arrayMap(`__table1.value` -> t.value + `__table1.value`, [toUInt8(1)])[1])
     OVER (ORDER BY arrayMap(`__table1.value` -> t.value * `__table1.value`, [toUInt8(2)])[1]) AS m
-FROM t_shadowed_names AS t ORDER BY m;
+FROM t_shadowed_names AS t ORDER BY m SETTINGS enable_parallel_replicas = 0;
 
 -- A `GROUP BY` key and an aggregate function in the body of the lambda are inputs of the actions.
-SELECT arrayMap(`__table1.value` -> (t.value + 1) + `__table1.value`, [toUInt8(1)])[1] AS k, count() FROM t_shadowed_names AS t GROUP BY t.value + 1 ORDER BY k;
-SELECT arrayMap(`__table1.value` -> sum(t.value) + `__table1.value`, [toUInt8(1)])[1] FROM t_shadowed_names AS t;
+SELECT arrayMap(`__table1.value` -> (t.value + 1) + `__table1.value`, [toUInt8(1)])[1] AS k, count() FROM t_shadowed_names AS t GROUP BY t.value + 1 ORDER BY k SETTINGS enable_parallel_replicas = 0;
+SELECT arrayMap(`__table1.value` -> sum(t.value) + `__table1.value`, [toUInt8(1)])[1] FROM t_shadowed_names AS t SETTINGS enable_parallel_replicas = 0;
 
 -- The lambda with the shadowed column and the lambda without it are different actions. 11 + 2 = 13.
 SELECT value FROM t_shadowed_names AS t PREWHERE arrayMap(value -> t.value + value, [1])[1] + arrayMap(value -> value + value, [1])[1] = 13;
