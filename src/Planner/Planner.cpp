@@ -203,6 +203,31 @@ void checkStoragesSupportTransactions(const PlannerContextPtr & planner_context)
     }
 }
 
+/// A query inside a transaction does not use parallel replicas: only this server has the transaction, and other replicas
+/// would read without its snapshot (`Context::canUseTaskBasedParallelReplicasImpl`). When parallel replicas are forced and
+/// the query reads a MergeTree table, which they would read, say why instead of executing it without them.
+void checkParallelReplicasInsideTransaction(const PlannerContextPtr & planner_context)
+{
+    const auto & query_context = planner_context->getQueryContext();
+    if (!query_context->getCurrentTransaction() || !query_context->canUseParallelReplicasOnInitiatorIgnoringTransaction())
+        return;
+
+    const auto & table_expressions = planner_context->getTableExpressionNodeToData();
+    const bool reads_merge_tree = std::ranges::any_of(table_expressions, [](const auto & table_expression_and_data)
+    {
+        const auto * table_node = table_expression_and_data.first->template as<TableNode>();
+        return table_node && table_node->getStorage()->isMergeTree();
+    });
+    if (!reads_merge_tree)
+        return;
+
+    if (query_context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Parallel replicas are not supported inside a transaction: other replicas cannot read its snapshot");
+
+    LOG_DEBUG(getLogger("Planner"), "Parallel replicas are not used inside a transaction. Query will be executed without using them.");
+}
+
 /// Extend lifetime of query context, storages, and table locks
 void extendQueryContextAndStoragesLifetime(QueryPlan & query_plan, const PlannerContextPtr & planner_context)
 {
@@ -1098,6 +1123,7 @@ void Planner::buildPlanForQueryNode()
 
     collectTableExpressionData(query_tree, planner_context);
     checkStoragesSupportTransactions(planner_context);
+    checkParallelReplicasInsideTransaction(planner_context);
 
     const auto & table_filters = planner_context->getGlobalPlannerContext()->filters_for_table_expressions;
     if (!select_query_options.only_analyze && !table_filters.empty())

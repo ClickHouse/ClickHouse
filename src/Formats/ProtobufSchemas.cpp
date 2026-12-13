@@ -6,8 +6,11 @@
 #    include <google/protobuf/compiler/importer.h>
 #    include <google/protobuf/io/zero_copy_stream_impl_lite.h>
 #    include <Common/Exception.h>
+#    include <Common/checkStackSize.h>
 
+#    include <exception>
 #    include <limits>
+#    include <utility>
 
 
 namespace DB
@@ -53,7 +56,14 @@ public:
 
     const google::protobuf::Descriptor * import(const String & schema_path, const String & message_name)
     {
+        open_exception = nullptr;
         const auto * file_descriptor = importer.Import(schema_path);
+        if (open_exception)
+        {
+            error.reset();
+            std::rethrow_exception(std::exchange(open_exception, nullptr));
+        }
+
         if (error)
         {
             auto info = error.value();
@@ -93,16 +103,6 @@ public:
     }
 
 private:
-    // Overrides google::protobuf::compiler::SourceTree:
-    google::protobuf::io::ZeroCopyInputStream * Open(absl::string_view filename) override
-    {
-        if (schema_content && filename == main_schema_path)
-            return new google::protobuf::io::ArrayInputStream(schema_content->data(), static_cast<int>(schema_content->size()));
-        return disk_source_tree.Open(filename);
-    }
-
-    std::string GetLastErrorMessage() override { return disk_source_tree.GetLastErrorMessage(); }
-
     // Overrides google::protobuf::compiler::MultiFileErrorCollector:
     void RecordError(absl::string_view filename, int line, int column, absl::string_view message) override
     {
@@ -115,6 +115,27 @@ private:
             std::string(message),
         };
     }
+
+    // Overrides google::protobuf::compiler::SourceTree:
+    /// The importer recurses once per file of a chain of imports and opens each of them here.
+    google::protobuf::io::ZeroCopyInputStream * Open(absl::string_view filename) override
+    {
+        try
+        {
+            checkStackSize();
+        }
+        catch (...)
+        {
+            /// Rethrown by `import`, protobuf library code is not exception safe.
+            open_exception = std::current_exception();
+            return nullptr;
+        }
+        if (schema_content && filename == main_schema_path)
+            return new google::protobuf::io::ArrayInputStream(schema_content->data(), static_cast<int>(schema_content->size()));
+        return disk_source_tree.Open(filename);
+    }
+
+    std::string GetLastErrorMessage() override { return disk_source_tree.GetLastErrorMessage(); }
 
     const String main_schema_path;
     const std::optional<String> schema_content;
@@ -131,6 +152,7 @@ private:
     };
 
     std::optional<ErrorInfo> error;
+    std::exception_ptr open_exception;
 };
 
 
