@@ -413,8 +413,8 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     /// `ATTACH DATABASE` with the definition of a database whose metadata does not exist makes a new database,
     /// as `CREATE DATABASE` does: the settings which allow the experimental engines are for it too. A database
     /// which exists is attached without them, also when the query has its definition, but only with the same engine
-    /// definition (the engine, its arguments and settings) as in its metadata: the database is made from the definition
-    /// of the query, not from the metadata.
+    /// definition (the engine, its arguments and settings) and `TABLE OVERRIDE`s as in its metadata: the database is made
+    /// from the definition of the query, not from the metadata.
     bool need_write_metadata = !create.attach || !default_db_disk->existsFile(pathToGenericString(metadata_file_path));
 
     auto is_allowed_without_setting = [&]
@@ -427,7 +427,14 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         const auto * stored_create = stored_ast ? stored_ast->as<ASTCreateQuery>() : nullptr;
         if (!stored_create || !stored_create->storage || !stored_create->storage->engine)
             return false;
-        return stored_create->storage->formatIgnoringRedundantParentheses() == create.storage->formatIgnoringRedundantParentheses();
+        if (stored_create->storage->formatIgnoringRedundantParentheses() != create.storage->formatIgnoringRedundantParentheses())
+            return false;
+        /// The database is made from the whole definition of the query, so its `TABLE OVERRIDE`s must be the same too.
+        auto format_table_overrides = [](const ASTCreateQuery & query)
+        {
+            return query.table_overrides ? query.table_overrides->formatIgnoringRedundantParentheses() : String{};
+        };
+        return format_table_overrides(*stored_create) == format_table_overrides(create);
     };
 
     if (create.storage->engine->name == "MaterializedPostgreSQL"

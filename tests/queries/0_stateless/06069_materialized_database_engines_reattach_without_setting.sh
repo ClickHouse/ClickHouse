@@ -29,6 +29,13 @@ $CLICKHOUSE_CLIENT --enable_database_materialized_mysql 0 -q "ATTACH DATABASE ${
 $CLICKHOUSE_CLIENT --enable_database_materialized_mysql 0 -q "ATTACH DATABASE ${DB}"
 $CLICKHOUSE_CLIENT -q "SELECT engine FROM system.databases WHERE name = '${DB}'"
 
+
+# Nor with other `TABLE OVERRIDE`s than in its metadata.
+$CLICKHOUSE_CLIENT -q "DETACH DATABASE ${DB}"
+$CLICKHOUSE_CLIENT --enable_database_materialized_mysql 0 -q "ATTACH DATABASE ${DB} ${DEFINITION} TABLE OVERRIDE t (TTL ts + INTERVAL 1 DAY DELETE)" 2>&1 | grep -o -m1 'UNKNOWN_DATABASE_ENGINE'
+$CLICKHOUSE_CLIENT --enable_database_materialized_mysql 0 -q "ATTACH DATABASE ${DB}"
+$CLICKHOUSE_CLIENT -q "SELECT engine FROM system.databases WHERE name = '${DB}'"
+
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${DB} SYNC"
 
 # But not with another engine than in its metadata: the database would be made from the definition of the query.
