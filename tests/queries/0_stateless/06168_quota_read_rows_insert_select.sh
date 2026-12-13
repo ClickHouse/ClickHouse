@@ -85,6 +85,19 @@ not_charged "exempt system.one" "INSERT INTO ${db}.dst SELECT dummy FROM system.
 not_charged "VALUES" "INSERT INTO ${db}.dst VALUES (1)"
 not_charged "exempt RETURNING" "INSERT INTO ${db}.dst RETURNING (SELECT dummy FROM system.one) VALUES (1)"
 
+# Charged exactly: the rows an INSERT ... RETURNING inserts, and the rows a client sends to input().
+# Prints whether the query read exactly $2 rows and wrote exactly $2 rows; its standard input is the caller's.
+charged_exactly()
+{
+    run_as_user "$3" > /dev/null
+    read -r read_rows written_rows <<< "$(usage)"
+    echo -e "$1\t$(( read_rows - prev_read == $2 ))\t$(( written_rows - prev_written == $2 ))"
+    prev_read=${read_rows}
+    prev_written=${written_rows}
+}
+charged_exactly "VALUES RETURNING" 2 "INSERT INTO ${db}.dst RETURNING (SELECT n FROM ${db}.dst) VALUES (1), (2)"
+charged_exactly "input()" 3 "INSERT INTO ${db}.dst SELECT n FROM input('n UInt64') FORMAT TSV" <<< $'1\n2\n3'
+
 echo "-- exhausted quota"
 ${CLICKHOUSE_CLIENT} -q "DROP QUOTA ${Q}"
 ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX read_rows = 150 TO ${U}"
@@ -92,14 +105,18 @@ run_as_user "SELECT countIf(n % 7 = 3) FROM ${db}.src"
 run_as_user "SELECT countIf(n % 7 = 3) FROM ${db}.src" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 run_as_user "INSERT INTO ${db}.dst SELECT n FROM ${db}.src" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 run_as_user "INSERT INTO ${db}.dst RETURNING (SELECT countIf(n % 7 = 3) FROM ${db}.src) VALUES (1)" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
+printf '1\n' | run_as_user "INSERT INTO ${db}.dst SELECT n FROM input('n UInt64') FORMAT TSV" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 refresh 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 
 # Under a quota keyed by normalized_query_hash, the reads of a refresh and of a POPULATE land in the bucket of their own query.
+# MAX read_rows = 150 lets each bucket take one 100-row read: the POPULATE is allowed and the second refresh is refused.
 echo "-- KEYED BY normalized_query_hash"
 ${CLICKHOUSE_CLIENT} -q "DROP QUOTA ${Q}"
 ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} KEYED BY normalized_query_hash FOR INTERVAL 100 year MAX read_rows = 150 TO ${U}"
 refresh
-run_as_user "CREATE MATERIALIZED VIEW ${db}.mv2 ENGINE = Memory POPULATE AS SELECT n FROM ${db}.src" 2>&1 | grep -o -m1 "QUOTA_EXCEEDED" || echo "POPULATE allowed"
+run_as_user "CREATE MATERIALIZED VIEW ${db}.mv2 ENGINE = Memory POPULATE AS SELECT n FROM ${db}.src" && echo "POPULATE allowed"
+# Two buckets hold the reads, keyed by the hashes of the refresh and of the CREATE; hash 0 and the session key hold none.
+${CLICKHOUSE_CLIENT} -q "SELECT countIf(quota_key NOT IN ('0', '${U}') AND ifNull(read_rows, 0) >= 100), countIf(quota_key IN ('0', '${U}') AND ifNull(read_rows, 0) > 0) FROM system.quotas_usage WHERE quota_name = '${Q}'"
 refresh 2>&1 | grep -o -m1 "QUOTA_EXCEEDED"
 
 cleanup
