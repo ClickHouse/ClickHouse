@@ -577,6 +577,10 @@ public:
     std::optional<UInt64> temp_projection_block_number;
 
     IndexPtr getIndex() const;
+    /// Like `getIndex`, but the index is interpreted with the primary key that the part has in `table_metadata`
+    /// (a metadata snapshot of a query) rather than in the current metadata of the table. They differ when an `ALTER`
+    /// after the snapshot retired the previous key of an outdated part that the query still reads.
+    IndexPtr getIndexForKeysOf(const StorageMetadataPtr & table_metadata) const;
     IndexPtr loadIndexToCache(PrimaryIndexCache & index_cache) const;
     void moveIndexToCache(PrimaryIndexCache & index_cache);
     void removeIndexFromCache(PrimaryIndexCache * index_cache) const;
@@ -1062,6 +1066,8 @@ private:
 
     /// Loads the index file.
     std::shared_ptr<Index> loadIndex() const;
+    /// Loads the index file built for `primary_key`.
+    std::shared_ptr<Index> loadIndex(const KeyDescription & primary_key) const;
 
     /// Optimize index. Drop useless columns from suffix of primary key.
     template <typename Columns>

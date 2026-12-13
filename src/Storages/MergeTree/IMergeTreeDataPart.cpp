@@ -747,6 +747,23 @@ IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::getIndex() const
     return index;
 }
 
+IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::getIndexForKeysOf(const StorageMetadataPtr & table_metadata) const
+{
+    /// The keys of projection parts and of patch parts do not change.
+    if (parent_part || info.isPatch())
+        return getIndex();
+
+    const auto metadata_with_keys_of_part = getMetadataSnapshotWithKeysOfPart(table_metadata);
+    const auto & primary_key = metadata_with_keys_of_part->getPrimaryKey();
+    if (primary_key.column_names == getMetadataSnapshot()->getPrimaryKey().column_names)
+        return getIndex();
+
+    /// The current metadata of the table describes the part with another primary key: its previous key was retired
+    /// after the snapshot was taken. Load the index for the key from the snapshot. It is neither kept in the part
+    /// nor put into the primary index cache, because the shared entries must stay consistent with the current metadata.
+    return loadIndex(primary_key);
+}
+
 IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::tryGetIndex() const
 {
     std::scoped_lock lock(index_mutex);
@@ -2177,6 +2194,11 @@ void IMergeTreeDataPart::optimizeIndexColumns(size_t marks_count, Columns & inde
 
 std::shared_ptr<IMergeTreeDataPart::Index> IMergeTreeDataPart::loadIndex() const
 {
+    return loadIndex(getMetadataSnapshot()->getPrimaryKey());
+}
+
+std::shared_ptr<IMergeTreeDataPart::Index> IMergeTreeDataPart::loadIndex(const KeyDescription & primary_key) const
+{
     auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::loadIndex");
     /// Memory for index must not be accounted as memory usage for query, because it belongs to a table.
     ServerOwnedMemoryScope temporarily_disable_memory_tracker;
@@ -2187,11 +2209,10 @@ std::shared_ptr<IMergeTreeDataPart::Index> IMergeTreeDataPart::loadIndex() const
     /// after the part is committed and could fail the INSERT, so the primary index lives in one arena.
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
 
-    auto metadata_snapshot = getMetadataSnapshot();
     const size_t marks_count = index_granularity->getMarksCount();
     auto loaded_index = loadPrimaryIndexFromStorage(
         getDataPartStorage(),
-        metadata_snapshot->getPrimaryKey(),
+        primary_key,
         marks_count,
         getReadSettings(),
         [&](MutableColumns & index_columns) { optimizeIndexColumns(marks_count, index_columns); });

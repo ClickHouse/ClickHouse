@@ -111,11 +111,12 @@ protected:
             {
                 if (!index_ptr)
                 {
-                    index_ptr = part->getIndex();
                     /// The primary index of the part is built for the primary key that the part was written with.
                     /// It is not the primary key of the table if the keys of the table were changed by ALTER afterwards.
                     /// Resolve it against the metadata snapshot of the query rather than the current metadata of the table:
                     /// a later ALTER may retire the previous key of an outdated part that the query still reads.
+                    /// The same applies to loading the index, which may happen only now.
+                    index_ptr = part->getIndexForKeysOf(source_metadata_snapshot);
                     part_primary_key_columns = part->getMetadataSnapshotWithKeysOfPart(source_metadata_snapshot)->getPrimaryKey().column_names;
                 }
 
