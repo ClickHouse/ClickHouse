@@ -116,8 +116,7 @@ protected:
     VectorWithMemoryTracking<UInt8> keep_empty_value_for_field;
 
     /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column that is not
-    /// `Nullable` and not a tuple read from separate columns), for every column of the header. Worked out once in
-    /// `setDataTypes` rather than for every field of every row.
+    /// `Nullable` and not a tuple read from separate columns), for every column of the header.
     VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 };
 
