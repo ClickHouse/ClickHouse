@@ -479,6 +479,9 @@ std::optional<String> Session::tryGetSessionUserName() const
     if (const auto session_user_id = session_context ? session_context->getUserID() : std::nullopt;
         session_user_id && session_user_id != user_id)
         return global_context->getAccessControl().tryReadName(*session_user_id);
+    if (session_context && user_id)
+        if (auto user_name = global_context->getAccessControl().tryReadName(*user_id))
+            return user_name;
     return getClientInfo().current_user;
 }
 
@@ -782,6 +785,16 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
     {
         query_context->setCurrentUserName(prepared_client_info->current_user);
         query_context->setCurrentAddress(*prepared_client_info->current_address);
+    }
+
+    /// The session's client info has the names from the login, and the user can have been renamed since then.
+    if (session_context && user_id)
+    {
+        if (auto user_name = global_context->getAccessControl().tryReadName(*user_id))
+        {
+            query_context->setCurrentUserName(*user_name);
+            query_context->setAuthenticatedUserName(*user_name);
+        }
     }
 
     /// The client info names the authenticated user, while `EXECUTE AS` may have switched the session context's user.
