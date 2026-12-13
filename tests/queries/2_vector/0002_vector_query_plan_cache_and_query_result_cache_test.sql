@@ -19,11 +19,11 @@ SET enable_reads_from_query_cache = 1;
 SET enable_writes_to_query_cache = 1;
 SET query_cache_min_query_runs = 1;
 SET use_query_cache = 1;
+SET enable_vector_rewrite = 1;
 SET allow_experimental_parallel_reading_from_replicas = 0;
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SYSTEM DROP QUERY CACHE;
 set vector_query_plan_cache = 0;
-set vector_use_cast = 0;
 SET vector_query_plan_cache_only_vector = 0;
 SELECT 'no vector_query_plan_cache; no cast; no vector_query_plan_cache_only_vector';
 SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN test_vector_invert_join as t2 ON t1.id = t2.id ORDER BY score DESC, t1.a LIMIT 5;
@@ -89,7 +89,6 @@ SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN t
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SYSTEM DROP QUERY CACHE;
 set vector_query_plan_cache = 0;
-set vector_use_cast = 1;
 SET vector_query_plan_cache_only_vector = 0;
 SELECT 'no vector_query_plan_cache; with cast; no vector_query_plan_cache_only_vector';
 SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN test_vector_invert_join as t2 ON t1.id = t2.id ORDER BY score DESC, t1.a LIMIT 5;
@@ -155,7 +154,6 @@ SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN t
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SYSTEM DROP QUERY CACHE;
 set vector_query_plan_cache = 1;
-set vector_use_cast = 0;
 SET vector_query_plan_cache_only_vector = 0;
 SELECT 'with vector_query_plan_cache; no cast; no vector_query_plan_cache_only_vector';
 SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN test_vector_invert_join as t2 ON t1.id = t2.id ORDER BY score DESC, t1.a LIMIT 5;
@@ -221,7 +219,6 @@ SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN t
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SYSTEM DROP QUERY CACHE;
 set vector_query_plan_cache = 1;
-set vector_use_cast = 1;
 SET vector_query_plan_cache_only_vector = 0;
 SELECT 'with vector_query_plan_cache; with cast; no vector_query_plan_cache_only_vector';
 SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN test_vector_invert_join as t2 ON t1.id = t2.id ORDER BY score DESC, t1.a LIMIT 5;
@@ -287,7 +284,6 @@ SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN t
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SYSTEM DROP QUERY CACHE;
 set vector_query_plan_cache = 0;
-set vector_use_cast = 0;
 SET vector_query_plan_cache_only_vector = 1;
 SELECT 'no vector_query_plan_cache; no cast; with vector_query_plan_cache_only_vector';
 SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN test_vector_invert_join as t2 ON t1.id = t2.id ORDER BY score DESC, t1.a LIMIT 5;
@@ -353,7 +349,6 @@ SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN t
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SYSTEM DROP QUERY CACHE;
 set vector_query_plan_cache = 0;
-set vector_use_cast = 1;
 SET vector_query_plan_cache_only_vector = 1;
 SELECT 'no vector_query_plan_cache; with cast; with vector_query_plan_cache_only_vector';
 SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN test_vector_invert_join as t2 ON t1.id = t2.id ORDER BY score DESC, t1.a LIMIT 5;
@@ -419,7 +414,6 @@ SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN t
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SYSTEM DROP QUERY CACHE;
 set vector_query_plan_cache = 1;
-set vector_use_cast = 0;
 SET vector_query_plan_cache_only_vector = 1;
 SELECT 'with vector_query_plan_cache; no cast; with vector_query_plan_cache_only_vector';
 SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN test_vector_invert_join as t2 ON t1.id = t2.id ORDER BY score DESC, t1.a LIMIT 5;
@@ -485,7 +479,6 @@ SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN t
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SYSTEM DROP QUERY CACHE;
 set vector_query_plan_cache = 1;
-set vector_use_cast = 1;
 SET vector_query_plan_cache_only_vector = 1;
 SELECT 'with vector_query_plan_cache; with cast; with vector_query_plan_cache_only_vector';
 SELECT t1.id, t1.a, hasToken(doc, 'Artistic') as score FROM t_00026 as t1 JOIN test_vector_invert_join as t2 ON t1.id = t2.id ORDER BY score DESC, t1.a LIMIT 5;

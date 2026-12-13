@@ -23,9 +23,9 @@
 -- the plan cache and not to the result cache.
 
 SET use_query_cache = 0;
+SET enable_vector_rewrite = 1;
 SET vector_query_plan_cache = 1;
-SET vector_only_cache_query_plan = 1;
-SET enable_vector_performance_test = 1;
+SET vector_only_cache_query_plan = 0;
 
 -- Run-scoped start time: assertions only count queries logged after it.
 DROP TABLE IF EXISTS vector_plan_cache_run_state;

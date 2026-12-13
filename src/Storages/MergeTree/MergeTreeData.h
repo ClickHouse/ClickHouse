@@ -760,7 +760,7 @@ public:
         DeleteBitmapSnapshotPtr uk_read_snapshot;
 
         /// Version of the data view captured above. Non-zero only when
-        /// `query_plan_cache_data_version_check` is enabled for the query that created it.
+        /// `vector_query_plan_cache_data_version_check` is enabled for the query that created it.
         DataVersion data_version;
     };
 

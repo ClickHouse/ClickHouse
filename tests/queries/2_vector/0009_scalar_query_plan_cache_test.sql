@@ -9,10 +9,10 @@
 -- WITH, system table, unsupported function, UNION ALL, tuple literal).
 --
 -- Each case runs the same SQL twice with the same `log_comment`, so the second execution hits if
--- and only if the first one published a plan. The first execution of a cacheable case is neither
--- a hit nor a miss in `VectorQueryPlanCacheHits/Misses`: those counters are updated only when an
--- AST entry exists and the plan lookup is attempted. `VectorASTCacheHits` shows whether at least
--- the normalized AST was reused for the non-cacheable shapes.
+-- and only if the first one published an entry. The first execution of a cacheable case is neither
+-- a hit nor a miss in `VectorQueryPlanCacheHits/Misses`: those counters are updated only when a
+-- lookup was attempted, i.e. once the query is known to be cacheable. `VectorQueryTreeCacheHits`
+-- shows the fallback level, which also carries the shapes whose plan could not be bound or reused.
 
 DROP TABLE IF EXISTS scalar_pc_run_state;
 DROP TABLE IF EXISTS scalar_pc;
@@ -20,6 +20,7 @@ DROP TABLE IF EXISTS scalar_pc_join;
 DROP TABLE IF EXISTS scalar_pc_mem;
 
 SET use_query_cache = 0;
+SET enable_vector_rewrite = 1;
 SET vector_query_plan_cache = 1;
 SET vector_only_cache_query_plan = 0;
 SET vector_query_plan_cache_only_vector = 0;
@@ -132,8 +133,8 @@ SELECT
     log_comment,
     sum(ProfileEvents['VectorQueryPlanCacheHits']) AS plan_hits,
     sum(ProfileEvents['VectorQueryPlanCacheMisses']) AS plan_misses,
-    sum(ProfileEvents['VectorASTCacheHits']) AS ast_hits,
-    sum(ProfileEvents['VectorASTCacheMisses']) AS ast_misses
+    sum(ProfileEvents['VectorQueryTreeCacheHits']) AS tree_hits,
+    sum(ProfileEvents['VectorQueryTreeCacheRestoreFailures']) AS tree_restore_failures
 FROM system.query_log
 WHERE type = 'QueryFinish'
     AND (log_comment LIKE 'scalar_pc_c%' OR log_comment LIKE 'scalar_pc_n%')

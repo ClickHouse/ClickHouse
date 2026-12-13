@@ -32,8 +32,8 @@ C02 entries	1
 8	1.7321
 5	3.4641
 9	3.4641
-C03 hits, misses, result cache hits	3	3	0
-C03 entries	3
+C03 hits, misses, result cache hits	5	1	0
+C03 entries	1
 10	0
 9	1.7321
 11	1.7321
@@ -94,7 +94,7 @@ C04 entries	1
 51	1.7321
 48	3.4641
 52	3.4641
-C05 hits, misses, result cache hits	2	1	0
+C05 hits, misses, result cache hits	2	2	0
 C05 entries	1
 60	0
 59	1.7321
@@ -114,7 +114,7 @@ C05 entries	1
 62	3.4641
 C06 hits, misses, result cache hits	2	2	0
 C06 entries	2
-C08 hits, misses, result cache hits	0	2	0
+C08 hits, misses, result cache hits	0	0	0
 C08 entries	0
 C09 hits, misses, result cache hits	0	20	0
 C09 entries	20

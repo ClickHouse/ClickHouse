@@ -106,21 +106,21 @@
 0
 1
 1
-scalar_pc_c1	1	0	1	1
-scalar_pc_c2	1	0	1	1
-scalar_pc_c3	1	0	1	1
-scalar_pc_c4	1	0	1	1
-scalar_pc_c5	1	0	1	1
-scalar_pc_c6	1	0	1	1
-scalar_pc_c7	1	0	1	1
-scalar_pc_c8	1	0	1	1
-scalar_pc_c9	1	0	1	1
+scalar_pc_c1	1	1	0	0
+scalar_pc_c2	1	1	0	0
+scalar_pc_c3	1	1	0	0
+scalar_pc_c4	1	1	0	0
+scalar_pc_c5	0	0	0	0
+scalar_pc_c6	1	1	0	0
+scalar_pc_c7	1	1	0	0
+scalar_pc_c8	1	1	0	0
+scalar_pc_c9	1	1	0	0
 scalar_pc_n1	0	0	0	0
-scalar_pc_n2	0	0	0	2
+scalar_pc_n2	0	0	0	0
 scalar_pc_n3	0	0	0	0
-scalar_pc_n4	0	0	0	0
+scalar_pc_n4	0	2	1	0
 scalar_pc_n5	0	0	0	0
-scalar_pc_n6	0	0	0	0
-scalar_pc_n7	0	0	0	0
-scalar_pc_n8	0	0	0	2
-entries	10
+scalar_pc_n6	1	1	0	0
+scalar_pc_n7	1	1	0	0
+scalar_pc_n8	0	2	0	0
+entries	11

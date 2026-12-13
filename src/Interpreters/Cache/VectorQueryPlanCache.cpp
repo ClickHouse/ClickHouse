@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cctype>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -41,6 +42,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
+#include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -48,8 +50,6 @@
 
 namespace ProfileEvents
 {
-    extern const Event VectorASTCacheHits;
-    extern const Event VectorASTCacheMisses;
     extern const Event VectorQueryPlanCacheHits;
     extern const Event VectorQueryPlanCacheMisses;
 }
@@ -66,7 +66,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsString vector_query_plan_cache_tag;
-    extern const SettingsBool query_plan_cache_data_version_check;
+    extern const SettingsBool vector_query_plan_cache_data_version_check;
 }
 
 namespace
@@ -137,11 +137,13 @@ void collectDataVersionsFromNode(
         collectDataVersionsFromNode(child, versionable, versions);
 }
 
-bool isVectorQueryPlanCacheRelatedSetting(const String & setting_name)
+bool isQueryPlanCacheRelatedSetting(const String & setting_name)
 {
-    // Any setting that controls the plan cache itself should not affect the cache key.
-    return ((setting_name.find("vector_query_plan_cache") != String::npos) && setting_name != "vector_query_plan_cache_tag")
-        || setting_name == "query_plan_cache_data_version_check";
+    // Cache controls (size, TTL, min duration, the plan/tree level switch, the data version check)
+    // do not change how a plan is built, so they must not fragment the key. `vector_query_plan_cache_tag`
+    // is a key component on its own and is compared explicitly.
+    return (setting_name.find("query_plan_cache") != String::npos && setting_name != "vector_query_plan_cache_tag")
+        || setting_name == "vector_only_cache_query_plan";
 }
 
 std::vector<std::pair<String, String>> getRelevantSettings(const Settings & settings)
@@ -154,8 +156,7 @@ std::vector<std::pair<String, String>> getRelevantSettings(const Settings & sett
     {
         const String & name = setting.name;
         const String & value = applyVisitor(FieldVisitorToString(), setting.value);
-        if (!isVectorQueryPlanCacheRelatedSetting(name) && name != "allow_experimental_analyzer" && name != "use_query_cache"
-            && name != "vector_only_cache_query_plan" && name != "vector_use_cast") /// this setting doesn't affect plan cache key
+        if (!isQueryPlanCacheRelatedSetting(name) && name != "allow_experimental_analyzer" && name != "use_query_cache")
             changed_settings_sorted.push_back({name, value});
     }
     std::sort(changed_settings_sorted.begin(), changed_settings_sorted.end(), [](auto & lhs, auto & rhs) { return lhs.first < rhs.first; });
@@ -471,7 +472,7 @@ size_t VectorQueryPlanCache::KeyHasher::operator()(const Key & key) const
 
 size_t VectorQueryPlanCache::EntryWeight::operator()(const Entry & entry) const
 {
-    return entry.plan_size + entry.ast_size + entry.query_access_info_cache.size();
+    return entry.plan_size + entry.tree_size + entry.metadata_size + entry.query_access_info_cache.size();
 }
 
 bool VectorQueryPlanCache::IsStale::operator()(const Key & key) const
@@ -496,12 +497,11 @@ VectorQueryPlanCache::Writer::Writer(
     , min_plan_build_time(min_plan_build_time_)
     , data_version_check(data_version_check_)
 {
-    // If a non-stale entry already exists, avoid overwriting it with a new writer.
-    if (auto entry = cache.getWithKey(key); entry.has_value() && !IsStale()(entry->key))
-    {
-        LOG_TRACE(logger, "Skipped insert because the cache contains a non-stale query plan for query {}", doubleQuoteString(key.query_string));
-        skip_insert = true;
-    }
+    /// Whether a fresh entry may be overwritten is decided in `finalizeWrite`, which merges the
+    /// missing components and publishes only when the new entry actually brings something (a new
+    /// plan, a new tree, or a plan built against different table data versions). Refusing to stage
+    /// anything here would make it impossible to refresh a stale plan of an entry whose query tree
+    /// is still being reused.
 }
 
 VectorQueryPlanCache::Writer::Writer(const Writer & other)
@@ -562,35 +562,6 @@ bool VectorQueryPlanCache::Writer::setPlan(QueryPlan & plan)
     }
 }
 
-void VectorQueryPlanCache::Writer::setPlanIsOptimized(bool is_optimized)
-{
-    std::lock_guard lock(mutex);
-    if (skip_insert || !query_plan)
-        return;
-
-    query_plan->plan_is_optimized = is_optimized;
-}
-
-void VectorQueryPlanCache::Writer::setAst(const ASTPtr & ast)
-{
-    std::lock_guard lock(mutex);
-    if (skip_insert)
-        return;
-
-    if (!ast)
-        return;
-
-    try
-    {
-        // Store a cloned AST snapshot to avoid sharing mutable query trees.
-        query_plan->ast = ast->clone();
-        query_plan->ast_size = query_plan->ast->formatForErrorMessage().size();
-    }
-    catch (const Exception & e)
-    {
-        LOG_TRACE(logger, "Skipped AST clone for query {}: {}", doubleQuoteString(key.query_string), e.message());
-    }
-}
 
 void VectorQueryPlanCache::Writer::setAstLiteralPositions(std::vector<ASTLiteralPosition> ast_literal_positions)
 {
@@ -630,6 +601,51 @@ void VectorQueryPlanCache::Writer::setQueryAccessInfo(String query_access_info)
     query_plan->query_access_info_cache = query_access_info;
 }
 
+void VectorQueryPlanCache::Writer::setTree(QueryTreeNodePtr tree)
+{
+    std::lock_guard lock(mutex);
+    if (skip_insert || !tree)
+        return;
+
+    /// A rough estimate, not a real sizing walk: the caller already traversed the tree to detach
+    /// its tables and bind the constant slots, and a second traversal would cost more than the
+    /// number is worth. The template is stored as handed in; the caller cloned and detached it.
+    query_plan->tree = std::move(tree);
+    query_plan->tree_size += 64 * 1024;
+}
+
+void VectorQueryPlanCache::Writer::setConstantSlots(std::vector<ConstantSlot> constant_slots)
+{
+    std::lock_guard lock(mutex);
+    if (skip_insert)
+        return;
+
+    query_plan->metadata_size += constant_slots.size() * sizeof(ConstantSlot);
+    query_plan->constant_slots = std::move(constant_slots);
+}
+
+void VectorQueryPlanCache::Writer::setTreeTablePaths(std::vector<std::vector<UInt32>> tree_table_paths)
+{
+    std::lock_guard lock(mutex);
+    if (skip_insert)
+        return;
+
+    for (const auto & path : tree_table_paths)
+        query_plan->metadata_size += path.size() * sizeof(UInt32);
+    query_plan->tree_table_paths = std::move(tree_table_paths);
+}
+
+void VectorQueryPlanCache::Writer::setTreeColumnReferences(std::vector<TreeColumnReference> tree_column_references)
+{
+    std::lock_guard lock(mutex);
+    if (skip_insert)
+        return;
+
+    query_plan->metadata_size += tree_column_references.size() * sizeof(TreeColumnReference);
+    query_plan->tree_column_references = std::move(tree_column_references);
+}
+
+
 void VectorQueryPlanCache::Writer::finalizeWrite()
 {
     Cache::MappedPtr query_plan_snapshot;
@@ -644,11 +660,6 @@ void VectorQueryPlanCache::Writer::finalizeWrite()
 
         query_plan_snapshot = query_plan;
     }
-
-    // Pre-compute AST size outside the critical section to reduce lock contention.
-    // serializeAST() can be expensive for large ASTs.
-    if (query_plan_snapshot->ast && query_plan_snapshot->ast_size == 0)
-        query_plan_snapshot->ast_size = query_plan_snapshot->ast->formatForErrorMessage().size();
 
     bool needs_rebuild_mappings = false;
     {
@@ -677,9 +688,13 @@ void VectorQueryPlanCache::Writer::finalizeWrite()
             {
                 const bool has_new_component
                     = (query_plan_snapshot->plan_cache && !existing->plan_cache)
-                    || (query_plan_snapshot->ast && !existing->ast)
+                    || (query_plan_snapshot->tree && !existing->tree)
                     || (!query_plan_snapshot->ast_literal_positions.empty() && existing->ast_literal_positions.empty())
                     || (!query_plan_snapshot->plan_constant_bindings.empty() && existing->plan_constant_bindings.empty())
+                    || (!query_plan_snapshot->constant_slots.empty() && existing->constant_slots.empty())
+                    /// A plan whose source data changed must be replaced even though both entries
+                    /// "have a plan", otherwise every later query would keep re-validating the stale one.
+                    || (query_plan_snapshot->table_data_versions != existing->table_data_versions)
                     || (!query_plan_snapshot->query_access_info_cache.empty() && existing->query_access_info_cache.empty());
 
                 if (!has_new_component)
@@ -691,16 +706,21 @@ void VectorQueryPlanCache::Writer::finalizeWrite()
             {
                 query_plan_snapshot->plan_cache = existing->plan_cache;
                 query_plan_snapshot->plan_size = existing->plan_size;
-                query_plan_snapshot->plan_is_optimized = existing->plan_is_optimized;
                 /// Keep the data versions that belong to the reused plan, otherwise the merged
                 /// entry would carry a plan without the versions it was built against.
                 query_plan_snapshot->table_data_versions = existing->table_data_versions;
                 query_plan_snapshot->data_versions_recorded = existing->data_versions_recorded;
             }
-            if (!query_plan_snapshot->ast && existing->ast)
+            if (!query_plan_snapshot->tree && existing->tree)
             {
-                query_plan_snapshot->ast = existing->ast;
-                query_plan_snapshot->ast_size = existing->ast_size;
+                query_plan_snapshot->tree = existing->tree;
+                query_plan_snapshot->tree_size = existing->tree_size;
+                if (query_plan_snapshot->constant_slots.empty())
+                    query_plan_snapshot->constant_slots = existing->constant_slots;
+                if (query_plan_snapshot->tree_table_paths.empty())
+                    query_plan_snapshot->tree_table_paths = existing->tree_table_paths;
+                if (query_plan_snapshot->tree_column_references.empty())
+                    query_plan_snapshot->tree_column_references = existing->tree_column_references;
             }
             if (query_plan_snapshot->ast_literal_positions.empty() && !existing->ast_literal_positions.empty())
                 query_plan_snapshot->ast_literal_positions = existing->ast_literal_positions;
@@ -712,17 +732,18 @@ void VectorQueryPlanCache::Writer::finalizeWrite()
                 query_plan_snapshot->query_access_info_cache = existing->query_access_info_cache;
         }
 
-        if (!query_plan_snapshot->plan_cache && !query_plan_snapshot->ast)
+        if (!query_plan_snapshot->plan_cache && !query_plan_snapshot->tree)
         {
-            /// Nothing reusable (e.g. a QueryPlan was rejected by data version validation in
-            /// `vector_only_cache_query_plan` mode where the AST is not stored).
-            LOG_TRACE(logger, "Skipped insert because the entry has neither QueryPlan nor AST, query: {}", doubleQuoteString(key.query_string));
+            /// Nothing reusable (e.g. a QueryPlan was rejected because it cannot be cloned and the
+            /// query-tree slots could not be bound).
+            LOG_TRACE(logger, "Skipped insert because the entry has neither QueryPlan nor QueryTreeNode, query: {}", doubleQuoteString(key.query_string));
             return;
         }
 
         // Charge plan+AST size and enforce per-entry cap.
         // AST size was pre-computed before acquiring the lock.
-        size_t new_entry_size_in_bytes = query_plan_snapshot->plan_size + query_plan_snapshot->ast_size;
+        size_t new_entry_size_in_bytes = query_plan_snapshot->plan_size + query_plan_snapshot->tree_size
+            + query_plan_snapshot->metadata_size;
 
         if (new_entry_size_in_bytes > max_entry_size_in_bytes)
         {
@@ -777,16 +798,19 @@ VectorQueryPlanCache::Reader::Reader(Cache & cache_, const Cache::Key & key, con
     // Copy shared_ptr snapshots so the reader does not hold the cache lock.
     this->entry_mapped = entry_mapped_ref;
     plan = entry_mapped_ref->plan_cache;
-    ast = entry_mapped_ref->ast;
     ast_literal_positions = entry_mapped_ref->ast_literal_positions;
     plan_constant_bindings = entry_mapped_ref->plan_constant_bindings;
     query_access_info = entry_mapped_ref->query_access_info_cache;
     table_data_versions = entry_mapped_ref->table_data_versions;
     data_versions_recorded = entry_mapped_ref->data_versions_recorded;
-    plan_is_optimized = entry_mapped_ref->plan_is_optimized;
     // Store sizes for deferred statistics counting
     plan_size = entry_mapped_ref->plan_size;
-    ast_size = entry_mapped_ref->ast_size;
+    tree = entry_mapped_ref->tree;
+    constant_slots = entry_mapped_ref->constant_slots;
+    tree_table_paths = entry_mapped_ref->tree_table_paths;
+    tree_column_references = entry_mapped_ref->tree_column_references;
+    tree_size = entry_mapped_ref->tree_size;
+    metadata_size = entry_mapped_ref->metadata_size;
 }
 
 bool VectorQueryPlanCache::Reader::hasCacheEntryForKey(bool update_profile_events) const
@@ -804,19 +828,9 @@ bool VectorQueryPlanCache::Reader::hasCacheEntryForKey(bool update_profile_event
     return has_entry;
 }
 
-bool VectorQueryPlanCache::Reader::hasAstCacheEntryForKey(bool update_profile_events) const
+bool VectorQueryPlanCache::Reader::hasTreeCacheEntryForKey() const
 {
-    bool has_entry = static_cast<bool>(ast);
-    if (update_profile_events)
-    {
-        if (has_entry)
-        {
-            ProfileEvents::increment(ProfileEvents::VectorASTCacheHits);
-        }
-        else
-            ProfileEvents::increment(ProfileEvents::VectorASTCacheMisses);
-    }
-    return has_entry;
+    return tree != nullptr;
 }
 
 QueryPlanPtr VectorQueryPlanCache::Reader::getPlan()
@@ -836,20 +850,6 @@ QueryPlanPtr VectorQueryPlanCache::Reader::getPlan()
     }
 }
 
-ASTPtr VectorQueryPlanCache::Reader::getAst()
-{
-    if (!ast)
-        return {};
-    try
-    {
-        return ast->clone();
-    }
-    catch (const Exception & e)
-    {
-        LOG_TRACE(logger, "Failed to clone cached AST: {}", e.message());
-        return {};
-    }
-}
 
 const std::vector<VectorQueryPlanCache::ASTLiteralPosition> & VectorQueryPlanCache::Reader::getAstLiteralPositions() const
 {
@@ -868,7 +868,7 @@ String VectorQueryPlanCache::Reader::getQueryAccessInfo()
 
 bool VectorQueryPlanCache::Reader::isDataVersionValid(const Settings & settings, const ContextPtr & context) const
 {
-    if (!settings[Setting::query_plan_cache_data_version_check])
+    if (!settings[Setting::vector_query_plan_cache_data_version_check])
         return true;
 
     /// Entries stored without versions (sources that cannot be versioned) are reused without a
@@ -949,10 +949,12 @@ void VectorQueryPlanCache::clear(const std::optional<String> & tag)
         cache->clear();
     }
 
-    std::lock_guard lock(mutex);
-    table_to_keys.clear();
-    if (tag)
-        rebuildTableMappings();
+    {
+        std::lock_guard lock(mutex);
+        table_to_keys.clear();
+        if (tag)
+            rebuildTableMappings();
+    }
 }
 
 void VectorQueryPlanCache::remove(const Key & key)
@@ -962,6 +964,8 @@ void VectorQueryPlanCache::remove(const Key & key)
     std::lock_guard lock(mutex);
     rebuildTableMappings();
 }
+
+
 
 void VectorQueryPlanCache::clearByTables(const std::vector<String> & table_names)
 {
@@ -1081,8 +1085,7 @@ void VectorQueryPlanCache::invalidateByQuery(const ASTPtr & ast, ContextPtr cont
     bool dml = false;
     collectMutationTargets(ast, context, invalidated_tables, invalidated_databases, dml);
 
-    const bool data_version_check = context->getSettingsRef()[Setting::query_plan_cache_data_version_check];
-
+    const bool data_version_check = context->getSettingsRef()[Setting::vector_query_plan_cache_data_version_check];
     if (!invalidated_tables.empty())
     {
         /// DDL drops every entry of the touched tables. With data version checking enabled a DML
@@ -1159,6 +1162,47 @@ namespace
     }
 }
 
+VectorQueryPlanCache::QueryTableAnalysis VectorQueryPlanCache::analyzeQueryTables(const ASTPtr & ast, const String & current_database)
+{
+    QueryTableAnalysis result;
+    if (!ast)
+        return result;
+
+    std::function<void(const IAST &)> scan = [&](const IAST & node)
+    {
+        if (const auto * table_expression = node.as<ASTTableExpression>())
+        {
+            /// `typeid_cast` matches the exact type: the parser produces `ASTTableIdentifier`
+            /// (a subclass), so try it before `ASTIdentifier`.
+            const ASTIdentifier * table_identifier = nullptr;
+            if (const auto & name_ast = table_expression->database_and_table_name)
+            {
+                if (const auto * table_identifier_node = name_ast->as<ASTTableIdentifier>())
+                    table_identifier = table_identifier_node;
+                else if (const auto * identifier_node = name_ast->as<ASTIdentifier>())
+                    table_identifier = identifier_node;
+            }
+
+            if (table_identifier)
+            {
+                result.has_table_source = true;
+                const String & qualified_name = table_identifier->name();
+                const size_t dot = qualified_name.find('.');
+                const String database = dot == String::npos ? current_database : qualified_name.substr(0, dot);
+                if (database == "system")
+                    result.has_system_table = true;
+            }
+        }
+
+        for (const auto & child : node.children)
+            if (child)
+                scan(*child);
+    };
+
+    scan(*ast);
+    return result;
+}
+
 bool VectorQueryPlanCache::containsSubquery(const ASTPtr & ast)
 {
     if (!ast)
@@ -1172,6 +1216,22 @@ bool VectorQueryPlanCache::containsSubquery(const ASTPtr & ast)
     bool has_subquery = false;
     visitASTForSubquery(ast, has_subquery);
     return has_subquery;
+}
+
+
+bool VectorQueryPlanCache::containsJoin(const ASTPtr & ast)
+{
+    if (!ast)
+        return false;
+
+    if (ast->as<ASTTableJoin>())
+        return true;
+
+    for (const auto & child : ast->children)
+        if (containsJoin(child))
+            return true;
+
+    return false;
 }
 
 bool VectorQueryPlanCache::planHasMergeTreeRead(const QueryPlan & plan)
@@ -1200,32 +1260,6 @@ bool VectorQueryPlanCache::planHasMergeTreeRead(const QueryPlan & plan)
     return false;
 }
 
-bool VectorQueryPlanCache::planHasVectorSearchRewrite(const QueryPlan & plan)
-{
-    const QueryPlan::Node * root = plan.getRootNode();
-    if (!root)
-        return false;
-
-    std::vector<const QueryPlan::Node *> stack{root};
-    std::unordered_set<const QueryPlan::Node *> visited;
-
-    while (!stack.empty())
-    {
-        auto * node = stack.back();
-        stack.pop_back();
-        if (!node || !visited.insert(node).second)
-            continue;
-
-        if (const auto * read = typeid_cast<const ReadFromMergeTree *>(node->step.get());
-            read && read->getVectorSearchParameters() && read->isVectorColumnReplaced())
-            return true;
-
-        for (const auto * child : node->children)
-            stack.push_back(child);
-    }
-
-    return false;
-}
 
 namespace
 {
@@ -1278,13 +1312,6 @@ bool VectorQueryPlanCache::refreshDataSnapshots(QueryPlan & plan, const ContextP
     return visited && refreshed_reads > 0;
 }
 
-bool VectorQueryPlanCache::reanalyzeVectorReads(QueryPlan & plan)
-{
-    return forEachReadFromMergeTree(plan, [](ReadFromMergeTree & read)
-    {
-        return read.reanalyzeVectorSearch();
-    });
-}
 
 void VectorQueryPlanCache::rebuildTableMappings()
 {

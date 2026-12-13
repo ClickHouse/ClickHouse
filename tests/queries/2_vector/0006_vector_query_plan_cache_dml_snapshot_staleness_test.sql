@@ -43,11 +43,12 @@ DROP TABLE IF EXISTS vector_plan_cache_drift_delete;
 DROP TABLE IF EXISTS vector_plan_cache_drift_update;
 
 SET use_query_cache = 0;
+SET enable_vector_rewrite = 1;
 SET vector_query_plan_cache = 1;
-SET vector_only_cache_query_plan = 1;
+SET vector_query_plan_cache_only_vector = 1;
+SET vector_only_cache_query_plan = 0;
 -- Data version checking must be disabled here: it is the only behavior that can return the stale snapshot.
-SET query_plan_cache_data_version_check = 0;
-SET enable_vector_performance_test = 1;
+SET vector_query_plan_cache_data_version_check = 0;
 SET mutations_sync = 1;
 SET enable_lightweight_update = 1;
 
@@ -71,8 +72,9 @@ SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SET vector_query_plan_cache = 0;
 SELECT '=== I.1 INSERT: cache ON, run BEFORE the mutation (fills the cache) ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_drift_insert';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_drift_insert ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
@@ -85,8 +87,9 @@ FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SET vector_query_plan_cache = 0;
 SELECT '=== I.3 INSERT: cache ON, run AFTER the mutation -> stale result ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_drift_insert';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_drift_insert ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
@@ -96,7 +99,7 @@ FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 
 SET log_comment = 'vpc_drift_insert';
 SELECT '=== I.5 INSERT: cache OFF, SAME query AFTER the mutation -> current result ===';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_drift_insert ORDER BY d, id LIMIT 5;
 
 SET log_comment = 'vpc_drift_insert_assert';
@@ -111,6 +114,7 @@ WHERE type = 'QueryFinish'
     AND current_database = currentDatabase()
     AND event_time_microseconds > (SELECT started FROM vector_plan_cache_drift_run_state);
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 
 -- D: DELETE removes the row at distance 0. The cached execution still returns
 -- it, while the uncached execution returns the deletion-aware Top-K.
@@ -127,8 +131,9 @@ SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SET vector_query_plan_cache = 0;
 SELECT '=== D.1 DELETE: cache ON, run BEFORE the mutation (fills the cache) ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_drift_delete';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_drift_delete ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
@@ -141,8 +146,9 @@ FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SET vector_query_plan_cache = 0;
 SELECT '=== D.3 DELETE: cache ON, run AFTER the mutation -> stale result ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_drift_delete';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_drift_delete ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
@@ -152,7 +158,7 @@ FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 
 SET log_comment = 'vpc_drift_delete';
 SELECT '=== D.5 DELETE: cache OFF, SAME query AFTER the mutation -> current result ===';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_drift_delete ORDER BY d, id LIMIT 5;
 
 SET log_comment = 'vpc_drift_delete_assert';
@@ -167,6 +173,7 @@ WHERE type = 'QueryFinish'
     AND current_database = currentDatabase()
     AND event_time_microseconds > (SELECT started FROM vector_plan_cache_drift_run_state);
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 
 -- U: lightweight UPDATE moves the row at distance 0 away from the query vector.
 -- The cached execution still returns it at distance 0, while the uncached
@@ -185,8 +192,9 @@ SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SET vector_query_plan_cache = 0;
 SELECT '=== U.1 UPDATE: cache ON, run BEFORE the mutation (fills the cache) ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_drift_update';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_drift_update ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
@@ -199,8 +207,9 @@ FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SET vector_query_plan_cache = 0;
 SELECT '=== U.3 UPDATE: cache ON, run AFTER the mutation -> stale result ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_drift_update';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_drift_update ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
@@ -210,7 +219,7 @@ FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 
 SET log_comment = 'vpc_drift_update';
 SELECT '=== U.5 UPDATE: cache OFF, SAME query AFTER the mutation -> current result ===';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_drift_update ORDER BY d, id LIMIT 5;
 
 SET log_comment = 'vpc_drift_update_assert';
@@ -225,6 +234,7 @@ WHERE type = 'QueryFinish'
     AND current_database = currentDatabase()
     AND event_time_microseconds > (SELECT started FROM vector_plan_cache_drift_run_state);
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 
 -- Cleanup.
 DROP TABLE IF EXISTS vector_plan_cache_drift_insert;

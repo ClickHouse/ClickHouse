@@ -2,7 +2,7 @@
 -- no-fasttest: vector search needs the usearch 3rd party library
 -- no-parallel: the query plan cache and its entries metric are global
 --
--- `query_plan_cache_data_version_check = 1` (the default).
+-- `vector_query_plan_cache_data_version_check = 1` (the default).
 --
 -- When the table data changes between two executions of the same vector SELECT, a cache hit
 -- keeps the cached QueryPlan structure and refreshes only the data-related state of its reads
@@ -13,8 +13,8 @@
 -- Every scenario prints the cached run and then the uncached run of the identical SQL after the
 -- mutation. Both blocks must be identical in the reference file, which is the assertion that
 -- there is no stale-snapshot drift. The counters prove the path: one miss for the warm-up,
--- one hit for the run after the mutation, and `QueryPlanCacheDataRefresh` incremented exactly
--- once (`QueryPlanCacheDataRefreshFailures` stays 0). `QueryCacheHits` must stay 0, so the
+-- one hit for the run after the mutation, and `VectorQueryPlanCacheDataRefresh` incremented exactly
+-- once (`VectorQueryPlanCacheDataRefreshFailures` stays 0). `QueryCacheHits` must stay 0, so the
 -- result cannot come from the result cache.
 --
 -- The last scenario changes the table metadata (`ALTER ... ADD COLUMN`). `ALTER` invalidates
@@ -31,10 +31,11 @@ DROP TABLE IF EXISTS vpc_refresh_update;
 DROP TABLE IF EXISTS vpc_refresh_alter;
 
 SET use_query_cache = 0;
+SET enable_vector_rewrite = 1;
 SET vector_query_plan_cache = 1;
-SET vector_only_cache_query_plan = 1;
-SET enable_vector_performance_test = 1;
-SET query_plan_cache_data_version_check = 1;
+SET vector_query_plan_cache_only_vector = 1;
+SET vector_only_cache_query_plan = 0;
+SET vector_query_plan_cache_data_version_check = 1;
 SET mutations_sync = 1;
 SET enable_lightweight_update = 1;
 
@@ -57,8 +58,9 @@ SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SET vector_query_plan_cache = 0;
 SELECT '=== I.1 INSERT: cache ON, run BEFORE the mutation (fills the cache) ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_refresh_insert';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_insert ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
@@ -66,6 +68,7 @@ SET log_comment = 'vpc_refresh_insert_assert';
 SELECT '=== I.2 INSERT: entries after the warm-up ===', value
 FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 
 SET log_comment = 'vpc_refresh_insert_dml';
 INSERT INTO vpc_refresh_insert VALUES (1000, [10., 13, 11]);
@@ -73,8 +76,9 @@ INSERT INTO vpc_refresh_insert VALUES (1000, [10., 13, 11]);
 SET vector_query_plan_cache = 0;
 SELECT '=== I.3 INSERT: cache ON, run AFTER the mutation -> refreshed, must be current ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_refresh_insert';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_insert ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
@@ -83,17 +87,18 @@ SELECT '=== I.4 INSERT: entries after the refresh (not written back) ===', value
 FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SELECT '=== I.5 INSERT: cache OFF, SAME query AFTER the mutation ===';
 SET log_comment = 'vpc_refresh_insert_uncached';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_insert ORDER BY d, id LIMIT 5;
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 
 SET log_comment = 'vpc_refresh_insert_assert';
 SYSTEM FLUSH LOGS;
 SELECT '=== I.6 INSERT: hits, misses, refreshes, refresh failures, result cache hits ===',
     sum(ProfileEvents['VectorQueryPlanCacheHits']),
     sum(ProfileEvents['VectorQueryPlanCacheMisses']),
-    sum(ProfileEvents['QueryPlanCacheDataRefresh']),
-    sum(ProfileEvents['QueryPlanCacheDataRefreshFailures']),
+    sum(ProfileEvents['VectorQueryPlanCacheDataRefresh']),
+    sum(ProfileEvents['VectorQueryPlanCacheDataRefreshFailures']),
     sum(ProfileEvents['QueryCacheHits'])
 FROM system.query_log
 WHERE type = 'QueryFinish'
@@ -116,8 +121,9 @@ SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SET vector_query_plan_cache = 0;
 SELECT '=== D.1 DELETE: cache ON, run BEFORE the mutation (fills the cache) ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_refresh_delete';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_delete ORDER BY d, id LIMIT 5;
 
 SET log_comment = 'vpc_refresh_delete_dml';
@@ -126,8 +132,9 @@ DELETE FROM vpc_refresh_delete WHERE id = 10;
 SET vector_query_plan_cache = 0;
 SELECT '=== D.2 DELETE: cache ON, run AFTER the mutation -> refreshed, must be current ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_refresh_delete';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_delete ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
@@ -136,17 +143,18 @@ SELECT '=== D.3 DELETE: entries after the refresh (not written back) ===', value
 FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SELECT '=== D.4 DELETE: cache OFF, SAME query AFTER the mutation ===';
 SET log_comment = 'vpc_refresh_delete_uncached';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_delete ORDER BY d, id LIMIT 5;
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 
 SET log_comment = 'vpc_refresh_delete_assert';
 SYSTEM FLUSH LOGS;
 SELECT '=== D.5 DELETE: hits, misses, refreshes, refresh failures, result cache hits ===',
     sum(ProfileEvents['VectorQueryPlanCacheHits']),
     sum(ProfileEvents['VectorQueryPlanCacheMisses']),
-    sum(ProfileEvents['QueryPlanCacheDataRefresh']),
-    sum(ProfileEvents['QueryPlanCacheDataRefreshFailures']),
+    sum(ProfileEvents['VectorQueryPlanCacheDataRefresh']),
+    sum(ProfileEvents['VectorQueryPlanCacheDataRefreshFailures']),
     sum(ProfileEvents['QueryCacheHits'])
 FROM system.query_log
 WHERE type = 'QueryFinish'
@@ -171,8 +179,9 @@ SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SET vector_query_plan_cache = 0;
 SELECT '=== U.1 UPDATE: cache ON, run BEFORE the mutation (fills the cache) ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_refresh_update';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_update ORDER BY d, id LIMIT 5;
 
 SET log_comment = 'vpc_refresh_update_dml';
@@ -181,8 +190,9 @@ UPDATE vpc_refresh_update SET vector = [50., 53, 51] WHERE id = 10;
 SET vector_query_plan_cache = 0;
 SELECT '=== U.2 UPDATE: cache ON, run AFTER the mutation -> refreshed, must be current ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_refresh_update';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_update ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
@@ -191,17 +201,18 @@ SELECT '=== U.3 UPDATE: entries after the refresh (not written back) ===', value
 FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SELECT '=== U.4 UPDATE: cache OFF, SAME query AFTER the mutation ===';
 SET log_comment = 'vpc_refresh_update_uncached';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_update ORDER BY d, id LIMIT 5;
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 
 SET log_comment = 'vpc_refresh_update_assert';
 SYSTEM FLUSH LOGS;
 SELECT '=== U.5 UPDATE: hits, misses, refreshes, refresh failures, result cache hits ===',
     sum(ProfileEvents['VectorQueryPlanCacheHits']),
     sum(ProfileEvents['VectorQueryPlanCacheMisses']),
-    sum(ProfileEvents['QueryPlanCacheDataRefresh']),
-    sum(ProfileEvents['QueryPlanCacheDataRefreshFailures']),
+    sum(ProfileEvents['VectorQueryPlanCacheDataRefresh']),
+    sum(ProfileEvents['VectorQueryPlanCacheDataRefreshFailures']),
     sum(ProfileEvents['QueryCacheHits'])
 FROM system.query_log
 WHERE type = 'QueryFinish'
@@ -225,8 +236,9 @@ SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SET vector_query_plan_cache = 0;
 SELECT '=== A.1 ALTER: cache ON, run BEFORE the mutation (fills the cache) ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_refresh_alter';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_alter ORDER BY d, id LIMIT 5;
 
 SET log_comment = 'vpc_refresh_alter_dml';
@@ -235,24 +247,26 @@ ALTER TABLE vpc_refresh_alter ADD COLUMN note String DEFAULT '';
 SET vector_query_plan_cache = 0;
 SELECT '=== A.2 ALTER: cache ON, run AFTER the metadata change -> entry invalidated, replanned ===';
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_refresh_alter';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_alter ORDER BY d, id LIMIT 5;
 
 SET vector_query_plan_cache = 0;
 SELECT '=== A.3 ALTER: cache OFF, SAME query AFTER the metadata change ===';
 SET log_comment = 'vpc_refresh_alter_uncached';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vpc_refresh_alter ORDER BY d, id LIMIT 5;
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 
 SET log_comment = 'vpc_refresh_alter_assert';
 SYSTEM FLUSH LOGS;
 SELECT '=== A.4 ALTER: hits, misses, refreshes, refresh failures, result cache hits ===',
     sum(ProfileEvents['VectorQueryPlanCacheHits']),
     sum(ProfileEvents['VectorQueryPlanCacheMisses']),
-    sum(ProfileEvents['QueryPlanCacheDataRefresh']),
-    sum(ProfileEvents['QueryPlanCacheDataRefreshFailures']),
+    sum(ProfileEvents['VectorQueryPlanCacheDataRefresh']),
+    sum(ProfileEvents['VectorQueryPlanCacheDataRefreshFailures']),
     sum(ProfileEvents['QueryCacheHits'])
 FROM system.query_log
 WHERE type = 'QueryFinish'

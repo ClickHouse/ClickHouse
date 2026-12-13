@@ -3,6 +3,7 @@
 #include <Core/Field.h>
 #include <Core/Types.h>
 #include <Interpreters/Cache/VectorQueryPlanCache.h>
+#include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/SettingsChanges.h>
 
@@ -57,172 +58,158 @@ struct PlanConstantCandidate
     size_t constant_end_pos = 0;    ///< End position (exclusive) in the original expression string
 };
 
-/// Holds per-parameter metadata extracted during SQL normalization.
-/// Tracks the original token text, parsed string array (for composite values),
-/// and the classified parameter type (string, numeric, or numeric vector).
-struct ParameterInfo
-{
-    String original_string;               ///< Raw token text from the original SQL
-    std::vector<String> string_array;     ///< Decomposed elements (used for array/vector params)
-    enum class Type { STRING, NUMERIC, NUMERIC_VECTOR } type;  ///< Classified parameter type
-
-    ParameterInfo() : type(Type::STRING) {}
-    explicit ParameterInfo(String str, Type param_type = Type::STRING)
-        : original_string(std::move(str)), type(param_type) {}
-    ParameterInfo(String str, std::vector<String> arr, Type param_type)
-        : original_string(std::move(str)), string_array(std::move(arr)), type(param_type) {}
-};
-
-/** Query normalizer and literal extractor for vector query plan caching.
+/** Unified query parameterizer for the two-level (query plan + query tree) cache.
   *
-  * This class provides two complementary capabilities:
+  * Literal collection is split into two passes so that the cache-hit path stays cheap:
   *
-  * 1. **SQL normalization** — Replaces all (or vector-only) literals in a SQL query
-  *    with placeholders ('?'), producing a normalized form suitable for use as a
-  *    cache key.  The original literal values are preserved in the `params` vector
-  *    so they can be re-injected into a cached AST or QueryPlan on cache hits.
+  * 1. `normalizedAST` walks the AST a single time, temporarily replaces every collected literal
+  *    with a `__VQPH_index_type__` placeholder, returns the normalized key, and produces everything
+  *    the query-tree level needs: the literal values, their anchors in the original AST, the
+  *    encoding form, and the cheap position metadata (child-index path, function chain, field type,
+  *    identifier, step type, target type NAME). It runs before the cache key is built, so it runs on
+  *    every hit as well, and it restores the AST on the way out.
   *
-  * 2. **AST/QueryPlan constant binding** — Walks the AST or QueryPlan to collect
-  *    constant positions, matches plan-side constants to AST-side literal positions,
-  *    and rewrites cached plan constants with current runtime values.
+  * 2. `collectPlanMatchInfo` supplements the SAME `ASTLiteralPosition` entries with the expensive
+  *    data only the physical plan matcher needs: the resolved `target_type` and the literal part of
+  *    `ast_path_name`. It runs when the plan level is enabled and the key missed, i.e. a small
+  *    fraction of the time.
   *
-  * The overall flow is:
-  *   normalizeQueryAndExtractParams()  →  cache lookup  →
-  *   parseNormalizedParamsWithAST/Plan()  →  replaceConstantsInQueryPlan()
+  * Both cache levels read that one array:
+  *
+  * - **Tree side** (`collectConstantSlots` / `restoreTree`): works on pass-1 data only.
+  *
+  * - **Plan side** (`CollectQueryPlanConstants` / `replaceConstantsInQueryPlan`): patches a cached
+  *   `QueryPlan`, and `CollectQueryPlanConstants` additionally wants the pass-2 data.
+  *
+  * The normalized key is produced from the AST (whitespace/comment independent), NOT from the raw SQL
+  * text, so semantically identical queries map to the same key. Queries whose literals cannot be
+  * collected without cloning (subqueries, unsupported functions) yield an empty result.
   */
 class VectorQueryParameters
 {
 public:
-    /// Result of normalizing a SQL query.  Contains the cache key (hash + normalized_sql),
-    /// the extracted parameter stream, and optional rewritten SQL for CAST-based vector handling.
+    /// Result of normalizing an AST. Contains the cache key (hash + normalized_sql), the extracted
+    /// literal values, and the positions used to re-inject them into a cached AST, QueryPlan or tree.
     struct NormalizedQueryResult
     {
         /// SipHash of normalized_sql. A value of zero means normalization was skipped
         /// or the query was not eligible for cache-oriented normalization.
         UInt64 hash = 0;
-        /// Normalized SQL text used as the cache key payload.
-        /// All replaceable literals are collapsed to '?' placeholders.
+        /// Normalized query text used as the cache key payload.
+        /// Every replaceable literal is collapsed to a `__VQPH_&lt;index&gt;_&lt;type&gt;__` placeholder, so the
+        /// index and the type of each slot are part of the key and no post-substitution is needed.
         String normalized_sql;
-        /// Literal tokens extracted from the original SQL in replacement order.
-        /// Each entry preserves the raw text and a type classification.
-        std::vector<ParameterInfo> params;
-        /// Typed literal values parsed from params in the same order. This vector is
-        /// populated lazily (by parseNormalizedParamsWithAST or parseNormalizedParamsWithPlan)
-        /// and then reused by AST and QueryPlan replacement logic.
+        /// Typed literal values, in traversal order, aligned with `ast_literal_position_list`.
         std::vector<Field> parsed_params;
-        /// Rewritten SQL text where bare vector array literals (e.g. [1.0, 2.0, ...])
-        /// are wrapped in explicit CAST(..., 'Array(Float)') expressions.
-        /// Used when the `vector_use_cast` setting is enabled.
-        String new_sql;
         /// Ordered list of AST literal positions collected during normalization.
-        /// Each entry records the AST path, function chain, identifier name, step type,
-        /// and target data type needed to later re-inject runtime values.
+        /// Each entry records the AST path, enclosing function chain, identifier name, step type,
+        /// the anchors into the original AST, and the type hints needed to re-inject runtime values.
         std::vector<VectorQueryPlanCache::ASTLiteralPosition> ast_literal_position_list;
+        /// Set by `collectPlanMatchInfo`; keeps that second pass idempotent.
+        bool plan_metadata_ready = false;
     };
 
-    struct LightParseResult
-    {
-        SettingsChanges changes;
-        bool is_select = false;
-    };
+    // =====================================================================
+    // Query-tree level (the analyzed-tree cache fallback)
+    // =====================================================================
 
-    /// Walk the AST and collect positions of all cacheable literal nodes.
-    /// Each position records the AST path, enclosing function chain, identifier name,
-    /// step type, and target data type.  When `only_vector` is true, only literals
-    /// inside vector search functions (cosinedistance/l2distance/hastoken) are collected.
-    std::vector<VectorQueryPlanCache::ASTLiteralPosition> collectASTLiteralPositions(
-        const ASTPtr & query_ast,
-        bool only_vector = false) const;
+    using ConstantSlot = VectorQueryPlanCache::ConstantSlot;
+    using LiteralKind = VectorQueryPlanCache::LiteralKind;
+    using ArrayStringForm = VectorQueryPlanCache::ArrayStringForm;
 
-    /// Normalize an AST in-place: replace each collectable literal with a placeholder
-    /// value ('__VEC_PLACEHOLDER__') and record the original value in `parsed_params`.
-    /// Returns the normalized SQL string and the parsed parameter values.
-    /// This is used in the vector_only_cache_query_plan path where we need to generate a
-    /// cache key from the AST without going through the SQL-text normalization path.
+    /// Find, for each collected literal position, the unique `ConstantNode` in `tree` whose original
+    /// AST is that position's anchor. Matching falls back from the literal node itself to its
+    /// enclosing expression and finally to the literal value, because `QueryAnalysisPass` folds
+    /// `cast('[...]', 'Array(Float32)')` into a new `ConstantNode` whose `original_ast` is the
+    /// enclosing function rather than the literal.
     ///
-    /// `collect_positions` controls whether AST literal positions are recorded as well:
-    /// - true: collect both the constants and their positions (needed by callers that
-    ///   restore literals back into an AST);
-    /// - false: collect only the constants, which is enough to replace the corresponding
-    ///   values inside a cached QueryPlan by positional order. All position-only work
-    ///   (target type resolution, path name formatting, uniqueness checks, step type
-    ///   derivation and AST path name construction) is skipped.
-    VectorQueryParameters::NormalizedQueryResult normalizedAST(
-        const ASTPtr & query_ast,
-        bool only_vector = false,
-        bool collect_positions = true) const;
+    /// Returns false when any position cannot be mapped one-to-one; such a query is not tree-cacheable.
+    static bool collectConstantSlots(
+        const QueryTreeNodePtr & tree,
+        const std::vector<VectorQueryPlanCache::ASTLiteralPosition> & positions,
+        std::vector<ConstantSlot> & out_slots);
 
-    /// Rewrite bare vector array literals in the SQL text into explicit CAST expressions.
-    /// For example, `[1.0, 2.0, 3.0]` becomes `CAST([1.0, 2.0, 3.0], 'Array(Float)')`.
-    /// This is used when `vector_use_cast` is enabled but plan caching is not active.
-    String rewriteVectorLiteralsToCasts(
-        const char * begin,
-        const char * end) const;
+    /// Record the positions used by a hit: a child-index path for every constant slot, one path
+    /// per table node (whose storage is detached here), and every `ColumnNode` that references
+    /// one of those table nodes.
+    static void collectTreeRestoreMetadata(
+        const QueryTreeNodePtr & tree,
+        std::vector<ConstantSlot> & slots,
+        std::vector<std::vector<UInt32>> & table_paths,
+        std::vector<VectorQueryPlanCache::TreeColumnReference> & column_references);
 
-    /// Extract literal values from the AST by following the recorded `positions` paths.
-    /// Returns an empty vector if any path does not resolve to an ASTLiteral node.
-    std::vector<Field> buildParameterValuesFromAST(
-        const ASTPtr & query_ast,
+    enum class TreeRestoreStatus
+    {
+        Ok,
+        BindFailed,            ///< A runtime value no longer fits its recorded slot type.
+        StorageRefreshFailed,  ///< A referenced table no longer resolves to a storage.
+    };
+
+    /// Restore a cached analyzed tree in one pass over the recorded positions: rebind the constant
+    /// slots, re-resolve each table once, refresh its storage snapshot, and re-point the column
+    /// sources at the refreshed table clones. Only the branches leading to a recorded position are
+    /// copied; all other subtrees are shared with the template.
+    static TreeRestoreStatus restoreTree(
+        const QueryTreeNodePtr & tree,
+        const std::vector<ConstantSlot> & slots,
+        const std::vector<std::vector<UInt32>> & table_paths,
+        const std::vector<VectorQueryPlanCache::TreeColumnReference> & column_references,
+        const std::vector<Field> & values,
+        std::vector<Field> * converted_values,
+        const ContextPtr & context,
+        QueryTreeNodePtr & restored_tree);
+
+    /// Materialize the `Array` form of every reference-vector literal exactly once, using only pass-1
+    /// data (target type + encoding form). The result is aligned with `parsed_params` and shared by
+    /// plan and tree restoration. Returns nullopt when no literal needs a conversion, so callers keep
+    /// reading `parsed_params` instead of paying for a copy of every literal.
+    static std::optional<std::vector<Field>> buildConvertedParams(
+        const std::vector<Field> & parsed_params,
         const std::vector<VectorQueryPlanCache::ASTLiteralPosition> & positions);
 
-    /// Re-inject parsed parameter values into the AST at the recorded literal positions.
-    /// Used to restore a cached AST template with the current query's runtime values.
-    /// Returns true if at least one literal was successfully replaced.
-    bool applyParametersByASTLiteralPositions(
-        ASTPtr & query_ast,
-        NormalizedQueryResult & parameters,
-        const std::vector<VectorQueryPlanCache::ASTLiteralPosition> & positions) const;
+    /** Pass 1: normalize an AST into the cache key and extract its literals, fully enough to rebind
+      * a cached query tree.
+      *
+      * Literals are replaced by `__VQPH_&lt;index&gt;_&lt;type&gt;__` placeholders on the AST that is serialized
+      * and then restored, so the AST the caller keeps is unchanged. An empty `normalized_sql` means
+      * the query is not cacheable (an unsupported function, or a literal order that a plan cannot be
+      * rebound to).
+      *
+      * `only_vector = true`  : collect only the reference-vector arguments of vector distance
+      *                         functions. Other literals keep their real value in the key, so a
+      *                         scalar change yields a different entry and no scalar rebinding is
+      *                         needed on a hit.
+      * `only_vector = false` : collect every cacheable Array and scalar literal.
+      */
+    NormalizedQueryResult normalizedAST(const ASTPtr & query_ast, bool only_vector = false) const;
 
-    /// Parse the raw string tokens in `parameters.params` into typed Field values,
-    /// using type hints from the AST literal positions (field_type, target_type).
-    /// Populates `parameters.parsed_params`.  Returns true if parsing succeeded.
-    bool parseNormalizedParamsWithAST(
-        NormalizedQueryResult & parameters,
-        const std::vector<VectorQueryPlanCache::ASTLiteralPosition> * positions = nullptr,
-        bool only_vector = false) const;
-
-    /// Parse the raw string tokens in `parameters.params` into typed Field values,
-    /// using type hints from the QueryPlan constant bindings (field_type, target_type).
-    /// Falls back to AST positions for type hints when bindings are incomplete.
-    /// Returns true if parsing succeeded.
-    bool parseNormalizedParamsWithPlan(
-        NormalizedQueryResult & parameters,
-        const std::vector<VectorQueryPlanCache::PlanConstantBinding> * plan_constant_bindings = nullptr,
-        bool only_vector = false) const;
+    /** Pass 2: add the information used to match a built QueryPlan's constants back onto the
+      * positions, i.e. the resolved `target_type` and the literal part of `ast_path_name`.
+      *
+      * Call it only when the physical plan is cached and the key missed; it is purely additive and a
+      * second call is a no-op.
+      */
+    static void collectPlanMatchInfo(const ASTPtr & query_ast, NormalizedQueryResult & result, bool only_vector);
 
     /// Rewrite every constant slot in the cached QueryPlan with the current runtime
     /// parameter values.  Each binding in `plan_constant_bindings` points to a specific
     /// COLUMN node inside an ActionsDAG; the method replaces that node's const column
     /// with a new ColumnConst holding the parsed runtime Field value.
+    /// `converted_values`, when provided, carries the already materialized Array form of each value,
+    /// shared with the query-tree restoration so a reference vector is converted at most once.
     /// Returns false if any replacement fails (type mismatch, missing node, etc.).
     bool replaceConstantsInQueryPlan(
         QueryPlan & plan,
         NormalizedQueryResult & parameters,
-        const std::vector<VectorQueryPlanCache::PlanConstantBinding> & plan_constant_bindings);
-
-    /// Tokenize the raw SQL text, replace literals with '?' placeholders, and collect
-    /// the original literal values in order.  This is the primary entry point for the
-    /// SQL-text-based cache path (as opposed to the AST-based path via normalizedAST).
-    /// Returns a NormalizedQueryResult whose `hash` is zero if the query is not eligible.
-    NormalizedQueryResult normalizeQueryAndExtractParams(
-        const char * begin,
-        const char * end,
-        bool only_vector = false,
-        bool is_cast = false,
-        bool enable_vector_performance_test = false);
-
-    /// Light-weight lexer-only scan for vector settings in top-level query SETTINGS clauses.
-    /// This is used before the full SQL parse so vector cache/cast gates can see per-query overrides.
-    LightParseResult parseVectorSettingsFromQuery(
-        const char * begin,
-        const char * end) const;
+        const std::vector<VectorQueryPlanCache::PlanConstantBinding> & plan_constant_bindings,
+        const std::vector<Field> * converted_values = nullptr);
 
     /// Scan a built QueryPlan and match every mutable constant slot back to the
     /// ordered AST literal metadata collected earlier for the same query.
     ///
     /// Unlike the older value-only collector, this version uses:
     /// - AST literal metadata (`function_list`, `ast_path_name`, `identifier_name`, `step_type`)
-    /// - normalized runtime parameters (`params`, `parsed_params`)
+    /// - normalized runtime parameters (`parsed_params`)
     /// - plan-side structure (step scope, DAG node index, QueryInfo payload type)
     ///
     /// A binding is emitted only when one AST literal maps to exactly one plan-side
@@ -231,29 +218,6 @@ public:
     std::vector<VectorQueryPlanCache::PlanConstantBinding> CollectQueryPlanConstants(
         QueryPlan & query_plan,
         const NormalizedQueryResult & parameters, bool only_vector = false);
-
-    /// One plan chosen for caching together with the constant bindings collected from it.
-    struct CachedPlanSelection
-    {
-        QueryPlan * plan = nullptr;
-        bool optimized = false;
-        std::vector<VectorQueryPlanCache::PlanConstantBinding> bindings;
-    };
-
-    /// Store one of the candidate plans into `writer` and collect its constant bindings.
-    ///
-    /// The optimized plan is tried first; when the vector-search rewrite consumed the bindable
-    /// reference-vector literal, only the pre-optimization copy is tried. For every candidate
-    /// `setPlan` runs before `CollectQueryPlanConstants`: the scan walks every ActionsDAG and
-    /// costs much more than a clone, so a plan that cannot be stored is skipped cheaply.
-    std::optional<CachedPlanSelection> prepareCachedPlan(
-        VectorQueryPlanCache::Writer & writer,
-        QueryPlan & optimized_plan,
-        QueryPlan * pre_optimization_plan,
-        const NormalizedQueryResult & parameters,
-        bool only_vector = false,
-        bool cache_optimized_plan = false);
-
 };
 
 }

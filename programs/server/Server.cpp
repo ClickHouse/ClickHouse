@@ -2612,7 +2612,7 @@ try
     if (vector_query_plan_cache_max_size_in_bytes > max_cache_size)
     {
         vector_query_plan_cache_max_size_in_bytes = max_cache_size;
-        LOG_INFO(log, "Lowered vector query plan cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(vector_query_plan_cache_max_size_in_bytes));
+        LOG_INFO(log, "Lowered query plan cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(vector_query_plan_cache_max_size_in_bytes));
     }
     global_context->setVectorQueryPlanCache(vector_query_plan_cache_max_size_in_bytes, vector_query_plan_cache_max_entries);
 #if USE_EMBEDDED_COMPILER

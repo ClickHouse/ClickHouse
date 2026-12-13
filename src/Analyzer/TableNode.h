@@ -65,6 +65,18 @@ public:
       */
     void updateStorage(StoragePtr storage_value, const ContextPtr & context);
 
+    /** Drop the storage object, its lock and its snapshot, keeping only the identity needed to
+      * re-resolve them (`storage_id`, `table_expression_modifiers`, `temporary_table_name`).
+      *
+      * A cached query tree is a template that outlives the query that built it, so it must not keep
+      * a `StoragePtr` alive: as the last holder it would destroy the table on the cache's own
+      * schedule (which deadlocks at server shutdown, after the background pools are gone), and its
+      * `storage_lock` would block `ALTER`/`DROP` for as long as the entry lives. A cache hit
+      * re-resolves the table from its `StorageID` and calls `updateStorage` to take a fresh
+      * snapshot, which is also what makes the tree safe against data that changed in between.
+      */
+    void detachStorage();
+
     /// Replace the storage that reads the table. Storage id and storage lock stay those of the table.
     void replaceStorage(StoragePtr storage_value, StorageSnapshotPtr storage_snapshot_value);
 

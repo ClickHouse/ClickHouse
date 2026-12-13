@@ -1,4 +1,5 @@
 #include <Interpreters/VectorQueryParameters.h>
+#include <Interpreters/VectorQueryRewrite.h>
 
 #include <Core/Defines.h>
 #include <Core/Settings.h>
@@ -28,6 +29,12 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/TableNode.h>
+#include <Interpreters/DatabaseCatalog.h>
+#include <Common/SipHash.h>
 #include <Interpreters/castColumn.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -79,45 +86,6 @@ String dataTypePtrToString(const DataTypePtr & type)
     return type->getName();
 }
 
-/// Check whether a bareword preceding the '-' symbol is a SQL keyword.
-/// If it is, the '-' should be treated as a minus operator rather than part of a negative number literal.
-bool tokenIsKeyWord(const String & token_name)
-{
-    String name = Poco::toLower(token_name);
-    static const std::unordered_set<String> keywords = {
-        "select", "from", "where", "and", "or", "not", "in", "like", "ilike",
-        "is", "null", "between", "case", "when", "then", "else", "end",
-        "order", "by", "group", "having", "limit", "offset", "as", "on", "join",
-        "left", "right", "inner", "outer", "full", "cross", "natural", "using",
-        "union", "intersect", "except", "all", "any", "some",
-        "with", "recursive", "array", "map", "tuple", "set", "values",
-        "insert", "update", "delete", "create", "alter", "drop", "truncate",
-        "over", "partition", "range", "rows", "groups", "unbounded", "preceding",
-        "following", "current", "row", "nulls", "first", "last",
-        "distinct", "exists", "having", "returning", "format", "type", "settings",
-        "sample", "if", "window", "frame", "exclude", "ties",
-        "grant", "revoke", "privileges", "role", "user", "show", "describe", "explain",
-        "primary", "key", "foreign", "references", "constraint", "unique", "index",
-        "default", "check", "cascade", "restrict", "no", "action",
-        "asc", "desc", "nulls", "unique", "using", "tablesample",
-        "materialized", "temporary", "temporary", "replace", "ignore", "strict",
-        "lazy", "volatile", "immutable", "stable"
-    };
-    return keywords.contains(name);
-}
-/// Check whether the token preceding a '-' is a value (not a keyword/operator/comma).
-/// When the preceding token is a value, the '-' is an arithmetic operator (e.g. "a - 1"),
-/// not the start of a negative number literal (e.g. "WHERE x = -1").
-bool tokenIsValue(Token token)
-{
-    if (token.type == TokenType::Comma || token.type == TokenType::OpeningRoundBracket || token.type == TokenType::OpeningSquareBracket ||
-        token.type == TokenType::Equals || token.type == TokenType::NotEquals || token.type == TokenType::Less || token.type == TokenType::Greater ||
-        token.type == TokenType::LessOrEquals || token.type == TokenType::GreaterOrEquals ||
-        (token.type == TokenType::BareWord && tokenIsKeyWord(std::string(token.begin, token.size())))
-        )
-        return false;
-    return true;
-}
 
 /// Determine whether a function's arguments can be safely normalized (replaced with '?')
 /// for caching purposes.  Functions that are non-deterministic, timezone-sensitive, or
@@ -218,29 +186,19 @@ bool functionCanCache(const String & function_name)
     return true;
 }
 
-/// Check whether a lexer token (if it looks like a function name) can be cached.
-/// Tokens shorter than 3 characters are never function names, so they pass.
-bool tokenCanCache(Token token)
-{
-    if (token.size() >= 3)
-        return functionCanCache(std::string(token.begin, token.size()));
-    return true;
-}
+
+bool isVectorDistanceFunctionName(const String & function_name);
+std::string_view getFunctionName(FunctionNames fn_enum);
 
 /// Check whether a function name should be processed by the parameterizer.
-/// When `only_vector` is true, only vector search functions (cosinedistance,
-/// l2distance, hastoken) are recognized.  Otherwise, the general functionCanCache
+/// When `only_vector` is true, only the vector distance functions (`cosinedistance`,
+/// `l2distance`) are recognized.  Otherwise, the general functionCanCache
 /// check is used.
 bool checkFunctionName(const String function_name, bool only_vector)
 {
     if (only_vector)
-    {
-        if (function_name == COSINEDISTANCE_FUNCTION_NAME ||
-            function_name == L2DISTANCE_FUNCTION_NAME ||
-            function_name == HASTOKEN_FUNCTION_NAME)
-            return true;
-        return false;
-    }
+        return isVectorDistanceFunctionName(function_name)
+            || function_name == getFunctionName(FunctionNames::HASTOKEN);
     return functionCanCache(function_name);
 }
 
@@ -293,129 +251,10 @@ DataTypePtr getType(DataTypePtr data_type_ptr, DataTypePtr result_type)
     return result_type;
 }
 
-/// Check whether a DAG scope string indicates a VectorScan step.
-/// VectorScan bindings use special matching rules for array-typed constants.
-bool isVectorScanBindingScope(const String & dag_scope)
-{
-    return dag_scope.find("VectorScan") != String::npos;
-}
-
-/// Navigate an AST tree by following a sequence of child indices.
-/// Returns the node at the given path, or nullptr if any index is out of bounds.
-ASTPtr getASTNodeByPath(ASTPtr root, const std::vector<UInt32> & path)
-{
-    ASTPtr current = std::move(root);
-    for (const auto index : path)
-    {
-        if (!current || index >= current->children.size())
-            return {};
-        current = current->children[index];
-    }
-    return current;
-}
 
 
-/// Parse a SQL single-quoted string literal (e.g. 'hello world') into a Field.
-/// Uses ClickHouse's SQL-style quoting rules (backslash escapes, doubled quotes).
-bool parseStringLiteral(std::string_view literal, Field & result)
-{
-    ReadBufferFromMemory buf(literal.data(), literal.size());
-    String value;
-    readQuotedStringWithSQLStyle(value, buf);
-    if (!buf.eof())
-        return false;
-    result = std::move(value);
-    return true;
-}
 
-/// Fast path for parsing numeric literals (integers and floats) from raw token text.
-/// Handles optional sign prefixes, underscore separators, decimal points, and exponents.
-/// Returns true and sets `result` on success; returns false on malformed input.
-bool parseNumberLiteralFast(std::string_view literal, Field & result)
-{
-    if (literal.empty())
-        return false;
 
-    bool negative = false;
-    if (literal.front() == '-' || literal.front() == '+')
-    {
-        negative = (literal.front() == '-');
-        literal.remove_prefix(1);
-    }
-
-    if (literal.empty())
-        return false;
-
-    // Check if this is likely a float by looking for decimal point or exponent
-    bool is_float = false;
-    for (char ch : literal)
-    {
-        if (ch == '.' || ch == 'e' || ch == 'E')
-        {
-            is_float = true;
-            break;
-        }
-    }
-
-    // Remove underscores for both integer and float cases
-    std::string clean_literal;
-    clean_literal.reserve(literal.size());
-    for (char ch : literal)
-    {
-        if (ch != '_')
-            clean_literal.push_back(ch);
-    }
-
-    if (clean_literal.empty())
-        return false;
-
-    if (is_float)
-    {
-        // Handle float parsing with sign
-        std::string float_str;
-        if (negative)
-            float_str = "-" + clean_literal;
-        else
-            float_str = clean_literal;
-
-        ReadBufferFromMemory buf(float_str.data(), float_str.size());
-        Float64 float_value{};
-        if (tryReadFloatTextPrecise(float_value, buf) && buf.eof())
-        {
-            result = float_value;
-            return true;
-        }
-        return false;
-    }
-    else
-    {
-        // Handle integer parsing
-        ReadBufferFromMemory buf(clean_literal.data(), clean_literal.size());
-        Int64 int_value{};
-        UInt64 uint_value{};
-
-        // Try signed integer first
-        if (negative)
-        {
-            if (tryReadIntText(int_value, buf) && buf.eof())
-            {
-                result = -int_value;
-                return true;
-            }
-        }
-        else
-        {
-            // Try unsigned integer
-            if (tryReadIntText(uint_value, buf) && buf.eof())
-            {
-                result = uint_value;
-                return true;
-            }
-            return false;
-        }
-        return false;
-    }
-}
 
 /// Parse the text form of an array literal (e.g. "[1.0, 2.0, 3.0]", as written inside
 /// cast('[...]', 'Array(Float32)')) into a column of the target Array type.
@@ -511,45 +350,6 @@ bool decodeHexToBytes(std::string_view hex, String & bytes)
     return true;
 }
 
-/// Decode an x'...' / b'...' literal token into the raw bytes the parser would store in the AST.
-/// The lexer keeps the original token text (prefix and quotes included, e.g. `x'0000803F'`) in the
-/// parameter list, while `ParserStringLiteral::parseImpl` decodes it via `makeHexOrBinStringLiteral`
-/// into raw bytes for the `ASTLiteral`.  Reproducing that decoding here keeps a restored AST literal
-/// byte-identical to a freshly parsed one, which is required both for the result cache key and for
-/// `reinterpret` to see the same bytes it would see without the plan cache.
-/// Returns false if `raw` is not an x'...' / b'...' token.
-bool decodeHexOrBinStringLiteral(const String & raw, String & bytes)
-{
-    if (raw.size() < 3 || raw[1] != '\'' || raw.back() != '\'')
-        return false;
-
-    const char prefix = raw[0];
-    const bool is_hex = (prefix == 'x' || prefix == 'X');
-    const bool is_bin = (prefix == 'b' || prefix == 'B');
-    if (!is_hex && !is_bin)
-        return false;
-
-    const size_t word_size = is_hex ? 2 : 8;
-    const char * pos = raw.data() + 2;
-    const char * end = raw.data() + raw.size() - 1;
-    if (pos == end)
-    {
-        /// x'' / b'' — the parser turns these into an empty string literal.
-        bytes.clear();
-        return true;
-    }
-
-    /// Sized for the worst case exactly like makeHexOrBinStringLiteral;
-    /// a binary literal whose length is not a multiple of eight writes fewer bytes.
-    bytes.resize((end - pos + word_size - 1) / word_size);
-    char * out = bytes.data();
-    if (is_hex)
-        hexStringDecode(pos, end, out, word_size);
-    else
-        binStringDecode(pos, end, out, word_size);
-    bytes.resize(out - bytes.data());
-    return true;
-}
 
 /// Reinterpret raw bytes as a ClickHouse Column of `target_type` (must be Array(T)) by
 /// calling the built-in `reinterpret` function through the FunctionFactory, which handles
@@ -632,6 +432,26 @@ bool hexStringToArrayField(const String & raw_hex_token, const DataTypePtr & tar
     if (!column)
         return false;
     column->get(0, result);
+    return true;
+}
+
+/// True when an already materialized Array Field can be inserted into `array_type` without
+/// re-decoding its text, i.e. it is an array whose element type the column accepts directly.
+bool equivalentArraysOf(const Field & array_field, const DataTypePtr & array_type)
+{
+    const auto * target = typeid_cast<const DataTypeArray *>(array_type.get());
+    if (!target)
+        return false;
+    const auto & elements = array_field.safeGet<Array>();
+    if (elements.empty())
+        return true;
+
+    const DataTypePtr & element_type = target->getNestedType();
+    const Field & sample = elements.front();
+    if (isInteger(element_type) || isFloat(element_type) || isBool(element_type))
+        return sample.getType() == Field::Types::Int64
+            || sample.getType() == Field::Types::UInt64
+            || sample.getType() == Field::Types::Float64;
     return true;
 }
 
@@ -741,12 +561,6 @@ std::string_view getFunctionName(FunctionNames fn_enum)
     UNREACHABLE();
 }
 
-/// Append the canonical function name string to the output buffer.
-void appendFunctionName(String & out, FunctionNames fn_enum)
-{
-    const auto name = getFunctionName(fn_enum);
-    out.append(name.data(), name.size());
-}
 
 String getThirdLastFunctionName(const std::vector<String> & function_list)
 {
@@ -757,8 +571,10 @@ String getThirdLastFunctionName(const std::vector<String> & function_list)
 
 bool isVectorDistanceFunctionName(const String & function_name)
 {
-    return function_name == getFunctionName(FunctionNames::L2DISTANCE) 
-        || function_name == getFunctionName(FunctionNames::COSINEDISTANCE) ;
+    /// The pre-parse rewriter recognizes exactly these functions; a name missing there is rewritten
+    /// into the canonical cast form but never collected as a cacheable constant here (or the other way
+    /// round), which silently costs cache hits rather than producing a wrong answer.
+    return VectorQueryRewrite::isVectorDistanceFunctionName(function_name);
 }
 
 bool isVectorArgumentTransformFunctionName(const String & function_name)
@@ -1234,798 +1050,14 @@ void findActionsDAGAndCollectConstants(
 
 namespace
 {
-/// Check if the SQL text starts with the SELECT keyword.
-/// Skips non-significant tokens (comments, whitespace) before checking.
-/// Non-SELECT queries (INSERT, CREATE, etc.) are not eligible for vector plan caching.
-bool isSelectStatement(Lexer pre_lexer)
-{
-    Token first = pre_lexer.nextToken();
-    // If there are not Significant characters before SELECT, they need to be filtered out before judgment.
-    while (!first.isSignificant())
-        first = pre_lexer.nextToken();
-    if (first.isEnd() || first.isError())
-        return false;
-    if (first.type != TokenType::BareWord || first.size() != 6)
-        return false;
 
-    const char * word = first.begin;
-    return equalsCaseInsensitive(word[0], 's')
-        && equalsCaseInsensitive(word[1], 'e')
-        && equalsCaseInsensitive(word[2], 'l')
-        && equalsCaseInsensitive(word[3], 'e')
-        && equalsCaseInsensitive(word[4], 'c')
-        && equalsCaseInsensitive(word[5], 't');
-}
 
-/// Check if a lexer token matches a given bare word name (case-insensitive).
-/// The token and bare_word_name must have the same length for an exact match.
-/// Used to recognize SQL keywords (SELECT, FROM, WHERE) and function names
-/// (l2distance, cosinedistance, hastoken, cast) during tokenization.
-bool tokenMatchesBareWord(Token token, std::string_view bare_word_name)
-{
-    if (token.size() != bare_word_name.size())
-        return false;
-    const char * word = token.begin;
-    const char * name = bare_word_name.data();
-    for (size_t i = 0; i < token.size(); i++)
-    {
-        if (!equalsCaseInsensitive(word[i], name[i]))
-            return false;
-    }
-    return true;
-}
 
-std::optional<Field> tokenToSettingField(Token token)
-{
-    if (token.type == TokenType::StringLiteral)
-    {
-        Field value;
-        parseStringLiteral(std::string_view(token.begin, token.size()), value);
-        return value;
-    }
-    if (token.type == TokenType::Number || token.type == TokenType::BareWord)
-        return Field(String(token.begin, token.size()));
-    return std::nullopt;
-}
-
-/// Core parsing routine shared by the AST and QueryPlan paths.
-/// Iterates over `parameters.params`, converts each raw string token into a typed Field
-/// using the provided type hints (`target_types`, `literal_types`), and populates
-/// `parameters.parsed_params`.  String literals are parsed via parseStringLiteral(),
-/// numeric arrays via stringToNumericArrayField(), and plain numbers via parseNumberLiteralFast().
-/// Returns true if at least one parameter was successfully parsed.
-bool parseNormalizedParams(
-    VectorQueryParameters::NormalizedQueryResult & parameters,
-    const std::vector<DataTypePtr> & target_types,
-    const std::vector<Int32> & literal_types,
-    bool only_vector)
-{
-    parameters.parsed_params.clear();
-    parameters.parsed_params.reserve(parameters.params.size());
-    for (size_t i = 0; i < parameters.params.size(); ++i)
-    {
-        const auto & raw = parameters.params[i].original_string;
-        const auto type = literal_types[i] >= 0
-            ? static_cast<Field::Types::Which>(literal_types[i])
-            : Field::Types::String;
-        Field converted;
-        bool parsed = false;
-
-        if (type == Field::Types::String)
-        {
-            // LOG_ERROR(logger, "parseNormalizedParams: String type, raw_size={}, raw_prefix={}", raw.size(), raw.substr(0, std::min(raw.size(), size_t(20))));
-            /// x'...' / b'...' literals: the parameter keeps the original token text while the
-            /// parser decodes it into raw bytes for the AST literal.  Decode here as well, so that
-            /// the restored AST literal is byte-identical to a freshly parsed one.
-            String decoded;
-            if (decodeHexOrBinStringLiteral(raw, decoded))
-            {
-                converted = std::move(decoded);
-                parsed = true;
-            }
-            else
-            {
-                try
-                {
-                    parsed = parseStringLiteral(raw, converted);
-                }
-                catch (...)
-                {
-                    parsed = false;
-                    LOG_DEBUG(logger, "parse string error:{},raw={},size={}", getCurrentExceptionMessage(false), raw, raw.size());
-                }
-            }
-            // LOG_ERROR(logger, "parseNormalizedParams: String parse result, parsed={}, converted_type={}", parsed, static_cast<int>(converted.getType()));
-        }
-        else if (type == Field::Types::Array)
-        {
-            // LOG_ERROR(logger, "parseNormalizedParams: Array type, raw_size={}, raw_prefix={}", raw.size(), raw.substr(0, std::min(raw.size(), size_t(20))));
-            /// Quoted string literal: 'hex_digits...' — used by unhex('...') pattern
-            if (raw.size() > 2 && ((raw.front() == '\'' && raw.back() == '\'') || (raw.front() == '"' && raw.back() == '"')))
-            {
-                if (target_types[i])
-                    parsed = hexStringToArrayField(raw, target_types[i], converted);
-                if (!parsed)
-                {
-                    try
-                    {
-                        parsed = parseStringLiteral(raw, converted);
-                    }
-                    catch (...)
-                    {
-                        parsed = false;
-                        LOG_DEBUG(logger, "parse string error:{},raw={},size={}", getCurrentExceptionMessage(false), raw, raw.size());
-                    }
-                }
-                /// Fallback: treat as raw binary (for raw_bytes_x where lexer decoded x'...' to bytes)
-                if (!parsed && target_types[i])
-                    parsed = binaryToArrayField(raw, target_types[i], converted);
-            }
-            /// Hex literal with prefix: x'hex_digits...' — used by reinterpret(x'...', ...) pattern
-            else if (raw.size() > 3 && (raw[0] == 'x' || raw[0] == 'X' || raw[0] == 'b' || raw[0] == 'B') && raw[1] == '\'' && raw.back() == '\'')
-            {
-                // LOG_ERROR(logger, "parseNormalizedParams: x'...' hex literal, raw_size={}, has_target_type={}, target_type={}",
-                //     raw.size(), static_cast<bool>(target_types[i]),
-                //     target_types[i] ? dataTypePtrToString(target_types[i]) : "null");
-                if (target_types[i])
-                    parsed = hexStringToArrayField(raw, target_types[i], converted);
-                // LOG_ERROR(logger, "parseNormalizedParams: hexStringToArrayField result, parsed={}", parsed);
-                if (!parsed)
-                    parsed = stringToNumericArrayField(raw, target_types[i], converted);
-                /// Fallback: treat as raw binary (for raw_bytes_x where lexer decoded x'...' to bytes)
-                if (!parsed && target_types[i])
-                    parsed = binaryToArrayField(raw, target_types[i], converted);
-            }
-            /// Unquoted/unrecognized format — try all conversion methods
-            /// Order: numeric array first (most common), then hex, then raw binary
-            else
-            {
-                if (target_types[i])
-                    parsed = stringToNumericArrayField(raw, target_types[i], converted);
-                if (!parsed && target_types[i])
-                    parsed = hexStringToArrayField(raw, target_types[i], converted);
-                /// Fallback: treat as raw binary (for raw_bytes_x where lexer decoded x'...' to bytes)
-                if (!parsed && target_types[i])
-                    parsed = binaryToArrayField(raw, target_types[i], converted);
-            }
-        }
-        else if (!only_vector)
-            parsed = parseNumberLiteralFast(raw, converted);
-
-        if (!parsed)
-            converted = raw;
-
-        parameters.parsed_params.push_back(std::move(converted));
-    }
-
-    return !parameters.parsed_params.empty();
-}
 }
 
 }
 
-VectorQueryParameters::LightParseResult VectorQueryParameters::parseVectorSettingsFromQuery(
-    const char * begin,
-    const char * end) const
-{
-    VectorQueryParameters::LightParseResult result;
-    if (!begin || !end || begin >= end)
-        return result;
 
-    Lexer lexer(begin, end);
-    if (!isSelectStatement(lexer))
-        return result;
-    result.is_select = true;
-    bool is_from = false;
-    bool start_system_table_check = false;
-    bool is_settings = false;
-    std::string_view setting_name;
-    bool setting_has_name = false;
-    bool setting_expect_value = false;
-
-    while (true)
-    {
-        Token token = lexer.nextToken();
-        if (token.isEnd() || token.isError() || token.type == TokenType::Semicolon)
-            break;
-        if (!token.isSignificant())
-            continue;
-
-        if (start_system_table_check)
-        {
-            start_system_table_check = false;
-            if (token.type == TokenType::BareWord && token.size() == 6 && tokenMatchesBareWord(token, "system"))
-            {
-                result.is_select = false;
-                LOG_DEBUG(logger, "not support system table, sql({})", std::string(begin, end));
-                return result;
-            }
-        }
-
-        if (token.type == TokenType::BareWord && token.size() == 4 && tokenMatchesBareWord(token, "from"))
-        {
-            is_from = true;
-            start_system_table_check = true;
-        }
-        if (is_from && token.type == TokenType::BareWord && token.size() == 6 && tokenMatchesBareWord(token, "select"))
-        {
-            result.is_select = false;
-            LOG_DEBUG(logger, "not support subquery, sql({})", std::string(begin, end));
-            return result;
-        }
-        if (is_settings)
-        {
-            if (!setting_expect_value && token.type == TokenType::BareWord && token.size() == 6 && tokenMatchesBareWord(token, "format"))
-            {
-                if (setting_has_name && !setting_expect_value)
-                    result.changes.setSetting(setting_name, Settings::castValueUtil(setting_name, Field(true)));
-
-                setting_name = {};
-                setting_has_name = false;
-                setting_expect_value = false;
-                is_settings = false;
-                continue;
-            }
-
-            if (token.type == TokenType::Comma)
-            {
-                if (setting_has_name && !setting_expect_value)
-                    result.changes.setSetting(setting_name, Settings::castValueUtil(setting_name, Field(true)));
-
-                setting_name = {};
-                setting_has_name = false;
-                setting_expect_value = false;
-                continue;
-            }
-
-            if (!setting_has_name)
-            {
-                if (token.type == TokenType::BareWord)
-                {
-                    setting_name = std::string_view(token.begin, token.size());
-                    setting_has_name = true;
-                    setting_expect_value = false;
-                }
-                continue;
-            }
-
-            if (!setting_expect_value && token.type == TokenType::Equals)
-            {
-                setting_expect_value = true;
-                continue;
-            }
-
-            if (setting_expect_value)
-            {
-                if (token.type == TokenType::BareWord && token.size() == 7 && tokenMatchesBareWord(token, "default"))
-                {
-                    Settings default_settings;
-                    result.changes.setSetting(setting_name, default_settings.get(setting_name));
-                }
-                else if (auto value = tokenToSettingField(token))
-                    result.changes.setSetting(setting_name, Settings::castValueUtil(setting_name, *value));
-
-                setting_name = {};
-                setting_has_name = false;
-                setting_expect_value = false;
-                continue;
-            }
-
-            setting_name = {};
-            setting_has_name = false;
-            setting_expect_value = false;
-            continue;
-        }
-        if (is_from && token.type == TokenType::BareWord && token.size() == 8 && tokenMatchesBareWord(token, "settings"))
-            is_settings = true;
-    }
-
-    if (is_settings && setting_has_name && !setting_expect_value)
-        result.changes.setSetting(setting_name, Settings::castValueUtil(setting_name, Field(true)));
-
-    return result;
-}
-
-/// Tokenize the raw SQL text and produce a normalized cache key plus extracted parameters.
-///
-/// This function does two jobs at once:
-/// 1. Build a cache-key-friendly SQL template where replaceable literals collapse to '?'.
-/// 2. Preserve the original literal text in `params` so cache hits can rebuild
-///    AST / QueryPlan snapshots with the current runtime values.
-///
-/// The lexer recognizes vector search function boundaries (l2distance, cosinedistance,
-/// hastoken) and handles special cases:
-///   - Vector array literals are kept as-is (not normalized) unless `use_cast` is set.
-///   - The LIMIT keyword stops parameter collection (LIMIT values are plan-step bindings).
-///   - POSITION(x IN y) parameters are reordered to match the canonical AST order.
-///   - DATE_PART's first string argument (field name) is skipped.
-///   - Negative number literals (preceded by '-') are collected as single tokens.
-///   - SYSTEM table queries are rejected (not cacheable).
-///
-/// Returns a NormalizedQueryResult with hash=0 if the query is not eligible for caching.
-VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizeQueryAndExtractParams(
-    const char * begin,
-    const char * end,
-    bool only_vector,
-    bool use_cast,
-    bool enable_vector_performance_test)
-{
-    NormalizedQueryResult result;
-    SipHash hash;
-    Lexer lexer(begin, end);
-    if (!enable_vector_performance_test)
-    {
-        if (!isSelectStatement(lexer))
-        {
-            result.hash = 0;
-            result.normalized_sql = "";
-            LOG_DEBUG(logger, "sql({}) has not begin with select", std::string(begin, end));
-            return result;
-        }
-    }
-
-    size_t num_literals_in_sequence = 0;
-    bool parse_params = true;
-    bool is_cast = false;
-    UInt32 vector_function_type = 0;
-    bool is_comma = false;
-    bool vector_complete = false;
-    // Track POSITION function context for parameter reordering
-    bool in_position_function = false;
-    bool position_saw_in_keyword = false;
-    size_t position_param_count = 0;
-    size_t params_before_position = 0;
-    // Track DATE_PART function context - skip first string parameter
-    bool in_date_part_function = false;
-    bool date_part_saw_first_string = false;
-    bool is_bare_word = false;
-    bool is_dot = false;
-    bool is_negative = false;
-    bool is_from = false;
-    bool start_system_table_check = false;
-    bool previous_is_value = false;
-    // Track reinterpret(unhex(...)) and reinterpret(x'...', ...) for binary constant extraction
-    bool in_reinterpret = false;
-    bool in_unhex = false;
-    int reinterpret_paren_depth = 0;
-    int unhex_paren_depth = 0;
-    bool reinterpret_seen_comma = false;
-
-    /// Lambda to check if a bareword token matches a given name (case-insensitive, exact length)
-    auto tokenMatchesExactly = [](const Token & t, std::string_view name) -> bool
-    {
-        if (static_cast<size_t>(t.size()) != name.size())
-            return false;
-        const char * word = t.begin;
-        for (size_t i = 0; i < name.size(); ++i)
-        {
-            if (!equalsCaseInsensitive(word[i], name[i]))
-                return false;
-        }
-        return true;
-    };
-
-    while (true)
-    {
-        Token token = lexer.nextToken();
-        if (token.type == TokenType::Semicolon)
-        {
-            hash.update(token.begin, token.size());
-            result.normalized_sql += std::string(token.begin, token.size());
-            result.new_sql += std::string(token.begin, token.size());
-            break;
-        }
-        if (token.type == TokenType::Whitespace)
-        {
-            hash.update(token.begin, token.size());
-            result.normalized_sql += std::string(token.begin, token.size());
-            result.new_sql += std::string(token.begin, token.size());
-            continue;
-        }
-        if (token.type == TokenType::Comment)
-        {
-            result.new_sql += std::string(token.begin, token.size());
-            continue;
-        }
-        if (token.isEnd() || token.isError())
-            break;
-        if (token.type == TokenType::BareWord && !tokenCanCache(token))
-        {
-            result.hash = 0;
-            result.normalized_sql = "";
-            result.params.clear();
-            LOG_DEBUG(logger, "sql({}) has some not support function", std::string(begin, end));
-            return result;
-        }
-        if (vector_function_type && token.type == TokenType::BareWord)
-            is_bare_word = true;
-        if (token.type == TokenType::BareWord && !vector_function_type
-            && (token.size() == 8 || token.size() == 10 || token.size() == 14))
-        {
-            if (tokenMatchesBareWord(token, getFunctionName(FunctionNames::L2DISTANCE)) 
-                || tokenMatchesBareWord(token, getFunctionName(FunctionNames::COSINEDISTANCE)))
-                vector_function_type =  1;
-            else if (tokenMatchesBareWord(token, getFunctionName(FunctionNames::HASTOKEN)))
-                vector_function_type =  2;
-            if (vector_function_type)
-                is_bare_word = false;
-        }
-        if (vector_function_type && is_bare_word && token.type == TokenType::Comma)
-        {
-            is_comma = true;
-            num_literals_in_sequence = 0;
-        }
-        if (is_comma && (vector_function_type == 1) &&
-            token.type == TokenType::BareWord && token.size() == 4 &&
-            tokenMatchesBareWord(token, getFunctionName(FunctionNames::CAST)))
-        {
-            is_cast = true;
-            vector_complete = true;
-            hash.update(CAST_FUNCTION_NAME.data(), CAST_FUNCTION_NAME.size());
-            appendFunctionName(result.normalized_sql, FunctionNames::CAST);
-            appendFunctionName(result.new_sql, FunctionNames::CAST);
-            continue;
-        }
-        // --- Detect and handle reinterpret(unhex('...')) pattern for binary constants ---
-        // When inside a vector function (after comma), track reinterpret(unhex(...)) nesting
-        // so we can extract the inner hex string as a cacheable parameter.
-        if (vector_function_type && is_comma && token.type == TokenType::BareWord
-            && static_cast<size_t>(token.size()) == 11 && tokenMatchesExactly(token, "reinterpret"))
-        {
-            in_reinterpret = true;
-            reinterpret_paren_depth = 0;
-            reinterpret_seen_comma = false;
-        }
-        if (in_reinterpret && token.type == TokenType::OpeningRoundBracket)
-        {
-            ++reinterpret_paren_depth;
-        }
-        if (in_reinterpret && reinterpret_paren_depth > 0
-            && token.type == TokenType::BareWord && static_cast<size_t>(token.size()) == 5
-            && tokenMatchesExactly(token, "unhex"))
-        {
-            in_unhex = true;
-            unhex_paren_depth = 0;
-        }
-        if (in_unhex && token.type == TokenType::OpeningRoundBracket)
-        {
-            ++unhex_paren_depth;
-        }
-        // Extract the hex string literal from inside unhex() as a cacheable parameter
-        if (in_unhex && unhex_paren_depth > 0 && token.type == TokenType::StringLiteral)
-        {
-            String params_value = String(token.begin, token.size());
-            result.params.emplace_back(params_value, ParameterInfo::Type::STRING);
-            result.new_sql += params_value;
-            result.normalized_sql += "?:string";
-            hash.update("\x00", 1);
-            continue;
-        }
-        // Handle raw_bytes_x pattern: reinterpret(x'...', ...) where StringLiteral appears
-        // directly inside reinterpret (without unhex wrapper) and before the comma separator.
-        if (in_reinterpret && !in_unhex && reinterpret_paren_depth > 0
-            && !reinterpret_seen_comma && token.type == TokenType::StringLiteral)
-        {
-            // Check if this is a hex literal (starts with 'x' or 'X' followed by quote),
-            // which is the raw_bytes_x pattern. Standard string literals (type name like 'Array(Float32)')
-            // should not be extracted. Hex/bin literals from the lexer start with x/X or b/B prefix.
-            bool is_raw_bytes_literal = false;
-            if (token.size() >= 3)
-            {
-                char first_char = token.begin[0];
-                if (first_char == 'x' || first_char == 'X' || first_char == 'b' || first_char == 'B')
-                    is_raw_bytes_literal = true;
-            }
-            if (is_raw_bytes_literal)
-            {
-                String params_value = String(token.begin, token.size());
-                result.params.emplace_back(params_value, ParameterInfo::Type::STRING);
-                result.new_sql += params_value;
-                result.normalized_sql += "?:string";
-                hash.update("\x00", 1);
-                continue;
-            }
-        }
-        // Track unhex closing parenthesis
-        if (in_unhex && token.type == TokenType::ClosingRoundBracket)
-        {
-            --unhex_paren_depth;
-            if (unhex_paren_depth <= 0)
-            {
-                in_unhex = false;
-            }
-        }
-        // Track comma separator inside reinterpret (between unhex result and type string)
-        if (in_reinterpret && reinterpret_paren_depth > 0 && token.type == TokenType::Comma)
-        {
-            reinterpret_seen_comma = true;
-        }
-        // Track reinterpret closing parenthesis
-        if (in_reinterpret && token.type == TokenType::ClosingRoundBracket)
-        {
-            --reinterpret_paren_depth;
-            if (reinterpret_paren_depth <= 0)
-            {
-                in_reinterpret = false;
-                reinterpret_seen_comma = false;
-            }
-        }
-        // --- End reinterpret(unhex) handling ---
-        // Only trigger vector_complete when we see a ClosingRoundBracket that is NOT
-        // inside a reinterpret() call.  Without this guard, the ')' from unhex() or
-        // from reinterpret() itself would prematurely reset vector_function_type,
-        // causing subsequent tokens (like the type string 'Array(Float32)') to be
-        // mis-handled by the generic literal path.
-        if (vector_function_type && is_comma && token.type == TokenType::ClosingRoundBracket
-            && !in_reinterpret)
-        {
-            vector_complete = true;
-            vector_function_type = 0;
-            is_comma = false;
-            is_bare_word = false;
-        }
-        if (is_comma && token.type == TokenType::StringLiteral &&
-                (vector_function_type == 2 ||
-                    (is_cast && vector_function_type == 1)
-                )
-            )
-        {
-            result.normalized_sql += "?:string";
-            hash.update("\x00", 1);
-            if (vector_complete || vector_function_type == 2)
-                result.params.emplace_back(String(token.begin, token.size()), ParameterInfo::Type::STRING);
-            result.new_sql += std::string(token.begin, token.size());
-            vector_complete = false;
-            continue;
-        }
-        /// -------- literal --------
-        if (token.type == TokenType::OpeningSquareBracket)
-        {
-            const char * array_begin = token.begin;
-            const char * array_end = token.end;
-            size_t depth = 1;
-            size_t array_depth = 1;
-            Token last_significant = token;
-            bool valid = true;
-            bool is_function = false;
-
-            std::vector<String> string_array;
-            const char * element_start = nullptr;
-
-            while (depth > 0)
-            {
-                Token nested = lexer.nextToken();
-                array_end = nested.end;
-
-                if (nested.isEnd() || nested.isError())
-                {
-                    valid = false;
-                    break;
-                }
-
-                if (nested.type == TokenType::BareWord)
-                    is_function = true;
-
-                if (!nested.isSignificant())
-                    continue;
-
-                if (nested.type == TokenType::OpeningSquareBracket)
-                {
-                    ++array_depth;
-                    ++depth;
-                }
-                else if (nested.type == TokenType::ClosingSquareBracket)
-                    --depth;
-
-                last_significant = nested;
-            }
-            if (use_cast && !is_cast && array_depth == 1  && !is_function && vector_function_type == 1)
-            {
-                appendFunctionName(result.new_sql, FunctionNames::CAST);
-                result.new_sql += "('";
-                appendFunctionName(result.normalized_sql, FunctionNames::CAST);
-                result.normalized_sql += "(";
-            }
-
-            // Handle the last element after the loop ends
-            if (element_start && array_end > element_start)
-            {
-                // Find the position before the closing bracket
-                const char * last_element_end = array_end;
-                if (last_significant.type == TokenType::ClosingSquareBracket)
-                    last_element_end = last_significant.begin;
-
-                if (last_element_end > element_start)
-                {
-                    String element(element_start, last_element_end - element_start);
-                    // Trim whitespace
-                    size_t start_pos = 0;
-                    size_t end_pos = element.length();
-                    while (start_pos < end_pos && isspace(static_cast<unsigned char>(element[start_pos])))
-                        ++start_pos;
-                    while (end_pos > start_pos && isspace(static_cast<unsigned char>(element[end_pos - 1])))
-                        --end_pos;
-                    if (start_pos < end_pos)
-                        string_array.emplace_back(element.data() + start_pos, end_pos - start_pos);
-                }
-            }
-
-            if (valid && depth == 0)
-            {
-                String original_array(array_begin, static_cast<size_t>(array_end - array_begin));
-                result.new_sql += original_array;
-                if (array_depth == 1  && !is_function && vector_function_type == 1)
-                    result.normalized_sql += "?:array";
-                else
-                    result.normalized_sql += original_array;
-                result.params.emplace_back(original_array, ParameterInfo::Type::NUMERIC_VECTOR);
-
-                vector_complete = true;
-                if (num_literals_in_sequence == 0 && vector_function_type == 1)
-                    hash.update("\x00", 1);
-
-                ++num_literals_in_sequence;
-
-                if (use_cast && !is_cast && array_depth == 1  && !is_function && vector_function_type == 1)
-                {
-                    result.new_sql += "','Array(Float)')";
-                    result.normalized_sql += ",?:string)";
-                }
-                continue;
-            }
-        }
-        // add a check for system table queries to prevent caching
-        if (!enable_vector_performance_test)
-        {
-            if (start_system_table_check)
-            {
-                start_system_table_check = false;
-                if (token.type == TokenType::BareWord && token.size() == 6 && tokenMatchesBareWord(token, "system"))
-                {
-                    result.hash = 0;
-                    result.normalized_sql = "";
-                    result.params.clear();
-                    LOG_DEBUG(logger, "not support system table, sql({})", std::string(begin, end));
-                    return result;
-                }
-            }
-            if (token.type == TokenType::BareWord && token.size() == 4 && tokenMatchesBareWord(token, "from"))
-            {
-                is_from = true;
-                start_system_table_check = true;
-            }
-        }
-        if (token.type == TokenType::Dot)
-            is_dot = true;
-        else if (!only_vector)
-        {
-            if (token.type == TokenType::BareWord && token.size() == 5 && tokenMatchesBareWord(token, "limit"))
-                parse_params = false;
-            if (token.type == TokenType::BareWord && token.size() == 8 && tokenMatchesBareWord(token, "settings"))
-                parse_params = false;
-            // Detect POSITION function start
-            if (token.type == TokenType::BareWord && token.size() == 8 && tokenMatchesBareWord(token, "position"))
-            {
-                in_position_function = true;
-                position_saw_in_keyword = false;
-                position_param_count = 0;
-                params_before_position = result.params.size();
-            }
-            // Detect IN keyword inside POSITION function
-            if (in_position_function && token.type == TokenType::BareWord && token.size() == 2 && tokenMatchesBareWord(token, "in"))
-            {
-                position_saw_in_keyword = true;
-            }
-            // Detect DATE_PART function start
-            if (token.type == TokenType::BareWord && token.size() == 9 && tokenMatchesBareWord(token, "date_part"))
-            {
-                in_date_part_function = true;
-                date_part_saw_first_string = false;
-            }
-            // add parsing support for the negative sign '-'.
-            if (token.type == TokenType::Minus)
-            {
-                if (previous_is_value)
-                    is_negative = false;
-                else
-                    is_negative = true;
-            }
-            else if (is_negative && token.type != TokenType::Number)
-                is_negative = false;
-            if (!is_negative && tokenIsValue(token))
-                previous_is_value = true;
-            else
-                previous_is_value = false;
-            if (parse_params && !vector_function_type && !is_dot && (token.type == TokenType::Number
-                    || token.type == TokenType::StringLiteral
-                    || token.type == TokenType::HereDoc)
-                )
-            {
-                // Skip first string parameter in date_part function
-                if (in_date_part_function && token.type == TokenType::StringLiteral && !date_part_saw_first_string)
-                {
-                    date_part_saw_first_string = true;
-                    hash.update(token.begin, token.size());
-                    result.normalized_sql += std::string(token.begin, token.size());
-                    result.new_sql += std::string(token.begin, token.size());
-                    is_dot = false;
-                    continue;
-                }
-                ParameterInfo::Type param_type = ParameterInfo::Type::STRING;
-                if (token.type == TokenType::Number)
-                    param_type = ParameterInfo::Type::NUMERIC;
-
-                String params_value = String(token.begin, token.size());
-                result.new_sql += params_value;
-                if (is_negative && token.type == TokenType::Number)
-                {
-                    params_value = "-" + params_value;
-                    is_negative = false;
-                }
-                result.params.emplace_back(params_value, param_type);
-                // Track parameters inside POSITION function
-                if (in_position_function)
-                {
-                    position_param_count++;
-                }
-
-                result.normalized_sql += "?:";
-                if (param_type == ParameterInfo::Type::NUMERIC)
-                    result.normalized_sql += "number";
-                else
-                    result.normalized_sql += "string";
-                hash.update("\x00", 1);
-                is_dot = false;
-                continue;
-            }
-            is_dot = false;
-
-            // Check if we're exiting POSITION function (closing bracket)
-            if (in_position_function && token.type == TokenType::ClosingRoundBracket)
-            {
-                // If we saw IN keyword and collected exactly 2 parameters, swap them
-                if (position_saw_in_keyword && position_param_count == 2)
-                {
-                    // Swap the last two parameters that were collected for this POSITION call
-                    size_t first_param_idx = params_before_position;
-                    size_t second_param_idx = params_before_position + 1;
-
-                    if (first_param_idx < result.params.size() && second_param_idx < result.params.size())
-                    {
-                        std::swap(result.params[first_param_idx], result.params[second_param_idx]);
-                    }
-                }
-                // Reset POSITION tracking
-                in_position_function = false;
-                position_saw_in_keyword = false;
-                position_param_count = 0;
-            }
-            // Check if we're exiting DATE_PART function (closing bracket)
-            if (in_date_part_function && token.type == TokenType::ClosingRoundBracket)
-            {
-                // Reset DATE_PART tracking
-                in_date_part_function = false;
-                date_part_saw_first_string = false;
-            }
-        }
-        hash.update(token.begin, token.size());
-        result.normalized_sql += std::string(token.begin, token.size());
-        result.new_sql += std::string(token.begin, token.size());
-    }
-    if (!enable_vector_performance_test)
-    {
-        if (!is_from)
-        {
-            result.hash = 0;
-            result.normalized_sql = "";
-            result.params.clear();
-            LOG_DEBUG(logger, "sql({}) has not from", std::string(begin, end));
-            return result;
-        }
-    }
-    result.hash = hash.get64();
-    return result;
-}
 
 
 /// Rewrite every constant slot in the cached QueryPlan with the current runtime values.
@@ -2045,7 +1077,8 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizeQue
 bool VectorQueryParameters::replaceConstantsInQueryPlan(
     QueryPlan & plan,
     NormalizedQueryResult & parameters,
-    const std::vector<VectorQueryPlanCache::PlanConstantBinding> & plan_constant_bindings)
+    const std::vector<VectorQueryPlanCache::PlanConstantBinding> & plan_constant_bindings,
+    const std::vector<Field> * converted_values)
 {
     if (plan_constant_bindings.empty() || parameters.parsed_params.empty())
         return false;
@@ -2131,6 +1164,20 @@ bool VectorQueryParameters::replaceConstantsInQueryPlan(
             /// directly, so a vector literal never has to be materialized as a Field.
             if (raw_value.getType() == Field::Types::String && isArray(final_type))
             {
+                /// A query-tree restore in the same request may already have materialized this
+                /// vector. Reuse it only when the element type matches: the plan node's type, not the
+                /// one written in the SQL, is authoritative here.
+                if (converted_values && parameter_index < converted_values->size()
+                    && (*converted_values)[parameter_index].getType() == Field::Types::Array
+                    && equivalentArraysOf((*converted_values)[parameter_index], final_type))
+                {
+                    /// `createColumnConst` already returns a `ColumnConst`; wrapping it again would
+                    /// nest a const inside a const, which the column invariants forbid.
+                    auto const_column = final_type->createColumnConst(1, (*converted_values)[parameter_index]);
+                    const_cast<DataTypePtr &>(dag_node.result_type) = std::move(final_type);
+                    dag_node.column = std::move(const_column);
+                    return true;
+                }
                 if (ColumnPtr converted_column = stringParamToArrayColumn(raw_value.safeGet<String>(), final_type))
                 {
                     /// The conversion yields a single value, so the node keeps the same shape as on
@@ -2258,483 +1305,32 @@ bool VectorQueryParameters::replaceConstantsInQueryPlan(
     return true;
 }
 
-/// Walk the AST and collect positions of all cacheable literal nodes.
-///
-/// Each collected position records:
-///   - The AST path (sequence of child indices from the root)
-///   - The enclosing function chain (e.g. ["cosinedistance", "cast"])
-///   - The identifier (column) name from the parent function's arguments
-///   - The step type (1=Expression, 2=Filter, 4=VectorExpression)
-///   - The literal's target data type
-///   - A unique path name for deduplication
-///
-/// LIMIT/OFFSET literals are excluded (they use plan-step bindings instead).
-/// The function returns an empty vector if any unsupported pattern is detected
-/// (tuple literals, modulo function, duplicate path names, etc.).
-/// When `only_vector` is true, only literals inside vector search functions are collected.
-std::vector<VectorQueryPlanCache::ASTLiteralPosition> VectorQueryParameters::collectASTLiteralPositions(
-    const ASTPtr & query_ast,
-    bool only_vector) const
+
+namespace
 {
-    std::vector<VectorQueryPlanCache::ASTLiteralPosition> positions;
-    if (!query_ast)
-        return positions;
-    std::unordered_set<std::string> unique_strings;
 
-    /// Lambda to skip LIMIT/OFFSET children — they are handled by plan-step bindings.
-    auto should_skip_limit_child = [](const ASTPtr & parent, const ASTPtr & child)
-    {
-        const auto * select = parent ? parent->as<ASTSelectQuery>() : nullptr;
-        if (!select || !child)
-            return false;
+/// Saved literal value plus the node it came from, restored when the scope exits so that the
+/// placeholder written for the normalized key never survives into the AST the analyzer will see.
+struct SavedLiteral
+{
+    ASTLiteral * literal;
+    Field value;
+};
 
-        // LIMIT / OFFSET are restored through plan-step bindings instead of the
-        // generic AST literal-position list. Excluding them here keeps the main
-        // positional literal order focused on semantic constants used by filters,
-        // vector functions, and other expressions that survive plan reuse.
-        return child == select->limitLength()
-            || child == select->limitOffset()
-            || child == select->limitByLength()
-            || child == select->limitByOffset();
-    };
-
-    bool can_cache = true;
-
-    auto get_node_name = [&](const ASTPtr & child) -> String
-    {
-        if (!child)
-            return "null";
-        if (child->as<ASTLiteral>())
-            return "";
-        // Fallback to generic getID() which returns type name
-        return child->getID('-');
-    };
-
-    bool is_vector = true;
-
-    std::function<void(const ASTPtr &, std::vector<ASTPtr> &, size_t, NodePath &, std::vector<String> &, String)> collect
-        = [&](const ASTPtr & ast, std::vector<ASTPtr> & parent_list, size_t depth, NodePath & path,
-        std::vector<String> & function_list, String ast_path_name)
-    {
-        if (!ast || !can_cache)
-            return;
-        parent_list.push_back(ast);
-        size_t function_size = function_list.size();
-        String last_function_name;
-        bool is_cast = false;
-        if (function_size >= 1)
-            last_function_name = function_list[function_size - 1];
-        String last_second_function_name;
-        if (function_size >= 2)
-            last_second_function_name = function_list[function_size - 2];
-        if (const auto * literal_node = ast->as<ASTLiteral>())
-        {
-            // add checks for the tuple function, module function
-            // (because tuple handling and replacement are not yet supported; the module function cannot be processed because '%' and '/' cannot be generalized for constant replacement due to type issues)
-            if (last_function_name == "tuple" || last_function_name == "modulo")
-            {
-                LOG_DEBUG(logger, "do not support {} Function", last_function_name);
-                can_cache = false;
-                return;
-            }
-            const auto type = literal_node->value.getType();
-            const auto target_type = applyVisitor(FieldToDataType(), literal_node->value);
-            // add checks for the tuple constants
-            if (static_cast<Int32>(type) == FieldRef::Types::Tuple)
-            {
-                LOG_DEBUG(logger, "do not support Tuple Literal");
-                can_cache = false;
-                return;
-            }
-            std::vector<String> ident_name_list;
-            VectorQueryPlanCache::ASTLiteralPosition pos;
-            pos.identifier_name = "";
-            pos.field_type = static_cast<Int32>(type);
-            int literal_number = 0;
-
-            size_t parent_size = parent_list.size();
-            int parent_index = static_cast<int>(parent_size) - 2;
-            bool is_reinterpret_unhex = false;
-            bool is_reinterpret_raw_bytes = false;
-            /// Target type extracted from reinterpret's second argument (e.g. Array(Float32)).
-            /// Used to override the default type inferred from the literal value,
-            /// which would be String for both unhex('...') and x'...' literals.
-            DataTypePtr reinterpret_target_type;
-            if (last_function_name == getFunctionName(FunctionNames::CAST) 
-                && isVectorDistanceFunctionName(last_second_function_name)
-                )
-            {
-                is_cast = true;
-                parent_index = parent_index - 2;
-            }
-            else if (last_function_name == "unhex" && last_second_function_name == "reinterpret")
-            {
-                String third_function_name;
-                if (function_size >= 3)
-                    third_function_name = function_list[function_size - 3];
-                if (isVectorDistanceFunctionName(third_function_name))
-                {
-                    is_reinterpret_unhex = true;
-                    parent_index = parent_index - 4;
-                }
-                else
-                {
-                    LOG_DEBUG(logger, "unhex inside reinterpret but not inside vector function, skip");
-                    parent_list.pop_back();
-                    return;
-                }
-            }
-            else if (last_function_name == "reinterpret" &&
-                     isVectorDistanceFunctionName(last_second_function_name))
-            {
-                if (parent_index >= 0 && static_cast<size_t>(parent_index) < parent_list.size())
-                {
-                    auto reinterpret_args = parent_list[parent_index];
-                    bool is_first_arg = false;
-                    for (size_t ci = 0; ci < reinterpret_args->children.size(); ++ci)
-                    {
-                        if (reinterpret_args->children[ci].get() == ast.get())
-                        {
-                            is_first_arg = (ci == 0);
-                            break;
-                        }
-                    }
-                    if (!is_first_arg)
-                    {
-                        parent_list.pop_back();
-                        return;
-                    }
-                }
-                is_reinterpret_raw_bytes = true;
-                parent_index = parent_index - 2;
-            }
-            if (parent_index < 0 || static_cast<size_t>(parent_index) >= parent_list.size())
-            {
-                LOG_DEBUG(logger, "Prevent out-of-bounds access");
-                parent_list.pop_back();
-                return; // Prevent out-of-bounds access
-            }
-            auto parent = parent_list[parent_index];
-            for (size_t i = 0; i < parent->children.size(); ++i)
-            {
-                if (parent->children[i]->as<ASTLiteral>())
-                    literal_number++;
-                if (const auto * ident_node = parent->children[i]->as<ASTIdentifier>())
-                    ident_name_list.push_back(ident_node->name());
-            }
-            parent_list.pop_back();
-            if (isVectorDistanceFunctionName(last_function_name))
-            {
-                if (static_cast<Int32>(type) != FieldRef::Types::Array)
-                {
-                    can_cache = false;
-                    LOG_DEBUG(logger, "1, last_function_name = {} type = {}",
-                        last_function_name, static_cast<Int32>(type));
-                    return;
-                }
-            }
-            else if (last_function_name == getFunctionName(FunctionNames::HASTOKEN))
-            {
-                if (static_cast<Int32>(type) != FieldRef::Types::String)
-                {
-                    can_cache = false;
-                    LOG_DEBUG(logger, "2, last_function_name = {} type = {}",
-                        last_function_name, static_cast<Int32>(type));
-                    return;
-                }
-            }
-            else if (last_function_name == getFunctionName(FunctionNames::CAST))
-            {
-                if (isVectorDistanceFunctionName(last_second_function_name))
-                {
-                    /// The literal keeps its own type: `cast('[1,2,3]', 'Array(Float32)')` holds a
-                    /// String literal, and converting it to an Array here would make the restored
-                    /// AST differ from the freshly parsed one.  The conversion happens when the
-                    /// QueryPlan constant binding is applied, using the type from the plan.
-                    if (is_vector)
-                    {
-                        is_vector = false;
-                    }
-                    else
-                    {
-                        is_vector = true;
-                        return;
-                    }
-                }
-                else
-                {
-                    can_cache = false;
-                    LOG_DEBUG(logger, "4, last_function_name = {} type = {}",
-                            last_function_name, static_cast<Int32>(type));
-                    return;
-                }
-            }
-            else if (is_reinterpret_unhex || is_reinterpret_raw_bytes)
-            {
-                /// As for CAST above: `reinterpret(x'...')` and `reinterpret(unhex('...'))` hold a
-                /// String literal, which must stay a String until the QueryPlan binding is applied.
-                /// Extract the target Array type from reinterpret's second argument.
-                /// For reinterpret(unhex('...'), 'Array(Float32)'), the second argument is the
-                /// string literal 'Array(Float32)', which we resolve via DataTypeFactory.
-                /// For reinterpret(x'...', 'Array(Float32)'), same logic applies.
-                ///
-                /// Index calculation (parent_size counts the current literal, which is the last
-                /// element of parent_list):
-                ///   is_reinterpret_raw_bytes: [..., reinterpret, reinterpret.arguments, literal]
-                ///     → reinterpret.arguments is at parent_size-2
-                ///   is_reinterpret_unhex: [..., reinterpret, reinterpret.arguments, unhex,
-                ///     unhex.arguments, literal] → reinterpret.arguments is two levels further up,
-                ///     at parent_size-4
-                /// Note that both indices must point at reinterpret.arguments, whose second child
-                /// holds the target type; pointing at the `unhex` function made the extraction
-                /// fail for `reinterpret(unhex('...'))`.
-                {
-                    size_t reinterpret_args_idx = is_reinterpret_unhex ? (parent_size - 4) : (parent_size - 2);
-                    // LOG_ERROR(logger, "collectASTLiteralPositions: looking for reinterpret.args, parent_size={}, reinterpret_args_idx={}", parent_size, reinterpret_args_idx);
-                    if (reinterpret_args_idx < parent_list.size())
-                    {
-                        auto reinterpret_args = parent_list[reinterpret_args_idx];
-                        // LOG_ERROR(logger, "collectASTLiteralPositions: reinterpret_args node id={}, children_size={}", reinterpret_args->getID(), reinterpret_args->children.size());
-                        if (reinterpret_args->children.size() >= 2)
-                        {
-                            if (const auto * type_lit = reinterpret_args->children[1]->as<ASTLiteral>())
-                            {
-                                if (type_lit->value.getType() == Field::Types::String)
-                                {
-                                    const auto & type_str = type_lit->value.safeGet<String>();
-                                    try
-                                    {
-                                        reinterpret_target_type = DataTypeFactory::instance().get(type_str);
-                                    }
-                                    catch (...)
-                                    {
-                                        LOG_DEBUG(logger, "collectASTLiteralPositions: failed to parse reinterpret target type: {}", type_str);
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                LOG_DEBUG(logger, "collectASTLiteralPositions: reinterpret.args[1] is not ASTLiteral, id={}", reinterpret_args->children[1]->getID());
-                            }
-                        }
-                    }
-                }
-                // LOG_ERROR(logger, "collectASTLiteralPositions: found reinterpret/unhex literal, is_reinterpret_unhex={}, is_reinterpret_raw_bytes={}, type={}, ident_name_list.size()={}, reinterpret_target_type={}",
-                //     is_reinterpret_unhex, is_reinterpret_raw_bytes, static_cast<Int32>(type), ident_name_list.size(),
-                //     reinterpret_target_type ? dataTypePtrToString(reinterpret_target_type) : "null");
-                if (is_vector)
-                {
-                    is_vector = false;
-                }
-                else
-                {
-                    is_vector = true;
-                    return;
-                }
-            }
-            else if (!only_vector)
-            {
-                if (literal_number == 1 && (last_function_name == "and" || last_function_name == "or"))
-                {
-                    LOG_DEBUG(logger, "found {} constant ", last_function_name);
-                    can_cache = false;
-                    return;
-                }
-                if (literal_number >= 2 && (last_function_name == "equals" || last_function_name == "notEquals" ||
-                    last_function_name == "less" || last_function_name == "greater" ||
-                    last_function_name == "lessOrEquals" || last_function_name == "greaterOrEquals" ||
-                    last_function_name == "like" || last_function_name == "notLike" ||
-                    last_function_name == "in" || last_function_name == "notIn"))
-                {
-                    LOG_DEBUG(logger, "last_function_name={} found constant op constant", last_function_name);
-                    can_cache = false;
-                    return;
-                }
-                if (!ident_name_list.empty())
-                {
-                    ast_path_name += "Identifier-" + ident_name_list[0];
-                    pos.identifier_name = ident_name_list[0];
-                }
-                else
-                {
-                    ast_path_name += "parameter-" + toString(path[path.size() - 1]);
-                    pos.identifier_name = " ";
-                }
-            }
-            if (!ident_name_list.empty()  &&
-                    (isVectorDistanceFunctionName(last_function_name) || last_function_name == getFunctionName(FunctionNames::HASTOKEN) ||
-                        (is_cast && isVectorDistanceFunctionName(last_second_function_name)) ||
-                        (is_reinterpret_unhex || is_reinterpret_raw_bytes)
-                    )
-                )
-            {
-                ast_path_name += "Identifier-" + ident_name_list[0];
-                pos.identifier_name = ident_name_list[0];
-            }
-            if (!pos.identifier_name.empty())
-            {
-                ast_path_name += "_Literal-" + dataTypePtrToString(target_type) + "-" + applyVisitor(FieldVisitorToString(), literal_node->value);
-                if (unique_strings.contains(ast_path_name))
-                {
-                    LOG_DEBUG(logger, "ast_path_name={} is exist", ast_path_name);
-                    can_cache = false;
-                    return;
-                }
-                unique_strings.insert(ast_path_name);
-                pos.step_type = -1;
-                // Determine step type from ast_path_name in a more robust way
-                if (ast_path_name.length() > static_cast<size_t>(Offset::StepType))
-                {
-                    char step_char = ast_path_name[static_cast<size_t>(Offset::StepType)];
-                    if (step_char == 'E')
-                    {
-                        if (isVectorDistanceFunctionName(last_function_name) || last_function_name == getFunctionName(FunctionNames::HASTOKEN) ||
-                            (is_cast && isVectorDistanceFunctionName(last_second_function_name)) ||
-                            (is_reinterpret_unhex || is_reinterpret_raw_bytes)
-                            )
-                            pos.step_type = 4;
-                        else
-                            pos.step_type = 1;
-                    }
-                    if (step_char == 'F')
-                        pos.step_type = 2;
-                    if (step_char == 'T')
-                        pos.step_type = 3;
-                }
-
-                if (pos.step_type == 3)
-                {
-                    LOG_DEBUG(logger, "Join ... On found Literal");
-                    can_cache = false;
-                    return;
-                }
-                pos.path = path;
-                /// Use the extracted reinterpret target type (e.g. Array(Float32)) if available,
-                /// otherwise fall back to the type inferred from the literal value itself.
-                /// For reinterpret(unhex('...'), 'Array(Float32)') and reinterpret(x'...', 'Array(Float32)'),
-                /// reinterpret_target_type is extracted from the second argument of reinterpret.
-                pos.target_type = reinterpret_target_type ? reinterpret_target_type : target_type;
-                pos.function_list = function_list;
-                pos.ast_path_name = ast_path_name;
-                /// `" "` is the sentinel for "this literal has no sibling identifier": it only
-                /// marks the position as cacheable. Matching must see no identifier, and
-                /// `getFieldName(" ")` would keep the sentinel because it has no dot.
-                pos.identifier_name = pos.identifier_name == " " ? String{} : getFieldName(pos.identifier_name);
-                // LOG_DEBUG(logger, "collectASTLiteralPositions: added position, identifier_name={}, field_type={}, step_type={}, function_list_size={}, target_type={}",
-                //     pos.identifier_name, pos.field_type, pos.step_type, pos.function_list.size(),
-                //     pos.target_type ? dataTypePtrToString(pos.target_type) : "null");
-                positions.push_back(pos);
-            }
-            return;
-        }
-        if (const auto * func = ast->as<ASTFunction>())
-        {
-            // Preserve a stable traversal order for function nodes:
-            // parameters first, then regular arguments, then any remaining children.
-            // The same order must be used everywhere that maps parameter index ->
-            // AST literal position -> QueryPlan binding.
-            String function_name = Poco::toLower(func->name);
-
-            // Check if we're currently inside a vector function context
-            bool inside_vector_function = !function_list.empty() &&
-                (isVectorDistanceFunctionName(function_list.back()) ||
-                 function_list.back() == getFunctionName(FunctionNames::HASTOKEN));
-            bool inside_reinterpret = !function_list.empty() && function_list.back() == "reinterpret";
-
-            if (!only_vector ||
-                    (only_vector &&
-                        (isVectorDistanceFunctionName(function_name) || function_name == getFunctionName(FunctionNames::HASTOKEN) ||
-                            (function_name == getFunctionName(FunctionNames::CAST) &&
-                                (isVectorDistanceFunctionName(last_function_name))
-                            ) ||
-                            /// Support reinterpret(unhex('...')) inside vector functions
-                            (function_name == "reinterpret" && (inside_vector_function || inside_reinterpret)) ||
-                            /// Support unhex inside reinterpret for binary constant extraction
-                            (function_name == "unhex" && inside_reinterpret)
-                        )
-                    )
-                )
-            {
-                function_list.push_back(function_name);
-                if (!isVectorDistanceFunctionName(function_name))
-                {
-                    for (size_t i = 0; i < ast->children.size(); ++i)
-                    {
-                        const auto & child = ast->children[i];
-                        if (child == func->parameters)
-                        {
-                            path.push_back(static_cast<UInt32>(i));
-                            collect(child, parent_list, depth + 1, path, function_list, ast_path_name + "_" + get_node_name(child));
-                            path.pop_back();
-                        }
-                    }
-                }
-                for (size_t i = 0; i < ast->children.size(); ++i)
-                {
-                    const auto & child = ast->children[i];
-                    if (child == func->arguments)
-                    {
-                        path.push_back(static_cast<UInt32>(i));
-                        collect(child, parent_list, depth + 1, path, function_list, ast_path_name + "_" + get_node_name(child));
-                        path.pop_back();
-                    }
-                }
-                for (size_t i = 0; i < ast->children.size(); ++i)
-                {
-                    const auto & child = ast->children[i];
-                    if (child == func->parameters || child == func->arguments)
-                        continue;
-                    if (should_skip_limit_child(ast, child))
-                        continue;
-                    path.push_back(static_cast<UInt32>(i));
-                    collect(child, parent_list, depth + 1, path, function_list, ast_path_name + "_" + get_node_name(child));
-                    path.pop_back();
-                }
-                function_list.pop_back();
-                parent_list.pop_back();
-                return;
-            }
-            parent_list.pop_back();
-            return;
-        }
-
-        for (size_t i = 0; i < ast->children.size(); ++i)
-        {
-            const auto & child = ast->children[i];
-            if (should_skip_limit_child(ast, child))
-                continue;
-            path.push_back(static_cast<UInt32>(i));
-            collect(child, parent_list, depth + 1, path, function_list, ast_path_name + "_" + get_node_name(child));
-            path.pop_back();
-        }
-        parent_list.pop_back();
-    };
-
-    NodePath root_path;
-    std::vector<ASTPtr> parent_list;
-    std::vector<String> function_list;
-    collect(query_ast, parent_list, 0, root_path, function_list, "");
-    if (!can_cache)
-        positions.clear();
-    return positions;
+/// The key placeholder carries the slot index and the target type name, so a literal whose type
+/// changes yields a different key by construction (which is exactly the invariant the tree level
+/// needs: a slot may only be rebound to a value of the type it was recorded with). `serializeAST`
+/// quotes it as a string literal, so no post-substitution is needed.
+String makePlaceholder(UInt32 index, const String & type_name)
+{
+    return "__VQPH_" + toString(index) + "_" + type_name + "__";
 }
 
-/// Normalize an AST in-place by replacing each collectable literal with a placeholder.
-///
-/// This is the AST-based alternative to normalizeQueryAndExtractParams (which works on
-/// raw SQL text).  It clones the AST, walks it to find cacheable literals, replaces each
-/// with the sentinel string '__VEC_PLACEHOLDER__', and records the original values in
-/// `query_result.parsed_params`.
-///
-/// Returns a NormalizedQueryResult containing:
-///   - normalized_sql: the formatted AST after placeholder substitution
-///   - parsed_params: the original literal values in traversal order
-///   - ast_literal_position_list: the AST paths and metadata for each replaced literal
-/// Returns an empty result if the AST contains unsupported patterns.
+}
+
 VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAST(
     const ASTPtr & query_ast,
-    bool only_vector,
-    bool collect_positions) const
+    bool only_vector) const
 {
     NormalizedQueryResult query_result;
 
@@ -2743,32 +1339,8 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
         return query_result;
     }
 
-    Field converted;
-    std::string_view raw = "'__VEC_PLACEHOLDER__'";
-    try
-    {
-        parseStringLiteral(raw, converted);
-    }
-    catch (...)
-    {
-        LOG_DEBUG(logger, "parse string error,raw={},size={},error={}", raw, raw.size(), getCurrentExceptionMessage(false));
-        return query_result;
-    }
-
-    Field converted_str_in_cast;
-    std::string_view raw_str_in_cast = "'__VEC_STR_PLACEHOLDER__'";
-    try
-    {
-        parseStringLiteral(raw_str_in_cast, converted_str_in_cast);
-    }
-    catch (...)
-    {
-        LOG_DEBUG(logger, "parse string error,raw={},size={},error={}", raw_str_in_cast, raw_str_in_cast.size(), getCurrentExceptionMessage(false));
-        return query_result;
-    }
-
     std::vector<VectorQueryPlanCache::ASTLiteralPosition> positions;
-    std::unordered_set<std::string> unique_strings;
+    std::vector<SavedLiteral> saved_literals;
 
     auto should_skip_limit_child = [](const ASTPtr & parent, const ASTPtr & child)
     {
@@ -2809,7 +1381,6 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
         parent_list.push_back(ast);
         size_t function_size = function_list.size();
         String last_function_name;
-        bool is_cast = false;
         if (function_size >= 1)
             last_function_name = function_list[function_size - 1];
         String last_second_function_name;
@@ -2837,46 +1408,80 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
                 return;
             }
             const auto type = literal_node->value.getType();
-            /// Resolving the target type (DataTypeFactory lookups) below is only needed
-            /// when literal positions are recorded. In constants-only mode the values
-            /// alone are enough to replace QueryPlan constants, so it is skipped.
-            DataTypePtr target_type;
-            if (collect_positions)
+            /// Pass 1 only records the type NAME of an enclosing `cast`, which is a cheap string
+            /// read. Resolving it through `DataTypeFactory` walks the type registry and recursively
+            /// parses the type arguments, so it is deferred to `collectPlanMatchInfo` - except for a
+            /// String literal, whose array text has to be decoded on the hit path as well and
+            /// therefore needs its element type here.
+            String cast_type_name;
+            const IAST * enclosing_node = nullptr;
+            for (auto it = parent_list.rbegin(); it != parent_list.rend(); ++it)
             {
-                for (auto it = parent_list.rbegin(); it != parent_list.rend(); ++it)
+                if (!*it)
+                    continue;
+                const auto * cast_func = (*it)->as<ASTFunction>();
+                if (!cast_func)
+                    continue;
+                const auto func_name_lower = Poco::toLower(cast_func->name);
+                if (func_name_lower != CAST_FUNCTION_NAME && func_name_lower != "_cast")
+                    continue;
+                enclosing_node = cast_func;
+                if (cast_func->arguments && cast_func->arguments->children.size() >= 2)
                 {
-                    if (!*it)
-                        continue;
-                    const auto * cast_func = (*it)->as<ASTFunction>();
-                    if (!cast_func)
-                        continue;
-                    const auto func_name_lower = Poco::toLower(cast_func->name);
-                    if (func_name_lower != CAST_FUNCTION_NAME && func_name_lower != "_cast")
-                        continue;
-                    if (cast_func->arguments && cast_func->arguments->children.size() >= 2)
+                    const auto & type_arg = cast_func->arguments->children[1];
+                    if (const auto * type_literal = type_arg->as<ASTLiteral>())
                     {
-                        const auto & type_arg = cast_func->arguments->children[1];
-                        try
-                        {
-                            if (const auto * type_literal = type_arg->as<ASTLiteral>())
-                            {
-                                target_type = DataTypeFactory::instance().get(type_literal->value.safeGet<String>());
-                            }
-                            else
-                            {
-                                target_type = DataTypeFactory::instance().get(type_arg);
-                            }
-                        }
-                        catch (...)
-                        {
-                            LOG_DEBUG(logger, "Failed to get target type from CAST AST: {}", getCurrentExceptionMessage(false));
-                        }
+                        if (type_literal->value.getType() == Field::Types::String)
+                            cast_type_name = type_literal->value.safeGet<String>();
                     }
-                    break;
                 }
-                if (!target_type)
-                    target_type = applyVisitor(FieldToDataType(), literal_node->value);
+                break;
             }
+
+            /// A bare array or a scalar takes its type from the value itself, which is cheap; the
+            /// `DataTypeFactory` lookup for a `cast` type name happens in pass 2.
+            DataTypePtr target_type;
+            const bool literal_is_string = static_cast<Int32>(type) == static_cast<Int32>(Field::Types::String);
+            if (literal_is_string && !cast_type_name.empty())
+            {
+                try
+                {
+                    target_type = DataTypeFactory::instance().get(cast_type_name);
+                }
+                catch (...)
+                {
+                    LOG_DEBUG(logger, "Failed to get target type from CAST AST: {}", getCurrentExceptionMessage(false));
+                }
+            }
+            else if (!literal_is_string)
+                target_type = applyVisitor(FieldToDataType(), literal_node->value);
+
+
+            /// Collect only what belongs to a vector query: the reference vector of a distance
+            /// function (as an array, or as the string of a `cast`) and a text-search token. A plain
+            /// scalar is left in the key: its value can steer a value-dependent pass, so rebinding
+            /// one would need the tree to be re-analyzed, which is not supported yet. An array
+            /// outside a distance function is still safe because no pass branches on its elements.
+            /// In the vector-only mode keep the parameters to vector-query literals. Otherwise a
+            /// plain scalar is collected as well; those shapes are restored in B1 mode (the passes
+            /// that branch on a constant value re-run on a hit) and the plan level is skipped for
+            /// them, so a value that also moves the plan's expressions cannot be left stale.
+            if (only_vector)
+            {
+                const bool in_vector_query_context = std::any_of(
+                    function_list.begin(), function_list.end(), [](const String & name)
+                    {
+                        return isVectorDistanceFunctionName(name) || name == getFunctionName(FunctionNames::HASTOKEN);
+                    });
+                const bool is_reference_vector = static_cast<Int32>(type) == static_cast<Int32>(FieldRef::Types::Array)
+                    || (literal_is_string && target_type && typeid_cast<const DataTypeArray *>(target_type.get()));
+                if (!in_vector_query_context && !is_reference_vector)
+                {
+                    parent_list.pop_back();
+                    return;
+                }
+            }
+
             std::vector<String> ident_name_list;
             VectorQueryPlanCache::ASTLiteralPosition pos;
             pos.identifier_name = "";
@@ -2891,7 +1496,6 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
                 //     vector_argument_transform_depth,
                 //     [&]() { String s; for (const auto & f : function_list) { if (!s.empty()) s += ","; s += f; } return s; }(),
                 //     last_function_name, last_second_function_name, parent_size);
-                is_cast = true;
                 /// Every CAST/reinterpret layer contributes its own function node plus
                 /// its argument list to parent_list, so the vector search function that
                 /// owns the vector argument sits 2 entries further up per layer.
@@ -2964,6 +1568,8 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
             }
             if (last_function_name == getFunctionName(FunctionNames::HASTOKEN))
             {
+                /// The token argument of a text search predicate is always a string; anything else
+                /// means the plan constant will not match the position.
                 if (static_cast<Int32>(type) != FieldRef::Types::String)
                 {
                     can_cache = false;
@@ -3132,94 +1738,71 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
                 }
                 if (!ident_name_list.empty())
                 {
-                    if (collect_positions)
-                        ast_path_name += "Identifier-" + ident_name_list[0];
+                    ast_path_name += "Identifier-" + ident_name_list[0];
                     pos.identifier_name = ident_name_list[0];
                 }
                 else
                 {
-                    if (collect_positions)
-                        ast_path_name += "parameter-" + toString(path[path.size() - 1]);
+                    ast_path_name += "parameter-" + toString(path[path.size() - 1]);
                     pos.identifier_name = " ";
                 }
             }
             if (!ident_name_list.empty()  && !vector_parameter_number && 
-                    (isVectorDistanceFunctionName(last_function_name) || last_function_name == getFunctionName(FunctionNames::HASTOKEN) ||
-                        is_vector_argument_transform ||
+                    (isVectorDistanceFunctionName(last_function_name)
+                        || last_function_name == getFunctionName(FunctionNames::HASTOKEN)
+                        || is_vector_argument_transform ||
                         is_reinterpret_child_literal || is_reinterpret_unhex || is_reinterpret_raw_bytes
                     )
                 )
             {
                 vector_parameter_number++;
-                if (collect_positions)
-                    ast_path_name += "Identifier-" + ident_name_list[0];
+                ast_path_name += "Identifier-" + ident_name_list[0];
                 pos.identifier_name = ident_name_list[0];
             }
             if (!pos.identifier_name.empty())
             {
-                /// Building the literal path name, checking its uniqueness and deriving
-                /// the step type are position-only work and can be expensive; they are
-                /// skipped in constants-only mode.
-                if (collect_positions)
+                /// Pass 1 records the position without the literal's text and without the step type.
+                /// Rendering a 768-element array to a string is the expensive part of
+                /// `ast_path_name`, and the step type is read out of that same string at
+                /// `Offset::StepType` - i.e. once the text is there. Both belong to the physical-plan
+                /// matcher, which `collectPlanMatchInfo` feeds on the plan-level miss path; the tree
+                /// level binds slots by AST pointer and needs neither.
+                ast_path_name += "_Literal-" + dataTypePtrToString(target_type) + "-";
+                pos.step_type = -1;
+                pos.path = path;
+                pos.target_type = reinterpret_target_type ? reinterpret_target_type : target_type;
+                pos.target_type_name = pos.target_type ? dataTypePtrToString(pos.target_type) : std::move(cast_type_name);
+                pos.function_list = function_list;
+                pos.ast_path_name = ast_path_name;
+                /// `" "` records "no identifier" and is normalized to an empty name below.
+                pos.identifier_name = pos.identifier_name == " " ? String{} : getFieldName(pos.identifier_name);
+                /// Anchors into the AST that the analyzer will build its tree from. `literal` is the
+                /// node whose `ConstantNode` a slot binds to; `enclosing` is the fallback when
+                /// analysis folds the literal into its parent expression.
+                pos.literal = literal_node;
+                pos.enclosing = enclosing_node;
+                pos.parameter_index = static_cast<UInt32>(positions.size());
+                if (static_cast<Int32>(type) == FieldRef::Types::String)
                 {
-                    ast_path_name += "_Literal-" + dataTypePtrToString(target_type) + "-" + applyVisitor(FieldVisitorToString(), literal_node->value);
-                    if (unique_strings.contains(ast_path_name))
-                    {
-                        LOG_DEBUG(logger, "ast_path_name={} is exist", ast_path_name);
-                        can_cache = false;
-                        return;
-                    }
-                    unique_strings.insert(ast_path_name);
-                    pos.step_type = -1;
-                    // Determine step type from ast_path_name in a more robust way
-                    if (ast_path_name.length() > static_cast<size_t>(Offset::StepType))
-                    {
-                        char step_char = ast_path_name[static_cast<size_t>(Offset::StepType)];
-                        if (step_char == 'E')
-                        {
-                            if (isVectorDistanceFunctionName(last_function_name) || last_function_name == getFunctionName(FunctionNames::HASTOKEN) ||
-                                is_vector_argument_transform ||
-                                is_reinterpret_child_literal || is_reinterpret_unhex || is_reinterpret_raw_bytes
-                            )
-                                pos.step_type = 4;
-                            else
-                                pos.step_type = 1;
-                        }
-                        if (step_char == 'F')
-                            pos.step_type = 2;
-                        if (step_char == 'T')
-                            pos.step_type = 3;
-                    }
-
-                    if (pos.step_type == 3)
-                    {
-                        LOG_DEBUG(logger, "Join ... On found Literal");
-                        can_cache = false;
-                        return;
-                    }
-                    pos.path = path;
-                    pos.target_type = reinterpret_target_type ? reinterpret_target_type : target_type;
-                    pos.function_list = function_list;
-                    pos.ast_path_name = ast_path_name;
-                    /// See `collectASTLiteralPositions`: `" "` means "no identifier".
-                    pos.identifier_name = pos.identifier_name == " " ? String{} : getFieldName(pos.identifier_name);
-                    positions.push_back(pos);
-                    // LOG_ERROR(logger, "normalizedAST: added position index={}, identifier_name={}, target_type={}, reinterpret_target_type={}, step_type={}, field_type={}, function_list={}",
-                    //     positions.size() - 1,
-                    //     pos.identifier_name,
-                    //     pos.target_type ? dataTypePtrToString(pos.target_type) : "null",
-                    //     reinterpret_target_type ? dataTypePtrToString(reinterpret_target_type) : "null",
-                    //     pos.step_type,
-                    //     static_cast<int>(pos.field_type),
-                    //     [&]() {
-                    //         String s;
-                    //         for (const auto & f : function_list) { if (!s.empty()) s += ","; s += f; }
-                    //         return s;
-                    //     }());
-                    // LOG_ERROR(logger, "normalizedAST: pos.target_type FINAL={}", dataTypePtrToString(pos.target_type));
+                    pos.kind = LiteralKind::StringCast;
+                    /// Which decoder produced the bytes decides how the text is read back.
+                    if (is_reinterpret_raw_bytes)
+                        pos.string_form = ArrayStringForm::Binary;
+                    else if (is_reinterpret_unhex || is_reinterpret_child_literal)
+                        pos.string_form = ArrayStringForm::Hex;
+                    else
+                        pos.string_form = ArrayStringForm::Text;
                 }
+                else
+                    pos.kind = LiteralKind::BareLiteral;
+                positions.push_back(pos);
+
                 query_result.parsed_params.push_back(literal_node->value);
-                literal_node->value = (is_cast && static_cast<Int32>(type) == FieldRef::Types::String) ? converted_str_in_cast : converted;
+                /// Write the placeholder on the AST that gets serialized, and remember the original
+                /// so it can be restored before the caller hands this AST to the analyzer.
+                saved_literals.push_back(SavedLiteral{literal_node, std::move(literal_node->value)});
+                literal_node->value = makePlaceholder(
+                    static_cast<UInt32>(positions.size() - 1), positions.back().target_type_name);
             }
             return;
         }
@@ -3231,24 +1814,10 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
             // AST literal position -> QueryPlan binding.
             String function_name = Poco::toLower(func->name);
 
-            // Check if we're currently inside a vector function context
-            bool inside_vector_function = !function_list.empty() &&
-                (isVectorDistanceFunctionName(function_list.back()) ||
-                 function_list.back() == getFunctionName(FunctionNames::HASTOKEN));
-            bool inside_reinterpret = !function_list.empty() && function_list.back() == "reinterpret";
-
-            if (!only_vector ||
-                    (only_vector &&
-                        (isVectorDistanceFunctionName(function_name) || function_name == getFunctionName(FunctionNames::HASTOKEN) ||
-                            (isVectorArgumentTransformFunctionName(function_name) &&
-                                isVectorDistanceFunctionName(last_function_name)
-                            ) ||
-                            last_function_name == getFunctionName(FunctionNames::REINTERPRET) ||
-                            (function_name == getFunctionName(FunctionNames::REINTERPRET) && (inside_vector_function || inside_reinterpret)) ||
-                            (function_name == getFunctionName(FunctionNames::UNHEX) && inside_reinterpret)
-                        )
-                    )
-                )
+            /// Descend through every function, whatever `only_vector` says: that switch decides
+            /// only which literals are worth collecting (below), not which parts of the query the
+            /// walk visits. Restricting the walk as well used to hide a vector nested in another
+            /// call, e.g. `round(L2Distance(vec, [..]), 4)`.
             {
                 if (isVectorDistanceFunctionName(function_name))
                     vector_parameter_number = 0;
@@ -3261,7 +1830,7 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
                         if (child == func->parameters)
                         {
                             path.push_back(static_cast<UInt32>(i));
-                            collect(child, parent_list, depth + 1, path, function_list, (collect_positions ? ast_path_name + "_" + get_node_name(child) : String{}));
+                            collect(child, parent_list, depth + 1, path, function_list, ast_path_name + "_" + get_node_name(child));
                             path.pop_back();
                         }
                     }
@@ -3272,7 +1841,7 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
                     if (child == func->arguments)
                     {
                         path.push_back(static_cast<UInt32>(i));
-                        collect(child, parent_list, depth + 1, path, function_list, (collect_positions ? ast_path_name + "_" + get_node_name(child) : String{}));
+                        collect(child, parent_list, depth + 1, path, function_list, ast_path_name + "_" + get_node_name(child));
                         path.pop_back();
                     }
                 }
@@ -3284,15 +1853,13 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
                     if (should_skip_limit_child(ast, child))
                         continue;
                     path.push_back(static_cast<UInt32>(i));
-                    collect(child, parent_list, depth + 1, path, function_list, (collect_positions ? ast_path_name + "_" + get_node_name(child) : String{}));
+                    collect(child, parent_list, depth + 1, path, function_list, ast_path_name + "_" + get_node_name(child));
                     path.pop_back();
                 }
                 function_list.pop_back();
                 parent_list.pop_back();
                 return;
             }
-            parent_list.pop_back();
-            return;
         }
 
         for (size_t i = 0; i < ast->children.size(); ++i)
@@ -3301,7 +1868,7 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
             if (should_skip_limit_child(ast, child))
                 continue;
             path.push_back(static_cast<UInt32>(i));
-            collect(child, parent_list, depth + 1, path, function_list, (collect_positions ? ast_path_name + "_" + get_node_name(child) : String{}));
+            collect(child, parent_list, depth + 1, path, function_list, ast_path_name + "_" + get_node_name(child));
             path.pop_back();
         }
         parent_list.pop_back();
@@ -3310,304 +1877,615 @@ VectorQueryParameters::NormalizedQueryResult VectorQueryParameters::normalizedAS
     NodePath root_path;
     std::vector<ASTPtr> parent_list;
     std::vector<String> function_list;
-    ASTPtr ast_clone = query_ast->clone();
-    collect(ast_clone, parent_list, 0, root_path, function_list, "");
-    if (!can_cache)
+
+    /// The literals are replaced on the ORIGINAL AST rather than on a clone: a 768-dimensional
+    /// reference vector is a 12 KB `Array` of `Float64` `Field`s, and `ASTLiteral::clone()` copies
+    /// that value, so cloning dominated the cost of building the key. The values are restored below,
+    /// and by the guard on any early exit or exception, so the AST the caller passes to the analyzer
+    /// is byte-identical to the one that came in.
+    struct RestoreGuard
+    {
+        std::vector<SavedLiteral> & saved;
+        ~RestoreGuard()
+        {
+            for (auto & item : saved)
+                item.literal->value = std::move(item.value);
+        }
+    } guard{saved_literals};
+
+    /// `collect` rewrites literal values in place, so it needs a mutable handle on the same AST.
+    ASTPtr mutable_ast = query_ast;
+    collect(mutable_ast, parent_list, 0, root_path, function_list, "");
+    if (!can_cache || positions.empty())
     {
         query_result.parsed_params.clear();
+        positions.clear();
         return query_result;
     }
-    query_result.normalized_sql = ast_clone->formatForLogging();
-    if (collect_positions)
-        query_result.ast_literal_position_list = std::move(positions);
+
+    /// `formatWithSecretsOneLine` is the canonical serialization: it does not mask secret parts (so
+    /// two queries differing only in a masked password get different keys) and does not truncate.
+    /// It runs while the placeholders are in place, which is what keeps a large array out of the key.
+    query_result.normalized_sql = mutable_ast->formatWithSecretsOneLine();
+
+    /// Restore the literal values now that the key text is built. The guard is left with an empty
+    /// list to walk on the normal path, and still rolls back if the hashing or allocation below
+    /// throws.
+    for (auto & item : saved_literals)
+        item.literal->value = std::move(item.value);
+    saved_literals.clear();
+
+    SipHash hash;
+    hash.update(query_result.normalized_sql);
+    query_result.hash = hash.get64();
+    query_result.ast_literal_position_list = std::move(positions);
     return query_result;
 }
 
-/// Extract literal values from an AST by following the recorded position paths.
-/// Used to build the parameter vector from a live AST (e.g. for cache key comparison).
-/// Returns an empty vector if any path does not resolve to an ASTLiteral node.
-std::vector<Field> VectorQueryParameters::buildParameterValuesFromAST(
-    const ASTPtr & query_ast,
-    const std::vector<VectorQueryPlanCache::ASTLiteralPosition> & positions)
+
+
+/// Complete the literal positions with the data only the physical-plan matcher needs.
+///
+/// Pass 1 deliberately leaves out two things that cost real time on a large reference vector: the
+/// rendered literal text inside `ast_path_name` and the `DataTypeFactory` lookup that turns a
+/// `cast` type name into a `DataTypePtr`. Both are only consulted by `CollectQueryPlanConstants`,
+/// which runs when the plan level is enabled and the normalized key missed.
+void VectorQueryParameters::collectPlanMatchInfo(const ASTPtr &, NormalizedQueryResult & result, bool only_vector)
 {
-    std::vector<Field> values;
-    if (!query_ast || positions.empty())
-        return values;
+    if (result.plan_metadata_ready)
+        return;
+    result.plan_metadata_ready = true;
 
-    values.reserve(positions.size());
-    for (const auto & pos : positions)
+    std::unordered_set<String> unique_path_names;
+
+    for (auto & position : result.ast_literal_position_list)
     {
-        ASTPtr node = getASTNodeByPath(query_ast, pos.path);
-        const auto * literal = node ? node->as<ASTLiteral>() : nullptr;
+        const auto * literal = position.literal ? position.literal->as<ASTLiteral>() : nullptr;
         if (!literal)
-            return {};
-        // LOG_ERROR(logger, "buildParameterValuesFromAST: pos.field_type={}, value_type={}, value_size={}",
-        //     pos.field_type, static_cast<int>(literal->value.getType()),
-        //     literal->value.getType() == Field::Types::String ? literal->value.safeGet<String>().size() : 0);
-        values.push_back(literal->value);
-    }
+            continue;
 
-    return values;
+        if (!position.target_type && !position.target_type_name.empty())
+        {
+            try
+            {
+                position.target_type = DataTypeFactory::instance().get(position.target_type_name);
+            }
+            catch (...)
+            {
+                LOG_DEBUG(logger, "Failed to resolve target type '{}' for plan matching", position.target_type_name);
+            }
+        }
+
+        /// A reference vector is described by a digest rather than its text: rendering 768 floats
+        /// into the path name is exactly the cost pass 1 avoids, and the plan side never compares
+        /// that text anyway (it matches the vector by scope and position). The digest stays unique
+        /// per literal because it covers the element count and the value bytes.
+        if (only_vector && static_cast<Field::Types::Which>(position.field_type) == Field::Types::Array)
+        {
+            const auto & array = literal->value.safeGet<Array>();
+            SipHash digest;
+            digest.update(array.size());
+            for (const auto & element : array)
+                digest.update(applyVisitor(FieldVisitorToString(), element));
+            position.ast_path_name += "array#" + toString(digest.get64());
+        }
+        else
+            position.ast_path_name += applyVisitor(FieldVisitorToString(), literal->value);
+
+        /// The step type is read out of the completed path name at a fixed offset, so it is only
+        /// meaningful now that the literal text is appended. `E` is an expression step, `F` a filter,
+        /// `T` a text-search step (a `JOIN ... ON` predicate, which the plan matcher cannot rebind).
+        position.step_type = -1;
+        if (position.ast_path_name.length() > static_cast<size_t>(Offset::StepType))
+        {
+            const char step_char = position.ast_path_name[static_cast<size_t>(Offset::StepType)];
+            const bool vector_context = !position.function_list.empty()
+                && isVectorDistanceFunctionName(position.function_list.back());
+            if (step_char == 'E')
+                position.step_type = vector_context ? 4 : 1;
+            else if (step_char == 'F')
+                position.step_type = 2;
+            else if (step_char == 'T')
+                position.step_type = 3;
+        }
+
+        /// A `JOIN ... ON` literal has no single plan node to bind to, and two literals that are
+        /// indistinguishable by path, type and value cannot be mapped back to separate constants.
+        /// Either way only the plan level is unusable: clearing the names disables it while leaving
+        /// the query-tree level (which binds by AST pointer) untouched.
+        if (position.step_type == 3 || !unique_path_names.insert(position.ast_path_name).second)
+        {
+            LOG_DEBUG(logger, "ast_path_name={} cannot identify a plan constant", position.ast_path_name);
+            for (auto & other : result.ast_literal_position_list)
+                other.ast_path_name.clear();
+            return;
+        }
+    }
 }
 
-/// Re-inject parsed parameter values into a cached AST at the recorded literal positions.
-/// This restores a cached AST template with the current query's runtime values.
-/// The parameter index maps 1:1 to the AST literal position index (same traversal order).
-/// Returns true if at least one literal was successfully replaced.
-bool VectorQueryParameters::applyParametersByASTLiteralPositions(
-    ASTPtr & query_ast,
-    NormalizedQueryResult & parameters,
-    const std::vector<VectorQueryPlanCache::ASTLiteralPosition> & positions) const
+/// One pass over the tree collects every constant, the original-AST anchors, and the constants that
+/// sit in a vector distance function's reference argument. Kept to a single traversal because the
+/// template tree is walked on every cache write.
+namespace
 {
-    if (!query_ast || parameters.params.empty() || positions.empty())
+
+struct TreeConstantScan
+{
+    /// `ConstantNode`s reachable by their original AST, in traversal order.
+    std::vector<ConstantNode *> constants;
+    /// Constants found inside a vector distance function's argument list, in order.
+    std::vector<ConstantNode *> vector_argument_constants;
+};
+
+void scanTreeConstants(const QueryTreeNodePtr & node, TreeConstantScan & scan, bool inside_vector_argument)
+{
+    if (!node)
+        return;
+
+    if (auto * constant = node->as<ConstantNode>())
+    {
+        scan.constants.push_back(constant);
+        if (inside_vector_argument)
+            scan.vector_argument_constants.push_back(constant);
+    }
+
+    /// The reference-vector context covers the whole argument subtree, not just the direct
+    /// children: the arguments themselves live under an expression-list node, and analysis may have
+    /// folded or wrapped the reference value, so the constant can sit several levels down.
+    bool child_inside_vector_argument = inside_vector_argument;
+    if (const auto * function = node->as<FunctionNode>())
+    {
+        const std::string_view function_name = function->getFunctionName();
+        child_inside_vector_argument = child_inside_vector_argument
+            || isVectorDistanceFunctionName(String(function_name));
+    }
+
+    for (const auto & child : node->getChildren())
+        scanTreeConstants(child, scan, child_inside_vector_argument);
+}
+
+/// Bind a Field to `slot.target_type`, preferring the already materialized array form so a reference
+/// vector is decoded from its text at most once per query rather than once per restoration path.
+/// Returns false when the value cannot be represented as the slot type (the shape drifted).
+bool tryMakeConstantValue(
+    const VectorQueryPlanCache::ConstantSlot & slot,
+    const Field & value,
+    std::vector<Field> * converted_values,
+    size_t value_index,
+    ConstantNodePtr & out_node)
+{
+    const DataTypePtr & slot_type = slot.target_type;
+    if (!slot_type)
         return false;
+
+    /// An array slot fed by a string position: use the shared converted value when it is available.
+    if (converted_values && value_index < converted_values->size()
+        && !(*converted_values)[value_index].isNull()
+        && static_cast<Field::Types::Which>((*converted_values)[value_index].getType()) == Field::Types::Array)
+    {
+        /// `ConstantValue` only stores what it is given, so this skips the `convertFieldToType` pass
+        /// that `ConstantNode(Field, DataTypePtr)` would run over every element of a 768-dimension
+        /// vector a second time, after `buildConvertedParams` already produced the target type.
+        out_node = std::make_shared<ConstantNode>(
+            ConstantValue((*converted_values)[value_index], slot_type));
+        converted_values->at(value_index) = Field();
+        return true;
+    }
+
+    /// A bare array literal (the rewrite is off) already holds an `Array` Field; only the element
+    /// width has to be narrowed, which `createColumnConst` does while inserting. `ConstantValue`
+    /// therefore skips the `convertFieldToType` rebuild of the whole array that
+    /// `ConstantNode(Field, DataTypePtr)` would run over every element.
+    if (value.getType() == Field::Types::Array && typeid_cast<const DataTypeArray *>(slot_type.get()))
+    {
+        try
+        {
+            out_node = std::make_shared<ConstantNode>(ConstantValue(value, slot_type));
+            return true;
+        }
+        catch (...)
+        {
+            /// Fall through to the converting constructor: it reports the mismatch uniformly.
+        }
+    }
 
     try
     {
-        size_t replaced_count = 0;
-        const size_t count = std::min(positions.size(), parameters.parsed_params.size());
-        // Parameter tokens and literal positions are collected in the same traversal
-        // order, so the same index can be used to reconnect each token to one AST node.
-        for (size_t i = 0; i < count; ++i)
-        {
-            ASTPtr node = getASTNodeByPath(query_ast, positions[i].path);
-            if (!node)
-                continue;
-            auto * literal = node->as<ASTLiteral>();
-            if (!literal)
-                continue;
-
-            literal->value = parameters.parsed_params[i];
-            /// The literal keeps the value the parser itself produces for that token, so a String
-            /// stays a String even when the surrounding expression turns it into an Array:
-            /// cast('[...]', 'Array(...)'), reinterpret(unhex('...'), 'Array(...)') and
-            /// reinterpret(x'...', 'Array(...)') all reinterpret a String at their own level.
-            /// Converting it here would make the restored AST differ from a freshly parsed one,
-            /// which changes the query result cache key and the value the plan is rebuilt with when
-            /// the cached plan cannot be restored. Converting a String parameter into the Array the
-            /// plan node expects is done at the QueryPlan stage instead, where the node carries the
-            /// target type (see apply_bindings_to_dag).
-            ++replaced_count;
-        }
-        return replaced_count > 0;
+        out_node = std::make_shared<ConstantNode>(value, slot_type);
     }
     catch (...)
     {
-        LOG_DEBUG(logger, "Exception caught when applyParametersByASTLiteralPositions: {}", getCurrentExceptionMessage(false));
+        /// Type drift (an integer that outgrew the slot type, an array of a different element type)
+        /// means the cached tree's resolved function overload no longer fits.
+        LOG_DEBUG(logger, "Cannot bind a constant to the cached type {}: {}", slot_type->getName(), getCurrentExceptionMessage(false));
         return false;
     }
+    return true;
 }
 
-/// Parse raw parameter strings into typed Fields using type hints from AST literal positions.
-/// For each parameter, the corresponding AST position provides:
-///   - field_type: the Field::Types::Which value (String, UInt64, Array, etc.)
-///   - target_type: the DataTypePtr for type-specific parsing (e.g. Array(Float32))
-/// Delegates to the shared parseNormalizedParams() helper.
-bool VectorQueryParameters::parseNormalizedParamsWithAST(
-    NormalizedQueryResult & parameters,
-    const std::vector<VectorQueryPlanCache::ASTLiteralPosition> * positions,
-    bool only_vector) const
-{
-    if (parameters.params.empty())
-        return false;
-    if (!positions)
-        return false;
-    std::vector<DataTypePtr> target_types(parameters.params.size());
-    std::vector<Int32> literal_types(parameters.params.size(), -1);
+}
 
-    if (positions)
+bool VectorQueryParameters::collectConstantSlots(
+    const QueryTreeNodePtr & tree,
+    const std::vector<VectorQueryPlanCache::ASTLiteralPosition> & positions,
+    std::vector<ConstantSlot> & out_slots)
+{
+    out_slots.clear();
+    if (!tree || positions.empty())
+        return false;
+
+    TreeConstantScan scan;
+    scanTreeConstants(tree, scan, false);
+    if (scan.constants.empty())
+        return false;
+
+    /// Anchor -> constant nodes. `QueryAnalysisPass` keeps the `original_ast` of the expression it
+    /// folded, so a literal that survived as its own node is found by `literal`, one that was
+    /// folded into its enclosing `cast` is found by `enclosing`, and a constant whose anchor was
+    /// dropped entirely is still found when its value is unique.
+    ///
+    /// One literal can survive as several `ConstantNode`s: resolving an alias used in `ORDER BY`
+    /// clones the projected expression, so both copies keep the same `original_ast`. All of them
+    /// must be rebound together, otherwise the sort key keeps the old reference vector while the
+    /// projection shows the new one.
+    std::unordered_map<const IAST *, std::vector<ConstantNode *>> by_original_ast;
+    by_original_ast.reserve(scan.constants.size());
+    for (auto * constant : scan.constants)
     {
-        const size_t positions_count = std::min(parameters.params.size(), positions->size());
-        for (size_t i = 0; i < positions_count; ++i)
+        if (constant->hasOriginalAST())
+            by_original_ast[constant->getOriginalAST().get()].push_back(constant);
+    }
+
+    size_t vector_argument_slot = 0;
+    std::vector<ConstantNode *> used(scan.constants.size(), nullptr);
+    auto mark_used = [&](ConstantNode * node) -> bool
+    {
+        for (auto & slot_node : used)
         {
-            literal_types[i] = (*positions)[i].field_type;
-            if (!target_types[i] && (*positions)[i].target_type)
-                target_types[i] = (*positions)[i].target_type;
+            if (slot_node == node)
+                return false;
+            if (!slot_node)
+            {
+                slot_node = node;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (size_t index = 0; index < positions.size(); ++index)
+    {
+        const auto & position = positions[index];
+        const bool position_is_vector_argument = std::any_of(
+            position.function_list.begin(), position.function_list.end(),
+            [](const String & name) { return isVectorDistanceFunctionName(name); });
+        std::vector<ConstantNode *> matched_nodes;
+
+        if (position.literal)
+        {
+            auto it = by_original_ast.find(position.literal);
+            if (it != by_original_ast.end())
+                matched_nodes = it->second;
+        }
+        if (matched_nodes.empty() && position.enclosing)
+        {
+            auto it = by_original_ast.find(position.enclosing);
+            if (it != by_original_ast.end())
+                matched_nodes = it->second;
+        }
+        /// The reference-vector positions are the arguments of a distance function, so fall back to
+        /// the vector-argument constants in traversal order. Counted separately from `index`: when
+        /// scalars are parameterized too, the two orders do not line up.
+        if (matched_nodes.empty() && position_is_vector_argument && vector_argument_slot < scan.vector_argument_constants.size())
+            matched_nodes.push_back(scan.vector_argument_constants[vector_argument_slot++]);
+        /// Last resort: a folded constant that kept neither anchor is identified by its value.
+        if (matched_nodes.empty() && position.literal)
+        {
+            if (const auto * ast_literal = position.literal->as<ASTLiteral>())
+            {
+                for (auto * candidate : scan.constants)
+                {
+                    if (fieldsEquivalent(candidate->getValue(), ast_literal->value))
+                    {
+                        matched_nodes.push_back(candidate);
+                        break;
+                    }
+                }
+            }
+        }
+
+        /// A cloned expression - an alias used in `ORDER BY` is resolved by copying the projection -
+        /// carries a cloned literal AST, so its `ConstantNode` keeps the folded value but not the
+        /// anchor. Match those copies by the folded value and resolved type of the nodes already
+        /// anchored. A node claimed by another position is rejected by `mark_used`, so ambiguity
+        /// only disables tree caching instead of rebinding the wrong value.
+        if (!matched_nodes.empty())
+        {
+            const Field folded_value = matched_nodes.front()->getValue();
+            const DataTypePtr folded_type = matched_nodes.front()->getResultType();
+            for (auto * candidate : scan.vector_argument_constants)
+            {
+                if (std::find(matched_nodes.begin(), matched_nodes.end(), candidate) != matched_nodes.end())
+                    continue;
+                const DataTypePtr candidate_type = candidate->getResultType();
+                if (candidate_type && folded_type && !candidate_type->equals(*folded_type))
+                    continue;
+                if (fieldsEquivalent(candidate->getValue(), folded_value))
+                    matched_nodes.push_back(candidate);
+            }
+        }
+
+        if (matched_nodes.empty())
+        {
+            /// Without a one-to-one map, a hit could rebind a value into the wrong slot. The query
+            /// is simply not tree-cacheable and falls back to full analysis.
+            LOG_DEBUG(logger, "Literal position {} cannot be mapped to a surviving ConstantNode", index);
+            out_slots.clear();
+            return false;
+        }
+
+        for (auto * node : matched_nodes)
+        {
+            if (!mark_used(node))
+            {
+                LOG_DEBUG(logger, "Literal position {} maps to an already used ConstantNode", index);
+                out_slots.clear();
+                return false;
+            }
+
+            ConstantSlot slot;
+            slot.node = node;
+            slot.parameter_index = position.parameter_index == std::numeric_limits<UInt32>::max()
+                ? static_cast<UInt32>(index)
+                : position.parameter_index;
+            slot.kind = position.kind;
+            slot.field_type = position.field_type;
+            slot.string_form = position.string_form;
+            /// The slot type is what the tree actually resolved, which is stronger than the type the SQL
+            /// asked for: `cast('[..]', 'Array(Float32)')` on a Float64 column is widened by analysis.
+            slot.target_type = node->getResultType();
+            out_slots.push_back(slot);
         }
     }
 
-    return parseNormalizedParams(parameters, target_types, literal_types, only_vector);
+    return !out_slots.empty();
 }
 
-/// Rewrite bare vector array literals into explicit CAST expressions.
-/// For example, transforms:
-///   SELECT * FROM t WHERE l2distance(vec, [1.0, 2.0, 3.0]) < 0.5
-/// into:
-///   SELECT * FROM t WHERE l2distance(vec, CAST([1.0, 2.0, 3.0], 'Array(Float)')) < 0.5
-///
-/// This is used when `vector_use_cast` is enabled but plan caching is not active.
-/// Only top-level array literals inside l2distance/cosinedistance functions are rewritten.
-/// Nested arrays and function calls inside arrays are left unchanged.
-String VectorQueryParameters::rewriteVectorLiteralsToCasts(
-    const char * begin,
-    const char * end) const
+
+namespace
 {
-    String new_sql;
-    Lexer lexer(begin, end);
 
-    if (!isSelectStatement(lexer))
+/// Child-index path to a node inside the cached template.
+const IQueryTreeNode * navigateTreeNode(const QueryTreeNodePtr & root, const std::vector<UInt32> & path)
+{
+    const IQueryTreeNode * node = root.get();
+    for (UInt32 index : path)
     {
-        return new_sql;
+        if (!node || index >= node->getChildren().size())
+            return nullptr;
+        const auto & child = node->getChildren()[index];
+        if (!child)
+            return nullptr;
+        node = child.get();
     }
+    return node;
+}
 
-    UInt32 vector_function_type = 0;  // 1=l2distance, 2=hastoken, 3=cosinedistance
-    bool is_comma = false;
-    bool is_bare_word = false;
+struct TreeMetadataScan
+{
+    const std::vector<VectorQueryPlanCache::ConstantSlot> * slots = nullptr;
+    std::vector<std::vector<UInt32>> table_paths;
+    std::vector<const IQueryTreeNode *> table_nodes;
+    std::vector<std::pair<std::vector<UInt32>, const IQueryTreeNode *>> pending_column_references;
+};
 
-    while (true)
+void scanTreeRestoreMetadata(
+    const QueryTreeNodePtr & node,
+    std::vector<UInt32> & path,
+    TreeMetadataScan & scan,
+    std::vector<VectorQueryPlanCache::ConstantSlot> & slots)
+{
+    if (!node)
+        return;
+
+    for (size_t slot_index = 0; slot_index < slots.size(); ++slot_index)
     {
-        Token token = lexer.nextToken();
-        if (token.isEnd() || token.isError())
+        if (slots[slot_index].node == node.get())
         {
-            new_sql += std::string(token.begin, token.size());
+            slots[slot_index].path = path;
             break;
         }
-        if (vector_function_type && token.type == TokenType::BareWord)
-            is_bare_word = true;
-        if (token.type == TokenType::BareWord && !vector_function_type
-            && (token.size() == 8 || token.size() == 10 || token.size() == 14))
-        {
-            if (tokenMatchesBareWord(token, getFunctionName(FunctionNames::L2DISTANCE)))
-                vector_function_type =  1;
-            else if (tokenMatchesBareWord(token, getFunctionName(FunctionNames::HASTOKEN)))
-                vector_function_type =  2;
-            else if (tokenMatchesBareWord(token, getFunctionName(FunctionNames::COSINEDISTANCE)))
-                vector_function_type =  3;
-            if (vector_function_type)
-                is_bare_word = false;
-        }
-        if (vector_function_type && is_bare_word && token.type == TokenType::Comma)
-        {
-            is_comma = true;
-        }
-        if (vector_function_type && is_comma && token.type == TokenType::ClosingRoundBracket)
-        {
-            vector_function_type = 0;
-            is_comma = false;
-            is_bare_word = false;
-        }
-        /// -------- literal --------
-        if ((vector_function_type == 1 || vector_function_type == 3) && token.type == TokenType::OpeningSquareBracket)
-        {
-            const char * array_begin = token.begin;
-            const char * array_end = token.end;
-            bool valid = false;
-            bool is_function = false;
-            size_t array_depth = 1;
-
-            // Fast path: scan raw characters to find the matching ']'.
-            // This avoids per-element Lexer tokenization (~1535 tokens for a 768-dim vector).
-            {
-                const char * p = token.end;
-                size_t depth = 1;
-                bool in_string = false;
-                char string_quote = '\0';
-                while (p < end && depth > 0)
-                {
-                    char c = *p;
-                    if (in_string)
-                    {
-                        if (c == '\\')
-                        {
-                            ++p;
-                        }
-                        else if (c == string_quote)
-                        {
-                            in_string = false;
-                        }
-                    }
-                    else if (c == '\'' || c == '"')
-                    {
-                        in_string = true;
-                        string_quote = c;
-                    }
-                    else if (c == '[')
-                    {
-                        ++array_depth;
-                        ++depth;
-                    }
-                    else if (c == ']')
-                    {
-                        --depth;
-                        if (depth == 0)
-                        {
-                            array_end = p + 1;
-                            valid = true;
-                            break;
-                        }
-                    }
-                    else if (!is_function && depth == 1 && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'))
-                    {
-                        is_function = true;
-                    }
-                    ++p;
-                }
-                lexer.setPosition(array_end);
-            }
-
-            if (array_depth == 1 && !is_function)
-            {
-                appendFunctionName(new_sql, FunctionNames::CAST);
-                new_sql += "('";
-            }
-
-            if (valid)
-            {
-                String original_array(array_begin, static_cast<size_t>(array_end - array_begin));
-                new_sql += original_array;
-                if (array_depth == 1 && !is_function)
-                    new_sql += "','Array(Float32)')";
-                continue;
-            }
-        }
-        new_sql += std::string(token.begin, token.size());
     }
 
-    return new_sql;
+    if (auto * table_node = node->as<TableNode>())
+    {
+        scan.table_paths.push_back(path);
+        scan.table_nodes.push_back(node.get());
+        table_node->detachStorage();
+    }
+    else if (const auto * column_node = node->as<ColumnNode>())
+    {
+        auto source = column_node->getColumnSourceOrNull();
+        if (source && typeid_cast<const TableNode *>(source.get()))
+            scan.pending_column_references.emplace_back(path, source.get());
+    }
+
+    const auto & children = node->getChildren();
+    for (size_t index = 0; index < children.size(); ++index)
+    {
+        if (!children[index])
+            continue;
+        path.push_back(static_cast<UInt32>(index));
+        scanTreeRestoreMetadata(children[index], path, scan, slots);
+        path.pop_back();
+    }
 }
 
-/// Parse raw parameter strings into typed Fields using type hints from QueryPlan constant bindings.
-/// For each parameter, the binding provides field_type and target_type.  VectorScan-scoped
-/// bindings with Array field type take priority over other bindings for the same parameter index.
-/// Falls back to AST positions for type hints when bindings are incomplete.
-/// Delegates to the shared parseNormalizedParams() helper.
-bool VectorQueryParameters::parseNormalizedParamsWithPlan(
-    NormalizedQueryResult & parameters,
-    const std::vector<VectorQueryPlanCache::PlanConstantBinding> * plan_constant_bindings,
-    bool only_vector) const
+}
+
+void VectorQueryParameters::collectTreeRestoreMetadata(
+    const QueryTreeNodePtr & tree,
+    std::vector<ConstantSlot> & slots,
+    std::vector<std::vector<UInt32>> & table_paths,
+    std::vector<VectorQueryPlanCache::TreeColumnReference> & column_references)
 {
-    if (parameters.params.empty())
-    {
-        // When params is empty but parsed_params already populated (from normalizedAST),
-        // the values are already typed Fields and no further parsing is needed.
-        if (!parameters.parsed_params.empty())
-            return true;
-        return false;
-    }
-    if (!plan_constant_bindings)
-        return false;
-    std::vector<DataTypePtr> target_types(parameters.params.size());
-    std::vector<Int32> literal_types(parameters.params.size(), -1);
+    table_paths.clear();
+    column_references.clear();
+    if (!tree)
+        return;
 
-    if (plan_constant_bindings)
+    TreeMetadataScan scan;
+    std::vector<UInt32> path;
+    scanTreeRestoreMetadata(tree, path, scan, slots);
+
+    table_paths = std::move(scan.table_paths);
+
+    /// `table_nodes` is in traversal order, the same order as `table_paths`.
+    for (const auto & [column_path, source] : scan.pending_column_references)
     {
-        for (const auto & binding : *plan_constant_bindings)
+        for (size_t table_index = 0; table_index < scan.table_nodes.size(); ++table_index)
         {
-            if (binding.parameter_index >= target_types.size())
-                continue;
+            if (scan.table_nodes[table_index] == source)
+            {
+                column_references.push_back({column_path, static_cast<UInt32>(table_index)});
+                break;
+            }
+        }
+    }
+}
 
-            if (isVectorScanBindingScope(binding.dag_scope) && binding.field_type == static_cast<Int32>(Field::Types::Array))
-                literal_types[binding.parameter_index] = binding.field_type;
-            else if (literal_types[binding.parameter_index] < 0)
-                literal_types[binding.parameter_index] = binding.field_type;
+VectorQueryParameters::TreeRestoreStatus VectorQueryParameters::restoreTree(
+    const QueryTreeNodePtr & tree,
+    const std::vector<ConstantSlot> & slots,
+    const std::vector<std::vector<UInt32>> & table_paths,
+    const std::vector<VectorQueryPlanCache::TreeColumnReference> & column_references,
+    const std::vector<Field> & values,
+    std::vector<Field> * converted_values,
+    const ContextPtr & context,
+    QueryTreeNodePtr & restored_tree)
+{
+    restored_tree = nullptr;
+    if (!tree || slots.empty())
+        return TreeRestoreStatus::BindFailed;
 
-            if (!target_types[binding.parameter_index] && binding.target_type)
-                target_types[binding.parameter_index] = binding.target_type;
+    std::vector<IQueryTreeNode::PathReplacement> replacements;
+    replacements.reserve(slots.size() + table_paths.size() + column_references.size());
+
+    /// Materialize one replacement per parameter index. The analyzed tree keeps one constant per
+    /// position - resolving the projection alias for `ORDER BY` copies it - so a reference vector
+    /// appears in several slots; building its 768-element column once instead of per slot is the
+    /// difference between a ~25us and a ~50us constant phase.
+    std::unordered_map<UInt32, ConstantNodePtr> replacements_by_parameter;
+    replacements_by_parameter.reserve(slots.size());
+    for (const auto & slot : slots)
+    {
+        if (!slot.node || slot.path.empty() || slot.parameter_index >= values.size())
+            return TreeRestoreStatus::BindFailed;
+
+        auto replacement_it = replacements_by_parameter.find(slot.parameter_index);
+        if (replacement_it == replacements_by_parameter.end())
+        {
+            ConstantNodePtr replacement;
+            if (!tryMakeConstantValue(slot, values[slot.parameter_index], converted_values, slot.parameter_index, replacement))
+                return TreeRestoreStatus::BindFailed;
+            replacement_it = replacements_by_parameter.emplace(slot.parameter_index, std::move(replacement)).first;
+        }
+        replacements.push_back({slot.path, replacement_it->second, false});
+    }
+
+    /// Resolve each table once, then reuse the storage for every recorded node of that table.
+    using StorageCache = std::unordered_map<StorageID, StoragePtr, StorageID::DatabaseAndTableNameAndUUIDHash, StorageID::DatabaseAndTableNameAndUUIDEqual>;
+    StorageCache storages;
+    std::vector<QueryTreeNodePtr> refreshed_tables;
+    refreshed_tables.reserve(table_paths.size());
+
+    for (const auto & table_path : table_paths)
+    {
+        const IQueryTreeNode * raw_node = navigateTreeNode(tree, table_path);
+        const auto * table_node = raw_node ? raw_node->as<TableNode>() : nullptr;
+        if (!table_node)
+            return TreeRestoreStatus::StorageRefreshFailed;
+
+        try
+        {
+            const StorageID & storage_id = table_node->getStorageID();
+            auto [it, inserted] = storages.try_emplace(storage_id);
+            if (inserted)
+            {
+                it->second = DatabaseCatalog::instance().tryGetTable(storage_id, context);
+                if (!it->second)
+                    return TreeRestoreStatus::StorageRefreshFailed;
+            }
+
+            QueryTreeNodePtr table_clone = table_node->clone();
+            table_clone->as<TableNode>()->updateStorage(it->second, context);
+            replacements.push_back({table_path, table_clone, false});
+            refreshed_tables.push_back(std::move(table_clone));
+        }
+        catch (...)
+        {
+            return TreeRestoreStatus::StorageRefreshFailed;
         }
     }
 
-    return parseNormalizedParams(parameters, target_types, literal_types, only_vector);
+    for (const auto & reference : column_references)
+    {
+        if (reference.table_index >= refreshed_tables.size())
+            return TreeRestoreStatus::StorageRefreshFailed;
+        replacements.push_back({reference.path, refreshed_tables[reference.table_index], true});
+    }
+
+    restored_tree = IQueryTreeNode::cloneWithPathChanges(tree, std::move(replacements));
+    return restored_tree ? TreeRestoreStatus::Ok : TreeRestoreStatus::BindFailed;
 }
+
+std::optional<std::vector<Field>> VectorQueryParameters::buildConvertedParams(
+    const std::vector<Field> & parsed_params,
+    const std::vector<VectorQueryPlanCache::ASTLiteralPosition> & positions)
+{
+    std::optional<std::vector<Field>> converted;
+
+    for (size_t index = 0; index < positions.size() && index < parsed_params.size(); ++index)
+    {
+        const auto & position = positions[index];
+        if (position.kind != LiteralKind::StringCast || !position.target_type)
+            continue;
+        /// Only string positions whose target is an array need a conversion; a plain string constant
+        /// is already in its final form.
+        if (!typeid_cast<const DataTypeArray *>(position.target_type.get()))
+            continue;
+
+        const String & raw = parsed_params[index].safeGet<String>();
+        Field array_value;
+        bool converted_ok = false;
+
+        if (position.string_form == ArrayStringForm::Hex)
+            converted_ok = hexStringToArrayField(raw, position.target_type, array_value);
+        else if (position.string_form == ArrayStringForm::Binary)
+            converted_ok = binaryToArrayField(raw, position.target_type, array_value);
+        else
+            converted_ok = stringToNumericArrayField(raw, position.target_type, array_value);
+
+        if (!converted_ok)
+        {
+            LOG_DEBUG(logger, "Failed to convert a string parameter to {} for the query plan cache", position.target_type->getName());
+            continue;
+        }
+
+        if (!converted)
+        {
+            converted.emplace(parsed_params);
+        }
+        converted->at(index) = std::move(array_value);
+    }
+
+    return converted;
+}
+
+
+
+
+
 
 /// Scan a built QueryPlan and match every mutable constant slot back to the ordered AST
 /// literal metadata collected earlier for the same query.
@@ -3742,14 +2620,17 @@ std::vector<VectorQueryPlanCache::PlanConstantBinding> VectorQueryParameters::Co
 
         if (matched_ast_indexes.empty())
         {
+            /// A plan constant with no collected literal is one we deliberately did not
+            /// parameterize (a scalar in the vector-only mode, say). It stays a constant in the
+            /// cached plan and is correct as is, so it is simply not rebound. The check below still
+            /// fails the collection if any *collected* literal ends up without a slot.
             LOG_DEBUG(
                 logger,
-                "CollectQueryPlanConstants failed: QueryPlan constant scope={} dag_node_index={} value={} has no matching AST literal position",
+                "Skipping QueryPlan constant scope={} dag_node_index={} value={} (no matching literal position)",
                 candidate.binding.dag_scope,
                 candidate.binding.dag_node_index,
                 candidate.binding.value_text);
-            bindings.clear();
-            return bindings;
+            continue;
         }
 
         if (matched_ast_indexes.size() > 1)
@@ -3834,43 +2715,6 @@ std::vector<VectorQueryPlanCache::PlanConstantBinding> VectorQueryParameters::Co
     }
 
     return bindings;
-}
-
-std::optional<VectorQueryParameters::CachedPlanSelection> VectorQueryParameters::prepareCachedPlan(
-    VectorQueryPlanCache::Writer & writer,
-    QueryPlan & optimized_plan,
-    QueryPlan * pre_optimization_plan,
-    const NormalizedQueryResult & parameters,
-    bool only_vector,
-    bool cache_optimized_plan)
-{
-    std::vector<CachedPlanSelection> candidates;
-    /// The `_distance` rewrite consumed the reference-vector literal, so no AST literal can match
-    /// in the optimized plan; cache only the pre-optimization copy unless explicitly requested.
-    const bool only_pre_optimization_plan = pre_optimization_plan
-        && VectorQueryPlanCache::planHasVectorSearchRewrite(optimized_plan)
-        && !cache_optimized_plan;
-
-    if (!only_pre_optimization_plan)
-        candidates.push_back(CachedPlanSelection{&optimized_plan, true, {}});
-    if (pre_optimization_plan)
-        candidates.push_back(CachedPlanSelection{pre_optimization_plan, false, {}});
-
-    for (auto & candidate : candidates)
-    {
-        /// Store the clone before scanning: discovering an uncloneable plan is much cheaper than
-        /// a full ActionsDAG scan. The writer is not published unless bindings are found.
-        if (!writer.setPlan(*candidate.plan))
-            continue;
-
-        candidate.bindings = CollectQueryPlanConstants(*candidate.plan, parameters, only_vector);
-        if (candidate.bindings.empty())
-            continue;
-
-        return std::move(candidate);
-    }
-
-    return std::nullopt;
 }
 
 }

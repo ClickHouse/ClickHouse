@@ -24,6 +24,12 @@
 #include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <Interpreters/Cache/VectorQueryPlanCache.h>
+#include <Interpreters/VectorQueryParameters.h>
+#include <Interpreters/VectorQueryRewrite.h>
+#include <Analyzer/Utils.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBuffer.h>
@@ -98,8 +104,6 @@
 #include <Interpreters/executeQuery.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/VectorQueryParameters.h>
-#include <Interpreters/Cache/VectorQueryPlanCache.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
@@ -171,6 +175,19 @@ namespace ProfileEvents
     extern const Event ASTFuzzerSkippedCollaborativeWorker;
     extern const Event ASTFuzzerSkippedSecondaryQuery;
     extern const Event QueryParseMicroseconds;
+    extern const Event VectorQueryPlanCacheHits;
+    extern const Event VectorQueryPlanCacheMisses;
+    extern const Event VectorQueryPlanCacheWrites;
+    extern const Event VectorQueryPlanCacheCloneFailures;
+    extern const Event VectorQueryPlanCacheCollectFailures;
+    extern const Event VectorQueryPlanCacheReplaceFailures;
+    extern const Event VectorQueryPlanCacheTreeFallbacks;
+    extern const Event VectorQueryTreeCacheHits;
+    extern const Event VectorQueryTreeCacheMisses;
+    extern const Event VectorQueryTreeCacheWrites;
+    extern const Event VectorQueryTreeCacheBindFailures;
+    extern const Event VectorQueryTreeCacheRestoreFailures;
+    extern const Event VectorQueryTreeCacheRefreshFailures;
     extern const Event QueryPlanCacheDataRefresh;
     extern const Event QueryPlanCacheDataRefreshFailures;
 }
@@ -201,7 +218,6 @@ namespace Setting
     extern const SettingsOverflowMode distinct_overflow_mode;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool enable_reads_from_query_cache;
-    extern const SettingsBool enable_writes_to_query_cache;
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsString framing_output_format;
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
@@ -215,6 +231,16 @@ namespace Setting
     extern const SettingsUInt64 log_queries_cut_to_length;
     extern const SettingsUInt64 log_query_plans_max_size;
     extern const SettingsBool log_queries;
+    extern const SettingsBool enable_vector_rewrite;
+    extern const SettingsBool vector_query_plan_cache;
+    extern const SettingsBool vector_query_plan_cache_only_vector;
+    extern const SettingsBool vector_only_cache_query_plan;
+    extern const SettingsSeconds vector_query_plan_cache_ttl;
+    extern const SettingsUInt64 vector_query_plan_cache_max_size_in_bytes;
+    extern const SettingsUInt64 vector_query_plan_cache_max_entries;
+    extern const SettingsMilliseconds vector_query_plan_cache_min_query_duration;
+    extern const SettingsBool vector_query_plan_cache_data_version_check;
+    extern const SettingsBool use_concurrency_control;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
     extern const SettingsFloat log_queries_probability;
@@ -274,15 +300,6 @@ namespace Setting
     extern const SettingsDoubleAuto promql_evaluation_time;
     extern const SettingsBool enable_shared_storage_snapshot_in_query;
     extern const SettingsBool ignore_format_null_for_explain;
-    extern const SettingsBool vector_query_plan_cache;
-    extern const SettingsBool vector_query_plan_cache_only_vector;
-    extern const SettingsBool vector_use_cast;
-    extern const SettingsBool vector_only_cache_query_plan;
-    extern const SettingsBool enable_vector_performance_test;
-    extern const SettingsSeconds vector_query_plan_cache_ttl;
-    extern const SettingsUInt64 vector_query_plan_cache_max_size_in_bytes;
-    extern const SettingsUInt64 vector_query_plan_cache_max_entries;
-    extern const SettingsBool query_plan_cache_data_version_check;
     extern const SettingsString format;
     extern const SettingsString output_format;
     extern const SettingsString database;
@@ -313,12 +330,10 @@ namespace ErrorCodes
     extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
     extern const int SYNTAX_ERROR;
     extern const int SUPPORT_IS_DISABLED;
-    extern const int INCORRECT_QUERY;
     extern const int BAD_ARGUMENTS;
     extern const int ABORTED;
     extern const int FAULT_INJECTED;
     extern const int QUERY_IS_PROHIBITED;
-    extern const int QUOTA_EXCEEDED;
 }
 
 namespace FailPoints
@@ -357,498 +372,6 @@ static void checkASTSizeLimits(const IAST & ast, const Settings & settings)
         ast.checkSize(settings[Setting::max_ast_elements]);
 }
 
-/// The outcome of a probe of the query result cache.
-///
-/// The probe itself does not record the cache profile events (`hasCacheEntryForKey(false)`): a query rejected by an
-/// exhausted quota over profile events must not consume another `QueryCacheHits` / `QueryCacheMisses` / `QueryCacheOnDisk*`.
-/// A hit is recorded by `getResultFromQueryResultCache` itself after the quota check, and `quota_ignored` / `hit_quota`
-/// are returned so that the caller charges the hit's profile events at the end. A miss is only marked as pending: the
-/// caller records it after the quota check of the query that is executed instead.
-struct QueryResultCacheProbeResult
-{
-    bool hit = false;
-    bool quota_ignored = false;                          ///< The cached entry was stored by a query exempt from quotas.
-    std::shared_ptr<const EnabledQuota> hit_quota;       ///< The quota to charge the profile events of reading the entry to.
-    bool miss_pending = false;                           ///< The cache missed and the miss is not recorded yet.
-    bool miss_probed_on_disk = false;                    ///< The on-disk backend was probed (for `QueryCacheOnDiskMisses`).
-};
-
-static QueryResultCacheProbeResult getResultFromQueryResultCache(
-    const QueryResultCachePtr & query_cache,
-    const ASTPtr & ast,
-    const ContextPtr & context,
-    const std::optional<Settings> & settings_copy,
-    bool can_use_query_result_cache,
-    QueryResultCacheUsage & query_result_cache_usage,
-    BlockIO & res,
-    const LoggerPtr & logger,
-    QueryResultDetails & result_details,
-    QueryResultCacheOnDiskPtr query_result_cache_on_disk,
-    UInt64 normalized_query_hash,
-    QueryFlags flags)
-{
-    QueryResultCacheProbeResult result;
-    /// If it is a non-internal SELECT, and passive (read) use of the query result cache is enabled, and the cache knows the query,
-    /// then set a pipeline with a source populated by the query result cache.
-    chassert(!can_use_query_result_cache || settings_copy.has_value());
-    if (ast && can_use_query_result_cache)
-    {
-        const bool read_from_memory_cache = (*settings_copy)[Setting::enable_reads_from_query_cache];
-        const bool read_from_on_disk_cache = query_result_cache_on_disk && query_result_cache_on_disk->readsEnabled();
-        if (!read_from_memory_cache && !read_from_on_disk_cache)
-            return result;
-
-        QueryResultCache::Key key(ast, context->getCurrentDatabase(), *settings_copy, context->getCurrentQueryId(), context->getUserID(), context->getCurrentRoles(), /* is_subquery = */ false);
-        
-        /// The probes do not record the cache profile events yet (`hasCacheEntryForKey(false)`): a query rejected by an
-        /// exhausted quota over profile events must not consume another `QueryCacheHits` / `QueryCacheMisses` /
-        /// `QueryCacheOnDisk*`. A hit is recorded below after the quota check, a miss after the quota check of the
-        /// query that is executed instead (see `QueryResultCacheProbeResult::miss_pending`).
-        std::optional<QueryResultCacheReader> reader;
-        bool probed_on_disk = false;
-        if (read_from_memory_cache)
-        {
-            reader.emplace(query_cache->createReader(key));
-            if (!reader->hasCacheEntryForKey(/* update_profile_events = */ false))
-                reader.reset();
-        }
-        /// If reads are enabled for both the in-memory and the on-disk cache, the (slower) on-disk cache is consulted
-        /// only on a miss in memory.
-        if (!reader && read_from_on_disk_cache)
-        {
-            probed_on_disk = true;
-            reader.emplace(query_result_cache_on_disk->createReader(key));
-            if (!reader->hasCacheEntryForKey(/* update_profile_events = */ false))
-                reader.reset();
-        }
-
-        if (!reader)
-        {
-            result.miss_pending = true;
-            result.miss_probed_on_disk = probed_on_disk;
-        }
-        else
-        {
-            /// A query exempt from quotas stays exempt when it is served from the cache (see
-            /// `QueryResultCache::Key::ignore_quota`).
-            result.quota_ignored = reader->entryIgnoresQuota();
-            if (!result.quota_ignored)
-                result.hit_quota = context->getQuota();
-            if (result.hit_quota)
-                result.hit_quota->checkExceededProfileEvents(normalized_query_hash);
-
-            /// Records `QueryCacheOnDiskHits` (for a hit on disk), `QueryCacheAgeSeconds`, and what reading the entry amounts
-            /// to (`QueryCacheReadRows`, `QueryCacheReadBytes`, `QueryCacheOnDiskReadBytes`).
-            (void)reader->hasCacheEntryForKey();
-            QueryResultCacheReader::recordProbeResult(true);
-            
-            result_details.query_cache_entry_created_at = reader->entryCreatedAt();
-            result_details.query_cache_entry_expires_at = reader->entryExpiresAt();
-            /// The origins are stored with the cached result: analyzing the query again here would evaluate its scalar
-            /// subqueries against the current data. Read them before `getSource` moves the source out of the reader.
-            if (flags.collect_result_column_origins)
-                result_details.result_column_origins = reader->entryResultColumnOrigins();
-            QueryPipeline pipeline;
-            pipeline.readFromQueryResultCache(reader->getSource(), reader->getSourceTotals(), reader->getSourceExtremes());
-            res.pipeline = std::move(pipeline);
-            query_result_cache_usage = QueryResultCacheUsage::Read;
-          
-            /// A cache hit builds no plan and runs no pipeline, so there is nothing to
-            /// capture.
-            QueryPlanLogCapture::declineCapture(
-                context, "the result came from the query result cache, so no plan was executed");
-            
-            LOG_DEBUG(logger, "Restore QueryPipeline from query_cache");
-            result.hit = true;
-        }
-    }
-    return result;
-}
-
-/// Intermediate result from the vector query plan cache restore attempt.
-/// Carries the restored AST, cached QueryPlan, rewritten SQL text, and various flags
-/// that tell executeQueryImpl whether to skip normal parsing/planning and use the
-/// cached artifacts instead.
-struct VectorQueryPlanCacheRestoreResult
-{
-    ASTPtr ast;                                          ///< Restored AST from cache (if AST cache hit)
-    std::unique_ptr<QueryPlan> cached_plan;              ///< Restored QueryPlan from cache (if plan cache hit)
-    bool cached_plan_optimized = false;                  ///< True if the cached plan was stored after optimization
-    String vector_query_for_plan_cache;                  ///< Normalized SQL used as the cache key
-    String new_query;                                    ///< Rewritten SQL (with CAST-wrapped vector literals)
-    std::optional<Settings> settings_copy;               ///< Snapshot of settings for query result cache consistency
-    QueryResultCacheUsage query_result_cache_usage = QueryResultCacheUsage::None;  ///< Whether a query result cache hit occurred
-    bool ast_already_processed = false;                  ///< True if the restored AST can skip re-normalization
-    bool query_result_cache_hit = false;                 ///< True if the query result cache had a matching entry
-    /// A miss of the query result cache is not recorded yet: `tryExecuteQueryPlan` records it if the query is executed
-    /// from a cached plan, `executeQueryImpl` otherwise (after its quota checks), see `QueryResultCacheProbeResult`.
-    bool query_result_cache_miss_pending = false;        ///< True if the query result cache missed and the miss is not recorded yet
-    bool query_result_cache_miss_probed_on_disk = false; ///< True if the on-disk backend was probed
-    bool can_use_query_result_cache = false;             ///< True if query result cache is eligible for this query
-    QueryResultCacheOnDiskPtr query_result_cache_on_disk;///< On-disk query result cache snapshot for this query
-    bool is_select = false;                              ///< True if the query is a SELECT statement
-    size_t params_size = 0;                              ///< Number of extracted parameters
-    String query_access_info_cache;                      ///< Serialized query access info from the cached plan
-};
-
-/// Validate a cached plan against the current table data versions, refresh it when possible and
-/// rebuild the query-vector-dependent analysis of an optimized plan.
-///
-/// A refreshed plan stays in `cached_plan` and is used for this query only; the entry is removed in
-/// both refresh and rejection cases because the stored copy still holds the old snapshot and
-/// versions, and a later Writer must be able to publish the fresh plan.
-/// Entries are only invalidated here when data version checking is enabled: `isDataVersionValid`
-/// returns true otherwise, and a disabled check relies on DML invalidation instead.
-static void restoreCachedPlanData(
-    QueryPlanPtr & cached_plan,
-    const VectorQueryPlanCache::Reader & reader,
-    const Settings & settings,
-    const ContextPtr & context,
-    VectorQueryPlanCache & cache,
-    const VectorQueryPlanCache::Key & key,
-    const String & query_for_log,
-    bool cached_plan_optimized,
-    const LoggerPtr & logger)
-{
-    if (!cached_plan)
-        return;
-
-    if (!reader.isDataVersionValid(settings, context))
-    {
-        /// `isDataVersionValid` returns true when the check is disabled, so this path is only
-        /// reachable with data version checking enabled.
-        if (VectorQueryPlanCache::refreshDataSnapshots(*cached_plan, context))
-        {
-            ProfileEvents::increment(ProfileEvents::QueryPlanCacheDataRefresh);
-            /// This query uses the refreshed clone, which already contains a fresh analysis; the
-            /// next query rebuilds and re-caches a plan because the entry is removed below.
-            LOG_DEBUG(logger, "Refreshed data snapshot of cached QueryPlan({})", query_for_log);
-            cache.remove(key);
-            return;
-        }
-
-        ProfileEvents::increment(ProfileEvents::QueryPlanCacheDataRefreshFailures);
-        /// Reject the plan so the caller falls back to the normal replan path.
-        LOG_DEBUG(logger, "Cached QueryPlan rejected because table data changed({})", query_for_log);
-        cached_plan = nullptr;
-        cache.remove(key);
-        return;
-    }
-
-    /// An optimized plan is executed with `do_optimize=false`, so the analysis that depends on the
-    /// reference vector must be rebuilt.
-    if (cached_plan_optimized && !VectorQueryPlanCache::reanalyzeVectorReads(*cached_plan))
-    {
-        LOG_DEBUG(logger, "Cached optimized QueryPlan rejected: vector search analysis is not applicable");
-        cached_plan = nullptr;
-        cache.remove(key);
-    }
-}
-
-/// Try to restore a query from the vector query plan cache (SQL-text-based path).
-///
-/// This is the primary cache lookup path when the query arrives as raw SQL text.
-/// The flow is:
-///   1. Normalize the SQL via normalizeQueryAndExtractParams() to get a cache key.
-///   2. Look up the AST cache entry; if found, restore the AST and parse parameters.
-///   3. Look up the plan cache entry; if found, restore the QueryPlan and rewrite constants.
-///   4. Optionally check the query result cache for a fully materialized result.
-///
-/// Returns a VectorQueryPlanCacheRestoreResult with the cached artifacts (if any).
-/// On any error, the result is reset to empty and the query falls through to normal execution.
-static VectorQueryPlanCacheRestoreResult tryRestoreFromQueryPlanCache(
-    const char * begin,
-    const char * end,
-    ContextMutablePtr context,
-    const Settings & settings,
-    bool internal,
-    const QueryResultCachePtr & query_result_cache,
-    const VectorQueryPlanCachePtr & vector_query_plan_cache,
-    BlockIO & res,
-    const LoggerPtr & logger,
-    QueryResultDetails & result_details,
-    QueryFlags flags)
-{
-    // Stopwatch test_watch{CLOCK_MONOTONIC};
-    // test_watch.restart();
-    VectorQueryPlanCacheRestoreResult result;
-    VectorQueryParameters parameterizer;
-
-    const bool vector_use_cast = settings[Setting::vector_use_cast];
-
-    if (vector_query_plan_cache && !internal)
-    {
-        try
-        {
-            const bool enable_vector_performance_test = settings[Setting::enable_vector_performance_test];
-            const bool vector_query_plan_cache_only_vector = settings[Setting::vector_query_plan_cache_only_vector];
-            VectorQueryParameters::NormalizedQueryResult parameterized_result;
-            parameterized_result = parameterizer.normalizeQueryAndExtractParams(begin,
-                end, vector_query_plan_cache_only_vector, vector_use_cast, enable_vector_performance_test);
-            if (parameterized_result.hash == 0 || parameterized_result.params.empty())
-            {
-                LOG_DEBUG(logger, "sql={} is not support or select", std::string(begin, end));
-            }
-            else
-            {
-                result.is_select = true;
-                result.vector_query_for_plan_cache = parameterized_result.normalized_sql;
-                result.new_query = parameterized_result.new_sql;
-                result.params_size = parameterized_result.params.size();
-                chassert(!result.vector_query_for_plan_cache.empty());
-                VectorQueryPlanCache::Key key(
-                    result.vector_query_for_plan_cache,
-                    context->getCurrentDatabase(),
-                    settings,
-                    context->getUserID(),
-                    context->getCurrentRoles());
-                VectorQueryPlanCache::Reader reader = vector_query_plan_cache->createReader(key);
-
-                const bool ast_cache_entry_exists = reader.hasAstCacheEntryForKey(true);
-                bool parsed_cache_parameters = false;
-                if (ast_cache_entry_exists)
-                {
-                    auto cached_ast = reader.getAst();
-                    result.ast = std::move(cached_ast);
-                    auto cached_ast_literal_positions = reader.getAstLiteralPositions();
-                    parsed_cache_parameters = parameterizer.parseNormalizedParamsWithAST(
-                        parameterized_result,
-                        &cached_ast_literal_positions,
-                        vector_query_plan_cache_only_vector);
-                    const bool ast_parameters_restored = parameterizer.applyParametersByASTLiteralPositions(
-                        result.ast,
-                        parameterized_result,
-                        cached_ast_literal_positions);
-                    if (ast_parameters_restored)
-                    {
-                        // LOG_ERROR(logger, "reuse ast:{}us", test_watch.elapsedMicroseconds());
-                        // test_watch.restart();
-                        LOG_DEBUG(logger, "Restore AST from vector_query_plan_cache({})", result.new_query);
-                        InterpreterSetQuery::applySettingsFromQuery(result.ast, context);
-                        result.query_access_info_cache = reader.getQueryAccessInfo();
-                        result.ast_already_processed = true;
-                        result.can_use_query_result_cache = query_result_cache != nullptr
-                            && settings[Setting::use_query_cache] && !internal
-                            && context->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY
-                            && (result.ast->as<ASTSelectQuery>() || result.ast->as<ASTSelectWithUnionQuery>());
-                        if (result.can_use_query_result_cache)
-                        {
-                            result.settings_copy = settings;
-                            result.query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(*result.settings_copy);
-                        }
-
-                        /// A cached result is charged against the quotas over profile events like the query itself, so the
-                        /// check needs the same normalized query hash that `executeQueryImpl` computes for the query.
-                        const char * query_begin = result.new_query.empty() ? begin : result.new_query.data();
-                        const char * query_end = result.new_query.empty() ? end : result.new_query.data() + result.new_query.size();
-                        const UInt64 normalized_query_hash = normalizedQueryHash(
-                            wipeSensitiveDataAndCutToLength(
-                                String(query_begin, query_end), settings[Setting::log_queries_cut_to_length], true),
-                            false);
-
-                        auto query_result_cache_probe_result = getResultFromQueryResultCache(
-                            query_result_cache,
-                            result.ast,
-                            context,
-                            result.settings_copy,
-                            result.can_use_query_result_cache,
-                            result.query_result_cache_usage,
-                            res,
-                            logger,
-                            result_details, result.query_result_cache_on_disk,
-                            normalized_query_hash,
-                            flags);
-                        result.query_result_cache_hit = query_result_cache_probe_result.hit;
-                        result.query_result_cache_miss_pending = query_result_cache_probe_result.miss_pending;
-                        result.query_result_cache_miss_probed_on_disk = query_result_cache_probe_result.miss_probed_on_disk;
-                        if (!result.query_result_cache_hit)
-                        {
-                            if (reader.hasCacheEntryForKey(true))
-                            {
-                                result.cached_plan = reader.getPlan();
-                                result.cached_plan_optimized = reader.isCachedPlanOptimized();
-                                /// Constants are rebound before the data version check: a refresh
-                                /// re-runs the vector-search analysis and must already see the
-                                /// reference vector of this query, not the one stored in the entry.
-                                if (result.cached_plan)
-                                {
-                                    auto cached_plan_constant_bindings = reader.getPlanConstantBindings();
-                                    if (!parsed_cache_parameters && parameterized_result.parsed_params.empty())
-                                    {
-                                        parameterizer.parseNormalizedParamsWithPlan(
-                                            parameterized_result,
-                                            &cached_plan_constant_bindings,
-                                            vector_query_plan_cache_only_vector);
-                                    }
-                                    if (!parameterizer.replaceConstantsInQueryPlan(
-                                        *result.cached_plan,
-                                        parameterized_result,
-                                        cached_plan_constant_bindings))
-                                    {
-                                        result.cached_plan = nullptr;
-                                        LOG_DEBUG(logger, "Restore QueryPlan failed");
-                                    }
-                                    else
-                                    {
-                                        // LOG_ERROR(logger, "reuse query plan:{}us", test_watch.elapsedMicroseconds());
-                                        LOG_DEBUG(logger, "Restore QueryPlan from query_plan_cache({})", result.new_query);
-                                    }
-                                }
-
-                                restoreCachedPlanData(
-                                    result.cached_plan, reader, settings, context, *vector_query_plan_cache,
-                                    key, result.new_query, result.cached_plan_optimized, logger);
-                            }
-                            else
-                                LOG_DEBUG(logger, "QueryPlan not found");
-                        }
-                        else
-                        {
-                            // LOG_ERROR(logger, "reuse query result:{}us", test_watch.elapsedMicroseconds());
-                            LOG_DEBUG(logger, "use QueryResult from query_plan_cache({})", result.new_query);
-                        }
-                    }
-                    else
-                    {
-                        LOG_DEBUG(logger, "Failed to restore AST from query_plan_cache({})", result.new_query);
-                        result.ast.reset();
-                    }
-                }
-                else
-                {
-                    LOG_DEBUG(logger, "({}) not hit QueryPlanCache({})", result.vector_query_for_plan_cache, result.new_query);
-                }
-            }
-        }
-        catch (...)
-        {
-            /// A failed restore is not fatal: the query is executed without the cache. A query rejected by an exhausted
-            /// quota over profile events, however, must not be executed, so its exception is propagated.
-            if (getCurrentExceptionCode() == ErrorCodes::QUOTA_EXCEEDED)
-                throw;
-
-            result = VectorQueryPlanCacheRestoreResult{};
-            result.vector_query_for_plan_cache.assign(begin, end);
-            LOG_DEBUG(logger, "found and restore QueryPlanCache failed: {}", getCurrentExceptionMessage(false));
-        }
-    }
-    return result;
-}
-
-/// Try to restore a query from the vector query plan cache (AST-based path).
-///
-/// This overload is used when the query has already been parsed into an AST (e.g. from
-/// the `vector_only_cache_query_plan` setting path).  It normalizes the AST in-place,
-/// looks up the plan cache, and restores the QueryPlan if found.
-///
-/// Returns a VectorQueryPlanCacheRestoreResult with the cached plan (if any).
-static VectorQueryPlanCacheRestoreResult tryRestoreFromQueryPlanCache(
-    ASTPtr ast,
-    const ContextPtr & context,
-    const Settings & settings,
-    bool internal,
-    const VectorQueryPlanCachePtr & vector_query_plan_cache,
-    const LoggerPtr & logger)
-{
-    VectorQueryPlanCacheRestoreResult result;
-    result.is_select = ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>();
-    if (!result.is_select)
-        return result;
-    if (vector_query_plan_cache && !internal)
-    {
-        const bool enable_vector_query_plan_cache = settings[Setting::vector_query_plan_cache];
-        const auto dialect = settings[Setting::dialect];
-        // Skip vector query plan cache for Kusto, PRQL, PromQL, and Polyglot dialects
-        // These dialects have many special functions that need special handling
-        const bool is_special_dialect = dialect == Dialect::kusto || dialect == Dialect::prql
-            || dialect == Dialect::promql || dialect == Dialect::polyglot;
-        if (enable_vector_query_plan_cache && !is_special_dialect)
-        {
-            VectorQueryParameters parameterizer;
-            const bool vector_query_plan_cache_only_vector = settings[Setting::vector_query_plan_cache_only_vector];
-            try
-            {
-                auto ast_result = parameterizer.normalizedAST(ast, vector_query_plan_cache_only_vector, false);
-                VectorQueryPlanCache::Key key(
-                    ast_result.normalized_sql,
-                    context->getCurrentDatabase(),
-                    settings,
-                    context->getUserID(),
-                    context->getCurrentRoles());
-                VectorQueryPlanCache::Reader reader = vector_query_plan_cache->createReader(key);
-                if (reader.hasCacheEntryForKey(true))
-                {
-                    result.cached_plan = reader.getPlan();
-                    result.cached_plan_optimized = reader.isCachedPlanOptimized();
-                    /// Rebind before the data version check (see the SQL-text restore path).
-                    auto cached_plan_constant_bindings = reader.getPlanConstantBindings();
-                    if (!result.cached_plan)
-                    {
-                        LOG_DEBUG(logger, "QueryPlan not found");
-                    }
-                    else if (cached_plan_constant_bindings.empty())
-                    {
-                        LOG_DEBUG(logger, "QueryPlan has no constants to rebind");
-                    }
-                    else if (!parameterizer.replaceConstantsInQueryPlan(
-                                 *result.cached_plan,
-                                 ast_result,
-                                 cached_plan_constant_bindings))
-                    {
-                        result.cached_plan = nullptr;
-                        LOG_DEBUG(logger, "Restore QueryPlan failed");
-                    }
-                    else
-                    {
-                        LOG_DEBUG(logger, "Restore QueryPlan from query_plan_cache({})", ast->formatForLogging());
-                    }
-
-                    restoreCachedPlanData(
-                        result.cached_plan, reader, settings, context, *vector_query_plan_cache,
-                        key, ast->formatForLogging(), result.cached_plan_optimized, logger);
-                }
-                else
-                {
-                    LOG_DEBUG(logger, "({}) not hit QueryPlanCache({})", ast_result.normalized_sql, ast->formatForLogging());
-                }
-            }
-            catch (...)
-            {
-                result = VectorQueryPlanCacheRestoreResult{};
-                LOG_DEBUG(logger, "found and restore QueryPlanCache failed: {}", getCurrentExceptionMessage(false));
-            }
-        }
-        else
-        {
-            result.is_select = false;
-        }
-    }
-
-    return result;
-}
-
-/// Output of the cache probe step in tryExecuteFromCache.
-/// Contains the restored AST, cached plan, rewritten SQL, and various flags
-/// that executeQueryImpl uses to decide whether to return early or continue with
-/// normal query execution.
-struct CacheProbeOutput
-{
-    String new_query;                                      ///< Rewritten SQL (with CAST-wrapped vector literals)
-    String vector_query_for_plan_cache;                    ///< Normalized SQL used as the plan cache key
-    std::optional<Settings> settings_copy;                 ///< Settings snapshot for query result cache consistency
-    QueryResultCacheUsage query_result_cache_usage = QueryResultCacheUsage::None;  ///< Query result cache status
-    bool is_select = false;                                ///< True if the query is a SELECT
-    bool enable_vector_query_plan_cache = false;           ///< True if vector plan caching is enabled
-    bool ast_already_processed = false;                    ///< True if restored AST skips re-normalization
-    bool can_use_query_result_cache = false;               ///< True if query result cache is eligible
-    bool query_result_cache_entry_exists = false;          ///< True if a query result cache entry was found
-    bool query_result_cache_miss_pending = false;          ///< True if the query result cache missed and the miss is not recorded yet
-    bool query_result_cache_miss_probed_on_disk = false;   ///< True if the on-disk backend was probed
-    ASTPtr ast;                                            ///< Restored AST from cache
-    std::unique_ptr<QueryPlan> cached_plan;                ///< Restored QueryPlan from cache
-    bool cached_plan_optimized = false;                    ///< True if the cached plan was stored after optimization
-    size_t params_size = 0;                                ///< Number of extracted parameters
-};
 
 /// Log query into text log (not into system table).
 static void logQuery(const String & query, ContextPtr context, bool internal, QueryProcessingStage::Enum stage)
@@ -1039,7 +562,7 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
         add_counter("max_parallel_prefetch_tasks", async_read_counters->max_parallel_prefetch_tasks.load(std::memory_order_relaxed));
         add_counter("total_prefetch_tasks", async_read_counters->total_prefetch_tasks.load(std::memory_order_relaxed));
     }
-    
+
     if (auto query_execution_counters = context_ptr->getQueryExecutionCounters())
     {
         auto counters = query_execution_counters->getSnapshot();
@@ -2122,271 +1645,6 @@ private:
 
 using ImplicitTransactionControlExecutorPtr = std::shared_ptr<ImplicitTransactionControlExecutor>;
 
-/// Try to fully execute a query from caches (query result cache or vector query plan cache).
-///
-/// This function is the main cache orchestration point.  It attempts (in order):
-///   1. Vector query plan cache restore (via tryRestoreFromQueryPlanCache).
-///   2. Query result cache lookup.
-///   3. If a cached plan was found, build a pipeline from it and optionally set up
-///      a query result cache writer for future cache population.
-///
-/// If a cached result or plan is available, returns a complete BlockIO with pipeline
-/// and callbacks set up, allowing executeQueryImpl to return early.
-/// Otherwise returns nullopt and fills `output` with the cache probe results
-/// (rewritten SQL, restored AST, flags) for the normal execution path.
-static std::optional<BlockIO> tryExecuteQueryPlan(
-    String query_access_info_cache,
-    bool has_cached_plan,
-    BlockIO res,
-    ASTPtr ast,
-    const char * begin,
-    const char * end,
-    ContextMutablePtr context,
-    bool internal,
-    QueryProcessingStage::Enum stage,
-    const std::chrono::time_point<std::chrono::system_clock> & query_start_time,
-    const Stopwatch & start_watch,
-    const std::shared_ptr<OpenTelemetry::SpanHolder> & query_span,
-    ImplicitTransactionControlExecutorPtr implicit_tcl_executor,
-    CacheProbeOutput & output,
-    QueryResultDetails & result_details)
-{
-    // Stopwatch test_watch{CLOCK_MONOTONIC};
-    // test_watch.restart();
-    const Settings & settings = context->getSettingsRef();
-    auto logger = getLogger("executeQuery");
-    QueryResultCachePtr query_result_cache = context->getQueryResultCache();
-    size_t log_queries_cut_to_length = settings[Setting::log_queries_cut_to_length];
-    String query(begin, end);
-    String query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
-    UInt64 normalized_query_hash = normalizedQueryHash(query_for_logging, false);
-    context->setNormalizedQueryHash(normalized_query_hash);
-
-    if (!query_access_info_cache.empty())
-    {
-        auto query_access_info = context->deserializeQueryAccessInfo(query_access_info_cache);
-        context->setQueryAccessInfo(query_access_info);
-    }
-
-    if (has_cached_plan)
-    {
-        auto optimization_settings = QueryPlanOptimizationSettings(context);
-        auto build_pipeline_settings = BuildQueryPipelineSettings(context);
-
-        /// A plan stored after optimization is executed as is, so its data-dependent choices
-        /// (e.g. a join build side) stay frozen; a plan bound from a pre-optimization copy still
-        /// needs the optimizer.
-        auto query_cached_builder = output.cached_plan->buildQueryPipeline(
-            optimization_settings, build_pipeline_settings, /*do_optimize=*/!output.cached_plan_optimized);
-        res.pipeline = QueryPipelineBuilder::getPipeline(std::move(*query_cached_builder));
-        res.pipeline.setNormalizedQueryHash(normalized_query_hash);
-        StreamLocalLimits limits = StreamLocalLimits::forQueryResult(settings);
-        if (stage == QueryProcessingStage::Complete && res.pipeline.pulling())
-        {
-            auto quota = context->getQuota();
-            res.pipeline.setLimitsAndQuota(limits, quota);
-        }
-        // LOG_ERROR(logger, "buildQueryPipeline:{}us", test_watch.elapsedMicroseconds());
-        // test_watch.restart();
-        if (output.can_use_query_result_cache && settings[Setting::enable_writes_to_query_cache])
-        {
-            QueryResultCacheOnDiskPtr query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(*output.settings_copy);
-            auto created_at = std::chrono::system_clock::now();
-            auto expires_at = created_at + std::chrono::seconds(settings[Setting::query_cache_ttl].totalSeconds());
-
-            QueryResultCache::Key key(
-                ast, context->getCurrentDatabase(), *output.settings_copy, res.pipeline.getSharedHeader(),
-                context->getCurrentQueryId(),
-                context->getUserID(), context->getCurrentRoles(),
-                settings[Setting::query_cache_share_between_users],
-                created_at, expires_at,
-                settings[Setting::query_cache_compress_entries],
-                /* is_subquery = */ false);
-
-            const bool write_to_memory_cache = canWriteToQueryResultCacheInMemory(context);
-            QueryResultCacheOnDiskPtr write_to_on_disk_cache
-                = canWriteToQueryResultCacheOnDisk(context, query_result_cache_on_disk) ? query_result_cache_on_disk : nullptr;
-
-            const size_t num_query_runs = settings[Setting::query_cache_min_query_runs] ? query_result_cache->recordQueryRun(key) : 1; /// try to avoid locking a mutex in recordQueryRun()
-            if (num_query_runs <= settings[Setting::query_cache_min_query_runs])
-            {
-                LOG_TRACE(getLogger("QueryResultCache"),
-                    "Skipped insert because the query ran {} times but the minimum required number of query runs to cache the query result is {}",
-                    num_query_runs, settings[Setting::query_cache_min_query_runs].value);
-            }
-            else if (write_to_memory_cache || write_to_on_disk_cache)
-            {
-                auto query_result_cache_writer = std::make_shared<QueryResultCacheWriter>(query_result_cache->createWriter(
-                    key,
-                    std::chrono::milliseconds(settings[Setting::query_cache_min_query_duration].totalMilliseconds()),
-                    settings[Setting::query_cache_squash_partial_results],
-                    settings[Setting::max_block_size],
-                    settings[Setting::query_cache_max_size_in_bytes],
-                    settings[Setting::query_cache_max_entries],
-                    write_to_memory_cache,
-                    write_to_on_disk_cache));
-                res.pipeline.writeResultIntoQueryResultCache(query_result_cache_writer);
-                output.query_result_cache_usage = QueryResultCacheUsage::Write;
-            }
-
-            /// We will expose the info in HTTP headers, but only if the cache is enabled for reading (otherwise browsers should not cache either)
-            /// Set only "expires_at", not "Age" as the entry has not aged at this moment in time.
-            if (settings[Setting::enable_reads_from_query_cache])
-                result_details.query_cache_entry_expires_at = expires_at;
-        }
-    }
-    else
-    {
-        /// A query-result-cache hit restores the pipeline before entering this function.
-        /// Propagate the hash before any quota transform is attached by the caller.
-        res.pipeline.setNormalizedQueryHash(normalized_query_hash);
-    }
-    InterpreterSetQuery::applySettingsFromQuery(ast, context);
-
-    logQuery(query_for_logging, context, internal, stage);
-
-    /// Load external tables if they were provided
-    context->initializeExternalTablesIfSet();
-    /// reset Input callbacks if query is not INSERT SELECT
-    context->resetInputCallbacks();
-
-    ProcessList::EntryPtr process_list_entry;
-    if (!internal && !ast->as<ASTShowProcesslistQuery>())
-    {
-        process_list_entry = context->getProcessList().insert(query_for_logging, normalized_query_hash, ast.get(), context, start_watch.getStart(), false);
-        context->setProcessListElement(process_list_entry->getQueryStatus());
-    }
-
-    if (process_list_entry)
-    {
-        if (process_list_entry->getQueryStatus()->isKilled())
-            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
-                "Query '{}' is killed in pending state", process_list_entry->getQueryStatus()->getInfo().client_info.current_query_id);
-    }
-
-    res.process_list_entries.push_back(process_list_entry);
-    auto & pipeline = res.pipeline;
-
-    if (pipeline.pulling() || pipeline.completed())
-    {
-        pipeline.setProgressCallback(context->getProgressCallback());
-        pipeline.setProcessListElement(context->getProcessListElement());
-    }
-    else if (pipeline.pushing())
-    {
-        pipeline.setProcessListElement(context->getProcessListElement());
-    }
-
-    const bool log_as_internal = context->getClientInfo().is_internal;
-
-    QueryResultCacheUsage query_result_cache_usage = output.query_result_cache_usage;
-    QueryLogElement elem = logQueryStart(
-        query_start_time, context, query_for_logging, normalized_query_hash, ast, pipeline,
-        nullptr, internal, log_as_internal, String{}, String{}, false);
-
-    auto finish_callback_finalize_pipeline = [
-        query_result_cache_usage,
-        context,
-        // Need to be cached, since will be changed after complete()
-        pulling_pipeline = pipeline.pulling()](QueryPipeline && query_pipeline) mutable -> QueryPipelineFinalizedInfo
-    {
-        return finalizeQueryPipelineBeforeLogging(std::move(query_pipeline), query_result_cache_usage, pulling_pipeline, context);
-    };
-    auto finish_callback = [elem, context, ast, implicit_tcl_executor,
-                                query_result_cache_usage, internal, log_as_internal,
-                                pulling_pipeline = pipeline.pulling(),
-                                logger, query_span](const QueryPipelineFinalizedInfo & query_pipeline_finalized_info, std::chrono::system_clock::time_point finish_time) mutable
-    {
-
-        logQueryFinishImpl(elem, context, ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, finish_time);
-        if (implicit_tcl_executor->transactionRunning())
-        {
-            implicit_tcl_executor->commit(context);
-        }
-    };
-
-    auto exception_callback =
-        [start_watch, elem, context, ast, internal, log_as_internal, query_span](bool log_error, const QueryPipeline &) mutable
-    {
-        if (auto txn = context->getCurrentTransaction())
-            txn->onException();
-        logQueryException(elem, context, start_watch, ast, query_span, internal, log_as_internal, log_error);
-    };
-
-    res.finalize_query_pipeline = std::move(finish_callback_finalize_pipeline);
-    res.finish_callbacks.push_back(std::move(finish_callback));
-    res.exception_callbacks.push_back(std::move(exception_callback));
-
-    output.cached_plan.reset();
-
-    /// The miss of the query result cache is recorded only now: `executeQueryImpl` does not run for a query that is
-    /// executed from a cached plan, so its own deferred recording would never happen.
-    if (output.query_result_cache_miss_pending)
-        QueryResultCacheReader::recordMiss(output.query_result_cache_miss_probed_on_disk);
-
-    // LOG_ERROR(logger, "after buildQueryPipeline:{}us", test_watch.elapsedMicroseconds());
-    return std::move(res);
-}
-static std::optional<BlockIO> tryExecuteFromCache(
-    const char * begin,
-    const char * end,
-    ContextMutablePtr context,
-    bool internal,
-    QueryProcessingStage::Enum stage,
-    const std::chrono::time_point<std::chrono::system_clock> & query_start_time,
-    const Stopwatch & start_watch,
-    const std::shared_ptr<OpenTelemetry::SpanHolder> & query_span,
-    ImplicitTransactionControlExecutorPtr implicit_tcl_executor,
-    CacheProbeOutput & output,
-    QueryResultDetails & result_details,
-    QueryFlags flags)
-{
-    if (!begin || !end)
-        return std::nullopt;
-    const Settings & settings = context->getSettingsRef();
-    const bool enable_vector_query_plan_cache = settings[Setting::vector_query_plan_cache];
-    auto logger = getLogger("executeQuery");
-    QueryResultCachePtr query_result_cache = context->getQueryResultCache();
-    VectorQueryPlanCachePtr vector_query_plan_cache = context->getVectorQueryPlanCache();
-    BlockIO res;
-
-    auto cache_result = tryRestoreFromQueryPlanCache(
-        begin, end, context, settings, internal,
-        query_result_cache, vector_query_plan_cache, res, logger, result_details, flags);
-
-    const char * new_begin = cache_result.new_query.empty() ? begin : cache_result.new_query.data();
-    const char * new_end = cache_result.new_query.empty() ? end : cache_result.new_query.data() + cache_result.new_query.size();
-
-    output.new_query = std::move(cache_result.new_query);
-    output.vector_query_for_plan_cache = std::move(cache_result.vector_query_for_plan_cache);
-    output.settings_copy = std::move(cache_result.settings_copy);
-    output.query_result_cache_usage = cache_result.query_result_cache_usage;
-    output.is_select = cache_result.is_select;
-    output.enable_vector_query_plan_cache = enable_vector_query_plan_cache;
-    output.ast_already_processed = cache_result.ast_already_processed;
-    output.can_use_query_result_cache = cache_result.can_use_query_result_cache;
-    output.query_result_cache_entry_exists = cache_result.query_result_cache_hit;
-    /// `tryExecuteQueryPlan` records the miss if the query is executed from a cached plan. Otherwise the query falls
-    /// through to `executeQueryImpl`, which probes the query result cache again and records the miss after its quota checks.
-    output.query_result_cache_miss_pending = cache_result.query_result_cache_miss_pending;
-    output.query_result_cache_miss_probed_on_disk = cache_result.query_result_cache_miss_probed_on_disk;
-    output.ast = std::move(cache_result.ast);
-    output.cached_plan = std::move(cache_result.cached_plan);
-    output.cached_plan_optimized = cache_result.cached_plan_optimized;
-    output.params_size = cache_result.params_size;
-
-    const bool has_cached_result = output.query_result_cache_entry_exists;
-    const bool has_cached_plan = output.cached_plan != nullptr;
-
-    if (!has_cached_result && !has_cached_plan)
-        return std::nullopt;
-
-    ASTPtr ast = output.ast;
-    if (!ast)
-        return std::nullopt;
-    return tryExecuteQueryPlan(cache_result.query_access_info_cache, has_cached_plan, std::move(res), ast, new_begin, new_end, context, internal, stage,
-                                query_start_time, start_watch, query_span, implicit_tcl_executor, output, result_details);
-}
 
 /// The introspection port is open while the shared state is either not fully constructed or is being
 /// torn down, so anything that creates, changes or removes state is rejected there.
@@ -3450,8 +2708,6 @@ static BlockIO executeQueryImpl(
     /// * Setting the watch in QueryStatus (controls timeouts and progress) and the output formats
     /// * Logging query duration (system.query_log)
     Stopwatch start_watch{CLOCK_MONOTONIC};
-    // Stopwatch test_watch{CLOCK_MONOTONIC};
-    // test_watch.restart();
     const auto & client_info = context->getClientInfo();
 
     if (client_info.initial_query_start_time == 0)
@@ -3465,7 +2721,6 @@ static BlockIO executeQueryImpl(
 
     chassert(internal || CurrentThread::get().tryGetQueryContext());
     chassert(internal || CurrentThread::get().tryGetQueryContext()->getCurrentQueryId() == CurrentThread::getQueryId());
-    bool is_select = false;
 
     /// `enable_analyzer` (canonically `allow_experimental_analyzer`) is obsolete since v26.9 and the old
     /// query analysis is gone, so nothing reads the value anymore. A change that would disable it is
@@ -3475,23 +2730,32 @@ static BlockIO executeQueryImpl(
     /// `system.query_log` and a query this server sends on report the analysis that actually ran.
     if (!context->getSettingsRef()[Setting::allow_experimental_analyzer])
         context->setSetting("allow_experimental_analyzer", true);
-    
-    const Settings & settings = context->getSettingsRef();
-    auto logger = getLogger("executeQuery");
-    bool enable_vector_performance_test = settings[Setting::enable_vector_performance_test];
-    if (!internal && enable_vector_performance_test)
-    {
-        VectorQueryParameters parameterizer;
-        auto light_parse_result = parameterizer.parseVectorSettingsFromQuery(begin, end);
-        is_select = light_parse_result.is_select;
-        auto & vector_settings = light_parse_result.changes;
-        if (!vector_settings.empty())
-        {
-            context->checkSettingsConstraints(vector_settings, SettingSource::QUERY);
-            context->applySettingsChanges(vector_settings);
-        }
-    }
 
+    const Settings & settings = context->getSettingsRef();
+
+    /// Accumulates per-stage timings, printed once per query so the logging cost itself stays out
+    /// of the measured intervals.
+    Stopwatch stage_watch{CLOCK_MONOTONIC};
+    String stage_report;
+    struct StageNote
+    {
+        Stopwatch & watch;
+        String & report;
+        void operator()(const char * name) const
+        {
+            fmt::format_to(std::back_inserter(report), "{}:{}us;", std::string_view(name), watch.elapsedMicroseconds());
+            watch.restart();
+        }
+    } note_stage{stage_watch, stage_report};
+    auto log_stages = [&]()
+    {
+        if (!stage_report.empty())
+        {
+            LOG_ERROR(getLogger("executeQuery"), "{}", stage_report);
+            stage_report.clear();
+        }
+    };
+    fmt::format_to(std::back_inserter(stage_report), "SQL={};", std::string_view(begin, 30));
     /// Remember the query id in the session history exposed through `system.session_query_ids`.
     /// Recorded at query start deliberately, so that queries that later fail are captured too.
     /// Secondary queries of distributed queries are excluded: they arrive over pooled
@@ -3527,429 +2791,395 @@ static BlockIO executeQueryImpl(
     /// (`filter`/`select`/`order`/`page`) stay under the caller's settings; they are parsed elsewhere.
     const bool use_request_dialect = !internal && !parse_server_owned_query_without_limits;
 
-    bool vector_only_cache_query_plan = settings[Setting::vector_only_cache_query_plan];
-    bool enable_vector_query_plan_cache = settings[Setting::vector_query_plan_cache];
-    CacheProbeOutput cache_output;
-    bool ast_already_processed = false;
-    bool can_use_query_result_cache = false;
-    bool query_result_cache_entry_exists = false;
-    String vector_query_for_plan_cache;
-    std::optional<Settings> settings_copy;
-    QueryResultCacheUsage query_result_cache_usage = QueryResultCacheUsage::None;
-    String new_query;
-    size_t params_size = cache_output.params_size;
-    if (is_select || !enable_vector_performance_test)
-    {
-        if (!vector_only_cache_query_plan && enable_vector_query_plan_cache)
-        {
-            if (auto cached_result = tryExecuteFromCache(
-                begin, end, context, internal, stage,
-                query_start_time, start_watch, query_span, implicit_tcl_executor, cache_output, result_details, flags))
-            {
-                return std::move(*cached_result);
-            }
-            if (!enable_vector_performance_test)
-                is_select = cache_output.is_select;
-            ast_already_processed = cache_output.ast_already_processed;
-            can_use_query_result_cache = cache_output.can_use_query_result_cache;
-            query_result_cache_entry_exists = cache_output.query_result_cache_entry_exists;
-            vector_query_for_plan_cache = std::move(cache_output.vector_query_for_plan_cache);
-            settings_copy = std::move(cache_output.settings_copy);
-            query_result_cache_usage = cache_output.query_result_cache_usage;
-            out_ast = std::move(cache_output.ast);
-            new_query = cache_output.new_query;
-            params_size = cache_output.params_size;
-        }
-        else
-        {
-            const bool vector_use_cast = settings[Setting::vector_use_cast];
-            if (vector_use_cast)
-            {
-                VectorQueryParameters parameterizer;
-                new_query = parameterizer.rewriteVectorLiteralsToCasts(begin, end);
-                LOG_DEBUG(logger, "old_query={},new_query={}", String(begin, end), new_query);
-            }
-        }
-    }
-
-    const char * new_begin = new_query.empty() ? begin : new_query.data();
-    const char * new_end = new_query.empty() ? end : new_query.data() + new_query.size();
     String query;
     String query_for_logging;
     UInt64 normalized_query_hash = 0;
     size_t log_queries_cut_to_length = settings[Setting::log_queries_cut_to_length];
 
+    /// The rewritten text must outlive parsing: `begin`/`end` below point into it.
+    String rewritten_query;
+
     /// Parse the query from string.
-    if (!out_ast)
+    try
     {
-        try
+        ProfileEventTimeIncrement<Microseconds> parse_time_watch(ProfileEvents::QueryParseMicroseconds);
+
+        /// One canonical shape per reference vector is the basis of the cache key.
+        if (!internal && settings[Setting::enable_vector_rewrite])
         {
-            ProfileEventTimeIncrement<Microseconds> parse_time_watch(ProfileEvents::QueryParseMicroseconds);
+            rewritten_query = VectorQueryRewrite::rewriteVectorLiteralsToCasts(begin, end);
+            if (!rewritten_query.empty())
+            {
+                begin = rewritten_query.data();
+                end = rewritten_query.data() + rewritten_query.size();
+                if (max_query_size < rewritten_query.size())
+                    max_query_size = rewritten_query.size();
+                if (max_query_size_for_query_text > 0 && max_query_size_for_query_text < rewritten_query.size())
+                    max_query_size_for_query_text = rewritten_query.size();
+            }
+            note_stage("rewrite sql");
+        }
 
-            if (stage == QueryProcessingStage::QueryPlan)
+        if (stage == QueryProcessingStage::QueryPlan)
+        {
+            /// Do not parse Query
+            /// Increment ProfileEvents::Query here because Interpreter is not created.
+            ProfileEvents::increment(ProfileEvents::Query);
+        }
+        else if (settings[Setting::dialect] == Dialect::kusto && use_request_dialect)
+        {
+            const char * kql_pos = begin;
+            if (!settings[Setting::enable_kusto_dialect])
             {
-                /// Do not parse Query
-                /// Increment ProfileEvents::Query here because Interpreter is not created.
-                ProfileEvents::increment(ProfileEvents::Query);
+                /// A plain `SET` passes even when the gate is off, so a session that is
+                /// already in `dialect = 'kusto'` can run `SET dialect = 'clickhouse'`
+                /// (or turn the gate back on) instead of being stranded until reconnect.
+                out_ast = tryParseKQLSetStatement(
+                    kql_pos, end, max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+                if (!out_ast)
+                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for the Kusto Query Language (KQL) is disabled (turn on setting 'enable_kusto_dialect')");
             }
-            else if (settings[Setting::dialect] == Dialect::kusto && use_request_dialect)
-            {
-                const char * kql_pos = new_begin;
-                if (!settings[Setting::enable_kusto_dialect])
-                {
-                    /// A plain `SET` passes even when the gate is off, so a session that is
-                    /// already in `dialect = 'kusto'` can run `SET dialect = 'clickhouse'`
-                    /// (or turn the gate back on) instead of being stranded until reconnect.
-                    out_ast = tryParseKQLSetStatement(
-                        kql_pos, new_end, max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
-                    if (!out_ast)
-                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for the Kusto Query Language (KQL) is disabled (turn on setting 'enable_kusto_dialect')");
-                }
-                else
-                    out_ast = parseKQLQuery(
-                        kql_pos, new_end, /*allow_multi_statements=*/false, max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
-            }
-            else if (settings[Setting::dialect] == Dialect::prql && use_request_dialect)
-            {
-                if (!settings[Setting::enable_prql_dialect])
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for PRQL is disabled (turn on setting 'enable_prql_dialect')");
-                ParserPRQLQuery parser(max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
-                out_ast = parseQuery(parser, new_begin, new_end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
-            }
-            else if (settings[Setting::dialect] == Dialect::promql && use_request_dialect)
-            {
-                if (!settings[Setting::enable_time_series_table])
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for PromQL dialect is disabled (turn on setting 'enable_time_series_table')");
-                ParserPrometheusQuery parser(settings[Setting::promql_database], settings[Setting::promql_table], Field{settings[Setting::promql_evaluation_time]});
-                out_ast = parseQuery(parser, new_begin, new_end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
-            }
-            else if (settings[Setting::dialect] == Dialect::polyglot && use_request_dialect)
-            {
-                /// Pass through to `ParserPolyglotQuery` which handles SET queries
-                /// internally (via the standard parser) even when the feature gate
-                /// is off.  This lets users recover from misconfigured profiles
-                /// (e.g. `SET dialect = 'clickhouse'`) without being locked out.
-                ParserPolyglotQuery parser(
-                    max_query_size_for_query_text,
-                    max_parser_depth_for_query_text,
-                    max_parser_backtracks_for_query_text,
-                    settings[Setting::polyglot_dialect],
-                    new_end,
-                    settings[Setting::enable_polyglot_dialect]);
-                out_ast = parseQuery(parser, new_begin, new_end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
-            }
-            else if (settings[Setting::dialect] == Dialect::trino && use_request_dialect)
-            {
-                /// Like `ParserPolyglotQuery`, `ParserTrinoQuery` handles SET queries and
-                /// the feature gate internally so users can always switch the dialect back.
-                ParserTrinoQuery parser(
-                    max_query_size_for_query_text,
-                    max_parser_depth_for_query_text,
-                    max_parser_backtracks_for_query_text,
-                    new_end,
-                    settings[Setting::enable_trino_dialect],
-                    settings[Setting::allow_settings_after_format_in_insert],
-                    settings[Setting::implicit_select]);
-                out_ast = parseQuery(parser, new_begin, new_end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+            else
+                out_ast = parseKQLQuery(
+                    kql_pos, end, /*allow_multi_statements=*/false, max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+        }
+        else if (settings[Setting::dialect] == Dialect::prql && use_request_dialect)
+        {
+            if (!settings[Setting::enable_prql_dialect])
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for PRQL is disabled (turn on setting 'enable_prql_dialect')");
+            ParserPRQLQuery parser(max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+            out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+        }
+        else if (settings[Setting::dialect] == Dialect::promql && use_request_dialect)
+        {
+            if (!settings[Setting::enable_time_series_table])
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for PromQL dialect is disabled (turn on setting 'enable_time_series_table')");
+            ParserPrometheusQuery parser(settings[Setting::promql_database], settings[Setting::promql_table], Field{settings[Setting::promql_evaluation_time]});
+            out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+        }
+        else if (settings[Setting::dialect] == Dialect::polyglot && use_request_dialect)
+        {
+            /// Pass through to `ParserPolyglotQuery` which handles SET queries
+            /// internally (via the standard parser) even when the feature gate
+            /// is off.  This lets users recover from misconfigured profiles
+            /// (e.g. `SET dialect = 'clickhouse'`) without being locked out.
+            ParserPolyglotQuery parser(
+                max_query_size_for_query_text,
+                max_parser_depth_for_query_text,
+                max_parser_backtracks_for_query_text,
+                settings[Setting::polyglot_dialect],
+                end,
+                settings[Setting::enable_polyglot_dialect]);
+            out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+        }
+        else if (settings[Setting::dialect] == Dialect::trino && use_request_dialect)
+        {
+            /// Like `ParserPolyglotQuery`, `ParserTrinoQuery` handles SET queries and
+            /// the feature gate internally so users can always switch the dialect back.
+            ParserTrinoQuery parser(
+                max_query_size_for_query_text,
+                max_parser_depth_for_query_text,
+                max_parser_backtracks_for_query_text,
+                end,
+                settings[Setting::enable_trino_dialect],
+                settings[Setting::allow_settings_after_format_in_insert],
+                settings[Setting::implicit_select]);
+            out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
 
-                /// Settings that align the query semantics with Trino: outer joins
-                /// produce NULLs (not type defaults) and set operations use the numeric
-                /// supertype (not `Variant`).
-                /// They are applied to the context rather than injected into the
-                /// query text, so that they also hold for a query that carries its
-                /// own `SETTINGS` clause and for wrappers such as `INSERT ... SELECT`
-                /// or `EXPLAIN SELECT`. An explicit `SETTINGS` clause is applied
-                /// afterwards and still wins.
-                if (!out_ast->as<ASTSetQuery>())
-                {
-                    context->setSetting("join_use_nulls", true);
-                    context->setSetting("use_variant_as_common_type", false);
-                }
-            }
-            else if (settings[Setting::dialect] == Dialect::clickhouse_json && use_request_dialect)
+            /// Settings that align the query semantics with Trino: outer joins
+            /// produce NULLs (not type defaults) and set operations use the numeric
+            /// supertype (not `Variant`).
+            /// They are applied to the context rather than injected into the
+            /// query text, so that they also hold for a query that carries its
+            /// own `SETTINGS` clause and for wrappers such as `INSERT ... SELECT`
+            /// or `EXPLAIN SELECT`. An explicit `SETTINGS` clause is applied
+            /// afterwards and still wins.
+            if (!out_ast->as<ASTSetQuery>())
             {
-                /// Allow `SET` queries in plain SQL so users can switch back to another dialect
-                /// without being locked into JSON-only input. The experimental gate must be
-                /// applied only to the JSON-deserialization branch — otherwise a session with
-                /// `dialect = clickhouse_json` and `enable_json_ast_dialect = 0`
-                /// cannot execute `SET dialect = 'clickhouse'` to recover.
-                if (isClickHouseJSONSetEscape(
-                    new_begin, new_end, max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text))
-                {
-                    ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
-                    out_ast = parseQuery(parser, new_begin, new_end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
-                }
-                else
-                {
-                    if (!settings[Setting::enable_json_ast_dialect])
-                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                            "Support for clickhouse_json dialect is disabled "
-                            "(turn on setting 'enable_json_ast_dialect')");
-
-                    if (max_query_size_for_query_text != 0 && static_cast<size_t>(new_end - new_begin) > max_query_size_for_query_text)
-                        throw Exception(ErrorCodes::SYNTAX_ERROR,
-                            "Max query size exceeded (can be increased with the `max_query_size` setting)");
-
-                    /// A single-statement `clickhouse_json` query may carry a trailing `;` delimiter, just as
-                    /// the SQL path and the JSON multiquery scanner accept one. `Poco::JSON::Parser` rejects
-                    /// any trailing non-whitespace ("Excess characters found after JSON end"), so strip one
-                    /// trailing `;` (and surrounding whitespace) before deserializing. Anything else after the
-                    /// object is still rejected by the JSON parser as excess input.
-                    const char * json_end = new_end;
-                    while (json_end > new_begin && isWhitespaceASCII(json_end[-1]))
-                        --json_end;
-                    if (json_end > new_begin && json_end[-1] == ';')
-                    {
-                        --json_end;
-                        while (json_end > new_begin && isWhitespaceASCII(json_end[-1]))
-                            --json_end;
-                    }
-
-                    out_ast = IAST::createFromJSON(String(new_begin, json_end),
-                        settings[Setting::max_ast_depth],
-                        settings[Setting::max_ast_elements]);
-                    checkASTSizeLimits(*out_ast, settings);
-                }
+                context->setSetting("join_use_nulls", true);
+                context->setSetting("use_variant_as_common_type", false);
             }
-            else if (settings[Setting::dialect] == Dialect::logsql && !internal)
+        }
+        else if (settings[Setting::dialect] == Dialect::clickhouse_json && use_request_dialect)
+        {
+            /// Allow `SET` queries in plain SQL so users can switch back to another dialect
+            /// without being locked into JSON-only input. The experimental gate must be
+            /// applied only to the JSON-deserialization branch — otherwise a session with
+            /// `dialect = clickhouse_json` and `enable_json_ast_dialect = 0`
+            /// cannot execute `SET dialect = 'clickhouse'` to recover.
+            if (isClickHouseJSONSetEscape(
+                    begin, end, max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text))
             {
-                /// `ParserLogsQLQuery` handles SET queries internally even when the feature gate is off,
-                /// so that users can recover from misconfigured profiles (e.g. `SET dialect = 'clickhouse'`).
-                ParserLogsQLQuery parser(
-                    settings[Setting::logsql_database],
-                    settings[Setting::logsql_table],
-                    settings[Setting::logsql_time_column],
-                    settings[Setting::logsql_message_column],
-                    new_begin,
-                    new_end,
-                    settings[Setting::enable_logsql_dialect],
-                    settings[Setting::max_parser_depth],
-                    max_query_size);
-                out_ast = parseLogsQLQuery(parser, new_begin, new_end, max_query_size, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+                ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
+                out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
             }
             else
             {
-                ParserQuery parser(new_end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
-                /// TODO: parser should fail early when max_query_size limit is reached.
-                out_ast = parseQuery(parser, new_begin, new_end, "", max_query_size, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+                if (!settings[Setting::enable_json_ast_dialect])
+                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Support for clickhouse_json dialect is disabled "
+                        "(turn on setting 'enable_json_ast_dialect')");
 
-        #ifndef NDEBUG
-                    try
+                if (max_query_size_for_query_text != 0 && static_cast<size_t>(end - begin) > max_query_size_for_query_text)
+                    throw Exception(ErrorCodes::SYNTAX_ERROR,
+                        "Max query size exceeded (can be increased with the `max_query_size` setting)");
+
+                /// A single-statement `clickhouse_json` query may carry a trailing `;` delimiter, just as
+                /// the SQL path and the JSON multiquery scanner accept one. `Poco::JSON::Parser` rejects
+                /// any trailing non-whitespace ("Excess characters found after JSON end"), so strip one
+                /// trailing `;` (and surrounding whitespace) before deserializing. Anything else after the
+                /// object is still rejected by the JSON parser as excess input.
+                const char * json_end = end;
+                while (json_end > begin && isWhitespaceASCII(json_end[-1]))
+                    --json_end;
+                if (json_end > begin && json_end[-1] == ';')
+                {
+                    --json_end;
+                    while (json_end > begin && isWhitespaceASCII(json_end[-1]))
+                        --json_end;
+                }
+
+                out_ast = IAST::createFromJSON(String(begin, json_end),
+                    settings[Setting::max_ast_depth],
+                    settings[Setting::max_ast_elements]);
+                checkASTSizeLimits(*out_ast, settings);
+            }
+        }
+        else if (settings[Setting::dialect] == Dialect::logsql && !internal)
+        {
+            /// `ParserLogsQLQuery` handles SET queries internally even when the feature gate is off,
+            /// so that users can recover from misconfigured profiles (e.g. `SET dialect = 'clickhouse'`).
+            ParserLogsQLQuery parser(
+                settings[Setting::logsql_database],
+                settings[Setting::logsql_table],
+                settings[Setting::logsql_time_column],
+                settings[Setting::logsql_message_column],
+                begin,
+                end,
+                settings[Setting::enable_logsql_dialect],
+                settings[Setting::max_parser_depth],
+                max_query_size);
+            out_ast = parseLogsQLQuery(parser, begin, end, max_query_size, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+        }
+        else
+        {
+            ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
+            /// TODO: parser should fail early when max_query_size limit is reached.
+            out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+
+#ifndef NDEBUG
+            try
+            {
+                /// Verify that AST formatting is consistent:
+                /// If you format AST, parse it back, you get the same AST, and if you format it again, you get the same string.
+                std::string_view original_query{begin, static_cast<size_t>(end - begin)};
+
+                auto format_ast = [](ASTPtr ast)
+                {
+                    return ast->formatWithPossiblyHidingSensitiveData(
+                        /*max_length=*/0,
+                        /*one_line=*/true,
+                        /*show_secrets=*/true,
+                        /*print_pretty_type_names=*/false,
+                        /*identifier_quoting_rule=*/IdentifierQuotingRule::WhenNecessary,
+                        /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks);
+                };
+
+                String formatted1 = format_ast(out_ast);
+
+                /// The query can become more verbose after formatting, so:
+                size_t size_t_max = -1;
+                size_t new_max_query_size = 0;
+                if (max_query_size_for_query_text == 0)
+                    new_max_query_size = 0;
+                else if (max_query_size_for_query_text > (size_t_max - 1000) / 2)
+                    new_max_query_size = size_t_max;
+                else
+                    new_max_query_size = 1000 + 2 * max_query_size_for_query_text;
+
+                ASTPtr ast2;
+                try
+                {
+                    /// Reparse with the same limits the query text itself was parsed with: a server-owned
+                    /// query (see `QueryFlags::parse_server_owned_query_without_limits`) may exceed the
+                    /// caller's parser limits, and this verification must not reject what the main parse accepted.
+                    ast2 = parseQuery(
+                        parser,
+                        formatted1.data(),
+                        formatted1.data() + formatted1.size(),
+                        "",
+                        new_max_query_size,
+                        max_parser_depth_for_query_text,
+                        max_parser_backtracks_for_query_text);
+                }
+                catch (const Exception & e)
+                {
+                    if (e.code() == ErrorCodes::SYNTAX_ERROR)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "Inconsistent AST formatting: the query:\n{}\ncannot parse query back from {}",
+                            formatted1, original_query);
+                    else
+                        throw;
+                }
+
+                chassert(ast2);
+
+                if (out_ast->getTreeHash(false) != ast2->getTreeHash(false))
+                {
+                    WriteBufferFromOwnString ast_tree1;
+                    WriteBufferFromOwnString ast_tree2;
+                    out_ast->dumpTree(ast_tree1);
+                    ast2->dumpTree(ast_tree2);
+
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Inconsistent AST formatting: the original AST:\n{}\n differs from the result of parsing back formatted AST:\n{}\n",
+                        ast_tree1.str(), ast_tree2.str());
+                }
+
+                String formatted2 = format_ast(ast2);
+
+                if (formatted1 != formatted2)
+                {
+                    struct ASTDifference
                     {
-                        /// Verify that AST formatting is consistent:
-                        /// If you format AST, parse it back, you get the same AST, and if you format it again, you get the same string.
-                        std::string_view original_query{new_begin, static_cast<size_t>(new_end - new_begin)};
-
-                        auto format_ast = [](ASTPtr ast)
+                        enum class Type : uint8_t
                         {
-                            return ast->formatWithPossiblyHidingSensitiveData(
-                                /*max_length=*/0,
-                                /*one_line=*/true,
-                                /*show_secrets=*/true,
-                                /*print_pretty_type_names=*/false,
-                                /*identifier_quoting_rule=*/IdentifierQuotingRule::WhenNecessary,
-                                /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks);
+                            ID,
+                            FORMAT
                         };
 
-                        String formatted1 = format_ast(out_ast);
+                        ASTPtr lhs;
+                        ASTPtr rhs;
+                        Type type;
+                    };
 
-                        /// The query can become more verbose after formatting, so:
-                        size_t size_t_max = -1;
-                        size_t new_max_query_size = 0;
-                        if (max_query_size == 0)
-                            new_max_query_size = 0;
-                        else if (max_query_size > (size_t_max - 1000) / 2)
-                            new_max_query_size = size_t_max;
-                        else
-                            new_max_query_size = 1000 + 2 * max_query_size;
+                    const auto search_difference_in_asts = [&](this const auto & self, ASTPtr lhs, ASTPtr rhs) -> std::optional<ASTDifference>
+                    {
+                        if (lhs->getID() != rhs->getID())
+                            return std::make_optional(ASTDifference{lhs, rhs, ASTDifference::Type::ID});
 
-                        ASTPtr ast2;
-                        try
+                        size_t size_children = std::min(lhs->children.size(), rhs->children.size());
+                        for (size_t i = 0; i < size_children; ++i)
                         {
-                        ast2 = parseQuery(
-                            parser,
-                            formatted1.data(),
-                            formatted1.data() + formatted1.size(),
-                            "",
-                            new_max_query_size,
-                            settings[Setting::max_parser_depth],
-                            settings[Setting::max_parser_backtracks]);
-                        }
-                        catch (const Exception & e)
-                        {
-                            if (e.code() == ErrorCodes::SYNTAX_ERROR)
-                                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                                    "Inconsistent AST formatting: the query:\n{}\ncannot parse query back from {}",
-                                    formatted1, original_query);
-                            else
-                                throw;
-                        }
-
-                        chassert(ast2);
-
-                        if (out_ast->getTreeHash(false) != ast2->getTreeHash(false))
-                        {
-                            WriteBufferFromOwnString ast_tree1;
-                            WriteBufferFromOwnString ast_tree2;
-                            out_ast->dumpTree(ast_tree1);
-                            ast2->dumpTree(ast_tree2);
-
-                            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                                "Inconsistent AST formatting: the original AST:\n{}\n differs from the result of parsing back formatted AST:\n{}\n",
-                                ast_tree1.str(), ast_tree2.str());
-                        }
-
-                        String formatted2 = format_ast(ast2);
-
-                        if (formatted1 != formatted2)
-                        {
-                            struct ASTDifference
+                            const auto & child_lhs = lhs->children[i];
+                            const auto & child_rhs = rhs->children[i];
+                            if (auto difference = self(child_lhs, child_rhs))
                             {
-                                enum class Type : uint8_t
-                                {
-                                    ID,
-                                    FORMAT
-                                };
-
-                                ASTPtr lhs;
-                                ASTPtr rhs;
-                                Type type;
-                            };
-
-                            const auto search_difference_in_asts = [&](this const auto & self, ASTPtr lhs, ASTPtr rhs) -> std::optional<ASTDifference>
-                            {
-                                if (lhs->getID() != rhs->getID())
+                                /// In case the format strings are different, use parent nodes for a better debug output.
+                                if (difference->type == ASTDifference::Type::FORMAT)
                                     return std::make_optional(ASTDifference{lhs, rhs, ASTDifference::Type::ID});
 
-                                size_t size_children = std::min(lhs->children.size(), rhs->children.size());
-                                for (size_t i = 0; i < size_children; ++i)
-                                {
-                                    const auto & child_lhs = lhs->children[i];
-                                    const auto & child_rhs = rhs->children[i];
-                                    if (auto difference = self(child_lhs, child_rhs))
-                                    {
-                                        /// In case the format strings are different, use parent nodes for a better debug output.
-                                        if (difference->type == ASTDifference::Type::FORMAT)
-                                            return std::make_optional(ASTDifference{lhs, rhs, ASTDifference::Type::ID});
-
-                                        return difference;
-                                    }
-                                }
-
-                                if (format_ast(lhs) != format_ast(rhs))
-                                    return std::make_optional(ASTDifference{lhs, rhs, ASTDifference::Type::FORMAT});
-
-                                return std::nullopt;
-                            };
-
-                            /// Try to find the problematic part of the AST (it's not guaranteed to find it correctly though)
-                            if (auto difference = search_difference_in_asts(out_ast, ast2))
-                            {
-                                auto [lhs, rhs, _] = difference.value();
-
-                                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                                    "Inconsistent AST formatting between '{}' and '{}' in the query:\n{}\n"
-                                    "Formatted as:\n{}\nParsed and formatted back as:\n{}\n"
-                                    "Difference formatted as:\n{}\n{}\nDifference parsed and formatted back as:\n{}\n{}",
-                                    lhs->getID(), rhs->getID(),
-                                    original_query,
-                                    formatted1, formatted2,
-                                    format_ast(lhs), lhs->dumpTree(),
-                                    format_ast(rhs), rhs->dumpTree());
+                                return difference;
                             }
-                            else
-                            {
-                                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                                    "Inconsistent AST formatting in the query:\n{}\nFormatted as:\n{}\nWas parsed and formatted back as:\n{}",
-                                    original_query, formatted1, formatted2);
-
-                            }
-
                         }
-                    }
-                    catch (const Exception & e)
+
+                        if (format_ast(lhs) != format_ast(rhs))
+                            return std::make_optional(ASTDifference{lhs, rhs, ASTDifference::Type::FORMAT});
+
+                        return std::nullopt;
+                    };
+
+                    /// Try to find the problematic part of the AST (it's not guaranteed to find it correctly though)
+                    if (auto difference = search_difference_in_asts(out_ast, ast2))
                     {
-                        /// Method formatImpl is not supported by MySQLParser::ASTCreateQuery. That code would fail under the debug build.
-                        if (e.code() != ErrorCodes::NOT_IMPLEMENTED)
-                            throw;
+                        auto [lhs, rhs, _] = difference.value();
+
+                        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                                        "Inconsistent AST formatting between '{}' and '{}' in the query:\n{}\n"
+                                        "Formatted as:\n{}\nParsed and formatted back as:\n{}\n"
+                                        "Difference formatted as:\n{}\n{}\nDifference parsed and formatted back as:\n{}\n{}",
+                                        lhs->getID(), rhs->getID(),
+                                        original_query,
+                                        formatted1, formatted2,
+                                        format_ast(lhs), lhs->dumpTree(),
+                                        format_ast(rhs), rhs->dumpTree());
                     }
-        #endif
-            }
+                    else
+                    {
+                        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                                        "Inconsistent AST formatting in the query:\n{}\nFormatted as:\n{}\nWas parsed and formatted back as:\n{}",
+                                        original_query, formatted1, formatted2);
 
-            const char * query_end = new_end;
+                    }
 
-            if (out_ast)
-            {
-                if (const auto * insert_query = out_ast->as<ASTInsertQuery>(); insert_query && insert_query->data)
-                    query_end = insert_query->data;
+                }
             }
-
-            /// Replace ASTQueryParameter with ASTLiteral for prepared statements.
-            /// Even if we don't have parameters in query_context, check that AST doesn't have unknown parameters.
-            /// The visitor handles parameterized views internally: it substitutes parameters in
-            /// DDL parts (database, table, columns, storage, targets) while preserving placeholders
-            /// in the SELECT body, which form the view's parameterizable interface.
-            bool probably_has_params = find_first_symbols<'{'>(new_begin, new_end) != new_end;
-            if (out_ast && probably_has_params)
+            catch (const Exception & e)
             {
-                ReplaceQueryParameterVisitor visitor(context->getQueryParameters());
-                visitor.visit(out_ast);
-                if (visitor.getNumberOfReplacedParameters())
-                    query = out_ast->formatWithSecretsOneLine();
-                else
-                    query.assign(new_begin, query_end);
+                /// Method formatImpl is not supported by MySQLParser::ASTCreateQuery. That code would fail under the debug build.
+                if (e.code() != ErrorCodes::NOT_IMPLEMENTED)
+                    throw;
             }
-            else
-            {
-                /// Copy query into string. It will be written to log and presented in processlist. If an INSERT query, string will not include data to insertion.
-                query.assign(new_begin, query_end);
-            }
-
-            /// Wipe any sensitive information (e.g. passwords) from the query.
-            /// MUST go before any modification (except for prepared statements,
-            /// since it substitute parameters and without them query does not contain
-            /// parameters), to keep query as-is in query_log and server log.
-            if (out_ast && out_ast->hasSecretParts())
-            {
-                /// IAST::formatForLogging() wipes secret parts in AST and then calls wipeSensitiveDataAndCutToLength().
-                query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
-            }
-            else
-            {
-                query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
-            }
-
-            normalized_query_hash = normalizedQueryHash(query_for_logging, false);
+#endif
         }
-        catch (...)
+
+        const char * query_end = end;
+
+        if (out_ast)
         {
-            /// Anyway log the query.
-            if (query.empty())
-                query.assign(new_begin, std::min(static_cast<size_t>(new_end - new_begin), max_query_size));
-
-            query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
-            logQuery(query_for_logging, context, internal, stage);
-
-            normalized_query_hash = normalizedQueryHash(query_for_logging, false);
-            logExceptionBeforeStart(query_for_logging, normalized_query_hash, context, out_ast, query_span, start_watch.elapsedMilliseconds(), internal, log_as_internal);
-            throw;
+            if (const auto * insert_query = out_ast->as<ASTInsertQuery>(); insert_query && insert_query->data)
+                query_end = insert_query->data;
         }
+
+        /// Replace ASTQueryParameter with ASTLiteral for prepared statements.
+        /// Even if we don't have parameters in query_context, check that AST doesn't have unknown parameters.
+        /// The visitor handles parameterized views internally: it substitutes parameters in
+        /// DDL parts (database, table, columns, storage, targets) while preserving placeholders
+        /// in the SELECT body, which form the view's parameterizable interface.
+        bool probably_has_params = find_first_symbols<'{'>(begin, end) != end;
+        if (out_ast && probably_has_params)
+        {
+            ReplaceQueryParameterVisitor visitor(context->getQueryParameters());
+            visitor.visit(out_ast);
+            if (visitor.getNumberOfReplacedParameters())
+                query = out_ast->formatWithSecretsOneLine();
+            else
+                query.assign(begin, query_end);
+        }
+        else
+        {
+            /// Copy query into string. It will be written to log and presented in processlist. If an INSERT query, string will not include data to insertion.
+            query.assign(begin, query_end);
+        }
+
+        /// Wipe any sensitive information (e.g. passwords) from the query.
+        /// MUST go before any modification (except for prepared statements,
+        /// since it substitute parameters and without them query does not contain
+        /// parameters), to keep query as-is in query_log and server log.
+        if (out_ast && out_ast->hasSecretParts())
+        {
+            /// IAST::formatForLogging() wipes secret parts in AST and then calls wipeSensitiveDataAndCutToLength().
+            query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
+        }
+        else
+        {
+            query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        }
+
+        normalized_query_hash = normalizedQueryHash(query_for_logging, false);
+        /// Make the hash available to the parts of execution that account `NORMALIZED_QUERY_HASH`
+        /// quotas but do not otherwise have it (e.g. the insert path).
+        context->setNormalizedQueryHash(normalized_query_hash);
     }
-    // LOG_ERROR(logger, "build ast:{}us", test_watch.elapsedMicroseconds());
-    // test_watch.restart();
-    /// Make the normalized query hash available to interpreters created below. In particular,
-    /// ordinary INSERT queries use it for the written_bytes quota pre-check and CountingTransform.
-    context->setNormalizedQueryHash(normalized_query_hash);
+    catch (...)
+    {
+        /// Anyway log the query.
+        if (query.empty())
+            query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
+
+        query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        logQuery(query_for_logging, context, internal, stage);
+
+        normalized_query_hash = normalizedQueryHash(query_for_logging, false);
+        logExceptionBeforeStart(query_for_logging, normalized_query_hash, context, out_ast, query_span, start_watch.elapsedMilliseconds(), internal, log_as_internal);
+        throw;
+    }
+    note_stage("build ast");
 
     /// Avoid early destruction of process_list_entry if it was not saved to `res` yet (in case of exception)
     ProcessList::EntryPtr process_list_entry;
     QueryMetadataCachePtr query_metadata_cache;
-
-    QueryResultCachePtr query_result_cache = context->getQueryResultCache();
-    VectorQueryPlanCachePtr vector_query_plan_cache = context->getVectorQueryPlanCache();
     BlockIO res;
-    std::shared_ptr<VectorQueryPlanCache::Writer> vector_query_plan_cache_writer;
-
     String query_database;
     String query_table;
     bool background_query_dispatched = false;
@@ -3998,6 +3228,17 @@ static BlockIO executeQueryImpl(
         }
 
         logQuery(query_for_logging, context, internal, stage);
+
+        /// Write-time invalidation for the vector query plan cache. It runs for every query and
+        /// handles INSERT/DELETE/UPDATE/ALTER/DROP/RENAME/TRUNCATE: a cached plan keeps its source
+        /// tables alive, so a dropped table must be evicted before `DROP ... SYNC` starts waiting
+        /// for it to be finally destroyed.
+        if (!internal && settings[Setting::vector_query_plan_cache])
+        {
+            if (auto vector_plan_cache = context->getVectorQueryPlanCache())
+                vector_plan_cache->invalidateByQuery(out_ast, context);
+            // note_stage("invalidateByQuery");
+        }
 
         if (out_ast)
         {
@@ -4142,52 +3383,48 @@ static BlockIO executeQueryImpl(
 
             normalizeAnalyzerSettings(out_ast);
 
-            if (!ast_already_processed)
+            if (settings[Setting::enforce_strict_identifier_format])
             {
-                if (settings[Setting::enforce_strict_identifier_format])
-                {
-                    WriteBufferFromOwnString buf;
-                    IAST::FormatSettings enforce_strict_identifier_format_settings(true);
-                    enforce_strict_identifier_format_settings.enforce_strict_identifier_format = true;
-                    out_ast->format(buf, enforce_strict_identifier_format_settings);
-                }
-
-                if (auto * insert_query = out_ast->as<ASTInsertQuery>())
-                    insert_query->tail = std::move(istr);
-
-
-                if (const auto * query_with_table_output = dynamic_cast<const ASTQueryWithTableAndOutput *>(out_ast.get()))
-                {
-                    query_database = query_with_table_output->getDatabase();
-                    query_table = query_with_table_output->getTable();
-                }
-                
-                /// Freeze the meaning of division before the AST can enter table metadata, a mutation
-                /// entry, a SQL UDF, or a distributed query. Replayed ASTs already carry that decision.
-                if (!internal && !flags.distributed_backup_restore && !context->isDDLOrOnClusterInternal()
-                    && client_info.query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
-                    normalizeDivision(*out_ast, context);
-
-                /// Propagate WITH statement to children ASTSelect.
-                if (settings[Setting::enable_global_with_statement])
-                {
-                    ApplyWithGlobalVisitor::visit(out_ast, settings[Setting::max_expanded_ast_elements]);
-                }
-
-                {
-                    SelectIntersectExceptQueryVisitor::Data data{settings[Setting::intersect_default_mode], settings[Setting::except_default_mode]};
-                    SelectIntersectExceptQueryVisitor{data}.visit(out_ast);
-                }
-
-                {
-                    /// Normalize SelectWithUnionQuery
-                    NormalizeSelectWithUnionQueryVisitor::Data data{settings[Setting::union_default_mode]};
-                    NormalizeSelectWithUnionQueryVisitor{data}.visit(out_ast);
-                }
-
-                /// Check the limits.
-                checkASTSizeLimits(*out_ast, settings);
+                WriteBufferFromOwnString buf;
+                IAST::FormatSettings enforce_strict_identifier_format_settings(true);
+                enforce_strict_identifier_format_settings.enforce_strict_identifier_format = true;
+                out_ast->format(buf, enforce_strict_identifier_format_settings);
             }
+
+            if (auto * insert_query = out_ast->as<ASTInsertQuery>())
+                insert_query->tail = std::move(istr);
+
+            if (const auto * query_with_table_output = dynamic_cast<const ASTQueryWithTableAndOutput *>(out_ast.get()))
+            {
+                query_database = query_with_table_output->getDatabase();
+                query_table = query_with_table_output->getTable();
+            }
+
+            /// Freeze the meaning of division before the AST can enter table metadata, a mutation
+            /// entry, a SQL UDF, or a distributed query. Replayed ASTs already carry that decision.
+            if (!internal && !flags.distributed_backup_restore && !context->isDDLOrOnClusterInternal()
+                && client_info.query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
+                normalizeDivision(*out_ast, context);
+
+            /// Propagate WITH statement to children ASTSelect.
+            if (settings[Setting::enable_global_with_statement])
+            {
+                ApplyWithGlobalVisitor::visit(out_ast, settings[Setting::max_expanded_ast_elements]);
+            }
+
+            {
+                SelectIntersectExceptQueryVisitor::Data data{settings[Setting::intersect_default_mode], settings[Setting::except_default_mode]};
+                SelectIntersectExceptQueryVisitor{data}.visit(out_ast);
+            }
+
+            {
+                /// Normalize SelectWithUnionQuery
+                NormalizeSelectWithUnionQueryVisitor::Data data{settings[Setting::union_default_mode]};
+                NormalizeSelectWithUnionQueryVisitor{data}.visit(out_ast);
+            }
+
+            /// Check the limits.
+            checkASTSizeLimits(*out_ast, settings);
         }
 
         /// Put query to process list. But don't put SHOW PROCESSLIST query itself.
@@ -4228,11 +3465,6 @@ static BlockIO executeQueryImpl(
                     async_insert_enabled |= insert_table->areAsynchronousInsertsEnabled();
             }
         }
-        vector_only_cache_query_plan = settings[Setting::vector_only_cache_query_plan];
-        enable_vector_query_plan_cache = settings[Setting::vector_query_plan_cache];
-        // Clear the query plan cache for the target table when processing DROP, ALTER, INSERT, DELETE, UPDATE statements.
-        if (enable_vector_query_plan_cache && vector_query_plan_cache && !is_select)
-            vector_query_plan_cache->invalidateByQuery(out_ast, context);
         if (insert_query && insert_query->select)
         {
             /// Prepare Input storage before executing interpreter if we already got a buffer with data.
@@ -4279,6 +3511,7 @@ static BlockIO executeQueryImpl(
 
         bool async_insert = false;
         auto * queue = context->tryGetAsynchronousInsertQueue();
+        auto logger = getLogger("executeQuery");
 
         if (insert_query && async_insert_enabled)
         {
@@ -4373,80 +3606,137 @@ static BlockIO executeQueryImpl(
             if (http_continue_callback && !internal)
                 http_continue_callback();
         }
-        QueryResultCacheOnDiskPtr query_result_cache_on_disk;
-        if (!can_use_query_result_cache)
-        {
-            can_use_query_result_cache = query_result_cache != nullptr && settings[Setting::use_query_cache] && !internal
-                && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY
-                && (out_ast->as<ASTSelectQuery>() || out_ast->as<ASTSelectWithUnionQuery>());
-            context->setCanUseQueryResultCache(can_use_query_result_cache);
 
-            /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
-            
-            if (can_use_query_result_cache)
-                query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
-            /// Bug 67476: If the query runs with a non-THROW overflow mode and hits a limit, the query result cache will store a truncated
-            /// result (if enabled). This is incorrect. Unfortunately it is hard to detect from the perspective of the query result cache that
-            /// the query result is truncated. Therefore throw an exception, to notify the user to disable either the query result cache or use
-            /// another overflow mode. This is only needed if some backend can actually store the result (e.g. not in `clickhouse-local` with
-            /// `enable_writes_to_query_cache_on_disk = 0`, where the in-memory cache is disabled).
-            if (settings[Setting::use_query_cache] && hasQueryResultCacheWriteBackend(context, query_result_cache_on_disk) && (settings[Setting::read_overflow_mode] != OverflowMode::THROW
-                || settings[Setting::read_overflow_mode_leaf] != OverflowMode::THROW
-                || settings[Setting::group_by_overflow_mode] != OverflowMode::THROW
-                || settings[Setting::sort_overflow_mode] != OverflowMode::THROW
-                || settings[Setting::result_overflow_mode] != OverflowMode::THROW
-                || settings[Setting::timeout_overflow_mode] != OverflowMode::THROW
-                || settings[Setting::set_overflow_mode] != OverflowMode::THROW
-                || settings[Setting::join_overflow_mode] != OverflowMode::THROW
-                || settings[Setting::transfer_overflow_mode] != OverflowMode::THROW
-                || settings[Setting::distinct_overflow_mode] != OverflowMode::THROW))
-                throw Exception(ErrorCodes::QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE, "use_query_cache and overflow_mode != 'throw' cannot be used together");
-
-            /// If the query runs with "use_query_cache = 1", we first probe if the query result cache already contains the query result (if
-            /// yes: return result from cache). If doesn't, we execute the query normally and write the result into the query result cache. Both
-            /// steps use a hash of the AST, the current database and the settings as cache key. Unfortunately, the settings are in some places
-            /// internally modified between steps 1 and 2 (= during query execution) - this is silly but hard to forbid. As a result, the hashes
-            /// no longer match and the cache is rendered ineffective. Therefore make a copy of the settings and use it for steps 1 and 2.
-            if (can_use_query_result_cache)
-                settings_copy = settings;
-        }
-        /// Ensure the on-disk cache object is initialized even when `can_use_query_result_cache` was already set by the cache-probe fast path.
-        if (can_use_query_result_cache && !query_result_cache_on_disk)
-            query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(*settings_copy);
+        QueryResultCachePtr query_result_cache = context->getQueryResultCache();
+        const bool can_use_query_result_cache = query_result_cache != nullptr && settings[Setting::use_query_cache] && !internal
+            && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY
+            && (out_ast->as<ASTSelectQuery>() || out_ast->as<ASTSelectWithUnionQuery>());
         context->setCanUseQueryResultCache(can_use_query_result_cache);
+        QueryResultCacheUsage query_result_cache_usage = QueryResultCacheUsage::None;
+
+        /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
+        QueryResultCacheOnDiskPtr query_result_cache_on_disk;
+        if (can_use_query_result_cache)
+            query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
+
+        /// Bug 67476: If the query runs with a non-THROW overflow mode and hits a limit, the query result cache will store a truncated
+        /// result (if enabled). This is incorrect. Unfortunately it is hard to detect from the perspective of the query result cache that
+        /// the query result is truncated. Therefore throw an exception, to notify the user to disable either the query result cache or use
+        /// another overflow mode. This is only needed if some backend can actually store the result (e.g. not in `clickhouse-local` with
+        /// `enable_writes_to_query_cache_on_disk = 0`, where the in-memory cache is disabled).
+        if (settings[Setting::use_query_cache] && hasQueryResultCacheWriteBackend(context, query_result_cache_on_disk) && (settings[Setting::read_overflow_mode] != OverflowMode::THROW
+            || settings[Setting::read_overflow_mode_leaf] != OverflowMode::THROW
+            || settings[Setting::group_by_overflow_mode] != OverflowMode::THROW
+            || settings[Setting::sort_overflow_mode] != OverflowMode::THROW
+            || settings[Setting::result_overflow_mode] != OverflowMode::THROW
+            || settings[Setting::timeout_overflow_mode] != OverflowMode::THROW
+            || settings[Setting::set_overflow_mode] != OverflowMode::THROW
+            || settings[Setting::join_overflow_mode] != OverflowMode::THROW
+            || settings[Setting::transfer_overflow_mode] != OverflowMode::THROW
+            || settings[Setting::distinct_overflow_mode] != OverflowMode::THROW))
+            throw Exception(ErrorCodes::QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE, "use_query_cache and overflow_mode != 'throw' cannot be used together");
+
+        /// If the query runs with "use_query_cache = 1", we first probe if the query result cache already contains the query result (if
+        /// yes: return result from cache). If doesn't, we execute the query normally and write the result into the query result cache. Both
+        /// steps use a hash of the AST, the current database and the settings as cache key. Unfortunately, the settings are in some places
+        /// internally modified between steps 1 and 2 (= during query execution) - this is silly but hard to forbid. As a result, the hashes
+        /// no longer match and the cache is rendered ineffective. Therefore make a copy of the settings and use it for steps 1 and 2.
+        std::optional<Settings> settings_copy;
+        if (can_use_query_result_cache)
+            settings_copy = settings;
+
+        /// The vector query plan cache entry built by this query, published from the finish
+        /// callback once the pipeline has completed successfully.
+        std::shared_ptr<VectorQueryPlanCache::Writer> query_plan_cache_writer;
+
         if (!async_insert)
         {
+            /// If it is a non-internal SELECT, and passive (read) use of the query result cache is enabled, and the cache knows the query,
+            /// then set a pipeline with a source populated by the query result cache.
             bool query_result_cache_miss_pending = false;
             bool query_result_cache_miss_probed_on_disk = false;
-            if (!query_result_cache_entry_exists)
+            auto get_result_from_query_result_cache = [&]()
             {
-                auto query_result_cache_probe_result = getResultFromQueryResultCache(
-                    query_result_cache,
-                    out_ast,
-                    context,
-                    settings_copy,
-                    can_use_query_result_cache,
-                    query_result_cache_usage,
-                    res,
-                    logger,
-                    result_details, query_result_cache_on_disk,
-                    normalized_query_hash,
-                    flags);
-                query_result_cache_entry_exists = query_result_cache_probe_result.hit;
-                query_result_cache_miss_pending = query_result_cache_probe_result.miss_pending;
-                query_result_cache_miss_probed_on_disk = query_result_cache_probe_result.miss_probed_on_disk;
-                quota_ignored = query_result_cache_probe_result.quota_ignored;
-                query_result_cache_hit_quota = std::move(query_result_cache_probe_result.hit_quota);
-            }
+                if (out_ast && can_use_query_result_cache)
+                {
+                    const bool read_from_memory_cache = settings[Setting::enable_reads_from_query_cache];
+                    const bool read_from_on_disk_cache = query_result_cache_on_disk && query_result_cache_on_disk->readsEnabled();
+                    if (!read_from_memory_cache && !read_from_on_disk_cache)
+                        return false;
+
+                    QueryResultCache::Key key(out_ast, context->getCurrentDatabase(), *settings_copy, context->getCurrentQueryId(), context->getUserID(), context->getCurrentRoles(), /* is_subquery = */ false);
+
+                    /// The probes do not record the cache profile events yet (`hasCacheEntryForKey(false)`): a query rejected by an
+                    /// exhausted quota over profile events must not consume another `QueryCacheHits` / `QueryCacheMisses` /
+                    /// `QueryCacheOnDisk*`. A hit is recorded below after the quota check, a miss after the quota check of the
+                    /// query that is executed instead (see `query_result_cache_miss_pending`).
+                    std::optional<QueryResultCacheReader> reader;
+                    bool probed_on_disk = false;
+                    if (read_from_memory_cache)
+                    {
+                        reader.emplace(query_result_cache->createReader(key));
+                        if (!reader->hasCacheEntryForKey(/* update_profile_events = */ false))
+                            reader.reset();
+                    }
+                    /// If reads are enabled for both the in-memory and the on-disk cache, the (slower) on-disk cache is consulted
+                    /// only on a miss in memory.
+                    if (!reader && read_from_on_disk_cache)
+                    {
+                        probed_on_disk = true;
+                        reader.emplace(query_result_cache_on_disk->createReader(key));
+                        if (!reader->hasCacheEntryForKey(/* update_profile_events = */ false))
+                            reader.reset();
+                    }
+
+                    if (!reader)
+                    {
+                        query_result_cache_miss_pending = true;
+                        query_result_cache_miss_probed_on_disk = probed_on_disk;
+                    }
+                    else
+                    {
+                        /// A query exempt from quotas stays exempt when it is served from the cache (see
+                        /// `QueryResultCache::Key::ignore_quota`).
+                        quota_ignored = reader->entryIgnoresQuota();
+                        if (!quota_ignored)
+                            query_result_cache_hit_quota = context->getQuota();
+                        if (query_result_cache_hit_quota)
+                            query_result_cache_hit_quota->checkExceededProfileEvents(normalized_query_hash);
+
+                        /// Records `QueryCacheOnDiskHits` (for a hit on disk), `QueryCacheAgeSeconds`, and what reading the entry amounts
+                        /// to (`QueryCacheReadRows`, `QueryCacheReadBytes`, `QueryCacheOnDiskReadBytes`).
+                        (void)reader->hasCacheEntryForKey();
+                        QueryResultCacheReader::recordProbeResult(true);
+
+                        result_details.query_cache_entry_created_at = reader->entryCreatedAt();
+                        result_details.query_cache_entry_expires_at = reader->entryExpiresAt();
+                        /// The origins are stored with the cached result: analyzing the query again here would evaluate its scalar
+                        /// subqueries against the current data. Read them before `getSource` moves the source out of the reader.
+                        if (flags.collect_result_column_origins)
+                            result_details.result_column_origins = reader->entryResultColumnOrigins();
+
+                        QueryPipeline pipeline;
+                        pipeline.readFromQueryResultCache(reader->getSource(), reader->getSourceTotals(), reader->getSourceExtremes());
+                        res.pipeline = std::move(pipeline);
+                        query_result_cache_usage = QueryResultCacheUsage::Read;
+
+                        /// A cache hit builds no plan and runs no pipeline, so there is nothing to
+                        /// capture.
+                        QueryPlanLogCapture::declineCapture(
+                            context, "the result came from the query result cache, so no plan was executed");
+
+                        return true;
+                    }
+                }
+                return false;
+            };
 
             /// Where the result columns come from. Collected for `QueryFlags::collect_result_column_origins` and to be stored with
             /// the result in the query result cache.
             ResultColumnOrigins result_column_origins;
 
-            if (!query_result_cache_entry_exists)
+            if (!get_result_from_query_result_cache())
             {
-                // LOG_ERROR(logger, "check query_plan:{}us", test_watch.elapsedMicroseconds());
-                // test_watch.restart();
                 /// We need to start the (implicit) transaction before getting the interpreter as this will get links to the latest snapshots
                 if (!context->getCurrentTransaction() && settings[Setting::implicit_transaction] && !(out_ast && out_ast->as<ASTTransactionControl>()))
                 {
@@ -4464,210 +3754,473 @@ static BlockIO executeQueryImpl(
                     }
                 }
 
+                /// ---- Vector query plan cache: two levels ----
+                /// Level 1 (plan): a cloned pre-optimization QueryPlan. A hit rebinds the literals
+                ///   onto a clone and builds the pipeline directly, skipping analysis + planning.
+                /// Level 2 (tree): a cloned analyzed QueryTree, used when the plan cannot be reused
+                ///   (shape mismatch / failed rebind). A hit skips parsing and most analysis passes
+                ///   but still re-plans against the current table snapshot.
+                /// A miss falls through to the normal path and (re)writes whichever levels are
+                /// enabled. `vector_only_cache_query_plan` selects the analyzed-tree-only mode.
+                const bool query_plan_cache_only_vector = settings[Setting::vector_query_plan_cache_only_vector];
+                const bool only_cache_query_tree = settings[Setting::vector_only_cache_query_plan];
+
+                /// Whether this query executed from a restored plan.
+                bool plan_restored = false;
+                bool used_query_plan_cache = false;
+                VectorQueryParameters shared_parameterizer;
+                VectorQueryParameters::NormalizedQueryResult shared_normalized;
+                VectorQueryPlanCachePtr vector_query_plan_cache;
+                std::optional<VectorQueryPlanCache::Key> query_plan_cache_key;
+
+                /// Eligible only for plain, non-internal SELECTs whose sources are real tables: a
+                /// reused plan/tree must be reproducible on every run. The check reads the AST
+                /// text only - resolving every table through DatabaseCatalog would cost more than
+                /// the whole hit path; the resolved names are collected lazily on a write.
+                const auto table_analysis = VectorQueryPlanCache::analyzeQueryTables(out_ast, context->getCurrentDatabase());
+                const bool ast_has_table_source = table_analysis.has_table_source;
+                const bool ast_touches_system_table = table_analysis.has_system_table;
+                // note_stage("pass system");
+
+                /// Resolved canonical table names, needed only when an entry is written.
+                std::optional<std::vector<String>> resolved_table_names;
+                auto get_resolved_table_names = [&]() -> const std::vector<String> &
+                {
+                    if (!resolved_table_names)
+                        resolved_table_names = VectorQueryPlanCache::collectTableNames(out_ast, context);
+                    return *resolved_table_names;
+                };
+
+                const bool query_plan_cache_mode =
+                    settings[Setting::vector_query_plan_cache]
+                    && !internal
+                    && out_ast
+                    && (out_ast->as<ASTSelectQuery>() || out_ast->as<ASTSelectWithUnionQuery>())
+                    && !VectorQueryPlanCache::containsSubquery(out_ast)
+                    && !VectorQueryPlanCache::containsJoin(out_ast)
+                    && ast_has_table_source
+                    && !ast_touches_system_table;
+
+                enum class RestoreResult { Miss, TreeRestored, PlanRestored };
+
+                /// The plan and the tree of one query live in the same entry; snapshot it once.
+                std::optional<VectorQueryPlanCache::Reader> shared_reader;
+                auto get_cache_reader = [&]() -> VectorQueryPlanCache::Reader &
+                {
+                    if (!shared_reader)
+                    {
+                        shared_reader.emplace(vector_query_plan_cache->createReader(*query_plan_cache_key));
+                        // note_stage("createReader");
+                    }
+                    return *shared_reader;
+                };
+
+                /// Attempt to satisfy the query from the cache: plan level first (unless
+                /// disabled), then the analyzed-tree fallback. ANY hit avoids InterpreterFactory::get().
+                auto restore_from_query_plan_cache = [&](bool try_plan, bool try_tree) -> RestoreResult
+                {
+                    /// Materialize the reference-vector literals (String -> Array) only once and
+                    /// share them between plan restore and the tree fallback.
+                    std::optional<std::vector<Field>> shared_converted_params;
+                    bool shared_converted_ready = false;
+                    auto get_converted_params = [&]() -> std::vector<Field> *
+                    {
+                        if (!shared_converted_ready)
+                        {
+                            shared_converted_params = VectorQueryParameters::buildConvertedParams(
+                                shared_normalized.parsed_params, shared_normalized.ast_literal_position_list);
+                            shared_converted_ready = true;
+                            // note_stage("buildConvertedParams");
+                        }
+                        return shared_converted_params ? &*shared_converted_params : nullptr;
+                    };
+
+                    /// Level 1: reuse the cached QueryPlan when enabled and the normalized key is
+                    /// usable. Clone it, rebind the literals, then build the pipeline right here.
+                    if (try_plan && !shared_normalized.normalized_sql.empty() && !shared_normalized.ast_literal_position_list.empty())
+                    {
+                        VectorQueryPlanCache::Reader & reader = get_cache_reader();
+                        /// Account for the outcome here instead of on lookup: an entry whose source
+                        /// tables changed is not a hit - the query is re-planned.
+                        if (!reader.hasCacheEntryForKey(/* update_profile_events = */ false))
+                        {
+                            ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheMisses);
+                        }
+                        else
+                        {
+                            const bool data_version_valid = reader.isDataVersionValid(settings, context);
+                            // note_stage("isDataVersionValid");
+                            if (!data_version_valid)
+                                ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheMisses);
+                            else
+                                ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheHits);
+
+                            QueryPlanPtr restored_plan = data_version_valid ? reader.getPlan() : nullptr;
+                            const auto & plan_bindings = reader.getPlanConstantBindings();
+                            if (restored_plan && !plan_bindings.empty())
+                            {
+                                if (shared_parameterizer.replaceConstantsInQueryPlan(
+                                        *restored_plan, shared_normalized, plan_bindings, get_converted_params()))
+                                {
+                                    note_stage("reuse query plan");
+                                    QueryPlanOptimizationSettings optimization_settings(context);
+                                    BuildQueryPipelineSettings build_pipeline_settings(context);
+                                    restored_plan->setConcurrencyControl(settings[Setting::use_concurrency_control]);
+                                    auto restored_pipeline = restored_plan->buildQueryPipeline(
+                                        optimization_settings, build_pipeline_settings, /*do_optimize=*/true);
+                                    res.pipeline = QueryPipelineBuilder::getPipeline(std::move(*restored_pipeline));
+                                    note_stage("execute");
+                                    return RestoreResult::PlanRestored;
+                                }
+                                ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheReplaceFailures);
+                            }
+                        }
+                    }
+
+                    /// Level 2: reuse the cached analyzed QueryTree. Clone the template, rebind the
+                    /// constants, refresh each referenced table to the current storage snapshot.
+                    if (!try_tree)
+                        return RestoreResult::Miss;
+                    VectorQueryPlanCache::Reader & reader = get_cache_reader();
+                    if (!reader.hasTreeCacheEntryForKey())
+                    {
+                        ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheMisses);
+                    }
+                    else
+                    {
+                        QueryTreeNodePtr restored_tree;
+                        const auto restore_status = VectorQueryParameters::restoreTree(
+                            reader.getTree(),
+                            reader.getConstantSlots(),
+                            reader.getTreeTablePaths(),
+                            reader.getTreeColumnReferences(),
+                            shared_normalized.parsed_params,
+                            shared_normalized.ast_literal_position_list.empty() ? nullptr : get_converted_params(),
+                            context,
+                            restored_tree);
+                        // note_stage("restoreTree");
+                        if (restore_status == VectorQueryParameters::TreeRestoreStatus::StorageRefreshFailed)
+                            ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheRefreshFailures);
+                        const bool restored_ok = restore_status == VectorQueryParameters::TreeRestoreStatus::Ok;
+                        if (restored_ok)
+                        {
+                            interpreter = std::make_unique<InterpreterSelectQueryAnalyzer>(
+                                restored_tree, context, SelectQueryOptions(stage).setInternal(internal));
+                            // note_stage("init interpreter");
+                            ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheHits);
+                            if (try_plan)
+                                ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheTreeFallbacks);
+                            note_stage("reuse query tree");
+                            return RestoreResult::TreeRestored;
+                        }
+                        ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheRestoreFailures);
+                        vector_query_plan_cache->remove(*query_plan_cache_key);
+                    }
+                    return RestoreResult::Miss;
+                };
+
+                /// Write the analyzed QueryTree for the fallback level. All heavy preparation
+                /// (clone, storage detach, table-name scrape, constant-slot binding) is done here;
+                /// the cache Writer only stores the result.
+                auto write_tree_to_query_plan_cache = [&](IInterpreter * interp)
+                {
+                    auto * analyzer = dynamic_cast<InterpreterSelectQueryAnalyzer *>(interp);
+                    if (!analyzer)
+                        return;
+                    QueryTreeNodePtr final_tree = analyzer->getQueryTree();
+                    if (!final_tree)
+                        return;
+                    QueryTreeNodePtr clone = final_tree->clone();
+                    std::vector<VectorQueryParameters::ConstantSlot> slots;
+                    if (!VectorQueryParameters::collectConstantSlots(clone, shared_normalized.ast_literal_position_list, slots) || slots.empty())
+                    {
+                        ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheBindFailures);
+                        return;
+                    }
+
+                    /// Record everything a hit needs to restore without walking the tree:
+                    /// constant-slot paths, table-node paths (storage detached here) and the
+                    /// column nodes that reference those tables.
+                    std::vector<std::vector<UInt32>> table_paths;
+                    std::vector<VectorQueryPlanCache::TreeColumnReference> column_references;
+                    VectorQueryParameters::collectTreeRestoreMetadata(clone, slots, table_paths, column_references);
+
+                    auto query_tree_write = vector_query_plan_cache->createWriter(
+                        *query_plan_cache_key,
+                        std::chrono::milliseconds(settings[Setting::vector_query_plan_cache_min_query_duration].totalMilliseconds()),
+                        static_cast<size_t>(settings[Setting::vector_query_plan_cache_max_size_in_bytes]),
+                        static_cast<size_t>(settings[Setting::vector_query_plan_cache_max_entries]),
+                        settings[Setting::vector_query_plan_cache_data_version_check]);
+                    query_tree_write.setTree(std::move(clone));
+                    query_tree_write.setConstantSlots(std::move(slots));
+                    query_tree_write.setTreeTablePaths(std::move(table_paths));
+                    query_tree_write.setTreeColumnReferences(std::move(column_references));
+                    query_tree_write.setTableNames(get_resolved_table_names());
+                    query_plan_cache_writer = std::make_shared<VectorQueryPlanCache::Writer>(query_tree_write);
+                    ProfileEvents::increment(ProfileEvents::VectorQueryTreeCacheWrites);
+                };
+
+                /// Write the pre-optimization QueryPlan and the map that rebinds its constants on
+                /// restore. Only used when the plan level is enabled.
+                auto write_plan_to_query_plan_cache = [&](QueryPlan & plan)
+                {
+                    /// A tree-level hit skips the tree-write branch below, so the plan-side
+                    /// match metadata may not have been collected yet.
+                    if (!shared_normalized.plan_metadata_ready)
+                        VectorQueryParameters::collectPlanMatchInfo(out_ast, shared_normalized, query_plan_cache_only_vector);
+                    std::optional<QueryPlan> pre_opt_copy;
+                    try { pre_opt_copy.emplace(plan.clone()); }
+                    catch (...)
+                    {
+                        ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheCloneFailures);
+                        return;
+                    }
+                    auto bindings = shared_parameterizer.CollectQueryPlanConstants(*pre_opt_copy, shared_normalized, query_plan_cache_only_vector);
+                    if (bindings.empty())
+                    {
+                        ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheCollectFailures);
+                        return;
+                    }
+                    if (!query_plan_cache_writer)
+                        query_plan_cache_writer = std::make_shared<VectorQueryPlanCache::Writer>(vector_query_plan_cache->createWriter(
+                            *query_plan_cache_key,
+                            std::chrono::milliseconds(settings[Setting::vector_query_plan_cache_min_query_duration].totalMilliseconds()),
+                            static_cast<size_t>(settings[Setting::vector_query_plan_cache_max_size_in_bytes]),
+                            static_cast<size_t>(settings[Setting::vector_query_plan_cache_max_entries]),
+                            settings[Setting::vector_query_plan_cache_data_version_check]));
+                    if (!query_plan_cache_writer->setPlan(*pre_opt_copy))
+                        return;
+                    query_plan_cache_writer->setAstLiteralPositions(shared_normalized.ast_literal_position_list);
+                    query_plan_cache_writer->setPlanConstantBindings(std::move(bindings));
+                    query_plan_cache_writer->setTableNames(get_resolved_table_names());
+                    ProfileEvents::increment(ProfileEvents::VectorQueryPlanCacheWrites);
+                };
+
+                /// Normalize the query exactly once to obtain the cache key plus the literal
+                /// positions shared by restore and write. Probe BEFORE creating an interpreter,
+                /// so a hit skips InterpreterFactory::get().
+                note_stage("before build query tree");
+                if (query_plan_cache_mode)
+                {
+                    shared_normalized = shared_parameterizer.normalizedAST(out_ast, query_plan_cache_only_vector);
+                    // note_stage("normalizedAST");
+                    if (!shared_normalized.ast_literal_position_list.empty())
+                    {
+                        vector_query_plan_cache = context->getVectorQueryPlanCache();
+                        if (vector_query_plan_cache)
+                        {
+                            const auto expires_at = std::chrono::system_clock::now()
+                                + std::chrono::seconds(settings[Setting::vector_query_plan_cache_ttl].totalSeconds());
+                            query_plan_cache_key.emplace(
+                                shared_normalized.normalized_sql,
+                                context->getCurrentDatabase(),
+                                settings,
+                                Block{},
+                                context->getUserID(),
+                                context->getCurrentRoles(),
+                                false,
+                                expires_at,
+                                false);
+                            // note_stage("create key");
+                            auto restore_result = restore_from_query_plan_cache(/*try_plan=*/!only_cache_query_tree, /*try_tree=*/true);
+                            used_query_plan_cache = (restore_result == RestoreResult::TreeRestored);
+                            plan_restored = (restore_result == RestoreResult::PlanRestored);
+                        }
+                    }
+                }
+
                 if (settings[Setting::enable_shared_storage_snapshot_in_query])
                 {
                     query_metadata_cache = std::make_shared<QueryMetadataCache>();
                     context->setQueryMetadataCache(query_metadata_cache);
                 }
-                
+
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, internal))
                     context->enablePlanLogCapture();
-                
-                bool has_cached_plan = false;
-                if (vector_only_cache_query_plan && enable_vector_query_plan_cache)
+
+                if (out_ast && !interpreter && !plan_restored)
                 {
-                    auto cache_result = tryRestoreFromQueryPlanCache(out_ast, context, settings, internal, vector_query_plan_cache, logger);
-                    is_select = cache_result.is_select;
-                    has_cached_plan = cache_result.cached_plan != nullptr;
-                    if (has_cached_plan)
+                    Stopwatch query_plan_cache_build_watch{CLOCK_MONOTONIC};
+                    interpreter = InterpreterFactory::instance().get(
+                        out_ast,
+                        context,
+                        SelectQueryOptions(stage)
+                            .setInternal(internal)
+                            .positionalArgumentsAlreadyResolved(!internal && is_secondary_query)
+                            .secondaryQueryRoot(!internal && is_secondary_query));
+                    const size_t build_us = query_plan_cache_build_watch.elapsedMicroseconds();
+                    note_stage("build query tree");
+                    /// Persist the analyzed QueryTree only for queries whose tree build was
+                    /// expensive enough and that didn't just hit the cache.
+                    if (vector_query_plan_cache && query_plan_cache_key && !used_query_plan_cache
+                        && build_us >= static_cast<size_t>(settings[Setting::vector_query_plan_cache_min_query_duration].totalMicroseconds()))
                     {
-                        // LOG_ERROR(logger, "reuse query plan:{}us", test_watch.elapsedMicroseconds());
-                        // test_watch.restart();
-                        auto optimization_settings = QueryPlanOptimizationSettings(context);
-                        auto build_pipeline_settings = BuildQueryPipelineSettings(context);
-                        auto query_cached_builder = cache_result.cached_plan->buildQueryPipeline(
-                            optimization_settings, build_pipeline_settings, /*do_optimize=*/!cache_result.cached_plan_optimized);
-                        res.pipeline = QueryPipelineBuilder::getPipeline(std::move(*query_cached_builder));
-                        res.pipeline.setNormalizedQueryHash(normalized_query_hash);
+                        VectorQueryParameters::collectPlanMatchInfo(out_ast, shared_normalized, query_plan_cache_only_vector);
+                        write_tree_to_query_plan_cache(interpreter.get());
+                        note_stage("write query tree");
+                    }
+                }
+
+                /// This assignment is done here instead of using the `context` that is available inside the Interpreters
+                /// to avoid situations where Interpreters are created inside the other interpreter and end up overwriting
+                /// the captured plan. For example: recursive CTEs
+                if (interpreter)
+                    interpreter->setPlanLogCapture(context->getPlanLogCapture());
+
+                const auto & query_settings = context->getSettingsRef();
+                if (interpreter && context->getCurrentTransaction() && query_settings[Setting::throw_on_unsupported_query_inside_transaction])
+                {
+                    if (!interpreter->supportsTransactions())
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Transactions are not supported for this type of query ({})", out_ast->getID());
+
+                    if (query_settings[Setting::apply_mutations_on_fly])
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Transactions are not supported with enabled setting 'apply_mutations_on_fly'");
+                }
+
+                // InterpreterSelectQueryAnalyzer does not build QueryPlan in the constructor.
+                // We need to force to build it here to check if we need to ignore quota.
+                if (auto * interpreter_with_analyzer = dynamic_cast<InterpreterSelectQueryAnalyzer *>(interpreter.get()))
+                {
+                    note_stage("before build query plan");
+                    QueryPlan & pre_opt_plan = interpreter_with_analyzer->getQueryPlan();
+                    note_stage("build query plan");
+                    /// Persist the pre-optimization QueryPlan unless only the tree is cached.
+                    if (!only_cache_query_tree && vector_query_plan_cache && query_plan_cache_key)
+                    {
+                        write_plan_to_query_plan_cache(pre_opt_plan);
+                        note_stage("write query plan");
+                    }
+
+                    result_column_origins = interpreter_with_analyzer->getResultColumnOrigins();
+                    if (flags.collect_result_column_origins)
+                        result_details.result_column_origins = result_column_origins;
+                }
+
+                if (interpreter && interpreter->ignoreQuota())
+                    quota_ignored = true;
+
+                if (!quota_ignored && !quota_checked)
+                {
+                    quota = context->getQuota();
+                    if (quota)
+                    {
+                        /// EXPLAIN ANALYZE executes the inner SELECT only when it is an executable
+                        /// analyze (inner SELECT, non-distributed), in which case it must be charged
+                        /// against the select-query quota just like a normal SELECT. Rejected forms such
+                        /// as EXPLAIN ANALYZE INSERT, EXPLAIN ANALYZE SYSTEM, or distributed EXPLAIN
+                        /// ANALYZE never run an inner SELECT and stay counted as generic queries only, so
+                        /// reuse the same predicate that gates execution instead of the AST kind alone.
+                        const auto * explain_interpreter = dynamic_cast<const InterpreterExplainQuery *>(interpreter.get());
+                        const bool is_executable_analyze = explain_interpreter && explain_interpreter->isExecutableAnalyze();
+                        const bool charge_as_select = query_plan
+                            || out_ast->as<ASTSelectQuery>()
+                            || out_ast->as<ASTSelectWithUnionQuery>()
+                            || is_executable_analyze;
+
+                        /// `usedForQuery` dispatches per quota: for `NORMALIZED_QUERY_HASH` keyed
+                        /// quotas it charges the per-hash intervals, otherwise the shared session
+                        /// intervals. So a single set of calls covers all key types.
+                        if (charge_as_select)
+                            quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_SELECTS, 1);
+                        else if (out_ast->as<ASTInsertQuery>())
+                            quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_INSERTS, 1);
+                        quota->usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
+                        quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
+                        quota->checkExceededProfileEvents(normalized_query_hash);
+
+                        /// Track per-normalized-query-hash quota limits (works for all key types).
+                        quota->usedPerNormalizedHash(normalized_query_hash);
+                    }
+                }
+
+                /// The miss of the query result cache is recorded only now, after the quota checks: a query rejected by an
+                /// exhausted quota over profile events does not consume another `QueryCacheMisses` / `QueryCacheOnDiskMisses`.
+                if (query_result_cache_miss_pending)
+                    QueryResultCacheReader::recordMiss(query_result_cache_miss_probed_on_disk);
+
+                /// Invoke HTTP 100-Continue callback after quota checks are completed
+                if (http_continue_callback && !internal)
+                    http_continue_callback();
+
+                if (interpreter)
+                {
+                    if (!interpreter->ignoreLimits())
                         limits = StreamLocalLimits::forQueryResult(settings);
-                        if (stage == QueryProcessingStage::Complete && res.pipeline.pulling())
-                        {
-                            quota = context->getQuota();
-                            res.pipeline.setLimitsAndQuota(limits, quota);
-                        }
-                        // LOG_ERROR(logger, "buildQueryPipeline:{}us", test_watch.elapsedMicroseconds());
-                        // test_watch.restart();
-                    }
-                }
-                if (!has_cached_plan)
-                {
-                    if (out_ast)
-                        interpreter = InterpreterFactory::instance().get(
-                            out_ast,
-                            context,
-                            SelectQueryOptions(stage)
-                                .setInternal(internal)
-                                .positionalArgumentsAlreadyResolved(!internal && is_secondary_query)
-                                .secondaryQueryRoot(!internal && is_secondary_query));
 
-                    const auto & query_settings = context->getSettingsRef();
-                    if (interpreter && context->getCurrentTransaction() && query_settings[Setting::throw_on_unsupported_query_inside_transaction])
+                    if (auto * create_interpreter = typeid_cast<InterpreterCreateQuery *>(interpreter.get()))
                     {
-                        if (!interpreter->supportsTransactions())
-                            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Transactions are not supported for this type of query ({})", out_ast->getID());
-
-                        if (query_settings[Setting::apply_mutations_on_fly])
-                            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Transactions are not supported with enabled setting 'apply_mutations_on_fly'");
+                        create_interpreter->setIsRestoreFromBackup(flags.distributed_backup_restore);
+                        /// `InterpreterCreateQuery` uses `internal` to mean "initiated by the server itself, so all
+                        /// the restrictions for user queries (access checks among them) can be skipped". A query
+                        /// written by the user is never that, even when it is executed as a nested `internal` query.
+                        create_interpreter->setInternal(internal && !flags.user_initiated);
                     }
 
-                    // InterpreterSelectQueryAnalyzer does not build QueryPlan in the constructor.
-                    // We need to force to build it here to check if we need to ignore quota.
-                    if (auto * interpreter_with_analyzer = dynamic_cast<InterpreterSelectQueryAnalyzer *>(interpreter.get()))
+                    std::unique_ptr<OpenTelemetry::SpanHolder> span;
+                    if (OpenTelemetry::CurrentContext().isTraceEnabled())
                     {
-                        interpreter_with_analyzer->getQueryPlan();
-
-                        result_column_origins = interpreter_with_analyzer->getResultColumnOrigins();
-                        if (flags.collect_result_column_origins)
-                            result_details.result_column_origins = result_column_origins;
+                        auto * raw_interpreter_ptr = interpreter.get();
+                        String class_name = raw_interpreter_ptr ? demangle(typeid(*raw_interpreter_ptr).name()) : "QueryPlan";
+                        span = std::make_unique<OpenTelemetry::SpanHolder>(class_name + "::execute()");
                     }
 
-                    if (interpreter && interpreter->ignoreQuota())
-                        quota_ignored = true;
-
-                    if (!quota_ignored && !quota_checked)
+                    note_stage("before execute");
+                    res = interpreter->execute();
+                    note_stage("execute");
+                    /// If it is a non-internal SELECT query, and active (write) use of the query cache is enabled, then add a processor on
+                    /// top of the pipeline which stores the result in the query cache.
+                    if (checkCanWriteQueryResultCache(out_ast, context, query_result_cache_on_disk))
                     {
-                        quota = context->getQuota();
-                        if (quota)
-                        {
-                            /// EXPLAIN ANALYZE executes the inner SELECT only when it is an executable
-                            /// analyze (inner SELECT, non-distributed), in which case it must be charged
-                            /// against the select-query quota just like a normal SELECT. Rejected forms such
-                            /// as EXPLAIN ANALYZE INSERT, EXPLAIN ANALYZE SYSTEM, or distributed EXPLAIN
-                            /// ANALYZE never run an inner SELECT and stay counted as generic queries only, so
-                            /// reuse the same predicate that gates execution instead of the AST kind alone.
-                            const auto * explain_interpreter = dynamic_cast<const InterpreterExplainQuery *>(interpreter.get());
-                            const bool is_executable_analyze = explain_interpreter && explain_interpreter->isExecutableAnalyze();
-                            const bool charge_as_select = query_plan
-                                || out_ast->as<ASTSelectQuery>()
-                                || out_ast->as<ASTSelectWithUnionQuery>()
-                                || is_executable_analyze;
+                            auto created_at = std::chrono::system_clock::now();
+                            auto expires_at = saturatedSecondsFrom(created_at, settings[Setting::query_cache_ttl].totalSeconds());
 
-                            /// `usedForQuery` dispatches per quota: for `NORMALIZED_QUERY_HASH` keyed
-                            /// quotas it charges the per-hash intervals, otherwise the shared session
-                            /// intervals. So a single set of calls covers all key types.
-                            if (charge_as_select)
-                                quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_SELECTS, 1);
-                            else if (out_ast->as<ASTInsertQuery>())
-                                quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_INSERTS, 1);
-                            quota->usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
-                            quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
+                            QueryResultCache::Key key(
+                                out_ast, context->getCurrentDatabase(), *settings_copy, res.pipeline.getSharedHeader(),
+                                context->getCurrentQueryId(),
+                                context->getUserID(), context->getCurrentRoles(),
+                                settings[Setting::query_cache_share_between_users],
+                                created_at, expires_at,
+                                settings[Setting::query_cache_compress_entries],
+                                /* is_subquery = */ false);
+                            /// A hit is charged like the query itself, including the scalar subqueries it executed on its own.
+                            key.ignore_quota = quota_ignored && !chargesExemptQueryProfileEvents(context->getProcessListElement());
+                            if (result_column_origins.size() == key.header->columns())
+                                key.result_column_origins = result_column_origins;
 
-                            /// Track per-normalized-query-hash quota limits (works for all key types).
-                            quota->usedPerNormalizedHash(normalized_query_hash);
-                        }
+                            const bool write_to_memory_cache = canWriteToQueryResultCacheInMemory(context);
+                            QueryResultCacheOnDiskPtr write_to_on_disk_cache
+                                = canWriteToQueryResultCacheOnDisk(context, query_result_cache_on_disk) ? query_result_cache_on_disk : nullptr;
+
+                            const size_t num_query_runs = settings[Setting::query_cache_min_query_runs] ? query_result_cache->recordQueryRun(key) : 1; /// try to avoid locking a mutex in recordQueryRun()
+                            if (num_query_runs <= settings[Setting::query_cache_min_query_runs])
+                            {
+                                LOG_TRACE(getLogger("QueryResultCache"),
+                                    "Skipped insert because the query ran {} times but the minimum required number of query runs to cache the query result is {}",
+                                    num_query_runs, settings[Setting::query_cache_min_query_runs].value);
+                            }
+                            else if (write_to_memory_cache || write_to_on_disk_cache)
+                            {
+                                auto query_result_cache_writer = std::make_shared<QueryResultCacheWriter>(query_result_cache->createWriter(
+                                     key,
+                                     std::chrono::milliseconds(settings[Setting::query_cache_min_query_duration].totalMilliseconds()),
+                                     settings[Setting::query_cache_squash_partial_results],
+                                     settings[Setting::max_block_size],
+                                     settings[Setting::query_cache_max_size_in_bytes],
+                                     settings[Setting::query_cache_max_entries],
+                                     write_to_memory_cache,
+                                     write_to_on_disk_cache));
+                                res.pipeline.writeResultIntoQueryResultCache(query_result_cache_writer);
+                                query_result_cache_usage = QueryResultCacheUsage::Write;
+                            }
+
+                            /// We will expose the info in HTTP headers, but only if the cache is enabled for reading (otherwise browsers should not cache either)
+                            /// Set only "expires_at", not "Age" as the entry has not aged at this moment in time.
+                            if (settings[Setting::enable_reads_from_query_cache]
+                                || (query_result_cache_on_disk && query_result_cache_on_disk->readsEnabled()))
+                                result_details.query_cache_entry_expires_at = expires_at;
                     }
-
-                    /// The miss of the query result cache is recorded only now, after the quota checks: a query rejected by an
-                    /// exhausted quota over profile events does not consume another `QueryCacheMisses` / `QueryCacheOnDiskMisses`.
-                    if (query_result_cache_miss_pending)
-                        QueryResultCacheReader::recordMiss(query_result_cache_miss_probed_on_disk);
-
-                    /// Invoke HTTP 100-Continue callback after quota checks are completed
-                    if (http_continue_callback && !internal)
-                        http_continue_callback();
-
-                    if (interpreter)
-                    {
-                        interpreter->is_internal = internal;
-                        if (enable_vector_query_plan_cache)
-                        {
-                            interpreter->params_size = params_size;
-                            interpreter->is_select = is_select;
-                            interpreter->setVectorQueryString(vector_query_for_plan_cache.empty() ? query : vector_query_for_plan_cache);
-                        }
-                        if (!interpreter->ignoreLimits())
-                            limits = StreamLocalLimits::forQueryResult(settings);
-
-                        if (auto * create_interpreter = typeid_cast<InterpreterCreateQuery *>(interpreter.get()))
-                        {
-                            create_interpreter->setIsRestoreFromBackup(flags.distributed_backup_restore);
-                            /// `InterpreterCreateQuery` uses `internal` to mean "initiated by the server itself, so all
-                            /// the restrictions for user queries (access checks among them) can be skipped". A query
-                            /// written by the user is never that, even when it is executed as a nested `internal` query.
-                            create_interpreter->setInternal(internal && !flags.user_initiated);
-                        }
-
-                        std::unique_ptr<OpenTelemetry::SpanHolder> span;
-                        if (OpenTelemetry::CurrentContext().isTraceEnabled())
-                        {
-                            auto * raw_interpreter_ptr = interpreter.get();
-                            String class_name = raw_interpreter_ptr ? demangle(typeid(*raw_interpreter_ptr).name()) : "QueryPlan";
-                            span = std::make_unique<OpenTelemetry::SpanHolder>(class_name + "::execute()");
-                        }
-
-                        // LOG_ERROR(logger, "prepare query plan:{}us", test_watch.elapsedMicroseconds());
-                        res = interpreter->execute();
-                        // test_watch.restart();
-                        if (is_select && enable_vector_query_plan_cache && !VectorQueryPlanCache::containsSubquery(out_ast))
-                        {
-                            vector_query_plan_cache_writer = interpreter->getVectorQueryPlanCacheWriter();
-                        }
-                    }
-                }
-                /// If it is a non-internal SELECT query, and active (write) use of the query cache is enabled, then add a processor on
-                /// top of the pipeline which stores the result in the query cache.
-                if (checkCanWriteQueryResultCache(out_ast, context, query_result_cache_on_disk))
-                {
-                    auto created_at = std::chrono::system_clock::now();
-                    auto expires_at = created_at + std::chrono::seconds(settings[Setting::query_cache_ttl].totalSeconds());
-
-                    QueryResultCache::Key key(
-                        out_ast, context->getCurrentDatabase(), *settings_copy, res.pipeline.getSharedHeader(),
-                        context->getCurrentQueryId(),
-                        context->getUserID(), context->getCurrentRoles(),
-                        settings[Setting::query_cache_share_between_users],
-                        created_at, expires_at,
-                        settings[Setting::query_cache_compress_entries],
-                        /* is_subquery = */ false);
-
-                    const bool write_to_memory_cache = canWriteToQueryResultCacheInMemory(context);
-                    QueryResultCacheOnDiskPtr write_to_on_disk_cache
-                        = canWriteToQueryResultCacheOnDisk(context, query_result_cache_on_disk) ? query_result_cache_on_disk : nullptr;
-
-                    const size_t num_query_runs = settings[Setting::query_cache_min_query_runs] ? query_result_cache->recordQueryRun(key) : 1; /// try to avoid locking a mutex in recordQueryRun()
-                    if (num_query_runs <= settings[Setting::query_cache_min_query_runs])
-                    {
-                        LOG_TRACE(getLogger("QueryResultCache"),
-                            "Skipped insert because the query ran {} times but the minimum required number of query runs to cache the query result is {}",
-                            num_query_runs, settings[Setting::query_cache_min_query_runs].value);
-                    }
-                    else if (write_to_memory_cache || write_to_on_disk_cache)
-                    {
-                        auto query_result_cache_writer = std::make_shared<QueryResultCacheWriter>(query_result_cache->createWriter(
-                            key,
-                            std::chrono::milliseconds(settings[Setting::query_cache_min_query_duration].totalMilliseconds()),
-                            settings[Setting::query_cache_squash_partial_results],
-                            settings[Setting::max_block_size],
-                            settings[Setting::query_cache_max_size_in_bytes],
-                            settings[Setting::query_cache_max_entries],
-                            write_to_memory_cache,
-                            write_to_on_disk_cache));
-                        res.pipeline.writeResultIntoQueryResultCache(query_result_cache_writer);
-                        query_result_cache_usage = QueryResultCacheUsage::Write;
-                    }
-
-                    /// We will expose the info in HTTP headers, but only if the cache is enabled for reading (otherwise browsers should not cache either)
-                    /// Set only "expires_at", not "Age" as the entry has not aged at this moment in time.
-                    if (settings[Setting::enable_reads_from_query_cache]
-                        || (query_result_cache_on_disk && query_result_cache_on_disk->readsEnabled()))
-                        result_details.query_cache_entry_expires_at = expires_at;
                 }
             }
-            // else
-            // {
-            //     LOG_ERROR(logger, "reuse query result:{}us", test_watch.elapsedMicroseconds());
-            //     test_watch.restart();
-            // }
         }
 
         if (process_list_entry)
@@ -4755,7 +4308,7 @@ static BlockIO executeQueryImpl(
             /// Also make possible for caller to log successful query finish and exception during execution.
 
             /// The prepare callback flushes pipeline progress and resets the pipeline
-            std::function<QueryPipelineFinalizedInfo(QueryPipeline &&)> finish_callback_finalize_pipeline = [
+            auto finish_callback_finalize_pipeline = [
                 query_result_cache_usage,
                 context,
                 // Need to be cached, since will be changed after complete()
@@ -4763,25 +4316,6 @@ static BlockIO executeQueryImpl(
             {
                 return finalizeQueryPipelineBeforeLogging(std::move(query_pipeline), query_result_cache_usage, pulling_pipeline, context);
             };
-
-            // If plan cache was used, wrap the callback:
-            if (vector_query_plan_cache_writer)
-            {
-                auto original = std::move(finish_callback_finalize_pipeline);
-                finish_callback_finalize_pipeline = [writer = std::move(vector_query_plan_cache_writer), cb = std::move(original)](QueryPipeline && query_pipeline) mutable -> QueryPipelineFinalizedInfo
-                {
-                    auto result = cb(std::move(query_pipeline));
-                    try
-                    {
-                        writer->finalizeWrite();
-                    }
-                    catch (...)
-                    {
-                        tryLogCurrentException(getLogger("executeQuery"), "Failed to finalize vector query plan cache write");
-                    }
-                    return result;
-                };
-            }
 
             /// The finish callback logs the query result
             /// The quotas over profile events are charged once per query, on whichever of its terminal paths
@@ -4803,8 +4337,12 @@ static BlockIO executeQueryImpl(
                                     normalized_query_hash,
                                     // Need to be cached, since will be changed after complete()
                                     pulling_pipeline = pipeline.pulling(),
-                                    query_span](const QueryPipelineFinalizedInfo & query_pipeline_finalized_info, std::chrono::system_clock::time_point finish_time) mutable
+                                    query_span,
+                                    query_plan_cache_writer](const QueryPipelineFinalizedInfo & query_pipeline_finalized_info, std::chrono::system_clock::time_point finish_time) mutable
             {
+                /// Publish the combined (tree + plan) vector query plan cache entry on success.
+                if (query_plan_cache_writer)
+                    query_plan_cache_writer->finalizeWrite();
                 logQueryFinishImpl(elem, context, out_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, finish_time);
 
                 if (implicit_tcl_executor->transactionRunning())
@@ -4883,7 +4421,8 @@ static BlockIO executeQueryImpl(
 
         throw;
     }
-    // LOG_ERROR(logger, "after buildQueryPipeline:{}us", test_watch.elapsedMicroseconds());
+    note_stage("after execute write log");
+    log_stages();
     return res;
 }
 
@@ -4951,7 +4490,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         ProfileEvents::increment(ProfileEvents::ASTFuzzerSkippedReplicatedDDLInternal);
         return;
     }
-    
+
     /// A fuzz context copied from a collaborative worker inherits its replica number and the callbacks of the
     /// initiator's read, so a fuzzed copy would take part in that read a second time as the same worker.
     if (context->getClientInfo().collaborate_with_initiator)

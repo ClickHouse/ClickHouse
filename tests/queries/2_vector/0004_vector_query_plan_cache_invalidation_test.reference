@@ -17,7 +17,7 @@ I07 entries after first query	1
 I07 entries after TRUNCATE	0
 I07 rows after TRUNCATE and INSERT	20	200	219
 I07 hits, misses, result cache hits	0	2	0
-I07 entries at end	1
+I07 entries at end	2
 I08 entries after first query	1
 I08 entries after RENAME	0
 I08 entries after RENAME back	0

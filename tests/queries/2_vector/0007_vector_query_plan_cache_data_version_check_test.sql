@@ -2,7 +2,7 @@
 -- no-fasttest: vector search needs the usearch 3rd party library
 -- no-parallel: the vector query plan cache and its entries metric are global
 --
--- `query_plan_cache_data_version_check = 1` (the default).
+-- `vector_query_plan_cache_data_version_check = 1` (the default).
 --
 -- The same scenarios as 0006, but the cached plan is validated against the data
 -- version of the storage snapshot it was built from. When an INSERT, DELETE or
@@ -22,10 +22,11 @@ DROP TABLE IF EXISTS vector_plan_cache_version_delete;
 DROP TABLE IF EXISTS vector_plan_cache_version_update;
 
 SET use_query_cache = 0;
+SET enable_vector_rewrite = 1;
 SET vector_query_plan_cache = 1;
-SET vector_only_cache_query_plan = 1;
-SET query_plan_cache_data_version_check = 1;
-SET enable_vector_performance_test = 1;
+SET vector_query_plan_cache_only_vector = 1;
+SET vector_only_cache_query_plan = 0;
+SET vector_query_plan_cache_data_version_check = 1;
 SET mutations_sync = 1;
 SET enable_lightweight_update = 1;
 
@@ -44,22 +45,23 @@ ALTER TABLE vector_plan_cache_version_insert
 ADD INDEX vec_idx vector TYPE vector_similarity('hnsw', 'L2Distance', 3) GRANULARITY 1;
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SET log_comment = 'vpc_version_insert';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_version_insert ORDER BY d, id LIMIT 5;
 SET log_comment = 'vpc_version_insert_dml';
 INSERT INTO vector_plan_cache_version_insert VALUES (1000, [10., 13, 11]);
 SET log_comment = 'vpc_version_insert_assert';
 SELECT 'insert: entries after INSERT', value FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SET log_comment = 'vpc_version_insert';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_version_insert ORDER BY d, id LIMIT 5;
 SET log_comment = 'vpc_version_insert_assert';
 SELECT 'insert: entries at end', value FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SET log_comment = 'vpc_version_insert_uncached';
 SET vector_query_plan_cache = 0;
-SELECT 'insert uncached after mutation', id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT 'insert uncached after mutation', id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_version_insert ORDER BY d, id LIMIT 5;
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_version_insert_assert';
 SYSTEM FLUSH LOGS;
 SELECT 'insert: hits, misses, result cache hits',
@@ -84,22 +86,23 @@ ALTER TABLE vector_plan_cache_version_delete
 ADD INDEX vec_idx vector TYPE vector_similarity('hnsw', 'L2Distance', 3) GRANULARITY 1;
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SET log_comment = 'vpc_version_delete';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_version_delete ORDER BY d, id LIMIT 5;
 SET log_comment = 'vpc_version_delete_dml';
 DELETE FROM vector_plan_cache_version_delete WHERE id = 10;
 SET log_comment = 'vpc_version_delete_assert';
 SELECT 'delete: entries after DELETE', value FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SET log_comment = 'vpc_version_delete';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_version_delete ORDER BY d, id LIMIT 5;
 SET log_comment = 'vpc_version_delete_assert';
 SELECT 'delete: entries at end', value FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SET log_comment = 'vpc_version_delete_uncached';
 SET vector_query_plan_cache = 0;
-SELECT 'delete uncached after mutation', id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT 'delete uncached after mutation', id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_version_delete ORDER BY d, id LIMIT 5;
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_version_delete_assert';
 SYSTEM FLUSH LOGS;
 SELECT 'delete: hits, misses, result cache hits',
@@ -125,22 +128,23 @@ ALTER TABLE vector_plan_cache_version_update
 ADD INDEX vec_idx vector TYPE vector_similarity('hnsw', 'L2Distance', 3) GRANULARITY 1;
 SYSTEM DROP VECTOR QUERY PLAN CACHE;
 SET log_comment = 'vpc_version_update';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_version_update ORDER BY d, id LIMIT 5;
 SET log_comment = 'vpc_version_update_dml';
 UPDATE vector_plan_cache_version_update SET vector = [50., 53, 51] WHERE id = 10;
 SET log_comment = 'vpc_version_update_assert';
 SELECT 'update: entries after UPDATE', value FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SET log_comment = 'vpc_version_update';
-SELECT id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_version_update ORDER BY d, id LIMIT 5;
 SET log_comment = 'vpc_version_update_assert';
 SELECT 'update: entries at end', value FROM system.metrics WHERE metric = 'VectorQueryPlanCacheEntries';
 SET log_comment = 'vpc_version_update_uncached';
 SET vector_query_plan_cache = 0;
-SELECT 'update uncached after mutation', id, round(L2Distance(vector, [10., 13, 11]), 4) AS d
+SELECT 'update uncached after mutation', id, L2Distance(vector, [10., 13, 11]) AS d
 FROM vector_plan_cache_version_update ORDER BY d, id LIMIT 5;
 SET vector_query_plan_cache = 1;
+SET vector_query_plan_cache_only_vector = 1;
 SET log_comment = 'vpc_version_update_assert';
 SYSTEM FLUSH LOGS;
 SELECT 'update: hits, misses, result cache hits',
