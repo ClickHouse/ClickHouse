@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <variant>
 
 /// Include ALL AST types for the factory.
 #include <Parsers/ASTAsterisk.h>
@@ -13,7 +12,6 @@
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTCheckQuery.h>
-#include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTCollation.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTColumnsMatcher.h>
@@ -33,6 +31,7 @@
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTExplainQuery.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTForeignKeyDeclaration.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTIdentifier.h>
@@ -78,7 +77,6 @@
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/Lexer.h>
-#include <Parsers/ParserSetQuery.h>
 
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
@@ -93,8 +91,6 @@
 
 #include <unordered_map>
 #include <functional>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -121,9 +117,9 @@ using ASTCreator = std::function<ASTPtr()>;
 
 /// Registry: maps JSON type name -> factory function that creates an empty AST node.
 /// After creation, readJSON is called on the node to populate it.
-const UnorderedMapWithMemoryTracking<String, ASTCreator> & getASTFactory()
+const std::unordered_map<String, ASTCreator> & getASTFactory()
 {
-    static const UnorderedMapWithMemoryTracking<String, ASTCreator> factory =
+    static const std::unordered_map<String, ASTCreator> factory =
     {
         /// Expression types
         {"ExpressionList", [] { return make_intrusive<ASTExpressionList>(); }},
@@ -172,7 +168,6 @@ const UnorderedMapWithMemoryTracking<String, ASTCreator> & getASTFactory()
 
         /// DDL types
         {"ColumnDeclaration", [] { return make_intrusive<ASTColumnDeclaration>(); }},
-        {"CodecDeclaration", [] { return make_intrusive<ASTCodecDeclaration>(); }},
         {"IndexDeclaration", [] { return make_intrusive<ASTIndexDeclaration>(); }},
         {"ConstraintDeclaration", [] { return make_intrusive<ASTConstraintDeclaration>(); }},
         {"ProjectionDeclaration", [] { return make_intrusive<ASTProjectionDeclaration>(); }},
@@ -232,6 +227,7 @@ const UnorderedMapWithMemoryTracking<String, ASTCreator> & getASTFactory()
         {"Assignment", [] { return make_intrusive<ASTAssignment>(); }},
         {"TableOverride", [] { return make_intrusive<ASTTableOverride>(); }},
         {"TableOverrideList", [] { return make_intrusive<ASTTableOverrideList>(); }},
+        {"ForeignKeyDeclaration", [] { return make_intrusive<ASTForeignKeyDeclaration>(); }},
         {"IdentifierTypePair", [] { return make_intrusive<ASTIdentifierTypePair>(); }},
     };
 
@@ -317,124 +313,22 @@ size_t computeJSONNestingDepth(const String & json)
     return max_depth;
 }
 
-/// A JSON container queued by `dismantleJSON`. It holds a `Ptr` rather than a `Poco::Dynamic::Var`,
-/// because copying a `Ptr` only bumps a refcount, while copying a `Var` clones its holder.
-using JSONContainer = std::variant<Poco::JSON::Object::Ptr, Poco::JSON::Array::Ptr>;
-using JSONDismantleWorklist = VectorWithMemoryTracking<JSONContainer>;
-
-/// What `dismantleJSON` needs, filled by `StackCheckingParseHandler` while parsing, so that the cleanup
-/// does not allocate: `Poco::JSON::Parser::result` returns a copy of a `Poco::Dynamic::Var`, which allocates.
-struct JSONDismantleState
-{
-    /// The root container of the document, null until the parser creates it.
-    JSONContainer root;
-    JSONDismantleWorklist worklist;
-};
-
 /// `Poco::JSON::Parser` descends recursively over the whole document before any AST node is built.
 class StackCheckingParseHandler : public Poco::JSON::ParseHandler
 {
 public:
-    explicit StackCheckingParseHandler(JSONDismantleState & dismantle_)
-        : dismantle(dismantle_)
-    {
-    }
-
     void startObject() override
     {
         checkStackSize();
-        reserveDismantleSlot();
         Poco::JSON::ParseHandler::startObject();
-        /// The first container is the root. Until it is recorded, the document is this one empty container.
-        if (num_containers == 1)
-            dismantle.root = asVar().extract<Poco::JSON::Object::Ptr>();
     }
 
     void startArray() override
     {
         checkStackSize();
-        reserveDismantleSlot();
         Poco::JSON::ParseHandler::startArray();
-        if (num_containers == 1)
-            dismantle.root = asVar().extract<Poco::JSON::Array::Ptr>();
     }
-
-private:
-    /// `dismantleJSON` runs on the exception path, so it must not allocate: reserve a slot of its
-    /// worklist for each container before the container is created, so that the worklist always has
-    /// room for every container of the document built so far.
-    void reserveDismantleSlot()
-    {
-        ++num_containers;
-        auto & worklist = dismantle.worklist;
-        if (worklist.capacity() < num_containers)
-            worklist.reserve(std::max(num_containers, 2 * worklist.capacity()));
-    }
-
-    JSONDismantleState & dismantle;
-    size_t num_containers = 0;
 };
-
-/// Poco destroys a JSON document recursively, and destroying a nesting level can take more stack than
-/// parsing it, so a document that `StackCheckingParseHandler` let through within half of the stack can
-/// still overflow the rest of it on destruction (seen on aarch64). Empty every container iteratively
-/// instead, so that each of them is destroyed with no children left.
-/// `StackCheckingParseHandler` recorded the root and reserved a slot of the worklist for every container,
-/// and only containers are queued, so this function does not allocate and does not throw, which matters
-/// because it also runs while an exception is propagating.
-void dismantleJSON(JSONDismantleState & state) noexcept
-{
-    auto & pending = state.worklist;
-    pending.clear();
-    auto push_container = [&](const Poco::Dynamic::Var & value)
-    {
-        if (value.type() == typeid(Poco::JSON::Object::Ptr))
-        {
-            if (const auto & object = value.extract<Poco::JSON::Object::Ptr>())
-            {
-                chassert(pending.size() < pending.capacity());
-                pending.emplace_back(object);
-            }
-        }
-        else if (value.type() == typeid(Poco::JSON::Array::Ptr))
-        {
-            if (const auto & array = value.extract<Poco::JSON::Array::Ptr>())
-            {
-                chassert(pending.size() < pending.capacity());
-                pending.emplace_back(array);
-            }
-        }
-    };
-
-    std::visit(
-        [&](auto & root)
-        {
-            if (root)
-                pending.emplace_back(std::move(root));
-        },
-        state.root);
-    while (!pending.empty())
-    {
-        JSONContainer container = std::move(pending.back());
-        pending.pop_back();
-
-        /// The child containers stay referenced from `pending`, so clearing a container never releases
-        /// one of them recursively.
-        if (auto * object = std::get_if<Poco::JSON::Object::Ptr>(&container))
-        {
-            for (const auto & [_, child] : **object)
-                push_container(child);
-            (*object)->clear();
-        }
-        else
-        {
-            auto & array = std::get<Poco::JSON::Array::Ptr>(container);
-            for (const auto & child : *array)
-                push_container(child);
-            array->clear();
-        }
-    }
-}
 
 }
 
@@ -450,56 +344,38 @@ ASTPtr IAST::createFromJSON(const String & json)
         throw Exception(ErrorCodes::TOO_DEEP_AST,
             "JSON nesting depth exceeds the limit derived from max_ast_depth ({}) during JSON AST deserialization", json_nesting_budget);
 
-    /// Declared before `parser`, whose handler refers to it.
-    JSONDismantleState dismantle;
     Poco::JSON::Parser parser;
-    parser.setHandler(new StackCheckingParseHandler(dismantle));
+    parser.setHandler(new StackCheckingParseHandler);
     /// Poco's own default bound is 1000 levels (JSON_DEFAULT_DEPTH).
     parser.setDepth(json_nesting_budget);
-    /// Every exit must go through `dismantleJSON`, including the failed ones: the parse handler keeps
-    /// the document built so far, whole if only trailing characters are rejected, or as deep as the
-    /// stack allows if `StackCheckingParseHandler` throws, and `parser` would destroy it recursively.
-    /// The handler records the root as soon as it creates it, so the root is known on every path.
-    ASTPtr ast;
+    Poco::Dynamic::Var result;
     try
     {
-        Poco::Dynamic::Var result;
-        try
-        {
-            result = parser.parse(json);
-        }
-        /// `DB::Exception` derives from `Poco::Exception`, so this clause must precede the one below.
-        catch (const Exception &)
-        {
-            throw;
-        }
-        catch (const Poco::Exception & e)
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Failed to parse JSON for AST deserialization: {}", e.displayText());
-        }
-
-        Poco::JSON::Object::Ptr obj;
-        try
-        {
-            obj = result.extract<Poco::JSON::Object::Ptr>();
-        }
-        catch (const Poco::Exception &)
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a JSON object for AST deserialization, got a different type");
-        }
-
-        if (!obj)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a JSON object for AST deserialization");
-
-        ast = createFromJSON(*obj);
+        result = parser.parse(json);
     }
-    catch (...)
+    /// `DB::Exception` derives from `Poco::Exception`, so this clause must precede the one below.
+    catch (const Exception &)
     {
-        dismantleJSON(dismantle);
         throw;
     }
-    dismantleJSON(dismantle);
-    return ast;
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Failed to parse JSON for AST deserialization: {}", e.displayText());
+    }
+
+    Poco::JSON::Object::Ptr obj;
+    try
+    {
+        obj = result.extract<Poco::JSON::Object::Ptr>();
+    }
+    catch (const Poco::Exception &)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a JSON object for AST deserialization, got a different type");
+    }
+
+    if (!obj)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a JSON object for AST deserialization");
+    return createFromJSON(*obj);
 }
 
 
@@ -595,19 +471,28 @@ size_t getJSONDeserializationRemainingElements()
     return json_deser_max_elements - json_deser_current_elements;
 }
 
-bool isClickHouseJSONSetEscape(const char * begin, const char * end, size_t max_query_size, size_t max_parser_depth, size_t max_parser_backtracks)
+bool isClickHouseJSONSetEscape(const char * begin, const char * end, size_t max_query_size)
 {
-    /// A valid SQL `SET` query is an escape hatch from non-ClickHouse dialects. Merely checking
-    /// the leading token would hijack valid queries in those dialects, such as a PromQL metric
-    /// named `set`. The shorthand form `SET name` (without a value) is not accepted: it would
-    /// steal queries of other dialects such as the KQL `set notruncation`, while the escape only
-    /// needs to assign settings like `dialect`.
-    Tokens tokens(begin, end, max_query_size, true);
-    IParser::Pos pos(tokens, static_cast<uint32_t>(max_parser_depth), static_cast<uint32_t>(max_parser_backtracks));
-    ParserSetQuery parser(/*parse_only_internals_=*/ false, /*shorthand_syntax_=*/ false);
-    ASTPtr ast;
-    Expected expected;
-    return parser.parse(pos, ast, expected) && ast->as<ASTSetQuery>();
+    /// In the `clickhouse_json` dialect, a leading `SET` query is an escape hatch back to a
+    /// SQL dialect. Detect it via the lexer so that leading SQL comments and whitespace are
+    /// skipped exactly as normal parsing would (e.g. `-- switch back\nSET dialect = 'clickhouse'`
+    /// or `/* */ SET ...`), rather than only stripping ASCII whitespace.
+    /// `max_query_size` bounds the lexer so that an oversized leading comment cannot make it scan
+    /// far past the per-query limit before the caller's own `max_query_size` guard runs.
+    Lexer lexer(begin, end, max_query_size);
+    Token token = lexer.nextToken();
+    while (!token.isEnd() && !token.isError() && !token.isSignificant())
+        token = lexer.nextToken();
+
+    if (token.type != TokenType::BareWord)
+        return false;
+
+    std::string_view text(token.begin, token.size());
+    if (text.size() != 3)
+        return false;
+    return (text[0] == 'S' || text[0] == 's')
+        && (text[1] == 'E' || text[1] == 'e')
+        && (text[2] == 'T' || text[2] == 't');
 }
 
 }
