@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-parallel, no-fasttest, no-random-detach
-# no-random-detach: reattaching the table drops `SYSTEM STOP MERGES`, so the parts can merge before the failpoint is
-# enabled, and `SYSTEM WAIT FAILPOINT` waits forever.
+# no-random-detach: while a concurrent query reattaches the table, the background `OPTIMIZE` fails with `UNKNOWN_TABLE`,
+# so the merge never reaches the failpoint and `SYSTEM WAIT FAILPOINT` waits forever.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
