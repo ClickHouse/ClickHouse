@@ -380,6 +380,43 @@ def test_change_protocol_host(cluster, initial_host):
         instance.query("SYSTEM RELOAD CONFIG")
 
 
+def protocol_type_config(endpoint):
+    return (
+        "<clickhouse><protocols><probe_http><type>http</type></probe_http>"
+        f"<reload_probe>{endpoint}<port>9010</port></reload_probe></protocols></clickhouse>"
+    )
+
+
+def test_change_protocol_type(cluster):
+    url = f"http://{cluster.get_instance_ip('instance')}:9010/"
+    try:
+        instance.replace_config(
+            PROTOCOLS_CONFIG, protocol_type_config("<type>http</type>")
+        )
+        instance.query("SYSTEM RELOAD CONFIG")
+        assert instance.http_query("SELECT 1", port=9010) == "1\n"
+
+        # The endpoint's own `type` changes.
+        instance.replace_config(
+            PROTOCOLS_CONFIG, protocol_type_config("<type>tcp</type>")
+        )
+        instance.query("SYSTEM RELOAD CONFIG")
+        response = requests.get(url, params={"query": "SELECT 1"}, timeout=10)
+        assert response.status_code == 400
+        assert "is for clickhouse-client program" in response.text
+        assert get_client(cluster, port=9010).query("SELECT 1", timeout=60) == "1\n"
+
+        # The endpoint now takes its stack from another module through `impl`.
+        instance.replace_config(
+            PROTOCOLS_CONFIG, protocol_type_config("<impl>probe_http</impl>")
+        )
+        instance.query("SYSTEM RELOAD CONFIG")
+        assert instance.http_query("SELECT 1", port=9010) == "1\n"
+    finally:
+        instance.replace_config(PROTOCOLS_CONFIG, "<clickhouse/>")
+        instance.query("SYSTEM RELOAD CONFIG")
+
+
 def test_change_interserver_listen_host(cluster):
     url = f"http://{cluster.get_instance_ip('instance')}:9009/ping"
     try:
