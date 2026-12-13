@@ -314,6 +314,9 @@ def test_on_cluster():
     try:
         for query in [
             "ATTACH DATABASE remote_source_database ON CLUSTER some_cluster",
+            # The initiator authorizes the locator of `Backup` before the dispatch, it includes the restriction.
+            "CREATE DATABASE remote_backup_database ON CLUSTER some_cluster"
+            " ENGINE = Backup('data', S3('http://localhost:8123/backups/full/', 'test', 'testtest'))",
             "CREATE TABLE remote_disk_table ON CLUSTER some_cluster (x UInt8) ENGINE = MergeTree ORDER BY x"
             " SETTINGS disk = disk(type = web, endpoint = 'http://localhost:8123/ping/')",
         ]:
