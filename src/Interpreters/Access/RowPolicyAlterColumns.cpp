@@ -263,7 +263,7 @@ struct FilterNames
                         continue;
                     candidates.push_back(name.substr(at + qualifier.size()));
                     /// a reader with `analyzer_compatibility_prefer_alias_over_subcolumn` removes a table name or an alias first
-                    if (!any_database && std::ranges::count(qualifier, '.') == 1)
+                    if (!any_database && identifier->compound() && qualifier == identifier->name_parts.front() + ".")
                         stripped_first.push_back(candidates.back());
                 }
                 if (!stripped_first.empty())
