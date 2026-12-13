@@ -938,7 +938,7 @@ void BackupEntriesCollector::makeBackupEntriesForTablesDefs()
             if (!replicated_storage)
                 continue;
             zookeeper_name = replicated_storage->getZooKeeperName();
-            metadata_znode_path = fs::path(replicated_storage->getZooKeeperPath()) / "metadata";
+            metadata_znode_path = (fs::path(replicated_storage->getZooKeeperPath()) / "metadata").string();
         }
         else
         {
@@ -947,7 +947,8 @@ void BackupEntriesCollector::makeBackupEntriesForTablesDefs()
                 continue;
             zookeeper_name = zkutil::extractZooKeeperName(*table_info.replicated_table_zk_path);
             metadata_znode_path
-                = fs::path(zkutil::extractZooKeeperPath(*table_info.replicated_table_zk_path, /* check_starts_with_slash= */ false)) / "metadata";
+                = (fs::path(zkutil::extractZooKeeperPath(*table_info.replicated_table_zk_path, /* check_starts_with_slash= */ false)) / "metadata")
+                      .string();
         }
         metadata_znodes_by_zookeeper[zookeeper_name].emplace_back(metadata_znode_path, metadata_path_in_backup);
     }

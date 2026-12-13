@@ -7995,9 +7995,9 @@ void StorageReplicatedMergeTree::restoreMetadataVersionFromBackup(Int32 metadata
             Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {})", replica_path));
     });
 
-    const String table_metadata_path = fs::path(zookeeper_path) / "metadata";
-    const String table_columns_path = fs::path(zookeeper_path) / "columns";
-    const String replica_metadata_version_path = fs::path(replica_path) / "metadata_version";
+    const String table_metadata_path = zookeeper_path + "/metadata";
+    const String table_columns_path = zookeeper_path + "/columns";
+    const String replica_metadata_version_path = replica_path + "/metadata_version";
 
     /// The table's metadata version is the version of the /metadata znode. Bump it by re-setting the same content
     /// with CAS, in one transaction with an ALTER_METADATA log entry for the version it reaches.
@@ -8034,7 +8034,7 @@ void StorageReplicatedMergeTree::restoreMetadataVersionFromBackup(Int32 metadata
         for (Int32 version = metadata_stat.version; version < target_version; ++version)
             ops.emplace_back(zkutil::makeSetRequest(table_metadata_path, metadata_str, version));
         ops.emplace_back(zkutil::makeCreateRequest(
-            fs::path(zookeeper_path) / "log/log-", alter_entry.toString(), zkutil::CreateMode::PersistentSequential));
+            zookeeper_path + "/log/log-", alter_entry.toString(), zkutil::CreateMode::PersistentSequential));
 
         Coordination::Responses responses;
         auto code = zookeeper->tryMulti(ops, responses);
