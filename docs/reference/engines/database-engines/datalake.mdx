@@ -23,12 +23,9 @@ The `DataLakeCatalog` engine supports the following data catalogs:
 
 ## Creating a database {#creating-a-database}
 
-You will need to enable the relevant settings below to use the `DataLakeCatalog` engine:
+Iceberg, Unity, and Glue catalogs are enabled by default. The Hive Metastore and Paimon REST catalogs are experimental:
 
 ```sql
-SET allow_database_iceberg = 1;
-SET allow_database_unity_catalog = 1;
-SET allow_database_glue_catalog = 1;
 SET enable_database_hms_catalog = 1;
 SET enable_database_paimon_rest_catalog = 1;
 ```
@@ -66,7 +63,22 @@ The following settings are supported:
 | `dlf_access_key_secret` | Access key Secret for DLF access                                                        |
 | `force_add_bucket`      | When constructing object-storage URLs from the catalog-provided table location and `storage_endpoint`, prepend the bucket/container name even if the endpoint already contains it. Default: `false`. Set to `true` for catalogs that hand back paths without the bucket and require it to be added at the URL-construction step (Polaris-style paths). |
 | `snapshot_loading_mode` | For Iceberg REST based catalogs: the `snapshots` query parameter of the load-table request. `all` loads every snapshot of the table, `refs` loads only the snapshots referenced by branches and tags. `auto` (the default) uses the `snapshot-loading-mode` that the catalog advertises in its configuration, or `all` if it advertises none. A `snapshot-loading-mode` in the catalog's `overrides` is used even when the setting is set. ClickHouse reads snapshots from the table's metadata file, so `refs` only makes the catalog response smaller, which matters for tables with a long snapshot history. Requires catalog support: some catalogs reject `refs` for tables with statistics files, or omit `metadata-location` from the response. |
+
+## Table settings {#table-settings}
+
+The catalog does not store ClickHouse settings, so they cannot be set for one table, except `iceberg_format_version` in `CREATE TABLE`.
+Some settings of the [Iceberg table engine](/engines/table-engines/integrations/iceberg) can be set for the database instead,
+which applies them to all its Iceberg tables. `ALTER DATABASE ... MODIFY SETTING` changes them for any catalog type:
+
+| Setting                 | Description                                                                             |
+|-------------------------|-----------------------------------------------------------------------------------------|
 | `iceberg_timezone_for_timestamptz` | The time zone of the `DateTime64` type that Iceberg `timestamptz` and `timestamptz_ns` columns of the tables in the database are mapped to. Default: `UTC`. |
+| `iceberg_format_version` | The format version of the new tables, unless `CREATE TABLE` sets it. Default: `2`. |
+| `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction`, `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge`, `iceberg_compaction_max_rows_to_merge` | The background compaction of the tables and the cleanup after it, the same as for an Iceberg table. Changing them stops the background compaction of the tables, and the next query to a table starts it again with the new values. |
+
+The other settings of the Iceberg and Paimon table engines cannot be set for the database, except `disk` and the format
+settings: they tell where the metadata file of a table is, which the catalog tells instead, configure a catalog of the table
+itself, or make sense only for one table, such as `paimon_keeper_path`.
 
 ## Referencing tables in namespaces {#referencing-tables-in-namespaces}
 
@@ -177,7 +189,6 @@ SELECT count() FROM database_name.`schema_name.table_name`;
     a personal access token (`dapi...`), or a pre-obtained OAuth token.
 * [Glue Catalog](/guides/use-cases/data-warehousing/glue-catalog)
 * OneLake Catalog
-    Can be used by enabling `allow_database_iceberg`.
 ```sql
 CREATE DATABASE database_name
 ENGINE = DataLakeCatalog(catalog_endpoint)

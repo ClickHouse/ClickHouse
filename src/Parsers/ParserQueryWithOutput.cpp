@@ -35,6 +35,7 @@
 #include <Common/assert_cast.h>
 
 #include <algorithm>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -266,9 +267,9 @@ bool ParserQueryWithOutput::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     return true;
 }
 
-std::map<String, Documentation> ParserQueryWithOutput::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserQueryWithOutput::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["FORMAT"] =
     {
@@ -309,7 +310,7 @@ SELECT <expr_list> INTO OUTFILE file_name [AND STDOUT] [APPEND | TRUNCATE] [COMP
 
 `'gzip'` compression runs on up to `max_generic_compression_threads` threads, the number of CPU cores by default; set it to `1` to compress on one thread. The output remains a standard gzip stream readable by any decompressor; only the writing side is parallelized.
 
-`level` is a numeric literal. Positive integers in following ranges are supported: `1-12` for `gzip`, `deflate` and `lz4` types, `1-22` for `zstd` type and `1-9` for other compression types. For `gzip` and `deflate`, levels above `9` require the default build with `libdeflate`; a build without `libdeflate` supports levels `1-9`.
+`level` is a numeric literal. Positive integers in following ranges are supported: `1-12` for `gzip`, `deflate` and `lz4` types, `1-22` for `zstd` type and `1-9` for other compression types.
 
 ## Implementation Details {#implementation-details}
 

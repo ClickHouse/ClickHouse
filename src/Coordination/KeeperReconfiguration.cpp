@@ -72,7 +72,7 @@ ClusterUpdateActions leavingToClusterUpdates(const ClusterConfigPtr & cfg, std::
     return out;
 }
 
-bool isValidClusterUpdate(const ClusterConfigPtr & cfg, const ClusterUpdateActions & updates)
+bool isValidClusterUpdate(const ClusterConfigPtr & cfg, const ClusterUpdateActions & updates, int64_t leader_id)
 {
     auto is_removed = [&updates](int32_t id)
     {
@@ -86,7 +86,8 @@ bool isValidClusterUpdate(const ClusterConfigPtr & cfg, const ClusterUpdateActio
     };
 
     for (const auto & update : updates)
-        if (const auto * change = std::get_if<UpdateRaftServerPriority>(&update); change && is_removed(change->id))
+        if (const auto * change = std::get_if<UpdateRaftServerPriority>(&update);
+            change && (is_removed(change->id) || (change->id == leader_id && change->priority == 0)))
             return false;
 
     bool participant_left = false;

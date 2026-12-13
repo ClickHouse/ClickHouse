@@ -1,4 +1,7 @@
 -- Tags: no-parallel-replicas
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
+
 SET explain_query_plan_default = 'legacy';
 
 DROP TABLE IF EXISTS tab;
@@ -169,7 +172,7 @@ CREATE TABLE tab
 ENGINE = MergeTree()
 ORDER BY (id);
 
--- A NULL element yields no token, and a phrase still does not span the elements around it.
+-- A NULL element yields no token and does not join its neighbors into a phrase.
 INSERT INTO tab VALUES (1, ['quick brown', NULL, 'fox']), (2, ['brown quick', NULL, 'fox']);
 
 SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasPhrase(tags, 'quick brown') ORDER BY id);
@@ -217,7 +220,7 @@ INSERT INTO tab VALUES (1, ['quick brown', 'fox']), (2, ['quick', 'brown']);
 SELECT '-- an element matches as a whole token, and the index answers it';
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown']) SETTINGS force_data_skipping_indices = 'idx_tags';
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown']) SETTINGS use_skip_indexes = 0;
-SELECT '-- adjacent elements';
+SELECT '-- adjacent elements are not a phrase';
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown', 'fox']) SETTINGS force_data_skipping_indices = 'idx_tags';
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown', 'fox']) SETTINGS use_skip_indexes = 0;
 SELECT '-- a token that no element holds';
@@ -241,6 +244,8 @@ INSERT INTO tab VALUES (1, ['quick brown', 'fox']), (2, ['quick', 'brown']);
 
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown', 'fox']);
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown', 'fox']) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown']);
+SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown']) SETTINGS use_skip_indexes = 0;
 
 DROP TABLE tab;
 
