@@ -962,11 +962,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
 
         /// We use the local (query) context here so that user-level settings profiles can control
-        /// access to dynamic disk features such as `from_env`, `include`, and `from_zk`
-        /// (settings `dynamic_disk_allow_from_env`, `dynamic_disk_allow_include`, `dynamic_disk_allow_from_zk`).
+        /// what a dynamic disk may do, such as using the server's own credentials
+        /// (setting `s3_allow_server_credentials_in_user_queries`).
         /// When loading from existing metadata (`FORCE_ATTACH` / `FORCE_RESTORE`, e.g. server
         /// restart or `UNDROP TABLE`), security checks inside `getDiskConfigurationFromAST` are
-        /// intentionally skipped because the disk configuration was already validated when the
+        /// intentionally relaxed because the disk configuration was already validated when the
         /// table was originally created.
         /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
         /// an `ATTACH` level and must still be subject to these checks.
@@ -1243,6 +1243,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
         && !(*storage_settings)[MergeTreeSetting::allow_suspicious_indices])
         MergeTreeData::checkKeyExpressionNamesForCollision(metadata, nullptr);
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
+        && !local_settings[Setting::allow_suspicious_ttl_expressions])
+        MergeTreeData::checkTTLExpressionNamesForCollision(metadata, nullptr);
 
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
         MergeTreeData::checkStoredExpressions(
@@ -1365,6 +1368,7 @@ void registerStorageMergeTree(StorageFactory & factory)
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
         .stores_data_on_disk = true,
         .supports_temporary = true,
+        .supports_quantized_codec = true,
     };
 
     factory.registerStorage("MergeTree", create, SecretArgumentsSpec{}, features, Documentation{
@@ -2229,6 +2233,8 @@ TTL d + INTERVAL 1 MONTH GROUP BY k1, k2 SET x = max(x), y = min(y);
 Data with an expired `TTL` is removed when ClickHouse merges data parts.
 
 When ClickHouse detects that data is expired, it performs an off-schedule merge. To control the frequency of such merges, you can set `merge_with_ttl_timeout`. If the value is too low, it will perform many off-schedule merges that may consume a lot of resources.
+
+A part whose rows expire one after another is rewritten every `merge_with_ttl_timeout` while it has both expired and unexpired rows. To avoid that, `ttl_only_drop_parts` drops a part once all its rows have expired, and `ttl_group_by_only_fully_expired_parts` applies a `GROUP BY` rule to a part once all its rows have expired for the rule.
 
 If you perform the `SELECT` query between merges, you may get expired data. To avoid it, use the [OPTIMIZE](/reference/statements/optimize) query before `SELECT`.
 
