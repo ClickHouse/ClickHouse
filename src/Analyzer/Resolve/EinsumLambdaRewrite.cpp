@@ -310,9 +310,8 @@ struct FunctionBinding
     /// The name is a parameter of a nested lambda function, and it is unknown if the parameter is a function or a value,
     /// like `f` in `invoke(f -> f(0), x -> [x])` with `(g, h) -> g(h) AS invoke`. It is assumed to be a function.
     bool is_ambiguous_parameter = false;
-    /// The lambda function inside the lambda function of einsum and its scope, if the name refers to it.
+    /// The lambda function inside the lambda function of einsum, if the name refers to it.
     const IQueryTreeNode * lambda = nullptr;
-    const AliasScope * lambda_scope = nullptr;
     /// The name of the function bound outside of the lambda function of einsum (or of a builtin function) which is called,
     /// if the name refers to it: the name itself, or the identifier of a local alias, like `f` in `f AS g`.
     String outer_name;
@@ -348,7 +347,6 @@ FunctionBinding resolveFunctionNameImpl(
             binding.is_lambda = true;
             binding.is_local = true;
             binding.lambda = expression;
-            binding.lambda_scope = current;
             return binding;
         }
 
@@ -1407,11 +1405,14 @@ private:
         }
 
         /// A call of a lambda function bound by an alias, like `f(0)` with `(x -> a[i]) AS f`, uses the indices of its expression.
+        /// The analyzer resolves the expression of the called lambda function in the scope of the call, not of its definition,
+        /// so a free name in it can refer to a parameter of a nested lambda function around the call, like `v` in
+        /// `arrayMap(v -> f(0) * a[i], [10])` with `(x -> v) AS f`.
         if (const auto * function = node.as<FunctionNode>())
         {
             auto binding = resolveFunctionName(function->getFunctionName(), scope, is_scoped_function);
             if (binding.lambda && visited_aliases.insert(binding.lambda).second)
-                collectIndices(*binding.lambda, *binding.lambda_scope, used, visited_aliases);
+                collectIndices(*binding.lambda, scope, used, visited_aliases);
         }
 
         for (const auto & child : node.getChildren())
