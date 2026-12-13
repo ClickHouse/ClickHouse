@@ -583,26 +583,26 @@ DataTypePtr getDefaultDataType(const ColumnInfo & column, bool use_nulls)
             else if (scale == NUMBER_SCALE_UNSPECIFIED)
             {
                 /// `FLOAT(n)`: a number with a binary precision.
-                res = std::make_shared<DataTypeFloat64>();
+                res = make_intrusive<DataTypeFloat64>();
             }
             else if (scale <= 0)
             {
                 /// An integer of up to this number of digits.
                 const Int32 digits = precision - scale;
                 if (digits <= 2)
-                    res = std::make_shared<DataTypeInt8>();
+                    res = make_intrusive<DataTypeInt8>();
                 else if (digits <= 4)
-                    res = std::make_shared<DataTypeInt16>();
+                    res = make_intrusive<DataTypeInt16>();
                 else if (digits <= 9)
-                    res = std::make_shared<DataTypeInt32>();
+                    res = make_intrusive<DataTypeInt32>();
                 else if (digits <= 18)
-                    res = std::make_shared<DataTypeInt64>();
+                    res = make_intrusive<DataTypeInt64>();
                 else if (digits <= 38)
-                    res = std::make_shared<DataTypeInt128>();
+                    res = make_intrusive<DataTypeInt128>();
                 else if (digits <= 76)
-                    res = std::make_shared<DataTypeInt256>();
+                    res = make_intrusive<DataTypeInt256>();
                 else
-                    res = std::make_shared<DataTypeFloat64>();
+                    res = make_intrusive<DataTypeFloat64>();
             }
             else
             {
@@ -611,18 +611,18 @@ DataTypePtr getDefaultDataType(const ColumnInfo & column, bool use_nulls)
                 if (decimal_precision <= MAX_DECIMAL_PRECISION)
                     res = createDecimal<DataTypeDecimal>(decimal_precision, static_cast<UInt32>(scale));
                 else
-                    res = std::make_shared<DataTypeFloat64>();
+                    res = make_intrusive<DataTypeFloat64>();
             }
             break;
         }
         case TypeNum::BINARY_INTEGER:
-            res = std::make_shared<DataTypeInt64>();
+            res = make_intrusive<DataTypeInt64>();
             break;
         case TypeNum::BINARY_FLOAT:
-            res = std::make_shared<DataTypeFloat32>();
+            res = make_intrusive<DataTypeFloat32>();
             break;
         case TypeNum::BINARY_DOUBLE:
-            res = std::make_shared<DataTypeFloat64>();
+            res = make_intrusive<DataTypeFloat64>();
             break;
         case TypeNum::DATE:
         case TypeNum::TIMESTAMP:
@@ -631,17 +631,17 @@ DataTypePtr getDefaultDataType(const ColumnInfo & column, bool use_nulls)
             /// written, with any time zone of the session and of the server. A type without a time zone would take
             /// the time zone of the session that creates it, which is not in the definition of a table: the same
             /// row would be another moment of time after the table is attached again.
-            res = std::make_shared<DataTypeDateTime64>(getTimestampScale(column), "UTC");
+            res = make_intrusive<DataTypeDateTime64>(getTimestampScale(column), "UTC");
             break;
         case TypeNum::TIMESTAMP_TZ:
         case TypeNum::TIMESTAMP_LTZ:
-            res = std::make_shared<DataTypeDateTime64>(getTimestampScale(column), "UTC");
+            res = make_intrusive<DataTypeDateTime64>(getTimestampScale(column), "UTC");
             break;
         case TypeNum::INTERVAL_YM:
-            res = std::make_shared<DataTypeInt32>();
+            res = make_intrusive<DataTypeInt32>();
             break;
         case TypeNum::INTERVAL_DS:
-            res = std::make_shared<DataTypeInt64>();
+            res = make_intrusive<DataTypeInt64>();
             break;
         case TypeNum::BOOLEAN:
             res = DataTypeFactory::instance().get("Bool");
@@ -655,14 +655,14 @@ DataTypePtr getDefaultDataType(const ColumnInfo & column, bool use_nulls)
         case TypeNum::BLOB:
         case TypeNum::ROWID:
         case TypeNum::UROWID:
-            res = std::make_shared<DataTypeString>();
+            res = make_intrusive<DataTypeString>();
             break;
         default:
             throwUnsupportedType(column);
     }
 
     if (use_nulls && column.nullable)
-        res = std::make_shared<DataTypeNullable>(res);
+        res = make_intrusive<DataTypeNullable>(res);
     return res;
 }
 
@@ -900,11 +900,11 @@ void fillBindColumn(
     bind.charset_form = 0;
 
     const IColumn * nested_column = &column;
-    const ColumnUInt8::Container * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
         nested_column = &nullable->getNestedColumn();
-        null_map = &nullable->getNullMapData();
+        null_map = nullable->getNullMapData();
     }
     const DataTypePtr nested_type = removeNullable(type);
     const WhichDataType which(nested_type);

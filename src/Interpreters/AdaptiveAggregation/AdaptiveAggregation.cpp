@@ -121,6 +121,9 @@ void Aggregator::accountStagedBatch(
     chassert(replaced <= total && replaced_bytes.key_bytes <= staged.key_bytes);
     const size_t records = total - replaced;
     adaptive.total_staged_records += records;
+    adaptive.total_staged_record_bytes += staged.record_bytes;
+    chassert(adaptive.total_staged_record_bytes >= replaced_bytes.record_bytes);
+    adaptive.total_staged_record_bytes -= replaced_bytes.record_bytes;
 
     /// The routing hash of a staged record is the hash of its key in the producer's table (see
     /// `AdaptiveDistinctKeyCounter`).
@@ -428,6 +431,9 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     shared.estimated_merge_work += estimated_merge_work;
     ++shared.finished_producers;
     shared.table_cells += local_variants.sizeWithoutOverflowRow();
+    shared.table_arena_bytes += local_variants.usedArenaBytes();
+    shared.staged_records += adaptive.total_staged_records;
+    shared.staged_record_bytes += adaptive.total_staged_record_bytes;
     shared.top_k_floor = std::max(shared.top_k_floor, top_k_floor);
     if (null_key_rank)
         shared.top_k_null_key.addProducerRank(*null_key_rank);
@@ -517,9 +523,12 @@ bool Aggregator::mergePrunesByTopK(
     return adaptiveTopKPrunesWithoutFreeze() && shared.table_cells >= min_table_cells;
 }
 
-UInt32 AdaptiveAggregationSession::bucketToMerge(UInt32 claim) const
+UInt32 AdaptiveAggregationSession::bucketToMerge(UInt32 claim, UInt32 buckets_per_claim) const
 {
-    return top_k_pruning ? top_k_pruning->bucketToMerge(claim) : claim;
+    if (!top_k_pruning)
+        return claim * buckets_per_claim;
+    chassert(buckets_per_claim == 1);
+    return top_k_pruning->bucketToMerge(claim);
 }
 
 void Aggregator::spillAdaptiveTable(

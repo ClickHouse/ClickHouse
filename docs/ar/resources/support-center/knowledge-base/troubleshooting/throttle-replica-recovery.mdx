@@ -1,0 +1,120 @@
+---
+title: 'كيفية الحد من سرعة استرداد النسخة المتماثلة'
+sidebarTitle: 'الحد من سرعة استرداد النسخة المتماثلة'
+slug: /resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery
+description: 'تنزّل النسخة المتماثلة قيد الاسترداد جميع أجزاء البيانات من النسخ المتماثلة الأخرى دون أي حد لعرض النطاق الترددي. تعرّف على الإعدادات التي تحدّ من سرعة الشبكة وعدد عمليات الجلب المتوازية.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Deployments and Scaling', 'Server Admin', 'Settings']
+keywords: ['replica recovery', 'replication', 'fetches', 'max_replicated_fetches_network_bandwidth', 'background_fetches_pool_size', 'ReplicatedMergeTree']
+---
+
+لا تعيد النسخة المتماثلة الجديدة أو المُستعادة من جدول `ReplicatedMergeTree` في ClickHouse مُدار ذاتيًا تنفيذ عمليات الإدراج والدمج السابقة، بل تنزّل (تجلب) أجزاء البيانات الموجودة من نسخة متماثلة أخرى. وافتراضيًا، لا يُفرض على عمليات الجلب أي حد لعرض النطاق الترددي، ويمكن أن يعمل ما يصل إلى 16 منها بالتوازي، مما قد يستنفد سعة الشبكة أو الأقراص في النسخ المتماثلة المعنية. وللحد من سرعة الاسترداد، قيّد سرعة الجلب على النسخة المتماثلة قيد الاسترداد، أو سرعة الإرسال على النسخ المتماثلة المصدر، أو عدد عمليات الجلب المتوازية.
+
+## ما الذي تفعله النسخة المتماثلة أثناء الاسترداد {#what-a-recovering-replica-does}
+
+عند إنشاء نسخة متماثلة فارغة أو استعادتها بعد فقدان البيانات (راجع [الاسترداد بعد الأعطال](/ar/reference/engines/table-engines/mergetree-family/replication#recovery-after-failures))، تضيف إلى قائمة انتظار النسخ المتماثل الخاصة بها عنصر `GET_PART` واحدًا لكل جزء بيانات في النسخة المتماثلة المصدر. افحص قائمة الانتظار على الخادم قيد الاسترداد:
+
+```sql
+SELECT
+    type,
+    count() AS entries,
+    countIf(is_currently_executing) AS executing
+FROM system.replication_queue
+GROUP BY type
+ORDER BY entries DESC;
+```
+
+خلال عملية الاسترداد، تكون جميع العناصر تقريبًا من النوع `GET_PART`، وقد يظهر أيضًا عدد قليل من عناصر `MERGE_PARTS` أو `MUTATE_PART`.
+
+## الإعدادات التي تحدّ من عمليات الجلب {#settings-that-throttle-the-fetches}
+
+| الإعداد                                                                                                                                                                  | مكان ضبطه                                   | ما يحدّ منه                                                                     | القيمة الافتراضية |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------- | ----------------- |
+| [`max_replicated_fetches_network_bandwidth_for_server`](/ar/reference/settings/server-settings/settings/max-replicated#max_replicated_fetches_network_bandwidth_for_server) | تكوين الخادم للنسخة المتماثلة قيد الاسترداد | سرعة جميع عمليات الجلب على الخادم، بالبايتات في الثانية                         | 0 (غير محدود)     |
+| [`max_replicated_sends_network_bandwidth_for_server`](/ar/reference/settings/server-settings/settings/max-replicated#max_replicated_sends_network_bandwidth_for_server)     | تكوين الخادم للنسخ المتماثلة المصدر         | سرعة إرسال جميع أجزاء البيانات إلى النسخ المتماثلة الأخرى، بالبايتات في الثانية | 0 (غير محدود)     |
+| [`background_fetches_pool_size`](/ar/reference/settings/server-settings/settings/background#background_fetches_pool_size)                                                   | تكوين الخادم للنسخة المتماثلة قيد الاسترداد | عدد عمليات الجلب التي تعمل في آنٍ واحد                                          | 16                |
+| [`max_replicated_fetches_network_bandwidth`](/ar/reference/settings/merge-tree-settings/max-replicated#max_replicated_fetches_network_bandwidth)                            | إعداد `MergeTree` على مستوى الجدول          | سرعة الجلب لجدول واحد، بالبايتات في الثانية                                     | 0 (غير محدود)     |
+| [`max_replicated_sends_network_bandwidth`](/ar/reference/settings/merge-tree-settings/max-replicated#max_replicated_sends_network_bandwidth)                                | إعداد `MergeTree` على مستوى الجدول          | سرعة الإرسال لجدول واحد، بالبايتات في الثانية                                   | 0 (غير محدود)     |
+
+توضع إعدادات الخادم في المستوى الأعلى من تكوين الخادم، كأن تُضاف مثلًا إلى ملف داخل `config.d`. يحدّ المثال التالي سرعة عمليات الجلب على الخادم بـ 50 MiB في الثانية، وعددها بأربع عمليات في آنٍ واحد:
+
+```xml
+<clickhouse>
+    <max_replicated_fetches_network_bandwidth_for_server>52428800</max_replicated_fetches_network_bandwidth_for_server>
+    <background_fetches_pool_size>4</background_fetches_pool_size>
+</clickhouse>
+```
+
+يقرأ الخادم إعدادَي عرض النطاق الترددي عند بدء التشغيل، ولا يمكن خفض قيمة `background_fetches_pool_size` أثناء تشغيل الخادم. لذا اضبط هذه الحدود قبل تشغيل الخادم المراد استعادته، أو أعد تشغيله بعد ضبطها.
+
+يمكن تحديد الإعدادات على مستوى الجدول في عبارة `SETTINGS` ضمن `CREATE TABLE`، أو تعديلها باستخدام `ALTER TABLE`، أو ضبطها لجميع الجداول في قسم [`merge_tree`](/ar/reference/settings/server-settings/settings/merge#merge_tree) من تكوين الخادم:
+
+```sql
+ALTER TABLE db.events MODIFY SETTING max_replicated_fetches_network_bandwidth = 10485760;
+```
+
+```xml
+<clickhouse>
+    <merge_tree>
+        <max_replicated_fetches_network_bandwidth>10485760</max_replicated_fetches_network_bandwidth>
+    </merge_tree>
+</clickhouse>
+```
+
+يقرأ الجدول الحدَّ الخاص به عند تحميله، لذا تسري القيمة المعدَّلة بعد إعادة التشغيل التالية للخادم. وعند ضبط حدٍّ على مستوى الجدول وحدٍّ آخر على مستوى الخادم معًا، يُبطِئ كلاهما عملية الجلب. ولا يُلتزَم بهذه الحدود بدقة تامة.
+
+## إيقاف عمليات الجلب مؤقتًا دون إعادة التشغيل {#pause-the-fetches-without-a-restart}
+
+لإيقاف عمليات الجلب لبعض الوقت، كخلال ساعات الذروة مثلًا، استخدم [`SYSTEM STOP FETCHES`](/ar/reference/statements/system#stop-fetches) على النسخة المتماثلة قيد الاسترداد، سواء لجدول واحد أو لجميع الجداول. تبقى عناصر قائمة الانتظار محفوظة، وتُنفَّذ بعد تشغيل `SYSTEM START FETCHES`:
+
+```sql
+SYSTEM STOP FETCHES db.events;
+SYSTEM START FETCHES db.events;
+```
+
+## مراقبة عملية الاسترداد {#monitor-the-recovery}
+
+يمكنك الاطلاع على عمليات الجلب الجارية حاليًا في الجدول [`system.replicated_fetches`](/ar/reference/system-tables/replicated_fetches):
+
+```sql
+SELECT
+    database,
+    `table`,
+    result_part_name,
+    round(progress * 100, 1) AS progress_percent,
+    formatReadableSize(total_size_bytes_compressed) AS part_size,
+    source_replica_hostname,
+    round(elapsed) AS elapsed_seconds
+FROM system.replicated_fetches
+ORDER BY elapsed DESC;
+```
+
+تعرض العناصر المؤجَّلة بسبب حدٍّ ما سببَ التأجيل في العمود `postpone_reason` ضمن [`system.replication_queue`](/ar/reference/system-tables/replication_queue)، على سبيل المثال:
+
+```text
+Not executing fetch of part all_0_0_0 because 4 fetches already executing, max 4.
+Not executing fetch of part all_0_0_0 because fetches have already throttled by network settings <max_replicated_fetches_network_bandwidth> or <max_replicated_fetches_network_bandwidth_for_server>.
+```
+
+تكتمل عملية الاسترداد عندما تصبح قائمة الانتظار فارغة:
+
+```sql
+SELECT
+    database,
+    `table`,
+    queue_size,
+    inserts_in_queue,
+    absolute_delay
+FROM system.replicas
+ORDER BY queue_size DESC
+LIMIT 10;
+```
+
+ينطبق مجمّع الجلب والحدود المفروضة على مستوى الخادم أيضًا على عملية replication الاعتيادية لأجزاء البيانات المُدرَجة حديثًا. أزِل هذه الحدود بعد أن تلحق النسخة المتماثلة بالركب، أو اجعلها مرتفعة بما يكفي لاستيعاب معدل الإدراج المعتاد.
+
+## صفحات ذات صلة {#related-pages}
+
+* [replication البيانات](/ar/reference/engines/table-engines/mergetree-family/replication)
+* [كيفية استعادة نسخة متماثلة بعد تعطل التخزين](/ar/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure)
+* [`system.replication_queue`](/ar/reference/system-tables/replication_queue)

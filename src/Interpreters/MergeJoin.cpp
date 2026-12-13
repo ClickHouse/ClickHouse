@@ -75,7 +75,7 @@ ColumnWithTypeAndName condtitionColumnToJoinable(const Block & block, const Stri
     }
 
     ColumnPtr res_col = ColumnNullable::create(std::move(data_col), std::move(null_map));
-    DataTypePtr res_col_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
+    DataTypePtr res_col_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
     String res_name = deriveTempName(src_column_name, block_side);
 
     if (block.has(res_name))
