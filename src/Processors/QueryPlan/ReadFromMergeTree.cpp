@@ -3337,7 +3337,10 @@ Pipe ReadFromMergeTree::readNonIntersectingWithEngineFilter(
             /// FINAL never consults the query condition cache, and the filter of these ranges is not the filter of the whole read.
             non_intersecting_reader_settings.use_query_condition_cache = false;
             non_intersecting_reader_settings.string_value_filters = {};
-            if (context->getSettingsRef()[Setting::apply_string_filters_during_scan])
+            /// Patches are applied to the rows matched by their sorting key values, which must not be substituted,
+            /// as in `initializePipeline`.
+            if (context->getSettingsRef()[Setting::apply_string_filters_during_scan]
+                && !(mutations_snapshot && mutations_snapshot->hasPatchParts()))
                 non_intersecting_reader_settings.string_value_filters = extractStringValueFilters(
                     filters->prewhere_info->prewhere_actions,
                     filters->prewhere_info->prewhere_column_name,

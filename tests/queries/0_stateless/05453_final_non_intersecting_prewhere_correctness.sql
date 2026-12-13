@@ -56,3 +56,18 @@ SELECT count(), sum(cityHash64(*)) FROM t_summing FINAL WHERE v % 10 < 3 SETTING
 SELECT count(), sum(cityHash64(*)) FROM t_summing FINAL WHERE v % 10 < 3 SETTINGS optimize_move_to_prewhere_if_final_non_intersecting = 1;
 
 DROP TABLE t_summing;
+
+-- Patches are matched by the sorting key, so the scan must not replace its strings while patch parts are pending.
+DROP TABLE IF EXISTS t_patch_parts;
+CREATE TABLE t_patch_parts (k String, v Int64)
+ENGINE = ReplacingMergeTree ORDER BY k
+SETTINGS index_granularity = 32, min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+SYSTEM STOP MERGES t_patch_parts;
+INSERT INTO t_patch_parts SELECT leftPad(toString(number), 6, '0'), number FROM numbers(1000) SETTINGS optimize_on_insert = 1;
+DELETE FROM t_patch_parts WHERE k = '000035' SETTINGS lightweight_delete_mode = 'lightweight_update';
+
+SELECT 'patch parts';
+SELECT count() FROM t_patch_parts FINAL WHERE k LIKE '%35' AND v >= 0 SETTINGS optimize_move_to_prewhere_if_final_non_intersecting = 0, apply_string_filters_during_scan = 1;
+SELECT count() FROM t_patch_parts FINAL WHERE k LIKE '%35' AND v >= 0 SETTINGS optimize_move_to_prewhere_if_final_non_intersecting = 1, apply_string_filters_during_scan = 1;
+
+DROP TABLE t_patch_parts;
