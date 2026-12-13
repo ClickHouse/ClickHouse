@@ -44,6 +44,7 @@
 #include <Planner/Utils.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
 #include <Core/ProtocolDefines.h>
+#include <Common/ClickHouseVersion.h>
 #include <Common/config_version.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFileBase.h>
@@ -1162,9 +1163,20 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
     if (!user_capped_max_threads)
         std::erase_if(changes, [](const SettingChange & change) { return change.name == "max_threads"; });
 
-    /// A newer worker resets the defaults changed after this release, so it runs the task with this server's defaults.
-    if (!std::ranges::any_of(changes, [](const SettingChange & change) { return change.name == "compatibility"; }))
-        changes.emplace_back("compatibility", fmt::format("{}.{}", VERSION_MAJOR, VERSION_MINOR));
+    /// A newer worker resets the defaults changed after this release, so it runs the task with this server's defaults. A
+    /// `compatibility` of the user that is empty or newer than this release resets nothing there, so this release replaces it.
+    const String release = fmt::format("{}.{}", VERSION_MAJOR, VERSION_MINOR);
+    auto compatibility = std::ranges::find_if(changes, [](const SettingChange & change) { return change.name == "compatibility"; });
+    if (compatibility == changes.end())
+    {
+        changes.emplace_back("compatibility", release);
+    }
+    else
+    {
+        const String user_value = compatibility->value.safeGet<String>();
+        if (user_value.empty() || ClickHouseVersion(user_value) > ClickHouseVersion(release))
+            compatibility->value = release;
+    }
     return changes;
 }
 
