@@ -106,6 +106,12 @@ public:
     /// A definition that cannot be a table is refused.
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(const ASTPtr & table_function_ast, const ContextPtr & query_context);
 
+    /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
+    /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
+    static void checkAccessToCopyMaskedDefinition(
+        const ContextPtr & query_context, const String & database, const String & table,
+        const std::vector<StoragePtr> & storages_read_through_source = {});
+
     static String getDatabaseDefaultTableEngineName(const ASTCreateQuery & create, ContextPtr local_context);
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
