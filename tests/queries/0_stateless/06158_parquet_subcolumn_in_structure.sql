@@ -85,3 +85,6 @@ INSERT INTO FUNCTION file(currentDatabase() || '_v.parquet', Parquet)
 SELECT number AS id, map('a', NULL::Nullable(UInt64)) AS m FROM numbers(2);
 SELECT * FROM file(currentDatabase() || '_v.parquet', Parquet, 'id UInt64, `m.keys` Array(String)') ORDER BY id
 SETTINGS schema_inference_make_columns_nullable = 0, input_format_null_as_default = 0;
+
+-- A wrapper that a map key cannot have does not change how the key is decoded.
+SELECT * FROM file(currentDatabase() || '_w.parquet', Parquet, 'id UInt64, `k.keys` Array(Nullable(UInt256)), `s.m.keys` Array(LowCardinality(Nullable(String))), `s.m.values` Array(Nullable(Int128))') ORDER BY id;

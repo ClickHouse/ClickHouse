@@ -1708,9 +1708,8 @@ static DataTypePtr withRequestedMapSide(const DataTypePtr & node_type, bool keys
     const DataTypePtr & side = request_array->getNestedType();
     if (!keys)
         return make_intrusive<DataTypeMap>(map->getKeyType(), side);
-    if (!DataTypeMap::isValidKeyType(side))
-        return nullptr;
-    return make_intrusive<DataTypeMap>(side, map->getValueType());
+    /// A map key cannot be `Nullable`: the key is read without it, and the output is cast to the requested type.
+    return make_intrusive<DataTypeMap>(removeNullableOrLowCardinalityNullable(side), map->getValueType());
 }
 
 bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
