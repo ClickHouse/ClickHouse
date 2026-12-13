@@ -411,6 +411,8 @@ class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplic
     QueryPlan::Nodes & nodes;
     const QueryPlanOptimizationSettings & optimization_settings;
     const Optimization::ExtraSettings & extra_settings;
+    /// The sets of the subqueries taken out of the plan fragments, to be built at the root of the plan.
+    PreparedSets::Subqueries sets_to_build_at_root;
 
 public:
     ApplyParallelReplicasVisitor(
@@ -423,6 +425,33 @@ public:
         , optimization_settings(optimization_settings_)
         , extra_settings(extra_settings_)
     {
+    }
+
+    PreparedSets::Subqueries detachSetsToBuildAtRoot() { return std::move(sets_to_build_at_root); }
+
+    /// The planner puts a `DelayedCreatingSetsStep` on top of the plan of a subquery whose expressions use `IN` sets. Its sets
+    /// are used only below it, so they can be built higher: they are moved to the root of the plan, where the sets of the
+    /// outer query are built, and the steps are removed from the subtree that `slot` points to. They do not change the header.
+    /// A fragment carries the plans of the sets, as for an `IN` of the outer query, and the replicas build them themselves.
+    void moveSetsOfSubqueriesToRoot(QueryPlan::Node *& slot)
+    {
+        VectorWithMemoryTracking<QueryPlan::Node **> stack{&slot};
+        while (!stack.empty())
+        {
+            auto ** current = stack.back();
+            stack.pop_back();
+            while ((*current)->children.size() == 1)
+            {
+                auto * delayed = typeid_cast<DelayedCreatingSetsStep *>((*current)->step.get());
+                if (!delayed)
+                    break;
+                auto sets = delayed->detachSets();
+                std::move(sets.begin(), sets.end(), std::back_inserter(sets_to_build_at_root));
+                *current = (*current)->children.front();
+            }
+            for (auto *& child : (*current)->children)
+                stack.push_back(&child);
+        }
     }
 
     bool visitTopDownImpl(QueryPlan::Node *, QueryPlan::Node *)
@@ -472,15 +501,20 @@ public:
         if (!typeid_cast<const ParallelReplicasSplitStep *>(coordinated_child->step.get()))
             return;
 
-        /// Do not lift a split into a fragment with a non-serializable step. Not lifting keeps the split
-        /// below the join, so the coordinated read is still distributed - only the join stays local.
-        if (!subtreeIsShippable(node))
-            return;
-
         /// Only the broadcast side needs this: everything under a split marker was already validated when
         /// the marker was planted, or by a nested lift.
         const auto broadcast_side = coordinated_side == JoinSide::Left ? JoinSide::Right : JoinSide::Left;
-        if (subtreeHasUnshippableRead(node->children[static_cast<size_t>(broadcast_side)]))
+        auto *& broadcast_child = node->children[static_cast<size_t>(broadcast_side)];
+        if (subtreeHasUnshippableRead(broadcast_child))
+            return;
+
+        /// A subquery with `IN` on the broadcast side: its sets go to the root of the plan, as for one the split was lifted
+        /// through.
+        moveSetsOfSubqueriesToRoot(broadcast_child);
+
+        /// Do not lift a split into a fragment with a non-serializable step. Not lifting keeps the split
+        /// below the join, so the coordinated read is still distributed - only the join stays local.
+        if (!subtreeIsShippable(node))
             return;
 
         auto & join_node = nodes.emplace_back();
@@ -554,6 +588,19 @@ public:
             /// the new child, since the split step just passes data through.
             std::swap(current_node->step, parent_node->step);
             parent_node->step->updateInputHeader(current_node->step->getOutputHeader());
+            return;
+        }
+
+        /// The sets of a subquery go to the root of the plan, so that the split goes on to the aggregation, the join or the
+        /// sort above the subquery.
+        if (typeid_cast<const DelayedCreatingSetsStep *>(parent_step) && parent_node->children.size() == 1)
+        {
+            auto sets = typeid_cast<DelayedCreatingSetsStep *>(parent_node->step.get())->detachSets();
+            std::move(sets.begin(), sets.end(), std::back_inserter(sets_to_build_at_root));
+
+            /// The step does not change the header, so the split takes its place as is.
+            parent_node->step = std::move(current_node->step);
+            parent_node->children = std::move(current_node->children);
             return;
         }
 
@@ -1052,9 +1099,34 @@ void applyParallelReplicas(
 
     insertParallelReplicasSplit(query_plan, nodes);
 
-    ApplyParallelReplicasVisitor(query_plan.getRootNode(), nodes, settings, extra_settings).visit();
+    ApplyParallelReplicasVisitor visitor(query_plan.getRootNode(), nodes, settings, extra_settings);
+    visitor.visit();
+    auto sets = visitor.detachSetsToBuildAtRoot();
 
     ConvertToDistributedVisitor(query_plan).visit();
+
+    /// The sets of the subqueries taken out of the plan fragments are built before the rest of the plan, together with the
+    /// sets of the outer query if it has any. The local replica uses them, the remote replicas build their own.
+    if (sets.empty())
+        return;
+
+    auto & root = *query_plan.getRootNode();
+    if (auto * root_sets = typeid_cast<DelayedCreatingSetsStep *>(root.step.get()))
+    {
+        auto root_subqueries = root_sets->detachSets();
+        std::move(sets.begin(), sets.end(), std::back_inserter(root_subqueries));
+        auto network_transfer_limits = root_sets->getNetworkTransferLimits();
+        auto prepared_sets_cache = root_sets->getPreparedSetsCache();
+        auto header = root.step->getOutputHeader();
+        root.step = std::make_unique<DelayedCreatingSetsStep>(
+            std::move(header), std::move(root_subqueries), network_transfer_limits, std::move(prepared_sets_cache));
+        return;
+    }
+
+    auto step = std::make_unique<DelayedCreatingSetsStep>(
+        root.step->getOutputHeader(), std::move(sets), settings.network_transfer_limits, settings.prepared_sets_cache);
+    auto * child = &nodes.emplace_back(std::move(root));
+    root = QueryPlan::Node{std::move(step), {child}};
 }
 
 }
