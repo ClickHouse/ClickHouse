@@ -21,6 +21,7 @@
 #include <Storages/TTLDescription.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -232,39 +233,44 @@ size_t countMaterializedSkipIndexStreams(
     return streams;
 }
 
-/// With `packed_skip_index_max_bytes > 0` every substream of a non-text skip index is written through a
-/// `SizeAdaptiveSpoolBuffer` for its data file and another one for its marks file (see
-/// `MergeTreeDataPartWriterOnDisk::initSkipIndices`). Each of them keeps everything written into it in an
-/// in-memory accumulator until the substream either crosses the threshold and spills to a standalone file
-/// or is committed to `skp_idx.packed` at finalize, so it is held for the whole merge. An accumulator holds
-/// at most the threshold plus the last working buffer appended to it (`compress_block_size` for the data
-/// file, `MARKS_FILE_BUFFER_SIZE` for the marks file), and it grows as a `PODArray`, so its capacity stays
-/// below twice that. This is the `2 * packed_skip_index_max_bytes * substreams` term of the setting's
-/// documentation.
-/// The accumulator never holds more than the substream's serialized (on-disk) bytes either. When every
-/// source part already stores the index, the merged index is priced at the sum of the source parts' index
-/// bytes (data and marks), doubled for the same capacity growth, which keeps a table with many small
-/// skip indexes (`add_minmax_index_for_numeric_columns`) from reserving megabytes per index for a small
-/// merge. A `set` index is not bounded by its source files, so its data is bounded by `boundSetSkipIndexData`
-/// instead. An index some source part lacks is materialized by this merge with an unknown volume, and the
-/// sizes of a projection part are calculated against the parent table's indexes, so both are priced at
-/// the worst case, and so is a merge that applies patch parts (they carry no skip indexes, so passing them
-/// in `source_parts` disables the cap). Pass empty `source_parts` when no source part represents the
-/// written index (a rebuilt projection).
-/// An upper bound of the data a merge writes into a `set` skip index, or nullopt when it cannot be derived.
-/// Unlike the other skip indexes, the size of a `set` granule depends on how the rows are grouped into granules, so
-/// the source index files do not bound the merged one: when every source granule overflows `max_rows`, it is stored as
-/// an eight-byte marker, while the merged granules, which interleave the rows of both parts, can each hold a full set.
-/// The values of a granule are a subset of its rows, though, so the merged index data never exceeds the serialized
-/// values of the index expressions over all rows, plus the row count of every index granule. A value of a fixed-size
-/// type has a known size; for an index expression that is a plain column, the uncompressed size of the column bounds
-/// its values (a compact part does not track per-column sizes, so its whole uncompressed data is used).
-std::optional<UInt64> boundSetSkipIndexData(const IndexDescription & index_description, const MergeTreeDataPartsVector & source_parts)
+/// Whether the merged data of a skip index of this type depends on how the rows are grouped into granules, so the
+/// source index files do not bound it. A `set` granule stores the distinct values of its rows: when every source
+/// granule overflows `max_rows`, it is stored as an eight-byte marker, while the merged granules, which interleave
+/// the rows of both parts, can each hold a full set. A `minmax` granule stores the extrema of its rows: the source
+/// granules can have short extrema, while the merged granules get long values as their extrema. A `minmax` index
+/// over fixed-size values only does not depend on the grouping: every granule has the same size.
+bool isRegroupedSkipIndexDataUnbounded(const IndexDescription & index_description)
+{
+    if (index_description.type == "set")
+        return true;
+    if (index_description.type == "minmax")
+        return !std::ranges::all_of(index_description.data_types, [](const DataTypePtr & type)
+        {
+            return type->isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion();
+        });
+    return false;
+}
+
+/// An upper bound of the data a merge writes into a `set` or `minmax` skip index (see
+/// `isRegroupedSkipIndexDataUnbounded`), or nullopt when it cannot be derived.
+/// The values of a `set` granule are a subset of its rows, and the extrema of a `minmax` granule are two of its rows,
+/// so the merged index data never exceeds the serialized values of the index expressions over all rows (twice that
+/// for `minmax`), plus the row count of every `set` granule. A value of a fixed-size type has a known size. For an
+/// index expression that is a plain `String` or `Nullable(String)` column, the uncompressed size of the column bounds
+/// its values (a compact part does not track per-column sizes, so its whole uncompressed data is used); a sparse
+/// column does not store its default values, but a granule holds at most one of them (one per side of a `minmax`
+/// range), which takes at most two bytes (an empty string and its null flag). Other types are not bounded by their
+/// columns: e.g. a `LowCardinality` column stores a value once in its dictionary, while every index granule
+/// serializes its own copy of it.
+std::optional<UInt64> boundRegroupedSkipIndexData(const IndexDescription & index_description, const MergeTreeDataPartsVector & source_parts)
 {
     const ASTs no_expressions;
     const ASTs & expressions = index_description.expression_list_ast ? index_description.expression_list_ast->children : no_expressions;
     if (expressions.size() != index_description.data_types.size() || expressions.size() != index_description.column_names.size())
         return std::nullopt;
+
+    const bool is_set = index_description.type == "set";
+    const UInt64 values_per_row = is_set ? 1 : 2;
 
     UInt64 rows = 0;
     UInt64 granules = 0;
@@ -274,18 +280,18 @@ std::optional<UInt64> boundSetSkipIndexData(const IndexDescription & index_descr
         granules = saturatingAdd(granules, part->getMarksCount());
     }
 
-    UInt64 bound = saturatingStreamsTimesBuffer(granules, sizeof(UInt64));
+    UInt64 bound = is_set ? saturatingStreamsTimesBuffer(granules, sizeof(UInt64)) : 0;
     for (size_t i = 0; i < expressions.size(); ++i)
     {
         const auto & type = index_description.data_types[i];
         if (type->isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion())
         {
-            bound = saturatingAdd(bound, saturatingStreamsTimesBuffer(rows, type->getSizeOfValueInMemory()));
+            bound = saturatingAdd(bound, saturatingStreamsTimesBuffer(values_per_row, saturatingStreamsTimesBuffer(rows, type->getSizeOfValueInMemory())));
             continue;
         }
 
         const auto * identifier = expressions[i]->as<ASTIdentifier>();
-        if (!identifier)
+        if (!identifier || !WhichDataType(removeNullable(type)).isString())
             return std::nullopt;
 
         const String & column_name = index_description.column_names[i];
@@ -301,12 +307,32 @@ std::optional<UInt64> boundSetSkipIndexData(const IndexDescription & index_descr
                 : part->getTotalColumnsSize().data_uncompressed;
             if (column_bytes == 0)
                 return std::nullopt;
-            bound = saturatingAdd(bound, column_bytes);
+            bound = saturatingAdd(bound, saturatingStreamsTimesBuffer(values_per_row, column_bytes));
         }
+        bound = saturatingAdd(bound, saturatingStreamsTimesBuffer(values_per_row, saturatingStreamsTimesBuffer(granules, 2)));
     }
     return bound;
 }
 
+/// With `packed_skip_index_max_bytes > 0` every substream of a non-text skip index is written through a
+/// `SizeAdaptiveSpoolBuffer` for its data file and another one for its marks file (see
+/// `MergeTreeDataPartWriterOnDisk::initSkipIndices`). Each of them keeps everything written into it in an
+/// in-memory accumulator until the substream either crosses the threshold and spills to a standalone file
+/// or is committed to `skp_idx.packed` at finalize, so it is held for the whole merge. An accumulator holds
+/// at most the threshold plus the last working buffer appended to it (`compress_block_size` for the data
+/// file, `MARKS_FILE_BUFFER_SIZE` for the marks file), and it grows as a `PODArray`, so its capacity stays
+/// below twice that. This is the `2 * packed_skip_index_max_bytes * substreams` term of the setting's
+/// documentation.
+/// The accumulator never holds more than the substream's serialized (on-disk) bytes either. When every
+/// source part already stores the index, the merged index is priced at the sum of the source parts' index
+/// bytes (data and marks), doubled for the same capacity growth, which keeps a table with many small
+/// skip indexes (`add_minmax_index_for_numeric_columns`) from reserving megabytes per index for a small
+/// merge. A `set` index and a `minmax` index over a variable-size value are not bounded by their source files,
+/// so their data is also bounded by `boundRegroupedSkipIndexData`. An index some source part lacks is
+/// materialized by this merge with an unknown volume, and the sizes of a projection part are calculated
+/// against the parent table's indexes, so both are priced at the worst case, and so is a merge that applies
+/// patch parts (they carry no skip indexes, so passing them in `source_parts` disables the cap). Pass empty `source_parts` when no source part represents the
+/// written index (a rebuilt projection).
 UInt64 estimatePackedSkipIndexAccumulators(
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettings & settings,
@@ -353,11 +379,11 @@ UInt64 estimatePackedSkipIndexAccumulators(
                 const UInt64 marks_bytes = std::max<UInt64>(size.marks, unencoded_marks_bytes);
                 source_index_bytes = saturatingAdd(source_index_bytes, saturatingAdd(data_bytes, marks_bytes));
             }
-            if (stored_in_every_part && index_description.type == "set")
+            if (stored_in_every_part && isRegroupedSkipIndexDataUnbounded(index_description))
             {
-                /// The source files do not bound a regrouped `set` index; its own bound replaces their data.
-                if (auto set_data_bound = boundSetSkipIndexData(index_description, source_parts))
-                    source_index_bytes = saturatingAdd(source_index_bytes, *set_data_bound);
+                /// The source files do not bound a regrouped `set` or `minmax` index; add its own bound of the data.
+                if (auto data_bound = boundRegroupedSkipIndexData(index_description, source_parts))
+                    source_index_bytes = saturatingAdd(source_index_bytes, *data_bound);
                 else
                     stored_in_every_part = false;
             }
