@@ -1,7 +1,6 @@
 #include <Storages/StorageQueryRunner.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Access/Common/AccessRightsElement.h>
 #include <Access/DefinerDependencies.h>
 #include <Client/ConnectionPool.h>
 #include <Client/ConnectionPoolWithFailover.h>
@@ -397,7 +396,7 @@ public:
 
     void submit(QueryRunnerJob job)
     {
-        if (pool.trySchedule(NamedJob{ThreadName::QUERY_RUNNER, [this, scheduled_job = std::move(job)] { runJob(scheduled_job); }}))
+        if (pool.trySchedule([this, scheduled_job = std::move(job)] { runJob(scheduled_job); }))
             return;
 
         if (shutdown_called)
@@ -612,8 +611,7 @@ private:
         std::swap(format_settings.native.encode_types_in_binary_format, format_settings.native.decode_types_in_binary_format);
         connection->setFormatSettings(format_settings);
 
-        /// No header: the result of the job is read and thrown away, whatever its structure.
-        auto registered = RegisteredRemoteQueryExecutor::tryCreate(cluster_executors, *connection, job.query, SharedHeader{}, job_context);
+        auto registered = RegisteredRemoteQueryExecutor::tryCreate(cluster_executors, *connection, job.query, std::make_shared<const Block>(), job_context);
         if (!registered)
             return;
         auto & executor = *registered;
@@ -837,11 +835,6 @@ void StorageQueryRunner::shutdown(bool /*is_drop*/)
     dispatcher->shutdown();
 }
 
-void StorageQueryRunner::stopBackgroundWrites()
-{
-    dispatcher->shutdown();
-}
-
 void StorageQueryRunner::waitForQueriesToFinish(const QueryStatusPtr & query_status)
 {
     dispatcher->waitForAllPending(query_status);
@@ -909,16 +902,6 @@ static void validateColumns(const ColumnsDescription & columns)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A QueryRunner table requires the 'query String' column");
 }
 
-/// The cluster mode runs the inserted queries on the hosts of a cluster, like the `remote` table function does.
-/// A repeated setting takes its last value, as when the settings are loaded.
-static AccessRightsElements getQueryRunnerCreateAccess(const SettingsChanges & changes)
-{
-    auto last = std::ranges::find_if(changes.rbegin(), changes.rend(), [](const SettingChange & change) { return change.name == "cluster"; });
-    if (last == changes.rend() || (last->value.getType() == Field::Types::String && last->value.safeGet<String>().empty()))
-        return {};
-    return {AccessRightsElement(AccessType::READ | AccessType::WRITE, toStringSource(AccessTypeObjects::Source::REMOTE))};
-}
-
 void registerStorageQueryRunner(StorageFactory & factory);
 void registerStorageQueryRunner(StorageFactory & factory)
 {
@@ -946,7 +929,7 @@ void registerStorageQueryRunner(StorageFactory & factory)
             if (settings[QueryRunnerSetting::shard].changed)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'shard' setting of the QueryRunner engine requires the 'cluster' setting");
         }
-        else if (isFreshDefinition(args.mode))
+        else if (args.mode <= LoadingStrictnessLevel::CREATE)
         {
             args.getLocalContext()->checkAccess(AccessType::READ | AccessType::WRITE, toStringSource(AccessTypeObjects::Source::REMOTE));
             auto cluster = args.getContext()->getCluster(cluster_name);
@@ -980,7 +963,6 @@ void registerStorageQueryRunner(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_sql_security = true,
         .has_builtin_setting_fn = QueryRunnerSettings::hasBuiltin,
-        .get_create_access_fn = getQueryRunnerCreateAccess,
     },
     Documentation{.description = R"DOC(A table engine whose write path runs queries instead of storing data. Rows inserted into a `QueryRunner` table are dispatched as queries to be executed (synchronously or asynchronously); it is used to orchestrate and run queries through an `INSERT` interface.)DOC"});
 }

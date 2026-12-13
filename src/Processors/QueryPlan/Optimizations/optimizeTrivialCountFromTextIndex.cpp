@@ -291,8 +291,8 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
         if (query->getDirectReadMode() != TextIndexDirectReadMode::Exact)
             return {};
 
-        /// Pattern/LIKE needs a posting scan. An exact phrase is matched from the positions in the index.
-        if (!query->getPatterns().empty())
+        /// Phrase needs positions; pattern/LIKE needs a posting scan.
+        if (query->getSearchMode() == TextSearchMode::Phrase || !query->getPatterns().empty())
             return {};
 
         if (query->getTokens().empty())
@@ -304,24 +304,22 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
     return {};
 }
 
-/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])"
-/// or "... (idx, phrase = ["alpha", "zeta"])".
+/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])".
 String makeStepDescription(const ResolvedQuery & resolved)
 {
-    const bool is_phrase = resolved.query->getSearchMode() == TextSearchMode::Phrase;
-    const auto & query_tokens = is_phrase ? resolved.query->getPhraseTokens() : resolved.query->getTokens();
+    const auto & query_tokens = resolved.query->getTokens();
     const auto & tokenizer = *resolved.condition->getTokenizer();
 
     WriteBufferFromOwnString description;
     description << "Trivial count from text index (" << resolved.index.index->index.name << ", ";
 
-    if (!is_phrase && query_tokens.size() == 1)
+    if (query_tokens.size() == 1)
     {
         description << "token = " << tokenizer.formatTokenForLogs(query_tokens.front());
     }
     else
     {
-        description << (is_phrase ? "phrase = [" : "tokens = [");
+        description << "tokens = [";
         for (size_t i = 0; i < query_tokens.size(); ++i)
             description << (i == 0 ? "" : ", ") << tokenizer.formatTokenForLogs(query_tokens[i]);
         description << "]";
@@ -430,12 +428,9 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
 
     String description = makeStepDescription(*search_query);
 
-    ContextMutablePtr query_context;
     if (!matched->reading->getQueryInfo().is_internal && matched->reading->getContext()->hasQueryContext())
-    {
-        query_context = matched->reading->getContext()->getQueryContext();
-        query_context->addUsedDataSkippingIndex(matched->reading->getMergeTreeData().getStorageID(), search_query->index.index->index.name);
-    }
+        matched->reading->getContext()->getQueryContext()->addUsedDataSkippingIndex(
+            matched->reading->getMergeTreeData().getStorageID(), search_query->index.index->index.name);
 
     auto & source_node = nodes.emplace_back();
     source_node.step = std::make_unique<ReadFromTextIndexCount>(
@@ -443,8 +438,7 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
         std::move(*search_query),
         matched->reading->getReaderSettings(),
         *count_column,
-        matched->reading->getNumStreams(),
-        std::move(query_context));
+        matched->reading->getNumStreams());
     source_node.step->setStepDescription(description, settings.max_step_description_length);
 
     if (is_fully_materialized)

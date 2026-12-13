@@ -2,14 +2,14 @@
 title: 'Types de données pris en charge'
 slug: /integrations/clickpipes/mysql/datatypes
 description: 'Page décrivant la correspondance des types de données du MySQL ClickPipe entre MySQL et ClickHouse'
-doc_type: 'reference'
+doc_type: 'référence'
 keywords: ['types de données MySQL ClickPipe', 'types de données de MySQL vers ClickHouse', 'correspondance des types de données ClickPipe', 'conversion des types MySQL ClickHouse', 'compatibilité des types de base de données']
 integration:
   - support_level: 'core'
   - category: 'clickpipes'
 ---
 
-Voici la correspondance des types de données pris en charge pour le MySQL ClickPipe :
+Voici la correspondance des types de données pris en charge pour le MySQL ClickPipe :
 
 | Type MySQL                           | Type ClickHouse        | Remarques                                                                                                                                                                                             |
 | ------------------------------------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -32,43 +32,14 @@ Voici la correspondance des types de données pris en charge pour le MySQL Click
 | Long, Long Varchar                   | String                 |                                                                                                                                                                                                       |
 | Binary, VarBinary                    | String                 |                                                                                                                                                                                                       |
 | Long VarBinary                       | String                 |                                                                                                                                                                                                       |
-| JSON                                 | String                 | `JSON` lorsque le [JSON natif](#native-json) est activé. Les colonnes `JSON` de MariaDB sont détectées à partir de leur contrainte `json_valid` (MariaDB 10.4.3 ou version ultérieure).               |
+| JSON                                 | String                 | MySQL uniquement ; le `json` de MariaDB est simplement un alias de `text` avec une contrainte.                                                                                                        |
 | Geometry &amp; Geometry Types        | String                 | WKT (Well-Known Text). WKT peut entraîner une légère perte de précision.                                                                                                                              |
 | UUID                                 | UUID                   | MariaDB uniquement. Les colonnes ajoutées pendant la CDC sont ajoutées comme `String` contenant les 16 octets bruts.                                                                                  |
 | INET4, INET6                         | String                 | MariaDB uniquement.                                                                                                                                                                                   |
-| Vector                               | Array(Float32)         | MySQL uniquement ; MariaDB ajoutera bientôt cette prise en charge.                                                                                                                                    |
+| Vector                               | Array(Float32)         | MySQL uniquement ; MariaDB ajoutera bientôt cette prise en charge.                                                                                                                                    |
 | Char Byte, Raw                       | String                 | Alias MariaDB/mode Oracle pour les types binaires.                                                                                                                                                    |
 | Clob, Varchar2, XMLType              | String                 | Alias MariaDB/mode Oracle pour les types texte.                                                                                                                                                       |
 | Number                               | Decimal                | Alias MariaDB/mode Oracle pour `Decimal`.                                                                                                                                                             |
 | Date                                 | Date32                 | Le jour/mois 00 est converti en 01.                                                                                                                                                                   |
 | Time                                 | DateTime64(6)          | Décalage temporel par rapport à l&#39;époque Unix.                                                                                                                                                    |
 | Datetime, Timestamp                  | DateTime64(6)          | Le jour/mois 00 est converti en 01.                                                                                                                                                                   |
-
-## JSON natif {#native-json}
-
-Par défaut, les colonnes `JSON` sont répliquées en tant que `String`. Vous pouvez, si vous le souhaitez, les mapper vers le [type JSON natif](/fr/reference/data-types/newjson) de ClickHouse, afin de pouvoir interroger les champs en tant que sous-colonnes.
-
-<Note>
-  La correspondance vers le type JSON natif ne peut être configurée qu&#39;à la création du ClickPipe. Pour la modifier sur un ClickPipe existant, vous devez le recréer.
-</Note>
-
-Pour activer la correspondance vers le type JSON natif, activez l&#39;option **Sync JSON values in native JSON format** lors de la configuration des tables d&#39;un nouveau ClickPipe. Avec [OpenAPI](/fr/integrations/clickpipes/programmatic-access/openapi), définissez `useJsonNativeFormat` sur `true` dans les paramètres de la source MySQL. Avec [Terraform](/fr/integrations/clickpipes/programmatic-access/terraform), définissez `use_json_native_format` sur `true` dans `source.mysql.settings` (fournisseur 3.45.0 ou version ultérieure).
-
-| Type MySQL | JSON natif désactivé (par défaut) | JSON natif activé | JSON natif activé, colonnes nullables activées |
-| ---------- | --------------------------------- | ----------------- | ---------------------------------------------- |
-| `JSON`     | `String`                          | `JSON`            | `Nullable(JSON)`                               |
-
-Le type JSON de ClickHouse n&#39;accepte que des objets au niveau racine, alors que MySQL et MariaDB autorisent n&#39;importe quelle valeur JSON. ClickPipes encapsule toute valeur qui n&#39;est pas un objet sous la forme `{"_value": ...}` :
-
-| Valeur source                | `JSON`                                                           | `Nullable(JSON)`    |
-| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
-| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
-| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | Identique à `JSON`  |
-| `null` JSON                  | `{}`                                                             | `{}`                |
-| `NULL` SQL                   | `{}`                                                             | `NULL`              |
-
-Par exemple, pour une colonne `JSON` nommée `preferences`, les champs de l&#39;objet sont exposés comme sous-colonnes et les valeurs encapsulées se trouvent sous `_value` :
-
-```sql
-SELECT preferences.theme, preferences._value FROM users;
-```

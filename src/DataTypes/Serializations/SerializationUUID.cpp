@@ -175,7 +175,7 @@ void SerializationUUID::deserializeBinary(IColumn & column, ReadBuffer & istr, c
 
 void SerializationUUID::serializeBinaryBulk(const IColumn & column, WriteBuffer & ostr, size_t offset, size_t limit) const
 {
-    typename ColumnVector<UUID>::ContainerView x = typeid_cast<const ColumnVector<UUID> &>(column).getData();
+    const typename ColumnVector<UUID>::Container & x = typeid_cast<const ColumnVector<UUID> &>(column).getData();
     if (const size_t size = x.size(); limit == 0 || offset + limit > size)
         limit = size - offset;
 

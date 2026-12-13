@@ -69,11 +69,6 @@ public:
     /// `restoreNamedCollections`).
     bool doesInitiatorTakeNamedCollectionsAccessDecisions() const;
 
-    /// Whether the initiating host of a RESTORE ON CLUSTER query requires what restoring SQL-defined handlers needs
-    /// of the initiating user before dispatching the query, which its coordination version shows
-    /// (see `restoreSQLDefinedHandlers`).
-    bool doesInitiatorCheckSQLDefinedHandlersRestoreRights() const;
-
     /// Returns a printable name of a specific host. For empty host the function returns "initiator".
     static String getHostDesc(const String & host);
     static String getHostsDesc(const Strings & hosts);
@@ -116,8 +111,6 @@ private:
     /// Lets other hosts know that the current host has encountered an error.
     void setError(const Exception & exception, bool throw_if_error);
     [[noreturn]] void rethrowSetError() const;
-    /// Rethrows the error which any host has set for this backup or restore, either already known or read from the error node.
-    void rethrowErrorIfSet(Coordination::ZooKeeperWithFaultInjection::Ptr zookeeper);
     void createErrorNode(const Exception & exception, Coordination::ZooKeeperWithFaultInjection::Ptr zookeeper);
 
     /// Deserializes an error stored in the error node.
@@ -180,7 +173,7 @@ private:
     const size_t max_attempts_after_bad_version;
 
     /// Paths in ZooKeeper.
-    const String zookeeper_path;
+    const std::filesystem::path zookeeper_path;
     const String root_zookeeper_path;
     const String operation_zookeeper_path;
     const String operation_node_name;
@@ -215,10 +208,6 @@ private:
 
         bool operator ==(const HostInfo & other) const;
         bool operator !=(const HostInfo & other) const;
-
-        /// Returns ": " followed by why this host may keep us waiting (it hasn't started yet or it's disconnected), or an empty string.
-        /// The result is appended to messages about waiting for this host.
-        [[nodiscard]] String getStatusDesc(const String & operation) const;
     };
 
     /// Information about all the host participating in the current BACKUP or RESTORE operation.

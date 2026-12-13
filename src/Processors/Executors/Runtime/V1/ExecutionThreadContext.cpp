@@ -13,6 +13,8 @@
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <Common/Logger.h>
+#include <Common/MemorySpillScheduler.h>
+#include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
@@ -139,6 +141,8 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
                     ProfileEvents::increment(ProfileEvents::MemoryReservationSpillingMicroseconds, watch.elapsedMicroseconds());
                 }
             }
+            else if (CurrentThread::getGroup())
+                CurrentThread::getGroup()->memory_spill_scheduler->checkAndSpill(spillable);
         }
 
         if (!spill_target)
@@ -153,7 +157,10 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
         if (spill_target)
             return;
 
-        if (read_progress_callback)
+        /// Update read progress only for source nodes.
+        bool is_source = processor.getInputs().empty();
+
+        if (is_source && read_progress_callback)
         {
             if (auto read_progress = processor.getReadProgress())
             {
@@ -185,8 +192,6 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
 
 bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
 {
-    IProcessor * processor = node->processor();
-
     std::unique_ptr<OpenTelemetry::SpanHolder> span;
 
     if (trace_processors)
@@ -208,7 +213,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     {
         auto & cached_clock = processor->query_plan_step_wall_clock_ptr;
         if (!cached_clock)
-            cached_clock = step_profiler->findClockForStep(processor->getQueryPlanStepIndex(), group);
+            cached_clock = step_profiler->findClockForStep(processor->getStepUniqID(), group);
 
         clock = cached_clock;
         if (clock)
@@ -249,7 +254,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
         clock->onLeave();
 
     if (collect_work_intervals)
-        work_intervals.emplace_back(execution_time_watch->getStart(), elapsed_ns, processor->getQueryPlanStepIndex());
+        work_intervals.emplace_back(execution_time_watch->getStart(), elapsed_ns, processor->getStepUniqID());
 
 #ifndef NDEBUG
     execution_time_ns += execution_time_watch->elapsed();

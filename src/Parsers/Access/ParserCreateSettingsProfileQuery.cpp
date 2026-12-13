@@ -10,7 +10,6 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <base/insertAtEnd.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -190,9 +189,9 @@ bool ParserCreateSettingsProfileQuery::parseImpl(Pos & pos, ASTPtr & node, Expec
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserCreateSettingsProfileQuery::getDocumentation() const
+std::map<String, Documentation> ParserCreateSettingsProfileQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["CREATE SETTINGS PROFILE"] =
     {

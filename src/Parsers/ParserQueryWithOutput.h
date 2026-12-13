@@ -3,7 +3,6 @@
 #include <Parsers/IParserBase.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ASTQueryWithOutput.h>
-#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -24,7 +23,7 @@ public:
         , allow_settings_after_format_in_insert(allow_settings_after_format_in_insert_)
     {}
 
-    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
 };
 
 }

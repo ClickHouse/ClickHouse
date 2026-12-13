@@ -168,38 +168,25 @@ StoragePtr TableFunctionFormat::executeImpl(const ASTPtr & /*ast_function*/, Con
 const FunctionDocumentation format_table_function_documentation =
 {
     .description=R"DOCS_MD(
-Parses data from arguments according to the specified input format. If the `structure` argument is not specified, it is extracted from the data. When only `data` is provided, the format is detected automatically and the structure is extracted from the data.
+Parses data from arguments according to specified input format. If structure argument is not specified, it's extracted from the data.
 
 ## Syntax {#syntax}
 
 ```sql
 format(format_name, [structure], data)
-format(data)
 ```
 
 ## Arguments {#arguments}
 
-- `format_name` — The [format](/reference/formats/index) of the data. Omit to detect the format automatically.
-- `structure` — The structure of the table. Optional. Format: `column1_name column1_type, column2_name column2_type, ...`.
-- `data` — A string literal or constant expression that returns data in the specified or automatically detected format.
+- `format_name` — The [format](/reference/formats/index) of the data.
+- `structure` - Structure of the table. Optional. Format 'column1_name column1_type, column2_name column2_type, ...'.
+- `data` — String literal or constant expression that returns a string containing data in specified format
 
 ## Returned value {#returned-value}
 
-A table with data parsed from `data` according to the specified or automatically detected format and the specified or extracted structure.
+A table with data parsed from `data` argument according to specified format and specified or extracted structure.
 
 ## Examples {#examples}
-
-With automatic format detection:
-
-```sql title="Query"
-SELECT * FROM format('{"a": 1}')
-```
-
-```response title="Response"
-┌─a─┐
-│ 1 │
-└───┘
-```
 
 Without `structure` argument:
 

@@ -7,7 +7,6 @@
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/TransactionManager.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
-#include <Storages/MergeTree/MergeTreeCommittingBlock.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -293,9 +292,9 @@ ProbeTargetPartPtr UniqueKeyTxnCommit::InsertCommit::makeSSTProbeTarget(const Me
             target->name, target->rows_count);
 #if USE_ROCKSDB
     return std::make_shared<SSTProbeTargetPart>(
-        target,
+        target.get(),
         delete_bitmap_store.readLatestBitmap(target->info),
-        target->getOrOpenSSTReader());
+        openSSTReaderFromStorage(target->getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, context->getReadSettings()));
 #else
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "UNIQUE KEY duplicate probing requires RocksDB support (USE_ROCKSDB=1)");
@@ -468,21 +467,9 @@ bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 
 std::vector<std::string> UniqueKeyTxnCommit::InsertCommit::run()
 {
-    try
-    {
-        const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
-        if (csn != INVALID_CSN)
-            allocation->commit();
-    }
-    catch (...)
-    {
-        /// The deduplication entry stays while the transaction is committing or committed, so a replay of the block
-        /// stays deduplicated. Otherwise the transaction rolled back, and the entry is dropped with the allocation.
-        const auto state = transaction.getTransaction()->getState();
-        if (allocation && (state == MergeTreeTransaction::COMMITTING || state == MergeTreeTransaction::COMMITTED))
-            allocation->commit();
-        throw;
-    }
+    const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
+    if (csn != INVALID_CSN)
+        allocation->commit();
 
     return allocation->dedupConflicts();
 }
@@ -570,7 +557,7 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
 {
     const auto & sources = request.source_parts;
     const auto & snapshot_bitmaps = request.snapshot_bitmaps;
-    const MergedPartOffsets * offsets = request.merged_part_offsets;
+    const auto & offsets = request.merged_part_offsets;
     const IMergeTreeDataPart & merged_part = *request.merged_part;
 
     chassert(sources.size() == snapshot_bitmaps.size());
@@ -578,7 +565,7 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
     if (merged_part.rows_count == 0)
         return nullptr;
 
-    if (offsets && !offsets->isFinalized())
+    if (!offsets.isFinalized())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "UNIQUE KEY merge into {}: the row mapping is not finalized at the commit", merged_part.name);
 
@@ -589,10 +576,10 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
     {
         const DeleteBitmap & prev_snapshot = *snapshot_bitmaps[i];
         const UInt64 live_at_snapshot = sources[i]->rows_count - prev_snapshot.cardinality();
-        if (offsets && offsets->getPartRowsCount(i) != live_at_snapshot)
+        if (offsets.isMappingEnabled() && offsets.getPartRowsCount(i) != live_at_snapshot)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "UNIQUE KEY merge into {}: mapped {} row(s) of source part {}, which had {} live at the snapshot",
-                merged_part.name, offsets->getPartRowsCount(i), sources[i]->name, live_at_snapshot);
+                merged_part.name, offsets.getPartRowsCount(i), sources[i]->name, live_at_snapshot);
 
         DeleteBitmap newly_dead;
         newly_dead.merge(*delete_bitmap_store.readLatestBitmap(sources[i]->info));
@@ -601,13 +588,13 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
         for (const UInt64 source_offset : newly_dead.toVector())
         {
             const UInt64 input_offset = source_offset - prev_snapshot.rangeCardinality(0, source_offset);
-            late_kills->add(offsets ? (*offsets)[i, input_offset] : source_start + input_offset);
+            late_kills->add(offsets.isMappingEnabled() ? offsets[i, input_offset] : source_start + input_offset);
         }
 
         source_start += live_at_snapshot;
     }
 
-    if (!offsets && source_start != merged_part.rows_count)
+    if (!offsets.isMappingEnabled() && source_start != merged_part.rows_count)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "UNIQUE KEY merge into {}: {} row(s) of the sources were live at the snapshot, but the merged part has {}",
             merged_part.name, source_start, merged_part.rows_count);
@@ -661,6 +648,12 @@ protected:
         const PartitionWriteGuard &, const MergeTreeTransactionPtr & commit_txn, const StagedWrite &) override;
 
 private:
+    struct MarkerPartHandle
+    {
+        MergeTreeMutableDataPartPtr data_part;
+        scope_guard tmp_dir_holder;
+    };
+
     /// A matched part resolved to a live `DataPartPtr`, with the rows this DELETE kills in it.
     struct ResolvedTarget
     {
@@ -673,6 +666,13 @@ private:
 
     /// Create a marker part to carry this commit's csn, and stage the bitmaps for all the target parts.
     void stageOwnerMarkerPart();
+
+    static MarkerPartHandle createMarkerPart(
+        MergeTreeData & data,
+        const String & partition_id,
+        Int64 block_number,
+        const MergeTreePartition & partition,
+        const MergeTreeTransactionPtr & txn);
 
     StorageMergeTree & storage;
     DeleteRequest & request;
@@ -689,24 +689,6 @@ bool UniqueKeyTxnCommit::DeleteCommit::resolveConflicts()
     if (target_parts.empty())
         return false;
 
-    /// The scan skipped rows dead at the snapshot, so a matched row dead now was killed after it.
-    for (const auto & t : target_parts)
-    {
-        const auto [latest, latest_csn] = delete_bitmap_store.readBitmap(t.part->info, UNBOUNDED_CSN);
-        DeleteBitmap still_live;
-        still_live.merge(*t.kills);
-        still_live.subtract(*latest);
-        if (still_live.cardinality() != t.kills->cardinality())
-        {
-            if (request.out_conflict_csn)
-                *request.out_conflict_csn = latest_csn;
-            throw Exception(ErrorCodes::ABORTED,
-                "UNIQUE KEY DELETE conflicts with other operation on part {}: {} matched row(s) were deleted concurrently, "
-                "rerun the DELETE",
-                t.part->name, t.kills->cardinality() - still_live.cardinality());
-        }
-    }
-
     stageOwnerMarkerPart();
 
     for (const auto & t : target_parts)
@@ -722,6 +704,7 @@ bool UniqueKeyTxnCommit::DeleteCommit::resolveConflicts()
 const IMergeTreeDataPart & UniqueKeyTxnCommit::DeleteCommit::publish(
     const PartitionWriteGuard &, const MergeTreeTransactionPtr & commit_txn, const StagedWrite &)
 {
+    own_part->getDataPartStorage().precommitTransaction();
     addPartToActiveSet(storage, own_part, commit_txn);
     return *own_part;
 }
@@ -749,20 +732,41 @@ void UniqueKeyTxnCommit::DeleteCommit::checkPartExistence()
 
 void UniqueKeyTxnCommit::DeleteCommit::stageOwnerMarkerPart()
 {
-    marker_block_holder = storage.allocateBlockNumber(CommittingBlock::Op::NewPart);
-    const Int64 block_number = marker_block_holder->block.number;
-    chassert(block_number >= 0);
+    marker_block_holder = request.allocate_marker_block();
+    auto partition_id = request.partition_id;
+    auto block_number = marker_block_holder->block.number;
 
-    MergeTreePartInfo new_part_info{request.partition_id, block_number, block_number, /*level=*/0};
-    String new_part_name = new_part_info.getPartNameAndCheckFormat(storage.format_version);
-    auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), /*bypass_metadata_cache=*/false);
-
-    std::tie(own_part, marker_tmp_dir_holder) = storage.createEmptyPart(
-        new_part_info, target_parts.front().part->partition, new_part_name, metadata_snapshot,
-        request.transaction.getTransaction(), /*patch_part_index=*/std::nullopt);
+    auto marker = createMarkerPart(
+        storage, partition_id, block_number,
+        target_parts.front().part->partition, request.transaction.getTransaction());
+    own_part = std::move(marker.data_part);
+    marker_tmp_dir_holder = std::move(marker.tmp_dir_holder);
 
     LOG_TRACE(log, "UNIQUE KEY DELETE (partition {}): staged the 0-row marker part {} at block {}",
-        request.partition_id, own_part->name, block_number);
+        partition_id, own_part->name, block_number);
+}
+
+UniqueKeyTxnCommit::DeleteCommit::MarkerPartHandle UniqueKeyTxnCommit::DeleteCommit::createMarkerPart(
+    MergeTreeData & data,
+    const String & partition_id,
+    Int64 block_number,
+    const MergeTreePartition & partition,
+    const MergeTreeTransactionPtr & txn)
+{
+    chassert(block_number >= 0);
+
+    MergeTreePartInfo new_part_info{partition_id, block_number, block_number, /*level=*/0};
+    String new_part_name = new_part_info.getPartNameAndCheckFormat(data.format_version);
+
+    auto metadata_snapshot = data.getInMemoryMetadataPtr(data.getContext(), /*bypass_metadata_cache=*/false);
+
+    /// `precommit_storage=false` leaves the storage transaction open for `publish` to
+    /// precommit, so the bitmaps `stage` writes into this directory land inside it.
+    auto [new_data_part, tmp_dir_holder] = data.createEmptyPart(
+        new_part_info, partition, new_part_name, metadata_snapshot,
+        txn, /*patch_part_index=*/std::nullopt, /*precommit_storage=*/false);
+
+    return MarkerPartHandle{std::move(new_data_part), std::move(tmp_dir_holder)};
 }
 
 

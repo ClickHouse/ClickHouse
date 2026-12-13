@@ -152,10 +152,6 @@ public:
         settings_changes = std::move(settings_changes_);
     }
 
-    /// Written as compound `db.view(...)`, see `ASTFunction::isCompoundName`
-    [[nodiscard]] bool isCompoundName() const { return is_compound_name; }
-    void setIsCompoundName(bool value) { is_compound_name = value; }
-
     /// Set table expression modifiers and update the storage snapshot metadata accordingly
     void setTableExpressionModifiers(TableExpressionModifiers table_expression_modifiers_value);
 
@@ -185,7 +181,6 @@ private:
     VectorWithMemoryTracking<size_t> unresolved_arguments_indexes;
     std::optional<TableExpressionModifiers> table_expression_modifiers;
     SettingsChanges settings_changes;
-    bool is_compound_name = false;
 
     static constexpr size_t arguments_child_index = 0;
     static constexpr size_t children_size = arguments_child_index + 1;
