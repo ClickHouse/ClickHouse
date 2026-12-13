@@ -115,7 +115,7 @@ BlockIO createHypotheticalProjection(
 
     checkHypotheticalObjectIsAddable(merge_tree, metadata, expanded_projection_decl, context);
 
-    store.addProjection(table_id, projection_desc, HypotheticalBinding::of(projection_desc, *metadata), query.if_not_exists);
+    store.addProjection(table_id, projection_desc, HypotheticalBinding::of(projection_desc, *metadata, context), query.if_not_exists);
     return {};
 }
 
@@ -150,7 +150,8 @@ BlockIO createHypotheticalIndex(
         metadata->getColumns(),
         /* is_implicitly_created = */ false,
         /* escape_filenames = */ true,
-        context);
+        context,
+        /* validate_expressions = */ true);
 
     /// Empirical estimation reads the index's columns, so require column-level
     /// SELECT — otherwise a user with table-level access could infer a restricted
@@ -188,10 +189,7 @@ BlockIO createHypotheticalIndex(
     context->checkAccess(
         AccessType::SELECT, table_id, columns.getColumnNamesForSelectAccessCheck(referenced_columns, context, table_id));
 
-    /// validates the arguments, which get() below reads unguarded
-    checkHypotheticalObjectIsAddable(merge_tree, metadata, expanded_index_decl, context);
-
-    /// fail closed, a newly registered index type is rejected until someone checks it
+    /// fail closed before the validation, which analyzes the arguments: a new index type is rejected until someone checks it
     static constexpr std::string_view supported_types[]
         {"bloom_filter", "minmax", "ngrambf_v1", "set", "sparse_grams", "tokenbf_v1"};
     if (!std::ranges::contains(supported_types, index_desc.type))
@@ -201,11 +199,14 @@ BlockIO createHypotheticalIndex(
             index_desc.type,
             fmt::join(supported_types, ", "));
 
+    /// validates the arguments, which get() below reads unguarded
+    checkHypotheticalObjectIsAddable(merge_tree, metadata, expanded_index_decl, context);
+
     /// some argument checks live in the creator, not the validator (tokenizer bounds for
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF
     (void)MergeTreeIndexFactory::instance().get(metadata, index_desc, *merge_tree.getSettings());
 
-    store.add(table_id, index_desc, HypotheticalBinding::of(index_desc, *metadata), query.if_not_exists);
+    store.add(table_id, index_desc, HypotheticalBinding::of(index_desc, *metadata, context), query.if_not_exists);
     return {};
 }
 

@@ -26,7 +26,7 @@ private:
     {
     }
 
-    explicit SerializationEnum(const std::shared_ptr<const DataTypeEnum<Type>> & enum_type)
+    explicit SerializationEnum(const boost::intrusive_ptr<const DataTypeEnum<Type>> & enum_type)
         : own_enum_type(enum_type), ref_enum_values(*enum_type)
     {
     }
@@ -34,7 +34,7 @@ private:
 public:
     static UInt128 getHash(const Values & values);
 
-    static SerializationPtr create(const std::shared_ptr<const DataTypeEnum<Type>> & enum_type);
+    static SerializationPtr create(const boost::intrusive_ptr<const DataTypeEnum<Type>> & enum_type);
     static SerializationPtr create(const Values & values_);
 
     [[nodiscard]] size_t allocatedBytes() const override;
@@ -48,6 +48,8 @@ public:
     bool tryDeserializeTextQuoted(IColumn & column, ReadBuffer & istr, const FormatSettings &) const override;
     void deserializeWholeText(IColumn & column, ReadBuffer & istr, const FormatSettings &) const override;
     bool tryDeserializeWholeText(IColumn & column, ReadBuffer & istr, const FormatSettings &) const override;
+    void deserializeTextRaw(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
+    bool tryDeserializeTextRaw(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
 
     void serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings &) const override;
     void deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings &) const override;
@@ -77,7 +79,7 @@ public:
     }
 
     std::optional<EnumValues<Type>> own_enum_values;
-    std::shared_ptr<const DataTypeEnum<Type>> own_enum_type;
+    boost::intrusive_ptr<const DataTypeEnum<Type>> own_enum_type;
     const EnumValues<Type> & ref_enum_values;
 };
 

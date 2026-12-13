@@ -56,7 +56,7 @@ private:
             auto str_col = ColumnString::create();
             str_col->insert(fmt::sprintf(literal));
             res.column = ColumnConst::create(std::move(str_col), rows);
-            res.type = std::make_shared<DataTypeString>();
+            res.type = make_intrusive<DataTypeString>();
             return res;
         }
 
@@ -136,13 +136,13 @@ private:
                     || executeNumber<Float32>(*arg.column, res_chars, res_offsets)
                     || executeNumber<Float64>(*arg.column, res_chars, res_offsets)))
             {
-                return {std::move(res_col), std::make_shared<DataTypeString>(), arg.name};
+                return {std::move(res_col), make_intrusive<DataTypeString>(), arg.name};
             }
             if (which.isStringOrFixedString()
                 && (executeString<ColumnString>(*arg.column, res_chars, res_offsets)
                     || executeString<ColumnFixedString>(*arg.column, res_chars, res_offsets)))
             {
-                return {std::move(res_col), std::make_shared<DataTypeString>(), arg.name};
+                return {std::move(res_col), make_intrusive<DataTypeString>(), arg.name};
             }
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -170,6 +170,9 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+
+    /// An empty format consumes no argument.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
 
     [[nodiscard]] String getSignatureString() const override
     {
@@ -224,7 +227,7 @@ private:
             }
         }
 
-        auto res = function_concat->build(concat_args)->execute(concat_args, std::make_shared<DataTypeString>(), input_rows_count, /* dry_run = */ false);
+        auto res = function_concat->build(concat_args)->execute(concat_args, make_intrusive<DataTypeString>(), input_rows_count, /* dry_run = */ false);
         return res;
     }
 

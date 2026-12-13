@@ -121,11 +121,13 @@ NameSet checkAccessRights(
 
 /// Build and resolve a filter against the table expression; `check_access_rights` checks column-level SELECT for the columns it reads.
 /// `view_source_in_subqueries`: see `SelectQueryOptions`.
+/// `allow_compound_table_identifier_qualification = false` is for stored filters such as row policies.
 QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
         const TableExpressionNodePtr & table_expression,
         const ContextPtr & query_context,
         bool view_source_in_subqueries,
-        bool check_access_rights = false);
+        bool check_access_rights = false,
+        bool allow_compound_table_identifier_qualification = true);
 
 /// Build filter for specific table_expression
 /// `check_access_rights`: check column-level SELECT for the columns the filter reads (for user-supplied filters).
@@ -142,6 +144,15 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
 
 ASTPtr parseAdditionalResultFilter(const Settings & settings);
 
+/// Make the outputs of a filter DAG over `header` the columns of `header` in their order, followed by
+/// `filter_node` unless it is itself one of them, so that `FilterStep` keeps the header as it is. A filter
+/// DAG has inputs only for the columns its expression references, in first-use order, and `FilterStep`
+/// puts the DAG outputs first and the untouched columns after them: `c > a` over [a, b, c] would give
+/// [c, a, b]. A computed filter is renamed if a column of `header` has the same name. Sets
+/// `filter_column_name` to the name of the filter column to pass to `FilterStep`.
+/// Returns whether the filter column has to be removed after filtering.
+bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsDAG::Node * filter_node, String & filter_column_name);
+
 using UsefulSets = std::unordered_set<FutureSetPtr>;
 void appendSetsFromActionsDAG(const ActionsDAG & dag, UsefulSets & useful_sets);
 
@@ -149,7 +160,8 @@ ActionsDAG::NodeRawConstPtrs getConjunctsList(ActionsDAG::Node * predicate);
 
 /// Remove query plan steps that don't affect the number of rows in the result.
 /// Returns true if the query always returns at least 1 row.
-bool optimizePlanForExists(QueryPlan & query_plan);
+/// `is_correlated` means the remaining plan is decorrelated rather than executed as is.
+bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated);
 
 /// Create ExpressionStep that projects only used columns
 QueryPlanStepPtr projectOnlyUsedColumns(
