@@ -19,6 +19,7 @@ A1 tvs: t1
 A1 vb: t1
 A1 vbq: t1
 A1 vbs: t1
+A1 vr: t1
 A2 Native: t1
 A3 HTTP: t1
 A4 temporary table: t1
@@ -78,3 +79,5 @@ V1 IN the view, temporary table (t1): t1
 V2 the reader repeats the policy's IN the view (t1): t1
 V2 the reader repeats the policy's subquery over the view (t1): t1
 V2 the reader repeats the policy's scalar over the view (t1): t1
+V3 the reader repeats the scalar of a recursive CTE in the view (t1): t1
+V3 the same with a temporary table (t1): t1

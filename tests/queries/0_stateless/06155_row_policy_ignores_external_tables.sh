@@ -15,7 +15,7 @@ RO="ro_${DB}"
 F="f_${DB}"
 POLICY="rp_${DB}"
 
-FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte pvj pvt mcte2 tvs vb vbq vbs"
+FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte pvj pvt mcte2 tvs vb vbq vbs vr"
 
 function cleanup()
 {
@@ -46,6 +46,14 @@ CREATE TABLE allowed_ts ENGINE = TimeSeries SETTINGS allow_experimental_time_ser
 CREATE TEMPORARY TABLE allowed (tenant UInt8);
 CREATE VIEW allowed_vb SQL SECURITY INVOKER AS SELECT tenant FROM allowed;
 DROP TEMPORARY TABLE allowed;
+-- The recursive member reads a scalar over the working table r.
+CREATE VIEW allowed_vr SQL SECURITY INVOKER AS WITH RECURSIVE r AS
+(
+    SELECT tenant FROM allowed
+    UNION ALL
+    SELECT toUInt8(tenant + 1) FROM r WHERE tenant < 2 AND has((SELECT groupArray(tenant) FROM r), toUInt8(tenant + 1))
+)
+SELECT tenant FROM r;
 
 CREATE DATABASE ${DB}_other;
 CREATE TABLE ${DB}_other.allowed (tenant UInt8) ENGINE = Memory;
@@ -61,7 +69,7 @@ CREATE FUNCTION ${F} AS (t) -> t IN (SELECT tenant FROM allowed);
 CREATE USER ${U} NOT IDENTIFIED DEFAULT DATABASE ${DB};
 CREATE USER ${RO} NOT IDENTIFIED DEFAULT DATABASE ${DB} SETTINGS readonly = 1;
 GRANT SELECT ON ${DB}.allowed, SELECT ON ${DB}.allowed_dist, SELECT ON ${DB}.allowed_join, SELECT ON ${DB}.allowed_ts,
-    SELECT ON ${DB}.pvj, SELECT ON ${DB}.allowed_vb, SELECT ON ${DB}_other.allowed, SELECT ON ${DB}_star.* TO ${U}, ${RO};
+    SELECT ON ${DB}.pvj, SELECT ON ${DB}.allowed_vb, SELECT ON ${DB}.allowed_vr, SELECT ON ${DB}_other.allowed, SELECT ON ${DB}_star.* TO ${U}, ${RO};
 GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U};
 GRANT CREATE ARBITRARY TEMPORARY TABLE ON *.* TO ${U};
 GRANT TABLE ENGINE ON Memory, TABLE ENGINE ON Join TO ${U};
@@ -110,6 +118,7 @@ create_policy "${DB}.protected_tvs" "has((SELECT groupArray(tenant) FROM view(SE
 create_policy "${DB}.protected_vb" "tenant IN allowed_vb"
 create_policy "${DB}.protected_vbq" "tenant IN (SELECT tenant FROM allowed_vb)"
 create_policy "${DB}.protected_vbs" "has((SELECT groupArray(tenant) FROM allowed_vb), tenant)"
+create_policy "${DB}.protected_vr" "tenant IN allowed_vr"
 create_policy "${DB}.v" "tenant IN (SELECT tenant FROM allowed)"
 create_policy "${DB}_star.*" "tenant IN (SELECT tenant FROM allowed)"
 ${CLICKHOUSE_CLIENT} --multiquery --query "${POLICIES}"
@@ -279,3 +288,9 @@ echo -n "V2 the reader repeats the policy's subquery over the view (t1): "
 native "${U}" allowed "SELECT secret FROM protected_vbq WHERE tenant NOT IN (SELECT tenant FROM allowed_vb) ORDER BY secret" 2
 echo -n "V2 the reader repeats the policy's scalar over the view (t1): "
 native "${U}" allowed "SELECT secret FROM protected_vbs WHERE NOT has((SELECT groupArray(tenant) FROM allowed_vb), tenant) ORDER BY secret" 2
+# The reader's scalar over its own table r has the text of the scalar over the working table r in the view.
+echo -n "V3 the reader repeats the scalar of a recursive CTE in the view (t1): "
+native "${U}" r "SELECT secret FROM protected_vr WHERE has((SELECT groupArray(tenant) FROM r), tenant) OR tenant = 1 ORDER BY secret" 2
+echo -n "V3 the same with a temporary table (t1): "; session "
+CREATE TEMPORARY TABLE r (tenant UInt8); INSERT INTO r VALUES (2);
+SELECT secret FROM protected_vr WHERE has((SELECT groupArray(tenant) FROM r), tenant) OR tenant = 1 ORDER BY secret"
