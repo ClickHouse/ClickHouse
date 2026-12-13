@@ -7,7 +7,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/HashJoin/JoinKeySketch.h>
 #include <Common/Exception.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/iota.h>
 #include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
@@ -397,18 +396,24 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
     }
 
     /// The hashes of a chunk of rows go into the sketch after the chunk, so that the register updates do not each wait
-    /// for a hash and can overlap. This pass is the first to read the keys of a block: a number key is read from its
-    /// columns, which are prefetched `prefetch_rows` ahead, and in short chunks, whose register updates overlap with the
-    /// hashes of the next chunk.
+    /// for a hash and can overlap. A range of number keys is hashed in short chunks, whose register updates overlap with
+    /// the hashes of the next chunk. This pass is the first to read the keys of a block, so a key of one number column,
+    /// which the key getter reads in place, is prefetched `prefetch_rows` ahead.
     constexpr bool number_key = std::unsigned_integral<typename Map::key_type>;
-    static constexpr size_t chunk_rows = number_key ? 32 : 256;
+    static constexpr size_t chunk_rows = 256;
+    static constexpr size_t range_chunk_rows = number_key ? 32 : chunk_rows;
     static constexpr size_t prefetch_rows = 1024;
     UInt64 sketch_hashes[chunk_rows];
-    VectorWithMemoryTracking<std::pair<const char *, size_t>> fixed_key_columns;
+    const char * prefetch_data = nullptr;
+    size_t prefetch_value_size = 0;
     if constexpr (number_key)
-        for (size_t i = 0; i + is_asof_join < rows.key_columns.size(); ++i)
-            if (rows.key_columns[i]->isFixedAndContiguous())
-                fixed_key_columns.emplace_back(rows.key_columns[i]->getRawData().data(), rows.key_columns[i]->sizeOfValueIfFixed());
+    {
+        if (rows.key_columns.size() == 1 + is_asof_join && rows.key_columns[0]->isFixedAndContiguous())
+        {
+            prefetch_data = rows.key_columns[0]->getRawData().data();
+            prefetch_value_size = rows.key_columns[0]->sizeOfValueIfFixed();
+        }
+    }
     Arena scratch_pool;
     const auto sketch_hash_of_row = [&](size_t row) ALWAYS_INLINE -> UInt64
     {
@@ -424,16 +429,16 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
     if (selector.isContinuousRange() && !skip)
     {
         const auto [first, last] = selector.getRange();
-        for (size_t begin = first; begin < last; begin += chunk_rows)
+        for (size_t begin = first; begin < last; begin += range_chunk_rows)
         {
-            const size_t count = std::min(last - begin, chunk_rows);
+            const size_t count = std::min(last - begin, range_chunk_rows);
             if constexpr (number_key)
             {
                 const size_t prefetch_begin = std::min(last, begin + prefetch_rows);
                 const size_t prefetch_end = std::min(last, prefetch_begin + count);
-                for (const auto & [data, value_size] : fixed_key_columns)
-                    for (size_t offset = prefetch_begin * value_size; offset < prefetch_end * value_size; offset += 64)
-                        __builtin_prefetch(data + offset);
+                if (prefetch_data)
+                    for (size_t offset = prefetch_begin * prefetch_value_size; offset < prefetch_end * prefetch_value_size; offset += 64)
+                        __builtin_prefetch(prefetch_data + offset);
             }
             for (size_t k = 0; k < count; ++k)
                 sketch_hashes[k] = sketch_hash_of_row(begin + k);
