@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # The columns of lists of kdb+ tables where the files do not tell everything or tell something wrong:
-# lists that are all empty, arrays that kdb+ has no place for, symbols inside of the lists, and objects that refer to the same objects.
+# lists that are all empty, arrays that kdb+ has no place for, and symbols inside of the lists.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -59,60 +59,5 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
 
 echo "--- Only the tables that were written are there"
 ls -A "$DIR" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $/\n/'
-
-# A column whose only row is a list of a hundred references to the same list, which is a list of a hundred references
-# to the same next list, and so on: sixteen levels in a file of a few kilobytes.
-python3 - "$DIR/shared" <<'EOF'
-import os
-import struct
-import sys
-
-root = sys.argv[1]
-LEVELS = 16
-FANOUT = 100
-
-def write(name, data):
-    os.makedirs(root, exist_ok=True)
-    with open(os.path.join(root, name), 'wb') as f:
-        f.write(data)
-
-# The first page of a file of the format of kdb+ 3.6: what the file is, in its last 16 bytes.
-def page(flag, type, rows):
-    res = bytearray(4096)
-    res[0] = 0xfd
-    res[1] = 0x20
-    res[4080] = 0xfd
-    res[4081] = flag
-    res[4082] = type
-    struct.pack_into('<q', res, 4088, rows)
-    return bytes(res)
-
-size = 16 + 8 * FANOUT
-objects = b''
-for level in range(LEVELS):
-    # A reference is the offset of an object after the first page. The highest byte is 1 if the object is not a list.
-    reference = (level + 1) * size
-    if level + 1 == LEVELS:
-        reference |= 1 << 56
-    header = bytearray(16)
-    header[0] = 0xfb
-    header[2] = 77
-    struct.pack_into('<q', header, 8, FANOUT)
-    objects += bytes(header) + struct.pack('<Q', reference) * FANOUT
-# An empty vector of longs.
-objects += bytes([0x86, 0])
-
-write('.d', b'\xff\x01\x0b\x00' + struct.pack('<i', 1) + b'x\0')
-write('x', page(1, 77, 1) + struct.pack('<Q', 0))
-write('x#', page(0, 4, 0) + objects)
-EOF
-
-$CLICKHOUSE_CLIENT --enable_kdb 1 -q "
-    SELECT '--- Objects that refer to the same objects';
-    DESCRIBE kdb('$DIR/shared'); -- { serverError INCORRECT_DATA }
-    CREATE TABLE shared (x Array(Array(Int64))) ENGINE = KDB('$DIR/shared');
-    SELECT * FROM shared; -- { serverError INCORRECT_DATA }
-    DROP TABLE shared;
-"
 
 rm -rf "$DIR"

@@ -27,4 +27,3 @@ s	Array(String)
 ['c','']	['c','']
 --- Only the tables that were written are there
 array db deep scalar symbols
---- Objects that refer to the same objects

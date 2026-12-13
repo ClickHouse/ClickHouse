@@ -15,7 +15,11 @@ namespace DB::KDB
 struct PathPolicy
 {
     bool restricted = false;
+    /// The directory that `user_files_path` is, with the symbolic links followed. The relative paths are from it.
     String user_files_path;
+    /// `user_files_path` as it is in the configuration. It can be a symbolic link, or can go through one,
+    /// and then it is another path to the same directory: a path of a query can be written through it as well.
+    String configured_user_files_path;
 
     void check(const String & path) const;
 };

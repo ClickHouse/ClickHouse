@@ -50,6 +50,7 @@ namespace KDBSetting
     extern const KDBSettingsString compression_method;
     extern const KDBSettingsUInt64 compression_level;
     extern const KDBSettingsUInt64 compression_block_size;
+    extern const KDBSettingsUInt64 max_repeated_objects_size;
 }
 
 namespace ErrorCodes
@@ -92,8 +93,11 @@ struct ReadState
         UInt64 rows = 0;
     };
 
-    ReadState(TableLocation location_, const Block & header_, size_t max_block_size_)
-        : location(std::move(location_)), header(header_), max_block_size(std::max<size_t>(max_block_size_, 1))
+    ReadState(TableLocation location_, const Block & header_, size_t max_block_size_, UInt64 max_repeated_objects_size_)
+        : location(std::move(location_))
+        , header(header_)
+        , max_block_size(std::max<size_t>(max_block_size_, 1))
+        , max_repeated_objects_size(max_repeated_objects_size_)
     {
     }
 
@@ -122,6 +126,7 @@ struct ReadState
     const TableLocation location;
     const Block header;
     const size_t max_block_size;
+    const UInt64 max_repeated_objects_size;
     SymbolDomainCache domains;
 
 private:
@@ -185,7 +190,8 @@ protected:
                 reader = std::make_unique<ColumnReader>(
                     pathToString(pathFromString(part.path) / column.name), state->location.root, state->domains, tryGetKindForDataType(column.type));
 
-            columns.push_back(convertColumn(reader->read(task->offset, task->rows), reader->getKind(), column.type));
+            columns.push_back(convertColumn(
+                reader->read(task->offset, task->rows, state->max_repeated_objects_size), reader->getKind(), column.type));
         }
 
         return Chunk(std::move(columns), task->rows);
@@ -351,7 +357,7 @@ public:
 
         /// Every source opens the files that it reads, so there is no use of more sources than partitions,
         /// unless the table is one directory that all sources read.
-        auto state = std::make_shared<ReadState>(std::move(*location), header, max_block_size);
+        auto state = std::make_shared<ReadState>(std::move(*location), header, max_block_size, configuration.max_repeated_objects_size);
         location.reset();
 
         Pipes pipes;
@@ -501,9 +507,11 @@ StorageKDB::Configuration StorageKDB::getConfiguration(ASTs & args, const KDBSet
     Configuration res;
 
     /// Like the other table engines that work with files: in the server, only the files inside of `user_files_path` can be used.
-    String user_files_path = pathToString(fs::weakly_canonical(pathFromString(context->getUserFilesPath())));
+    String configured_user_files_path = context->getUserFilesPath();
+    String user_files_path = pathToString(fs::weakly_canonical(pathFromString(configured_user_files_path)));
     res.policy.restricted = context->getApplicationType() == Context::ApplicationType::SERVER;
     res.policy.user_files_path = user_files_path;
+    res.policy.configured_user_files_path = configured_user_files_path;
 
     if (path.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The path to a kdb+ table is empty");
@@ -520,6 +528,7 @@ StorageKDB::Configuration StorageKDB::getConfiguration(ASTs & args, const KDBSet
     res.compression.level = static_cast<UInt8>(level);
     res.compression.block_size = settings[KDBSetting::compression_block_size];
     validateCompressionParams(res.compression);
+    res.max_repeated_objects_size = settings[KDBSetting::max_repeated_objects_size];
 
     return res;
 }
@@ -743,7 +752,7 @@ If the columns are listed:
 
 **Engine Parameters**
 
-- `path` — The path to a table or to a database (see [Tables on disk](#tables-on-disk)). On a server it has to be inside of [user_files_path](/reference/settings/server-settings/settings/user#user_files_path), and a path that is not absolute is a path in that directory. `clickhouse-local` uses any path. A symbolic link inside of `user_files_path` is followed, as it is for the [file](/reference/functions/table-functions/file) table function, so a database can be on another disk. A `..` after a link is taken from where the link leads to, and the path that it gives has to be inside of `user_files_path`.
+- `path` — The path to a table or to a database (see [Tables on disk](#tables-on-disk)). On a server it has to be inside of [user_files_path](/reference/settings/server-settings/settings/user#user_files_path), and a path that is not absolute is a path in that directory. `clickhouse-local` uses any path. A symbolic link inside of `user_files_path` is followed, as it is for the [file](/reference/functions/table-functions/file) table function, so a database can be on another disk. A `..` after a link is taken from where the link leads to, and the path that it gives has to be inside of `user_files_path`. If `user_files_path` itself is a symbolic link, or goes through one, an absolute path can be written both ways: as it is in the configuration, and with the links followed.
 - `table` — The name of a table of the database at `path`. Optional.
 
 The files do not belong to the table of ClickHouse: `DROP TABLE` does not remove them, and several tables can be created over the same files.
@@ -899,7 +908,7 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 
 ## Settings {#settings}
 
-The settings are specified in the `SETTINGS` clause of the table. They are about the files that an `INSERT` creates: a file that exists keeps its compression, and rows are appended to it with its method.
+The settings are specified in the `SETTINGS` clause of the table. The settings of the compression are about the files that an `INSERT` creates: a file that exists keeps its compression, and rows are appended to it with its method.
 
 ### `compression_method` {#compression-method}
 
@@ -927,6 +936,12 @@ Default value: `0`.
 The size of the blocks that a compressed file is made of, in bytes: a power of two from 4096 to 1048576.
 
 Default value: `131072`.
+
+### `max_repeated_objects_size` {#max-repeated-objects-size}
+
+In the format of kdb+ 3.6 and later, the rows of a column of lists refer to the objects of a file, and so do the items of a list. They can refer to the same object many times, and a column of ClickHouse has every row by itself, so the rows can be larger than the file. This setting is how many bytes larger than the file the rows that are read at once can be: an object takes the size of its values every time it is referred to. It prevents a small incorrect file from taking all the memory. If the rows are larger, the query fails: read fewer rows at once (the setting [max_block_size](/reference/settings/session-settings/max#max_block_size)) or increase this setting. Zero means no limit.
+
+Default value: `1073741824`.
 
 ## Examples {#examples}
 

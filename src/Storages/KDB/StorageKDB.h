@@ -28,6 +28,8 @@ public:
         KDB::CompressionParams compression;
         /// What the table is partitioned by, if the query that creates it or inserts into it tells that with `PARTITION BY`.
         std::optional<KDB::PartitionKind> requested_partition_kind;
+        /// See `ColumnReader::read`.
+        UInt64 max_repeated_objects_size = 0;
     };
 
     StorageKDB(

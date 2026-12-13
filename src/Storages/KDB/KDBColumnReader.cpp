@@ -31,6 +31,7 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int TYPE_MISMATCH;
 }
 
@@ -391,11 +392,11 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
             std::optional<ColumnKind> inferred;
             for (bool accept_empty : {false, true})
             {
-                arena_budget = companion->size();
+                HashSet<UInt64> lists_without_kind;
                 for (UInt64 i = 0; i < num_rows && !inferred; ++i)
                 {
                     UInt64 slot = unalignedLoadLittleEndian<UInt64>(file.view(info.data_offset + i * 8, 8));
-                    inferred = inferArenaKind(slot, 0, accept_empty);
+                    inferred = inferArenaKind(slot, 0, accept_empty, lists_without_kind);
                 }
             }
             /// If all rows are empty lists, they can be anything.
@@ -418,7 +419,7 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
     }
 }
 
-ColumnPtr ColumnReader::read(UInt64 offset, UInt64 count)
+ColumnPtr ColumnReader::read(UInt64 offset, UInt64 count, UInt64 max_repeated_objects_size)
 {
     if (offset > num_rows || count > num_rows - offset)
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -434,7 +435,7 @@ ColumnPtr ColumnReader::read(UInt64 offset, UInt64 count)
         case ColumnLayout::Nested:
             return readNested(offset, count);
         case ColumnLayout::AnyMap:
-            return readAnyMap(offset, count);
+            return readAnyMap(offset, count, max_repeated_objects_size);
         case ColumnLayout::Serialized:
         {
             if (!serialized_column)
@@ -629,20 +630,11 @@ ColumnReader::ArenaObject ColumnReader::readArenaObject(UInt64 slot)
     if (res.data_offset > companion->size() || res.count > (companion->size() - res.data_offset) / item_size)
         throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is cut in the middle of an object", companion->getPath());
 
-    /// The objects of the rows do not share objects, so all the objects that are looked at fit into the file together.
-    /// A file where it is not so can be made to take as much time and memory as one wants: a list of a hundred references
-    /// to a list of a hundred references and so on is a few kilobytes.
-    UInt64 object_size = (res.data_offset - pos) + res.count * item_size;
-    if (object_size > arena_budget)
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "The rows of the column {} refer to the same objects of the file {} many times, which is not supported",
-            path, companion->getPath());
-    arena_budget -= object_size;
-
+    res.data_size = res.count * item_size;
     return res;
 }
 
-std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth, bool accept_empty)
+std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth, bool accept_empty, HashSet<UInt64> & lists_without_kind)
 {
     ArenaObject object = readArenaObject(slot);
     if (!object.is_list)
@@ -655,17 +647,28 @@ std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth
     if (depth >= max_depth_to_infer_kind)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The rows of the column {} are nested too deep", path);
 
+    if (!object.count)
+        return {};
+
+    /// Rows and lists can refer to the same objects, so a list that tells nothing is looked through once: the work is
+    /// what the files have, however many times a list is referred to. Otherwise a list of a hundred references to a list
+    /// of a hundred references and so on, which is a few kilobytes, would be looked through forever.
+    UInt64 offset = slot & slot_offset_mask;
+    if (lists_without_kind.has(offset))
+        return {};
+
     /// Any item can be the one that tells: the items before it can be empty lists.
     PODArray<UInt64> slots(object.count);
     companion->read(object.data_offset, reinterpret_cast<char *>(slots.data()), object.count * 8);
     for (size_t i = 0; i < object.count; ++i)
     {
-        if (auto res = inferArenaKind(unalignedLoadLittleEndian<UInt64>(&slots[i]), depth + 1, accept_empty))
+        if (auto res = inferArenaKind(unalignedLoadLittleEndian<UInt64>(&slots[i]), depth + 1, accept_empty, lists_without_kind))
         {
             ++res->depth;
             return res;
         }
     }
+    lists_without_kind.insert(offset);
     return {};
 }
 
@@ -682,6 +685,23 @@ std::string_view ColumnReader::getArenaSymbol(const char * index_data)
 void ColumnReader::appendArenaObject(ColumnBuilder & builder, UInt64 slot, size_t level)
 {
     ArenaObject object = readArenaObject(slot);
+
+    /// Rows and lists can refer to the same objects, and a column of ClickHouse has every row by itself, so the rows
+    /// can be larger than the file. How much larger is limited: a list of a hundred references to a list of a hundred
+    /// references and so on is a few kilobytes that make a row of any size, and reading it cannot be stopped in the middle.
+    /// An object takes the size of its values every time it is referred to. Without the repeated references,
+    /// the objects fit into the file together.
+    if (arena_budget)
+    {
+        if (object.data_size > *arena_budget)
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                "The rows of the column {} refer to the same objects of the file {} many times, and the rows that are read "
+                "at once are larger than the file by more than `max_repeated_objects_size` bytes. "
+                "Read fewer rows at once (the setting `max_block_size`) or increase the setting `max_repeated_objects_size` of the table",
+                path, companion->getPath());
+        *arena_budget -= object.data_size;
+    }
+
     size_t remaining_depth = kind.depth - level;
 
     if (remaining_depth == 0)
@@ -744,12 +764,15 @@ void ColumnReader::appendArenaObject(ColumnBuilder & builder, UInt64 slot, size_
     throwKindMismatch(path, object.type, object.is_atom, kind, level);
 }
 
-ColumnPtr ColumnReader::readAnyMap(UInt64 offset, UInt64 count)
+ColumnPtr ColumnReader::readAnyMap(UInt64 offset, UInt64 count, UInt64 max_repeated_objects_size)
 {
     PODArray<UInt64> slots(count);
     file.read(info.data_offset + offset * 8, reinterpret_cast<char *>(slots.data()), count * 8);
 
-    arena_budget = companion->size();
+    arena_budget.reset();
+    if (max_repeated_objects_size && max_repeated_objects_size <= std::numeric_limits<UInt64>::max() - companion->size())
+        arena_budget = companion->size() + max_repeated_objects_size;
+
     ColumnBuilder builder(kind);
     for (size_t i = 0; i < count; ++i)
         appendArenaObject(builder, unalignedLoadLittleEndian<UInt64>(&slots[i]), 0);

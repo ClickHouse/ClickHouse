@@ -126,8 +126,14 @@ void PathPolicy::check(const String & path) const
     if (!restricted)
         return;
 
-    std::error_code ec;
-    if (!fileOrSymlinkPathStartsWithResolvingDotDot(path, user_files_path, ec) || ec)
+    auto is_inside = [&](const String & directory)
+    {
+        std::error_code ec;
+        return !directory.empty() && fileOrSymlinkPathStartsWithResolvingDotDot(path, directory, ec) && !ec;
+    };
+
+    /// The symbolic links of the path are not followed, so it is inside of the directory if it starts with one of the paths to it.
+    if (!is_inside(user_files_path) && !is_inside(configured_user_files_path))
         throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "The path {} is not inside of {}", path, user_files_path);
 }
 

@@ -3,6 +3,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
+#include <Common/HashTable/HashSet.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Storages/KDB/KDBFile.h>
@@ -93,7 +94,9 @@ public:
     /// The type of the columns that `read` returns.
     [[nodiscard]] DataTypePtr getType() const { return getDataType(kind, true); }
 
-    ColumnPtr read(UInt64 offset, UInt64 count);
+    /// The rows of a column of lists, and the lists, can refer to the same objects, so the rows can be larger than the file
+    /// of the objects: by `max_repeated_objects_size` bytes at most, if it is not zero.
+    ColumnPtr read(UInt64 offset, UInt64 count, UInt64 max_repeated_objects_size);
 
 private:
     struct ArenaObject
@@ -104,15 +107,17 @@ private:
         bool is_list = false;
         UInt64 count = 0;
         UInt64 data_offset = 0;
+        /// The size of the values, or of the references of a list.
+        UInt64 data_size = 0;
     };
 
     ColumnPtr readValues(UInt64 offset, UInt64 count);
     ColumnPtr readEnum(UInt64 offset, UInt64 count);
     ColumnPtr readNested(UInt64 offset, UInt64 count);
-    ColumnPtr readAnyMap(UInt64 offset, UInt64 count);
+    ColumnPtr readAnyMap(UInt64 offset, UInt64 count, UInt64 max_repeated_objects_size);
 
     ArenaObject readArenaObject(UInt64 slot);
-    std::optional<ColumnKind> inferArenaKind(UInt64 slot, size_t depth, bool accept_empty);
+    std::optional<ColumnKind> inferArenaKind(UInt64 slot, size_t depth, bool accept_empty, HashSet<UInt64> & lists_without_kind);
     void appendArenaObject(ColumnBuilder & builder, UInt64 slot, size_t level);
     std::string_view getArenaSymbol(const char * index_data);
 
@@ -130,9 +135,8 @@ private:
     std::optional<FileReader> companion;
     /// The symbols of the objects of the rows: the file with `##` appended to the name.
     std::optional<SymbolDomain> arena_symbols;
-    /// How many bytes of the objects can still be looked at while the kind is being found or while a range of rows is being read.
-    /// See `readArenaObject`.
-    UInt64 arena_budget = 0;
+    /// How many bytes the objects of the rows that are being read can still take, if it is limited. See `appendArenaObject`.
+    std::optional<UInt64> arena_budget;
 
     SymbolDomainPtr domain;
     /// The position of a symbol in the dictionary of the column that is being read, plus one.

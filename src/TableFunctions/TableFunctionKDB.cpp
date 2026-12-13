@@ -140,7 +140,7 @@ kdb(path[, table] [, SETTINGS name=value, ...])
 | `path`   | The path to a table or to a database (see [Tables on disk](/reference/engines/table-engines/integrations/kdb#tables-on-disk)). On a server it has to be inside of [user_files_path](/reference/settings/server-settings/settings/user#user_files_path), and a path that is not absolute is a path in that directory. `clickhouse-local` uses any path. |
 | `table`  | The name of a table of the database at `path`. Optional.                                                                                                                                                                                                              |
 
-The [settings of the `KDB` table engine](/reference/engines/table-engines/integrations/kdb#settings), which tell how to compress the files that an `INSERT` creates, can be specified in a trailing `SETTINGS` clause.
+The [settings of the `KDB` table engine](/reference/engines/table-engines/integrations/kdb#settings), which tell how to compress the files that an `INSERT` creates and how large the lists with repeated objects can be, can be specified in a trailing `SETTINGS` clause.
 
 ## Returned value {#returned-value}
 

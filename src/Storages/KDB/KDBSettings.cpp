@@ -20,6 +20,7 @@ namespace ErrorCodes
     DECLARE(String, compression_method, "none", "How to compress the files of columns that an `INSERT` creates: `none`, `q` (the compression of the kdb+ IPC protocol), `gzip`, `snappy`, `lz4` or `zstd`. A file that already exists keeps its compression.", 0) \
     DECLARE(UInt64, compression_level, 0, "The level of compression for `gzip` (1 to 9), `lz4` (1 to 16) and `zstd` (1 to 22). Zero means the default level of the method.", 0) \
     DECLARE(UInt64, compression_block_size, 131072, "The size of the blocks that a compressed file is made of, in bytes: a power of two from 4096 to 1048576.", 0) \
+    DECLARE(UInt64, max_repeated_objects_size, 1073741824, "The rows of a column of lists, and the lists, can refer to the same object of the file many times, so the rows can be larger than the file. This is how many bytes larger than the file the rows that are read at once can be. Zero means no limit.", 0) \
 
 DECLARE_SETTINGS_TRAITS(KDBSettingsTraits, LIST_OF_KDB_SETTINGS, KDB_SETTINGS_SUPPORTED_TYPES)
 IMPLEMENT_SETTINGS_TRAITS(KDBSettingsTraits, LIST_OF_KDB_SETTINGS, KDBSettings, KDBSetting)
