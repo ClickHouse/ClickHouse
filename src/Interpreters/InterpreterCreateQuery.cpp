@@ -2870,7 +2870,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
-    /// The query of such a view would refuse these table functions when it runs.
     if (create.select && create.isView() && isFreshDefinition(mode))
     {
         const auto * sql_security = create.sql_security ? &create.sql_security->as<ASTSQLSecurity &>() : nullptr;
