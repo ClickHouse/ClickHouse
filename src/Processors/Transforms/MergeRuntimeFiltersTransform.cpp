@@ -34,7 +34,7 @@ extern const char distributed_plan_runtime_filter_merge_fails_before_finalize[];
 
 SharedHeader runtimeFilterPartialsHeader()
 {
-    return std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnString::create(), std::make_shared<DataTypeString>(), "partial")});
+    return std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnString::create(), make_intrusive<DataTypeString>(), "partial")});
 }
 
 Chunk makeRuntimeFilterPartialsChunk(const String & state, size_t num_destinations)

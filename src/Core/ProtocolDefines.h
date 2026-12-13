@@ -27,7 +27,10 @@ static constexpr auto DBMS_MIN_REVISION_WITH_SERVER_LOGS = 54406;
 /// 54497: fixed-width keys and one `String` key get the `keys32_packed_string`, `keys64_packed_string`
 /// and `keys128_packed_string` methods, which follow `enable_fixed_and_packed_string_keys_in_aggregation`.
 /// A peer below this revision always uses the serialized method for such keys.
-static constexpr auto DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD = 54497;
+/// 54500: the `String` values inside the keys of the serialized methods have no zero byte at the end.
+/// A peer below this revision serializes them with the byte unless its `serialize_string_in_memory_with_zero_byte`
+/// setting is off, and the hash of the serialized key numbers the two-level buckets.
+static constexpr auto DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD = 54500;
 static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_DEFAULTS_METADATA = 54410;
 
 static constexpr auto DBMS_MIN_REVISION_WITH_LOW_CARDINALITY_TYPE = 54405;
@@ -202,7 +205,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 22;
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
-/// from such a peer is not deserialized.
+/// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
+/// so a worker reads the plans of every supported initiator.
 static constexpr auto DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION = 21;
 /// The parallel-replicas remote plan is serialized once (at DBMS_QUERY_PLAN_SERIALIZATION_VERSION) and
 /// that one blob is reused for every replica, so a replica below this version must be excluded up front
@@ -475,6 +479,6 @@ static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INF
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54499;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54500;
 
 }

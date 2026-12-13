@@ -98,7 +98,7 @@ public:
                 arguments[0]->getName());
         }
 
-        return std::make_shared<DataTypeInt32>();
+        return make_intrusive<DataTypeInt32>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

@@ -744,9 +744,9 @@ auto func(const E<G> & e) // auto 返回类型（C++14）
 
 但在其他条件相同的情况下，优先选择跨平台或可移植的代码。
 
-**2.** 语言：C++20 (参见[可用的 C++20 特性列表](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B20_features)) 。
+**2.** 语言：C++23 (参见[可用的 C++23 特性列表](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B23_features)) 。
 
-**3.** 编译器：`clang`。在撰写本文时 (2025 年 3 月) ，代码使用 &gt;= 19 版本的 clang 编译。
+**3.** 编译器：`clang`，版本 &gt;= 22 (由 `cmake/tools.cmake` 中的 `CLANG_MINIMUM_VERSION` 强制要求) 。CI 使用 clang 23 构建。
 
 使用标准库 (`libc++`) 。
 
@@ -792,7 +792,7 @@ CPU 指令集采用我们各台服务器均支持的最低指令集。目前为 
 
 ## 库 {#libraries}
 
-**1.** 使用 C++20 标准库 (允许使用实验性扩展) ，以及 `boost` 和 `Poco` 框架。
+**1.** 使用 C++23 标准库 (允许使用实验性扩展) ，以及 `boost` 和 `Poco` 框架。
 
 **2.** 不允许使用操作系统软件包中的库，也不允许使用预装库。所有库都应以源代码的形式放在 `contrib` 目录中，并随 ClickHouse 一起构建。详见[添加新的第三方库指南](/zh/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries)。
 

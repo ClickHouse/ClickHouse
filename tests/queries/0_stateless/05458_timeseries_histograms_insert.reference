@@ -12,12 +12,12 @@ buckets	1970-01-01 00:04:00.000	1970-01-01 00:04:10.000	1970-01-01 00:04:10.000	
 dups	10000	false	5	0	4	[(0,5)]	[]
 dups	20000	false	7	0	6	[(0,7)]	[]
 dups	30000	false	5	0	1	[(0,5)]	[]
--- the time range of a series covers its float samples and its histograms
-buckets	1970-01-01 00:01:10.000	1970-01-01 00:04:10.000
-dups	1970-01-01 00:00:10.000	1970-01-01 00:00:30.000
-float_hist	1970-01-01 00:01:40.000	1970-01-01 00:01:40.000
-int_hist	1970-01-01 00:01:40.000	1970-01-01 00:01:40.000
-mixed	1970-01-01 00:02:05.000	1970-01-01 00:02:30.000
+-- the tags table has a row for every series, written with float samples or with histograms
+buckets	1970-01-01 00:00:00.000	1970-01-01 00:00:00.000
+dups	1970-01-01 00:00:00.000	1970-01-01 00:00:00.000
+float_hist	1970-01-01 00:00:00.000	1970-01-01 00:00:00.000
+int_hist	1970-01-01 00:00:00.000	1970-01-01 00:00:00.000
+mixed	1970-01-01 00:00:00.000	1970-01-01 00:00:00.000
 -- errors: a histogram needs a series
 -- an insert without histograms stores an empty histograms array, with or without the histograms column in the column list
 all_columns	[('1970-01-01 00:01:40.000',2)]	[]
