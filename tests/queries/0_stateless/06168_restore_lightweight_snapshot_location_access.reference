@@ -12,6 +12,12 @@ canary_04_lw
 --- ON CLUSTER, a Backup database that opens it through the collection
 allowed
 1
+--- a collection whose url is NOT OVERRIDABLE
+refused: override of url not allowed
+0
+--- a Backup database opened through the collection after its url is locked
+refused: override of url not allowed
+0
 --- an explicit url, with READ ON S3 filtered to the url
 denied: grant READ ON S3
 0

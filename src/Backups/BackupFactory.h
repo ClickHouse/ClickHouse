@@ -107,7 +107,7 @@ public:
 
     /// A location named by a backup's metadata and read with the backup's credentials is authorized on the whole `source`,
     /// and as an override of `location_keys` when the backup is opened through a named collection.
-    /// A context with no user (a host of `ON CLUSTER`) skips it: the initiator checked the location as the user.
+    /// A context with no user (a host of `ON CLUSTER`) checks only the override lock: the initiator checked the grants as the user.
     static void checkSourceAccessForMetadataLocation(
         const ContextPtr & context, AccessTypeObjects::Source source, const NamedCollectionPtr & collection, const Strings & location_keys);
 

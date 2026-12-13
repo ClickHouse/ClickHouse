@@ -24,6 +24,8 @@ s3="${s3_endpoint}/test"
 ${CLICKHOUSE_CLIENT} -m -q "
 DROP USER IF EXISTS ${user}, ${user2};
 DROP NAMED COLLECTION IF EXISTS ${nc};
+DROP NAMED COLLECTION IF EXISTS ${nc}_l;
+DROP NAMED COLLECTION IF EXISTS ${nc}_a;
 CREATE TABLE ${db}.secret (s String) ENGINE = MergeTree ORDER BY tuple() SETTINGS fsync_after_insert = 1;
 INSERT INTO ${db}.secret VALUES ('canary_04_lw');
 BACKUP TABLE ${db}.secret TO S3('${s3}/${uniq}/secret', 'test', 'testtest') FORMAT Null;
@@ -83,7 +85,7 @@ for u in ${user} ${user2}; do
     "
 done
 
-# Prints `allowed`, or `denied` with the grant that the user lacks.
+# Prints `allowed`, `denied` with the grant that the user lacks, or `refused` for a locked `url`.
 function restore()
 {
     local output
@@ -91,6 +93,8 @@ function restore()
         echo "allowed"
     elif echo "${output}" | grep -q 'ACCESS_DENIED'; then
         echo "denied: $(echo "${output}" | grep -o -m1 -E 'grant [A-Z ]+ ON( S3)?' | head -1)"
+    elif echo "${output}" | grep -q "Override not allowed for 'url'"; then
+        echo "refused: override of url not allowed"
     else
         echo "unexpected: $(echo "${output}" | grep -o -m1 -E 'Code: [0-9]+' | head -1)"
     fi
@@ -119,6 +123,26 @@ DROP DATABASE ${db}_b SYNC;
 restore default "RESTORE DATABASE ${db}_b AS ${db}_br ON CLUSTER test_shard_localhost FROM S3('${s3}/${uniq}/outer', 'test', 'testtest') FORMAT Null"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.databases WHERE name = '${db}_br'"
 
+echo '--- a collection whose url is NOT OVERRIDABLE'
+${CLICKHOUSE_CLIENT} -q "CREATE NAMED COLLECTION ${nc}_l AS url = '${s3}/${uniq}/primary' NOT OVERRIDABLE, access_key_id = 'test', secret_access_key = 'testtest'"
+restore default "RESTORE TABLE ${db}.secret AS ${db}.d5 FROM S3(${nc}_l) FORMAT Null"
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '${db}' AND name = 'd5'"
+
+echo '--- a Backup database opened through the collection after its url is locked'
+# A Backup database opens its backup in its own context, which has no user: only the override lock applies there.
+${CLICKHOUSE_CLIENT} -m -q "
+CREATE NAMED COLLECTION ${nc}_a AS url = '${s3}/${uniq}/primary', access_key_id = 'test', secret_access_key = 'testtest';
+CREATE DATABASE ${db}_a ENGINE = Backup('${db}_absent', S3(${nc}_a));
+DETACH DATABASE ${db}_a;
+ALTER NAMED COLLECTION ${nc}_a SET url = '${s3}/${uniq}/primary' NOT OVERRIDABLE;
+"
+restore default "ATTACH DATABASE ${db}_a"
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.databases WHERE name = '${db}_a'"
+${CLICKHOUSE_CLIENT} -m -q "
+ALTER NAMED COLLECTION ${nc}_a SET url = '${s3}/${uniq}/primary' OVERRIDABLE;
+ATTACH DATABASE IF NOT EXISTS ${db}_a;
+"
+
 echo '--- an explicit url, with READ ON S3 filtered to the url'
 restore "${user2}" "RESTORE TABLE ${db}.secret AS ${db}.d4 FROM S3('${s3}/${uniq}/primary', 'test', 'testtest') FORMAT Null"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '${db}' AND name = 'd4'"
@@ -128,8 +152,11 @@ restore "${user2}" "RESTORE TABLE ${db}.secret AS ${db}.d4b FROM S3('${s3}/${uni
 ${CLICKHOUSE_CLIENT} --user "${user2}" -q "SELECT s FROM ${db}.d4b"
 
 ${CLICKHOUSE_CLIENT} -m -q "
+DROP DATABASE IF EXISTS ${db}_a SYNC;
 DROP DATABASE IF EXISTS ${db}_br SYNC;
 DROP DATABASE IF EXISTS ${db}_b SYNC;
 DROP USER ${user}, ${user2};
 DROP NAMED COLLECTION ${nc};
+DROP NAMED COLLECTION ${nc}_l;
+DROP NAMED COLLECTION ${nc}_a;
 "

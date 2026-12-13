@@ -68,11 +68,16 @@ void BackupFactory::checkSourceAccess(const BackupInfo & backup_info, ContextPtr
 void BackupFactory::checkSourceAccessForMetadataLocation(
     const ContextPtr & context, AccessTypeObjects::Source source, const NamedCollectionPtr & collection, const Strings & location_keys)
 {
-    if (!context->getUserID())
-        return;
     if (collection)
+    {
         for (const auto & key : location_keys)
-            checkNamedCollectionOverride(*collection, key, context);
+        {
+            if (context->getUserID())
+                checkNamedCollectionOverride(*collection, key, context);
+            else
+                checkNamedCollectionOverrideLock(*collection, key);
+        }
+    }
     ITableFunction::checkSourceAccessForURI(context, AccessType::READ, source, "");
 }
 
