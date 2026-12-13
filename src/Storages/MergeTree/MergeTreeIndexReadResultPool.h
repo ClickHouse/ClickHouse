@@ -32,6 +32,11 @@ struct SkipIndexReadersOfPart
     /// A null reader: the part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized),
     /// later tasks skip it without looking for the file again.
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> readers;
+    /// The same for the skip indexes of JOIN runtime filters, apart: an index can be both useful and one of them, and each
+    /// use reads its own granules.
+    UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> runtime_filter_readers;
+    /// The reader of the `minmax` index of top-K pruning.
+    std::unique_ptr<MergeTreeIndexReader> top_k_reader;
 };
 
 struct SkipIndexReadResult
@@ -71,6 +76,9 @@ public:
 
     /// Whether a dynamic skip index should be applied at read time.
     using DynamicSkipIndexFilter = std::function<bool(const IMergeTreeIndex &)>;
+
+    /// Whether all JOIN runtime filters of the read are built, so a predicate built from them does not change anymore.
+    using RuntimeFiltersReady = std::function<bool()>;
 
     MergeTreeSkipIndexReader(
         UsefulSkipIndexes skip_indexes_,
@@ -115,6 +123,10 @@ public:
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
 
+    /// Once `ready` is true, the conditions built from the JOIN runtime filters are kept for the next calls of `read`,
+    /// instead of being built again for every part or task.
+    void setRuntimeFiltersReady(RuntimeFiltersReady ready) { runtime_filters_ready = std::move(ready); }
+
     void cancel() noexcept { is_cancelled = true; }
 
 private:
@@ -141,6 +153,18 @@ private:
     TopKThresholdTrackerPtr top_k_threshold_tracker;
     ContextPtr context;
     LoggerPtr log;
+
+    /// The predicates of the JOIN runtime filters and the conditions on the primary key, the global row index and the
+    /// skip indexes made from them, which do not depend on the part.
+    struct RuntimeFilterConditions;
+    std::shared_ptr<const RuntimeFilterConditions> buildRuntimeFilterConditions(const StorageMetadataPtr & metadata_snapshot) const;
+    std::shared_ptr<const RuntimeFilterConditions> getRuntimeFilterConditions(const StorageMetadataPtr & metadata_snapshot);
+
+    RuntimeFiltersReady runtime_filters_ready;
+    std::mutex runtime_filter_conditions_mutex;
+    /// Built once the runtime filters were ready, for `runtime_filter_conditions_metadata`.
+    std::shared_ptr<const RuntimeFilterConditions> runtime_filter_conditions TSA_GUARDED_BY(runtime_filter_conditions_mutex);
+    StorageMetadataPtr runtime_filter_conditions_metadata TSA_GUARDED_BY(runtime_filter_conditions_mutex);
 
     std::atomic_bool is_cancelled = false;
 };

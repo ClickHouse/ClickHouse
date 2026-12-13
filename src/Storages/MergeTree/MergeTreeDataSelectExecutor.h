@@ -188,7 +188,8 @@ public:
         const MergeTreeReaderSettings & reader_settings,
         MarkCache * mark_cache,
         UncompressedCache * uncompressed_cache,
-        VectorSimilarityIndexCache * vector_similarity_index_cache);
+        VectorSimilarityIndexCache * vector_similarity_index_cache,
+        std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr);
 
     /// Whether evaluation of OR-connected filter conditions using skip indexes (setting `use_skip_indexes_for_disjunctions`)
     /// may be used for a filter whose RPN has `rpn_size` elements (setting `use_skip_indexes_for_disjunctions_max_rpn_elements`).
