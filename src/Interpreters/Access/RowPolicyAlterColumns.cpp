@@ -247,7 +247,7 @@ struct FilterNames
         if (const auto * identifier = ast->as<ASTIdentifier>())
         {
             name = identifier->name();
-            if (std::ranges::any_of(bound, [&](const auto & parameter) { return name == parameter || name.starts_with(parameter + "."); }))
+            if (bound.contains(name) || (identifier->compound() && bound.contains(identifier->name_parts.front())))
                 return;
             if (record)
             {
