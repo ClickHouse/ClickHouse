@@ -42,6 +42,16 @@ vector index를 빌드할 때 사용할 최대 스레드 수입니다.
   값이 `0`이면 모든 코어를 사용함을 의미합니다.
 </Note>
 
+## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
+
+`cache` 계열 레이아웃(layout)(`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`)을 사용하는 딕셔너리를 갱신하는 스레드의 최대 총개수입니다. 이러한 딕셔너리는 모두 이 스레드를 공유합니다. 딕셔너리는 소스에 키를 요청하는 동안에만 스레드를 사용하며, 딕셔너리별 제한은 레이아웃의 `max_threads_for_updates` 매개변수로 지정합니다.
+
+모든 스레드가 사용 중이면, 이미 실행 중인 갱신이 있는 딕셔너리는 새 요청을 해당 갱신에 맡깁니다. 실행 중인 갱신이 없는 딕셔너리는 레이아웃의 `update_queue_push_timeout_milliseconds`에 지정된 시간까지 스레드를 기다립니다. 이 시간이 지나면 해당 조회(lookup)와 이 딕셔너리의 큐에서 대기 중인 다른 요청이 `CANNOT_SCHEDULE_TASK` 오류와 함께 실패합니다. 여기에는 `allow_read_expired_keys`로 만료된 키를 읽는 조회도 포함됩니다.
+
+이 설정을 변경하려면 서버를 재시작해야 합니다.
+
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />서버의 최대 연결 수입니다.

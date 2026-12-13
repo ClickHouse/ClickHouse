@@ -313,6 +313,12 @@ private:
     int hint_count = 0;
     int hint_selection = -1;
 
+    /// The text that `hints_visible` and `hint_count` were computed for. The hint callback runs
+    /// when the line is drawn, and the keys that arrive in one burst with a change of the text
+    /// are handled before that: for them the state above still describes the hints of an earlier
+    /// text, and a key must not act on it (see `hintPopupActive`).
+    std::string hint_state_text;
+
     /// Suppression of the as-you-type hints for a line that is displayed programmatically -
     /// recalled from history, found by a history search, pasted, brought back from the editor.
     /// Such a display must not pop hints by itself: with hints visible, the next Up/Down press

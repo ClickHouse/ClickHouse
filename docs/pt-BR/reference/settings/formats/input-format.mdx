@@ -922,7 +922,9 @@ Lê como variant, ou seja, como `Dynamic` em vez de `Tuple`, um grupo Parquet qu
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "Nova configuração que habilita a eliminação de grupos de linhas do Parquet com base no conteúdo das páginas de dicionário (leitor v3). O valor é o tamanho máximo, em bytes, da página de dicionário ao qual a otimização se aplica; 0 (o comportamento anterior) a desabilita."}]}]} />
 
-Ao ler arquivos Parquet (com o leitor v3), ignora grupos de linhas inteiros com base nas expressões WHERE/PREWHERE e no conteúdo das páginas de dicionário quando todas as páginas de dados de um fragmento de coluna são codificadas com dicionário. O valor é o tamanho máximo da página de dicionário (em bytes) ao qual essa otimização se aplica; defina como 0 para desabilitá-la. Essa opção tem precedência sobre o filtro de Bloom quando ambos estão disponíveis.
+Ao ler arquivos Parquet (com o leitor v3), ignora grupos de linhas inteiros com base nas expressões WHERE/PREWHERE e no conteúdo das páginas de dicionário quando todas as páginas de dados de um fragmento de coluna são codificadas com dicionário. O valor é o tamanho máximo da página de dicionário (em bytes) ao qual essa otimização se aplica; defina como 0 para desabilitá-la.
+
+A partir da versão 26.10, quando filtros de bloom também são usados (consulte `input_format_parquet_bloom_filter_push_down`), eles são verificados primeiro. Em seguida, o filtro de dicionário é executado apenas nos grupos de linhas que os filtros de bloom não descartaram.
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 
@@ -940,6 +942,22 @@ Ao ler arquivos Parquet, interpreta colunas JSON como a coluna JSON do ClickHous
 
 Habilita o prefetch de row groups durante o parsing de Parquet. Atualmente, apenas o parsing de thread única pode usar prefetch.
 
+## input_format_parquet_filesystem_cache_min_bytes_for_seek {#input_format_parquet_filesystem_cache_min_bytes_for_seek}
+
+<SettingsInfoBlock type="UInt64" default_value="8192" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8192"},{"label": "Nova configuração: o limiar de reposicionamento para um arquivo Parquet cujos intervalos estão todos no cache do sistema de arquivos; com o valor de `remote_read_min_bytes_for_seek` (4 MiB por padrão), esses arquivos são lidos como antes."}]}]} />
+
+Número mínimo de bytes necessário para realizar um reposicionamento, em vez de uma leitura com descarte, no formato de entrada Parquet (leitor v3) para um arquivo no armazenamento de objetos, quando tudo o que o leitor leria com este limiar já está no cache do sistema de arquivos. Cada leitura do cache tem um custo fixo; por isso, uma lacuna mais curta entre os intervalos necessários é lida do cache em vez de ser ignorada. Com um valor igual ou superior a `remote_read_min_bytes_for_seek`, as lacunas nesses arquivos são ignoradas como se eles não estivessem armazenados em cache. Os fragmentos de coluna são divididos em páginas de acordo com `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
+
+## input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read {#input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read}
+
+<SettingsInfoBlock type="UInt64" default_value="4194304" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4194304"},{"label": "Nova configuração: comprimento a partir do qual um fragmento de coluna de um arquivo Parquet cujos intervalos estão todos no cache do sistema de arquivos é lido página por página; o valor padrão, igual ao padrão de `remote_read_min_bytes_for_seek`, divide esses arquivos como antes."}]}]} />
+
+Comprimento mínimo de um fragmento de coluna (ou de um filtro de Bloom) que o formato de entrada Parquet (leitor v3) lê página por página (bloco por bloco), em vez de lê-lo de uma só vez, no caso de um arquivo no armazenamento de objetos cujos intervalos a serem lidos estão todos no cache do sistema de arquivos (consulte `input_format_parquet_filesystem_cache_min_bytes_for_seek`). Cada leitura do cache tem um custo fixo; por isso, um fragmento menor é lido com uma única leitura, em vez de uma leitura por subgrupo de linhas. Um valor maior ou igual a `remote_read_min_bytes_for_seek` divide esses arquivos como se não estivessem armazenados em cache.
+
 ## input_format_parquet_filter_push_down {#input_format_parquet_filter_push_down}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -952,7 +970,7 @@ Ao ler arquivos Parquet, ignore grupos de linhas inteiros com base nas expressõ
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nova configuração para o tamanho da leitura inicial do rodapé do Parquet; 0 lê 64 KiB de um arquivo local e dimensiona a leitura de forma adaptativa para outras fontes."}]}]} />
 
-Tamanho (em bytes) da leitura inicial do final do arquivo que obtém o rodapé do Parquet (`FileMetaData`) ao abrir um arquivo com o leitor v3. Com `0` (padrão), é lido um trecho final de 64 KiB quando o arquivo é lido diretamente do sistema de arquivos local e, para outras fontes (armazenamento de objetos, URL, HDFS), a leitura é dimensionada de forma adaptativa — 1% do tamanho do arquivo, limitado a `[128 KiB, 2 MiB]` —, de modo que normalmente cobre todo o rodapé em uma única leitura, mesmo em arquivos largos com centenas de colunas. Defina um valor diferente de zero para forçar um tamanho fixo de leitura inicial em vez do adaptativo. Isso é útil em armazenamento de objetos com latência muito alta, no qual ler de antemão um trecho final maior evita uma segunda ida e volta (round trip). O valor é limitado ao tamanho do arquivo.
+Tamanho (em bytes) da leitura inicial do final do arquivo que obtém o rodapé do Parquet (`FileMetaData`) ao abrir um arquivo com o leitor v3. Com `0` (padrão), é lido um trecho final de 64 KiB quando o arquivo é lido diretamente do sistema de arquivos local ou quando o trecho final adaptativo já está no cache do sistema de arquivos e, nos demais casos (armazenamento de objetos, URL, HDFS), a leitura é dimensionada de forma adaptativa — 1% do tamanho do arquivo, limitado a `[128 KiB, 2 MiB]` —, de modo que normalmente cobre todo o rodapé em uma única leitura, mesmo em arquivos largos com centenas de colunas. Defina um valor diferente de zero para forçar um tamanho fixo de leitura inicial em vez do adaptativo. Isso é útil em armazenamento de objetos com latência muito alta, no qual ler de antemão um trecho final maior evita uma segunda ida e volta (round trip). O valor é limitado ao tamanho do arquivo.
 
 ## input_format_parquet_local_file_min_bytes_for_seek {#input_format_parquet_local_file_min_bytes_for_seek}
 
@@ -1021,6 +1039,14 @@ Evite reordenar as linhas ao ler arquivos Parquet. Isso não é recomendado, poi
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 Ignora colunas com tipos não suportados durante a inferência de esquema do formato Parquet
+
+## input_format_parquet_skip_prewhere_for_matching_row_groups {#input_format_parquet_skip_prewhere_for_matching_row_groups}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração."}]}]} />
+
+Ao ler arquivos Parquet, não avalia o PREWHERE nos grupos de linhas em que as estatísticas min/max dos metadados do Parquet indicam que todas as linhas o satisfazem e, nesses grupos, não lê as colunas usadas apenas pelo PREWHERE. Não é utilizada quando uma política de linha se aplica à consulta. Requer `input_format_parquet_filter_push_down`.
 
 ## input_format_parquet_spatial_filter_push_down {#input_format_parquet_spatial_filter_push_down}
 
