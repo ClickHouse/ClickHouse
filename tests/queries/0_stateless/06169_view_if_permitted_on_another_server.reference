@@ -3,3 +3,6 @@ cannot be used in the query of a materialized view
 0
 --- control: an ordinary query over the same cluster still reads the view ---
 2
+--- so does a shard that the refresh of a refreshable materialized view reads from with a parallel INSERT SELECT ---
+cannot be used in the query of a materialized view
+0

@@ -209,6 +209,10 @@ void MultiplexedConnections::sendQuery(
     /// always sent. The initiator does not pass the reports on to its client unless the client asked.
     modified_settings.set("send_profile_events", true);
 
+    /// The other servers refuse what such a query cannot use, see `Context::runsForAnotherUser`.
+    if (context->runsForAnotherUser())
+        modified_settings.set("query_runs_for_another_user", true);
+
     const bool enable_offset_parallel_processing = context->canUseOffsetParallelReplicas();
 
     size_t num_replicas = replica_states.size();

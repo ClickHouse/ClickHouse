@@ -112,7 +112,6 @@ namespace Setting
     extern const SettingsBool parallel_replicas_prefer_local_replica;
     extern const SettingsBool parallel_replicas_allow_view_over_mergetree;
     extern const SettingsBool parallel_replicas_for_object_storage_tables;
-    extern const SettingsBool query_runs_for_another_user;
     extern const SettingsMilliseconds queue_max_wait_ms;
     extern const SettingsBool run_query_in_background;
     extern const SettingsBool skip_unavailable_shards;
@@ -464,10 +463,6 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     stripInitiatorOnlySettings(new_settings);
 
     new_settings[Setting::run_query_in_background] = false;
-
-    /// The other servers refuse what such a query cannot use, see `Context::runsForAnotherUser`.
-    if (context->runsForAnotherUser())
-        new_settings[Setting::query_runs_for_another_user] = true;
 
     /// Setting additional_table_filters may be applied to Distributed table.
     /// In case if query is executed up to WithMergableState on remote shard, it is impossible to filter on initiator.
