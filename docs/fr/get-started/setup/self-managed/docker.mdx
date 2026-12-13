@@ -27,7 +27,6 @@ docker pull clickhouse/clickhouse-server
 * Les étiquettes sans suffixe pointent vers l&#39;image construite `FROM scratch` : elle contient uniquement ClickHouse et les quelques fichiers système dont il a besoin, sans interpréteur de commandes, sans gestionnaire de paquets ni coreutils. Voir [Image sans interpréteur de commandes](#image-without-a-shell) ci-dessous.
 * Chaque étiquette peut avoir le suffixe facultatif `-ubuntu` pour l&#39;image construite sur `ubuntu`, avec un interpréteur de commandes et les outils habituels, qui exécute le script shell `entrypoint.sh`.
 * Chaque étiquette peut avoir le suffixe facultatif `-alpine`, indiquant qu&#39;elle est construite sur `alpine`.
-* Chaque étiquette peut avoir le suffixe facultatif `-distroless` pour l&#39;image construite sur une image de base distroless, qui s&#39;exécute dès le démarrage en tant qu&#39;utilisateur `clickhouse` (uid 101).
 
 ### Compatibilité {#compatibility}
 

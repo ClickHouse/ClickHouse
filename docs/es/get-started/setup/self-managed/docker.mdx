@@ -27,7 +27,6 @@ docker pull clickhouse/clickhouse-server
 * Las etiquetas sin sufijo apuntan a la imagen construida `FROM scratch`: contiene solo ClickHouse y los pocos archivos de sistema que necesita, sin shell, sin gestor de paquetes y sin coreutils. Consulte [Imagen sin shell](#image-without-a-shell) más abajo.
 * Cada etiqueta tiene un sufijo opcional `-ubuntu` para la imagen construida sobre `ubuntu`, que incluye un shell y las herramientas habituales y ejecuta el script de shell `entrypoint.sh`.
 * Cada etiqueta tiene un sufijo opcional `-alpine` para indicar que está construida sobre `alpine`.
-* Cada etiqueta tiene un sufijo opcional `-distroless` para la imagen construida sobre una imagen base distroless, que se ejecuta desde el principio como el usuario `clickhouse` (uid 101).
 
 ### Compatibilidad {#compatibility}
 

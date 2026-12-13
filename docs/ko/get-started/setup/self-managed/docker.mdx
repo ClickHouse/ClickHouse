@@ -27,7 +27,6 @@ docker pull clickhouse/clickhouse-server
 * 접미사가 없는 태그는 `FROM scratch`로 빌드된 image를 가리킵니다. 이 image에는 ClickHouse와 실행에 필요한 최소한의 시스템 파일만 포함되어 있으며, 셸, 패키지 매니저, coreutils는 포함되어 있지 않습니다. 자세한 내용은 아래의 [셸이 없는 image](#image-without-a-shell)를 참조하십시오.
 * 각 태그에는 `ubuntu` 기반으로 빌드된 image를 나타내는 선택적 `-ubuntu` 접미사를 붙일 수 있습니다. 이 image에는 셸과 일반적인 도구가 포함되어 있으며, 셸 스크립트 `entrypoint.sh`를 실행합니다.
 * 각 태그에는 `alpine` 기반으로 빌드되었음을 나타내는 선택적 `-alpine` 접미사를 붙일 수 있습니다.
-* 각 태그에는 distroless 베이스 이미지 기반으로 빌드된 image를 나타내는 선택적 `-distroless` 접미사를 붙일 수 있습니다. 이 image는 처음부터 `clickhouse` 사용자(uid 101)로 실행됩니다.
 
 ### 호환성 {#compatibility}
 

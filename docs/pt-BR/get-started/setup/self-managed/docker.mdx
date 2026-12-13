@@ -27,7 +27,6 @@ docker pull clickhouse/clickhouse-server
 * As tags sem sufixo apontam para a imagem construída `FROM scratch`: ela contém apenas o ClickHouse e os poucos arquivos de sistema de que ele precisa, sem shell, gerenciador de pacotes ou coreutils. Consulte [Imagem sem shell](#image-without-a-shell) abaixo.
 * Cada tag tem um sufixo opcional `-ubuntu` para a imagem construída com base em `ubuntu`, que inclui shell e as ferramentas habituais e executa o script de shell `entrypoint.sh`.
 * Cada tag tem um sufixo opcional `-alpine` para indicar que foi construída com base em `alpine`.
-* Cada tag tem um sufixo opcional `-distroless` para a imagem construída com base em uma imagem base distroless, que é executada como o usuário `clickhouse` (uid 101) desde o início.
 
 ### Compatibilidade {#compatibility}
 

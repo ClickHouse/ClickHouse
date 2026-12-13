@@ -7,42 +7,42 @@
       "versionId": "c33c082ec2260c6f4f3b7a67780dabde513078879bf6c10f878a75a00b604e2d",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-13T23:42:43.396Z",
+          "updatedAt": "2026-12-13T23:45:53.823Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ar": {
-          "updatedAt": "2026-12-13T23:42:43.888Z",
+          "updatedAt": "2026-12-13T23:45:54.333Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "zh": {
-          "updatedAt": "2026-12-13T23:42:43.812Z",
+          "updatedAt": "2026-12-13T23:45:54.251Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-13T23:42:43.648Z",
+          "updatedAt": "2026-12-13T23:45:54.082Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ru": {
-          "updatedAt": "2026-12-13T23:42:43.730Z",
+          "updatedAt": "2026-12-13T23:45:54.166Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "fr": {
-          "updatedAt": "2026-12-13T23:42:43.965Z",
+          "updatedAt": "2026-12-13T23:45:54.414Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ja": {
-          "updatedAt": "2026-12-13T23:42:43.482Z",
+          "updatedAt": "2026-12-13T23:45:53.913Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ko": {
-          "updatedAt": "2026-12-13T23:42:43.566Z",
+          "updatedAt": "2026-12-13T23:45:53.995Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         }
@@ -33877,47 +33877,47 @@
     },
     {
       "fileId": "89c928c37a92c9345190d0b9c75ad84bd0827ff00f615d8e75907ad6ccdc4d4c",
-      "versionId": "68a06b506478351a75b12f6763d352b66e0370e3770185c2cddce82c3690ce82",
+      "versionId": "0544ec51caecfc82e8bfdce2929a4a45aaf4bf171a2862f17b681b3f19fcea0d",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-11T17:13:26.943Z",
-          "fileName": "es/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "d6e6a46d5b7fa3e77b036a9fafa7daab9c710376aefb2203c243873c060107eb"
-        },
-        "zh": {
-          "updatedAt": "2026-12-11T17:13:27.340Z",
-          "fileName": "zh/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "71a74dcf52b423cc06c011accab5d1b02dad6297751fa08430e6a2db99718c8b"
-        },
         "pt-BR": {
-          "updatedAt": "2026-12-11T17:13:27.358Z",
+          "updatedAt": "2026-12-13T23:45:58.268Z",
           "fileName": "pt-BR/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "9f0cfe70f21daa595105c75f49cab7c71011addd2c620b883a4c102d900bf0c0"
-        },
-        "ru": {
-          "updatedAt": "2026-12-11T17:13:27.518Z",
-          "fileName": "ru/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "081f5dbc3a9ab1aa084f7ba2f14c1a24dd36c7d51e3698fb2fde9be17b993fde"
-        },
-        "ja": {
-          "updatedAt": "2026-12-11T17:13:27.526Z",
-          "fileName": "ja/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "064467c9317e9e6506a63174bc091110c0cbb9b0fdf2761a37368b2125bee91a"
-        },
-        "fr": {
-          "updatedAt": "2026-12-11T17:13:27.528Z",
-          "fileName": "fr/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "4d72eb870d679cc46850a324f4df0ac8d9f5728b2fe28cfbdf032c7829a11bb7"
+          "postProcessHash": "7ecd68f7c806483e8f9494012e107c5d05668c45a850d4f200764ca8daae5919"
         },
         "ko": {
-          "updatedAt": "2026-12-11T17:13:27.836Z",
+          "updatedAt": "2026-12-13T23:45:58.269Z",
           "fileName": "ko/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "cfcb7028fb63de87207a59f8f01750b1492544c46191e928b72c4447f0ea6606"
+          "postProcessHash": "3414a42efd7fba51030dabec8a58814dc14b1eab7c5c71b7d34a2dd03f6a99bf"
+        },
+        "zh": {
+          "updatedAt": "2026-12-13T23:45:58.270Z",
+          "fileName": "zh/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "a0bc69d5083056eff250a53ba86ff66aab4ad29d465dcaaa46cb5c5dd4c7eb00"
+        },
+        "ja": {
+          "updatedAt": "2026-12-13T23:45:58.271Z",
+          "fileName": "ja/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "b96658f6118f0300d7c8e1b7cb03dd6c8d4e44e3557e3a3a968dfa0b29207827"
+        },
+        "es": {
+          "updatedAt": "2026-12-13T23:45:58.271Z",
+          "fileName": "es/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "24d182d19c8b31a9ffce54e008f006dd7b29bccad377149d9f8a0b0ca1e3f5d8"
+        },
+        "fr": {
+          "updatedAt": "2026-12-13T23:45:58.271Z",
+          "fileName": "fr/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "0bed7981545ad4b379192b15ecc73d43e6980d969e910f5c5494a7aaea780067"
+        },
+        "ru": {
+          "updatedAt": "2026-12-13T23:45:58.272Z",
+          "fileName": "ru/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "b9df1dd3821a3cb1b2137b8e3eca769a0736c3e24b6b0c6b0bfe9c1f6c0d095e"
         },
         "ar": {
-          "updatedAt": "2026-12-11T17:13:27.998Z",
+          "updatedAt": "2026-12-13T23:45:58.273Z",
           "fileName": "ar/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "e999f5534065ea2abdc774a7064c0cb3d9fc051f26b03fb29fe0e38ff9021707"
+          "postProcessHash": "a37eef71da9a61740dab309e738134e55fa962d39a9b66ef2695a9e9dd8c05b3"
         }
       },
       "fileName": "get-started/setup/self-managed/docker.mdx"
@@ -75717,47 +75717,47 @@
     },
     {
       "fileId": "db76255c0877048a4b333951f278521dd28fc1ab252bc64cfdb785211ce63c8f",
-      "versionId": "776971ae60f4d1f00b544ecd4b9691ba8d0bfb8126e6b82784674068cdbfabe1",
+      "versionId": "bdc4da792e3ef0935db1c68be97219d9c9d5e141366a5b26ce985c0ae5ed4d19",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.338Z",
-          "fileName": "es/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "e6f05c29a93fe84d4e3fa193c99b6e474daab7c776006c0ffe11141dc444e703"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.339Z",
-          "fileName": "ko/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "8e35bc6a528729eb3003402132fb3aa3bd83235519413bb7a292f72db2792885"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.339Z",
-          "fileName": "pt-BR/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "c7ee52844c0d75bd0fe775b24a9d5ba2560eca51f2cbda48320f975a56b2182f"
+        "fr": {
+          "updatedAt": "2026-12-13T23:45:58.272Z",
+          "fileName": "fr/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
+          "postProcessHash": "e461ceafc05730115d09bf3cd0262ad7b5a1e2c6ca095d84747f03bf2b57f2aa"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:09.339Z",
+          "updatedAt": "2026-12-13T23:45:58.273Z",
           "fileName": "ru/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "425df6528fb279256c35d1af07357ca98a1e09ecaadc85a33144a00ea766b0f4"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:09.339Z",
-          "fileName": "zh/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "74036e45f5e28eddda6b779fc723f75dd565711842313bce4118ba493a765162"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.340Z",
-          "fileName": "ar/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "74e348ffd5c460b3cbddc58dc8336c44497727af76b1ce5db9be4529ee3811bf"
-        },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:09.340Z",
-          "fileName": "fr/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "668d80331992228214f863d08e6cdce4d5b7fce2a64df36ec3b23d0d46db5e3f"
+          "postProcessHash": "e6b071a85dcbccb121cbe136f3aef31a123c4bbd52aa4ce653f3ffeadb7d572b"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:10.269Z",
+          "updatedAt": "2026-12-13T23:45:58.273Z",
           "fileName": "ja/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "411b9d54ead8ca47832014d67e43f19ba26b7dc00c3fd39367ded025406fc6d9"
+          "postProcessHash": "8d4b36716346a9235632f7b8f36daa5655c8f23cc5872b38bbc65c15fff64c9d"
+        },
+        "ko": {
+          "updatedAt": "2026-12-13T23:45:58.273Z",
+          "fileName": "ko/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
+          "postProcessHash": "a618da3a67972a00b4ba29b2a4900348360750f6d46cbbb8ac60619011e6451d"
+        },
+        "zh": {
+          "updatedAt": "2026-12-13T23:45:58.274Z",
+          "fileName": "zh/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
+          "postProcessHash": "22333a4b40701d1f3e155ca06315270dfb4d35c1e997ee242bc9a57ce267e104"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-13T23:45:58.274Z",
+          "fileName": "pt-BR/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
+          "postProcessHash": "abf6dd1beed1e719b6af9ded6f0cd9b94c9a25fa3403309e3626be392f6dc257"
+        },
+        "ar": {
+          "updatedAt": "2026-12-13T23:45:58.274Z",
+          "fileName": "ar/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
+          "postProcessHash": "04b015a384aa3b7406ff95952f81ef16cc9f26b2d3cf0a35a5c509ce3d149661"
+        },
+        "es": {
+          "updatedAt": "2026-12-13T23:45:58.274Z",
+          "fileName": "es/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
+          "postProcessHash": "560522762fdc9381f3849875848d5a0323bdc871e88fa0bc931d071fddfe0c19"
         }
       },
       "fileName": "guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx"

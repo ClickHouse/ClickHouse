@@ -27,7 +27,6 @@ docker pull clickhouse/clickhouse-server
 * 不带后缀的标签指向以 `FROM scratch` 构建的镜像：其中仅包含 ClickHouse 及其所需的少量系统文件，不包含命令行环境、软件包管理器或 coreutils。请参阅下文的[不含命令行环境的镜像](#image-without-a-shell)。
 * 每个标签都可附带一个可选的 `-ubuntu` 后缀，表示基于 `ubuntu` 构建的镜像，该镜像包含命令行环境和常用工具，并运行命令行环境脚本 `entrypoint.sh`。
 * 每个标签都可附带一个可选的 `-alpine` 后缀，表示它是基于 `alpine` 构建的。
-* 每个标签都可附带一个可选的 `-distroless` 后缀，表示基于 distroless 基础镜像构建的镜像，该镜像从一开始即以 `clickhouse` 用户 (uid 101) 身份运行。
 
 ### 兼容性 {#compatibility}
 

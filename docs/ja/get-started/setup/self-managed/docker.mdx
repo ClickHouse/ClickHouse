@@ -26,7 +26,6 @@ docker pull clickhouse/clickhouse-server
 * 接尾辞のないタグは、`FROM scratch` で構築されたイメージを指します。このイメージには ClickHouse と、その実行に必要な最小限のシステムファイルのみが含まれ、シェル、パッケージマネージャー、coreutils は含まれません。詳細は後述の[シェルを含まないイメージ](#image-without-a-shell)を参照してください。
 * 各タグには、省略可能な `-ubuntu` 接尾辞があり、`ubuntu` ベースで構築されたイメージを示します。このイメージにはシェルと一般的なツールが含まれており、シェルスクリプト `entrypoint.sh` を実行します。
 * 各タグには、省略可能な `-alpine` 接尾辞があり、`alpine` ベースで構築されていることを示します。
-* 各タグには、省略可能な `-distroless` 接尾辞があり、distroless ベースイメージ上で構築されたイメージを示します。このイメージは起動時から `clickhouse` ユーザー (uid 101) として実行されます。
 
 ### 互換性 {#compatibility}
 
