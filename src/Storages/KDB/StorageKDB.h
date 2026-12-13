@@ -70,6 +70,10 @@ public:
 
     static KDB::TableLocation locateTable(const Configuration & configuration);
 
+    /// Checks what a new table with `PARTITION BY` has to have whatever files there are:
+    /// the name of the table in the database and the column of the partitions.
+    void checkDefinitionOfNewTable(ContextPtr context) const;
+
 private:
     Configuration configuration;
 };

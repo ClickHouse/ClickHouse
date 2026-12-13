@@ -28,6 +28,8 @@
 
 #include <base/pathToString.h>
 
+#include <fmt/ranges.h>
+
 #include <filesystem>
 #include <mutex>
 
@@ -423,6 +425,29 @@ StorageKDB::StorageKDB(
     setInMemoryMetadata(metadata);
 }
 
+void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
+{
+    if (!configuration.requested_partition_kind)
+        return;
+
+    /// What `PARTITION BY` requires whatever files there are. A table without it could be created,
+    /// and then no query could insert into it.
+    String partition_column_name = partitionColumnName(*configuration.requested_partition_kind);
+    if (configuration.table_name.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "A kdb+ table with PARTITION BY {} is a table of a partitioned database: "
+            "specify the directory of the database and the name of the table",
+            partition_column_name);
+
+    auto metadata = getInMemoryMetadataPtr(context, false);
+    const auto & columns = metadata->getColumns();
+    if (!columns.hasPhysical(partition_column_name))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "A kdb+ table with PARTITION BY {} has to have the column `{}` that is stored (not `ALIAS` or `EPHEMERAL`), "
+            "and the columns that it stores are: {}",
+            partition_column_name, partition_column_name, fmt::join(columns.getNamesOfPhysical(), ", "));
+}
+
 std::optional<PartitionKind> StorageKDB::parsePartitionBy(const ASTPtr & partition_by)
 {
     if (!partition_by)
@@ -592,7 +617,8 @@ SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & me
     std::optional<PartitionKind> partition_kind
         = getPartitionKindForInsert(locateTable(configuration), configuration.table_name, requested_partition_kind);
 
-    Block header = metadata_snapshot->getSampleBlockNonMaterialized();
+    /// All columns that are stored: a `MATERIALIZED` column is calculated by the query and written as the other columns are.
+    Block header = metadata_snapshot->getSampleBlock();
     if (partition_kind)
     {
         String partition_column_name = partitionColumnName(*partition_kind);
@@ -647,7 +673,7 @@ void registerStorageKDB(StorageFactory & factory)
         if (isFreshDefinition(args.mode))
             configuration.policy.check(configuration.path);
 
-        return std::make_shared<StorageKDB>(
+        auto storage = std::make_shared<StorageKDB>(
             args.table_id,
             configuration,
             args.columns,
@@ -655,6 +681,12 @@ void registerStorageKDB(StorageFactory & factory)
             args.comment,
             args.storage_def->partition_by ? args.storage_def->partition_by->ptr() : nullptr,
             args.getContext());
+
+        /// Like the check of the path: a table that exists is loaded anyway, and its queries tell what is wrong with it.
+        if (isFreshDefinition(args.mode))
+            storage->checkDefinitionOfNewTable(args.getContext());
+
+        return storage;
     },
     SecretArgumentsSpec{},
     {
@@ -696,6 +728,7 @@ The list of columns can be omitted if the kdb+ table exists: then the columns ar
 If the columns are listed:
 
 - The names of the columns have to be the names of the columns of the kdb+ table. To read, a subset of the columns can be listed, in any order. To insert, all columns of the kdb+ table have to be listed.
+- A column with a `DEFAULT` or a `MATERIALIZED` expression is a column of the kdb+ table as any other: its values are calculated by the query that inserts and written to the file of the column. A column with an `ALIAS` expression is not stored.
 - The types of the columns may differ from the types that correspond to the types in kdb+. A value is converted with the rules of [CAST](/reference/functions/regular-functions/type-conversion-functions#CAST). An integer that does not fit into the type of the file of a column is not inserted: the query fails. Neither is a string that is not a value of that type, such as `'abc'` or an empty string for a column of `int`: it is not written as a null. To write a null, insert `NULL`.
 - If a column is not [Nullable](/reference/data-types/nullable), a null of `short`, `int`, `long` and of the temporal types of kdb+ is read as the default value of the type of the column: a zero, an empty string, the first date of the type. In a column of a type that holds `NULL` without being `Nullable`, such as [Variant](/reference/data-types/variant), it is `NULL`. The nulls of the other types of kdb+ are values in ClickHouse (see [Nulls and infinities](#nulls-and-infinities)), and they are converted as these values: the null of `float` is `nan` in a column of `String`.
 
@@ -744,6 +777,8 @@ To create a partitioned table, specify the directory of the database, the name o
 CREATE TABLE trade (date Date32, sym LowCardinality(String), price Float64, size Int64)
 ENGINE = KDB('/db', 'trade') PARTITION BY date;
 ```
+
+A `CREATE TABLE` query with `PARTITION BY` is refused if it does not specify the name of the table, or if the table does not have the column of the partitions among the columns that it stores: nothing could be inserted into such a table.
 
 An `INSERT` creates the directories of the new partitions and appends rows to the tables in the partitions that exist. The partitions by year are from 0 to 9999, and the partitions by number are from 0 to 2147483647.
 
