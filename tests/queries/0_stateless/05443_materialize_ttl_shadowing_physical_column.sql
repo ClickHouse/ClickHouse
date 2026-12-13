@@ -4,6 +4,8 @@
 -- a part whose rows are live under the new TTL.
 
 SET alter_sync = 2, mutations_sync = 2;
+-- Such TTLs are refused by default because the column shadows the expression; this test needs them.
+SET allow_suspicious_ttl_expressions = 1;
 
 DROP TABLE IF EXISTS t_ttl_shadowing;
 CREATE TABLE t_ttl_shadowing
