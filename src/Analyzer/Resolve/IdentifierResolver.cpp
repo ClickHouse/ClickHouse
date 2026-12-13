@@ -1132,6 +1132,9 @@ enum class QualifierBinding : UInt8
     DatabaseAndTableNameRescue,
 };
 
+static QueryTreeNodePtr getUnaliasedSubqueryOrTableFunctionTableExpression(const QueryTreeNodePtr & table_expression, const IdentifierResolveScope & scope);
+static bool isPasteJoinOperand(const JoinNode * paste_join_node, const IQueryTreeNode * table_expression);
+
 static bool qualifierBindsToJoinSubtree(
     const TableExpressionNodePtr & join_tree_node,
     const IdentifierLookup & identifier_lookup,
@@ -1462,9 +1465,41 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                 const IQueryTreeNode * source = nullptr;
                 /// The table expression (or the `ARRAY JOIN`) whose column binds the identifier, by any reading.
                 const IQueryTreeNode * column_source = nullptr;
+                /// The subquery, union or table function without an alias that `column_source` is or wraps, as
+                /// `getUnaliasedSubqueryOrTableFunctionTableExpression` finds it; nothing for the merged key of a `USING`.
+                QueryTreeNodePtr unaliased_source = nullptr;
             };
 
             const auto compare_options = IQueryTreeNode::CompareOptions{.compare_aliases = false};
+            const bool joined_subquery_requires_alias = outer_scope->context->getSettingsRef()[Setting::joined_subquery_requires_alias];
+
+            /** Whether a side binds the identifier to a column of a subquery, union or table function without an alias,
+              * which no qualifier can pin, so the lookup reports the competing sides as ambiguous instead of picking one,
+              * as `getUnaliasedTableExpressionOfAmbiguousIdentifier` decides. A subquery that is an operand of the
+              * combining `PASTE JOIN` is exempt, as in `getUnaliasedTableExpressionRequiringAlias`.
+              */
+            auto sides_require_alias = [&](const JoinTreeBinding & left, const JoinTreeBinding & right, const JoinNode * combining_join_node)
+            {
+                if (!joined_subquery_requires_alias)
+                    return false;
+
+                const bool combined_by_paste_join = combining_join_node && combining_join_node->getKind() == JoinKind::Paste;
+                for (const auto * side : {&left, &right})
+                {
+                    const auto & unaliased_source = side->unaliased_source;
+                    if (!unaliased_source)
+                        continue;
+
+                    if (combined_by_paste_join
+                        && unaliased_source->getNodeType() == QueryTreeNodeType::QUERY
+                        && isPasteJoinOperand(combining_join_node, unaliased_source.get()))
+                        continue;
+
+                    return true;
+                }
+
+                return false;
+            };
 
             /// Whether both sides bind the identifier to the same column of two equal table expressions.
             auto sides_bind_equal_columns = [&](const JoinTreeBinding & left, const JoinTreeBinding & right)
@@ -1562,10 +1597,15 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                     return {};
 
                 /** Combines the readings of two sides of a `JOIN` (or of two consecutive tables of a `CROSS JOIN`), in the
-                  * order of the tie-breaks of `tryResolveIdentifierFromJoin`: a `USING` column, equal columns, the side
-                  * the qualifier addresses by its alias rather than by a table name, then `left_wins`.
+                  * order of the tie-breaks of `tryResolveIdentifierFromJoin` and `tryResolveIdentifierFromCrossJoin`: a
+                  * `USING` column, equal columns, the side the qualifier addresses by its alias rather than by a table name,
+                  * equated keys of an `INNER JOIN` (`left_wins_by_keys`), then `left_wins` (`single_join_prefer_left_table`).
+                  * Equal columns and the last tie-break do not apply when a side reads a subquery, union or table function
+                  * without an alias: the identifier is ambiguous then, and a tolerant lookup lets an expression alias of
+                  * the same name take it over.
                   */
-                auto combine_sides = [&](const JoinTreeBinding & left, const JoinTreeBinding & right, bool left_wins, bool using_column = false) -> JoinTreeBinding
+                auto combine_sides = [&](const JoinTreeBinding & left, const JoinTreeBinding & right, bool left_wins,
+                    bool left_wins_by_keys = false, bool using_column = false, const JoinNode * combining_join_node = nullptr) -> JoinTreeBinding
                 {
                     if (left.reading == JoinTreeReading::AMBIGUOUS || right.reading == JoinTreeReading::AMBIGUOUS)
                         return {JoinTreeReading::AMBIGUOUS, nullptr};
@@ -1573,10 +1613,22 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                         return right;
                     if (right.reading == JoinTreeReading::ABSENT)
                         return left;
-                    if (using_column || sides_bind_equal_columns(left, right))
-                        return left;
+                    if (using_column)
+                    {
+                        /// The merged key of a `USING` is owned by the join result, see `isJoinUsingKeyColumn`.
+                        auto result = left;
+                        result.unaliased_source = nullptr;
+                        return result;
+                    }
+                    const bool require_alias = sides_require_alias(left, right, combining_join_node);
+                    if (sides_bind_equal_columns(left, right))
+                        return require_alias ? JoinTreeBinding{JoinTreeReading::AMBIGUOUS, nullptr} : left;
                     if (auto side = side_by_qualifier_alias(left, right))
                         return *side == JoinTableSide::Left ? left : right;
+                    if (left_wins_by_keys)
+                        return left;
+                    if (require_alias)
+                        return {JoinTreeReading::AMBIGUOUS, nullptr};
                     if (left_wins)
                         return left;
                     return {JoinTreeReading::AMBIGUOUS, nullptr};
@@ -1617,7 +1669,7 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                             left = join_tree_reading(left_node);
                     }
 
-                    bool left_wins = prefer_left_table || sides_are_equated_inner_join_keys(*join_node, left, right);
+                    const bool left_wins_by_keys = sides_are_equated_inner_join_keys(*join_node, left, right);
                     bool binds_using_column = false;
                     if (join_node->isUsingJoinExpression())
                     {
@@ -1632,7 +1684,7 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                         }
                     }
 
-                    return combine_sides(left, right, left_wins, binds_using_column);
+                    return combine_sides(left, right, prefer_left_table, left_wins_by_keys, binds_using_column, join_node);
                 }
 
                 if (const auto * cross_join_node = node->as<CrossJoinNode>())
@@ -1675,9 +1727,9 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                         switch (outerReadingOfType(type, identifier_lookup))
                         {
                             case OuterReading::READABLE:
-                                return {JoinTreeReading::READABLE, source, node.get()};
+                                return {JoinTreeReading::READABLE, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope)};
                             case OuterReading::BLOCKS:
-                                return {JoinTreeReading::BLOCKS, source, node.get()};
+                                return {JoinTreeReading::BLOCKS, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope)};
                             case OuterReading::ABSENT:
                                 break;
                         }
@@ -1779,9 +1831,9 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                 switch (reading)
                 {
                     case OuterReading::READABLE:
-                        return {JoinTreeReading::READABLE, source, node.get()};
+                        return {JoinTreeReading::READABLE, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope)};
                     case OuterReading::BLOCKS:
-                        return {JoinTreeReading::BLOCKS, source, node.get()};
+                        return {JoinTreeReading::BLOCKS, source, node.get(), getUnaliasedSubqueryOrTableFunctionTableExpression(node, *outer_scope)};
                     case OuterReading::ABSENT:
                         return {};
                 }
