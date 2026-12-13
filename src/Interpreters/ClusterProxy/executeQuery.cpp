@@ -1521,10 +1521,7 @@ bool canUseParallelReplicasOnInitiator(const ContextPtr & context)
         return false;
 
     if (queryUsesTimeSeriesTags(context))
-    {
-        LOG_DEBUG(getLogger("canUseParallelReplicasOnInitiator"), "Disabling parallel replicas: the query uses time series tags");
         return false;
-    }
 
     auto cluster = context->getClusterForParallelReplicas();
     const auto scope = getShardScopeForCluster(context, *cluster);
