@@ -42,7 +42,16 @@ size_t HTTPChunkedReadBuffer::readChunkHeader()
 
     /// NOTE: If we want to read any chunk extensions, it should be done here.
 
-    skipToCarriageReturnOrEOF(*in);
+    /// The line must end with CRLF: a proxy in front of the server may end it at a bare LF.
+    while (!in->eof() && *in->position() != '\r')
+    {
+        if (*in->position() == '\n')
+            throw Exception(ErrorCodes::BAD_REQUEST_PARAMETER, "Bare LF in HTTP chunk header");
+        ++in->position();
+    }
+
+    if (!in->eof())
+        ++in->position();
 
     if (in->eof())
         throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE, "Unexpected end of file while reading chunk header of HTTP chunked data");

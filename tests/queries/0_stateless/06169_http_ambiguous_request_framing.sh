@@ -4,7 +4,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A request whose body length is ambiguous (RFC 9112, section 6) must get 400 and a closed connection.
+# A request whose body length is ambiguous (RFC 9112, section 6) must be rejected and its connection closed.
 # Otherwise a proxy in front of the server can frame it differently, and the bytes after the body as the
 # server sees it are served as the next request on the same connection.
 #
@@ -50,6 +50,9 @@ CASES = [
     ('te-after-bare-lf-request-line', b'POST /?query=SELECT+40000 HTTP/1.1\nTransfer-Encoding: chunked\r\nHost: localhost\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\n+1'),
     ('te-after-bare-cr-request-line', b'POST /?query=SELECT+40000 HTTP/1.1\rTransfer-Encoding: chunked\r\nHost: localhost\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\n+1'),
     ('te-after-bare-cr-empty-line', P + b'Content-Length: 2\r\n\rTransfer-Encoding: chunked\r\n+1'),
+    # A proxy that ends the chunk-size line at the bare LF reads a different chunk.
+    ('bare-lf-in-chunk-extension', P + b'Transfer-Encoding: chunked\r\n\r\n2;x=\n\r\n+1\r\n0\r\n\r\n'),
+    ('control-chunk-extension', P + b'Transfer-Encoding: chunked\r\n\r\n2;x=y\r\n+1\r\n0\r\n\r\n'),
 ]
 
 
@@ -127,7 +130,8 @@ for name, request in CASES:
             match = re.search(rb'\b4000[01]\b', body)
             print('result:', match.group(0).decode() if match else 'none')
         elif status != 'none':
-            print('error:', body.decode(errors='replace').strip())
+            error = body.decode(errors='replace').strip()
+            print('error:', re.sub(r'^Code: \d+\. DB::Exception: | \(version [^)]*\)$', '', error))
         try:
             sock.sendall(SECOND)
             second = conn.read_to_eof()

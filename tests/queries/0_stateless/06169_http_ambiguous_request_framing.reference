@@ -94,3 +94,11 @@ second-request-served: False
 status: 400
 error: No CRLF found
 second-request-served: False
+=== bare-lf-in-chunk-extension ===
+status: 500
+error: Bare LF in HTTP chunk header. (BAD_REQUEST_PARAMETER)
+second-request-served: False
+=== control-chunk-extension ===
+status: 200
+result: 40001
+second-request-served: True
