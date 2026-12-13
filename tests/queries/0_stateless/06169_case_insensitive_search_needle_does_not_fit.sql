@@ -6,6 +6,8 @@ SELECT positionCaseInsensitiveUTF8(repeat(repeat('a', 1024), 4096), concat(repea
 SELECT positionCaseInsensitiveUTF8(materialize(repeat(repeat('a', 1024), 4096)), concat(repeat(repeat('a', 1024), 4096), 'a')) SETTINGS ast_fuzzer_runs = 0;
 SELECT notMatchCaseInsensitive(repeat(repeat('a', 1024), 4096), concat(repeat(repeat('a', 1024), 4096), 'a')) SETTINGS ast_fuzzer_runs = 0;
 SELECT repeat(repeat('a', 1024), 4096) ILIKE concat('%', repeat(repeat('a', 1024), 4096), 'a%') SETTINGS ast_fuzzer_runs = 0;
+-- The same with a 2-byte character: the haystack has more bytes than the needle has characters.
+SELECT positionCaseInsensitiveUTF8(repeat(repeat('я', 1024), 2048), concat(repeat(repeat('я', 1024), 2048), 'Я')) SETTINGS ast_fuzzer_runs = 0;
 
 -- The needle fits only at the start of the haystack and its last byte differs.
 SELECT positionCaseInsensitiveUTF8(repeat(repeat('a', 1024), 4096), concat(repeat(repeat('a', 1024), 4095), repeat('a', 1023), 'b')) SETTINGS ast_fuzzer_runs = 0;

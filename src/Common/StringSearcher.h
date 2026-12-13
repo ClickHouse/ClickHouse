@@ -425,8 +425,8 @@ private:
     const uint8_t * const needle;
     const size_t needle_size;
     const uint8_t * const needle_end = needle + needle_size;
-    /// A match takes at least one haystack byte per needle code point (a needle that is not valid UTF-8 never matches).
-    const size_t min_match_size;
+    /// A match covers exactly one haystack code point per needle code point (a needle that is not valid UTF-8 never matches).
+    const size_t needle_code_points;
     bool first_needle_symbol_is_ascii = false;
     uint8_t l = 0;
     uint8_t u = 0;

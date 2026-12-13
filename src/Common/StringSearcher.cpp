@@ -217,7 +217,7 @@ namespace TargetSpecific::Default
 UTF8CaseInsensitiveSearcherImpl::UTF8CaseInsensitiveSearcherImpl(const UInt8 * needle_, size_t needle_size_)
     : needle(reinterpret_cast<const uint8_t *>(needle_))
     , needle_size(needle_size_)
-    , min_match_size(std::max<size_t>(1, UTF8::countCodePoints(needle_, needle_size_)))
+    , needle_code_points(std::max<size_t>(1, UTF8::countCodePoints(needle_, needle_size_)))
 {
     if (needle_size == 0)
         return;
@@ -308,9 +308,15 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
     if (needle_size == 0)
         return haystack;
 
-    if (static_cast<size_t>(haystack_end - haystack) < min_match_size)
-        return haystack_end;
-    const UInt8 * const last_start = haystack_end - min_match_size;
+    /// The last start from which `needle_code_points` code points remain.
+    const UInt8 * last_start = haystack_end;
+    for (size_t i = 0; i < needle_code_points; ++i)
+    {
+        if (last_start <= haystack)
+            return haystack_end;
+        --last_start;
+        UTF8::syncBackward(last_start, haystack);
+    }
 
 #if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
     constexpr size_t N = sizeof(Vec);
