@@ -2851,6 +2851,13 @@ bool Aggregator::prepareNarrowKeys(
         if (fits_by_hints)
             ProfileEvents::increment(ProfileEvents::AggregationKeyRangesFromBlockHints, num_keys);
 
+#ifdef DEBUG_OR_SANITIZER_BUILD
+        /// The hints are trusted, so a wrong hint would give a wrong result silently. They are checked where the speed
+        /// does not matter.
+        if (fits_by_hints && !narrow_keys.pack(key_columns, key_begin, key_end, /*checked=*/ true))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The hints of a block do not cover the values of its `GROUP BY` keys");
+#endif
+
         packed = narrow_keys.pack(key_columns, key_begin, key_end, /*checked=*/ !fits_by_hints);
     }
     else

@@ -502,10 +502,16 @@ const ChunkHints::Bounds & MergeTreeSelectProcessor::getBoundsFromStatistics(con
     if (!inserted)
         return bounds;
 
-    /// The statistics describe the values as they are stored in the part. Mutations on the fly, patch parts and
-    /// conversions of altered columns change the values that are read. What only removes rows (`PREWHERE`,
-    /// lightweight deletes, sampling) keeps the bounds.
-    if (read_task.appliesMutationsBeforePrewhere() || (info.alter_conversions && info.alter_conversions->hasMutations()))
+    /// The statistics describe the columns as they are stored in the part, so they are used only if the part is
+    /// read as it is. Mutations on the fly and patch parts change the values. A pending `MODIFY COLUMN` converts
+    /// them. After a pending `DROP COLUMN` or `RENAME COLUMN`, a name reads another column, while the part still
+    /// has the statistics of the old one under this name: `DROP COLUMN b, ADD COLUMN b` reads the default of
+    /// the new column, and a name freed by a drop can be taken by a rename. The type of the column in the part
+    /// tells nothing about it. What only removes rows (`PREWHERE`, lightweight deletes, sampling) keeps the bounds.
+    if (read_task.appliesMutationsBeforePrewhere())
+        return bounds;
+    if (const auto & conversions = info.alter_conversions; conversions
+        && (conversions->hasMutations() || conversions->hasPatches() || !conversions->getColumnsInvalidatingIndexes().empty()))
         return bounds;
 
     /// The integer-like columns of the result that the part stores with the same type.
