@@ -773,6 +773,18 @@ std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
     }
 }
 
+std::optional<size_t> Reader::topKFilterStepColumn() const
+{
+    if (!format_filter_info || !format_filter_info->top_k_filter || !format_filter_info->top_k_filter->filter_rows)
+        return {};
+    /// The sort column is one of the requested output columns (the sorting above consumes it)
+    /// and this file must physically store it (`top_k_column_is_read`, see
+    /// prefilterAndInitRowGroups); if not, just skip the optimization - it only ever removes rows.
+    if (!top_k_column_is_read)
+        return {};
+    return extended_sample_block.findPositionByName(format_filter_info->top_k_filter->column_name);
+}
+
 bool Reader::topKShouldSkipRowGroup(const RowGroup & row_group) const
 {
     const auto & top_k = format_filter_info->top_k_filter;
@@ -2326,21 +2338,15 @@ void Reader::preparePrewhere()
     /// the first step: the comparison is cheap, and once the threshold is set it is usually the
     /// most selective of the filters, so the later steps' columns are then read only for the few
     /// surviving rows (with whole pages skipped where possible).
-    if (format_filter_info->top_k_filter && format_filter_info->top_k_filter->filter_rows)
+    if (const auto top_k_column = topKFilterStepColumn())
     {
         const auto & top_k = *format_filter_info->top_k_filter;
-        /// The sort column is one of the requested output columns (the sorting above consumes it)
-        /// and this file must physically store it (`top_k_column_is_read`, see
-        /// prefilterAndInitRowGroups); if not, just skip the optimization - it only ever removes rows.
-        if (top_k_column_is_read && extended_sample_block.has(top_k.column_name))
-        {
-            const auto & col = extended_sample_block.getByName(top_k.column_name);
-            ActionsDAG dag({NameAndTypePair(col.name, col.type)});
-            const auto & filter_node = dag.addFunction(
-                createInternalFunctionTopKFilterResolver(top_k.threshold_tracker), {dag.getInputs().front()}, {});
-            dag.getOutputs().push_back(&filter_node);
-            add_single_step(dag, filter_node.result_name, /*needs_filter=*/ true, /*step_idx=*/ 0);
-        }
+        const auto & col = extended_sample_block.getByPosition(*top_k_column);
+        ActionsDAG dag({NameAndTypePair(col.name, col.type)});
+        const auto & filter_node = dag.addFunction(
+            createInternalFunctionTopKFilterResolver(top_k.threshold_tracker), {dag.getInputs().front()}, {});
+        dag.getOutputs().push_back(&filter_node);
+        add_single_step(dag, filter_node.result_name, /*needs_filter=*/ true, /*step_idx=*/ 0);
     }
 
     if (row_level_filter)
@@ -5504,6 +5510,9 @@ void Reader::initColumnsCache()
     if (columns_cache_writes_possible)
         columns_cache_generation = cache.getInvalidationGeneration(cache_options.table_uuid);
 
+    /// Not taken from `steps`: this must not depend on `preparePrewhere` having been called.
+    const std::optional<size_t> top_k_filter_column = topKFilterStepColumn();
+
     size_t hits = 0;
     size_t misses = 0;
     size_t estimated_bytes_to_write = 0;
@@ -5536,6 +5545,18 @@ void Reader::initColumnsCache()
                 }
                 ++misses;
             }
+
+            /// The filter by the running threshold of a TopN query is the first step, see `preparePrewhere`: it passes
+            /// every row until the threshold is set, and few rows after that. So of a column that is decoded after it
+            /// (every column but the sort column, which the filter reads), the first chunk of a row group is decoded
+            /// whole and written at once, and a next one is not, which withdraws the column, see
+            /// `addToColumnsCacheWrite`. The entry of the first chunk has evicted other entries for nothing by then,
+            /// and if a later step filters the column (e.g. `notEmpty` of an array under `ARRAY JOIN`), its rows have
+            /// been copied out of the chunk instead of filtered in place, because the entry shares it: every run of
+            /// the query pays for a write that never completes. In a row group of one chunk nothing is written before
+            /// the column is known to be whole.
+            if (top_k_filter_column && idx != *top_k_filter_column && size_t(row_group.meta->num_rows) > COLUMNS_CACHE_CHUNK_ROWS)
+                continue;
 
             if (columns_cache_writes_possible && cache.shouldAdmit())
             {
