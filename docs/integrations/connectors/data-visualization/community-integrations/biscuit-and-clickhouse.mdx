@@ -1,0 +1,149 @@
+---
+sidebarTitle: 'Biscuit'
+slug: /integrations/biscuit
+keywords: ['clickhouse', 'biscuit', 'connect', 'integrate', 'app builder', 'dashboard', 'internal tools']
+description: 'Connect Biscuit to ClickHouse Cloud over the HTTPS interface so the apps Biscuit builds can query tables and add rows.'
+title: 'Connecting Biscuit to ClickHouse'
+doc_type: 'guide'
+integration:
+  - support_level: 'community'
+  - category: 'data_visualization'
+  - website: 'https://biscuit.so'
+---
+
+import { CommunityMaintainedBadge } from "/snippets/components/CommunityMaintainedBadge/CommunityMaintainedBadge.jsx";
+
+<CommunityMaintainedBadge/>
+
+[Biscuit](https://biscuit.so) builds and hosts web apps from a description in chat, such as a dashboard or an internal tool. Biscuit's built-in ClickHouse connection lets those apps run SQL against a ClickHouse Cloud service over the HTTPS interface: they read tables with `SELECT` and add rows with `INSERT`. The database user you connect is stored by Biscuit and never appears in an app's code.
+
+## Prerequisites {#prerequisites}
+
+- A Biscuit account at [biscuit.so](https://biscuit.so)
+- A ClickHouse Cloud service, or the public playground at `play.clickhouse.com` to try it out
+- Permission to create a database user on that service
+
+### Version matrix {#version-matrix}
+
+| Biscuit | ClickHouse Cloud | ClickHouse open source | Notes |
+| ------- | ---------------- | ---------------------- | ----- |
+| Current (hosted) | ✅ | ❌ | HTTPS interface on port `8443` only. Tested against ClickHouse 26.12. |
+
+<Warning>
+Biscuit connects only to ClickHouse Cloud services (`<service>.<region>.<cloud>.clickhouse.cloud`) and to `play.clickhouse.com`. Self-hosted ClickHouse servers are not supported yet.
+</Warning>
+
+## Setup {#setup}
+
+<Steps>
+<Step title="Copy your service's HTTPS host" id="1-copy-your-services-https-host">
+
+In the ClickHouse Cloud console, open your service, click **Connect**, choose **HTTPS** and copy the host, for example `abc123xyz.us-east-1.aws.clickhouse.cloud`. Biscuit always connects on port `8443` with TLS.
+
+</Step>
+<Step title="Create a database user for Biscuit" id="2-create-a-database-user-for-biscuit">
+
+In the SQL console, create a user that can read the tables your apps need and nothing else:
+
+```sql
+CREATE USER biscuit_reader IDENTIFIED BY 'use-a-strong-password';
+GRANT SELECT ON analytics.* TO biscuit_reader;
+```
+
+If an app should also add rows, grant `INSERT` on those tables only:
+
+```sql
+GRANT INSERT ON analytics.annotations TO biscuit_reader;
+```
+
+<Note>
+Biscuit checks the user's grants with `SHOW GRANTS FINAL` when you connect, and again every hour. It refuses a user that holds anything beyond `SELECT`, `INSERT`, the `SHOW` privileges and `dictGet`, or that holds any privilege `WITH GRANT OPTION`. Roles granted to the user count too. Use a dedicated user rather than `default`.
+</Note>
+
+</Step>
+<Step title="Connect the user in Biscuit" id="3-connect-the-user-in-biscuit">
+
+Ask Biscuit in chat for an app that uses your ClickHouse data, or open your project's **Integrations** page and choose **ClickHouse**. When the app needs the connection, Biscuit shows the setup steps and three fields:
+
+- **Service address**: the host from step 1
+- **Database user**: for example `biscuit_reader`
+- **Password**: leave empty if the user has none
+
+Click **Connect**. The account appears as `<user> at <service>`, for example `biscuit_reader at abc123xyz`. You then choose whether only you can use the account or everyone in a shared space can.
+
+</Step>
+</Steps>
+
+## Authentication {#authentication}
+
+- **Username and password over TLS.** Biscuit sends HTTP basic authentication over HTTPS on port `8443`. This is the only supported mode. mTLS and SSL client certificates are not supported.
+- **Least privilege.** Requests run as the connected user, so ClickHouse's own grants decide which tables an app can read or add rows to.
+- **Revoking access.** Changing the password or dropping the user in ClickHouse removes Biscuit's access. Biscuit then marks the account **Needs reconnecting**.
+- **IP access lists.** Queries come from Biscuit's servers, not from the app user's browser. Biscuit does not publish fixed outbound IP addresses, so the service's IP access list must allow connections from anywhere.
+
+## Example: Hacker News stories by month {#example}
+
+This example uses the `hackernews` table on the public playground, so you can reproduce it without your own service.
+
+1. In Biscuit, ask for an app:
+
+   ```text
+   Build a page that charts how many Hacker News stories mention a search term each month of a chosen year, using my ClickHouse data in the hackernews table.
+   ```
+
+2. When Biscuit asks you to connect ClickHouse, enter `play.clickhouse.com` as the service address and `explorer` as the database user, and leave the password empty. The `explorer` user only holds `SELECT` and `dictGet`, so Biscuit accepts it.
+
+3. Biscuit writes the app. Its server code queries the HTTPS interface through the connection. Values typed by an app user travel as [query parameters](/concepts/features/connect-to-clickhouse/protocols/http#cli-queries-with-parameters), not as SQL text:
+
+   ```ts
+   const query = new URLSearchParams({
+       query: `SELECT toStartOfMonth(time) AS month, count() AS stories
+               FROM hackernews
+               WHERE type = 'story'
+                 AND toYear(time) = {year:UInt16}
+                 AND positionCaseInsensitive(title, {search:String}) > 0
+               GROUP BY month ORDER BY month LIMIT 100
+               FORMAT JSON`,
+       param_year: "2022",
+       param_search: "clickhouse",
+       wait_end_of_query: "1",
+   });
+   const result = await HTTP.get(`https://service.clickhouse.invalid/?${query}`, { connection, schema });
+   ```
+
+   `service.clickhouse.invalid` is a placeholder. Biscuit replaces it with the connected service's host and adds the credentials.
+
+4. The app charts the result: 12 rows, one per month, with 15 matching stories in April 2022.
+
+## Known limits {#known-limits}
+
+- **Cloud only.** Self-hosted ClickHouse is not supported. Only `*.clickhouse.cloud` hosts on port `8443` and `play.clickhouse.com` are accepted.
+- **HTTPS interface only.** Biscuit does not use the native protocol (ports `9000` and `9440`).
+- **One statement per request.** `GET` requests are read-only. `POST` requests run `INSERT` statements, with the rows in the body, for example `FORMAT JSONEachRow`.
+- **Size limits.** A request URL, including the SQL of a `GET`, holds at most 8 KiB. A `POST` body holds at most 64 KiB, so large inserts go in batches. A response holds at most 10 MiB, so aggregate in SQL or use `LIMIT` rather than downloading raw rows.
+- **Time limit.** A request, including ClickHouse's answer, may take at most 120 seconds.
+- **Settings.** Besides `param_<name>` query parameters, requests may only set `query`, `database`, `default_format`, `max_result_rows`, `max_result_bytes`, `result_overflow_mode`, `max_execution_time`, `output_format_json_quote_64bit_integers`, `async_insert`, `wait_for_async_insert` and `wait_end_of_query`. Biscuit refuses other URL parameters, because ClickHouse reads them as settings or as a user or role to act as.
+- **Rate limits.** A Biscuit project may send 300 requests a minute through its connections, and one app run at most 500 requests.
+
+## Troubleshooting {#troubleshooting}
+
+### "That isn't a ClickHouse address" {#not-a-clickhouse-address}
+
+The service address is not a ClickHouse Cloud host. Copy the host from **Connect** > **HTTPS** in the Cloud console, without `https://` or a port, for example `abc123xyz.us-east-1.aws.clickhouse.cloud`.
+
+### "This database user and password can change or delete more than these apps could ever need" {#permissions-too-broad}
+
+The user, or a role it holds, has a privilege beyond `SELECT`, `INSERT`, `SHOW` and `dictGet`, or holds one `WITH GRANT OPTION`. Run `SHOW GRANTS FOR biscuit_reader FINAL`, revoke the extra privileges or roles, or create a dedicated user as in step 2.
+
+### "Nothing answered at that address" {#nothing-answered}
+
+Biscuit could not reach the service. Check that the service is running, since an idle service can take a few seconds to wake. If the service has an IP access list, check that it allows connections from anywhere.
+
+### "ClickHouse didn't accept this database user and password" {#credentials-refused}
+
+ClickHouse refused the credentials (error code `516`). Check the user name and password. If the password was changed in ClickHouse, reconnect the account from the project's **Integrations** page.
+
+## Learn more {#learn-more}
+
+- [ClickHouse HTTP interface](/concepts/features/connect-to-clickhouse/protocols/http)
+- [Biscuit](https://biscuit.so)
