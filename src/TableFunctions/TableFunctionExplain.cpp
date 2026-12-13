@@ -44,6 +44,14 @@ public:
 
     std::string getName() const override { return name; }
 
+    /// The table would be built by `executeImpl` with full access, and `EXPLAIN` analyzes the query that it explains,
+    /// which executes the scalar subqueries of that query. A definition that a server has stored still loads.
+    void checkCanBeUsedToCreateTable(const ContextPtr &) const override
+    {
+        if (!arguments_from_stored_definition)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' cannot be used to create a table", getName());
+    }
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const String & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
 
