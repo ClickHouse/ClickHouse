@@ -108,7 +108,7 @@ FUNCTIONAL_TEST_FLAKY_CHECK_JOBS = [
     "Stateless tests (amd_asan_ubsan, flaky check)",
     "Stateless tests (amd_tsan, flaky check)",
     "Stateless tests (amd_msan, flaky check)",
-    "Stateless tests (amd_debug, flaky check)",
+    "Stateless tests (amd_debug, ParallelReplicas, s3 storage, flaky check)",
     "Stateless tests (amd_release, flaky check)",
 ]
 
