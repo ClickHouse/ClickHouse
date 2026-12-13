@@ -551,13 +551,6 @@ bool haveSameValues(const ColumnWithTypeAndName & lhs, const ColumnWithTypeAndNa
     return true;
 }
 
-ColumnPtr momentsToColumn(const VectorWithMemoryTracking<UInt32> & moments)
-{
-    auto column = ColumnUInt32::create();
-    column->getData().insert(moments.begin(), moments.end());
-    return column;
-}
-
 /// The moments of a time zone on which a function of time is compared with the function computed from a key.
 struct MomentsOfTimeZone
 {
@@ -567,13 +560,13 @@ struct MomentsOfTimeZone
     ColumnPtr first_days;
     /// The moments when the offset from UTC changes, as the functions see it, together with the moments before them.
     ColumnPtr around_offset_changes;
-    /// The moments where a function can start to count the parts of a day in another way, together with the moments
-    /// before them: every midnight and every offset change. The last moment that a `DateTime` can hold closes the list.
-    ColumnPtr around_days;
-    /// The same for a function with a whole number of parts in 86400 seconds. Counted from the midnights, such parts start
-    /// in the same way on the next day unless the day is not 86400 seconds long, so the list has the offset changes and
-    /// the midnights after the days of another length.
+    /// The moments where a function with a whole number of parts in 86400 seconds can start to count the parts of a day in
+    /// another way, together with the moments before them. Counted from the midnights, such parts start in the same way
+    /// on the next day unless the day is not 86400 seconds long, so these are the offset changes and the midnights after
+    /// the days of another length. The last moment that a `DateTime` can hold closes the list.
     ColumnPtr around_days_of_other_length;
+    /// The same for any other function: every midnight and every offset change. It is filled when it is needed.
+    ColumnPtr around_days;
 };
 
 MomentsOfTimeZone getMomentsOfTimeZone(const DateLUTImpl & time_zone)
@@ -581,62 +574,84 @@ MomentsOfTimeZone getMomentsOfTimeZone(const DateLUTImpl & time_zone)
     constexpr Int64 max_moment = std::numeric_limits<UInt32>::max();
     constexpr size_t num_first_days = 400;
 
-    VectorWithMemoryTracking<UInt32> days{0};
-    VectorWithMemoryTracking<UInt32> around_offset_changes;
-    VectorWithMemoryTracking<UInt32> around_days;
-    VectorWithMemoryTracking<UInt32> around_days_of_other_length;
+    auto days = ColumnUInt32::create();
+    auto around_offset_changes = ColumnUInt32::create();
+    auto around_days_of_other_length = ColumnUInt32::create();
+
+    auto & days_data = days->getData();
+    days_data.reserve(static_cast<size_t>(max_moment / seconds_of_day) + 2);
+    days_data.push_back(0);
 
     /// Adds the moment and the one before it.
-    auto add_around = [&](VectorWithMemoryTracking<UInt32> & moments, Int64 moment)
+    auto add_around = [&](ColumnUInt32 & moments, Int64 moment)
     {
         if (moment > 0 && moment <= max_moment)
         {
-            moments.push_back(static_cast<UInt32>(moment - 1));
-            moments.push_back(static_cast<UInt32>(moment));
+            moments.getData().push_back(static_cast<UInt32>(moment - 1));
+            moments.getData().push_back(static_cast<UInt32>(moment));
         }
     };
 
     /// The zero moment is in the day before 1970-01-01 to the west of UTC.
-    for (Int32 day = -1; day <= DATE_LUT_MAX_DAY_NUM; ++day)
+    auto values = time_zone.getValues(ExtendedDayNum(-1));
+    for (Int32 day = -1; day <= DATE_LUT_MAX_DAY_NUM && values.date <= max_moment; ++day)
     {
-        const auto values = time_zone.getValues(ExtendedDayNum(day));
-        if (values.date > max_moment)
-            break;
-
         if (values.date > 0)
-            days.push_back(static_cast<UInt32>(values.date));
+            days_data.push_back(static_cast<UInt32>(values.date));
 
-        add_around(around_days, values.date);
-
-        const Int64 next_day = time_zone.getValues(ExtendedDayNum(day + 1)).date;
+        const auto next_values = time_zone.getValues(ExtendedDayNum(day + 1));
         const bool has_offset_change = values.amount_of_offset_change() != 0;
         if (has_offset_change)
         {
             const Int64 offset_change = values.date + values.time_at_offset_change();
-            add_around(around_offset_changes, offset_change);
-            add_around(around_days, offset_change);
-            add_around(around_days_of_other_length, offset_change);
+            add_around(*around_offset_changes, offset_change);
+            add_around(*around_days_of_other_length, offset_change);
         }
 
-        if (has_offset_change || next_day - values.date != seconds_of_day)
-            add_around(around_days_of_other_length, next_day);
+        if (has_offset_change || next_values.date - values.date != seconds_of_day)
+            add_around(*around_days_of_other_length, next_values.date);
+
+        values = next_values;
     }
 
-    around_days.push_back(static_cast<UInt32>(max_moment));
-    around_days_of_other_length.push_back(static_cast<UInt32>(max_moment));
+    around_days_of_other_length->getData().push_back(static_cast<UInt32>(max_moment));
 
     MomentsOfTimeZone res;
-    res.days = momentsToColumn(days);
-    res.first_days = res.days->cut(0, std::min(num_first_days, days.size()));
-    res.around_offset_changes = momentsToColumn(around_offset_changes);
-    res.around_days = momentsToColumn(around_days);
-    res.around_days_of_other_length = momentsToColumn(around_days_of_other_length);
+    res.first_days = days->cut(0, std::min(num_first_days, days_data.size()));
+    res.days = std::move(days);
+    res.around_offset_changes = std::move(around_offset_changes);
+    res.around_days_of_other_length = std::move(around_days_of_other_length);
+    return res;
+}
+
+/// Every midnight and every offset change, together with the moments before them, and the last moment that a `DateTime` can hold.
+ColumnPtr getMomentsAroundDays(const MomentsOfTimeZone & moments)
+{
+    const auto & days = assert_cast<const ColumnUInt32 &>(*moments.days).getData();
+    const auto & around_offset_changes = assert_cast<const ColumnUInt32 &>(*moments.around_offset_changes).getData();
+
+    auto res = ColumnUInt32::create();
+    auto & res_data = res->getData();
+    res_data.reserve(days.size() * 2 + around_offset_changes.size() + 1);
+
+    for (const UInt32 day : days)
+    {
+        /// The first one is the zero moment.
+        if (day > 0)
+        {
+            res_data.push_back(day - 1);
+            res_data.push_back(day);
+        }
+    }
+
+    res_data.insert(around_offset_changes.begin(), around_offset_changes.end());
+    res_data.push_back(std::numeric_limits<UInt32>::max());
     return res;
 }
 
 using MomentsOfTimeZones = UnorderedMapWithMemoryTracking<const DateLUTImpl *, MomentsOfTimeZone>;
 
-const MomentsOfTimeZone & getMomentsOfTimeZone(const DateLUTImpl & time_zone, MomentsOfTimeZones & moments_of_time_zones)
+MomentsOfTimeZone & getMomentsOfTimeZone(const DateLUTImpl & time_zone, MomentsOfTimeZones & moments_of_time_zones)
 {
     auto [it, is_new] = moments_of_time_zones.try_emplace(&time_zone);
     if (is_new)
@@ -875,7 +890,10 @@ bool agreeOnEveryMoment(
     const bool has_whole_number_of_parts_in_day = seconds_of_day % call.seconds_of_part == 0;
     auto start_parts_of_key_in_time_zone = [&](const DateLUTImpl & time_zone)
     {
-        const auto & moments_of_time_zone = getMomentsOfTimeZone(time_zone, moments_of_time_zones);
+        auto & moments_of_time_zone = getMomentsOfTimeZone(time_zone, moments_of_time_zones);
+        if (!has_whole_number_of_parts_in_day && !moments_of_time_zone.around_days)
+            moments_of_time_zone.around_days = getMomentsAroundDays(moments_of_time_zone);
+
         const auto & around_days
             = has_whole_number_of_parts_in_day ? moments_of_time_zone.around_days_of_other_length : moments_of_time_zone.around_days;
 
