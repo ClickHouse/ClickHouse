@@ -58,7 +58,7 @@ from ci.praktika.utils import Shell
 
 # After `ci.praktika`, which puts `ci` on the import path: `ci.defs` imports
 # `praktika` by that name.
-from ci.defs.defs import GH_AUTH_TRUSTED_LAMBDA_NAME  # isort: skip
+from ci.defs.defs import GH_AUTH_TRUSTED_LAMBDA_NAME, GH_AUTH_WRITE_LAMBDA_NAME  # isort: skip
 
 CHANGELOG_FILE = "CHANGELOG.md"
 BRANCH_PREFIX = "auto/changelog-"
@@ -111,12 +111,13 @@ def refresh_gh_token():
     may be about to expire. `GHAuth.auth` mints at most once per process, so
     the refresh has to be forced.
 
-    Called without the workflow, `GHAuth.auth` mints from the default lambda
-    (`Settings.GH_AUTH_LAMBDA_NAME`) and not from the trusted one that the
-    workflow is configured with: the token that `gh` holds for the rest of the
-    job, the editing agent included, has the narrower set of permissions.
+    Mints from the write-capable minter (`GH_AUTH_WRITE_LAMBDA_NAME`), not the
+    minimal-scope global default (`Settings.GH_AUTH_LAMBDA_NAME`), because the
+    `git push` needs `contents: write`; and not from the trusted one the
+    workflow is configured with, so the token that `gh` holds for the rest of
+    the job, the editing agent included, keeps the narrower set of permissions.
     """
-    GHAuth.auth(force=True, no_strict=True)
+    GHAuth.auth(force=True, no_strict=True, lambda_name=GH_AUTH_WRITE_LAMBDA_NAME)
 
 
 def get_master_version():

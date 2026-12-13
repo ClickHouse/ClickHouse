@@ -682,7 +682,19 @@ void ColumnVector<T>::getValueNameImpl(WriteBufferFromOwnString & name_buf, size
 {
     chassert(n < data.size()); /// This assert is more strict than the corresponding assert inside PODArray.
     if (options.notFull(name_buf))
+    {
         name_buf << FieldVisitorToString()(castToNearestFieldType(data[n]));
+        if constexpr (is_floating_point<T>)
+        {
+            if (isNaN(data[n]))
+            {
+                /// Keep the canonical NaN name unchanged for mixed-version distributed queries.
+                const UInt64 bits = bit_cast<UInt64>(data[n]);
+                if (bits != bit_cast<UInt64>(NaNOrZero<T>()))
+                    name_buf << "_" << bits;
+            }
+        }
+    }
 }
 
 template <typename T>
