@@ -125,7 +125,7 @@ constexpr auto getEnumValues();
 #define IMPLEMENT_SETTING_MULTI_ENUM_WITH_RENAME(NEW_NAME, ERROR_CODE_FOR_UNEXPECTED_NAME, ...) \
     IMPLEMENT_SETTING_ENUM(NEW_NAME, ERROR_CODE_FOR_UNEXPECTED_NAME, __VA_ARGS__)\
     size_t SettingField##NEW_NAME##Traits::getEnumSize() {\
-        return std::initializer_list<std::pair<const char*, NEW_NAME>> __VA_ARGS__ .size();\
+        return std::initializer_list<std::pair<const char*, EnumType>> __VA_ARGS__ .size();\
     }
 
 /// NOLINTNEXTLINE
@@ -139,6 +139,10 @@ DECLARE_SETTING_ENUM(LoadBalancing)
 
 DECLARE_SETTING_ENUM(JoinStrictness)
 DECLARE_SETTING_MULTI_ENUM(JoinAlgorithm)
+/// The same `JoinAlgorithm` list, spelled for the query plan serialized for another server: `INEQUALITY`
+/// is written as `ie_join`, the name every server with the inequality join accepts, including those
+/// released before it was renamed to `inequality`.
+DECLARE_SETTING_MULTI_ENUM_WITH_RENAME(JoinAlgorithm, QueryPlanJoinAlgorithm)
 DECLARE_SETTING_MULTI_ENUM(JoinOrderAlgorithm)
 DECLARE_SETTING_ENUM(JoinOrderConflictDetector)
 DECLARE_SETTING_ENUM(HashJoinLayout)
@@ -343,7 +347,13 @@ DECLARE_SETTING_ENUM_WITH_RENAME(ArrowCompression, FormatSettingsEnums::ArrowCom
 
 DECLARE_SETTING_ENUM_WITH_RENAME(ArrowUnsupportedTypes, FormatSettingsEnums::ArrowUnsupportedTypes)
 
+DECLARE_SETTING_ENUM_WITH_RENAME(ChartType, FormatSettingsEnums::ChartType)
+
+DECLARE_SETTING_ENUM_WITH_RENAME(ChartOutput, FormatSettingsEnums::ChartOutput)
+
 DECLARE_SETTING_ENUM_WITH_RENAME(ORCCompression, FormatSettingsEnums::ORCCompression)
+
+DECLARE_SETTING_ENUM_WITH_RENAME(VortexCompression, FormatSettingsEnums::VortexCompression)
 
 enum class Dialect : uint8_t
 {
@@ -473,6 +483,8 @@ DECLARE_SETTING_ENUM_WITH_RENAME(DateTimeOverflowBehavior, FormatSettingsEnums::
 DECLARE_SETTING_ENUM_WITH_RENAME(InputFormatColumnMatchingCaseSensitivity, FormatSettingsEnums::InputFormatColumnMatchingCaseSensitivity)
 
 DECLARE_SETTING_ENUM(SQLSecurityType)
+
+DECLARE_SETTING_ENUM(SQLSecurityViewIsolation)
 
 DECLARE_SETTING_ENUM(IdentifierQuotingRule)
 DECLARE_SETTING_ENUM(IdentifierQuotingStyle)
