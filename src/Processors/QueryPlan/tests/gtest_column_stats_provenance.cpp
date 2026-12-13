@@ -123,7 +123,6 @@ std::unique_ptr<AggregatingStep> makeAggregationStep(
         /*max_threads_=*/1,
         /*max_block_size_=*/65536,
         /*min_hit_rate_to_use_consecutive_keys_optimization_=*/0.5f,
-        /*serialize_string_with_zero_byte_=*/false,
         /*enable_packed_string_keys_=*/true,
         /*enable_fixed_and_packed_string_keys_=*/true);
 
@@ -162,7 +161,6 @@ std::unique_ptr<AggregatingStep> makeAggregationStepWithGroupLimit(
         /*min_hit_rate_to_use_consecutive_keys_optimization_=*/0.5f,
         StatsCollectingParams{},
         /*enable_producing_buckets_out_of_order_in_aggregation_=*/true,
-        /*serialize_string_with_zero_byte_=*/false,
         /*enable_parallel_single_level_merge_=*/false,
         /*enable_parallel_single_level_merge_by_index_=*/true,
         /*enable_packed_string_keys_=*/true,
