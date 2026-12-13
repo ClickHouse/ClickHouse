@@ -247,7 +247,7 @@ public:
     /// Specialized part of interface, not from IColumn.
     void insertString(const String & string) { insertData(string.c_str(), string.size()); }
     Chars & getChars() { return chars; }
-    const Chars & getChars() const { return chars; }
+    CharsView getChars() const { return chars; }
 
     size_t getN() const { return n; }
 };

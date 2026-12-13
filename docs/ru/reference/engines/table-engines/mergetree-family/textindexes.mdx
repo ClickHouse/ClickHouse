@@ -7,6 +7,7 @@ title: 'Полнотекстовый поиск с текстовыми инде
 doc_type: 'reference'
 ---
 
+import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 import { CloudNotSupportedBadge } from "/snippets/ru/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
 Текстовые индексы (также известные как [инвертированные индексы](https://en.wikipedia.org/wiki/Inverted_index)) обеспечивают быстрый полнотекстовый поиск по текстовым данным.
@@ -93,13 +94,13 @@ CREATE TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
-                                [, position_increment_gap = G ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 )
 ENGINE = MergeTree
@@ -135,13 +136,13 @@ ALTER TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
-                                [, position_increment_gap = G ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 
 ```
@@ -616,26 +617,16 @@ ORDER BY tuple();
 
 ⁵ В столбце *совместимые токенизаторы* не учитывается токенизатор [`keyValuePairs`](#tokenizer-key-value-pairs) — специализированный токенизатор для столбцов типа `Map`.
 
-**Экспериментально: аргумент поддержки фразового поиска (необязательный)**.
+**Поддержка фразового поиска (необязательно)**.
 
-Экспериментальный параметр `support_phrase_search` (по умолчанию: `0`) определяет, хранит ли индекс позиции токенов.
+<BetaBadge />
+
+Параметр `support_phrase_search` (по умолчанию: `0`) определяет, хранит ли индекс позиции токенов.
 Если указать значение `1`, индекс дополнительно сохраняет позиционные данные (в файле `.pos`), что позволяет выполнять точный поиск по фразе с помощью прямого чтения для функции [`hasPhrase`](#functions-example-hasphrase).
 Хранение позиций увеличивает размер индекса на диске и стоимость записи, поэтому эта возможность включается только явно.
-Формат хранения на диске пока не является стабильным, поэтому этот параметр экспериментальный и может измениться в одном из будущих релизов.
-Поэтому для создания индекса с `support_phrase_search = 1` требуется, чтобы была включена настройка MergeTree [`allow_experimental_text_index_phrase_search`](/ru/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search).
+Для создания индекса с `support_phrase_search = 1` требуется настройка MergeTree `enable_text_index_phrase_search` (включена по умолчанию).
 Установите `support_phrase_search = 0` (значение по умолчанию), чтобы сохранить хранение только списков вхождений; текстовые индексы, созданные без этого аргумента, остаются без позиций.
 Сохранённые позиции можно просмотреть в столбце `positions` табличной функции [mergeTreeTextIndex](/ru/reference/functions/table-functions/mergeTreeTextIndex).
-
-Для индекса по столбцу типа `Array` токены всех элементов строки используют общую последовательность позиций, а экспериментальный параметр `position_increment_gap` (по умолчанию: `63`, от `1` до `127`) задаёт количество свободных позиций между двумя соседними элементами.
-Пропуск не даёт фразе выйти за пределы одного элемента, как того требует [`hasPhrase`](#functions-example-hasphrase), поэтому функция может обрабатываться прямым чтением из индекса.
-Чем больше пропуск, тем больше объём данных о позициях.
-Элементы без токенов (пустые строки, `NULL`) пропуска не добавляют.
-Параметр требует `support_phrase_search = 1`. Фраза никогда не охватывает два элемента — в том числе и с токенизатором `array`, где каждый элемент является одним токеном.
-
-<Warning>
-  Этот аргумент является экспериментальным и должен использоваться только для тестирования.
-  Чтобы включить хранение позиций, установите настройку MergeTree [`allow_experimental_text_index_phrase_search`](/ru/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search).
-</Warning>
 
 <details markdown="1">
   <summary>Необязательные расширенные параметры</summary>
@@ -653,7 +644,7 @@ ORDER BY tuple();
 
   * `none` — списки вхождений хранятся без дополнительного сжатия.
   * `bitpacking` — применяет [дифференциальное (delta) кодирование](https://en.wikipedia.org/wiki/Delta_encoding), а затем [упаковку битов](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70) (в обоих случаях в блоках фиксированного размера). Замедляет запросы SELECT, поэтому сейчас не рекомендуется.
-  * `pfor` — применяет дифференциальное (delta) кодирование, а затем упаковку битов PFor (в обоих случаях в блоках фиксированного размера). Похоже на `bitpacking`, но разрядность для каждого блока выбирается так, чтобы минимизировать общий размер, а значения, которые не помещаются, сохраняются отдельно как исключения-заплатки, поэтому один большой разрыв больше не увеличивает размер всего блока. Блоки, все дельты которых равны, сворачиваются в константу.
+  * `pfor` (регистронезависимый, поэтому также допустимы `PFOR` и `PFor`) — применяет дифференциальное (delta) кодирование, а затем упаковку битов PFor (в обоих случаях в блоках фиксированного размера). Похоже на `bitpacking`, но разрядность для каждого блока выбирается так, чтобы минимизировать общий размер, а значения, которые не помещаются, сохраняются отдельно как исключения-заплатки, поэтому один большой разрыв больше не увеличивает размер всего блока. Блоки, все дельты которых равны, сворачиваются в константу.
 
   Указанные выше расширенные параметры также можно задавать на уровне таблицы с помощью соответствующих настроек MergeTree: [`text_index_dictionary_block_size`](/ru/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size), [`text_index_dictionary_block_frontcoding_compression`](/ru/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression), [`text_index_posting_list_block_size`](/ru/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size) и [`text_index_posting_list_codec`](/ru/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec).
   Они применяются ко всем текстовым индексам таблицы, в которых параметр не задан явно.
@@ -674,6 +665,13 @@ ORDER BY tuple();
   ORDER BY tuple()
   SETTINGS text_index_posting_list_codec = 'none';
   ```
+
+  Необязательный параметр `position_increment_gap` (по умолчанию: `63`, от `1` до `127`) применяется к индексу по столбцу типа `Array` с `support_phrase_search = 1`.
+  Токены всех элементов строки используют общую последовательность позиций, а параметр задает количество свободных позиций между соседними элементами.
+  Пропуск не дает фразе выйти за пределы одного элемента, как того требует [`hasPhrase`](#functions-example-hasphrase), поэтому функция вычисляется путем прямого чтения из индекса.
+  Чем больше пропуск, тем больше размер позиций.
+  Элементы без токенов (пустые строки, `NULL`) пропуска не добавляют.
+  Фраза никогда не охватывает два элемента, в том числе при использовании токенизатора `array`, где каждый элемент является одним токеном.
 </details>
 
 *Гранулярность индекса.*

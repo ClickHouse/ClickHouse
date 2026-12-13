@@ -72,6 +72,8 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
     /// See `FunctionComparison::canThrowIfKnown`. Operands of different types are cast to their common type or compared
     /// by `FunctionComparison`, either of which can throw, so only the types that need no cast at all are reported as not throwing.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
@@ -122,14 +124,14 @@ public:
         const DataTypePtr & right_ele_type = arguments[1];
 
         if (containsNothing(left_ele_type) || containsNothing(right_ele_type))
-            return std::make_shared<DataTypeNothing>();
+            return make_intrusive<DataTypeNothing>();
 
         if ((isMap(left_ele_type) && right_ele_type->onlyNull())
                 || (left_ele_type->onlyNull() && isMap(right_ele_type))
                 || (isArray(left_ele_type) && right_ele_type->onlyNull())
                 || (left_ele_type->onlyNull() && isArray(right_ele_type)))
         {
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
         }
 
         if (!tryGetLeastSupertype(arguments))
@@ -171,7 +173,7 @@ public:
             }
         }
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr ALWAYS_INLINE executeForVariantOrDynamicAndNull(const ColumnWithTypeAndName & variant_or_dynamic_col) const
@@ -230,10 +232,12 @@ public:
         value_cmp = value_cmp->convertToFullColumnIfConst();
 
         const auto & value_data = assert_cast<const ColumnUInt8 &>(*value_cmp).getData();
-        const ColumnUInt8::Container * left_nulls
-            = left_null_map ? &assert_cast<const ColumnUInt8 &>(*left_null_map).getData() : nullptr;
-        const ColumnUInt8::Container * right_nulls
-            = right_null_map ? &assert_cast<const ColumnUInt8 &>(*right_null_map).getData() : nullptr;
+        std::optional<NullMapView> left_nulls;
+        if (left_null_map)
+            left_nulls = assert_cast<const ColumnUInt8 &>(*left_null_map).getData();
+        std::optional<NullMapView> right_nulls;
+        if (right_null_map)
+            right_nulls = assert_cast<const ColumnUInt8 &>(*right_null_map).getData();
 
         auto res = ColumnUInt8::create(input_rows_count);
         auto & res_data = res->getData();

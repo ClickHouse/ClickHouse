@@ -212,7 +212,7 @@ std::string XDBCDictionarySource::doInvalidateQuery(const std::string & request)
 
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
-    invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
+    invalidate_sample_block.insert(ColumnWithTypeAndName(column, make_intrusive<DataTypeString>(), "Sample Block"));
 
     bridge_helper->startBridgeSync();
 

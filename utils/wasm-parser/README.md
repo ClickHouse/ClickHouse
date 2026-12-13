@@ -136,11 +136,14 @@ frame in between is still compiled and optimized as part of the whole.
 artifact, so a consumer does not have to build anything:
 
 ```
-https://clickhouse-builds.s3.amazonaws.com/REFs/master/<sha>/build_wasm_parser/parser.wasm
-https://clickhouse-builds.s3.amazonaws.com/REFs/master/<sha>/build_wasm_parser/parser-no-formatting-no-dcl.wasm
+https://clickhouse-builds.s3.amazonaws.com/REFs/master/<sha>/masterci/build_wasm_parser/parser.wasm
+https://clickhouse-builds.s3.amazonaws.com/REFs/master/<sha>/masterci/build_wasm_parser/parser-no-formatting-no-dcl.wasm
 
-https://clickhouse-builds.s3.amazonaws.com/PRs/<pr>/<sha>/build_wasm_parser/parser.wasm
+https://clickhouse-builds.s3.amazonaws.com/PRs/<pr>/<sha>/pr/build_wasm_parser/parser.wasm
 ```
+
+The component after `<sha>` is the normalized name of the workflow. Not every commit has the
+files: when the job is reused from the cache, they stay under the commit that built them.
 
 There is nothing else to download. Unlike the Emscripten build of the whole server
 (`Build (wasm64)`), this one emits no JavaScript sidecar: a consumer instantiates the `.wasm`

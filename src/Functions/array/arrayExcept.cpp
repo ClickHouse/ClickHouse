@@ -23,6 +23,8 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/Context_fwd.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -39,11 +41,11 @@ template <typename ColT, bool is_const = false>
 struct ColumnInfoImpl
 {
     using ColumnType = std::conditional_t<is_const, const ColT, ColT>;
-    using OffsetsType = std::conditional_t<is_const, const ColumnArray::Offsets, ColumnArray::Offsets>;
+    using OffsetsType = std::conditional_t<is_const, ColumnArray::OffsetsView, ColumnArray::Offsets &>;
 
     ColumnType & col;
-    OffsetsType & offsets;
-    std::conditional_t<is_const, const PaddedPODArray<UInt8>, PaddedPODArray<UInt8>> * null_map;
+    OffsetsType offsets;
+    std::conditional_t<is_const, std::optional<ColumnUInt8::ContainerView>, ColumnUInt8::Container *> null_map;
 };
 
 template <typename T>
@@ -324,21 +326,21 @@ public:
         // With a little twist that they might be nullable...
         const IColumn * source_data = &source_col->getData();
         const IColumn * exclude_data = &exclude_col->getData();
-        const ColumnUInt8::Container * source_null_map = nullptr;
-        const ColumnUInt8::Container * exclude_null_map = nullptr;
+        std::optional<ColumnUInt8::ContainerView> source_null_map;
+        std::optional<ColumnUInt8::ContainerView> exclude_null_map;
         if (const auto * n = checkAndGetColumn<ColumnNullable>(source_data))
         {
             source_data = &n->getNestedColumn();
-            source_null_map = &n->getNullMapData();
+            source_null_map = n->getNullMapData();
         }
 
         if (const auto * n = checkAndGetColumn<ColumnNullable>(exclude_data))
         {
             exclude_data = &n->getNestedColumn();
-            exclude_null_map = &n->getNullMapData();
+            exclude_null_map = n->getNullMapData();
         }
-        const ColumnArray::Offsets & source_offsets = source_col->getOffsets();
-        const ColumnArray::Offsets & exclude_offsets = exclude_col->getOffsets();
+        ColumnArray::OffsetsView source_offsets = source_col->getOffsets();
+        ColumnArray::OffsetsView exclude_offsets = exclude_col->getOffsets();
         auto const exclude_single_row = exclude_offsets.size() == 1;
 
         // Prepare the result column
