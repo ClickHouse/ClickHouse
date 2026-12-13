@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: Depends on S3
+# Tag no-random-detach: the slow query over `t_unreachable` fails when the table is reattached under it, so
+#   `KILL QUERY` finds nothing to kill
 
 # A query over an object storage table must not wait for another query that is listing the same
 # unreachable storage: it stops on its own `max_execution_time`.
