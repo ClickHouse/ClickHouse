@@ -527,8 +527,10 @@ void checkStatisticsMutationsAreAllowed(const MutationCommands & commands, const
 /// `MODIFY COLUMN event DateTime('UTC')`, so `metadata` is the metadata committed when the locks of the commands are held, and
 /// the preceding commands that change columns are applied to a copy of it by `AlterCommand::apply`, as `alter` applies them:
 /// with the flattening of `Nested` and the commands that `prepare` marked to ignore, such as `ADD COLUMN IF NOT EXISTS` of an
-/// existing column. The other commands do not change the columns, and are left to `checkAlterIsPossible`, which also rejects
-/// those that the storage does not support.
+/// existing column. The `TTL` commands are applied too, because a later command is checked against the `TTL` they leave:
+/// in `MODIFY TTL ..., RENAME COLUMN c TO x` the rename is checked against the new `TTL`, not the replaced one. The commands
+/// after the last `MODIFY TTL` are not applied, nothing is rewritten after them. The other commands do not change the
+/// columns, and are left to `checkAlterIsPossible`, which also rejects those that the storage does not support.
 void rewriteDateTimeLiteralsInTTL(
     AlterCommands & commands, const StorageInMemoryMetadata & metadata, bool share_nested, const ContextPtr & context)
 {
@@ -537,9 +539,13 @@ void rewriteDateTimeLiteralsInTTL(
         || !std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL && command.ttl; }))
         return;
 
+    const auto last_ttl_command = std::ranges::find_last_if(
+        commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL && command.ttl; }).begin();
+
     StorageInMemoryMetadata working_metadata = metadata;
-    for (auto & command : commands)
+    for (auto it = commands.begin(); it != std::next(last_ttl_command); ++it)
     {
+        auto & command = *it;
         if (command.type == AlterCommand::MODIFY_TTL && command.ttl)
         {
             /// The command keeps its own copy of the query of the command too.
@@ -547,9 +553,10 @@ void rewriteDateTimeLiteralsInTTL(
             if (auto * command_ast = command.ast ? command.ast->as<ASTAlterCommand>() : nullptr; command_ast && command_ast->ttl)
                 rewriteDateTimeLiteralsWithTimezone(command_ast->ttl->ptr(), working_metadata.columns, session_timezone, context);
         }
-        else if (!command.ignore
+        if (!command.ignore
             && (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::DROP_COLUMN
-                || command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::RENAME_COLUMN))
+                || command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::RENAME_COLUMN
+                || command.type == AlterCommand::MODIFY_TTL || command.type == AlterCommand::REMOVE_TTL))
             command.apply(working_metadata, context, share_nested, &metadata.columns);
     }
 }
