@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generates `programs/startup_symbol_order.txt`: the functions that ClickHouse executes at startup, in the
-order of their first execution, for `--symbol-ordering-file` of lld. See README.md.
+"""Writes the functions that ClickHouse executes at startup and in a few common queries, in the order of their first
+execution, for `--symbol-ordering-file` of lld. The link of the binary runs it (`link.py`). See README.md.
 
-Usage: generate.py <clickhouse binary with a symbol table> [output file] [directory with config.xml and users.xml]
+Usage: generate.py <clickhouse binary with a symbol table> <output file> [directory with config.xml and users.xml]
 
 The configuration defaults to `programs/server` of this repository; it must be of the same version as the binary.
 """
@@ -11,6 +11,7 @@ import os
 import re
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -25,9 +26,31 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 # so it cannot place them.
 LINKER_THUNK = re.compile(r"__AArch64\w*Thunk_")
 
-# The list is also converted to a profile in the text format of LLVM (see make_profile.cmake), where a name
-# cannot contain a comma or a space, or start with a digit or with one of the characters `#`, `:`, `$`.
-VALID_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.$]*")
+
+# Common query shapes that the server trace runs after the startup: their functions follow the startup functions
+# in the list, so the first queries after a cold start read less of the executable.
+TRAINING_TABLE = [
+    "CREATE TABLE train (id UInt64, t DateTime, d Date, k UInt32, u UInt64, s String, url String, f Float64, i Int16) "
+    "ENGINE = MergeTree ORDER BY (k, d, id)",
+    "INSERT INTO train SELECT number, toDateTime('2024-01-01 00:00:00') + number * 37 % 31536000, toDate(toDateTime('2024-01-01 00:00:00') + number * 37 % 31536000), "
+    "number % 1000, cityHash64(number) % 100000, if(number % 3 = 0, '', concat('w', toString(number % 5000))), "
+    "concat('https://site', toString(number % 300), '.example/', toString(number % 20000)), number / 3, number % 7 FROM numbers(1000000)",
+]
+TRAINING_QUERIES = [
+    "SELECT count() FROM train",
+    "SELECT count() FROM train WHERE i != 0",
+    "SELECT sum(k), count(), avg(f) FROM train",
+    "SELECT min(d), max(d) FROM train",
+    "SELECT uniqExact(u) FROM train",
+    "SELECT k, count() AS c FROM train WHERE i != 0 GROUP BY k ORDER BY c DESC LIMIT 10",
+    "SELECT s, count() AS c FROM train WHERE s != '' GROUP BY s ORDER BY c DESC LIMIT 10",
+    "SELECT k, s, count() AS c FROM train GROUP BY k, s ORDER BY c DESC LIMIT 10",
+    "SELECT count() FROM train WHERE url LIKE '%site1%'",
+    "SELECT * FROM train WHERE u = 4242 LIMIT 10",
+    "SELECT s FROM train WHERE s != '' ORDER BY t LIMIT 10",
+    "SELECT toStartOfMinute(t) AS m, count() FROM train WHERE k = 62 AND d >= '2024-03-01' AND d <= '2024-03-31' "
+    "GROUP BY m ORDER BY m LIMIT 10",
+]
 
 
 def free_ports(count):
@@ -42,17 +65,30 @@ def free_ports(count):
     return ports
 
 
+def clean_environment(**variables):
+    """The environment without the settings of ClickHouse (e.g. `CLICKHOUSE_USER` of the client) and the directories of
+    the user (e.g. `XDG_DATA_HOME`, where `clickhouse local` keeps its data): the trace runs in the build, and its result
+    must not depend on them."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("CLICKHOUSE_", "XDG_"))}
+    env.update(variables)
+    return env
+
+
 def trace_local(binary, workdir):
     """`clickhouse local` running a trivial query."""
     home = os.path.join(workdir, "local")
     os.makedirs(home)
-    env = dict(os.environ, HOME=home)
-    return trace(binary, ["local", "--query", "SELECT 1"], env=env, cwd=home)
+    # Without it, `clickhouse local` would read the configuration of the system (`/etc/clickhouse-local`).
+    config = os.path.join(home, "config.xml")
+    with open(config, "w") as f:
+        f.write("<clickhouse></clickhouse>\n")
+    return trace(binary, ["local", "--config-file", config, "--query", "SELECT 1"], env=clean_environment(HOME=home),
+                 cwd=home)
 
 
 def trace_server(binary, workdir, config_source):
     """`clickhouse server` with the packaged configuration: the startup up to accepting connections,
-    a trivial query over HTTP, and the shutdown."""
+    a trivial query over HTTP, the training queries over HTTP and the native protocol, and the shutdown."""
     root = os.path.join(workdir, "server")
     config_dir = os.path.join(root, "config")
     os.makedirs(os.path.join(config_dir, "config.d"))
@@ -87,18 +123,27 @@ def trace_server(binary, workdir, config_source):
     <!-- The breakpoints of the tracer modify the code. -->
     <skip_binary_checksum_checks>true</skip_binary_checksum_checks>
     <mlock_executable>false</mlock_executable>
+    <!-- The isolation runs a child process, and can run the server in it: the tracer follows only the threads of the
+         process that it starts, and the child would inherit the breakpoints. -->
+    <filesystem_isolation>disabled</filesystem_isolation>
 </clickhouse>
 """)
 
-    def query(text):
+    # Without it, the client would read the configuration of the user (`~/.clickhouse-client`) or of the system.
+    client_config = os.path.join(root, "client.xml")
+    with open(client_config, "w") as f:
+        f.write("<clickhouse></clickhouse>\n")
+
+    def query(text, timeout=10):
         request = urllib.request.Request(f"http://127.0.0.1:{http}/", data=text.encode())
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read()
 
     ready = []
+    errors = []
 
     def drive(pid):
-        """Waits until the server accepts queries, runs one, and stops the server."""
+        """Waits until the server accepts queries, runs the training queries, and stops the server."""
         deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
             try:
@@ -108,22 +153,45 @@ def trace_server(binary, workdir, config_source):
             except OSError:
                 pass
             time.sleep(0.1)
+        if ready:
+            try:
+                for text in TRAINING_TABLE + TRAINING_QUERIES:
+                    query(text, timeout=600)
+                for text in TRAINING_QUERIES:
+                    subprocess.run([binary, "client", "--config-file", client_config, "--host", "127.0.0.1",
+                                    "--port", str(tcp), "--query", text],
+                                   check=True, stdout=subprocess.DEVNULL, timeout=600,
+                                   env=clean_environment(HOME=root), cwd=root)
+            except Exception as e:
+                errors.append(repr(e))
         os.kill(pid, signal.SIGTERM)
 
     # The watchdog would fork the server, and the child would inherit the breakpoints without a tracer.
-    env = dict(os.environ, CLICKHOUSE_WATCHDOG_ENABLE="0")
+    env = clean_environment(CLICKHOUSE_WATCHDOG_ENABLE="0")
     order = trace(binary, ["server", "--config-file", os.path.join(config_dir, "config.xml")],
                   env=env, cwd=root, on_started=drive)
     if not ready:
-        raise RuntimeError(f"the server did not start, see the logs in {root}/log")
+        raise RuntimeError(f"the server did not start{error_log_tail(root)}")
+    if errors:
+        raise RuntimeError(f"a training query failed: {errors[0]}{error_log_tail(root)}")
     return order
 
 
+def error_log_tail(root, lines=50):
+    """The end of the error log of the server: its directory is removed with the temporary directory of the trace."""
+    path = os.path.join(root, "log", "clickhouse-server.err.log")
+    if not os.path.exists(path):
+        return ", the server wrote no error log"
+    with open(path, errors="replace") as f:
+        tail = f.readlines()[-lines:]
+    return ", the end of its error log:\n" + "".join(tail)
+
+
 def main():
-    if len(sys.argv) not in (2, 3, 4):
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
     binary = os.path.abspath(sys.argv[1])
-    output = sys.argv[2] if len(sys.argv) >= 3 else os.path.join(REPO, "programs", "startup_symbol_order.txt")
+    output = sys.argv[2]
     config_source = sys.argv[3] if len(sys.argv) == 4 else os.path.join(REPO, "programs", "server")
 
     with tempfile.TemporaryDirectory() as workdir:
@@ -132,9 +200,6 @@ def main():
 
     # `clickhouse local` first: its functions are a prefix of what the server runs, mostly.
     order = dict.fromkeys(local + server)
-    for name in order:
-        if not VALID_NAME.fullmatch(name):
-            raise ValueError(f"the function name {name!r} cannot be written to the list")
     with open(output, "w") as f:
         f.write("".join(name + "\n" for name in order))
     print(f"{len(dict.fromkeys(local))} functions for `clickhouse local`, {len(dict.fromkeys(server))} for the server, "

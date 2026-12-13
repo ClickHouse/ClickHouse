@@ -166,7 +166,7 @@ TEST(YTDataType, CheckOptional) {
 
             DB::DataTypes types;
 
-            auto tuple_type = std::make_shared<DB::DataTypeTuple>(types);
+            auto tuple_type = make_intrusive<DB::DataTypeTuple>(types);
 
             if (tuple_type->canBeInsideNullable())
             {

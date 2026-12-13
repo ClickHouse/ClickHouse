@@ -412,6 +412,7 @@ Available refresh settings:
 * `refresh_retry_max_backoff_ms` - Limit on the exponential growth of delay between refresh attempts. Default: 60000 ms (1 minute).
 * `all_replicas` - In a [Replicated database](/reference/engines/database-engines/replicated) with `APPEND`, controls whether all replicas refresh independently or only one replica refreshes at each scheduled time. Cannot be changed after the view is created. Default: `false`.
 * `refresh_coordination_jitter_ms` - If refreshes are coordinated across replicas, each replica waits a random delay of up to this long before starting a due refresh, so that refreshes are spread across replicas even without `RANDOMIZE FOR`. The delay is not reflected in `next_refresh_time`. 0 disables the delay. Default: 1000 ms.
+* `allow_refresh` - Whether this replica starts refreshes. If `false`, the replica does not start new refreshes, a refresh that is already running finishes, and [`system.view_refreshes`](/reference/system-tables/view_refreshes) shows the status `RefreshNotAllowed`. In ClickHouse Cloud it can be changed for one service with [`MODIFY SETTING ... ON LOCAL GROUP`](/reference/statements/alter/setting#on-local-group), for example to refresh a view only on one service of a warehouse. Default: `true`.
 
 ### Changing Refresh Parameters {#changing-refresh-parameters}
 

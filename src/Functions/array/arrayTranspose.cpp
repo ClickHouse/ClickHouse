@@ -76,8 +76,8 @@ public:
                 outer_col->getData().getName(), getName());
 
         const IColumn & src_data = inner_col->getData();
-        const ColumnArray::Offsets & outer_offsets = outer_col->getOffsets();
-        const ColumnArray::Offsets & inner_offsets = inner_col->getOffsets();
+        ColumnArray::OffsetsView outer_offsets = outer_col->getOffsets();
+        ColumnArray::OffsetsView inner_offsets = inner_col->getOffsets();
 
         /// Validate that all inner arrays in each row have equal size, and compute the total
         /// number of result inner arrays (sum of inner_size across rows) for exact reservation.
@@ -145,8 +145,8 @@ public:
 private:
     static bool execute(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -181,8 +181,8 @@ private:
     /// For Nullable we transpose the nested values and the null map independently.
     static bool executeNullable(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -201,8 +201,8 @@ private:
     /// For Tuple we transpose each tuple component independently.
     static bool executeTuple(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -211,6 +211,10 @@ private:
             return false;
 
         auto * res_tuple = typeid_cast<ColumnTuple *>(&res_data);
+
+        /// An empty tuple has no components to carry its size; a transpose keeps the number of elements.
+        if (src_tuple->tupleSize() == 0)
+            res_tuple->addSize(src_tuple->size());
 
         for (size_t i = 0; i < src_tuple->tupleSize(); ++i)
             execute(src_tuple->getColumn(i), outer_offsets, inner_offsets, res_tuple->getColumn(i), input_rows_count);
@@ -296,8 +300,8 @@ private:
     template <typename T>
     static bool executeNumber(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -307,7 +311,7 @@ private:
         if (!src_col)
             return false;
 
-        const PaddedPODArray<T> & src_vec = src_col->getData();
+        PaddedSpan<const T> src_vec = src_col->getData();
         PaddedPODArray<T> & res_vec = typeid_cast<ColumnType &>(res_data).getData();
         res_vec.resize(src_vec.size());
 
@@ -344,8 +348,8 @@ private:
     /// Fast path for FixedString: uses cache-oblivious block transpose with memcpy per element.
     static bool executeFixedString(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -354,7 +358,7 @@ private:
             return false;
 
         const size_t n = src_col->getN();
-        const ColumnFixedString::Chars & src_chars = src_col->getChars();
+        ColumnFixedString::CharsView src_chars = src_col->getChars();
         ColumnFixedString::Chars & res_chars = typeid_cast<ColumnFixedString &>(res_data).getChars();
         res_chars.resize(src_chars.size());
 
@@ -394,8 +398,8 @@ private:
     /// but without using virtual function insertFrom().
     static bool executeString(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {
@@ -403,8 +407,8 @@ private:
         if (!src_col)
             return false;
 
-        const ColumnString::Chars & src_chars = src_col->getChars();
-        const ColumnString::Offsets & src_string_offsets = src_col->getOffsets();
+        ColumnString::CharsView src_chars = src_col->getChars();
+        ColumnString::OffsetsView src_string_offsets = src_col->getOffsets();
 
         ColumnString & res_col = typeid_cast<ColumnString &>(res_data);
         ColumnString::Chars & res_chars = res_col.getChars();
@@ -452,8 +456,8 @@ private:
     /// with using virtual function insertFrom().
     static bool executeGeneric(
         const IColumn & src_data,
-        const ColumnArray::Offsets & outer_offsets,
-        const ColumnArray::Offsets & inner_offsets,
+        ColumnArray::OffsetsView outer_offsets,
+        ColumnArray::OffsetsView inner_offsets,
         IColumn & res_data,
         size_t input_rows_count)
     {

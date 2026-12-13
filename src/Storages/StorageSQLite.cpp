@@ -318,8 +318,8 @@ void StorageSQLite::updateExternalDynamicMetadataIfExists(ContextPtr query_conte
 VirtualColumnsDescription StorageSQLite::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -894,11 +894,11 @@ DataTypePtr typeFromStorageClass(int storage_class)
     switch (storage_class)
     {
         case SQLITE_INTEGER:
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         case SQLITE_FLOAT:
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         default:
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
     }
 }
 
@@ -996,9 +996,9 @@ ColumnsDescription doQueryResultStructure(sqlite3 * sqlite_db, const String & qu
         else if (has_first_row)
             type = typeFromStorageClass(sqlite3_column_type(compiled_stmt, i));
         else
-            type = std::make_shared<DataTypeString>();
+            type = make_intrusive<DataTypeString>();
 
-        columns.emplace_back(String(name), std::make_shared<DataTypeNullable>(type));
+        columns.emplace_back(String(name), make_intrusive<DataTypeNullable>(type));
     }
 
     return ColumnsDescription{columns};
