@@ -1183,9 +1183,10 @@ def test_stored_url_wildcard_table_with_forbidden_authorization():
 
 
 @pytest.mark.parametrize(
-    "create, reattach",
+    "table_name, create, reattach",
     [
         pytest.param(
+            "url_headers_engine",
             "CREATE TABLE {table_name} (x UInt64) "
             "ENGINE = URL('http://resolver:8087/data/2025/part1.tsv', 'TSV', headers('Authorization'='Bearer probe'))",
             True,
@@ -1193,6 +1194,7 @@ def test_stored_url_wildcard_table_with_forbidden_authorization():
         ),
         # Without a structure argument the table is a proxy that keeps the storage it built on first use.
         pytest.param(
+            "url_headers_table_function",
             "CREATE TABLE {table_name} AS url("
             "'http://resolver:8087/data/2025/part1.tsv', 'TSV', headers('Authorization'='Bearer probe'))",
             False,
@@ -1200,11 +1202,12 @@ def test_stored_url_wildcard_table_with_forbidden_authorization():
         ),
     ],
 )
-def test_stored_url_table_headers_with_forbidden_authorization(create, reattach):
+def test_stored_url_table_headers_with_forbidden_authorization(table_name, create, reattach):
     # A stored table keeps its headers: its reads and writes check them against the current configuration,
     # and a stored definition still loads after the header is forbidden.
-    table_name = "url_headers_authorization"
+    fresh_table_name = f"{table_name}_fresh"
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")
     node1.query(create.format(table_name=table_name))
     try:
         reset_index_page_server_stats()
@@ -1225,9 +1228,17 @@ def test_stored_url_table_headers_with_forbidden_authorization(create, reattach)
                 assert_authorization_forbidden(
                     node1.query_and_get_error(f"SELECT * FROM {table_name}"), secret="Bearer probe"
                 )
+                # A fresh definition is still refused at once.
+                fresh_create = create.format(table_name=fresh_table_name)
+                fresh_attach = fresh_create.replace(
+                    f"CREATE TABLE {fresh_table_name}", f"ATTACH TABLE {fresh_table_name} UUID '{uuid.uuid4()}'", 1
+                )
+                for statement in (fresh_create, fresh_attach):
+                    assert_authorization_forbidden(node1.query_and_get_error(statement), secret="Bearer probe")
             assert authorization_requests() == 0
     finally:
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
+        node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")
 
 
 def test_web_index_disk_userinfo_with_forbidden_authorization():
