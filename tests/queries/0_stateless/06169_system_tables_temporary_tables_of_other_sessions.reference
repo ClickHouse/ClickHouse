@@ -9,7 +9,6 @@ projection_parts 0 0
 projection_parts_columns 0 0
 detached_parts 0 0
 mutations 0 0
-columns_cache 0 0
 graphite_retentions	0	0
 ordinary tables seen by another user
 parts 1
@@ -18,7 +17,6 @@ projection_parts 1
 projection_parts_columns 1
 detached_parts 1
 mutations 1
-columns_cache 1
 graphite_retentions	1
 temporary tables seen by their own session
 parts	0

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
-# The system tables that list parts, mutations and cache entries must not show the temporary tables of
+# The system tables that list parts and mutations must not show the temporary tables of
 # any session: all of them live in the database `_temporary_and_external_tables`.
+# `system.columns_cache` is checked in `04408_columns_cache_system_table_access`.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -9,8 +10,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 user="user_${CLICKHOUSE_DATABASE}"
 session="${CLICKHOUSE_DATABASE}_victim"
-cache_settings="use_columns_cache = 1, enable_writes_to_columns_cache = 1, enable_reads_from_columns_cache = 1"
-views="parts parts_columns projection_parts projection_parts_columns detached_parts mutations columns_cache"
+views="parts parts_columns projection_parts projection_parts_columns detached_parts mutations"
 
 function victim()
 {
@@ -36,7 +36,6 @@ victim "CREATE TEMPORARY TABLE tmp $columns $engine"
 victim "INSERT INTO tmp VALUES (1, 'secret-partition-a', 1), (2, 'secret-partition-b', 2)"
 victim "ALTER TABLE tmp DETACH PARTITION 'secret-partition-b'"
 victim "ALTER TABLE tmp DELETE WHERE card = 'secret-predicate' SETTINGS mutations_sync = 1"
-victim "SELECT * FROM tmp FORMAT Null SETTINGS $cache_settings"
 victim "CREATE TEMPORARY TABLE tmp_graphite $graphite"
 uuid=$(victim "SELECT uuid FROM system.tables WHERE is_temporary AND name = 'tmp'")
 graphite_uuid=$(victim "SELECT uuid FROM system.tables WHERE is_temporary AND name = 'tmp_graphite'")
@@ -64,13 +63,7 @@ attacker "SELECT 'graphite_retentions', countIf(has(Tables.table, '_tmp_$graphit
 
 echo "ordinary tables seen by another user"
 for view in $views; do
-    for _ in {1..5}; do
-        # Another test can evict the entries of the columns cache, so fill it again before each check.
-        $CLICKHOUSE_CLIENT -q "SELECT * FROM t_ordinary FORMAT Null SETTINGS $cache_settings"
-        visible=$(attacker "SELECT count() > 0 FROM system.$view WHERE database = '${CLICKHOUSE_DATABASE}' AND table = 't_ordinary'")
-        [[ $visible = 1 || $view != columns_cache ]] && break
-    done
-    echo "$view $visible"
+    echo "$view" "$(attacker "SELECT count() > 0 FROM system.$view WHERE database = '${CLICKHOUSE_DATABASE}' AND table = 't_ordinary'")"
 done
 attacker "SELECT 'graphite_retentions', countIf(arrayExists((d, t) -> d = '${CLICKHOUSE_DATABASE}' AND t = 't_graphite',
     Tables.database, Tables.table)) > 0 FROM system.graphite_retentions"

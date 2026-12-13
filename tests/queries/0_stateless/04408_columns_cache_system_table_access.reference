@@ -6,3 +6,9 @@ after grant sees entries:
 1
 column-scoped grant sees columns:
 ['id']
+temporary table entries seen by another user, by default, by the owner:
+0
+0
+0
+temporary table entries are in the cache:
+1
