@@ -98,6 +98,7 @@
 
 #include <Databases/DatabaseBackup.h>
 #include <Databases/DatabaseFactory.h>
+#include <Databases/DatabaseReplicatedSettings.h>
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseOrdinary.h>
 #include <Databases/TablesLoader.h>
@@ -190,6 +191,11 @@ namespace FailPoints
     extern const char atomic_populate_pause_before_source_guard[];
 }
 
+namespace DatabaseReplicatedSetting
+{
+    extern const DatabaseReplicatedSettingsString collection_name;
+}
+
 namespace ErrorCodes
 {
     extern const int TABLE_ALREADY_EXISTS;
@@ -225,6 +231,29 @@ namespace fs = std::filesystem;
 
 namespace
 {
+
+/// Returns the named collections that the query gives to a `Replicated` database (`SETTINGS collection_name = '...'`).
+/// The setting can be written more than once, in which case the last value is used, so every value is returned.
+/// The collection of the server configuration is the choice of the administrator, so it is not returned.
+Strings getNamedCollectionsOfReplicatedDatabase(const ASTCreateQuery & create, const ContextPtr & context)
+{
+    Strings collection_names;
+    if (!create.storage || !create.storage->engine || create.storage->engine->name != "Replicated" || !create.storage->settings)
+        return collection_names;
+
+    for (const auto & change : create.storage->settings->changes)
+    {
+        /// A value of another type is refused by the setting.
+        if (change.name != "collection_name" || change.value.getType() != Field::Types::String)
+            continue;
+
+        const auto & collection_name = change.value.safeGet<String>();
+        if (!collection_name.empty()
+            && collection_name != context->getDatabaseReplicatedSettings()[DatabaseReplicatedSetting::collection_name].value)
+            collection_names.push_back(collection_name);
+    }
+    return collection_names;
+}
 
 /// Returns the named collection that the source of a dictionary refers to with the key `name`, if any.
 /// The constant expressions of the source must be already evaluated.
@@ -4154,6 +4183,11 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     if (!create.table)
     {
         required_access.emplace_back(AccessType::CREATE_DATABASE, create.getDatabase());
+
+        /// A `Replicated` database reads the credentials of its cluster from the collection without an access check.
+        /// So the privilege to use the collection, which table engines and table functions require, is required here.
+        for (const auto & collection_name : getNamedCollectionsOfReplicatedDatabase(create, getContext()))
+            required_access.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
     }
     else if (create.is_dictionary)
     {
