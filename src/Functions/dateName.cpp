@@ -157,7 +157,13 @@ public:
                 if constexpr (std::is_same_v<DataType, DataTypeDateTime64>)
                 {
                     const auto components = DecimalUtils::split(times_data[i], scale);
-                    writer.write(buffer, static_cast<Int64>(components.whole), time_zone);
+                    Int64 whole_seconds = static_cast<Int64>(components.whole);
+                    /// `DecimalUtils::split` truncates towards zero, so for a negative value with a
+                    /// fractional part the whole seconds point to the second after the value.
+                    /// Round down to the second that actually contains it.
+                    if (times_data[i].value < 0 && components.fractional != 0)
+                        --whole_seconds;
+                    writer.write(buffer, whole_seconds, time_zone);
                 }
                 else
                 {
