@@ -4,14 +4,13 @@ macro(set_rust_target)
     if(DEFINED CMAKE_TOOLCHAIN_FILE AND NOT DEFINED Rust_CARGO_TARGET)
         if(CMAKE_TOOLCHAIN_FILE MATCHES "ppc64le")
             set(Rust_CARGO_TARGET "powerpc64le-unknown-linux-gnu" CACHE INTERNAL "Rust config")
-        elseif((CMAKE_TOOLCHAIN_FILE MATCHES "linux/toolchain-x86_64") AND (CMAKE_TOOLCHAIN_FILE MATCHES "musl"))
-            set(Rust_CARGO_TARGET "x86_64-unknown-linux-musl" CACHE INTERNAL "Rust config")
-        elseif(CMAKE_TOOLCHAIN_FILE MATCHES "linux/toolchain-x86_64")
-            set(Rust_CARGO_TARGET "x86_64-unknown-linux-gnu" CACHE INTERNAL "Rust config")
-        elseif((CMAKE_TOOLCHAIN_FILE MATCHES "linux/toolchain-aarch64") AND (CMAKE_TOOLCHAIN_FILE MATCHES "musl"))
-            set(Rust_CARGO_TARGET "aarch64-unknown-linux-musl" CACHE INTERNAL "Rust config")
-        elseif(CMAKE_TOOLCHAIN_FILE MATCHES "linux/toolchain-aarch64")
-            set(Rust_CARGO_TARGET "aarch64-unknown-linux-gnu" CACHE INTERNAL "Rust config")
+        elseif(CMAKE_TOOLCHAIN_FILE MATCHES "linux/toolchain-(x86_64|aarch64)")
+            # These toolchain files serve both libcs (see USE_MUSL there), and Rust has to follow.
+            if (USE_MUSL)
+                set(Rust_CARGO_TARGET "${CMAKE_MATCH_1}-unknown-linux-musl" CACHE INTERNAL "Rust config")
+            else()
+                set(Rust_CARGO_TARGET "${CMAKE_MATCH_1}-unknown-linux-gnu" CACHE INTERNAL "Rust config")
+            endif()
         elseif((CMAKE_TOOLCHAIN_FILE MATCHES "darwin") AND (CMAKE_TOOLCHAIN_FILE MATCHES "x86_64"))
             set(Rust_CARGO_TARGET "x86_64-apple-darwin" CACHE INTERNAL "Rust config")
         elseif((CMAKE_TOOLCHAIN_FILE MATCHES "darwin") AND (CMAKE_TOOLCHAIN_FILE MATCHES "aarch64"))
@@ -30,11 +29,22 @@ macro(set_rust_target)
         message(STATUS "Set Rust target to ${Rust_CARGO_TARGET}")
     endif ()
 
-    # FindRust.cmake
-    set(RUST_MODULE_PATH "${ClickHouse_SOURCE_DIR}/contrib/corrosion/cmake")
-    if (NOT "${RUST_MODULE_PATH}" IN_LIST "${CMAKE_MODULE_PATH}")
-        list (APPEND CMAKE_MODULE_PATH "${RUST_MODULE_PATH}")
+    # Rust's libc crate hardcodes the ABI of its target's libc, and the layouts differ between musl
+    # and glibc (on aarch64, pthread_attr_t is 56 bytes in musl and 64 in glibc, so a Rust thread
+    # would hand a short buffer to the linked pthread_attr_init). The Rust target has to use the same
+    # libc as the C toolchain, also when Rust_CARGO_TARGET is given on the command line.
+    if (CMAKE_C_COMPILER_TARGET MATCHES "linux-musl$" AND NOT Rust_CARGO_TARGET MATCHES "linux-musl$")
+        message(FATAL_ERROR "Rust target ${Rust_CARGO_TARGET} does not match the musl C toolchain target ${CMAKE_C_COMPILER_TARGET}")
+    elseif (CMAKE_C_COMPILER_TARGET MATCHES "linux-gnu$" AND NOT Rust_CARGO_TARGET MATCHES "linux-gnu$")
+        message(FATAL_ERROR "Rust target ${Rust_CARGO_TARGET} does not match the glibc C toolchain target ${CMAKE_C_COMPILER_TARGET}")
     endif()
+
+    # FindRust.cmake: our wrapper first, it includes the one of Corrosion
+    foreach (RUST_MODULE_PATH "${ClickHouse_SOURCE_DIR}/contrib/corrosion-cmake/cmake" "${ClickHouse_SOURCE_DIR}/contrib/corrosion/cmake")
+        if (NOT RUST_MODULE_PATH IN_LIST CMAKE_MODULE_PATH)
+            list (APPEND CMAKE_MODULE_PATH "${RUST_MODULE_PATH}")
+        endif()
+    endforeach()
 endmacro()
 
 # Keep in sync with toolchain in docker images
@@ -92,8 +102,8 @@ if (USE_MUSL)
     set(MUSL_KERNEL_HEADERS_DIR "${ClickHouse_BINARY_DIR}/contrib/musl-cmake/kernel-headers")
 
     # The regex above strips every "-isystem ...musl..." entry, so we must reconstruct the full
-    # musl header surface that cmake/linux/toolchain-*-musl.cmake puts into CMAKE_*_FLAGS via
-    # MUSL_INCLUDE_FLAGS. Keep this in sync with that toolchain: the stub headers (e.g.
+    # musl header surface that cmake/linux/toolchain-{x86_64,aarch64}.cmake put into CMAKE_*_FLAGS
+    # via MUSL_INCLUDE_FLAGS. Keep this in sync with those toolchain files: the stub headers (e.g.
     # execinfo.h) and the kernel-headers directory are part of the set and must not be dropped,
     # otherwise Cargo cc/cxx builds compile against a narrower header surface than the rest of
     # the tree. The order matches the toolchain's -isystem order.
@@ -146,6 +156,13 @@ if (CMAKE_OSX_DEPLOYMENT_TARGET)
     set(RUST_CFLAGS "${RUST_CFLAGS} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
 endif()
 
+if (SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined")
+    # The C and C++ code built by the crates (e.g. the C code of `ring`) is third-party,
+    # like the code in `contrib`, which is not checked for unsigned integer overflows either.
+    set(RUST_CXXFLAGS "${RUST_CXXFLAGS} -fno-sanitize=unsigned-integer-overflow")
+    set(RUST_CFLAGS "${RUST_CFLAGS} -fno-sanitize=unsigned-integer-overflow")
+endif()
+
 get_target_property(CXX_PUBLIC_DEFS cxx INTERFACE_COMPILE_DEFINITIONS)
 if (CXX_PUBLIC_DEFS)
     list(TRANSFORM CXX_PUBLIC_DEFS PREPEND "-D")
@@ -160,47 +177,74 @@ else()
     set(RUSTCWRAPPER "")
 endif()
 
-# Note that RUSTFLAGS_CPU is defined in cpu_features.cmake
-set(RUSTFLAGS ${RUSTFLAGS_CPU})
+# Note that RUSTFLAGS_CPU is defined in cpu_features.cmake and RUSTFLAGS_ADD in the root CMakeLists.txt
+set(RUSTFLAGS ${RUSTFLAGS_CPU} ${RUSTFLAGS_ADD})
 
 # Otherwise /usr/bin/ld will not be able to link our openssl build (built with lld) to openssl rust wrapper (built ld)
-if (LINKER_NAME MATCHES "lld")
+if (LINKER_IS_LLD)
     list(APPEND RUSTFLAGS "-C" "link-arg=-fuse-ld=lld")
 endif()
 
-if (CMAKE_OSX_SYSROOT)
-    list(APPEND RUSTFLAGS "-C" "link-arg=-isysroot")
-    list(APPEND RUSTFLAGS "-C" "link-arg=${CMAKE_OSX_SYSROOT}")
-elseif(CMAKE_SYSROOT)
-    list(APPEND RUSTFLAGS "-C" "link-arg=--sysroot")
-    list(APPEND RUSTFLAGS "-C" "link-arg=${CMAKE_SYSROOT}")
-endif()
+# RUSTFLAGS must not contain absolute paths (such as the sysroot): Cargo hashes them into the names of the files and the
+# directories of every crate, including the `OUT_DIR` of build scripts, whose path goes into the generated code, so the
+# build would depend on the directory of the checkout. Corrosion always passes `--target`, so RUSTFLAGS are not passed
+# to build scripts and procedural macros, the only crates that rustc links, and need no sysroot.
 
-if (TOOLCHAIN_PATH)
-    list(APPEND RUSTFLAGS "-C" "link-arg=--gcc-toolchain=${TOOLCHAIN_PATH}")
-endif()
-
-set(RUST_CARGO_BUILD_STD "")
+# Rebuild the standard library with our RUSTFLAGS, so it gets the sanitizer instrumentation and the stack protector too.
+set(RUST_CARGO_BUILD_STD "-Zbuild-std=std,panic_abort,core,alloc")
 # For more info: https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html#memorysanitizer
 if (SANITIZE STREQUAL "memory")
-    set(RUST_CARGO_BUILD_STD "-Zbuild-std=std,panic_abort,core,alloc")
     list(APPEND RUSTFLAGS "-Zsanitizer=memory" "-Zsanitizer-memory-track-origins")
 elseif (SANITIZE STREQUAL "thread")
-    set(RUST_CARGO_BUILD_STD "-Zbuild-std=std,panic_abort,core,alloc")
     list(APPEND RUSTFLAGS "-Zsanitizer=thread")
 elseif (SANITIZE STREQUAL "address" OR SANITIZE STREQUAL "address,undefined")
     # Rust has no UBSan, so the combined ASan+UBSan build applies only ASan. Besides the
     # instrumentation itself, `-Zsanitizer=address` arms wasmtime's `cfg(asan)` guard, preventing
     # a stray munmap of live memory at thread exit: https://github.com/bytecodealliance/wasmtime/issues/13857
-    set(RUST_CARGO_BUILD_STD "-Zbuild-std=std,panic_abort,core,alloc")
     list(APPEND RUSTFLAGS "-Zsanitizer=address")
 endif()
 
-# rustc refuses to combine a sanitizer with a statically linked libc (the musl Rust target
+# The standard library is rebuilt with these flags too (see above): the prebuilt one lacks the BTI property, which
+# would disable BTI for the whole executable.
+if (USE_BTI)
+    list(APPEND RUSTFLAGS "-Zbranch-protection=bti,pac-ret")
+endif()
+
+if (ENABLE_FUZZING)
+    # Match CMakeLists.txt:1017 (`-fsanitize=fuzzer-no-link -fno-sanitize-coverage=pc-table`):
+    # C++ targets omit `pc-table` to stay within the 2 GiB small code model, and libFuzzer
+    # aborts at startup if `__sancov_cntrs` and `__sancov_pcs` have different total counts.
+    list(APPEND RUSTFLAGS
+        "-Cpasses=sancov-module"
+        "-Cllvm-args=-sanitizer-coverage-level=4"
+        "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters"
+        "-Cllvm-args=-sanitizer-coverage-trace-compares"
+    )
+endif()
+
+# Clang CFI is whole-program: the Rust code, its standard library included, is emitted as LLVM bitcode with CFI type
+# metadata and checked in the final link with the C and C++ code (which uses the same normalized integer encoding).
+if (ENABLE_CFI)
+    # The final link reads the bitcode of rustc, and LLVM does not read bitcode of a newer version than its own.
+    if (NOT Rust_LLVM_VERSION_MAJOR OR COMPILER_VERSION_MAJOR VERSION_LESS Rust_LLVM_VERSION_MAJOR)
+        message(FATAL_ERROR "ENABLE_CFI requires Clang ${Rust_LLVM_VERSION_MAJOR} or newer, the LLVM version of rustc "
+            "${Rust_VERSION} (${Rust_TOOLCHAIN}); found Clang ${CMAKE_CXX_COMPILER_VERSION}.")
+    endif()
+    list(APPEND RUSTFLAGS "-Clinker-plugin-lto" "-Zsanitizer=cfi" "-Zsanitizer-cfi-normalize-integers")
+    # The next trait solver fails to normalize the projections that the CFI type ids of some trait methods build (an
+    # internal compiler error in Cranelift since nightly-2026-08-22, https://github.com/rust-lang/rust/issues/166055),
+    # so CFI builds use the previous one.
+    list(APPEND RUSTFLAGS "-Znext-solver=no")
+    if (ENABLE_CFI_DIAGNOSTICS)
+        list(APPEND RUSTFLAGS "-Zsanitizer-cfi-diag" "-Zsanitizer-cfi-recover")
+    endif()
+endif()
+
+# rustc refuses to combine a sanitizer, CFI included, with a statically linked libc (the musl Rust target
 # defaults to `crt-static`). Disabling it only switches Rust's thread-locals to the
 # general-dynamic TLS model, which calls __tls_get_addr - already provided by musl's static
 # libc for exactly this case - so the resulting staticlib still needs no dynamic loader.
-if (USE_MUSL AND NOT SANITIZE STREQUAL "")
+if (USE_MUSL AND (NOT SANITIZE STREQUAL "" OR ENABLE_CFI))
     list(APPEND RUSTFLAGS "-C" "target-feature=-crt-static")
 endif()
 
@@ -221,6 +265,8 @@ endif()
 # the BOOL value `OFF`, which is not equal to the empty string (see cmake/sanitize.cmake).
 if (SANITIZE)
     list(APPEND RUSTFLAGS "--cfg" "rustix_use_libc")
+    # Check the preconditions of unsafe std functions (alignment, overlap, ...). A violation aborts, so not in production.
+    list(APPEND RUSTFLAGS "-Zub-checks=yes")
 endif()
 
 # Set metadata flag to force different hashes for different sanitizers
@@ -240,8 +286,6 @@ list(APPEND RUSTFLAGS "-C" "symbol-mangling-version=v0")
 list(APPEND RUSTFLAGS
     # delta-kernel-rs
     "-Adead_code"
-    # skim
-    "-Amismatched_lifetime_syntaxes"
     # wasmtime
     "-Aunused_parens -Aunused_imports"
 )
@@ -271,9 +315,43 @@ set(RUST_CONTRIB_WORKSPACE_MANIFEST "${ClickHouse_SOURCE_DIR}/contrib/rust-contr
 # Delta Lake reads). CI was unaffected only because it always passes -DSANITIZE= explicitly.
 if (SANITIZE)
     set(RUST_RELEASE_PROFILE_EXTRA "opt-level = 1
+codegen-units = 4
+[profile.release.package._ch_rust_dwarf]
+opt-level = 2
+[profile.release.package.gimli]
+opt-level = 2
+[profile.release.package.object]
+opt-level = 2
+[profile.release.package.memchr]
+opt-level = 2")
+    message(STATUS "Rust release profile: opt-level = 1 (opt-level = 2 for DWARF parser), to limit LLVM memory usage under sanitizers")
+elseif (ENABLE_CFI)
+    # CFI links the crates as bitcode, where every codegen unit repeats the inline functions it uses.
+    # vortex-array keeps 4 units so that it is not the longest ThinLTO backend job of the link.
+    set(RUST_RELEASE_PROFILE_EXTRA "codegen-units = 1
+
+[profile.release.package.vortex-array]
 codegen-units = 4")
-    message(STATUS "Rust release profile: opt-level = 1, to limit LLVM memory usage under sanitizers")
+    message(STATUS "Rust release profile: one codegen unit per crate, for the CFI link")
+elseif (NOT ENABLE_THINLTO)
+    # Every codegen unit compiles its own copies of the inline and generic functions it uses.
+    # The largest crates keep more units so that none of them is the longest job of the cargo build.
+    set(RUST_RELEASE_PROFILE_EXTRA "codegen-units = 1
+
+[profile.release.package.polyglot-sql]
+codegen-units = 16
+
+[profile.release.package.vortex-array]
+codegen-units = 4
+
+[profile.release.package.perfetto_protos]
+codegen-units = 4
+
+[profile.release.package.chdig]
+codegen-units = 4")
+    message(STATUS "Rust release profile: optimized")
 else()
+    # ThinLTO keeps the default number of codegen units: fewer units make its cargo build slower.
     set(RUST_RELEASE_PROFILE_EXTRA "")
     message(STATUS "Rust release profile: optimized")
 endif()
@@ -286,12 +364,22 @@ endif()
 # stepping into the crates. Affects Debug only (Release uses profile.release, where this is inert).
 option(REDUCE_RUST_DEBUG_INFO "Build vendored Rust crates with reduced debug info (cargo debug=1, the \"limited\" level) and no incremental caches" ON)
 if (REDUCE_RUST_DEBUG_INFO)
-    set(RUST_DEV_PROFILE "[profile.dev]
-debug = 1
+    set(RUST_DEV_PROFILE "debug = 1
 incremental = false
 ")
 else()
     set(RUST_DEV_PROFILE "")
+endif()
+
+# Reproducible builds, the counterpart of the `-ffile-prefix-map` of ENABLE_BUILD_PATH_MAPPING for C and C++.
+# Cargo's `trim-paths` remaps the paths that rustc writes into the code (panic locations, `file!`) and the debug info: the
+# directory of every package (to `<name>-<version>`), the build directory (to `/cargo/build-dir`), where build scripts
+# generate code, and the sources of the standard library from the `rust-src` component (to `/rustc/<commit>`), which
+# rustc uses instead of the remapped paths of the prebuilt standard library when the component is installed.
+if (ENABLE_BUILD_PATH_MAPPING)
+    set(RUST_TRIM_PATHS "trim-paths = \"all\"")
+else()
+    set(RUST_TRIM_PATHS "")
 endif()
 
 # ccache cannot wrap rustc, so a new build directory compiles every Rust crate again. With RUST_BUILD_CACHE_DIR, Cargo keeps
@@ -324,7 +412,11 @@ if (RUST_BUILD_CACHE_DIR)
         endforeach()
     endforeach()
     string(SHA256 _rust_native_headers "${_rust_native_headers}")
-    set(_rust_build_key "${Rust_CARGO_TARGET}|${Rust_COMPILER_CACHED}|${Rust_VERSION}|${Rust_CARGO_CACHED}|${Rust_CARGO_VERSION}|${CMAKE_C_COMPILER}|${CMAKE_C_COMPILER_VERSION}|${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_BUILD_TYPE_UC}|${ENABLE_THINLTO}|${RUSTFLAGS}|${RUST_CARGO_BUILD_STD}|${RUST_CFLAGS}|${RUST_CXXFLAGS}|${RUSTCWRAPPER}|${RUST_RELEASE_PROFILE_EXTRA}|${RUST_DEV_PROFILE}|${_rust_native_headers}")
+    # The build directory is mapped away by `-ffile-prefix-map=<build directory>/=` (ENABLE_BUILD_PATH_MAPPING), so the
+    # compiled code is the same for every build directory, and the flag is not a part of the key.
+    string(REPLACE "-ffile-prefix-map=${CMAKE_BINARY_DIR}/=" "" _rust_cflags_for_key "${RUST_CFLAGS}")
+    string(REPLACE "-ffile-prefix-map=${CMAKE_BINARY_DIR}/=" "" _rust_cxxflags_for_key "${RUST_CXXFLAGS}")
+    set(_rust_build_key "${Rust_CARGO_TARGET}|${Rust_COMPILER_CACHED}|${Rust_VERSION}|${Rust_CARGO_CACHED}|${Rust_CARGO_VERSION}|${CMAKE_C_COMPILER}|${CMAKE_C_COMPILER_VERSION}|${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_BUILD_TYPE_UC}|${ENABLE_THINLTO}|${RUSTFLAGS}|${RUST_CARGO_BUILD_STD}|${_rust_cflags_for_key}|${_rust_cxxflags_for_key}|${RUSTCWRAPPER}|${RUST_RELEASE_PROFILE_EXTRA}|${RUST_DEV_PROFILE}|${RUST_TRIM_PATHS}|${_rust_native_headers}")
     string(FIND "${_rust_build_key}" "${CMAKE_BINARY_DIR}/" _rust_build_key_has_build_dir)
     if (NOT _rust_build_key_has_build_dir EQUAL -1)
         message(FATAL_ERROR "RUST_BUILD_CACHE_DIR does not work for this configuration: its Rust compiler flags contain the build directory (as in musl builds), so no other build directory could reuse the cache")
@@ -333,6 +425,10 @@ if (RUST_BUILD_CACHE_DIR)
     string(SUBSTRING "${_rust_build_key}" 0 16 _rust_build_key)
     set(RUST_BUILD_DIR_CONFIG "[build]\nbuild-dir = \"${RUST_BUILD_CACHE_DIR}/${_rust_build_key}/{workspace-path-hash}\"\n")
     message(STATUS "Cargo build directory: ${RUST_BUILD_CACHE_DIR}/${_rust_build_key}")
+elseif (ENABLE_BUILD_PATH_MAPPING)
+    # The default build directory (corrosion's target directory) ends in a hash of the manifest's absolute path, which trim-paths
+    # passes to every rustc: no sccache entry could be shared with a checkout at another path.
+    set(RUST_BUILD_DIR_CONFIG "[build]\nbuild-dir = \"${CMAKE_BINARY_DIR}/cargo/build-dir\"\n")
 endif()
 
 # We now prepare a custom config.toml with all the flags and add it to cargo via flags
@@ -426,7 +522,12 @@ function(clickhouse_postprocess_rust_lib target_name)
     add_custom_target(${ARG_STEP}_${target_name} DEPENDS "${_output}")
     # Each step runs after the previous one: other generators attach the previous step's rule to this target too.
     add_dependencies(${ARG_STEP}_${target_name} ${_previous_step})
-    add_dependencies(${target_name} ${ARG_STEP}_${target_name})
+    # A dependency of `<target>` is an order-only dependency of every object of every target that links it, so the
+    # C++ compilation would wait for the step, although only the link needs its result. Ninja finds the rule by the
+    # path of the library in the link command; other generators need the dependency between the targets.
+    if (NOT CMAKE_GENERATOR MATCHES "Ninja")
+        add_dependencies(${target_name} ${ARG_STEP}_${target_name})
+    endif()
     set_property(TARGET ${target_name} PROPERTY CLICKHOUSE_RUST_LIB "${_output}")
     set_property(TARGET ${target_name} PROPERTY CLICKHOUSE_RUST_LIB_STEP ${ARG_STEP}_${target_name})
 
@@ -438,6 +539,14 @@ function(clickhouse_postprocess_rust_lib target_name)
             _clickhouse_set_rust_lib_location [[${target_name}-static]] [[${_output}]])
     ")
 endfunction()
+
+# The build script of `prqlc` takes its version from `git describe --tags --dirty` of the repository around it, which is ours:
+# the binary would depend on the commit, the tags that the clone has and the changes in the working tree, and `prqlc` would
+# report a version derived from ours. With `VERGEN_GIT_DESCRIBE` set, it is the version of the crate.
+file(READ "${ClickHouse_SOURCE_DIR}/contrib/Cargo.lock" _cargo_lock)
+string(REGEX MATCH "name = \"prqlc\"\nversion = \"([^\"]+)\"" _prqlc_version_match "${_cargo_lock}")
+set(RUST_PRQLC_VERSION "${CMAKE_MATCH_1}" CACHE INTERNAL "Rust config")
+unset(_cargo_lock)
 
 # Not the target directory of cargo (corrosion passes `--target-dir`): only build scripts read it, the one of
 # `delta_kernel_ffi` writes its headers there.
@@ -452,6 +561,17 @@ function(clickhouse_config_crate_env target_name)
     # but the CMake build for OpenSSL results in headers in two different places
     corrosion_set_env_vars(${target_name} "CFLAGS=${RUST_CFLAGS} -I ${ClickHouse_SOURCE_DIR}/contrib/openssl/include/")
     corrosion_set_env_vars(${target_name} "CXXFLAGS=${RUST_CXXFLAGS}")
+    # The C and C++ code of build scripts (the `cc` crate) is compiled with the same launcher as ours, which gives the
+    # compiler the source file by a relative path (see `cmake/relative_source_path.sh`). Corrosion sets `CC_<target>` with
+    # underscores in the target; the `cc` crate prefers the variant with dashes. The custom wrapper is the name of the
+    # script, so that the `cc` crate still recognizes the compiler.
+    if (RELATIVE_SOURCE_PATH_LAUNCHER)
+        corrosion_set_env_vars(${target_name}
+            "CC_${Rust_CARGO_TARGET}=${RELATIVE_SOURCE_PATH_LAUNCHER} ${CMAKE_C_COMPILER}"
+            "CXX_${Rust_CARGO_TARGET}=${RELATIVE_SOURCE_PATH_LAUNCHER} ${CMAKE_CXX_COMPILER}"
+            "CC_KNOWN_WRAPPER_CUSTOM=relative_source_path"
+            "CLICKHOUSE_BUILD_DIR=${CMAKE_BINARY_DIR}")
+    endif()
     corrosion_set_env_vars(${target_name} "RUSTFLAGS=${RUSTFLAGS}")
     corrosion_set_env_vars(${target_name} "RUSTDOCFLAGS=${RUSTFLAGS}")
     if (CMAKE_OSX_SYSROOT)
@@ -461,11 +581,14 @@ function(clickhouse_config_crate_env target_name)
     # sccache seems to be broken and mixes up builds
     if (NOT "${RUSTCWRAPPER}" STREQUAL "")
        corrosion_set_env_vars(${target_name} "CARGO_BUILD_RUSTC_WRAPPER=${RUSTCWRAPPER}")
+       # With SCCACHE_BASEDIRS, a crate that bakes these paths into its code (protoc-bin-vendored) is cached per checkout.
+       corrosion_set_env_vars(${target_name} "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH")
+       if (SCCACHE_COMPILE_ENV)
+           corrosion_set_env_vars(${target_name} ${SCCACHE_COMPILE_ENV})
+       endif()
     endif()
 
-    if (NOT "${RUST_CARGO_BUILD_STD}" STREQUAL "")
-        corrosion_set_cargo_flags(${target_name} "${RUST_CARGO_BUILD_STD}")
-    endif()
+    corrosion_set_cargo_flags(${target_name} "${RUST_CARGO_BUILD_STD}")
 
     # See [1] for more details, but basically:
     # - we need to explicitly set CXXSTDLIB to avoid using of libstdc++
@@ -478,6 +601,17 @@ function(clickhouse_config_crate_env target_name)
     #
     # Refs: https://github.com/rust-lang/cargo/issues/15099#issuecomment-2732847355
     corrosion_set_env_vars(${target_name} "CARGO_NET_OFFLINE=true")
+    if (RUST_PRQLC_VERSION)
+        corrosion_set_env_vars(${target_name} "VERGEN_GIT_DESCRIBE=${RUST_PRQLC_VERSION}")
+    endif()
+    # Build scripts must not depend on the Git repository around the sources: the one of `cranelift-codegen` appends
+    # `git rev-parse HEAD` to its version, which is the commit of the submodule, of ClickHouse for a copy of the sources
+    # without the `.git` of the submodule, or nothing without Git. With `GIT_DIR` set to something that is not a
+    # repository, Git commands in build scripts fail, and the version is the version of the crate.
+    corrosion_set_env_vars(${target_name} "GIT_DIR=/dev/null")
+    # The build script of `pco` warns on x86-64 when BMI1, BMI2 and AVX2 are not enabled at compile time. Our fork of the
+    # crate (`contrib/pcodec`) selects the code for these instruction sets at runtime, so the warning does not apply.
+    corrosion_set_env_vars(${target_name} "PCO_DISMISS_BUILD_WARNINGS=1")
     # The build script of `delta_kernel_ffi` runs `cargo metadata` (cbindgen), which finds the vendored sources only through this.
     corrosion_set_env_vars(${target_name} "CARGO_HOME=${CMAKE_BINARY_DIR}/contrib/corrosion-cmake/")
     # Empty, so that `openssl-sys` does not bundle a copy of OpenSSL into the archive:

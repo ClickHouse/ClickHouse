@@ -134,7 +134,7 @@ $CLICKHOUSE_CLIENT -q "select '<5: after-on-every>', * from after_dep;"
 $CLICKHOUSE_CLIENT -q "
     truncate src3;
     insert into src3 values (200);
-    system test view every_dep set fake time '2070-01-01 00:00:00';"
+    system test view every_dep set fake time '2090-01-01 00:00:00';"
 while [ "`$CLICKHOUSE_CLIENT -q "select min(x) from after_dep -- $LINENO" | xargs`" != '400' ]
 do
     clickhouse_test_time_left || exit 1

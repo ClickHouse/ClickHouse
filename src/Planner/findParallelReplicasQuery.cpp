@@ -1,3 +1,4 @@
+#include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
@@ -6,11 +7,13 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 #include <Core/Settings.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Planner/PlannerJoinTree.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -129,6 +132,19 @@ static bool canUseTableFunctionForParallelReplicas(
     return isStorageEligibleForParallelReplicas(table_function_node.getStorage(), has_final, context);
 }
 
+bool canRunQueryOnEachReplicaShare(const QueryNode & query_node)
+{
+    return !(query_node.hasGroupBy() || query_node.hasHaving()
+        || query_node.hasWindow() || query_node.hasQualify()
+        || query_node.hasOrderBy() || query_node.isShuffle() || query_node.isDistinct()
+        || query_node.hasLimitByLimit() || query_node.hasLimitByOffset()
+        || query_node.hasLimitBy()
+        || query_node.hasLimit() || query_node.hasOffset()
+        || query_node.hasLimitAfter() || query_node.hasLimitUntil()
+        || hasWindowFunctionNodes(query_node.getProjectionNode())
+        || hasAggregateFunctionNodes(query_node.getProjectionNode()));
+}
+
 bool canUseTableForParallelReplicas(const TableNode & table_node, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
@@ -208,6 +224,11 @@ static std::vector<const QueryNode *> getSupportingParallelReplicasQueries(const
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
+                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                    && mayEvaluateInWithJoin(query_node_to_process))
+                    return {};
+
                 current_context = query_node_to_process.getContext();
                 query_tree_node = query_node_to_process.getJoinTreeNode().get();
                 res.push_back(&query_node_to_process);
@@ -492,7 +513,10 @@ static const QueryNode * findQueryForParallelReplicas(
                 const auto * filter = typeid_cast<FilterStep *>(step);
 
                 const auto * creating_sets = typeid_cast<DelayedCreatingSetsStep *>(step);
-                const bool allowed_creating_sets = settings[Setting::parallel_replicas_allow_in_with_subquery] && creating_sets;
+                /// A subquery is planned on the replicas with its own `SETTINGS`.
+                const bool allowed_creating_sets = settings[Setting::parallel_replicas_allow_in_with_subquery]
+                    && subquery_node->getContext()->getSettingsRef()[Setting::parallel_replicas_allow_in_with_subquery]
+                    && creating_sets;
 
                 const auto * sorting = typeid_cast<SortingStep *>(step);
                 /// Sorting for merge join is supposed to be done locally before join itself, so it doesn't need finalization.
@@ -517,6 +541,10 @@ static const QueryNode * findQueryForParallelReplicas(
                 /// We've checked that JOIN is INNER/LEFT/RIGHT on query tree level before.
                 /// Don't distribute UNION node.
                 if (!join && !join_logical)
+                    return res;
+
+                /// Don't distribute a join that executes `INTERSECT` or `EXCEPT`: it removes duplicates only among the rows it sees.
+                if (join_logical && join_logical->getJoinOperator().set_operation != JoinSetOperation::None)
                     return res;
 
                 for (const auto & child : children)
@@ -666,6 +694,11 @@ static const ITableExpressionNode * findTableForParallelReplicas(const IQueryTre
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
+                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                    && mayEvaluateInWithJoin(query_node_to_process))
+                    return nullptr;
+
                 current_context = query_node_to_process.getContext();
                 query_tree_node = query_node_to_process.getJoinTreeNode().get();
                 break;

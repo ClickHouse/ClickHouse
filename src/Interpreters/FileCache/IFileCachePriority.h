@@ -5,6 +5,8 @@
 #include <Core/Types.h>
 #include <Interpreters/FileCache/Guards.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
+#include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
+#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 
 #include <atomic>
 #include <chrono>
@@ -16,6 +18,8 @@
 
 namespace DB
 {
+
+struct FileCacheSettings;
 struct FileCacheReserveStat;
 class EvictionCandidates;
 class FileSegment;
@@ -315,6 +319,44 @@ public:
         FromHead,   /// Start from the queue head; do not persist a position.
         Reserve,    /// Foreground reserve path (shared by concurrent reservers).
         Background, /// Background free-space keeping thread.
+        Promotion,  /// SLRU downgrade walk over the protected queue (shared by concurrent promoters).
+    };
+
+    /// A cursor shared by the threads which run the same kind of eviction walk. A lone thread
+    /// resets it and scans from the head in strict LRU order; overlapping threads resume where the
+    /// previous one stopped, a clock-like order that is cheaper than rescanning the head each time.
+    class SharedEvictionCursor : private boost::noncopyable
+    {
+    public:
+        explicit SharedEvictionCursor(EvictionCursor cursor_) : cursor(cursor_) {}
+
+        /// Counts the current thread as an evictor for as long as it may walk.
+        class ActiveEvictor : private boost::noncopyable
+        {
+        public:
+            explicit ActiveEvictor(SharedEvictionCursor & shared_) : shared(shared_)
+            {
+                shared.active_evictors.fetch_add(1, std::memory_order_relaxed);
+            }
+            ~ActiveEvictor() { shared.active_evictors.fetch_sub(1, std::memory_order_relaxed); }
+
+        private:
+            SharedEvictionCursor & shared;
+        };
+
+        /// Resets the cursor when this thread is the only active evictor. Called right before
+        /// the walk, so that it sees the evictors active at that moment.
+        EvictionCursor getCursor(IFileCachePriority & priority) const
+        {
+            if (active_evictors.load(std::memory_order_relaxed) > 1)
+                return cursor;
+            priority.resetEvictionPos(cursor);
+            return EvictionCursor::FromHead;
+        }
+
+    private:
+        const EvictionCursor cursor;
+        std::atomic<size_t> active_evictors = 0;
     };
 
     /// Collect eviction candidates sufficient to free `size` bytes
@@ -365,18 +407,12 @@ public:
 
     virtual void resetEvictionPos(EvictionCursor cursor) = 0;
 
-    /// Hook fired from invalidate() once pending invalidated entries reach
-    /// `threshold` (FileCache wakes its cleanup task). Wrappers propagate it down.
-    virtual void setInvalidateNotifier(size_t threshold, std::function<void()> on_invalidate)
-    {
-        invalidated_threshold.store(threshold, std::memory_order_relaxed);
-        invalidate_notifier = on_invalidate;
-    }
+    /// Adds the jobs of this priority to `task`, which must outlive this priority. Called once, by `FileCache` on its
+    /// top-level priority, before `task.start`.
+    void registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCacheSettings & settings);
 
-    /// Remove up to `max_batch` invalidated entries (driven by `FileCache`'s cleanup task), each
-    /// under its owning queue's write lock so cleanup serializes with foreground operations.
-    /// Returns the number removed.
-    virtual size_t removeInvalidatedEntries(size_t max_batch) = 0;
+    /// Applies the settings of this priority which can be changed at runtime. Called on the top-level priority.
+    void reloadSettings(const FileCacheSettings & settings);
 
     struct UsageStat
     {
@@ -485,6 +521,24 @@ protected:
     /// return a redirected guard, and by the Overcommit/Split wrappers to throw.
     virtual CachePriorityGuard & getPriorityGuard() const { return priority_guard; }
 
+    /// What the queues of a cache need for its background jobs. Owned by the top-level priority.
+    struct Maintenance
+    {
+        explicit Maintenance(const FileCacheSettings & settings_) : settings(settings_) {}
+
+        FileCachePrioritySettings settings;
+        /// Woken by a queue in which the number of invalidated entries reaches the threshold.
+        FileCacheMaintenanceTask::JobHandle invalidated_entries_cleanup_job;
+    };
+
+    /// Gives this priority the `Maintenance` of its top-level priority. A wrapper must pass the call on to its
+    /// inner priorities.
+    virtual void setMaintenance(const Maintenance & maintenance_) { maintenance = &maintenance_; }
+
+    /// Removes up to `max_batch` invalidated entries and returns the number removed. Each entry is removed under the
+    /// write lock of its queue. A wrapper removes from all its inner priorities.
+    virtual size_t removeInvalidatedEntries(size_t max_batch) = 0;
+
     const QueueType queue_type;
     std::atomic<size_t> max_size = 0;
     std::atomic<size_t> max_elements = 0;
@@ -493,9 +547,12 @@ protected:
 
     OnEvictCallback on_evict_callback;
 
-    /// Fire `invalidate_notifier` once a queue accumulates this many pending invalidated entries.
-    std::atomic<size_t> invalidated_threshold = 0;
-    std::function<void()> invalidate_notifier;
+    /// Null in a priority without a cache, as in a query priority or in a test.
+    const Maintenance * maintenance = nullptr;
+
+private:
+    /// Set only in the top-level priority of a cache.
+    std::unique_ptr<Maintenance> maintenance_holder;
 };
 
 using IFileCachePriorityPtr = std::unique_ptr<IFileCachePriority>;

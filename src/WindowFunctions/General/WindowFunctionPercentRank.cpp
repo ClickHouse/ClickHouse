@@ -1,9 +1,8 @@
-#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <WindowFunctions/Common/WindowBounds.h>
 #include <WindowFunctions/IGeneralWindowFunction.h>
-#include <WindowFunctions/WindowFunction.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Common/assert_cast.h>
 
 namespace DB
@@ -16,7 +15,7 @@ class WindowFunctionPercentRank final : public IGeneralWindowFunction
 {
 public:
     WindowFunctionPercentRank(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
-        : IGeneralWindowFunction(name_, argument_types_, parameters_, std::make_shared<DataTypeFloat64>())
+        : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
     {
     }
 
@@ -40,13 +39,13 @@ public:
 
 }
 
-void registerWindowFunctionPercentRank(AggregateFunctionFactory & factory, const AggregateFunctionProperties & properties);
-void registerWindowFunctionPercentRank(AggregateFunctionFactory & factory, const AggregateFunctionProperties & properties)
+void registerWindowFunctionPercentRank(WindowFunctionFactory & factory);
+void registerWindowFunctionPercentRank(WindowFunctionFactory & factory)
 {
     factory.registerFunction("percentRank", {[](const std::string & name,
             const DataTypes & argument_types, const Array & parameters, const Settings *)
         {
-            return std::make_shared<WindowFunction>(std::make_shared<WindowFunctionPercentRank>(name, argument_types, parameters));
+            return std::make_shared<WindowFunctionPercentRank>(name, argument_types, parameters);
         }, {.description = R"DOCS_MD(
 returns the relative rank (i.e. percentile) of rows within a window partition.
 
@@ -107,9 +106,9 @@ FROM salaries;
    └─────────────────┴────────┴────────────────────┘
 
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::AggregateFunction}, properties});
+)DOCS_MD", .category = FunctionDocumentation::Category::WindowFunction}});
 
-    factory.registerAlias("percent_rank", "percentRank", AggregateFunctionFactory::Case::Insensitive);
+    factory.registerAlias("percent_rank", "percentRank", WindowFunctionFactory::Case::Insensitive);
 }
 
 }

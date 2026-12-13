@@ -1548,7 +1548,7 @@ LIMIT 10
 
 ## formatDateTimeInJodaSyntax {#formatDateTimeInJodaSyntax}
 
-Introduced in: v20.1.0
+Introduced in: v23.1.0
 
 Similar to `formatDateTime`, except that it formats datetime in Joda style instead of MySQL style. Refer to [Joda Time documentation](https://joda-time.sourceforge.net/apidocs/org/joda/time/format/DateTimeFormat.html).
 
@@ -5913,6 +5913,79 @@ SELECT TODAY, CURDATE,CURRENT_DATE
 ┌──────TODAY─┬────CURDATE─┬─CURRENT_DATE─┐
 │ 2026-08-02 │ 2026-08-02 │   2026-08-02 │
 └────────────┴────────────┴──────────────┘
+```
+
+## workdaysBetween {#workdaysBetween}
+
+Introduced in: v26.12.0
+
+Returns the number of workdays between `start_date` and `end_date`.
+`start_date` is counted and `end_date` is not, the same as in `dateDiff('day', start_date, end_date)`.
+To count both, pass `end_date + INTERVAL 1 DAY`.
+
+A day is a workday if it is not a weekend day and is not listed in `holidays`.
+By default, the weekend is Saturday and Sunday.
+
+If `start_date` is after `end_date`, the result is negative.
+For `DateTime` and `DateTime64` arguments only the date in the time zone of the argument is used.
+    
+
+**Syntax**
+
+```sql
+workdaysBetween(start_date, end_date[, holidays[, weekend]])
+```
+
+**Arguments**
+
+- `start_date` — The first day of the range. [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
+- `end_date` — The day after the last day of the range. [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
+- `holidays` — Optional. Dates which are not workdays. Must be a constant. Dates can be in any order, can repeat and can fall on weekends. [`Array(Date)`](/reference/data-types/array) or [`Array(Date32)`](/reference/data-types/array)
+- `weekend` — Optional. Days of the week which are not workdays, numbered from 1 (Monday) to 7 (Sunday) as in `toDayOfWeek`. Must be a constant. Default: `[6, 7]`. [`Array(UInt8)`](/reference/data-types/array)
+
+**Returned value**
+
+Returns the number of workdays from `start_date` up to but not including `end_date`. [`Int64`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Monday to Friday**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04')) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
+**With holidays**
+
+```sql title=Query
+SELECT workdaysBetween(
+    toDate('2026-12-21'),
+    toDate('2027-01-04'),
+    [toDate('2026-12-24'), toDate('2026-12-25'), toDate('2026-12-26'), toDate('2027-01-01')]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│   7 │
+└─────┘
+```
+
+**With a Friday and Saturday weekend**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), [], [5, 6]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
 ```
 
 ## yesterday {#yesterday}

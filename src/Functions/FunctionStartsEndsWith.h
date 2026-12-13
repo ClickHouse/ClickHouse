@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/ColumnString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionHelpers.h>
@@ -104,6 +105,17 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
+    /// Comparing strings cannot throw, while the `Array` form converts both arguments to a common type, which can.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (arguments.size() == 2 && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0].type))
+            && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[1].type)))
+            return false;
+        return {};
+    }
+
     [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 2;
@@ -128,7 +140,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

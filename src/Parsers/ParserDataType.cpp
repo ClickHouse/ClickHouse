@@ -15,6 +15,8 @@
 #include <Common/StringUtils.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -34,10 +36,10 @@ bool isEnumType(const String & type_name_upper)
 /// group as a display width and breaking the parse round-trip.
 bool isIntegerTypeName(const String & type_name_upper)
 {
-    static const std::unordered_set<std::string_view> integer_type_names
+    static const UnorderedSetWithMemoryTracking<std::string_view> integer_type_names
     {
-        "INT8", "INT16", "INT32", "INT64", "INT128", "INT256",
-        "UINT8", "UINT16", "UINT32", "UINT64", "UINT128", "UINT256",
+        "INT8", "INT16", "INT32", "INT64", "INT128", "INT256", "INT512",
+        "UINT8", "UINT16", "UINT32", "UINT64", "UINT128", "UINT256", "UINT512",
         "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "INT1",
     };
     return integer_type_names.contains(type_name_upper);
@@ -49,7 +51,7 @@ bool isIntegerTypeName(const String & type_name_upper)
 /// Returns false to fall back to generic parser for auto-assigned values or special literals.
 bool parseEnumValues(
     IParser::Pos & pos,
-    std::vector<std::pair<String, Int64>> & values,
+    ASTEnumDataType::Values & values,
     Expected & expected)
 {
     bool first_element = true;

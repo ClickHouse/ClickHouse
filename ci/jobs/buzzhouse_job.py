@@ -119,6 +119,9 @@ def generate_buzz_config(
             "remotedatabase",
             "overlay",
             "timeseries",
+            "filelog",
+            "nats",
+            "rabbitmq",
         ]
         random.shuffle(disabled_engines)
         disabled_engines_str = ",".join(
@@ -246,8 +249,8 @@ def generate_buzz_config(
         "enable_sync_settings": random.randint(1, 4) == 1,
         "enable_backups": random.randint(1, 4) == 1,
         "enable_renames": random.randint(1, 4) == 1,
-        # Some fail points abort or hang the server by design
-        "enable_failpoints": False,
+        # BuzzHouse arms only an allowlist of fail points that throw (`FuzzConfig::loadServerConfigurations`)
+        "enable_failpoints": random.randint(1, 3) == 1,
         "allow_hardcoded_inserts": allow_hardcoded_inserts,
         "client_file_path": "/var/lib/clickhouse/user_files",
         "server_file_path": "/var/lib/clickhouse/user_files",
@@ -283,7 +286,6 @@ def generate_buzz_config(
             "add_minmax_index_for_temporal_columns",
             "allow_coalescing_columns_in_partition_or_order_key",
             "allow_commit_order_projection",
-            "allow_experimental_text_index_phrase_search",
             "allow_nullable_key",
             "allow_suspicious_indices",
             "allow_tuple_element_aggregation",
@@ -291,6 +293,7 @@ def generate_buzz_config(
             "dynamic_serialization_version",
             "enable_block_number_column",
             "enable_block_offset_column",
+            "enable_text_index_phrase_search",
             "index_granularity",
             "index_granularity_bytes",
             "map_buckets_strategy",

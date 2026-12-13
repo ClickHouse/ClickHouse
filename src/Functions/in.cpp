@@ -9,6 +9,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnSet.h>
 #include <Interpreters/Set.h>
+#include <IO/WriteHelpers.h>
 
 
 namespace DB
@@ -97,6 +98,8 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return null_is_skipped; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
 
     /// An empty set makes the result independent of the left operand, so the result is constant
     /// even when that operand is not. Reporting it here keeps DAG nodes in agreement with
