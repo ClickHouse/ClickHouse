@@ -39,11 +39,12 @@ macro(set_rust_target)
         message(FATAL_ERROR "Rust target ${Rust_CARGO_TARGET} does not match the glibc C toolchain target ${CMAKE_C_COMPILER_TARGET}")
     endif()
 
-    # FindRust.cmake
-    set(RUST_MODULE_PATH "${ClickHouse_SOURCE_DIR}/contrib/corrosion/cmake")
-    if (NOT "${RUST_MODULE_PATH}" IN_LIST "${CMAKE_MODULE_PATH}")
-        list (APPEND CMAKE_MODULE_PATH "${RUST_MODULE_PATH}")
-    endif()
+    # FindRust.cmake: our wrapper first, it includes the one of Corrosion
+    foreach (RUST_MODULE_PATH "${ClickHouse_SOURCE_DIR}/contrib/corrosion-cmake/cmake" "${ClickHouse_SOURCE_DIR}/contrib/corrosion/cmake")
+        if (NOT RUST_MODULE_PATH IN_LIST CMAKE_MODULE_PATH)
+            list (APPEND CMAKE_MODULE_PATH "${RUST_MODULE_PATH}")
+        endif()
+    endforeach()
 endmacro()
 
 # Keep in sync with toolchain in docker images

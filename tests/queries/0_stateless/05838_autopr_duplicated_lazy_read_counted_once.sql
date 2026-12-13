@@ -43,7 +43,7 @@ duplicated AS
     SELECT q.log_comment AS name, toUInt64(extract(t.message, 'duplicated bytes=(\\d+)')) AS bytes
     FROM system.text_log AS t
     INNER JOIN system.query_log AS q ON t.query_id = q.query_id
-    WHERE q.event_date >= yesterday() AND q.event_time >= now() - INTERVAL 15 MINUTE AND q.current_database = currentDatabase()
+    WHERE q.event_date >= yesterday() AND q.event_time >= now() - INTERVAL 10 MINUTE AND q.current_database = currentDatabase()
         AND q.log_comment IN ('05838_lazy', '05838_not_lazy') AND q.type = 'QueryFinish'
         AND t.event_date >= yesterday() AND t.message LIKE 'Collected statistics:%'
 )

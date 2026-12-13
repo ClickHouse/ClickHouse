@@ -4,6 +4,7 @@
 
 #include <Access/KerberosInit.h>
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
+#include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/Clients/Partitioner.h>
 #include <Storages/Kafka/KafkaOAuthBearerOIDC.h>
 #include <Storages/Kafka/KafkaSettings.h>
@@ -939,11 +940,12 @@ void loadLegacyTopicConfig(
     KafkaProperties & properties,
     const Poco::Util::AbstractConfiguration & config,
     const String & collection_name,
-    const String & config_prefix)
+    const String & config_prefix,
+    const ContextPtr & context)
 {
     if (!collection_name.empty())
     {
-        const auto collection = NamedCollectionFactory::instance().get(collection_name);
+        const auto collection = NamedCollectionFactory::instance().get(collection_name, context);
         /// For a topic called `topic`, the legacy section is also called `kafka_topic`.
         /// If it has a `name`, the topic selector must be matched by `loadFromConfig`.
         if (config_prefix == "kafka.kafka_topic" && collection->has(config_prefix + ".name"))
@@ -976,7 +978,7 @@ void loadFromConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadC
 {
     if (!params.collection_name.empty())
     {
-        const auto collection = NamedCollectionFactory::instance().get(params.collection_name);
+        const auto collection = NamedCollectionFactory::instance().get(params.collection_name, params.context);
         loadNamedCollectionConfig(properties, *collection, config_prefix);
         for (const auto & key : collection->getKeys(0, config_prefix))
         {
@@ -1044,19 +1046,23 @@ void loadFromConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadC
 }
 
 void loadLegacyConfigSyntax(
-    KafkaProperties & properties, const Poco::Util::AbstractConfiguration & config, const String & collection_name, const Names & topics)
+    KafkaProperties & properties,
+    const Poco::Util::AbstractConfiguration & config,
+    const String & collection_name,
+    const Names & topics,
+    const ContextPtr & context)
 {
     for (const auto & topic : topics)
     {
         const String kafka_topic_path = KafkaConfigLoader::CONFIG_KAFKA_TAG + "." + KafkaConfigLoader::CONFIG_KAFKA_TAG + "_" + topic;
-        loadLegacyTopicConfig(properties, config, collection_name, kafka_topic_path);
+        loadLegacyTopicConfig(properties, config, collection_name, kafka_topic_path, context);
     }
 }
 
 void loadConsumerConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadConfigParams & params)
 {
     const String consumer_path = KafkaConfigLoader::CONFIG_KAFKA_TAG + "." + KafkaConfigLoader::CONFIG_KAFKA_CONSUMER_TAG;
-    loadLegacyConfigSyntax(properties, params.config, params.collection_name, params.topics);
+    loadLegacyConfigSyntax(properties, params.config, params.collection_name, params.topics, params.context);
     // A new syntax has higher priority
     loadFromConfig(properties, params, consumer_path);
 }
@@ -1064,7 +1070,7 @@ void loadConsumerConfig(KafkaProperties & properties, const KafkaConfigLoader::L
 void loadProducerConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadConfigParams & params)
 {
     const String producer_path = KafkaConfigLoader::CONFIG_KAFKA_TAG + "." + KafkaConfigLoader::CONFIG_KAFKA_PRODUCER_TAG;
-    loadLegacyConfigSyntax(properties, params.config, params.collection_name, params.topics);
+    loadLegacyConfigSyntax(properties, params.config, params.collection_name, params.topics, params.context);
     // A new syntax has higher priority
     loadFromConfig(properties, params, producer_path);
 }
@@ -1539,6 +1545,23 @@ void fillClientConfig(
     /// It does not wait for `metadata.recovery.rebootstrap.trigger.ms` without the metadata.
     client.rebootstrap = properties.getString("metadata.recovery.strategy", "rebootstrap") != "none";
     client.excluded_topics = parseExcludedTopics(properties.getString("topic.blacklist"));
+    /// The list of brokers is checked against `remote_url_allow_hosts` when the table is created, but the client
+    /// also connects to the brokers that the cluster names in its metadata, so every address is checked again
+    /// before its connection. The error is one of the configuration for the client: a refused broker of
+    /// the metadata is skipped for the metadata itself, as one that does not answer is, and a refused leader
+    /// or coordinator fails the operation instead of being retried.
+    client.connection_validator = [](const String & host, UInt16 port)
+    {
+        try
+        {
+            StorageKafkaUtils::checkBrokerAddress(Context::getGlobalContextInstance()->getRemoteHostFilter(), host, port);
+        }
+        catch (const Exception & e)
+        {
+            throw Kafka::Exception(
+                Kafka::ErrorKind::Config, "The connection to the Kafka broker at {}:{} is refused: {}", host, port, e.message());
+        }
+    };
     /// A consumer makes room in it for its fetches, see `getConsumerConfiguration`.
     client.receive_message_max_bytes
         = static_cast<Int32>(properties.getInt("receive.message.max.bytes", client.receive_message_max_bytes));

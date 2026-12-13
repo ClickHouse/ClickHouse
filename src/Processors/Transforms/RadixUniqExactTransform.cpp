@@ -1979,7 +1979,7 @@ RadixUniqExactStatePtr createRadixUniqExactState(
     const StatsCollectingParams & stats_collecting_params,
     const RadixUniqExactSpillParams & spill_params)
 {
-    const auto type = removeNullable(removeLowCardinality(argument_type.shared_from_this()));
+    const auto type = removeNullable(removeLowCardinality(argument_type.getPtr()));
     const bool pack_tuples = packedTupleSize(*type).has_value();
     switch (keySize(*type))
     {
