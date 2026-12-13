@@ -107,7 +107,9 @@
     <query>SELECT sum({predicate}(p, q)) FROM postgis_gon100</query>
     <query>SELECT sum(length(relateCartesian(p, q))) FROM postgis_gon100</query>
     <query>SELECT sum(distanceCartesian(p, q)) FROM postgis_gon100</query>
-    <query>SELECT sum(hausdorffDistanceCartesian(p, q)) FROM (SELECT p, q FROM postgis_gon100 LIMIT 5000)</query>
+    <!-- Read in one thread: with many threads `LIMIT` stops the reading at a different point in every run, and the
+         short query kept getting slower with each run. -->
+    <query>SELECT sum(hausdorffDistanceCartesian(p, q)) FROM (SELECT p, q FROM postgis_gon100 LIMIT 5000) SETTINGS max_threads = 1</query>
     <query>SELECT sum(nPoints({operation}(p, q))) FROM postgis_gon100</query>
     <query>SELECT sum(nPoints({construction}(p))) FROM postgis_gon100</query>
     <query>SELECT sum(nPoints(bufferCartesian(p, 1))) FROM postgis_gon100</query>
