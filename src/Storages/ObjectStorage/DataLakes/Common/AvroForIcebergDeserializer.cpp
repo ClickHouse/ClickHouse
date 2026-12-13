@@ -51,13 +51,13 @@ DataTypePtr makeNothingNullable(const DataTypePtr & type)
         for (const auto & element : tuple->getElements())
             elements.push_back(makeNothingNullable(element));
         if (tuple->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(makeNothingNullable(array->getNestedType()));
+        return make_intrusive<DataTypeArray>(makeNothingNullable(array->getNestedType()));
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return std::make_shared<DataTypeMap>(map->getKeyType(), makeNothingNullable(map->getValueType()));
+        return make_intrusive<DataTypeMap>(map->getKeyType(), makeNothingNullable(map->getValueType()));
     return type;
 }
 
@@ -91,7 +91,7 @@ try
     metadata = manifest_file_reader->metadata();
     bytes_read = buffer->count();
     parsed_column = std::move(columns[0]);
-    parsed_column_data_type = std::dynamic_pointer_cast<const DataTypeTuple>(data_type);
+    parsed_column_data_type = boost::dynamic_pointer_cast<const DataTypeTuple>(data_type);
     parsed_manifest_file_entries.resize(parsed_column->size());
 }
 catch (const std::exception & e)

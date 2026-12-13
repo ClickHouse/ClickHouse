@@ -30,7 +30,7 @@ ColumnWithTypeAndName numbers(const String & name, const std::vector<UInt64> & v
     auto column = ColumnUInt64::create();
     for (const auto value : values)
         column->insertValue(value);
-    return {std::move(column), std::make_shared<DataTypeUInt64>(), name};
+    return {std::move(column), DB::make_intrusive<DataTypeUInt64>(), name};
 }
 
 ColumnWithTypeAndName strings(const String & name, const std::vector<String> & values)
@@ -38,7 +38,7 @@ ColumnWithTypeAndName strings(const String & name, const std::vector<String> & v
     auto column = ColumnString::create();
     for (const auto & value : values)
         column->insertData(value.data(), value.size());
-    return {std::move(column), std::make_shared<DataTypeString>(), name};
+    return {std::move(column), DB::make_intrusive<DataTypeString>(), name};
 }
 
 ColumnWithTypeAndName arrivals(size_t rows)
@@ -72,7 +72,7 @@ Block blockWithSharedIndexes(const std::vector<UInt64> & indexes)
     left.column = ColumnReplicated::create(left.column, indexes_column);
     right.column = ColumnReplicated::create(right.column, indexes_column);
     ColumnWithTypeAndName key{
-        ColumnConst::create(ColumnUInt64::create(1, 7), indexes.size()), std::make_shared<DataTypeUInt64>(), "k"};
+        ColumnConst::create(ColumnUInt64::create(1, 7), indexes.size()), DB::make_intrusive<DataTypeUInt64>(), "k"};
     return {std::move(key), std::move(left), std::move(right), arrivals(indexes.size())};
 }
 
@@ -201,7 +201,7 @@ TEST(SortBlockAndLimitGroupRows, DescendingDirection)
 TEST(SortBlockAndLimitGroupRows, NullsAreOneKey)
 {
     /// `NULL` values sort last (`nulls_direction` = 1) and form one key, which keeps its first rows.
-    auto nullable_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    auto nullable_type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeUInt64>());
     for (const auto & [group_limit, arrival] : std::vector<std::pair<size_t, std::vector<UInt64>>>{{1, {1, 0}}, {2, {1, 3, 0, 2}}})
     {
         SCOPED_TRACE(group_limit);
