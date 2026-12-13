@@ -64,7 +64,13 @@ start_client $empty_config
 send -- "?"
 expect -ex ":?"
 expect "login"
-send -- "lo"
+# A key acts only on the hints of the text as it was drawn, so every letter is awaited in the hint
+# that is drawn after it: Tab that arrives before the line with `lo` is drawn does not accept the
+# hint. Waiting for `gin` after both letters is not enough: it is also the end of `ogin`, the hint
+# that is drawn after `l`.
+send -- "l"
+expect "ogin"
+send -- "o"
 expect "gin"
 send -- "\t"
 # The accepted command is awaited in its echo before it is submitted, so that the `\r` arrives in
