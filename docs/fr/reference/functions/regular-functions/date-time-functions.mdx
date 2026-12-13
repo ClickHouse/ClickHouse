@@ -5803,6 +5803,78 @@ SELECT TODAY, CURDATE,CURRENT_DATE
 └────────────┴────────────┴──────────────┘
 ```
 
+## workdaysBetween {#workdaysBetween}
+
+Introduit dans : v26.12.0
+
+Renvoie le nombre de jours ouvrés entre `start_date` et `end_date`.
+`start_date` est comptabilisé, mais pas `end_date`, comme avec `dateDiff('day', start_date, end_date)`.
+Pour comptabiliser les deux, passez `end_date + INTERVAL 1 DAY`.
+
+Un jour est ouvré s&#39;il ne tombe pas un week-end et ne figure pas dans `holidays`.
+Par défaut, le week-end correspond au samedi et au dimanche.
+
+Si `start_date` est postérieure à `end_date`, le résultat est négatif.
+Pour les arguments `DateTime` et `DateTime64`, seule la date dans le time zone de l&#39;argument est prise en compte.
+
+**Syntaxe**
+
+```sql
+workdaysBetween(start_date, end_date[, holidays[, weekend]])
+```
+
+**Arguments**
+
+* `start_date` — Premier jour de la plage. [`Date`](/fr/reference/data-types/date) ou [`Date32`](/fr/reference/data-types/date32) ou [`DateTime`](/fr/reference/data-types/datetime) ou [`DateTime64`](/fr/reference/data-types/datetime64)
+* `end_date` — Jour suivant le dernier jour de la plage. [`Date`](/fr/reference/data-types/date) ou [`Date32`](/fr/reference/data-types/date32) ou [`DateTime`](/fr/reference/data-types/datetime) ou [`DateTime64`](/fr/reference/data-types/datetime64)
+* `holidays` — Facultatif. Dates qui ne sont pas des jours ouvrés. Doit être une constante. Les dates peuvent être dans n’importe quel ordre, comporter des doublons et tomber un week-end. [`Array(Date)`](/fr/reference/data-types/array) ou [`Array(Date32)`](/fr/reference/data-types/array)
+* `weekend` — Facultatif. Jours de la semaine qui ne sont pas des jours ouvrés, numérotés de 1 (lundi) à 7 (dimanche) comme dans `toDayOfWeek`. Doit être une constante. Valeur par défaut : `[6, 7]`. [`Array(UInt8)`](/fr/reference/data-types/array)
+
+**Valeur renvoyée**
+
+Renvoie le nombre de jours ouvrés compris entre `start_date` (inclus) et `end_date` (exclu). [`Int64`](/fr/reference/data-types/int-uint)
+
+**Exemples**
+
+**Du lundi au vendredi**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04')) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
+**Avec des jours fériés**
+
+```sql title=Query
+SELECT workdaysBetween(
+    toDate('2026-12-21'),
+    toDate('2027-01-04'),
+    [toDate('2026-12-24'), toDate('2026-12-25'), toDate('2026-12-26'), toDate('2027-01-01')]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│   7 │
+└─────┘
+```
+
+**Avec un week-end le vendredi et le samedi**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), [], [5, 6]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
 ## yesterday {#yesterday}
 
 Introduit dans : v1.1.0

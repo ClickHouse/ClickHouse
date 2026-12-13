@@ -5,6 +5,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <base/AlignedUnion.h>
 
@@ -118,7 +119,13 @@ struct SingleValueDataFixed
             writeBinaryLittleEndian(value, out);
     }
 
-    void read(ReadBuffer & buf, const ISerialization &, const DataTypePtr &, Arena *);
+    void read(ReadBuffer & buf, const ISerialization &, const DataTypePtr &, Arena *)
+    {
+        readBinary(has_value, buf);
+        if (has())
+            readBinaryLittleEndian(value, buf);
+    }
+
     [[nodiscard]] bool isEqualTo(const IColumn & column, size_t index) const;
     [[nodiscard]] bool isEqualTo(const Self & to) const;
 
@@ -329,6 +336,11 @@ public:
     static constexpr bool is_compilable = false;
 
     [[nodiscard]] bool has() const override { return size != 0; }
+    /// The value when its bytes are in an arena allocation apart from the state, and empty otherwise.
+    [[nodiscard]] std::string_view getValueOutsideState() const
+    {
+        return has() && !isSmall() ? std::string_view{large_data, size - 1} : std::string_view{};
+    }
     void insertResultInto(IColumn & to, const DataTypePtr & type) const override;
     void write(WriteBuffer & buf, const ISerialization & /*serialization*/) const override;
     void read(ReadBuffer & buf, const ISerialization & /*serialization*/, const DataTypePtr & /*type*/, Arena * arena) override;

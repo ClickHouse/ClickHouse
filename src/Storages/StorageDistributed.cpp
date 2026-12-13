@@ -552,7 +552,7 @@ VirtualColumnsDescription StorageDistributed::createVirtuals()
     /// tables info. But Distributed is general-purpose engine.
     auto desc = MergeTreeData::createVirtuals(nullptr);
 
-    desc.addEphemeral("_shard_num", std::make_shared<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_shard_num", make_intrusive<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
 
     return desc;
 }
@@ -2612,7 +2612,7 @@ SecretArgumentsSpec remoteSecretArguments()
     /// remote(named_collection, ..., password = 'password', ...), and a `password` written before the
     /// positionals. An identifier is also a cluster name when no such collection exists, and that form
     /// keeps the password in a positional slot, so the walk in `custom` has to run for it too.
-    return {.secret_keys = {"password"}, .custom = findRemoteFunctionSecretArguments};
+    return {.secret_keys = {"password"}, .custom = findRemoteFunctionSecretArguments, .destination_keys = {"host", "port"}};
 }
 
 void registerStorageDistributed(StorageFactory & factory);
@@ -3175,6 +3175,7 @@ void registerStorageRemote(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .supports_quantized_codec = true,
     };
