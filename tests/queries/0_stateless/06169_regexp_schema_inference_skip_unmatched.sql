@@ -8,9 +8,13 @@ INSERT INTO FUNCTION file(currentDatabase() || '_regexp_ctrl.txt', RawBLOB) SELE
 INSERT INTO FUNCTION file(currentDatabase() || '_regexp_own.txt', RawBLOB) SELECT repeat('A', 4094) || '42\n' || repeat('XX', 524289) || '\n';
 INSERT INTO FUNCTION file(currentDatabase() || '_regexp_sub.txt', RawBLOB) SELECT '42\n' || repeat('XX', 524289) || '\n';
 INSERT INTO FUNCTION file(currentDatabase() || '_regexp_none.txt', RawBLOB) SELECT 'X\nY\n';
+INSERT INTO FUNCTION file(currentDatabase() || '_regexp_mid.txt', RawBLOB) SELECT '42\nX\n1.5\n';
 
 DESCRIBE file(currentDatabase() || '_regexp_ctrl.txt', Regexp);
 DESCRIBE file(currentDatabase() || '_regexp_own.txt', Regexp);
 DESCRIBE file(currentDatabase() || '_regexp_sub.txt', Regexp);
 DESCRIBE file(currentDatabase() || '_regexp_none.txt', Regexp);
-DESCRIBE file(currentDatabase() || '_regexp_own.txt', Regexp) SETTINGS format_regexp_skip_unmatched = 0; -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
+-- A matching line after an unmatched one is still used, and an unmatched line counts toward the row limit.
+DESCRIBE file(currentDatabase() || '_regexp_mid.txt', Regexp) SETTINGS format_regexp = 'A*([0-9.]+)';
+DESCRIBE file(currentDatabase() || '_regexp_mid.txt', Regexp) SETTINGS format_regexp = 'A*([0-9.]+)', input_format_max_rows_to_read_for_schema_inference = 2;
+DESCRIBE file(currentDatabase() || '_regexp_mid.txt', Regexp) SETTINGS format_regexp_skip_unmatched = 0; -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
