@@ -389,6 +389,11 @@ void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPt
     /// Optionally initialize the index filter for the current read task. If the build context exists and contains
     /// relevant read ranges for the current part, retrieve or construct index filter for all involved skip indexes.
     /// This filter will later be used to filter granules during the first reading step.
+    /// A task of the same part inherits the readers of the previous task (`releaseReaders`), the index reader with the
+    /// result of that task among them. Evaluated per task, that result covers only the marks of the previous task, and
+    /// once the query is cancelled the evaluation returns no result to replace it, so it must not stay.
+    readers.prepared_index.reset();
+
     MergeTreeIndexReadResultPtr index_read_result;
     if (index_build_context)
     {

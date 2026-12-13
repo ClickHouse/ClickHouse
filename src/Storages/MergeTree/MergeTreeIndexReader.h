@@ -47,7 +47,7 @@ public:
     void prefetchBeginOfRange(size_t from_mark, Priority priority);
     const StreamMap & getStreams() { return streams; }
     /// The granule the last read of a kept reader deserialized into, reused by the next task of the part instead of creating
-    /// one per task. Its content is not meaningful between calls.
+    /// one per task. Every read deserializes into it before it is used, as the marks of one call already did.
     MergeTreeIndexGranulePtr & getReusableGranule() { return reusable_granule; }
 
 private:

@@ -101,7 +101,7 @@ struct MergeTreeIndexBuildContext
     /// analyzed on the initiator.
     bool needs_analyzed_ranges = false;
 
-    /// Set on a read by parallel replicas without order: a task evaluates the skip indexes over its own ranges instead
+    /// Set on a read by parallel replicas: a task evaluates the skip indexes over its own ranges instead
     /// of waiting for one thread to evaluate them over the whole part. The coordinator hands all threads of a replica
     /// pieces of the same part, so a build per part would run the evaluation of the parts one after another. Not with a
     /// projection index: the projection part is sorted by its own key, so every task would read it whole. Only a task of
@@ -122,6 +122,8 @@ struct MergeTreeIndexBuildContext
         MarkRanges taken;
         std::shared_ptr<const SkipIndexReadInput> rest;
     };
+    /// By `part_index_in_query`: one entry per part of `read_ranges`, made before the read starts, so that the tasks look
+    /// up their part without locking the map.
     UnorderedMapWithMemoryTracking<size_t, std::unique_ptr<PartEvaluatedPerTask>> parts_evaluated_per_task;
 
     /// Parts whose `read_ranges` were replaced by `addAnalyzedReadRanges`.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <span>
 #include <Common/DevectorWithMemoryTracking.h>
 #include <Processors/Chunk.h>
 #include <fmt/format.h>
@@ -58,6 +59,9 @@ using MarkRangesPtr = std::shared_ptr<const MarkRanges>;
 size_t getLastMark(const MarkRanges & ranges);
 
 std::string toString(const MarkRanges & ranges);
+
+/// `from` minus `what`, both sorted by `begin` and disjoint.
+MarkRanges subtractMarkRanges(const MarkRanges & from, std::span<const MarkRange> what);
 
 void assertSortedAndNonIntersecting(const MarkRanges & ranges);
 
