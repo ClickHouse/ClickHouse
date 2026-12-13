@@ -900,7 +900,7 @@ bool VectorQueryPlanCache::Reader::isDataVersionValid(const Settings & settings,
 }
 
 VectorQueryPlanCache::VectorQueryPlanCache(size_t max_size_in_bytes, size_t max_entries, size_t max_entry_size_in_bytes_, size_t max_entry_size_in_rows_)
-    : cache(std::make_unique<Cache>(std::make_unique<TTLCachePolicy<Key, Entry, KeyHasher, EntryWeight, IsStale>>(
+    : cache(std::make_unique<Cache>(std::make_unique<TTLCachePolicy<Key, Entry, KeyHasher, EntryWeight, IsStale, IsAccessible>>(
         CurrentMetrics::VectorQueryPlanCacheBytes,
         CurrentMetrics::VectorQueryPlanCacheEntries,
         std::make_unique<PerUserTTLCachePolicyUserQuota>())))

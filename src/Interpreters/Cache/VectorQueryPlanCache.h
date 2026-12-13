@@ -8,6 +8,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Core/Block.h>
 #include <Core/Types.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Storages/MergeTree/DataVersion.h>
 #include <base/UUID.h>
 
@@ -25,7 +26,6 @@ namespace DB
 class IAST;
 class IDataType;
 using ASTPtr = boost::intrusive_ptr<IAST>;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 struct Settings;
 
 /// VectorQueryPlanCache stores reusable artifacts for one normalized SELECT shape:
@@ -217,6 +217,13 @@ private:
     struct IsStale
     {
         bool operator()(const Key & key) const;
+    };
+
+    /// Access is checked by the Reader (owner and roles) after the lookup, so the cache policy
+    /// itself does not reject entries.
+    struct IsAccessible
+    {
+        bool operator()(const Key & /*key*/, const Key & /*entry_key*/) const { return true; }
     };
 
     using Cache = CacheBase<Key, Entry, KeyHasher, EntryWeight>;

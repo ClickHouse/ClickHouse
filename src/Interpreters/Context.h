@@ -448,7 +448,6 @@ protected:
     /// fan-out and remain visible to `currentHandler()` / `currentRequestURL()` on remote shards.
     bool can_use_query_result_cache = false;
     bool can_use_vector_query_plan_cache = false;
-    std::unique_ptr<Settings> settings{};  /// Setting for query execution.
     DeepCopyPtr<std::unique_ptr<Settings>> settings;  /// Setting for query execution.
 
     using ProgressCallback = std::function<void(const Progress & progress)>;

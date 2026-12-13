@@ -34,6 +34,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Common/MakeIntrusive.h>
 #include <Common/SipHash.h>
 #include <Interpreters/castColumn.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -375,8 +376,8 @@ ColumnPtr reinterpretBytesToArrayColumn(std::string_view raw_bytes, const DataTy
 
     ColumnsWithTypeAndName arguments
     {
-        {ColumnConst::create(std::move(bytes_column), 1), std::make_shared<DataTypeString>(), {}},
-        {DataTypeString().createColumnConst(1, target_type->getName()), std::make_shared<DataTypeString>(), {}}
+        {ColumnConst::create(std::move(bytes_column), 1), make_intrusive<DataTypeString>(), {}},
+        {DataTypeString().createColumnConst(1, target_type->getName()), make_intrusive<DataTypeString>(), {}}
     };
 
     auto resolver = FunctionFactory::instance().get("reinterpret", nullptr);
@@ -2580,7 +2581,7 @@ std::vector<VectorQueryPlanCache::PlanConstantBinding> VectorQueryParameters::Co
                 candidate.binding.value_text = applyVisitor(FieldVisitorToString(), Field(reference_vector_values));
                 candidate.binding.field_type = static_cast<Int32>(Field::Types::Array);
                 candidate.binding.target_type
-                    = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+                    = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
                 candidate.value = Field(reference_vector_values);
                 candidate.step_type = 4;
                 candidate.function_names = {Poco::toLower(vector_search_parameters->distance_function)};
