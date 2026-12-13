@@ -993,8 +993,10 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
     index_build_context->evaluate_skip_indexes_per_task = true;
     /// A granule of an index of `GRANULARITY 1` is one mark, read by one task whatever its size. A coarser granule spans
     /// marks of several tasks, each of which reads it, so a task evaluates the indexes itself only if it reads many such
-    /// granules. Whether it does is decided per task, when it starts (see `PartEvaluatedPerTask`): the size of the tasks
-    /// is not known here (under parallel replicas the coordinator chooses it).
+    /// granules: at least 8 of the coarsest index. Only the two granules at the edges of a task can be shared with other
+    /// tasks, so it evaluates at most 2 / 8 = 25% more than its own marks need. Whether a task is that large is decided
+    /// per task, when it starts (see `PartEvaluatedPerTask`): the size of the tasks is not known here (under parallel
+    /// replicas the coordinator chooses it).
     index_build_context->min_marks_to_evaluate_skip_indexes_per_task = max_granularity == 1 ? 0 : 8 * max_granularity;
     if (index_build_context->min_marks_to_evaluate_skip_indexes_per_task)
         for (const auto & [part_index, _] : index_build_context->read_ranges)

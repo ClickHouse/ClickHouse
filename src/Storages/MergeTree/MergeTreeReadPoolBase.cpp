@@ -45,27 +45,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// `from` minus `what`, both sorted by `begin` and disjoint.
-MarkRanges subtractMarkRanges(const MarkRanges & from, std::span<const MarkRange> what)
-{
-    MarkRanges result;
-    size_t first = 0;
-    for (auto range : from)
-    {
-        while (first < what.size() && what[first].end <= range.begin)
-            ++first;
-        for (size_t i = first; i < what.size() && what[i].begin < range.end && range.begin < range.end; ++i)
-        {
-            if (what[i].begin > range.begin)
-                result.emplace_back(range.begin, what[i].begin);
-            range.begin = std::max(range.begin, what[i].end);
-        }
-        if (range.begin < range.end)
-            result.push_back(range);
-    }
-    return result;
-}
-
 bool beginsBefore(const MarkRange & lhs, const MarkRange & rhs)
 {
     return lhs.begin < rhs.begin;

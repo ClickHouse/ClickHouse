@@ -121,6 +121,8 @@ struct MergeTreeIndexBuildContext
         MarkRanges taken;
         std::shared_ptr<const SkipIndexReadInput> rest;
     };
+    /// By `part_index_in_query`: one entry per part of `read_ranges`, made before the read starts, so that the tasks look
+    /// up their part without locking the map.
     UnorderedMapWithMemoryTracking<size_t, std::unique_ptr<PartEvaluatedPerTask>> parts_evaluated_per_task;
 
     /// Parts whose `read_ranges` were replaced by `addAnalyzedReadRanges`.
