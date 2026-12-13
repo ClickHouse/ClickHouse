@@ -1,4 +1,5 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel-replicas, no-random-detach
+-- no-random-detach: the ATTACH of the table fails under the injected allocation failures, and the table is gone
 
 -- An INSERT into a table with a phrase search text index fails with MEMORY_LIMIT_EXCEEDED, and the server survives,
 -- when allocations fail while the index is being built.
