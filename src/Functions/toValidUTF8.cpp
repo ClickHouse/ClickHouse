@@ -70,8 +70,8 @@ When multiple consecutive invalid characters are found, they are collapsed into 
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",
-        R"(SELECT toValidUTF8('\\x61\\xF0\\x80\\x80\\x80b'))",
-        R"(\\x61\\xF0\\x80\\x80\\x80b
+        R"(SELECT toValidUTF8('\x61\xF0\x80\x80\x80b'))",
+        R"(a�b
         )"
     }
     };

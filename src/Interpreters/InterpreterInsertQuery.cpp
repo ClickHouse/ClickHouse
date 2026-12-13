@@ -617,7 +617,8 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     // using parallel replicas in this context is unnecessary
     /// Not only on the initiator: a follower or a `*Cluster` worker executing a forwarded INSERT would otherwise
     /// start a coordinated read in a materialized view, and nothing coordinates it.
-    if (context->canUseTaskBasedParallelReplicas())
+    /// Inside a transaction parallel replicas are not used either, but forced ones would make the view fail.
+    if (context->canUseTaskBasedParallelReplicas() || context->getCurrentTransaction())
     {
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("enable_parallel_replicas", Field{0});
@@ -1122,7 +1123,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     // using parallel replicas in this context is unnecessary
     /// Not only on the initiator: a follower or a `*Cluster` worker executing a forwarded INSERT would otherwise
     /// start a coordinated read in a materialized view, and nothing coordinates it.
-    if (context->canUseTaskBasedParallelReplicas())
+    /// Inside a transaction parallel replicas are not used either, but forced ones would make the view fail.
+    if (context->canUseTaskBasedParallelReplicas() || context->getCurrentTransaction())
     {
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("enable_parallel_replicas", Field{0});
