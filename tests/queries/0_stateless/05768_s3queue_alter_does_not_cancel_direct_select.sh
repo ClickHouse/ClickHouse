@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: Depends on S3
+# Tag no-random-detach: the background SELECT from `queue` fails with `TABLE_IS_DROPPED` if a concurrent
+#   query reattaches `queue` before it runs.
 
 set -e
 
