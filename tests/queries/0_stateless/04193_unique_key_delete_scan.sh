@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-ordinary-database, no-replicated-database, no-shared-merge-tree
+# Random settings limits: merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability=(0, 0)
 # UNIQUE KEY DELETE: what its scan reads, with whose rights, and that it never stops early.
 #   1. rights: `ALTER DELETE` alone is enough
 #   2. IN PARTITION: only the named partitions lose rows
@@ -71,6 +72,7 @@ $CLICKHOUSE_CLIENT --query "DROP TABLE uk_dead_once"
 
 # 4. skip index: red if the scan reads every granule (`skip_index_prunes 0`), i.e. the predicate never
 # reaches the read's index analysis. The query condition cache is off so it cannot prune in the index's place.
+# The read-splitting fault injection, clamped to 0 above, can make the read-time skip index count the part's marks twice.
 $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS uk_skip_index"
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE uk_skip_index (id UInt64, v UInt64, INDEX v_minmax v TYPE minmax GRANULARITY 1)

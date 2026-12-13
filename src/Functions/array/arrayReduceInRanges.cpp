@@ -1,3 +1,5 @@
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
@@ -18,6 +20,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Common/scope_guard_safe.h>
+
+#include <optional>
 
 
 namespace DB
@@ -84,7 +88,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
-        return std::make_shared<DataTypeArray>(aggregate_function->getResultType());
+        return make_intrusive<DataTypeArray>(aggregate_function->getResultType());
     }
 
     /// The aggregate that the string argument names decides this: a `groupArraySample` without a seed
@@ -118,18 +122,18 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
 
     const IColumn * ranges_col_array = arguments[1].column.get();
     const IColumn * ranges_col_tuple = nullptr;
-    const ColumnArray::Offsets * ranges_offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> ranges_offsets;
     if (const ColumnArray * arr = checkAndGetColumn<ColumnArray>(ranges_col_array))
     {
         ranges_col_tuple = &arr->getData();
-        ranges_offsets = &arr->getOffsets();
+        ranges_offsets = arr->getOffsets();
     }
     else if (const ColumnConst * const_arr = checkAndGetColumnConst<ColumnArray>(ranges_col_array))
     {
         materialized_columns.emplace_back(const_arr->convertToFullColumn());
         const auto & materialized_arr = typeid_cast<const ColumnArray &>(*materialized_columns.back());
         ranges_col_tuple = &materialized_arr.getData();
-        ranges_offsets = &materialized_arr.getOffsets();
+        ranges_offsets = materialized_arr.getOffsets();
     }
     else
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function {}", ranges_col_array->getName(), getName());
@@ -144,24 +148,24 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
     const size_t num_arguments_columns = arguments.size() - 2;
 
     VectorWithMemoryTracking<const IColumn *> aggregate_arguments_vec(num_arguments_columns);
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
 
     for (size_t i = 0; i < num_arguments_columns; ++i)
     {
         const IColumn * col = arguments[i + 2].column.get();
 
-        const ColumnArray::Offsets * offsets_i = nullptr;
+        std::optional<ColumnArray::OffsetsView> offsets_i;
         if (const ColumnArray * arr = checkAndGetColumn<ColumnArray>(col))
         {
             aggregate_arguments_vec[i] = &arr->getData();
-            offsets_i = &arr->getOffsets();
+            offsets_i = arr->getOffsets();
         }
         else if (const ColumnConst * const_arr = checkAndGetColumnConst<ColumnArray>(col))
         {
             materialized_columns.emplace_back(const_arr->convertToFullColumn());
             const auto & materialized_arr = typeid_cast<const ColumnArray &>(*materialized_columns.back());
             aggregate_arguments_vec[i] = &materialized_arr.getData();
-            offsets_i = &materialized_arr.getOffsets();
+            offsets_i = materialized_arr.getOffsets();
         }
         else
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function {}", col->getName(), getName());
@@ -400,7 +404,7 @@ public:
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return std::make_shared<DataTypeArray>(resolveAggregateFunction(arguments)->getResultType());
+        return make_intrusive<DataTypeArray>(resolveAggregateFunction(arguments)->getResultType());
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
@@ -476,7 +480,11 @@ private:
 
         AggregateFunctionProperties properties;
         auto action = NullsAction::EMPTY;
-        return AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
+        auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
+        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
+        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
+            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
+        return aggregate_function;
     }
 };
 
