@@ -14,3 +14,16 @@ OK
 OK
 2
 2
+--- a name without a database means the object that the table will use
+a temporary table with the same name:
+OK
+(ACCESS_DENIED)
+a table with the same name in the current database:
+(ACCESS_DENIED)
+0
+a table with the same name in the default database of the user:
+(ACCESS_DENIED)
+0
+the grant on the table that is used:
+OK
+1

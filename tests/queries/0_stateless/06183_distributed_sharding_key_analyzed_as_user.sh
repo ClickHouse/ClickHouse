@@ -81,9 +81,49 @@ result --distributed_foreground_insert 1 -q "$insert_remote"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('dist_subquery', 'dist_join_get', 'dist_join_get_unqualified')"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM local"
 
+echo "--- a name without a database means the object that the table will use"
+# The table keeps the key and analyzes it with the default database of the server as the current one, and without
+# the temporary tables of the session. So the grants are checked on the object found that way, and not on an object
+# with the same name among the temporary tables of the session, in its current database or in the default database
+# of the user.
+default_db=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.server_settings WHERE name = 'default_database'")
+join="join_06183_${CLICKHOUSE_DATABASE}"
+create_temporary="CREATE TEMPORARY TABLE $join (id UInt32, value UInt32) ENGINE = Join(ANY, LEFT, id)"
+create_unqualified="CREATE TABLE $db.dist_unqualified (k UInt32)
+    ENGINE = Distributed(test_cluster_two_shards_localhost, $db, local, joinGet('$join', 'value', k))"
+
+$CLICKHOUSE_CLIENT --multiline -q "
+    CREATE TABLE \`$default_db\`.$join (id UInt32, value UInt32) ENGINE = Join(ANY, LEFT, id);
+    INSERT INTO \`$default_db\`.$join VALUES (1, 42);
+    GRANT CREATE TABLE, DROP TABLE, SHOW TABLES ON $db.dist_unqualified TO $user;
+    GRANT TABLE ENGINE ON Join TO $user;
+"
+echo "a temporary table with the same name:"
+result -q "$create_temporary"
+result -q "$create_temporary; $create_unqualified"
+echo "a table with the same name in the current database:"
+$CLICKHOUSE_CLIENT --multiline -q "
+    DROP TABLE IF EXISTS dist_unqualified;
+    CREATE TABLE $join (id UInt32, value UInt32) ENGINE = Join(ANY, LEFT, id);
+    GRANT SELECT ON $db.$join TO $user;
+"
+result -q "$create_unqualified"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'dist_unqualified'"
+echo "a table with the same name in the default database of the user:"
+$CLICKHOUSE_CLIENT -q "ALTER USER $user DEFAULT DATABASE $db"
+result -q "$create_unqualified"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'dist_unqualified'"
+echo "the grant on the table that is used:"
+$CLICKHOUSE_CLIENT -q "GRANT SELECT ON \`$default_db\`.$join TO $user"
+result -q "$create_unqualified"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'dist_unqualified'"
+
 $CLICKHOUSE_CLIENT --multiline -q "
     DROP TABLE dist_subquery;
     DROP TABLE dist_join_get;
     DROP TABLE dist_of_admin;
+    DROP TABLE IF EXISTS dist_unqualified;
+    DROP TABLE $join;
+    DROP TABLE \`$default_db\`.$join;
     DROP USER $user;
 "
