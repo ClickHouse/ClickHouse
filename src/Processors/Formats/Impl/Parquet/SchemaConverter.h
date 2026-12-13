@@ -273,7 +273,8 @@ private:
 
     /// If the requested column at `pos` is a subcolumn of a top-level column that is not a field (`l.size0`, `x.null`,
     /// `s.m.keys`), reads the node it is a subcolumn of as schema inference types it (the keys or the values of a map, and
-    /// a subcolumn inside them, with their requested type), outputs the subcolumn and returns true.
+    /// a subcolumn inside them, alone and, where it can be built, with their requested type), outputs the subcolumn and
+    /// returns true.
     bool addSubcolumnOfNode(size_t pos);
 
     /// If the requested column at `pos` is inside the elements of a list of absent_list_elements, outputs it as arrays sized

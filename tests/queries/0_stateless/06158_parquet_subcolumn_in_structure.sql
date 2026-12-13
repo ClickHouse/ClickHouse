@@ -105,3 +105,10 @@ SELECT * FROM file(currentDatabase() || '_wnt.parquet', Parquet, 'id UInt64, `mn
 -- A subcolumn inside one side of a map does not read the other side either.
 SELECT * FROM file(currentDatabase() || '_v.parquet', Parquet, 'id UInt64, `m.keys.size` Array(UInt64)') ORDER BY id
 SETTINGS schema_inference_make_columns_nullable = 0, input_format_null_as_default = 0;
+
+-- A NULL in a subcolumn requested as non-Nullable is the default of the requested type.
+INSERT INTO FUNCTION file(currentDatabase() || '_ns.parquet', Parquet)
+SELECT number AS id, [toNullable('ab'), NULL][number + 1] AS p, map('a', [toNullable('xyz'), NULL][number + 1]) AS mv FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` UInt64, `mv.values.size` Array(UInt64)') ORDER BY id;
+SELECT * FROM file(currentDatabase() || '_wnt.parquet', Parquet, 'id UInt64, `mn.values.t` Array(Int128)') ORDER BY id;
+SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` UInt64') ORDER BY id SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }

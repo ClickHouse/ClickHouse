@@ -5191,6 +5191,12 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
             null_map = assert_cast<const ColumnUInt8 &>(*rows_without_values).getData();
         if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
             castColumnToRequestedType(column, output_info.output_type, *null_map);
+        else if (!output_info.subcolumn.empty())
+        {
+            /// A NULL of a subcolumn requested as non-Nullable is the requested type's default, as for any other column.
+            castColumnToRequestedType(
+                column, output_info.output_type, RequestedTypeCastSettings{.null_as_default = options.format.null_as_default});
+        }
         else
             column.column = castColumn(column, output_info.output_type);
         chassert(column.column->use_count() == 1);
