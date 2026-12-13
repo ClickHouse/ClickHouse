@@ -1,12 +1,11 @@
 #pragma once
 
+#include <Poco/Redis/Redis.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Storages/RedisCommon.h>
 #include <Interpreters/IKeyValueEntity.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/MutationCommands.h>
-
-#include <span>
 
 namespace DB
 {
@@ -61,14 +60,15 @@ public:
         const std::vector<std::string> & keys,
         PaddedPODArray<UInt8> * out_null_map) const;
 
-    /// One step of `SCAN`: the iterator for the next step, which is 0 after the last one, and the keys.
-    std::pair<RedisIterator, RedisKeys> scan(RedisIterator iterator, const String & pattern, uint64_t max_count);
+    Chunk getBySerializedKeys(
+        const RedisArray & keys,
+        PaddedPODArray<UInt8> * out_null_map) const;
 
-    /// The values of the keys, in the order of the keys: bulk strings, which are nil for the keys without a value.
-    VectorWithMemoryTracking<RedisReply> multiGet(std::span<const String> keys) const;
-    /// `data` is keys, each followed by its value.
-    void multiSet(std::span<const String> data) const;
-    Int64 multiDelete(std::span<const String> keys) const;
+    std::pair<RedisIterator, RedisArray> scan(RedisIterator iterator, const String & pattern, uint64_t max_count);
+
+    RedisArray multiGet(const RedisArray & keys) const;
+    void multiSet(const RedisArray & data) const;
+    RedisInteger multiDelete(const RedisArray & keys) const;
 
     Chunk getByKeys(const ColumnsWithTypeAndName & keys, const Names &, PaddedPODArray<UInt8> & null_map, IColumn::Offsets & /* out_offsets */) const override;
 

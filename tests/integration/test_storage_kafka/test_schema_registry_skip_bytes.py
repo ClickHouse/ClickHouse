@@ -42,7 +42,7 @@ def test_schema_registry_skip_bytes_validation(kafka_cluster):
     """Test validation of kafka_schema_registry_skip_bytes values at table creation time"""
     topic_name = f"skip_bytes_validation_{k.random_string(6)}"
     
-    # Test valid values: 0, 19, and 255 (max) - these should succeed
+    # Test valid values: 0, 19 (AWS Glue), and 255 (max) - these should succeed
     valid_values = [0, 19, 255]
     for skip_bytes in valid_values:
         table_name = f"kafka_table_valid_{skip_bytes}_{k.random_string(4)}"
@@ -81,7 +81,7 @@ def test_schema_registry_skip_bytes_message_processing(kafka_cluster):
     topic_name = f"skip_bytes_processing_{k.random_string(6)}"
     table_name = f"kafka_skip_test_{k.random_string(6)}"
     
-    # Use skip_bytes = 19 for this test (an arbitrary header length)
+    # Use skip_bytes = 19 for this test (simulating AWS Glue envelope header)
     skip_bytes = 19
     
     with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
@@ -97,8 +97,9 @@ def test_schema_registry_skip_bytes_message_processing(kafka_cluster):
         
         instance.query(create_query)
         
-        # Create a binary message with a 19-byte header + JSON payload
-        envelope_header = b'\x00' * 19
+        # Create a binary message with 19-byte envelope header + JSON payload
+        # Simulate AWS Glue envelope: 19-byte header + valid JSON
+        envelope_header = b'\x00' * 19  # 19 bytes envelope header (AWS Glue format)
         json_payload = b'{"message": "test_value"}'  # Valid JSON payload
         message_with_envelope = envelope_header + json_payload
         

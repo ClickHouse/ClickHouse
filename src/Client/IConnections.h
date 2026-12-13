@@ -31,11 +31,7 @@ public:
 
     /// All currently connected replicas must support this version before the caller sends a
     /// query-plan packet serialized at it.
-    [[nodiscard]] virtual bool supportsQueryPlanSerializationVersion(UInt64 version) const = 0;
-
-    /// The protocol revision of the replica that sent the last packet returned by `receivePacket`.
-    /// Before the first packet, it is the maximum value.
-    [[nodiscard]] virtual UInt64 getServerRevisionOfLastPacket() const = 0;
+    virtual bool supportsQueryPlanSerializationVersion(UInt64 version) const = 0;
 
     virtual void sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTaskResponse &) = 0;
     virtual void sendMergeTreeReadTaskResponse(const ParallelReadResponse & response) = 0;
@@ -52,8 +48,8 @@ public:
     /// Break all active connections.
     virtual void disconnect() = 0;
 
-    /// Send a request to replicas to cancel the request. With `no_wait`, see `Connection::sendCancelNoWait`.
-    virtual void sendCancel(bool no_wait) = 0;
+    /// Send a request to replicas to cancel the request
+    virtual void sendCancel() = 0;
 
     /** On each replica, read and skip all packets to EndOfStream or Exception.
       * Returns EndOfStream if no exception has been received. Otherwise
@@ -62,7 +58,7 @@ public:
     virtual Packet drain() = 0;
 
     /// Get the replica addresses as a string.
-    [[nodiscard]] virtual std::string dumpAddresses() const = 0;
+    virtual std::string dumpAddresses() const = 0;
 
     struct ReplicaInfo
     {
@@ -79,10 +75,10 @@ public:
 
 
     /// Returns the number of replicas.
-    [[nodiscard]] virtual size_t size() const = 0;
+    virtual size_t size() const = 0;
 
     /// Check if there are any valid replicas.
-    [[nodiscard]] virtual bool hasActiveConnections() const = 0;
+    virtual bool hasActiveConnections() const = 0;
 
     virtual ~IConnections() = default;
 

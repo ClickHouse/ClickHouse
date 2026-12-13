@@ -1,9 +1,6 @@
 -- Tags: no-replicated-database, no-parallel-replicas
 -- no-replicated-database, no-parallel-replicas: EXPLAIN output differs.
 
--- Disable force_primary_key_reverse_order: EXPLAIN output shows the read type `InOrder`/`InReverseOrder`, which flips with a descending key
-SET force_primary_key_reverse_order = 0;
-
 -- https://github.com/ClickHouse/ClickHouse/issues/116801 (second repro from the comments)
 -- The table `ORDER BY (source_id, date, have_reply, id)` satisfies the query's
 -- `ORDER BY` on all 4 columns, while the projection key `(source_id, date, id)`
@@ -16,6 +13,7 @@ SET optimize_use_projections = 1;
 SET optimize_use_projection_filtering = 1;
 SET query_plan_optimize_lazy_materialization = 0;
 SET read_in_order_use_virtual_row = 1;
+SET query_plan_optimize_prewhere = 1;
 SET query_plan_merge_filters = 1;
 SET query_plan_remove_unused_columns = 1;
 SET use_top_k_dynamic_filtering = 0;
