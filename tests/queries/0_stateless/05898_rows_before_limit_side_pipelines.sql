@@ -23,6 +23,9 @@ LIMIT 1 FORMAT Template;
 SELECT count() FROM (SELECT number % 7 AS k FROM numbers(35)) AS l
 INNER JOIN (SELECT number % 7 AS k FROM numbers(10) LIMIT 3) AS r ON l.k = r.k
 SETTINGS join_algorithm = 'hash' FORMAT JSONCompact;
+SELECT count() FROM numbers(5) AS l
+LEFT JOIN (SELECT number FROM numbers(30) LIMIT 3) AS r ON l.number < r.number + 100
+SETTINGS join_algorithm = 'direct,parallel_hash,hash' FORMAT JSONCompact;
 WITH t AS MATERIALIZED (SELECT number FROM numbers(20) LIMIT 3)
 SELECT sum(number) FROM (SELECT number FROM t UNION ALL SELECT number FROM t) FORMAT JSONCompact;
 

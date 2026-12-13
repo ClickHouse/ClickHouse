@@ -21,6 +21,22 @@
 	"meta":
 	[
 		{
+			"name": "count()",
+			"type": "UInt64"
+		}
+	],
+
+	"data":
+	[
+		[15]
+	],
+
+	"rows": 1
+}
+{
+	"meta":
+	[
+		{
 			"name": "sum(number)",
 			"type": "UInt64"
 		}
