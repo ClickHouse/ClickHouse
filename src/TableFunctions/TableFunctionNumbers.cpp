@@ -62,7 +62,7 @@ template <bool multithreaded>
 ColumnsDescription TableFunctionNumbers<multithreaded>::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     /// NOTE: https://bugs.llvm.org/show_bug.cgi?id=47418
-    return ColumnsDescription{{{"number", make_intrusive<DataTypeUInt64>()}}};
+    return ColumnsDescription{{{"number", std::make_shared<DataTypeUInt64>()}}};
 }
 
 template <bool multithreaded>
@@ -112,7 +112,7 @@ UInt64 TableFunctionNumbers<multithreaded>::evaluateArgument(ContextPtr context,
     if (!isNativeNumber(type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
-    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
     if (!converted)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -160,7 +160,7 @@ void registerTableFunctionNumbers(TableFunctionFactory & factory)
             },
             .introduced_in = {1, 1},
             .category = FunctionDocumentation::Category::TableFunction,
-        }, SecretArgumentsSpec{},
+        },
         {.allow_readonly = true});
 
     factory.registerFunction<TableFunctionNumbers<false>>(
@@ -249,7 +249,7 @@ LIMIT 1;
 ### Notes {#notes}
 - For performance reasons, if you know how many rows you need, prefer bounded forms (`numbers(N)`, `numbers(N, M[, S])`) over unbounded `numbers()` / `system.numbers`.
 - For parallel generation, use `numbers_mt(...)` or the [`system.numbers_mt`](/reference/system-tables/numbers_mt) table. Note that results may be returned in any order.
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         {.allow_readonly = true});
 }
 

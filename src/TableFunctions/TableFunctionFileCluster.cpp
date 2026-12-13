@@ -16,7 +16,7 @@ namespace Setting
 
 StoragePtr TableFunctionFileCluster::getStorage(
     const String & /*source*/, const String & /*format_*/, const ColumnsDescription & columns, ContextPtr context,
-    const std::string & table_name, const String & /*compression_method_*/, bool /*is_insert_query*/, bool /*is_table_definition*/) const
+    const std::string & table_name, const String & /*compression_method_*/, bool /*is_insert_query*/) const
 {
     StoragePtr storage;
 
@@ -67,7 +67,7 @@ In case these files differ between nodes, the return value cannot be predetermin
 ## Syntax {#syntax}
 
 ```sql
-fileCluster(cluster_name, [path_to_archive ::] path[, format, structure, compression_method])
+fileCluster(cluster_name, path[, format, structure, compression_method])
 ```
 
 ## Arguments {#arguments}
@@ -76,7 +76,6 @@ fileCluster(cluster_name, [path_to_archive ::] path[, format, structure, compres
 |----------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `cluster_name`       | Name of a cluster that is used to build a set of addresses and connection parameters to remote and local servers.                                                                  |
 | `path`               | The relative path to the file from [user_files_path](/reference/settings/server-settings/settings/user#user_files_path). Path to file also supports [globs](#globs-in-path). |
-| `path_to_archive`    | The relative path to a zip/tar/7z archive. Supports the same globs as `path`. Each matching archive is read by one node.                                                          |
 | `format`             | [Format](/reference/formats/index) of the files. Type: [String](/reference/data-types/string).                                                                           |
 | `structure`          | Table structure in `'UserID UInt64, Name String'` format. Determines column names and types. Type: [String](/reference/data-types/string).                             |
 | `compression_method` | Compression method. Supported values are `none` (no compression), `gzip/gz`, `deflate`, `brotli/br`, `lzma/xz`, `zstd/zst`, `lz4`, `bz2`, and `snappy`. For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default). |
@@ -127,12 +126,6 @@ SELECT * FROM fileCluster('my_cluster', 'file{1,2}.csv', 'CSV', 'i UInt32, s Str
 └────┴────────┘
 ```
 
-Reading `table.csv` from `archive1.zip` and `archive2.zip`, each archive on one node:
-
-```sql
-SELECT * FROM fileCluster('my_cluster', 'archive{1,2}.zip :: table.csv', 'CSV', 'i UInt32, s String')
-```
-
 ## Globs in Path {#globs-in-path}
 
 All patterns supported by [File](/reference/functions/table-functions/file#globs-in-path) table function are supported by FileCluster.
@@ -140,7 +133,7 @@ All patterns supported by [File](/reference/functions/table-functions/file#globs
 ## Related {#related}
 
 - [File table function](/reference/functions/table-functions/file)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         {.allow_readonly = false});
 }
 

@@ -13,16 +13,34 @@ import { VersionHistory } from "/snippets/es/components/VersionHistory/VersionHi
 
 Estos ajustes están disponibles en [system.settings](/es/reference/system-tables/settings) y se generan automáticamente a partir del [código fuente](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## iceberg_compaction_data_cleanup {#iceberg_compaction_data_cleanup}
+<div id="iceberg_compaction_commit_batch_size">
+  ## iceberg_compaction_commit_batch_size
+</div>
+
+<SettingsInfoBlock type="UInt64" default_value="100" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Nueva SETTING"}]}, {"id": "row-2","items": [{"label": "26.8"},{"label": "100"},{"label": "Nueva SETTING"}]}]} />
+
+Número de archivos de datos fusionados que acumula la compactación de Iceberg en segundo plano antes de publicarlos en una nueva instantánea.
+
+Los resultados de la compactación se publican en cualquier caso cuando ya no quedan candidatos por compactar, por lo que esta SETTING solo limita
+el tiempo que los archivos ya fusionados permanecen sin publicar mientras la compactación sigue encontrando trabajo nuevo. `0` restaura el comportamiento anterior
+de publicar únicamente cuando la compactación se queda sin candidatos, un estado que nunca se alcanza mientras la tabla siga
+recibiendo nuevos archivos de datos; por tanto, cada salida fusionada se escribe en el almacenamiento de objetos y nunca se referencia desde una instantánea.
+
+<div id="iceberg_compaction_data_cleanup">
+  ## iceberg_compaction_data_cleanup
+</div>
 
 <SettingsInfoBlock type="Segundos" default_value="10800" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "10800"},{"label": "Nueva configuración"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "10800"},{"label": "Nuevo ajuste"}]}]} />
 
-Con `enable_cleanup_old_data_files_compaction` activado, tiempo tras el cual expira una instantánea de una tabla Iceberg que ha sido reemplazada por otra más reciente,
-junto con los archivos a los que solo ella hace referencia. Se aplica el mayor entre este valor y `iceberg_outdated_snapshot_lifetime_seconds`.
+Tiempo tras el cual se eliminarán los datos.
 
-## iceberg_compaction_delay_bias {#iceberg_compaction_delay_bias}
+<div id="iceberg_compaction_delay_bias">
+  ## iceberg_compaction_delay_bias
+</div>
 
 <SettingsInfoBlock type="Segundos" default_value="10800" />
 
@@ -30,25 +48,24 @@ junto con los archivos a los que solo ella hace referencia. Se aplica el mayor e
 
 Tiempo mínimo de espera entre 2 operaciones de compactación en segundo plano.
 
-## iceberg_compaction_max_bytes_to_merge {#iceberg_compaction_max_bytes_to_merge}
-
-<SettingsInfoBlock type="UInt64" default_value="161061273600" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "161061273600"},{"label": "Nueva configuración. Limita el tamaño total de los archivos de una fusión de compactación, del mismo modo que `max_bytes_to_merge_at_max_space_in_pool` para `MergeTree`."}]}]} />
-
-Tamaño total máximo de los archivos de datos fusionados en una sola fusión de compactación de una tabla Iceberg, calculado como la suma de sus tamaños en el almacenamiento de objetos.
-Funciona igual que `max_bytes_to_merge_at_max_space_in_pool` para `MergeTree`: cuando el grupo de hilos en segundo plano tiene menos entradas disponibles que
-`number_of_free_entries_in_pool_to_lower_max_size_of_merge`, el límite se reduce a `max_bytes_to_merge_at_min_space_in_pool`
-(ambos de la sección `merge_tree` de la configuración).
-Los archivos de una partición que no quepan se fusionarán en fusiones posteriores. No se aplica a las fusiones que aplican archivos de eliminación por posición.
-
-## iceberg_compaction_max_rows_to_merge {#iceberg_compaction_max_rows_to_merge}
+<div id="iceberg_compaction_max_bytes_in_data_file">
+  ## iceberg_compaction_max_bytes_in_data_file
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="18446744073709551615" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "18446744073709551615"},{"label": "Nueva configuración. Recupera el límite del número total de filas de los archivos de una fusión de compactación, que antes se determinaba mediante `iceberg_compaction_max_rows_in_data_file`."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "18446744073709551615"},{"label": "Nueva SETTING para el número máximo de bytes de un archivo de datos Iceberg generado por compactación, independiente del límite durante la inserción."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "18446744073709551615"},{"label": "Nueva SETTING para el número máximo de bytes de un archivo de datos Iceberg generado por compactación, independiente del límite durante la inserción."}]}]} />
 
-Número total máximo de filas de los archivos de datos fusionados por una única fusión de compactación de una tabla Iceberg.
-Los archivos de una partición que no quepan se fusionan en las siguientes fusiones. No se aplica a una fusión que aplique archivos de eliminación por posición.
+Número máximo de bytes de un archivo de datos Parquet de Iceberg generado por compactación. De forma predeterminada, se establece en el valor máximo para que la compactación fusione los archivos aptos en el menor número posible de archivos de salida.
+
+<div id="iceberg_compaction_max_rows_in_data_file">
+  ## iceberg_compaction_max_rows_in_data_file
+</div>
+
+<SettingsInfoBlock type="UInt64" default_value="18446744073709551615" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "18446744073709551615"},{"label": "Nueva SETTING para el número máximo de filas de un archivo de datos Iceberg generado por compactación, independiente del límite durante la inserción."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "18446744073709551615"},{"label": "Nueva SETTING para el número máximo de filas de un archivo de datos Iceberg generado por compactación, independiente del límite durante la inserción."}]}]} />
+
+Número máximo de filas de un archivo de datos Parquet de Iceberg generado por compactación. De forma predeterminada, se establece al máximo para que la compactación combine los archivos aptos en el menor número posible de archivos de salida. Mantener este valor por encima del tamaño que la compactación puede generar realmente haría que cada archivo de salida quedara por debajo de `iceberg_data_file_size_lower_threshold_compaction` y se seleccionara de nuevo indefinidamente.
 
 {/*AUTOGENERATED_END*/}

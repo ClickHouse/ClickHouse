@@ -5,7 +5,6 @@
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabaseHDFS.h>
 
-#include <IO/parseURI.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -91,7 +90,7 @@ bool DatabaseHDFS::checkUrl(const std::string & url, ContextPtr context_, bool t
     try
     {
         checkHDFSURL(url);
-        context_->getGlobalContext()->getRemoteHostFilter().checkURL(parseURI(url));
+        context_->getGlobalContext()->getRemoteHostFilter().checkURL(Poco::URI(url));
     }
     catch (...)
     {
@@ -192,7 +191,7 @@ ASTPtr DatabaseHDFS::getCreateDatabaseQueryImpl() const
     const auto & settings = getContext()->getSettingsRef();
     ParserCreateQuery parser;
 
-    const String query = fmt::format("CREATE DATABASE {} ENGINE = HDFS({})", backQuoteIfNeed(database_name), quoteString(source));
+    const String query = fmt::format("CREATE DATABASE {} ENGINE = HDFS('{}')", backQuoteIfNeed(database_name), source);
     ASTPtr ast
         = parseQuery(parser, query.data(), query.data() + query.size(), "", 0, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
@@ -269,15 +268,14 @@ void registerDatabaseHDFS(DatabaseFactory & factory)
           * what turns a stored host into a disallowed one. Every statement a user writes, `CREATE` and
           * `ATTACH` alike, is still checked up front, and the allowlist holds for every use of the
           * database regardless: `DatabaseHDFS::checkUrl` runs it for each table, which is where
-          * `DatabaseS3` enforces it too. The loader flag, not `internal`, is the discriminator: wrappers
-          * such as `PARALLEL WITH` and `RESTORE DATABASE` run user-controlled statements as internal ones.
+          * `DatabaseS3` enforces it too.
           */
-        if (!args.is_metadata_replay && !source_url.empty())
-            args.context->getGlobalContext()->getRemoteHostFilter().checkURL(parseURI(source_url));
+        if (!args.internal && !source_url.empty())
+            args.context->getGlobalContext()->getRemoteHostFilter().checkURL(Poco::URI(source_url));
 
         return std::make_shared<DatabaseHDFS>(args.database_name, source_url, args.context);
     };
-    factory.registerDatabase("HDFS", create_fn, SecretArgumentsSpec{}, {
+    factory.registerDatabase("HDFS", create_fn, {
         .supports_arguments = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::HDFS,

@@ -117,17 +117,16 @@ LIMIT 3;
 )",
 R"(
 ┌─val─────┬─type───────────┐
-├─c1─┬─c2─┼────────────────┤
-│  1 │ 1  │ Tuple(        ↴│
-│    │    │↳    c1 UInt32,↴│
-│    │    │↳    c2 String) │
-│  2 │ 2  │ Tuple(        ↴│
-│    │    │↳    c1 UInt32,↴│
-│    │    │↳    c2 String) │
-│  3 │ 3  │ Tuple(        ↴│
-│    │    │↳    c1 UInt32,↴│
-│    │    │↳    c2 String) │
-└────┴────┴────────────────┘
+│ (1,'1') │ Tuple(        ↴│
+│         │↳    c1 UInt32,↴│
+│         │↳    c2 String) │
+│ (2,'2') │ Tuple(        ↴│
+│         │↳    c1 UInt32,↴│
+│         │↳    c2 String) │
+│ (3,'3') │ Tuple(        ↴│
+│         │↳    c1 UInt32,↴│
+│         │↳    c2 String) │
+└─────────┴────────────────┘
 )"
             }
         };
@@ -432,7 +431,7 @@ CREATE DICTIONARY all_types_dict (id UInt32, UInt64_value UInt64) PRIMARY KEY id
 -- for key which exists
 SELECT dictGetUInt64('all_types_dict', 'UInt64_value', 1);
 
--- for key which does not exist, returns the provided default value (0)
+-- for key which does not exist, returns the provideddefault value (0)
 SELECT dictGetUInt64OrDefault('all_types_dict', 'UInt64_value', 999, 0);
 )",
 R"(
@@ -1426,7 +1425,7 @@ Returns all descendants as if the [`dictGetChildren`](#dictGetChildren) function
         FunctionDocumentation::Examples examples_dictGetDescendants =
         {
             {
-                "Get the second-level descendants of a key",
+                "Get the first-level children of a dictionary",
 R"(
 CREATE TABLE hierarchy_source (id UInt64, parent_id UInt64, name String) ENGINE = Memory;
 INSERT INTO hierarchy_source VALUES (0, 0, 'Root'), (1, 0, 'Level 1 - Node 1'), (2, 1, 'Level 2 - Node 2'), (3, 1, 'Level 2 - Node 3'), (4, 2, 'Level 3 - Node 4'), (5, 2, 'Level 3 - Node 5'), (6, 3, 'Level 3 - Node 6');

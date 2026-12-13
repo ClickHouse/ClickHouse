@@ -1,6 +1,3 @@
--- Disable force_primary_key_reverse_order: EXPLAIN output shows the read type `InOrder`/`InReverseOrder`, which flips with a descending key
-SET force_primary_key_reverse_order = 0;
-
 -- Reading in reverse order of the sorting key with FINAL for ReplacingMergeTree.
 SET explain_query_plan_default = 'legacy';
 SET optimize_read_in_order = 1;
@@ -95,7 +92,8 @@ DROP TABLE t_reverse_final;
 -- A descending sorting key and an ascending query cancel the physical direction.
 -- The parallel FINAL path must still use the reverse read and keep the newest version.
 CREATE TABLE t_reverse_final (x Int32, y Int32, ver Int32)
-ENGINE = ReplacingMergeTree(ver) ORDER BY (x DESC);
+ENGINE = ReplacingMergeTree(ver) ORDER BY (x DESC)
+SETTINGS allow_experimental_reverse_key = 1;
 
 INSERT INTO t_reverse_final SELECT number, 1, 1 FROM numbers(10000);
 INSERT INTO t_reverse_final SELECT number, 2, 2 FROM numbers(10000);
@@ -157,8 +155,9 @@ SELECT x, y FROM t_reverse_final FINAL ORDER BY x DESC;
 
 DROP TABLE t_reverse_final;
 
--- The `Merge` engine passes the reverse order request with `FINAL` to its child tables
--- (see `ReadFromMerge::requestReadingInOrder`; covered in 05076_read_in_reverse_order_final_merge_table).
+-- The `Merge` engine does not pass a reverse order request with `FINAL` to its child tables
+-- (see `ReadFromMerge::requestReadingInOrder`), so the optimization does not apply there,
+-- but the result must still be correct.
 CREATE TABLE t_reverse_final (x Int32, y Int32) ENGINE = ReplacingMergeTree ORDER BY x;
 CREATE TABLE t_reverse_final_merge (x Int32, y Int32) ENGINE = Merge(currentDatabase(), '^t_reverse_final$');
 

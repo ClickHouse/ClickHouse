@@ -1,4 +1,0 @@
-[('x')]
-['x','y']
-['Int64','String','Array(Int64)','Map(String, UInt64)','Tuple(a Int64, b String)','JSON','Decimal(18, 2)','FixedString(2)','Bool','DateTime64(3, \'UTC\')','UUID','IPv6','Array(Dynamic)']	[42,'str',[1,2],{'k':1},(1,'b'),'{"p":1}',1.5,'ab',true,'2020-01-01 00:00:00.000','11111111-2222-3333-4444-555555555555','::1',[1,'a']]
-['x']
