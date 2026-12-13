@@ -59,6 +59,15 @@ not to `OPTIMIZE ... FINAL`. A partition with more parts than the lowered limit 
 
 Set to `0` to disable this and select merges by `max_parts_to_merge_at_once` alone.
 
+## merge_text_indexes_and_projections_on_delete_only_merges {#merge_text_indexes_and_projections_on_delete_only_merges}
+<SettingsInfoBlock type="Bool" default_value="1" />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "New setting to merge text indexes and projections with the `_part_offset` column instead of rebuilding them in merges that can only delete rows"}]}]}/>
+
+When enabled, merges that can only delete source rows (e.g. merges in `ReplacingMergeTree` and `CollapsingMergeTree`,
+merges applying lightweight deletes or `TTL ... DELETE`) merge text indexes and projections with the `_part_offset` column
+instead of rebuilding them for the resulting part. A text index of a column is still built for the resulting part
+when a vertical merge keeps at most a tenth of the source rows.
+
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.1"},{"label": "16106127360"},{"label": "Cloud sync"}]}]}/>
