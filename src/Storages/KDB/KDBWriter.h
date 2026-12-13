@@ -129,7 +129,7 @@ private:
         std::filesystem::path directory;
         bool is_new_table = false;
         Names names;
-        /// The directories that are created for a new table, from the directory of the table up.
+        /// The directories that this `INSERT` created for a new table, in the order of creation: down to the directory of the table.
         VectorWithMemoryTracking<std::filesystem::path> created_directories;
         VectorWithMemoryTracking<std::unique_ptr<ColumnFiles>> columns;
         /// The new table has got the list of its columns, so it is seen.

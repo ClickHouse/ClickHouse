@@ -384,6 +384,13 @@ void checkPlaceForNewDirectories(const String & path)
                     "Cannot create a kdb+ table in {}: {} is not a directory", path, pathToString(existing));
             return;
         }
+
+        /// A symbolic link that leads to nothing is there, but a directory cannot be created in its place or below it.
+        if (fs::exists(fs::symlink_status(existing, ec)))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot create a kdb+ table in {}: {} is a symbolic link that does not lead to a directory",
+                path, pathToString(existing));
+
         if (existing == existing.parent_path())
             return;
     }
@@ -932,10 +939,11 @@ void TableWriter::appendToTables(const VectorWithMemoryTracking<String> & table_
         /// The directories that were created, while nothing is left in them.
         for (size_t i = appends.size(); i > 0; --i)
         {
-            for (const auto & created : appends[i - 1].created_directories)
+            const auto & created = appends[i - 1].created_directories;
+            for (size_t j = created.size(); j > 0; --j)
             {
                 std::error_code ec;
-                if (!fs::remove(created, ec) || ec)
+                if (!fs::remove(created[j - 1], ec) || ec)
                     break;
             }
         }
@@ -963,9 +971,17 @@ void TableWriter::prepareAppend(TableAppend & append, const String & table_path,
         for (const auto & name : append.names)
             checkNameOfColumn(name);
 
+        /// A directory is recorded when it is created, so what is removed if the rows are not written
+        /// is only what this `INSERT` created.
+        VectorWithMemoryTracking<fs::path> missing_directories;
         for (fs::path missing = append.directory; !missing.empty() && !fs::exists(missing); missing = missing.parent_path())
-            append.created_directories.push_back(missing);
-        fs::create_directories(append.directory);
+            missing_directories.push_back(missing);
+        append.created_directories.reserve(missing_directories.size());
+        for (size_t i = missing_directories.size(); i > 0; --i)
+        {
+            if (fs::create_directory(missing_directories[i - 1]))
+                append.created_directories.push_back(missing_directories[i - 1]);
+        }
     }
     else
     {
