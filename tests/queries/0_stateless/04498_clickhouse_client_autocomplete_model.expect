@@ -2,7 +2,7 @@
 
 # The predictive autocomplete model (`--autocomplete_model`) learns the queries that finish in the session and
 # predicts the next token of the query that is being typed:
-# - with nothing typed of the next token, its most probable words are shown as hints (in gray): a single one in the
+# - with nothing typed of the next token, the most probable tokens are shown as hints (in gray): a single one in the
 #   line when the model is confident in it, and a list of up to three below the line otherwise;
 # - with the beginning of a token typed, the words that the model expects here come first among the hints.
 #
@@ -57,7 +57,7 @@ run_query "SELECT toTypeName(1) AS learned_alias" {UInt8}
 
 # The model is built in the background, and it predicts nothing before that, so the line is typed again
 # until its hint is shown: `AS` in the color of the hints, right after the cursor.
-# Literals are not learned as they are: the query with `1` is what predicts the token after `2`.
+# A literal in the text before the cursor stands for any literal: the query with `1` is what predicts the token after `2`.
 set attempts 0
 while {1} {
     send -- "SELECT toTypeName(2) "

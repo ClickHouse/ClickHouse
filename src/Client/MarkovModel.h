@@ -170,6 +170,10 @@ public:
     [[nodiscard]] std::vector<Prediction> predictNext(
         std::span<const std::string> context, size_t n_words_to_predict, const std::function<bool(const std::string &)> & filter) const;
 
-    void addFullQuery(std::span<const std::string> tokens);
+    /// Learns a query. Every token of it is given in two forms: the one that is compared when the
+    /// token is a part of the context of a prediction, and the one that is predicted as the next
+    /// word. So the contexts can be normalized (e.g. compared without regard to the case) while
+    /// the words are predicted exactly as they were typed.
+    void addFullQuery(std::span<const std::string> contexts, std::span<const std::string> words);
     void incTimestamp() { timestamp++; }
 };

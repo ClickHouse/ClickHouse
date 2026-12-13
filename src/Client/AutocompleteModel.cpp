@@ -53,13 +53,7 @@ bool AutocompleteModel::isTokenLiteral(const DB::Token & token) const
 
 bool AutocompleteModel::isBadRec(const std::string & rec) const
 {
-    if (rec.empty() || rec == bos || rec == literal_placeholder)
-        return true;
-    /// Drop punctuation/operator-only predictions (e.g. "(", ")", ",", "="): they are noise as
-    /// ghost text. Keep anything with an alphanumeric or non-ASCII byte: identifiers, keywords,
-    /// functions, and quoted names, including ones made entirely of non-ASCII characters (any byte
-    /// of a UTF-8 multi-byte sequence is >= 0x80, so a bytewise check suffices).
-    return std::none_of(rec.begin(), rec.end(), [](unsigned char c) { return std::isalnum(c) != 0 || c >= 0x80; });
+    return rec.empty() || rec == bos || rec == literal_placeholder;
 }
 
 std::vector<AutocompleteModel::Prediction>
@@ -69,7 +63,7 @@ AutocompleteModel::predictNextWords(DB::Lexer & lexer, std::string_view required
     /// and a fresh session whose history load failed still learns from queries entered this
     /// session. `KneserNey::empty` guards the empty-model case below, so with no data we simply
     /// return no completions.
-    std::vector<std::string> tokens;
+    Tokens tokens;
     if (!preprocessTokens(lexer, tokens) || markov.empty())
         return {};
 
@@ -78,10 +72,10 @@ AutocompleteModel::predictNextWords(DB::Lexer & lexer, std::string_view required
     /// `markov_order - 1` real tokens of a query (the common positions right after `SELECT`,
     /// `INSERT`, ...) could never match the full-order query-start statistics and would always back
     /// off to shorter contexts.
-    tokens.insert(tokens.begin(), markov_order - 1, bos);
+    tokens.contexts.insert(tokens.contexts.begin(), markov_order - 1, bos);
 
     /// The candidates are filtered before they are ranked, not after: the few best words of the
-    /// whole vocabulary are mostly punctuation, and rarely begin with what is typed.
+    /// whole vocabulary rarely begin with what is typed.
     const bool case_insensitive
         = std::none_of(required_prefix.begin(), required_prefix.end(), [](char c) { return isUpperAlphaASCII(c); });
     auto is_candidate = [&](const std::string & word)
@@ -93,8 +87,17 @@ AutocompleteModel::predictNextWords(DB::Lexer & lexer, std::string_view required
     };
 
     std::vector<Prediction> predictions;
-    for (auto & prediction : markov.predictNext(tokens, limit, is_candidate))
-        predictions.push_back(Prediction{.word = std::move(prediction.word), .probability = static_cast<double>(prediction.score)});
+    for (auto & prediction : markov.predictNext(tokens.contexts, limit, is_candidate))
+    {
+        bool after_space = false;
+        if (!tokens.contexts.empty())
+        {
+            auto spaced = spaced_after_punctuation.find(gapKey(tokens.contexts.back(), contextOfWord(prediction.word)));
+            after_space = spaced != spaced_after_punctuation.end() && spaced->second;
+        }
+        predictions.push_back(Prediction{
+            .word = std::move(prediction.word), .probability = static_cast<double>(prediction.score), .after_space = after_space});
+    }
     return predictions;
 }
 
@@ -105,13 +108,19 @@ void AutocompleteModel::addQuery(DB::Lexer & lexer)
         return;
     }
 
-    std::vector<std::string> tokens;
-    if (!preprocessTokens(lexer, tokens) || tokens.empty())
+    Tokens tokens;
+    if (!preprocessTokens(lexer, tokens) || tokens.words.empty())
         return;
 
-    tokens.insert(tokens.begin(), markov_order - 1, bos);
+    /// The queries are learned from the oldest to the newest, so the way the user types now wins.
+    for (size_t i = 1; i < tokens.contexts.size(); ++i)
+        if (tokens.gaps[i] != Gap::NotAfterPunctuation)
+            spaced_after_punctuation.insert_or_assign(gapKey(tokens.contexts[i - 1], tokens.contexts[i]), tokens.gaps[i] == Gap::Spaced);
 
-    markov.addFullQuery(tokens);
+    tokens.words.insert(tokens.words.begin(), markov_order - 1, bos);
+    tokens.contexts.insert(tokens.contexts.begin(), markov_order - 1, bos);
+
+    markov.addFullQuery(tokens.contexts, tokens.words);
 
     /// TODO: maybe increase only if the model has changed?
     markov.incTimestamp();
@@ -240,41 +249,98 @@ void AutocompleteModel::squashOperatorTokens(std::vector<DB::Token> & tokens) co
     chassert(tokens.size() == initial_size - replaced_2_cnt - 2 * replaced_3_cnt);
 }
 
-std::vector<std::string> AutocompleteModel::tokensToStrings(const std::vector<DB::Token> & tokens) const
+bool AutocompleteModel::isSquashedOperator(const DB::Token & token)
 {
-    std::vector<std::string> result;
-    result.reserve(tokens.size());
-    for (const auto & token : tokens)
+    auto it = bare_words_operators.find(std::string(token.begin, token.end));
+    return it != bare_words_operators.end() && it->data() == token.begin;
+}
+
+std::string AutocompleteModel::gapKey(const std::string & previous_context, const std::string & context)
+{
+    /// A zero byte separates the two: no token of a query has it, except inside a quoted identifier.
+    std::string key;
+    key.reserve(previous_context.size() + 1 + context.size());
+    key += previous_context;
+    key += '\0';
+    key += context;
+    return key;
+}
+
+std::string AutocompleteModel::contextOfWord(const std::string & word)
+{
+    const char * end = word.data() + word.size();
+    DB::Lexer lexer(word.data(), end);
+    DB::Token token = lexer.nextToken();
+    /// A negative number is a single token of the model, see `squashOperatorTokens`.
+    if (token.type == DB::TokenType::Minus)
+        token = lexer.nextToken();
+    const bool is_literal = token.end == end
+        && (token.type == DB::TokenType::StringLiteral || token.type == DB::TokenType::Number || token.type == DB::TokenType::HereDoc);
+    return is_literal ? literal_placeholder : toLowerCopyASCII(word);
+}
+
+AutocompleteModel::Tokens AutocompleteModel::tokensToStrings(const std::vector<DB::Token> & tokens) const
+{
+    Tokens result;
+    result.words.reserve(tokens.size());
+    result.contexts.reserve(tokens.size());
+    result.gaps.reserve(tokens.size());
+    for (size_t i = 0; i < tokens.size(); ++i)
     {
-        /// String and numeric literals are normalized to a placeholder, for privacy first of all:
-        /// the model is trained on raw query history, and replaying literal values as ghost text
-        /// could leak emails, IDs, API keys, etc. typed in earlier sessions of the same user. It
-        /// also pools the statistics of e.g. `LIMIT 10` and `LIMIT 100` into one n-gram. The
-        /// placeholder is never offered as a prediction (see `isBadRec`). The `NULL` keyword-like
-        /// literal is deliberately kept: it is not user data, and predicting it (e.g. after `IS`)
-        /// is useful.
+        const auto & token = tokens[i];
+
+        Gap gap = Gap::NotAfterPunctuation;
+        if (i > 0 && !isWordCharASCII(tokens[i - 1].end[-1]))
+        {
+            /// A token of the query that is not the first one has the text of the query before it.
+            /// A multi-word operator is not in the text of the query, and it is a word: there is
+            /// whitespace between it and a punctuation mark.
+            gap = isSquashedOperator(token) || isWhitespaceASCII(token.begin[-1]) ? Gap::Spaced : Gap::Glued;
+        }
+        result.gaps.push_back(gap);
+
+        std::string word(token.begin, token.end);
         if (token.type == DB::TokenType::StringLiteral || token.type == DB::TokenType::Number
             || token.type == DB::TokenType::HereDoc)
         {
-            result.push_back(literal_placeholder);
+            /// In a context, a literal stands for any literal: it pools the statistics of e.g.
+            /// `LIMIT 10` and `LIMIT 100` into one n-gram, so what follows a literal does not
+            /// depend on its value. As the next token, a literal is predicted with its value, the
+            /// way the user typed it: after `LIMIT`, the limits that the user has given before.
+            /// A literal that cannot be drawn as a hint (it is long, or it has a line break or
+            /// another control character) is learned as the placeholder, which is never predicted
+            /// (see `isBadRec`). The `NULL` keyword-like literal is an ordinary word.
+            const bool is_predicted = word.size() <= max_predicted_literal_size
+                && std::none_of(word.begin(), word.end(), isControlASCII);
+
+            result.contexts.push_back(literal_placeholder);
+            if (is_predicted)
+                result.words.push_back(std::move(word));
+            else
+                result.words.push_back(literal_placeholder);
         }
         else
         {
-            /// Tokens are kept exactly as typed, keywords included. Canonicalizing keywords (e.g.
-            /// upper-casing them) looks tempting, because it pools `select` and `SELECT` statistics,
-            /// but a keyword can only be told from an identifier by parsing: `default` and `system`
-            /// are common *identifiers* that collide with keyword names, and rewriting them made the
-            /// model predict `DEFAULT` and `SYSTEM` after `FROM`. Since the history is the user's
-            /// own, predictions in the user's own casing are consistent with what they type anyway.
-            result.push_back(std::string(token.begin, token.end));
+            /// As the next token, a word is kept exactly as typed, keywords included.
+            /// Canonicalizing keywords (e.g. upper-casing them) looks tempting, but a keyword can
+            /// only be told from an identifier by parsing: `default` and `system` are common
+            /// *identifiers* that collide with keyword names, and rewriting them made the model
+            /// predict `DEFAULT` and `SYSTEM` after `FROM`. In a context, the case does not
+            /// matter: the user who has `SELECT` in the history and types `select` now is in the
+            /// same place of a query, and the identifiers that differ only by the case are too
+            /// rare to keep the statistics of such contexts apart.
+            result.contexts.push_back(toLowerCopyASCII(word));
+            result.words.push_back(std::move(word));
         }
     }
-    chassert(result.size() == tokens.size());
+    chassert(result.words.size() == tokens.size());
+    chassert(result.contexts.size() == tokens.size());
+    chassert(result.gaps.size() == tokens.size());
     return result;
 }
 
 
-bool AutocompleteModel::preprocessTokens(DB::Lexer & lexer, std::vector<std::string> & tokens) const
+bool AutocompleteModel::preprocessTokens(DB::Lexer & lexer, Tokens & tokens) const
 {
     std::vector<DB::Token> tokens_from_lexer{};
 

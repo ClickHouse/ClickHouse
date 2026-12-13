@@ -1,19 +1,30 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <unordered_set>
 #include <vector>
 #include <Parsers/Lexer.h>
 #include <Client/MarkovModel.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
-/// Predicts the next SQL tokens from a Kneser-Ney n-gram (Markov) model seeded from the user's
-/// query history and updated with every query entered during the session. The model works on a
-/// lightly normalized token stream: multi-word operators (`NOT IN`, `GLOBAL NOT IN`, ...) are
-/// squashed into single tokens and string/numeric literals are replaced with a placeholder (so
-/// that literal values from the query history are never replayed as predictions, and so that
-/// queries differing only in literals share their statistics).
+/// Predicts the next SQL token from a Kneser-Ney n-gram (Markov) model seeded from the user's
+/// query history and updated with every query entered during the session.
+///
+/// A token has two forms in the model:
+///  - As the next token to predict, it is kept exactly as it was typed, whatever it is: a keyword,
+///    an identifier, a punctuation mark or an operator, a literal with its value.
+///  - As a part of the context that the next token is predicted from, it is normalized. It is
+///    compared without regard to the case, so `select` and `SELECT` are the same context. And
+///    every literal is the same placeholder, so what follows `LIMIT 10` is learned from the
+///    queries with any other limit as well.
+/// Multi-word operators (`NOT IN`, `GLOBAL NOT IN`, ...) are squashed into single tokens.
+///
+/// The model also remembers whether a token was typed after whitespace when it followed a
+/// punctuation mark (see `Gap`): a prediction that is shown right after a punctuation mark is typed
+/// the same way, `SELECT * FROM` but `count(*)`.
 ///
 /// This is the Markov-only core. A small transformer that predicts the *type* of the next token
 /// (literal / identifier / operator / keyword) to route per-type Markov models can be layered on
@@ -32,8 +43,46 @@ private:
     /// Left-padding marker so a query's first real tokens still have a full-order context.
     static const std::string bos;
 
-    /// Stand-in for string/numeric literal tokens (see `tokensToStrings`).
+    /// Stands for every literal in a context, and for a literal that is not predicted as it is
+    /// (see `tokensToStrings`).
     static const std::string literal_placeholder;
+
+    /// A literal is predicted with its value if it is not longer than this and is in one line:
+    /// a prediction is drawn as a hint in the line that is being typed, or as a row below it.
+    static constexpr size_t max_predicted_literal_size = 256;
+
+    /// How a token is typed after a token that does not end with a word character (a punctuation
+    /// mark, an operator, a quoted identifier, a string literal): right after it, or after
+    /// whitespace. After a token that ends with a word character it does not matter: no prediction
+    /// is shown there before a word break is typed.
+    enum class Gap : uint8_t
+    {
+        NotAfterPunctuation,
+        Glued,
+        Spaced,
+    };
+
+    /// The tokens of a (partial) query in the two forms, see above: one string of each per token.
+    struct Tokens
+    {
+        std::vector<std::string> words;
+        std::vector<std::string> contexts;
+        std::vector<Gap> gaps;
+    };
+
+    /// Whether a token was typed after whitespace when it followed a punctuation mark: `Gap::Spaced`
+    /// or `Gap::Glued` in the query that was learned last, by `gapKey` of the two tokens.
+    DB::UnorderedMapWithMemoryTracking<std::string, bool> spaced_after_punctuation;
+
+    /// Both tokens are in the form of a context, so the answer does not depend on the case of
+    /// a word or on the value of a literal.
+    [[nodiscard]] static std::string gapKey(const std::string & previous_context, const std::string & context);
+
+    /// The form that a predicted word has as a context.
+    [[nodiscard]] static std::string contextOfWord(const std::string & word);
+
+    /// A multi-word operator that was made of several tokens of the query, see `squashTokens`.
+    [[nodiscard]] static bool isSquashedOperator(const DB::Token & token);
 
     const static std::unordered_set<std::string> bare_words_operators;
 
@@ -45,10 +94,14 @@ private:
     void squashTokens(std::vector<DB::Token> & tokens, size_t start_index, size_t end_index, const std::string & operator_literal) const;
     void squashOperatorTokens(std::vector<DB::Token> & tokens) const;
 
-    [[nodiscard]] std::vector<std::string> tokensToStrings(const std::vector<DB::Token> & tokens) const;
+    [[nodiscard]] Tokens tokensToStrings(const std::vector<DB::Token> & tokens) const;
 
-    /// Drop candidates that must not or cannot usefully be shown: the padding marker, the literal
-    /// placeholder, empty strings, and punctuation-only tokens.
+    /// Lex `lexer` into the tokens that the Markov model consumes.
+    /// Returns false if the text cannot be lexed (e.g. it ends inside a string literal).
+    [[nodiscard]] bool preprocessTokens(DB::Lexer & lexer, Tokens & tokens) const;
+
+    /// The words of the model that are not tokens of a query, so they are never shown: the padding
+    /// marker and the literal placeholder.
     [[nodiscard]] bool isBadRec(const std::string & rec) const;
 
 public:
@@ -57,11 +110,10 @@ public:
         std::string word;
         /// The estimate of the model for the probability of the word in this context.
         double probability = 0;
+        /// The context ends with a punctuation mark, and after it this word was typed after
+        /// whitespace: right after the punctuation mark, the word is to be shown after a space.
+        bool after_space = false;
     };
-
-    /// Lex `lexer` into the normalized token-string stream the Markov model consumes.
-    /// Returns false if the text cannot be lexed (e.g. it ends inside a string literal).
-    bool preprocessTokens(DB::Lexer & lexer, std::vector<std::string> & tokens) const;
 
     /// Predict up to `limit` next tokens for the (partial) query in `lexer`, most likely first.
     /// Only the tokens that begin with `required_prefix` are considered - without regard to the

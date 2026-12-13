@@ -3944,10 +3944,13 @@ void ClientBase::processParsedSingleQuery(
     /// as a query (not the commands of the client), every query of a multi-statement input
     /// separately, and not the queries that the AI agent ran. Only ClickHouse SQL is learned: the
     /// model tokenizes the queries with the ClickHouse SQL `Lexer`, which does not recognize the
-    /// literals of other dialects (e.g. it takes a double-quoted string of `kusto` for a quoted
-    /// identifier), so their values would be replayed as predictions.
+    /// tokens of other dialects (e.g. it takes a double-quoted string of `kusto` for a quoted
+    /// identifier), so the model would predict what is not ClickHouse SQL. A query with a secret
+    /// (a password, a key of a storage) is not learned: the model predicts the literals with their
+    /// values, and a secret must not be drawn on the screen as a hint.
     bool learn_query = autocomplete && !have_error && !cancelled
-        && client_context->getSettingsRef()[Setting::dialect] == Dialect::clickhouse;
+        && client_context->getSettingsRef()[Setting::dialect] == Dialect::clickhouse
+        && !parsed_query->hasSecretParts();
 #if USE_CLIENT_AI
     learn_query = learn_query && !ai_running_query;
 #endif
@@ -7820,7 +7823,7 @@ void ClientBase::addCommonOptions(OptionsDescription & options_description)
 
         ("highlight,hilite", po::value<bool>()->default_value(true), "Toggle syntax highlighting of the command prompt and the echoed queries (can also use --hilite)")
         ("hints", po::value<bool>()->default_value(true), "Show as-you-type autocompletion hints (ghost text) in interactive mode; navigate with Up/Down or Ctrl-Up/Ctrl-Down. Accept the inline hint with Tab or Right; Enter accepts a hint only after one is explicitly selected, otherwise it runs the query. Requires --highlight (hints need color). The suggestion hints also need the suggestions, so --disable_suggestion turns those off, while the client's /-commands are a static list and stay hinted. Disable with --hints 0.")
-        ("autocomplete_model", po::value<bool>()->default_value(false), "Additionally predict the next tokens from a Markov model seeded from your recent query history (from system.user_query_log, which requires no grants) and updated with the queries you enter this session. The predictions are offered as higher-priority completions, and as inline hints when --hints and --highlight are enabled. Off by default.")
+        ("autocomplete_model", po::value<bool>()->default_value(false), "Additionally predict the next tokens (words, punctuation, literals with their values) from a Markov model seeded from your recent query history (from system.user_query_log, which requires no grants) and updated with the queries you enter this session. The queries with secrets are not learned. The predictions are offered as higher-priority completions, and as inline hints when --hints and --highlight are enabled. Off by default.")
 
         ("ignore-error", "Do not stop processing after an error occurred")
         ("stacktrace", "Print stack traces of exceptions")

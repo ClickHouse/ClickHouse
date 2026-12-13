@@ -441,22 +441,23 @@ std::vector<KneserNey::Prediction> KneserNey::predictNext(
     return most_probable_words;
 }
 
-void KneserNey::addFullQuery(std::span<const std::string> tokens)
+void KneserNey::addFullQuery(std::span<const std::string> contexts, std::span<const std::string> words)
 {
-    chassert(tokens.size() >= order);
+    chassert(contexts.size() == words.size());
+    chassert(words.size() >= order);
 
     for (size_t i = 0; i + 1 <= order; i++)
     {
-        for (size_t j = 0; j + i != tokens.size(); ++j)
+        for (size_t j = 0; j + i != words.size(); ++j)
         {
             if (i == 0)
             {
-                updateUnigrams(unigrams, tokens[j], timestamp);
+                updateUnigrams(unigrams, words[j], timestamp);
             }
             else
             {
-                auto context = tokens.subspan(j, i);
-                const std::string & word = tokens[i + j];
+                auto context = contexts.subspan(j, i);
+                const std::string & word = words[i + j];
                 ngrams[context.size() - 1].update(context, word, timestamp);
             }
         }

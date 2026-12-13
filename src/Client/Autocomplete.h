@@ -67,11 +67,14 @@ public:
     /// with it are predicted (the comparison ignores the case if it has no upper case letters, like
     /// the completion does). If nothing is typed, the predictions are shown without being asked for,
     /// so there are only a few, each of them probable enough, and a single one if the model is
-    /// confident in it; nothing is predicted for an empty query.
+    /// confident in it; nothing is predicted for an empty query. Such a prediction begins with
+    /// a space if `prefix` ends with a punctuation mark and this token was typed after whitespace
+    /// there: ` FROM` after `SELECT *`, but `*` after `count(`.
     ///
-    /// When `prefix` ends inside a quoted identifier that is not closed yet (`` SELECT `my ``), the
-    /// predictions are the quoted identifiers that begin this way, without the part that is in
-    /// `prefix` already, so that they continue the text like the predictions for a bare word do.
+    /// When `prefix` ends inside a quoted identifier or a string literal that is not closed yet
+    /// (`` SELECT `my `` or `WHERE name = 'my`), the predictions are the quoted identifiers or the
+    /// string literals that begin this way, without the part that is in `prefix` already, so that
+    /// they continue the text like the predictions for a bare word do.
     std::vector<std::string> predictNextTokens(const String & prefix, std::string_view typed_word = {});
 
     /// Let the model learn a query that has finished in this session.

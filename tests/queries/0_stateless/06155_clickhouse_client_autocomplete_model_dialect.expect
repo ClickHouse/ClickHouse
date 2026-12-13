@@ -4,7 +4,7 @@
 
 # The predictive autocomplete model (`--autocomplete_model`) learns only the queries in ClickHouse SQL. It tokenizes
 # them with the ClickHouse SQL lexer, which takes a double-quoted string of `kusto` for a quoted identifier, so the
-# value of such a literal would be replayed as a hint, while the model must never predict literals.
+# model would predict what is not ClickHouse SQL: the value of such a literal as an identifier.
 
 set basedir [file dirname $argv0]
 set basename [file tail $argv0]

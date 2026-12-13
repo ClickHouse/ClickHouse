@@ -52,16 +52,17 @@ constexpr size_t TYPED_TOKEN_PREDICTIONS = 10;
 
 /// When nothing of the next token is typed (the cursor is right after a word break), the predictions
 /// are shown without being asked for, so there are only a few of them, and each has to be probable
-/// enough to be worth a row on the screen. On a corpus of example queries, a rule of at most three
-/// words with at least this probability showed something at four out of five of such positions,
-/// with the next token among the shown words at about a half of them. A fourth word would be the
-/// next token at three of a hundred positions where it is shown, and a fifth one at two.
+/// enough to be worth a row on the screen. The next token can be anything: a word, a punctuation
+/// mark, a literal. On a corpus of example queries, a rule of at most three tokens with at least
+/// this probability showed something at nearly every such position, with the next token among the
+/// shown ones at about six of ten of them. A fourth row would add one and a half of a hundred, and
+/// a fifth one two more.
 constexpr size_t NEXT_TOKEN_PREDICTIONS = 3;
 constexpr double NEXT_TOKEN_MIN_PROBABILITY = 0.02;
 
-/// A word that the model is confident in is shown alone: a single hint is drawn in the line and is
-/// taken with one key. On the same corpus, the most probable word had this probability at about
-/// three positions out of ten, and it was the next token at about nine out of ten of them.
+/// A token that the model is confident in is shown alone: a single hint is drawn in the line and is
+/// taken with one key. On the same corpus, the most probable token had this probability at about
+/// four positions out of ten, and it was the next token at about nine out of ten of them.
 constexpr double NEXT_TOKEN_CONFIDENT_PROBABILITY = 0.8;
 
 /// The history is read from `system.user_query_log`: it shows only the current user's records of
@@ -87,10 +88,15 @@ constexpr double NEXT_TOKEN_CONFIDENT_PROBABILITY = 0.8;
 ///
 /// Only the queries in ClickHouse SQL are selected (the `dialect` setting is unchanged or
 /// `clickhouse`): the model tokenizes the queries with the ClickHouse SQL `Lexer`, which does not
-/// recognize the literals of other dialects (e.g. it takes a double-quoted string of `kusto` for a
-/// quoted identifier), so the model would replay their values as predictions. Without logged
+/// recognize the tokens of other dialects (e.g. it takes a double-quoted string of `kusto` for a
+/// quoted identifier), so the model would predict what is not ClickHouse SQL. Without logged
 /// settings, the dialect is unknown, so the client also drops the queries that do not parse as
 /// ClickHouse SQL (see `isClickHouseSQL`).
+///
+/// The model predicts the literals with their values, so a query with a secret (a password, a key
+/// of a storage) is not learned. The server writes `[HIDDEN]` in place of a secret into the query
+/// log, and such queries are not selected: a hint with `'[HIDDEN]'` is of no use, and the queries
+/// of the session with a secret are not learned either (see `ClientBase::processParsedSingleQuery`).
 ///
 /// The newest queries are selected, but returned oldest-first: the model weights its statistics
 /// by an internal timestamp that grows with every added query, so the newest query must be added
@@ -104,6 +110,7 @@ String getHistoryQuery()
         "AND query NOT LIKE 'SELECT DISTINCT arrayJoin(extractAll(%' "
         "AND query NOT LIKE 'SELECT * FROM viewIfPermitted(SELECT message FROM system.warnings%' "
         "AND Settings['dialect'] IN ('', 'clickhouse') "
+        "AND query NOT LIKE '%[HIDDEN]%' "
         "AND log_comment != '{}' AND NOT startsWith(query_id, '{}') "
         "ORDER BY event_time_microseconds DESC LIMIT {}) AS recent_queries "
         "ORDER BY query_start_time_microseconds ASC",
@@ -158,13 +165,13 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
     if (!loading_finished)
         return {};
 
-    /// A quoted identifier that is not closed yet is a part of the token that is being typed, not
-    /// of the context to predict from: the lexer cannot take it for a token at all.
+    /// A quoted identifier or a string literal that is not closed yet is a part of the token that is
+    /// being typed, not of the context to predict from: the lexer cannot take it for a token at all.
     /// The context is the query that is being typed: in a line with several queries, the one after
     /// the last semicolon, because the model learns the queries one by one.
     const char * context_begin = prefix.data();
     const char * context_end = prefix.data() + prefix.size();
-    std::string_view open_quoted_identifier;
+    std::string_view open_quoted_token;
     bool context_is_empty = true;
     {
         Lexer lexer(prefix.data(), prefix.data() + prefix.size());
@@ -174,14 +181,15 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
             if (token.isEnd())
                 break;
 
-            if (token.type == TokenType::ErrorBackQuoteIsNotClosed || token.type == TokenType::ErrorDoubleQuoteIsNotClosed)
+            if (token.type == TokenType::ErrorBackQuoteIsNotClosed || token.type == TokenType::ErrorDoubleQuoteIsNotClosed
+                || token.type == TokenType::ErrorSingleQuoteIsNotClosed)
             {
                 context_end = token.begin;
-                open_quoted_identifier = std::string_view(token.begin, prefix.data() + prefix.size() - token.begin);
+                open_quoted_token = std::string_view(token.begin, prefix.data() + prefix.size() - token.begin);
                 break;
             }
 
-            /// E.g. inside a string literal or a comment: there is nothing to predict.
+            /// E.g. inside a comment: there is nothing to predict.
             if (token.isError())
                 return {};
 
@@ -196,8 +204,8 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
     }
 
     String required_prefix;
-    required_prefix.reserve(open_quoted_identifier.size() + typed_word.size());
-    required_prefix += open_quoted_identifier;
+    required_prefix.reserve(open_quoted_token.size() + typed_word.size());
+    required_prefix += open_quoted_token;
     required_prefix += typed_word;
 
     /// No prediction is shown on an empty line: it would be there at every prompt.
@@ -216,29 +224,52 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
 
     if (unasked)
     {
-        if (!predictions.empty() && predictions.front().probability >= NEXT_TOKEN_CONFIDENT_PROBABILITY)
-            predictions.resize(1);
-
-        /// The model keeps the words as they were typed, so it can give `FROM` and `from` both.
-        /// The hints for a word that is being typed are compared case-insensitively as well.
-        std::vector<AutocompleteModel::Prediction> shown;
+        /// The context is compared without regard to the case, so for a user who types the keywords
+        /// both ways `FROM` and `from` follow the same contexts, each with a part of the probability
+        /// of the word. They are one prediction, in the form that is the more probable of the two.
+        /// The hints for a word that is being typed are compared without regard to the case as well.
+        /// It is so only for the bare words: a literal or a quoted identifier is what it is.
+        std::vector<AutocompleteModel::Prediction> merged;
+        merged.reserve(predictions.size());
         for (auto & prediction : predictions)
         {
-            if (shown.size() == NEXT_TOKEN_PREDICTIONS || prediction.probability < NEXT_TOKEN_MIN_PROBABILITY)
-                break;
-            if (std::none_of(shown.begin(), shown.end(), [&](const auto & other) { return equalsCaseInsensitive(other.word, prediction.word); }))
-                shown.push_back(std::move(prediction));
+            auto same_word = std::find_if(merged.begin(), merged.end(), [&](const auto & other)
+            {
+                return isWordCharASCII(prediction.word.front()) && equalsCaseInsensitive(other.word, prediction.word);
+            });
+            if (same_word == merged.end())
+                merged.push_back(std::move(prediction));
+            else
+                same_word->probability += prediction.probability;
         }
-        predictions = std::move(shown);
+        std::stable_sort(merged.begin(), merged.end(), [](const auto & lhs, const auto & rhs) { return lhs.probability > rhs.probability; });
+
+        size_t shown = 0;
+        if (!merged.empty() && merged.front().probability >= NEXT_TOKEN_CONFIDENT_PROBABILITY)
+            shown = 1;
+        else
+            while (shown < merged.size() && shown < NEXT_TOKEN_PREDICTIONS && merged[shown].probability >= NEXT_TOKEN_MIN_PROBABILITY)
+                ++shown;
+        merged.resize(shown);
+        predictions = std::move(merged);
     }
+
+    /// A prediction can be shown right after a punctuation mark, with no whitespace typed after it:
+    /// `SELECT *` or `count(`. It continues the text the way the user has typed this before: after
+    /// a space in the first case (`SELECT * FROM`), and with none in the second one (`count(*)`).
+    const bool right_after_token = unasked && context_end != context_begin && !isWhitespaceASCII(context_end[-1]);
 
     std::vector<std::string> result;
     result.reserve(predictions.size());
     for (auto & prediction : predictions)
     {
-        /// The part of a quoted identifier that is in the text already is not repeated.
-        if (prediction.word.size() > open_quoted_identifier.size())
-            result.push_back(prediction.word.substr(open_quoted_identifier.size()));
+        /// The part of a quoted identifier or of a string literal that is in the text already is not repeated.
+        if (prediction.word.size() <= open_quoted_token.size())
+            continue;
+        if (right_after_token && prediction.after_space)
+            result.push_back(" " + prediction.word);
+        else
+            result.push_back(prediction.word.substr(open_quoted_token.size()));
     }
     return result;
 }
