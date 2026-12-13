@@ -212,6 +212,10 @@ private:
 
         auto * res_tuple = typeid_cast<ColumnTuple *>(&res_data);
 
+        /// An empty tuple has no components to carry its size; a transpose keeps the number of elements.
+        if (src_tuple->tupleSize() == 0)
+            res_tuple->addSize(src_tuple->size());
+
         for (size_t i = 0; i < src_tuple->tupleSize(); ++i)
             execute(src_tuple->getColumn(i), outer_offsets, inner_offsets, res_tuple->getColumn(i), input_rows_count);
 

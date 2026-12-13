@@ -299,7 +299,8 @@ then
 fi
 # The licenses of libraries whose code was adapted into the sources of ClickHouse rather than kept in `contrib`.
 # The line editor of the client (`src/Client/LineEditor`) is written after `replxx`.
-adapted_output=$(printf 'replxx\tBSD 3-clause\t/src/Client/LineEditor/LICENSE.replxx.md')
+# The functions `sqidEncode` and `sqidDecode` (`src/Functions/sqid.cpp`) embed the blocklist of `sqids-blocklist`.
+adapted_output=$(printf 'replxx\tBSD 3-clause\t/src/Client/LineEditor/LICENSE.replxx.md\nsqids-blocklist\tMIT\t/src/Functions/LICENSE.sqids.md')
 c_cpp_output=$(printf '%s\n%s' "${c_cpp_output}" "${adapted_output}")
 
 if [ -n "${c_cpp_output}" ]
