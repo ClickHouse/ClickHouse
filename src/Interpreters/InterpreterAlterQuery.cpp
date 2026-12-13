@@ -55,6 +55,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
@@ -648,6 +649,54 @@ void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const String & datab
     }
 }
 
+/// `ATTACH PARTITION ... FROM` and `REPLACE PARTITION ... FROM` copy the parts of another table, and
+/// `MOVE PARTITION ... TO TABLE` moves the parts of the table to another one. The parts are taken as they are stored,
+/// so the row policies of the table they come from do not filter the rows, and the user would read in the destination
+/// the rows that a row policy hides in the source. So the command is refused if a row policy restricts the source.
+void checkNoRowPolicyForPartitionSources(const ASTAlterQuery & alter, const String & database, const ContextPtr & context)
+{
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+
+        StorageID source = StorageID::createEmpty();
+        if (command.type == ASTAlterCommand::REPLACE_PARTITION)
+        {
+            /// The name is resolved as in `getRequiredAccessForCommand`.
+            source = StorageID{command.from_database, command.from_table};
+            if (command.from_database.empty())
+            {
+                if (auto temporary_id = context->tryResolveStorageID(source, Context::ResolveExternal))
+                    source = temporary_id;
+                else
+                    source.database_name = context->resolveDatabase(command.from_database);
+            }
+        }
+        else if (command.type == ASTAlterCommand::MOVE_PARTITION && command.move_destination_type == DataDestinationType::TABLE)
+        {
+            source = StorageID{database, alter.getTable()};
+        }
+        else
+        {
+            continue;
+        }
+
+        /// The table may be absent here: with `ON CLUSTER` it is not required on the initiator.
+        RowPolicyFilterPtr row_policy_filter;
+        if (auto storage = DatabaseCatalog::instance().tryGetTable(source, context))
+            row_policy_filter = getEffectiveRowPolicyFilter(*storage, context);
+        else
+            row_policy_filter = context->getRowPolicyFilter(source.database_name, source.table_name, RowPolicyFilterType::SELECT_FILTER);
+
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot take the parts of table {}.{} to another table because a row policy applies to it. "
+                "The parts are taken as they are stored, so their rows cannot be filtered",
+                backQuoteIfNeed(source.database_name), backQuoteIfNeed(source.table_name));
+    }
+}
+
 }
 
 InterpreterAlterQuery::InterpreterAlterQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_)
@@ -750,6 +799,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
             /// The hosts run the entry without the user, so the row policy is checked here before the entry is enqueued.
             checkNoRowPolicyForExport(captured_alter, default_database, context);
+            checkNoRowPolicyForPartitionSources(captured_alter, default_database, context);
 
             /// `throw_if_unresolved` means the hosts do not run the query as this user.
             if (throw_if_unresolved)
@@ -776,6 +826,9 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         getContext()->checkAccess(getRequiredAccess(table));
         checkNoRowPolicyForExport(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext());
     }
+
+    /// Also when the caller has checked the access by itself (`CREATE OR REPLACE TABLE ... CLONE AS`).
+    checkNoRowPolicyForPartitionSources(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext());
 
     if (!table_id)
         throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(alter.getDatabase()));
