@@ -16,7 +16,7 @@ ColumnsDescription StorageSystemContributors::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "Contributor (author) name from git log."},
+        {"name", std::make_shared<DataTypeString>(), "Contributor (author) name from git log."},
     };
 }
 

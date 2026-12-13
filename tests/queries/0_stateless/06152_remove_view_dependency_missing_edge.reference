@@ -1,8 +1,0 @@
-never subscribed view exists:	0
-views subscribed to src_1:	['view_1']
-rows in view_1:	3
-views subscribed to src_2_renamed:	['view_2']
-views subscribed to the new src_2:	['view_3']
-view_2 exists after the drop:	0
-views subscribed to the new src_2 after the drop:	['view_3']
-rows in view_3:	2

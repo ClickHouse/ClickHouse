@@ -52,7 +52,6 @@
             <election_timeout_lower_bound_ms>2000</election_timeout_lower_bound_ms>
             <election_timeout_upper_bound_ms>4000</election_timeout_upper_bound_ms>
             <async_replication>1</async_replication>
-            <write_log_entry_version>1</write_log_entry_version>
         </coordination_settings>
 
         <raft_configuration>

@@ -7,6 +7,7 @@
 #include <QueryPipeline/QueryPipeline.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/FieldVisitorToString.h>
 
 #include <IO/WriteHelpers.h>
 
@@ -43,7 +44,7 @@ namespace DB
                 .host = host,
                 .port = static_cast<UInt16>(port),
                 .db_index = config.getUInt(redis_config_prefix + ".db_index", DEFAULT_REDIS_DB_INDEX),
-                .password = SecretString(config.getString(redis_config_prefix + ".password", "")),
+                .password = config.getString(redis_config_prefix + ".password", DEFAULT_REDIS_PASSWORD),
                 .storage_type = parseStorageType(config.getString(redis_config_prefix + ".storage_type", "")),
                 .pool_size = config.getUInt(redis_config_prefix + ".pool_size", DEFAULT_REDIS_POOL_SIZE),
             };
@@ -51,7 +52,7 @@ namespace DB
             return std::make_unique<RedisDictionarySource>(dict_struct, configuration, std::make_shared<const Block>(std::move(sample_block)));
         };
 
-        factory.registerSource("redis", create_table_source, SecretArgumentsSpec{.secret_keys = {"password"}}, Documentation{
+        factory.registerSource("redis", create_table_source, Documentation{
             .description = R"DOCS_MD(
 # Redis dictionary source
 
@@ -93,7 +94,7 @@ Setting fields:
 |---------|-------------|
 | `host` | The Redis host. |
 | `port` | The port on the Redis server. |
-| `storage_type` | The structure of the internal Redis storage used to work with keys. `simple` uses a flat key-value map and supports simple-key layouts as well as single-column complex-key layouts (such as `complex_key_cache` and `complex_key_direct`). `hash_map` uses a Redis hash and is required for composite complex keys; it expects exactly two key columns. Key columns must be of native integer (`Int8` to `Int64`, `UInt8` to `UInt64`) or `String` type; wide integers such as `Int256` are not supported. Ranged layouts are unsupported. Default value is `simple`. Optional. |
+| `storage_type` | The structure of the internal Redis storage used to work with keys. `simple` uses a flat key-value map and supports simple-key layouts as well as single-column complex-key layouts (such as `complex_key_cache` and `complex_key_direct`). `hash_map` uses a Redis hash and is required for composite complex keys; it expects exactly two key columns. Key columns must be of integer or string type. Ranged layouts are unsupported. Default value is `simple`. Optional. |
 | `db_index` | The specific numeric index of Redis logical database. Default value is `0`. Optional. |
 )DOCS_MD",
             .syntax = "SOURCE(REDIS(host 'host' port 6379 storage_type 'simple' db_index 0))",
@@ -126,9 +127,9 @@ Setting fields:
             // suppose key[0] is primary key, key[1] is secondary key
 
             for (const auto & key : *dict_struct.key)
-                if (!isNativeInteger(key.type) && !isString(key.type))
+                if (!isInteger(key.type) && !isString(key.type))
                     throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
-                        "Redis source supports only native integer or string key, but key '{}' of type {} given",
+                        "Redis source supports only integer or string key, but key '{}' of type {} given",
                         key.name,
                         key.type->getName());
         }
@@ -144,9 +145,9 @@ Setting fields:
                     dict_struct.key->size());
 
             const auto & key = dict_struct.key->front();
-            if (!isNativeInteger(key.type) && !isString(key.type))
+            if (!isInteger(key.type) && !isString(key.type))
                 throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
-                    "Redis source supports only native integer or string key, but key '{}' of type {} given",
+                    "Redis source supports only integer or string key, but key '{}' of type {} given",
                     key.name,
                     key.type->getName());
         }
@@ -165,32 +166,32 @@ Setting fields:
         auto connection = getRedisConnection(pool, configuration);
 
         RedisCommand command_for_keys("KEYS");
-        command_for_keys.add("*");
-
-        RedisReply all_keys = connection->client->execute(command_for_keys);
+        command_for_keys << "*";
 
         /// Get only keys for specified storage type.
-        RedisKeys keys;
-        auto key_type = storageTypeToKeyType(configuration.storage_type);
-        for (auto & key : all_keys.getArray())
+        auto all_keys = connection->client->execute<RedisArray>(command_for_keys);
+        if (all_keys.isNull())
         {
-            RedisCommand command_for_type("TYPE");
-            command_for_type.add(key.getBulkString());
-
-            if (key_type == connection->client->execute(command_for_type).getSimpleString())
-                keys.push_back(std::move(key.getBulkString()));
-        }
-
-        if (configuration.storage_type == RedisStorageType::HASH_MAP)
-        {
-            auto hash_map_keys = getRedisHashMapKeys(connection, keys);
             io.pipeline = QueryPipeline(std::make_shared<RedisSource>(
-                std::move(connection), std::move(hash_map_keys), sample_block, REDIS_MAX_BLOCK_SIZE));
+                std::move(connection), RedisArray{},
+                configuration.storage_type, sample_block, REDIS_MAX_BLOCK_SIZE));
             return io;
         }
 
+        RedisArray keys;
+        auto key_type = storageTypeToKeyType(configuration.storage_type);
+        for (auto && key : all_keys)
+            if (key_type == connection->client->execute<String>(RedisCommand("TYPE").addRedisType(key)))
+                keys.addRedisType(key);
+
+        if (configuration.storage_type == RedisStorageType::HASH_MAP)
+        {
+            keys = *getRedisHashMapKeys(connection, keys);
+        }
+
         io.pipeline = QueryPipeline(std::make_shared<RedisSource>(
-            std::move(connection), std::move(keys), sample_block, REDIS_MAX_BLOCK_SIZE));
+            std::move(connection), std::move(keys),
+            configuration.storage_type, sample_block, REDIS_MAX_BLOCK_SIZE));
         return io;
     }
 
@@ -204,14 +205,15 @@ Setting fields:
         if (!dict_struct.id)
             throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "'id' is required for selective loading");
 
-        RedisKeys keys;
+        RedisArray keys;
 
         for (UInt64 id : ids)
-            keys.push_back(DB::toString(id));
+            keys << DB::toString(id);
 
         BlockIO io;
         io.pipeline = QueryPipeline(std::make_shared<RedisSource>(
-            std::move(connection), std::move(keys), sample_block, REDIS_MAX_BLOCK_SIZE));
+            std::move(connection), std::move(keys),
+            configuration.storage_type, sample_block, REDIS_MAX_BLOCK_SIZE));
         return io;
     }
 
@@ -222,15 +224,17 @@ Setting fields:
         if (key_columns.size() != dict_struct.key->size())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The size of key_columns does not equal to the size of dictionary key");
 
-        const auto serialize_key = [&](RedisKeys & out, size_t column, size_t row)
+        const auto serialize_key = [&](RedisArray & out, size_t column, size_t row)
         {
             const auto & type = dict_struct.key->at(column).type;
             if (isNativeInt(type))
-                out.push_back(DB::toString(key_columns[column]->getInt(row)));
+                out << DB::toString(key_columns[column]->getInt(row));
             else if (isNativeUInt(type))
-                out.push_back(DB::toString(key_columns[column]->getUInt(row)));
+                out << DB::toString(key_columns[column]->getUInt(row));
+            else if (isInteger(type))
+                out << applyVisitor(FieldVisitorToString(), (*key_columns[column])[row]);
             else if (isString(type))
-                out.push_back((*key_columns[column])[row].safeGet<String>());
+                out << (*key_columns[column])[row].safeGet<String>();
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of key in Redis dictionary");
         };
@@ -238,32 +242,28 @@ Setting fields:
         if (configuration.storage_type == RedisStorageType::SIMPLE && key_columns.size() != 1)
             throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Expected exactly one key column for 'simple' storage type");
 
-        BlockIO io;
-        if (configuration.storage_type == RedisStorageType::SIMPLE)
+        RedisArray keys;
+        for (auto row : requested_rows)
         {
-            /// 'simple' storage is read with MGET, which expects a flat list of keys (one per row).
-            RedisKeys keys;
-            for (auto row : requested_rows)
-                serialize_key(keys, 0, row);
-
-            io.pipeline = QueryPipeline(std::make_shared<RedisSource>(
-                std::move(connection), std::move(keys), sample_block, REDIS_MAX_BLOCK_SIZE));
-        }
-        else
-        {
-            /// 'hash_map' storage is read with HMGET, which expects the key of a hash and its field per row.
-            RedisHashMapKeys keys;
-            for (auto row : requested_rows)
+            if (configuration.storage_type == RedisStorageType::SIMPLE)
             {
-                RedisKeys key;
+                /// 'simple' storage is read with MGET, which expects a flat list of keys (one per row).
+                serialize_key(keys, 0, row);
+            }
+            else
+            {
+                /// 'hash_map' storage is read with HMGET, which expects a nested array per row.
+                RedisArray key;
                 for (size_t i = 0; i < key_columns.size(); ++i)
                     serialize_key(key, i, row);
-                keys.push_back(std::move(key));
+                keys.add(key);
             }
-
-            io.pipeline = QueryPipeline(std::make_shared<RedisSource>(
-                std::move(connection), std::move(keys), sample_block, REDIS_MAX_BLOCK_SIZE));
         }
+
+        BlockIO io;
+        io.pipeline = QueryPipeline(std::make_shared<RedisSource>(
+            std::move(connection), std::move(keys),
+            configuration.storage_type, sample_block, REDIS_MAX_BLOCK_SIZE));
         return io;
     }
 

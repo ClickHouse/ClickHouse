@@ -70,17 +70,10 @@ VectorWithMemoryTracking<size_t> TableFunctionExplain::skipAnalysisForArguments(
     const auto & table_function_node_arguments = table_function_node.getArguments().getNodes();
     size_t table_function_node_arguments_size = table_function_node_arguments.size();
 
-    /// `viewExplain` is the internal lowered form of `SELECT * FROM (EXPLAIN ...)`.
-    /// Its first two arguments must remain string literals: the `EXPLAIN` kind and
-    /// serialized settings, for example `indexes = 1`. The optional third argument
-    /// must remain the unresolved `SELECT` query being explained. `parseArguments`
-    /// consumes these AST shapes directly, so they do not need expression analysis.
-    VectorWithMemoryTracking<size_t> result;
-    result.reserve(table_function_node_arguments_size);
-    for (size_t i = 0; i < table_function_node_arguments_size; ++i)
-        result.push_back(i);
+    if (table_function_node_arguments_size == 3)
+        return {2};
 
-    return result;
+    return {};
 }
 
 void TableFunctionExplain::parseArguments(const ASTPtr & ast_function, ContextPtr context)
@@ -192,8 +185,6 @@ StoragePtr TableFunctionExplain::executeImpl(
     /// To support settings inside explain subquery.
     auto mutable_context = Context::createCopy(context);
     InterpreterSetQuery::applySettingsFromQuery(query, mutable_context);
-    /// The explained query is a part of the calling query, not a stored definition.
-    mutable_context->setAllowCompoundTableIdentifierQualification(true);
     BlockIO blockio = getInterpreter(mutable_context).execute();
     Block block = executeMonoBlock(blockio.pipeline);
 
@@ -223,16 +214,9 @@ void registerTableFunctionExplain(TableFunctionFactory & factory)
                 Example:
                 [example:1]
                 )",
-            .examples={
-                {"1",
-                 "SELECT explain FROM (EXPLAIN AST SELECT * FROM system.numbers) WHERE explain LIKE '%Asterisk%'",
-                 R"(
-┌─explain──────┐
-│     Asterisk │
-└──────────────┘
-)"}},
+            .examples={{"1", "SELECT explain FROM (EXPLAIN AST SELECT * FROM system.numbers) WHERE explain LIKE '%Asterisk%'", ""}},
             .category = FunctionDocumentation::Category::TableFunction
-        }, SecretArgumentsSpec{});
+        });
 }
 
 }
