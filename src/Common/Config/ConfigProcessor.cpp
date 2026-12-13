@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include "config.h"
 #include <Common/Config/ConfigProcessor.h>
@@ -726,7 +727,7 @@ void ConfigProcessor::doIncludesRecursive(
         XMLDocumentPtr env_document;
         auto get_env_node = [&](const Poco::XML::XMLString & name) -> const Node *
         {
-            const char * env_val = std::getenv(name.c_str()); // NOLINT(concurrency-mt-unsafe) // this is safe on Linux glibc/Musl, but potentially not safe on other platforms
+            const char * env_val = clickhouseGetEnv(name.c_str());
             if (env_val == nullptr)
                 return nullptr;
 
