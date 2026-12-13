@@ -1,0 +1,106 @@
+---
+title: 'ALTER TABLE ... MODIFY REFRESH falla en una vista materializada actualizable con APPEND'
+sidebarTitle: 'MODIFY REFRESH falla en una vista con APPEND'
+slug: /resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view
+description: 'Cambiar la programación de una vista materializada actualizable con APPEND falla con NOT_IMPLEMENTED, salvo que la sentencia repita APPEND. Para cambiar de modo, es necesario usar CREATE OR REPLACE.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions']
+keywords: ['refreshable materialized view', 'MODIFY REFRESH', 'APPEND', 'APPEND INCREMENTAL', 'NOT_IMPLEMENTED', 'Changing APPEND or INCREMENTAL is not supported', 'Adding or removing APPEND is not supported', 'CREATE OR REPLACE MATERIALIZED VIEW']
+---
+
+`ALTER TABLE ... MODIFY REFRESH` reemplaza la cláusula `REFRESH` completa de una [vista materializada actualizable](/es/concepts/features/materialized-views/refreshable-materialized-view), y el modo de actualización forma parte de esa cláusula. Si la vista se creó con `APPEND` y la nueva cláusula no lo repite, ClickHouse interpreta la sentencia como un intento de eliminar `APPEND`, algo que no se admite:
+
+```text
+Code: 48. DB::Exception: Changing APPEND or INCREMENTAL is not supported. (NOT_IMPLEMENTED)
+```
+
+Para cambiar la programación, repita `APPEND` al final de la nueva cláusula `REFRESH`. Para cambiar el propio modo, vuelva a crear la vista con `CREATE OR REPLACE MATERIALIZED VIEW`.
+
+## Reproducir el error {#reproduce-the-error}
+
+```sql
+CREATE DATABASE demo;
+
+CREATE TABLE demo.events (id UInt64, message String) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE demo.events_copy (id UInt64, message String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO demo.events VALUES (1, 'first'), (2, 'second');
+
+CREATE MATERIALIZED VIEW demo.events_copy_mv
+REFRESH EVERY 1 HOUR APPEND TO demo.events_copy
+AS SELECT id, message FROM demo.events;
+
+ALTER TABLE demo.events_copy_mv MODIFY REFRESH EVERY 3 HOUR;
+```
+
+```text
+Code: 48. DB::Exception: Changing APPEND or INCREMENTAL is not supported. (NOT_IMPLEMENTED)
+```
+
+La sentencia fallida no cambia nada: la vista conserva su programación. El caso contrario falla con el mismo mensaje: no se puede añadir `APPEND` a una vista que se creó sin esta opción. La [referencia](/es/reference/statements/alter/view#alter-table--modify-refresh-statement) describe esta limitación así: &quot;añadir o eliminar `APPEND` no es compatible&quot;.
+
+## Repita el modo en la nueva cláusula {#repeat-the-mode-in-the-new-clause}
+
+```sql
+ALTER TABLE demo.events_copy_mv MODIFY REFRESH EVERY 3 HOUR APPEND;
+
+SHOW CREATE TABLE demo.events_copy_mv;
+```
+
+```text
+CREATE MATERIALIZED VIEW demo.events_copy_mv
+REFRESH EVERY 3 HOUR APPEND TO demo.events_copy
+(
+    `id` UInt64,
+    `message` String
+)
+DEFINER = default SQL SECURITY DEFINER
+AS SELECT
+    id,
+    message
+FROM demo.events
+```
+
+La misma regla se aplica a todo lo demás en la cláusula, porque la sentencia la reemplaza por completo:
+
+* Una vista creada con `APPEND INCREMENTAL` necesita ambas palabras clave. Si se indica solo `APPEND`, se rechaza con el mismo mensaje.
+* El modo va al final, después de `RANDOMIZE FOR`, `DEPENDS ON` y `SETTINGS`, como en `MODIFY REFRESH EVERY 3 HOUR RANDOMIZE FOR 10 MINUTE SETTINGS refresh_retries = 5 APPEND`. Si escribe `SETTINGS` después de `APPEND`, la configuración de actualización se interpreta como ajustes de consulta y la sentencia falla con `Unknown setting 'refresh_retries'. (UNKNOWN_SETTING)`.
+* Si una vista se creó con `SETTINGS all_replicas = 1`, hay que repetir ese parámetro de configuración. De lo contrario, la sentencia falla con `Altering setting 'all_replicas' is not supported. (NOT_IMPLEMENTED)`.
+* `RANDOMIZE FOR`, `DEPENDS ON` y el resto de la configuración de actualización que omita se eliminan o se restablecen a sus valores predeterminados sin que se produzca ningún error.
+
+[`system.view_refreshes`](/es/reference/system-tables/view_refreshes) no tiene ninguna columna para el modo de actualización. Use `SHOW CREATE TABLE` para consultar la cláusula `REFRESH` actual de una vista antes de modificarla.
+
+## Cambiar entre los modos {#switch-between-the-modes}
+
+Una vista no puede cambiar de modo directamente. Para ello, reemplace su definición con [`CREATE OR REPLACE MATERIALIZED VIEW`](/es/reference/statements/create/view#create-or-replace-materialized-view). Cuando la vista escribe en una tabla indicada en la cláusula `TO`, la sentencia reemplaza únicamente la vista y la tabla de destino conserva sus filas.
+
+Lo que ocurra después con esas filas depende del nuevo modo. Una vista sin `APPEND` reemplaza todo el contenido de su tabla de destino en cada actualización, incluidas las filas que no escribió la propia vista:
+
+```sql
+INSERT INTO demo.events_copy VALUES (999, 'inserted by hand');
+
+CREATE OR REPLACE MATERIALIZED VIEW demo.events_copy_mv
+REFRESH EVERY 3 HOUR TO demo.events_copy
+AS SELECT id, message FROM demo.events;
+
+SYSTEM WAIT VIEW demo.events_copy_mv;
+
+SELECT * FROM demo.events_copy ORDER BY id;
+```
+
+```text
+   ┌─id─┬─message─┐
+1. │  1 │ first   │
+2. │  2 │ second  │
+   └────┴─────────┘
+```
+
+La primera actualización comienza en cuanto se crea la vista, y reemplazó las filas añadidas anteriormente y la fila insertada manualmente. A la inversa, una vista con `APPEND` añade el resultado completo de su `SELECT` en cada actualización, por lo que las filas se duplican a menos que el `SELECT` solo devuelva filas nuevas. Añada `EMPTY` a la sentencia `CREATE OR REPLACE` para omitir la primera actualización inmediata.
+
+Una vista sin cláusula `TO` almacena sus filas en una tabla interna, y `CREATE OR REPLACE` elimina esa tabla junto con la vista anterior.
+
+## Páginas relacionadas {#related-pages}
+
+* [`ALTER TABLE ... MODIFY REFRESH`](/es/reference/statements/alter/view#alter-table--modify-refresh-statement)
+* [Vista materializada actualizable: sintaxis, modos y configuración de actualización](/es/reference/statements/create/view#refreshable-materialized-view)
+* [Qué ocurre con las vistas materializadas actualizables cuando se reinicia el servidor](/es/resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts)

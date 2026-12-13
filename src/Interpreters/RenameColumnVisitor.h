@@ -1,11 +1,11 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 
 namespace DB
 {
 
+class ASTAssignment;
 class ASTIdentifier;
 class ColumnsDescription;
 
@@ -20,48 +20,35 @@ struct RenameColumnData
     /// which refers to the key fields by id.
     bool rename_subcolumns = false;
     /// With `rename_subcolumns`: the columns of the table. A name `column_name.x` is renamed only if it is not a column of
-    /// the table itself.
+    /// the table itself or a subcolumn of one.
     const ColumnsDescription * columns = nullptr;
-    /// Compound identifiers bind a lambda parameter through their first part; aliases are lambda-scoped.
-    bool new_analyzer_binding = false;
-    /// Parameters of the enclosing lambdas.
-    Names lambda_parameters = {};
 
     void visit(ASTIdentifier & identifier, ASTPtr & ast) const;
+    /// The column that is assigned is a name in the node, not an identifier: `SET column_name = ...` of `TTL ... GROUP BY`.
+    void visit(ASTAssignment & assignment) const;
 };
 
-struct RenameColumnMatcher
+class RenameColumnMatcher
 {
+public:
     using Data = RenameColumnData;
 
-    static bool needChildVisit(const ASTPtr & node, const ASTPtr & child, const Data & data);
+    static bool needChildVisit(const ASTPtr &, const ASTPtr &) { return true; }
     static void visit(ASTPtr & ast, Data & data);
 };
 
-using RenameColumnVisitor = InDepthNodeVisitor<RenameColumnMatcher, true, /*need_child_accept_data=*/ true>;
+using RenameColumnVisitor = InDepthNodeVisitor<RenameColumnMatcher, true>;
 
-/// Renames as `RenameColumnVisitor` does in an index declaration, in the arguments of its type alone.
-void renameColumnInIndexArguments(const ASTPtr & arguments, RenameColumnData & data);
-
-/// Finds the renames `RenameColumnVisitor` would do that change what a renamed identifier refers to.
-class RenameColumnConflicts
-{
-public:
-    explicit RenameColumnConflicts(const RenameColumnData & data_);
-    /// The defaults of all columns: one scope, resolved by the analyzer. Each element: the expression and the text naming it.
-    void addColumnDefaults(const std::vector<std::pair<ASTPtr, String>> & defaults);
-    /// One expression resolved by `TreeRewriter`; a table TTL is split into one scope per expression of each element, an
-    /// index declaration into its expression and text index processors.
-    void add(const ASTPtr & ast, const String & where);
-    /// Throws BAD_ARGUMENTS for the first conflict found.
-    void throwIfAny() const;
-
-private:
-    void addScope(const std::vector<std::pair<ASTPtr, String>> & expressions, bool new_analyzer_binding);
-
-    String column_name;
-    String rename_to;
-    String conflict;
-};
+/// Renames the column in an expression of a table with `RenameColumnVisitor`, and checks the result.
+///
+/// The visitor renames by spelling, and it renames the arguments of lambdas too. The text that it makes is what the
+/// replicas of a table and the other versions store, so it stays as it is. But inside a lambda a name can be the argument
+/// of the lambda: a rename of the column `c` to `x` makes `x -> x + x` out of `x -> x + c`, where the column has become
+/// the argument. This function throws an exception if a name of the expression refers to another argument of a lambda
+/// after the rename than before it, or to an argument instead of the column, or the other way around.
+///
+/// It is for the query that decides whether the rename is allowed. A query that runs again a DDL that its initiator has
+/// committed (`isSecondaryDDLReplay`) has to make what the initiator has made, and the visitor is what it uses.
+void renameColumnInStoredExpression(ASTPtr & ast, RenameColumnData & data);
 
 }

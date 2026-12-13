@@ -77,6 +77,7 @@ public:
     }
 
     [[nodiscard]] const Block & getColumnsSample() const override { return block_sample; }
+    [[nodiscard]] DataSkippingIndexWriteStatsByName getSkipIndexWriteStats() const override;
     [[nodiscard]] const ColumnsSubstreams & getColumnsSubstreams() const override { return columns_substreams; }
 
 protected:
@@ -108,6 +109,7 @@ protected:
     virtual void addStreams(const NameAndTypePair & name_and_type) = 0;
 
     /// Per-column min_compress_block_size override if set, otherwise the table default.
+    /// Resolved once per column in the constructor, see `min_compress_block_sizes`.
     [[nodiscard]] UInt64 getEffectiveMinCompressBlockSize(const NameAndTypePair & name_and_type) const;
 
     /// Codec for one substream of a column: the codec declared for the column or for the subcolumn the substream
@@ -133,6 +135,8 @@ protected:
     const MergeTreeIndices skip_indices;
     const String marks_file_extension;
     const CompressionCodecPtr default_codec;
+    /// The full description of `default_codec`, built by the first `getSubstreamCodec` that needs it.
+    mutable ASTPtr default_codec_description;
 
     const bool compute_granularity;
 
@@ -190,19 +194,26 @@ protected:
     ColumnsSubstreams columns_substreams;
 
 private:
+    /// The effective min_compress_block_size of every column of `columns_list`. The writers ask for it per granule
+    /// and the column description it comes from is returned by value, so it is resolved once per column.
+    std::unordered_map<String, UInt64> min_compress_block_sizes;
+
     void initSkipIndices();
     void initPrimaryIndex();
 
     virtual void fillIndexGranularity(size_t index_granularity_for_block, size_t rows_in_block) = 0;
-    void calculateAndSerializePrimaryIndexRow(const Block & index_block, size_t row);
+    void serializePrimaryIndexRow(const Block & index_block, size_t row);
+    /// Into `index_columns`, the server's: the caller holds `ServerOwnedMemoryScope` and the parts arena.
+    void savePrimaryIndexRowInMemory(const Block & index_block, size_t row);
 
     struct ExecutionStatistics
     {
-        explicit ExecutionStatistics(size_t skip_indices_cnt) : skip_indices_build_us(skip_indices_cnt, 0)
+        explicit ExecutionStatistics(size_t skip_indices_cnt) : skip_indices_build_us(skip_indices_cnt, 0), skip_indices_rows(skip_indices_cnt, 0)
         {
         }
 
         std::vector<size_t> skip_indices_build_us; // [i] corresponds to the i-th index
+        std::vector<size_t> skip_indices_rows; // [i] corresponds to the i-th index
     };
 
     ExecutionStatistics execution_stats;

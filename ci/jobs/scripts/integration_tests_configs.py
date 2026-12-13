@@ -26,7 +26,7 @@ LLVM_COVERAGE_SKIP_PREFIXES = [
     "test_named_collections_encrypted2/",
     "test_multiple_disks/",
     # The YTsaurus backend container was OOM-killed under the memory pressure of a coverage
-    # shard (master, 2026-02-17). The module skips itself on ARM, so the `arm_binary` runs of a
+    # shard (master, 2026-02-17). The module skips itself on ARM, so the `arm_release` runs of a
     # pull request skip it too, and without coverage rows the targeted amd jobs could never
     # select it: the per-test coverage job keeps it, see `PER_TEST_COVERAGE_KEEP_PREFIXES`.
     "test_ytsaurus/",
@@ -56,7 +56,7 @@ PER_TEST_COVERAGE_SKIP_PREFIXES = [
 # runs anyway. That job records the coverage per test module, and the targeted integration
 # jobs of a pull request select the modules covering the changed lines from these records. A
 # module that skips itself on ARM has no other run in a pull request (`Integration tests
-# (arm_binary, N/4)` skips it, the LLVM coverage family is opt-in), so without the records a
+# (arm_release, N/4)` skips it, the LLVM coverage family is opt-in), so without the records a
 # change to its code is tested only after the merge, by the `excluded_from_llvm` job of master.
 PER_TEST_COVERAGE_KEEP_PREFIXES = [
     "test_ytsaurus/",
@@ -126,6 +126,18 @@ TEST_CONFIGS = [
     ),
     TC(
         "test_storage_delta/test_writes_interop.py",
+        False,
+        "starts a Spark JVM + multi-node ClickHouse cluster per module fixture",
+        dist_each_sequential=True,
+    ),
+    TC(
+        "test_storage_delta/test_writes_table_features.py",
+        False,
+        "starts a Spark JVM + multi-node ClickHouse cluster per module fixture",
+        dist_each_sequential=True,
+    ),
+    TC(
+        "test_storage_delta/test_writes_evolution.py",
         False,
         "starts a Spark JVM + multi-node ClickHouse cluster per module fixture",
         dist_each_sequential=True,
@@ -597,7 +609,6 @@ test_storage_delta_disks/test.py	81540
 test_distributed_format/test.py	81251
 test_replicated_database_interserver_host/test.py	81152
 test_clickhouse_server_wait_server_pool/test.py	81150
-test_store_cleanup/test.py	80556
 test_rmv_access_denied_on_rename_race/test.py	80434
 test_database_catalog_shutdown_system_logs/test.py	80414
 test_storage_iceberg_with_spark/test_schema_inference.py	80033
@@ -1221,7 +1232,6 @@ test_block_structure_mismatch/test.py	16184
 test_kerberos_auth/test.py	16159
 test_composable_protocols/test.py	16088
 test_reload_certificate/test.py	16039
-test_keeper_ipv4_fallback/test.py	15978
 test_storage_dict/test.py	15801
 test_storage_iceberg_with_spark/test_iceberg_history_summary.py	15792
 test_storage_iceberg_with_spark/test_pruning_nullable_bug.py	15734

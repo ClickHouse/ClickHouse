@@ -2,15 +2,17 @@
 
 #include <cstring>
 #include <memory>
+#include <span>
 
 #include <Common/Priority.h>
 #include <IO/BufferBase.h>
-#include <IO/ByteRangeSet.h>
 #include <Common/Exception.h>
 
 
 namespace DB
 {
+
+class ByteRangeSet;
 
 static constexpr auto DEFAULT_PREFETCH_PRIORITY = Priority{0};
 
@@ -184,6 +186,7 @@ public:
 
     /** Reads n bytes with read, if there are less - throws an exception. */
     void readStrict(char * to, size_t n);
+    void readStrict(std::span<char> to) { readStrict(to.data(), to.size()); }
 
     /** A method that can be more efficiently implemented in derived classes, in the case of reading large enough blocks.
       * The implementation can read data directly into `to`, without superfluous copying, if in `to` there is enough space for work.
@@ -242,7 +245,7 @@ public:
 
     /// The byte ranges the caller will read until it announces another map; empty = nothing.
     /// Without a map, the caller may read the whole file. Advisory: it may bound read-ahead, never refuse a read.
-    virtual void setRequestMap(ByteRangeSet /* ranges */) {}
+    virtual void setRequestMap(ByteRangeSet ranges);
 
 protected:
     template <PaddedBufferStorage Storage>

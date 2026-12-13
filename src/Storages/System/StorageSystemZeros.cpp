@@ -41,6 +41,9 @@ public:
 
     String getName() const override { return "Zeros"; }
 
+    /// A limit of 0 reads the table without a size, which only a consumer that stops reading ends.
+    bool isUnboundedSource() const override { return limit == 0; }
+
 protected:
     Chunk generate() override
     {
@@ -76,7 +79,7 @@ private:
 
     static SharedHeader createHeader()
     {
-        return std::make_shared<const Block>(Block{ ColumnWithTypeAndName(ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "zero") });
+        return std::make_shared<const Block>(Block{ ColumnWithTypeAndName(ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), "zero") });
     }
 
     static ColumnPtr createColumn(size_t size)
@@ -95,7 +98,7 @@ StorageSystemZeros::StorageSystemZeros(const StorageID & table_id_, bool multith
     : StorageWithCommonVirtualColumns(table_id_), multithreaded(multithreaded_), limit(limit_)
 {
     StorageInMemoryMetadata storage_metadata;
-    storage_metadata.setColumns(ColumnsDescription({{"zero", std::make_shared<DataTypeUInt8>(), "dummy"}}));
+    storage_metadata.setColumns(ColumnsDescription({{"zero", make_intrusive<DataTypeUInt8>(), "dummy"}}));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
 }
@@ -103,8 +106,8 @@ StorageSystemZeros::StorageSystemZeros(const StorageID & table_id_, bool multith
 VirtualColumnsDescription StorageSystemZeros::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -128,9 +131,9 @@ Pipe StorageSystemZeros::read(
 
     if (!multithreaded)
         num_streams = 1;
-    else if (query_limit && num_streams * max_block_size > query_limit)
+    else if (query_limit)
         /// We want to avoid spawning more streams than necessary
-        num_streams = std::min(num_streams, static_cast<size_t>(((query_limit + max_block_size - 1) / max_block_size)));
+        num_streams = std::min(num_streams, static_cast<size_t>(query_limit / max_block_size + (query_limit % max_block_size != 0)));
 
     ZerosStatePtr state = std::make_shared<ZerosState>(query_limit);
 

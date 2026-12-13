@@ -11,6 +11,7 @@
 #include <Parsers/SyncReplicaMode.h>
 #include <QueryPipeline/BlockIO.h>
 #include <base/defines.h>
+#include <Common/SecretString.h>
 #include <Common/ZooKeeper/IKeeper.h>
 
 
@@ -205,12 +206,12 @@ private:
     struct
     {
         String cluster_username{"default"};
-        String cluster_password;
-        String cluster_secret;
+        SecretString cluster_password;
+        SecretString cluster_secret;
         bool cluster_secure_connection{false};
     } cluster_auth_info;
 
-    void fillClusterAuthInfo(String collection_name);
+    void fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context);
 
     void checkQueryValid(const ASTPtr & query, ContextPtr query_context) const;
     void checkTableEngine(const ASTCreateQuery & query, ASTStorage & storage, ContextPtr query_context) const;

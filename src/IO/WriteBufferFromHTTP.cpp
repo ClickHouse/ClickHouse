@@ -15,6 +15,11 @@ namespace ProfileEvents
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 namespace detail
 {
 
@@ -30,17 +35,14 @@ WriteBufferFromHTTPRequestSender::WriteBufferFromHTTPRequestSender(
     : http_session{makeHTTPSession(connection_group, uri, timeouts, proxy_configuration)}
     , request{method, uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1}
 {
-    if (uri.getPort())
-        request.setHost(uri.getHost(), uri.getPort());
-    else
-        request.setHost(uri.getHost());
+    request.setHost(uri);
     request.setChunkedTransferEncoding(true);
 
     if (!content_encoding.empty())
         request.set("Content-Encoding", content_encoding);
 
     for (const auto & header : additional_headers)
-        request.add(header.name, header.value);
+        request.add(header.name, String(header.value));
 
     if (!content_type.empty() && !request.has("Content-Type"))
     {
@@ -79,6 +81,14 @@ void WriteBufferFromHTTP::nextImpl()
 {
     ProfileEvents::increment(ProfileEvents::WriteBufferFromHTTPBytes, offset());
     HTTPRequestBodyWriteBuffer::nextImpl();
+
+    /// The server has answered with an error before the whole body: report it now, so that the
+    /// producer of the body stops instead of writing the rest for nothing.
+    if (stoppedByResponse())
+    {
+        receiveResponse(*http_session, request, response, false);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The HTTP response that stopped the request body is not an error");
+    }
 }
 
 void WriteBufferFromHTTP::finalizeImpl()
