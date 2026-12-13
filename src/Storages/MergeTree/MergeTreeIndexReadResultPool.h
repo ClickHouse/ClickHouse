@@ -41,6 +41,8 @@ struct SkipIndexReadResult
     /// Whether granules may be dropped by something other than the primary-key top-K check above: skip indexes
     /// (the `minmax` top-K one included) or JOIN runtime filters.
     bool may_skip_granules_besides_top_k_primary_key = true;
+    /// Built while some JOIN runtime filter was not ready yet, so it does not prune by it.
+    bool built_before_runtime_filters = false;
     /// Pre-computed index granules for indexes created for the whole part.
     IndexGranulesMap index_granules;
 };
@@ -55,6 +57,9 @@ public:
 
     /// Whether a dynamic skip index should be applied at read time.
     using DynamicSkipIndexFilter = std::function<bool(const IMergeTreeIndex &)>;
+
+    /// Whether all JOIN runtime filters the dynamic predicates are built from are ready.
+    using RuntimeFiltersReadyCheck = std::function<bool()>;
 
     MergeTreeSkipIndexReader(
         UsefulSkipIndexes skip_indexes_,
@@ -91,6 +96,13 @@ public:
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
 
+    /// Lets the pool rebuild a result built before the JOIN runtime filters were ready, once they are. Without it a result
+    /// is never rebuilt.
+    void setRuntimeFiltersReadyCheck(RuntimeFiltersReadyCheck check) { runtime_filters_ready = std::move(check); }
+
+    /// Whether `result` was built before the JOIN runtime filters were ready, and they are ready now.
+    bool needsRebuildWithRuntimeFilters(const SkipIndexReadResult & result) const;
+
     void cancel() noexcept { is_cancelled = true; }
 
 private:
@@ -112,6 +124,7 @@ private:
     ExpressionActionsPtr global_row_index_key_expression;
     MergeTreeIndices dynamic_skip_indexes;
     DynamicSkipIndexFilter dynamic_skip_index_filter;
+    RuntimeFiltersReadyCheck runtime_filters_ready;
 
     std::optional<size_t> top_k_primary_key_column_position;
     TopKThresholdTrackerPtr top_k_threshold_tracker;
@@ -347,7 +360,8 @@ public:
     };
 
     /// Lazily constructs and caches the MergeTreeIndexReadResult for a given data part. If it is already being built by
-    /// another thread, waits for its result. Throws if the builder fails.
+    /// another thread, waits for its result. Throws if the builder fails. A result built before the JOIN runtime filters
+    /// were ready is built again once they are, for the tasks of the part that start after that.
     ///
     /// This map is keyed by `part_index_in_query`, which is unique and stable for the query.
     MergeTreeIndexReadResultPtr getOrBuildIndexReadResult(

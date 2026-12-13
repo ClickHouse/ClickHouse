@@ -148,6 +148,11 @@ bool MergeTreeSkipIndexReader::hasRuntimeFilters() const
     return (dynamic_predicate_builder && (prune_primary_key || !dynamic_skip_indexes.empty())) || global_row_index_predicate_builder;
 }
 
+bool MergeTreeSkipIndexReader::needsRebuildWithRuntimeFilters(const SkipIndexReadResult & result) const
+{
+    return result.built_before_runtime_filters && runtime_filters_ready && runtime_filters_ready();
+}
+
 SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     const MergeTreeDataPartInfoForReaderPtr & part_info,
     const SkipIndexReadInput & input,
@@ -156,6 +161,9 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     const NameSet & value_updated_columns)
 {
     CurrentMetrics::Increment metric(CurrentMetrics::FilteringMarksWithSecondaryKeys);
+
+    /// Checked before the predicates are built: a filter that arrives in between only causes one more build.
+    const bool built_before_runtime_filters = runtime_filters_ready && !runtime_filters_ready();
 
     auto ranges = input.ranges;
     size_t total_granules = ranges.getNumberOfMarks();
@@ -295,13 +303,6 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     const bool use_global_row_index = global_row_index_predicate_builder && !part_info->isProjectionPart();
     if ((dynamic_predicate_builder || use_global_row_index) && !ranges.empty())
     {
-        /// Pruning by the primary key needs the part itself.
-        auto data_part = part_info->getDataPart();
-        if (!data_part)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Read-time dynamic predicate pruning is not supported for part {}, which has no concrete data part",
-                part_info->getPartName());
-
         ActionsDAG predicate_dag;
         const ActionsDAG::Node * predicate = dynamic_predicate_builder ? dynamic_predicate_builder(predicate_dag) : nullptr;
         ActionsDAG global_row_index_predicate_dag;
@@ -334,7 +335,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                         global_row_index_key_expression);
 
                 ranges = intersectWithInput(MergeTreeDataSelectExecutor::markRangesFromPKRange(
-                    data_part,
+                    *part_info,
                     ranges,
                     input.part_starting_offset_in_query,
                     metadata_snapshot,
@@ -409,6 +410,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         return {};
 
     auto res = std::make_shared<SkipIndexReadResult>();
+    res->built_before_runtime_filters = built_before_runtime_filters;
     res->granules_selected.resize(part_info->getIndexGranularity().getMarksCountWithoutFinal(), false);
     for (const auto & range : ranges)
     {
@@ -1090,6 +1092,32 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
 {
     std::unique_lock lock(index_read_result_registry_mutex);
     auto it = index_read_result_registry.find(part_index);
+
+    /// A result built before the JOIN runtime filters were ready is dropped once they are, so that this task builds it again.
+    if (it != index_read_result_registry.end() && skip_index_reader)
+    {
+        auto promise = it->second.promise;
+        auto future = it->second.future;
+        auto sharing = it->second.sharing;
+        lock.unlock();
+        if (sharing)
+            sharing->help();
+        auto res = future.get();
+        if (!res || !res->skip_index_read_result || !skip_index_reader->needsRebuildWithRuntimeFilters(*res->skip_index_read_result))
+            return res;
+
+        lock.lock();
+        it = index_read_result_registry.find(part_index);
+        /// Another task may have dropped it already and be building the new one.
+        if (it != index_read_result_registry.end() && it->second.promise == promise)
+        {
+            LOG_DEBUG(getLogger("MergeTreeIndexReadResultPool"),
+                "Building the index read result of part {} again: the JOIN runtime filters arrived after it was built",
+                part_info->getPartName());
+            index_read_result_registry.erase(it);
+            it = index_read_result_registry.end();
+        }
+    }
 
     if (it == index_read_result_registry.end())
     {

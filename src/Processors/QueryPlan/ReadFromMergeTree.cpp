@@ -7118,6 +7118,20 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     if (skip_index_reader && top_k_primary_key_column_position)
         skip_index_reader->setTopKPrimaryKeyPruning(*top_k_primary_key_column_position, top_k_filter_info->threshold_tracker);
 
+    /// A part opened before the JOIN runtime filters arrived is pruned by its tasks that start after they do.
+    if (skip_index_reader && runtime_filter_lookup
+        && (runtime_prune_primary_key || runtime_prune_global_row_index || !runtime_skip_indexes.empty()))
+    {
+        VectorWithMemoryTracking<String> used_filter_ids;
+        for (const auto & descr : runtime_filters_for_data_read)
+            used_filter_ids.push_back(descr.filter_id);
+        skip_index_reader->setRuntimeFiltersReadyCheck(
+            [lookup = runtime_filter_lookup, filter_ids = std::move(used_filter_ids)]
+            {
+                return std::ranges::all_of(filter_ids, [&](const String & filter_id) { return lookup->find(filter_id) != nullptr; });
+            });
+    }
+
     /// Account SelectedRanges / SelectedMarks here, once all reader-creation paths above have
     /// run. When a read-time skip-index reader is installed (the use_skip_indexes_on_data_read
     /// path, the join runtime-filter fallback or the top-K primary key pruning), it increments these
