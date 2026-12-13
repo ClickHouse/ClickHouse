@@ -60,6 +60,7 @@ namespace
                 return false;
             }
             setWorkingBuffer(in.buffer(), in.offset());
+            nextimpl_working_buffer_offset = in.offset();
             return true;
         }
     };
