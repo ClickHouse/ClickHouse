@@ -64,6 +64,20 @@ TRUNCATE TABLE t_06071_union_target;
 INSERT INTO t_06071_union_target SELECT * FROM view(SELECT n AS x FROM t_06071_source) SETTINGS parallel_replicas_local_plan = 0;
 SELECT count() FROM t_06071_union_target;
 
+-- The same for a view read through a wrapper table.
+DROP TABLE IF EXISTS t_06071_alias;
+CREATE TABLE t_06071_alias ENGINE = Alias(v_06071_rows);
+TRUNCATE TABLE t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT * FROM t_06071_alias SETTINGS parallel_replicas_local_plan = 0;
+SELECT count() FROM t_06071_union_target;
+DROP TABLE IF EXISTS t_06071_as_view;
+CREATE TABLE t_06071_as_view AS view(SELECT n AS x FROM {CLICKHOUSE_DATABASE:Identifier}.t_06071_source);
+TRUNCATE TABLE t_06071_union_target;
+INSERT INTO t_06071_union_target SELECT * FROM t_06071_as_view SETTINGS parallel_replicas_local_plan = 0;
+SELECT count() FROM t_06071_union_target;
+
+DROP TABLE t_06071_as_view;
+DROP TABLE t_06071_alias;
 DROP VIEW v_06071_rows;
 DROP VIEW v_06071_union_plain;
 DROP TABLE t_06071_union_target SYNC;

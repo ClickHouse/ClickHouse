@@ -41,7 +41,6 @@
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ParallelReplicasSplitStep.h>
-#include <Storages/StorageView.h>
 #include <Storages/MergeTree/RequestResponse.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -1593,7 +1592,9 @@ bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const 
     /// A replica executing the shipped INSERT does not read a view in coordination with the others, so each would insert
     /// all the rows of the view: https://github.com/ClickHouse/ClickHouse/issues/121735. The plan does not show it, the
     /// read under the view looks like any other read with parallel replicas. A shipped plan would let the replicas read a
-    /// view in coordination: https://github.com/ClickHouse/ClickHouse/issues/141050.
+    /// view in coordination: https://github.com/ClickHouse/ClickHouse/issues/141050. A view can also be read through a
+    /// wrapper, e.g. an `Alias` or a table created `AS view(...)`, so only `MergeTree` tables are accepted (an `Alias`
+    /// reports the engine of its target table).
     if (const auto * query_node = interpreter.getQueryTree()->as<QueryNode>())
     {
         for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
@@ -1604,7 +1605,7 @@ bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const 
             else if (const auto * table_function_node = table_expression->as<TableFunctionNode>())
                 storage = table_function_node->getStorage();
 
-            if (storage && typeid_cast<const StorageView *>(storage.get()))
+            if (!storage || !storage->isMergeTree())
                 return false;
         }
     }
