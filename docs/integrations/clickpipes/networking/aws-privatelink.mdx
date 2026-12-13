@@ -182,6 +182,10 @@ Follow our [MSK setup guide for ClickPipes](/resources/support-center/knowledge-
 It requires setting up a NLB (Network Load Balancer) in front of your data source
 and configuring the VPC endpoint service to use the NLB.
 
+<Note>
+Some managed services create the VPC endpoint service for you, so you don't have to set up an NLB or an endpoint service yourself. For MongoDB Atlas, follow the [AWS PrivateLink setup guide for MongoDB ClickPipes](/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
+</Note>
+
 VPC endpoint service can be [configured with a private DNS](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), that will be accessible in a ClickPipes VPC.
 AWS PrivateLink managed private DNS is not always a viable option:
 - you don't own the domain name of your data source, so you can't verify it with AWS

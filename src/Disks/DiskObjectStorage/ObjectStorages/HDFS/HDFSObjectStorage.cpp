@@ -66,7 +66,7 @@ HDFS::ClientPtr HDFSObjectStorage::getClient() const
 {
     std::lock_guard lock(client_mutex);
     if (!client)
-        client = client_parameters ? createHDFSClient(*client_parameters) : createHDFSClient(url, config);
+        client = createHDFSClient(client_parameters ? *client_parameters : loadHDFSClientParameters(url, config, datanode_check));
     return client;
 }
 
