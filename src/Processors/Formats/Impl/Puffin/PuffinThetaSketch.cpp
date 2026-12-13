@@ -65,17 +65,17 @@ std::optional<DataTypePtr> getCastType(const DataTypePtr & type)
         case TypeIndex::UInt8:
             if (isBool(type))
                 return DataTypePtr{};
-            return std::make_shared<DataTypeInt32>();
+            return make_intrusive<DataTypeInt32>();
         case TypeIndex::Int8:
         case TypeIndex::Int16:
         case TypeIndex::UInt16:
         case TypeIndex::Date:
-            return std::make_shared<DataTypeInt32>();
+            return make_intrusive<DataTypeInt32>();
         case TypeIndex::UInt32:
         case TypeIndex::UInt64:
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         case TypeIndex::DateTime:
-            return std::make_shared<DataTypeDateTime64>(ICEBERG_TIMESTAMP_SCALE);
+            return make_intrusive<DataTypeDateTime64>(ICEBERG_TIMESTAMP_SCALE);
         case TypeIndex::DateTime64:
         {
             const auto scale = assert_cast<const DataTypeDateTime64 &>(*type).getScale();
@@ -83,7 +83,7 @@ std::optional<DataTypePtr> getCastType(const DataTypePtr & type)
                 return {};
             if (scale == ICEBERG_TIMESTAMP_SCALE)
                 return DataTypePtr{};
-            return std::make_shared<DataTypeDateTime64>(ICEBERG_TIMESTAMP_SCALE);
+            return make_intrusive<DataTypeDateTime64>(ICEBERG_TIMESTAMP_SCALE);
         }
         default:
             return {};

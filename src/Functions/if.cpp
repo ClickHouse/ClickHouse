@@ -695,21 +695,35 @@ private:
         const size_t rows = cond.size();
         res_offsets.resize(rows);
 
-        /// In both loops the choice is between the two columns, and the views are taken from the chosen column
-        /// inside the loop, not from both columns before it. A view is a pair of values, and a choice between values
-        /// that are known before the loop is a choice that the compiler may turn into a branch. That branch follows
-        /// the condition, which is data: for a random condition it is mispredicted for half of the rows. It happened
-        /// both ways: with the views taken before the loop, the row number of a constant array was chosen by a branch
-        /// on AArch64 (15% slower), and with the views in an array indexed by the condition, the argument was chosen
-        /// by a branch on x86-64 (up to 17% slower). `__builtin_unpredictable` does not prevent it inside a loop.
+        /// The choices in the loops follow the condition, which is data: a branch on it is mispredicted for half of
+        /// the rows of a random condition. The compiler turns a plain choice between values known before the loop into
+        /// such a branch (on AArch64 and on x86-64), and `__builtin_unpredictable` does not prevent it inside a loop.
+        /// So both sides are put in an array, and the index into it is hidden from the compiler: the choice is a load.
+        struct Side
+        {
+            const ColumnString::Offset * offsets;
+            const ColumnString::Offset * string_offsets;
+            const UInt8 * chars;
+            size_t row_mask;
+        };
+        const Side sides[2] = {
+            {else_offsets_column.getData().data(), else_strings.getOffsets().data(), else_strings.getChars().data(), else_is_const ? 0 : ~size_t(0)},
+            {then_offsets_column.getData().data(), then_strings.getOffsets().data(), then_strings.getChars().data(), then_is_const ? 0 : ~size_t(0)}};
+        auto choose_side = [&](size_t i) -> const Side &
+        {
+            size_t index = cond[i] != 0;
+            __asm__("" : "+r"(index));
+            return sides[index];
+        };
+
         size_t elements = 0;
         size_t chars = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            const bool from_then = cond[i];
-            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
-            const auto string_offsets = (from_then ? then_strings : else_strings).getOffsets();
-            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            const Side & side = choose_side(i);
+            const ColumnString::Offset * offsets = side.offsets;
+            const ColumnString::Offset * string_offsets = side.string_offsets;
+            const ssize_t row = i & side.row_mask;
             elements += offsets[row] - offsets[row - 1];
             chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
             res_offsets[i] = elements;
@@ -726,18 +740,17 @@ private:
         ColumnString::Offset out_chars_offset = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            const bool from_then = cond[i];
-            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
-            const ColumnString & strings = from_then ? then_strings : else_strings;
-            const auto string_offsets = strings.getOffsets();
-            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            const Side & side = choose_side(i);
+            const ColumnString::Offset * offsets = side.offsets;
+            const ColumnString::Offset * string_offsets = side.string_offsets;
+            const ssize_t row = i & side.row_mask;
 
             const ssize_t begin = offsets[row - 1];
             const size_t size = offsets[row] - offsets[row - 1];
             const size_t chars_begin = string_offsets[begin - 1];
             const size_t chars_size = string_offsets[begin + ssize_t(size) - 1] - chars_begin;
 
-            memcpy(out_chars + out_chars_offset, strings.getChars().data() + chars_begin, chars_size);
+            memcpy(out_chars + out_chars_offset, side.chars + chars_begin, chars_size);
             for (size_t k = 0; k < size; ++k)
                 out_offsets[k] = string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
             out_offsets += size;
@@ -848,14 +861,14 @@ private:
             const DataTypeMap & type = static_cast<const DataTypeMap &>(*arg.type);
             const auto & key_type = type.getKeyType();
             const auto & value_type = type.getValueType();
-            key_columns[i + 1] = {key_cols[i], std::make_shared<DataTypeArray>(key_type), {}};
-            value_columns[i + 1] = {value_cols[i], std::make_shared<DataTypeArray>(value_type), {}};
+            key_columns[i + 1] = {key_cols[i], make_intrusive<DataTypeArray>(key_type), {}};
+            value_columns[i + 1] = {value_cols[i], make_intrusive<DataTypeArray>(value_type), {}};
         }
 
         /// Calculate function corresponding keys and values in map
         const DataTypeMap & map_result_type = static_cast<const DataTypeMap &>(*result_type);
-        auto key_result_type = std::make_shared<DataTypeArray>(map_result_type.getKeyType());
-        auto value_result_type = std::make_shared<DataTypeArray>(map_result_type.getValueType());
+        auto key_result_type = make_intrusive<DataTypeArray>(map_result_type.getKeyType());
+        auto value_result_type = make_intrusive<DataTypeArray>(map_result_type.getValueType());
         ColumnPtr key_result = executeImpl(key_columns, key_result_type, input_rows_count);
         ColumnPtr value_result = executeImpl(value_columns, value_result_type, input_rows_count);
 
@@ -1145,19 +1158,19 @@ private:
                     then_is_nullable
                         ? recursiveGetNullMapFromNullable(arg_then.column)
                         : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
-                    std::make_shared<DataTypeUInt8>(),
+                    make_intrusive<DataTypeUInt8>(),
                     ""
                 },
                 {
                     else_is_nullable
                         ? recursiveGetNullMapFromNullable(arg_else.column)
                         : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
-                    std::make_shared<DataTypeUInt8>(),
+                    make_intrusive<DataTypeUInt8>(),
                     ""
                 }
             });
 
-            result_null_mask = executeImpl(temporary_columns, std::make_shared<DataTypeUInt8>(), input_rows_count);
+            result_null_mask = executeImpl(temporary_columns, make_intrusive<DataTypeUInt8>(), input_rows_count);
         }
 
         ColumnPtr result_nested_column;
@@ -1416,7 +1429,7 @@ public:
         auto const is_string2 = isString(arguments[2].type);
         if (is_string1 && is_string2)
         {
-            result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+            result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
         }
         else
         {
@@ -1435,7 +1448,7 @@ public:
             auto const has_string_value1 = is_string1 || (is_nullable_string1 && !arguments[1].column->isNullAt(0));
             auto const has_string_value2 = is_string2 || (is_nullable_string2 && !arguments[2].column->isNullAt(0));
             if ((is_string_like1 || is_null1) && (is_string_like2 || is_null2) && (has_string_value1 || has_string_value2))
-                result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+                result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
         }
 
         if (!result_type)
@@ -1674,12 +1687,12 @@ public:
         bool uint64_to_int64 = false;
         if (isNativeInteger(left_type) && isUInt64ThatCanBeInt64(right_type))
         {
-            right_type = std::make_shared<DataTypeInt64>();
+            right_type = make_intrusive<DataTypeInt64>();
             uint64_to_int64 = true;
         }
         else if (isNativeInteger(right_type) && isUInt64ThatCanBeInt64(left_type))
         {
-            left_type = std::make_shared<DataTypeInt64>();
+            left_type = make_intrusive<DataTypeInt64>();
             uint64_to_int64 = true;
         }
 
