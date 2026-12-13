@@ -44,13 +44,6 @@ public:
     std::string getName() const override { return name; }
     bool hasStaticStructure() const override { return true; }
 
-    /// The arguments are evaluated in `executeImpl`.
-    void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override
-    {
-        if (ast_function.arguments)
-            evaluateConstantArguments(ast_function.arguments->children, context);
-    }
-
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,

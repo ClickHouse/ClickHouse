@@ -400,12 +400,6 @@ ASTs * tryGetKeyAndValue(const ASTPtr & argument)
 
 }
 
-void ITableFunction::evaluateConstantArguments(ASTs & arguments, const ContextPtr & context)
-{
-    for (auto & argument : arguments)
-        evaluateConstantArgument(argument, context);
-}
-
 void ITableFunction::evaluateConstantArgumentsWithNames(ASTs & arguments, const ContextPtr & context, const Strings & list_names)
 {
     for (auto & argument : arguments)

@@ -11,7 +11,6 @@
 #include <DataTypes/getLeastSupertype.h>
 
 #include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
@@ -113,22 +112,6 @@ public:
     static constexpr auto name = interpret_first_argument_as_structure ? "values" : "SQLStandardValues";
     std::string getName() const override { return name; }
     bool hasStaticStructure() const override { return true; }
-
-    /// The arguments are evaluated in `executeImpl`.
-    void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override
-    {
-        if (!ast_function.arguments || ast_function.arguments->children.empty())
-            return;
-
-        ASTs & arguments = ast_function.arguments->children;
-        const bool first_argument_is_literal = arguments.front()->as<ASTLiteral>() != nullptr;
-        evaluateConstantArguments(arguments, context);
-
-        /// Only a literal in the first argument is read as the structure, so the value of an expression must not become one.
-        const auto * first_value = arguments.front()->as<ASTLiteral>();
-        if (!first_argument_is_literal && first_value && first_value->value.getType() == Field::Types::String)
-            arguments.front() = makeASTFunction("_CAST", arguments.front(), make_intrusive<ASTLiteral>("String"));
-    }
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
     const char * getStorageEngineName() const override

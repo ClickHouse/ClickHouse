@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Tags: zookeeper
 
 # `CREATE TABLE ... AS url(...)` checks the access to the source for the values of the arguments at the time of
-# the query. The definition is parsed again when the table is attached and on the hosts of `ON CLUSTER`, with
-# full access and with nobody's grants to check. So it has to keep the values, not the expressions: an expression
-# can give another value there, e.g. a `file://` URL, which makes a `File` table that the user was never allowed.
+# the query. The definition is parsed again when the table is attached, with full access and with nobody's
+# grants to check. So it has to keep the values, not the expressions: an expression can give another value
+# there, e.g. a `file://` URL, which makes a `File` table that the user was never allowed.
+# `06173_create_table_as_table_function_stores_evaluated_arguments_on_cluster` is about the hosts of `ON CLUSTER`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -32,7 +32,6 @@ $CLICKHOUSE_CLIENT -q "
     GRANT CREATE TABLE, SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${user};
     GRANT READ, WRITE ON URL TO ${user};
     GRANT NAMED COLLECTION, SHOW NAMED COLLECTIONS SECRETS ON ${collection} TO ${user};
-    GRANT CLUSTER ON *.* TO ${user};
 "
 
 # For the user the expression is an HTTP URL, for anybody else it is the file.
@@ -72,9 +71,5 @@ describe named
 reattach named
 describe named
 
-echo "--- the hosts of ON CLUSTER run the query without the user"
-$CLICKHOUSE_CLIENT --user "${user}" --distributed_ddl_output_mode=none -q "CREATE TABLE on_cluster ON CLUSTER test_shard_localhost AS url(${url}, 'CSV', 'x String')"
-describe on_cluster
-
 echo "--- the tables read what the user may read"
-$CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM attached UNION ALL SELECT * FROM with_headers UNION ALL SELECT * FROM named UNION ALL SELECT * FROM on_cluster"
+$CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM attached UNION ALL SELECT * FROM with_headers UNION ALL SELECT * FROM named"
