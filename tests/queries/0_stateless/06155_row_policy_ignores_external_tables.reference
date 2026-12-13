@@ -16,6 +16,9 @@ A1 pvj: t1
 A1 pvt: t1 t2 t3
 A1 mcte2: t1
 A1 tvs: t1
+A1 vb: t1
+A1 vbq: t1
+A1 vbs: t1
 A2 Native: t1
 A3 HTTP: t1
 A4 temporary table: t1
@@ -69,3 +72,9 @@ T5 the reader repeats the policy's view() (t1): t1
 T5 the reader repeats the policy's remote() (t1): t1
 T5 the reader repeats the policy's scalar view() (t1): t1
 T5 the reader repeats the policy's parameterized view (t1): t1
+-- V: a view in the policy whose query names a table without a database
+V1 IN the view (t1): t1
+V1 IN the view, temporary table (t1): t1
+V2 the reader repeats the policy's IN the view (t1): t1
+V2 the reader repeats the policy's subquery over the view (t1): t1
+V2 the reader repeats the policy's scalar over the view (t1): t1
