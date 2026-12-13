@@ -269,7 +269,7 @@ df.show()
 Dataset<Row> df = spark.read()
     .format("clickhouse")
     .option("host", "your-clickhouse-host")
-      .option("http_port", "8443")
+    .option("http_port", "8443")
     .option("database", "default")
     .option("table", "your_table")
     .option("user", "default")
@@ -327,7 +327,7 @@ df.write
 df.write()
     .format("clickhouse")
     .option("host", "your-clickhouse-host")
-      .option("http_port", "8443")
+    .option("http_port", "8443")
     .option("database", "default")
     .option("table", "your_table")
     .option("user", "default")
@@ -902,7 +902,7 @@ PySpark, or shell.
 ## Working with VariantType {#working-with-varianttype}
 
 <Note>
-VariantType support is available on Spark 4.x (4.0, 4.1 and 4.2) and requires ClickHouse 25.3+, where the `JSON` and `Variant` types are production-ready and enabled by default. On Spark 3.x, which has no `VariantType`, ClickHouse `JSON` columns are read as `StringType` and `Variant` columns aren't supported.
+VariantType support is available on Spark 4.x (4.0, 4.1 and 4.2) and requires ClickHouse 25.3+, where the `JSON` and `Variant` types are production-ready and enabled by default. On Spark 3.x, which has no `VariantType`, ClickHouse `JSON` columns map to `StringType`, but in 0.11.0 their values are read as empty strings, and `Variant` columns aren't supported. Read `JSON` columns on Spark 4.x.
 </Note>
 
 The connector supports Spark's `VariantType` for working with semi-structured data. VariantType maps to ClickHouse's `JSON` and `Variant` types, allowing you to store and query flexible schema data efficiently.
@@ -1261,7 +1261,7 @@ VariantType write support varies by format:
 | Format | Support | Notes |
 |--------|---------|-------|
 | JSON | ✅ Full | Supports both `JSON` and `Variant` types. Recommended for VariantType data |
-| Arrow | ⚠️ Partial | Supports writing to ClickHouse `JSON` type. Doesn't support ClickHouse `Variant` type. Full support is pending resolution of https://github.com/ClickHouse/ClickHouse/issues/92752 |
+| Arrow | ⚠️ Partial | Supports writing to ClickHouse `JSON` type. Writes to a ClickHouse `Variant` column succeed, but every value is stored as the `String` variant. Full support is pending resolution of https://github.com/ClickHouse/ClickHouse/issues/92752 |
 
 Configure the write format:
 
@@ -1270,7 +1270,7 @@ spark.conf.set("spark.clickhouse.write.format", "json")  // Recommended for Vari
 ```
 
 <Tip>
-If you need to write to a ClickHouse `Variant` type, use JSON format. Arrow format only supports writing to `JSON` type.
+If you need to write to a ClickHouse `Variant` type, use JSON format. With Arrow format, the write succeeds but stores every value as a `String`.
 </Tip>
 
 ### Best Practices {#varianttype-best-practices}
@@ -1487,7 +1487,7 @@ Alternatively, set them in `spark-defaults.conf` or when creating the Spark sess
 | spark.clickhouse.write.maxRetry                    | 3                                                      | The maximum number of write we will retry for a single batch write failed with retryable codes.                                                                                                                                                                                                                                                                                                                 | 0.1.0 |
 | `spark.clickhouse.write.option.<name>` |  | ClickHouse Java client insert option applied to the connector's inserts only. Replace `<name>` with a client option key, for example `spark.clickhouse.write.option.clickhouse_setting_log_comment` for a server setting, `spark.clickhouse.write.option.http_header_<header>`, or a recognized client option. Options passed on the DataFrame writer override session-level values with the same key. See [Passing query settings and Java client options](#passing-query-settings). | 0.10.1 |
 | spark.clickhouse.write.repartitionByPartition      | true                                                   | Whether to repartition data by ClickHouse partition keys to meet the distributions of ClickHouse table before writing.                                                                                                                                                                                                                                                                                          | 0.3.0 |
-| spark.clickhouse.write.repartitionNum              | 0                                                      | Repartition count before writing. When set to a value greater than 0, Spark will repartition data to exactly this many partitions before the write pipeline begins. A value of `0` (default) means no specific partition count is enforced, and Spark falls back to `spark.sql.shuffle.partitions` (default `200`). This is a fixed partition count, not one derived from the size of the data.                                                                                                       | 0.1.0 |
+| spark.clickhouse.write.repartitionNum              | 0                                                      | Repartition count before writing. When set to a value greater than 0, Spark will repartition data to exactly this many partitions before the write pipeline begins. It only applies when the table has partition or sharding keys to cluster the data by; on a table without them, a value greater than 0 fails the write with `INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION`. A value of `0` (default) means no specific partition count is enforced: when the data is clustered, Spark uses `spark.sql.shuffle.partitions` (default `200`, which adaptive query execution may coalesce); otherwise no shuffle is added. This is a fixed partition count, not one derived from the size of the data.                                                                                                       | 0.1.0 |
 | spark.clickhouse.write.repartitionStrictly         | false                                                  | If `true`, Spark will strictly distribute incoming records across partitions to satisfy the required distribution before passing the records to the data source table on write. Otherwise, Spark may apply certain optimizations to speed up the query but break the distribution requirement. Note, this configuration requires SPARK-37523(available in Spark 3.4), w/o this patch, it always acts as `true`. | 0.3.0 |
 | spark.clickhouse.write.retryInterval               | 10s                                                    | The interval in seconds between write retry.                                                                                                                                                                                                                                                                                                                                                                    | 0.1.0 |
 | spark.clickhouse.write.retryableErrorCodes         | 241                                                    | The retryable error codes returned by ClickHouse server when write failing.                                                                                                                                                                                                                                                                                                                                     | 0.1.0 |
@@ -1520,11 +1520,11 @@ for converting data types when reading from ClickHouse into Spark and when inser
 | `Date`, `Date32`                                                  | `DateType`                     | ✅         | Yes          |                                                    |
 | `DateTime`, `DateTime32`, `DateTime64`                            | `TimestampType`                | ✅         | Yes          |                                                    |
 | `Array`                                                           | `ArrayType`                    | ✅         | No           | Array element type is also converted               |
-| `Map`                                                             | `MapType`                      | ✅         | No           | Key and value types are also converted; keys can't be nullable |
+| `Map`                                                             | `MapType`                      | ✅         | No           | Key and value types are also converted; keys can't be nullable. With the default `json` read format only `String` keys can be read; reading a map with other key types fails |
 | `IntervalYear`                                                    | `YearMonthIntervalType(Year)`  | ✅         | Yes          |                                                    |
 | `IntervalMonth`                                                   | `YearMonthIntervalType(Month)` | ✅         | Yes          |                                                    |
 | `IntervalDay`, `IntervalHour`, `IntervalMinute`, `IntervalSecond` | `DayTimeIntervalType`          | ✅         | No           | Specific interval type is used                     |
-| `JSON`, `Variant`                                                 | `VariantType`                  | ✅         | No           | Spark 4.x and ClickHouse 25.3+. `JSON` can be read as `StringType` with `spark.clickhouse.read.jsonAs=string`. On Spark 3.x, `JSON` is read as `StringType` and `Variant` isn't supported |
+| `JSON`, `Variant`                                                 | `VariantType`                  | ✅         | No           | Spark 4.x and ClickHouse 25.3+. `JSON` can be read as `StringType` with `spark.clickhouse.read.jsonAs=string`. On Spark 3.x, `JSON` maps to `StringType` but its values are read as empty strings in 0.11.0, and `Variant` isn't supported |
 | `Object`                                                          |                                | ❌         |              |                                                    |
 | `Nested`                                                          |                                | ❌         |              |                                                    |
 | `Tuple`                                                           | `StructType`                   | ✅         | No           | Supports both named and unnamed tuples. Named tuples map to struct fields by name, unnamed tuples use `_1`, `_2`, etc. Supports nested structs and nullable fields. A tuple with an unsupported element type is itself unsupported |
@@ -1659,7 +1659,7 @@ Before writing, Spark reshuffles the DataFrame to match ClickHouse's distributio
 
 For **Distributed tables**, when `spark.clickhouse.write.distributed.useClusterNodes=true` (default), the connector distributes write tasks across all cluster nodes so the total write load is spread across shards rather than funneled through a single coordinator. When `spark.clickhouse.write.distributed.convertLocal=true`, Spark computes the sharding key and routes each row directly to the correct shard's local table, bypassing the Distributed engine entirely. `convertLocal` takes precedence: when it is `true`, `spark.clickhouse.write.distributed.useClusterNodes` is ignored, because the connector targets local tables directly rather than the Distributed engine on cluster nodes.
 
-To control the number of write tasks, set `spark.clickhouse.write.repartitionNum` to the desired partition count:
+To control the number of write tasks for a table with partition or sharding keys, set `spark.clickhouse.write.repartitionNum` to the desired partition count. On a table without such keys this setting fails the write; repartition the DataFrame explicitly instead, as shown below:
 
 <Tabs>
 <Tab title="Python">
@@ -1980,7 +1980,7 @@ These are ClickHouse query settings sent with each request. They instruct the Cl
 
 | Tuning | Configuration | Notes |
 |---|---|---|
-| **Use binary read format** | `spark.clickhouse.read.format=binary` | Binary (`RowBinaryWithNamesAndTypes`) format is faster than JSON for large reads. Default is `json` for wider compatibility. |
+| **Use binary read format** | `spark.clickhouse.read.format=binary` | Binary (`RowBinaryWithNamesAndTypes`) format is faster than JSON for large reads. Default is `json` for wider compatibility. In 0.11.0, binary reads can fail on Spark 3.x with `NoSuchMethodError` for `ImmutableMap$Builder.buildKeepingLast` (a Guava version conflict with Spark's own Guava), and on Spark 4.x binary reads of `JSON` and `Variant` columns fail with `NoSuchMethodError` for `VariantBuilder.parseJson`. Test it with your Spark version and columns before switching. |
 | **Column pruning** | Use explicit `SELECT col1, col2` | Avoid `SELECT *`; the connector pushes column selection to ClickHouse. |
 | **Filter push-down** | Keep `WHERE` clauses on native ClickHouse types | String, numeric, and DateTime filters are pushed down. Complex expressions are evaluated in Spark. |
 | **Parallel reads across shards** | `spark.clickhouse.read.distributed.convertLocal=true` (default) | Enables one Spark task per shard partition. Ensure all shard hosts are accessible. |
@@ -1991,7 +1991,7 @@ These are ClickHouse query settings sent with each request. They instruct the Cl
 | Tuning | Configuration | Notes |
 |---|---|---|
 | **Increase batch size** | `spark.clickhouse.write.batchSize=50000` | Default is 10,000. Larger batches reduce round-trips and could minimize `Too Many Parts` errors. |
-| **Arrow write format** | `spark.clickhouse.write.format=arrow` (default) | Arrow is faster than JSON for most data types. On Spark 4.x the Arrow writer handles `VariantType` columns via an internal JSON-string conversion, but can only write them to ClickHouse `JSON` columns; use `json` to write to `Variant` columns. |
+| **Arrow write format** | `spark.clickhouse.write.format=arrow` (default) | Arrow is faster than JSON for most data types. On Spark 4.x the Arrow writer handles `VariantType` columns via an internal JSON-string conversion, but stores every value written to a ClickHouse `Variant` column as a `String`; use `json` to write to `Variant` columns. |
 | **Repartition by partition** | `spark.clickhouse.write.repartitionByPartition=true` (default) | Groups rows by partition before writing, reducing the number of parts created. |
 
 ### Recommended starting configuration for bulk loads {#bulk-load-config}
@@ -2043,9 +2043,9 @@ export DO_NOT_TRACK=1
 
 ## Troubleshooting {#troubleshooting}
 
-### Reads fail with "Invalid LZ4 magic byte" {#troubleshooting-lz4-magic-byte}
+### Reads and writes fail with "Invalid LZ4 magic byte" {#troubleshooting-lz4-magic-byte}
 
-**Symptom**: Reads against ClickHouse 26.9 or later fail with `Invalid LZ4 magic byte`.
+**Symptom**: Reads against ClickHouse 26.9 or later fail with `Invalid LZ4 magic byte`. Writes fail too, because the metadata queries the write path runs first fail the same way.
 
 **Cause**: From 26.9, ClickHouse compresses responses with ZSTD by default. Connector versions up to 0.10.2 bundle
 ClickHouse Java client 0.9.5, which only decodes LZ4.
