@@ -352,6 +352,11 @@ StoragePtr DatabaseURL::getTableImpl(const String & name, ContextPtr context_, b
         return {};
     }
 
+    /// Resolving fetches with the credentials of this database, and its errors can quote the response, so it
+    /// requires a grant on the table. Any grant on the table or on its columns implies `SHOW TABLES`.
+    if (!context_->getAccess()->getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_TABLES, getDatabaseName(), name))
+        context_->checkAccess(AccessType::SELECT, getDatabaseName(), name);
+
     if (!checkFileURLExists(url, context_, throw_on_error))
         return {};
 
