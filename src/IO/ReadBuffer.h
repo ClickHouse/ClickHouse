@@ -28,13 +28,12 @@ public:
             refill();
     }
 
-    /** Unlike std::istream, it returns true if all data was read
-      *  (and not in case there was an attempt to read after the end).
-      * If at the moment the position is at the end of the buffer, it calls the next() method.
-      * That is, it has a side effect - if the buffer is over, then it updates it and set the position to the beginning.
-      *
-      * Try to read after the end should throw an exception.
-      */
+    /// Unlike std::istream, it returns true if all data was read
+    /// (and not in case there was an attempt to read after the end).
+    /// If at the moment the position is at the end of the buffer, it calls the next() method.
+    /// That is, it has a side effect - if the buffer is over, then it updates it and set the position to the beginning.
+    ///
+    /// Try to read after the end should throw an exception.
     bool ALWAYS_INLINE eof()
     {
         return !hasPendingData() && !refill();
@@ -109,7 +108,7 @@ public:
         throwReadAfterEOF();
     }
 
-    /** Reads as many as there are, no more than n bytes. */
+    /// Reads as many as there are, no more than n bytes.
     [[nodiscard]] size_t read(char * to, size_t n)
     {
         size_t bytes_copied = 0;
@@ -125,7 +124,7 @@ public:
         return bytes_copied;
     }
 
-    /** Reads n bytes with read, if there are less - throws an exception. */
+    /// Reads n bytes with read, if there are less - throws an exception.
     void readStrict(char * to, size_t n);
 
 protected:
@@ -140,28 +139,25 @@ private:
     ~ReadBufferFastPath() = default;
 };
 
-/** A simple abstract class for buffered data reading (char sequences) from somewhere.
-  * Unlike std::istream, it provides access to the internal buffer,
-  *  and also allows you to manually manage the position inside the buffer.
-  *
-  * Note! `char *`, not `const char *` is used
-  *  (so that you can take out the common code into BufferBase, and also so that you can fill the buffer in with new data).
-  * This causes inconveniences - for example, when using ReadBuffer to read from a chunk of memory const char *,
-  *  you have to use const_cast.
-  *
-  * Derived classes must implement the nextImpl() method.
-  */
+/// A simple abstract class for buffered data reading (char sequences) from somewhere.
+/// Unlike std::istream, it provides access to the internal buffer,
+/// and also allows you to manually manage the position inside the buffer.
+///
+/// Note! `char *`, not `const char *` is used
+/// (so that you can take out the common code into BufferBase, and also so that you can fill the buffer in with new data).
+/// This causes inconveniences - for example, when using ReadBuffer to read from a chunk of memory const char *,
+/// you have to use const_cast.
+///
+/// Derived classes must implement the nextImpl() method.
 class ReadBuffer : public ReadBufferFastPath
 {
 public:
-    /** Creates a buffer and sets a piece of available data to read to zero size,
-      *  so that the next() function is called to load the new data portion into the buffer at the first try.
-      */
+    /// Creates a buffer and sets a piece of available data to read to zero size,
+    /// so that the next() function is called to load the new data portion into the buffer at the first try.
     ReadBuffer(Position ptr, size_t size) : ReadBufferFastPath(ptr, size, 0) { working_buffer.resize(0); }
 
-    /** Used when the buffer is already full of data that can be read.
-      *  (in this case, pass 0 as an offset)
-      */
+    /// Used when the buffer is already full of data that can be read.
+    /// (in this case, pass 0 as an offset)
     ReadBuffer(Position ptr, size_t size, size_t offset) : ReadBufferFastPath(ptr, size, offset) {}
 
     // Copying the read buffers can be dangerous because they can hold a lot of
@@ -183,13 +179,12 @@ public:
     /// this first.
     [[nodiscard]] virtual bool supportsExternalBufferMode() const { return false; }
 
-    /** read next data and fill a buffer with it; set position to the beginning of the new data
-      * (but not necessarily to the beginning of working_buffer!);
-      * return `false` in case of end, `true` otherwise; throw an exception, if something is wrong;
-      *
-      * if an exception was thrown, is the ReadBuffer left in a usable state? this varies across implementations;
-      * can the caller retry next() after an exception, or call other methods? not recommended
-      */
+    /// read next data and fill a buffer with it; set position to the beginning of the new data
+    /// (but not necessarily to the beginning of working_buffer!);
+    /// return `false` in case of end, `true` otherwise; throw an exception, if something is wrong;
+    ///
+    /// if an exception was thrown, is the ReadBuffer left in a usable state? this varies across implementations;
+    /// can the caller retry next() after an exception, or call other methods? not recommended
     bool next();
 
     void cancel();
