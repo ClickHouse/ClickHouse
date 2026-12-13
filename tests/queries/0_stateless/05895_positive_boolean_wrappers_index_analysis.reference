@@ -120,3 +120,14 @@ with fill = 1	1	0
 with fill where alias	0	0
 with fill where alias	1	1
 with fill where alias	2	0
+nullable comparison = 1	2
+nullable = 0 direct read	7
+non-boolean UInt8	10
+xor = true	2
+extra values	1	1	1	1
+all names	0
+all names null_in	0
+xor key bare	Parts: 1 | Granules: 3
+xor key values	2	14
+dynamic bloom_filter expr bare	Parts: 1 | Granules: 4
+dynamic bloom_filter expr values	4

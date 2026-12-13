@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include <Server.h>
 #include <Common/CurrentThread.h>
@@ -150,6 +151,7 @@
 #include <Server/CloudPlacementInfo.h>
 #include <Server/DistributedQuery/ExchangeConnections.h>
 #include <Server/DistributedQuery/ExchangeServer.h>
+#include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Server/HTTP/HTTPServer.h>
 #include <Server/HTTP/HTTPServerConnectionFactory.h>
 #include <Server/StatelessWorker/StatelessWorkerEndpoint.h>
@@ -292,6 +294,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 disk_connections_rcvbuf;
     extern const ServerSettingsUInt64 disk_connections_sndbuf;
     extern const ServerSettingsUInt64 streaming_exchange_rcvbuf;
+    extern const ServerSettingsUInt64 distributed_query_temporary_files_remover_threads;
+    extern const ServerSettingsUInt64 distributed_query_temporary_files_remover_max_pending_files;
     extern const ServerSettingsUInt64 streaming_exchange_sndbuf;
     extern const ServerSettingsBool dns_allow_resolve_names_to_ipv4;
     extern const ServerSettingsBool dns_allow_resolve_names_to_ipv6;
@@ -455,7 +459,6 @@ namespace ServerSetting
     extern const ServerSettingsBool workloads_respect_server_memory_limit;
     extern const ServerSettingsDouble workloads_server_memory_to_spill_ratio;
     extern const ServerSettingsBool implicit_default_workload;
-    extern const ServerSettingsBool cpu_slot_preemption;
     extern const ServerSettingsUInt64 cpu_slot_quantum_ns;
     extern const ServerSettingsUInt64 cpu_slot_preemption_timeout_ms;
     extern const ServerSettingsBool cpu_slot_parking;
@@ -621,7 +624,7 @@ int mainEntryClickHouseServer(int argc, char ** argv)
     /// Can be overridden by environment variable (cannot use server config at this moment).
     if (argc > 0)
     {
-        const char * env_watchdog = getenv("CLICKHOUSE_WATCHDOG_ENABLE"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_watchdog = clickhouseGetEnv("CLICKHOUSE_WATCHDOG_ENABLE");
         if (env_watchdog)
         {
             if (0 == strcmp(env_watchdog, "1"))
@@ -2408,6 +2411,12 @@ try
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ExchangeServer is not supported on this platform");
     #endif
 
+    DistributedQueryTemporaryFilesRemover::instance().start(
+        server_settings[ServerSetting::distributed_query_temporary_files_remover_threads],
+        server_settings[ServerSetting::distributed_query_temporary_files_remover_max_pending_files]);
+    /// Runs after the wait for the queries, so the remover gets the temporary files of all of them.
+    SCOPE_EXIT({ DistributedQueryTemporaryFilesRemover::instance().shutdown(std::chrono::seconds(10)); });
+
     /// Set up caches.
 
     JemallocCacheArena::setEnabled(server_settings[ServerSetting::use_separate_cache_arena]);
@@ -3169,7 +3178,6 @@ try
             global_context->setMutationWorkload(new_server_settings[ServerSetting::mutation_workload]);
             global_context->setThrowOnUnknownWorkload(new_server_settings[ServerSetting::throw_on_unknown_workload]);
             global_context->setCPUSlotPreemption(
-                new_server_settings[ServerSetting::cpu_slot_preemption],
                 new_server_settings[ServerSetting::cpu_slot_quantum_ns],
                 new_server_settings[ServerSetting::cpu_slot_preemption_timeout_ms]);
             global_context->setCPUSlotParking(new_server_settings[ServerSetting::cpu_slot_parking]);
@@ -3245,6 +3253,8 @@ try
             }
 
             global_context->updateStorageConfiguration(config());
+            /// The object storage for the temporary files of distributed queries is created again from the new config.
+            global_context->resetDistributedQueryTemporaryFilesStorage();
             global_context->updateInterserverCredentials(config());
 
             {

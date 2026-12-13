@@ -38,11 +38,16 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
 
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Приведено в соответствие с документированным значением по умолчанию свойства таблицы Iceberg `commit.manifest.min-count-to-merge` (100), см. https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "Новая настройка для управления компактацией файлов манифеста для таблиц Iceberg."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Приведено в соответствие с документированным значением по умолчанию свойства таблицы Iceberg `commit.manifest.min-count-to-merge` (100), см. https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "Новая настройка для управления компакцией файлов манифеста для таблиц Iceberg."}]}]} />
 
-Минимальное количество файлов манифеста, необходимое для запуска компактации только файлов манифеста через OPTIMIZE TABLE ... MANIFEST.
-Если текущее количество файлов манифеста меньше или равно этому порогу, компактация пропускается.
-Необходимо, чтобы был включен allow&#95;experimental&#95;iceberg&#95;compaction.
+Минимальное количество файлов манифеста, необходимое для запуска компакции только файлов манифеста через `OPTIMIZE TABLE ... MANIFEST`.
+Если текущее количество файлов манифеста меньше или равно этому порогу, компакция пропускается.
+Для работы `OPTIMIZE TABLE ... MANIFEST` необходимо включить настройку `allow_experimental_iceberg_compaction`.
+
+При `INSERT` в таблицу Iceberg небольшие файлы манифеста данных текущего снимка объединяются в рамках того же коммита, если
+их количество в новом снимке превысило бы этот порог, — при условии, что настройка
+[iceberg&#95;insert&#95;merge&#95;manifests](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests) не отключена. Для `INSERT` свойство таблицы Iceberg
+`commit.manifest.min-count-to-merge` имеет приоритет над этой настройкой.
 
 Значение по умолчанию соответствует документированному значению по умолчанию свойства таблицы Iceberg `commit.manifest.min-count-to-merge` (100),
 см. https://iceberg.apache.org/docs/1.5.2/configuration/.

@@ -323,10 +323,10 @@ public:
     }
 
     Chars & getChars() { return chars; }
-    const Chars & getChars() const { return chars; }
+    CharsView getChars() const { return chars; }
 
     Offsets & getOffsets() { return offsets; }
-    const Offsets & getOffsets() const { return offsets; }
+    OffsetsView getOffsets() const { return offsets; }
 
     // Throws an exception if offsets/chars are messed up
     void validate() const;
