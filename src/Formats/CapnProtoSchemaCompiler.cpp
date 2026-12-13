@@ -426,11 +426,11 @@ class Compiler final : public IStructFieldsSource
 public:
     Compiler(const String & schema_directory_, SchemaStorage & storage_) : schema_directory(schema_directory_), storage(storage_) { }
 
-    const StructSchema & compile(const String & schema_path, const String & message_name)
+    const StructSchema & compile(const String & schema_path, const std::optional<String> & schema_content, const String & message_name)
     {
         SourceFile * file = nullptr;
         if (auto path = resolvePath({}, schema_path))
-            file = tryLoadFile(*path);
+            file = schema_content ? &addFile(*path, *schema_content) : tryLoadFile(*path);
 
         if (!file)
             throw Exception(
@@ -669,11 +669,17 @@ private:
             readStringUntilEOF(text, in);
         }
 
+        return &addFile(path, text);
+    }
+
+    /// A file added with its text is not read from the directory afterwards, also when another file imports it.
+    SourceFile & addFile(const String & path, std::string_view text)
+    {
         SourceFile & file = files[path];
         file.path = path;
         file.syntax = parseSchema(text, path);
         file.root = &addNode(file.syntax, nullptr, file);
-        return &file;
+        return file;
     }
 
     Node & addNode(const Declaration & declaration, Node * parent, SourceFile & file)
@@ -1555,7 +1561,12 @@ void Compiler::compileStruct(Node & node)
 
 }
 
-const StructSchema & compileSchema(const String & schema_directory, const String & schema_path, const String & message_name, SchemaStorage & storage)
+const StructSchema & compileSchema(
+    const String & schema_directory,
+    const String & schema_path,
+    const std::optional<String> & schema_content,
+    const String & message_name,
+    SchemaStorage & storage)
 {
     if (storage.fields_source)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The storage of CapnProto schema is already used by another schema");
@@ -1564,7 +1575,7 @@ const StructSchema & compileSchema(const String & schema_directory, const String
     auto compiler = std::make_unique<Compiler>(schema_directory, storage);
     Compiler & compiler_ref = *compiler;
     storage.fields_source = std::move(compiler);
-    return compiler_ref.compile(schema_path, message_name);
+    return compiler_ref.compile(schema_path, schema_content, message_name);
 }
 
 }
