@@ -11,6 +11,7 @@
 /// Run:   `clickhouse-examples timeseries_to_grid_two_stack_vs_recompute`
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesCompensatedSum.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesIntegralToGrid.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesLinearRegression.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesMax.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesMin.h>
@@ -79,6 +80,17 @@ Dataset<Bucket> buildDataset()
     }
     return dataset;
 }
+
+/// `timeSeriesIntegralToGrid` reads the result with a strategy: the adapter asks for the trapezoidal one, the default of PromQL.
+using IntegralTraits = AggregateFunctionTimeseriesIntegralToGridTraits</* TimestampType */ DateTime64, /* ValueType */ Float64>;
+struct IntegralAggregator
+{
+    IntegralTraits::Aggregator aggregator;
+
+    void add(const IntegralTraits::Bucket & bucket, DateTime64 bucket_end) { aggregator.add(bucket, bucket_end); }
+    void removeBefore(DateTime64 cut_off) { aggregator.removeBefore(cut_off); }
+    [[nodiscard]] auto getResult(DateTime64 grid_point) const { return aggregator.getResult(grid_point, /* strategy_value */ 2); }
+};
 
 /// Returns the best (minimum over REPEATS) ns per grid point for sliding a window of `buckets_per_window` buckets.
 /// `stack_size` controls whether it's two-stack (stack_size > 0) or recompute algorithm (stack_size == 0).
@@ -178,6 +190,11 @@ int mainEntryExampleTimeSeriesToGridTwoStackVsRecompute(int, char **)
     using VarianceTraits = AggregateFunctionTimeseriesVarianceTraits</* TimestampType */ DateTime64, /* ValueType */ Float64, /* is_stddev */ false>;
     runFunction("timeSeriesStdvarToGrid", buildDataset<typename VarianceTraits::Bucket>(),
         [](size_t stack_size) { return typename VarianceTraits::Aggregator{stack_size}; },
+        checksum);
+
+    /// Integral (the buckets are raw samples).
+    runFunction("timeSeriesIntegralToGrid", buildDataset<typename IntegralTraits::Bucket>(),
+        [](size_t stack_size) { return IntegralAggregator{{stack_size, /* column_ticks_per_second */ 1}}; },
         checksum);
 
     /// Add other non-invertible functions here.
