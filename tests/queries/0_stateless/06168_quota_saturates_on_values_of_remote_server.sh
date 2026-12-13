@@ -181,7 +181,7 @@ cleanup()
 {
     kill $PEER_PID 2>/dev/null
     rm -f "$PEER_SCRIPT" "$PEER_PORT_FILE"
-    for i in {1..9}; do
+    for i in {1..10}; do
         ${CLICKHOUSE_CLIENT} -q "DROP QUOTA IF EXISTS ${Q}_$i"
         ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${U}_$i"
     done
@@ -201,6 +201,10 @@ for scenario in honest wrap near_max read_rows read_rows_split read_bytes read_b
     echo "CREATE TABLE peer_${scenario} (x UInt8)
         AS remote('127.0.0.1:${PEER_PORT}', view(SELECT 1 AS x), '${scenario}');"
 done | $CLICKHOUSE_CLIENT
+
+$CLICKHOUSE_CLIENT -q "CREATE DICTIONARY dict_peer_read_rows (id UInt64, x UInt8) PRIMARY KEY id
+    SOURCE(CLICKHOUSE(HOST '127.0.0.1' PORT ${PEER_PORT} USER 'read_rows' DB '${CLICKHOUSE_DATABASE}' TABLE 'peer_source'))
+    LAYOUT(FLAT()) LIFETIME(0)"
 
 # $1: the case, $2: the limits of its quota.
 create_user()
@@ -292,3 +296,10 @@ create_user 9 "SelectedBytes = 1000"
 query 9 "SELECT sum(number) FROM (SELECT number FROM numbers(60) UNION ALL SELECT x FROM peer_read_bytes)"
 usage 9 "$SELECTED_BYTES_USAGE"
 refused_query 9 "SELECT sum(number) FROM numbers(1)"
+
+echo "-- 10: the rows read by a peer while a dictionary is loaded for a query, added to the rows read by the query, wrap around"
+create_user 10 "SelectedRows = 100"
+${CLICKHOUSE_CLIENT} -q "GRANT dictGet ON ${CLICKHOUSE_DATABASE}.dict_peer_read_rows TO ${U}_10"
+query 10 "SELECT sum(number + dictGetOrDefault('${CLICKHOUSE_DATABASE}.dict_peer_read_rows', 'x', number, 0)) FROM numbers(60)"
+usage 10 "$SELECTED_ROWS_USAGE"
+refused_query 10 "SELECT sum(number) FROM numbers(1)"

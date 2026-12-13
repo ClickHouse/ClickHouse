@@ -28,3 +28,6 @@ QUOTA_EXCEEDED
 -- 9: the bytes read by a peer, added to the bytes read locally in the same query, wrap around
 18446744073709551615	1000
 QUOTA_EXCEEDED
+-- 10: the rows read by a peer while a dictionary is loaded for a query, added to the rows read by the query, wrap around
+18446744073709551615	100
+QUOTA_EXCEEDED
