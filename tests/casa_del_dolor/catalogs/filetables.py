@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from datetime import timezone
+from decimal import Context, Decimal
 
 import pyarrow as pa
 import pyarrow.orc as pa_orc
@@ -443,6 +444,11 @@ def _avro_value(value, dtype):
         return {
             f.name: _avro_value(value.get(f.name), f.dataType) for f in dtype.fields
         }
+    if isinstance(dtype, DecimalType):
+        # The Avro writer stores the digits as given, so they must be at the schema's scale
+        return value.quantize(
+            Decimal(1).scaleb(-dtype.scale), context=Context(prec=dtype.precision)
+        )
     if isinstance(dtype, _TS_TYPES) and value.tzinfo is None:
         # timestamp-micros requires an aware datetime
         return value.replace(tzinfo=timezone.utc)
@@ -535,11 +541,19 @@ def serialize_data_file(table: FileTable, arrow_table) -> bytes:
         )
         payload = sink.getvalue().to_pybytes()
     elif fmt == "avro":
+        # ClickHouse reads an Avro decimal only into a column of the same precision and scale
+        mapper = ClickHouseTypeMapper()
+        file_types = {
+            c.column_name: mapper.with_clickhouse_decimals(
+                c.spark_type, c.clickhouse_type
+            )
+            for c in table.columns.values()
+        }
         counter = [0]
         fields = [
             {
                 "name": c.column_name,
-                "type": _avro_type(c.spark_type, c.nullable, counter),
+                "type": _avro_type(file_types[c.column_name], c.nullable, counter),
             }
             for c in table.columns.values()
         ]
@@ -552,7 +566,9 @@ def serialize_data_file(table: FileTable, arrow_table) -> bytes:
             for rec in arrow_table.to_pylist():
                 writer.append(
                     {
-                        c.column_name: _avro_value(rec.get(c.column_name), c.spark_type)
+                        c.column_name: _avro_value(
+                            rec.get(c.column_name), file_types[c.column_name]
+                        )
                         for c in table.columns.values()
                     }
                 )
@@ -837,18 +853,10 @@ class FileHandler:
             settings.append("use_cache_for_count_from_files = 0")
         if fmt in ("arrow", "arrowstream"):
             settings.append("input_format_arrow_allow_missing_columns = 1")
-            # Prefer the new native Arrow reader, keeping some runs on the library one
-            use_native_reader = 1 if random.randint(1, 4) != 4 else 0
-            settings.append(
-                f"input_format_arrow_use_native_reader = {use_native_reader}"
-            )
         elif fmt == "parquet":
             settings.append("input_format_parquet_allow_missing_columns = 1")
         elif fmt == "orc":
             settings.append("input_format_orc_allow_missing_columns = 1")
-            settings.append(
-                f"input_format_orc_use_fast_decoder = {1 if random.randint(1, 4) != 4 else 0}"
-            )
         elif fmt == "avro":
             settings.append("input_format_avro_allow_missing_fields = 1")
         return ", ".join(settings)

@@ -269,7 +269,7 @@ UInt128 SerializationEnum<Type>::getHash(const Values & values)
 }
 
 template <typename Type>
-SerializationPtr SerializationEnum<Type>::create(const std::shared_ptr<const DataTypeEnum<Type>> & enum_type)
+SerializationPtr SerializationEnum<Type>::create(const boost::intrusive_ptr<const DataTypeEnum<Type>> & enum_type)
 {
     return ISerialization::pooled(enum_type->getSerializationHash(), [&] { return new SerializationEnum(enum_type); });
 }

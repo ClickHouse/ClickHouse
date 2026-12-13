@@ -131,7 +131,7 @@ namespace
             {
                 const IColumn & tag_names = tuple_column->getColumn(0);
                 const IColumn & tag_values = tuple_column->getColumn(1);
-                const IColumn::Offsets & offsets = array_column->getOffsets();
+                IColumn::OffsetsView offsets = array_column->getOffsets();
                 bool tag_names_are_fixed_strings = isFixedStringColumn(tag_names);
                 bool tag_values_are_fixed_strings = isFixedStringColumn(tag_values);
                 for (size_t i = 0; i != num_rows; ++i)

@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <optional>
-#include <numeric>
 #include <ranges>
 #include <DataTypes/DataTypeString.h>
 #include <Common/CurrentThread.h>
@@ -22,6 +21,7 @@
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
+#include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -31,8 +31,8 @@
 #include <Parsers/IAST.h>
 #include <Parsers/IASTHash.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #if CLICKHOUSE_CLOUD
 #include <Access/ContextAccess.h>
@@ -77,6 +77,7 @@
 #include <base/sleep.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
@@ -236,10 +237,6 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         ? allocateCPUSlots(num_threads, /*lazy_allocation=*/ false, /*blocking=*/ false)
         : std::make_shared<GrantedAllocation>(num_threads);
 
-    /// With `cpu_slot_preemption` disabled the slots only limit the number of threads, so no thread renews its slot.
-    auto query_context = CurrentThread::tryGetQueryContext();
-    const bool preemption = query_context && query_context->getCPUSlotPreemption();
-
     std::atomic<size_t> next_part_index = 0;
     std::atomic<bool> stopped = false;
 
@@ -287,13 +284,13 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
                 break;
 
             pool.scheduleOrThrowOnError(
-                attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, preemption, slot = std::move(granted_slot),
+                attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, slot = std::move(granted_slot),
                  component_name = Coordination::getCurrentComponent()] mutable
                 {
                     /// ThreadGroupSwitcher does not carry the Keeper component, so propagate it
                     /// explicitly: index analysis may read from a Keeper-backed disk.
                     auto local_component_guard = Coordination::setCurrentComponent(component_name);
-                    CPUSlotHolder slot_holder(std::move(slot), preemption);
+                    CPUSlotHolder slot_holder(std::move(slot), /*preemptible=*/ true);
                     while (process_next_part() && slot_holder.renew())
                         ;
                 }));
@@ -498,9 +495,16 @@ QueryPlanPtr MergeTreeDataSelectExecutor::read(
     PartitionIdToMaxBlockPtr max_block_numbers_to_read,
     bool enable_parallel_reading) const
 {
-    if (query_info.isStream() && enable_parallel_reading)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "STREAM is not supported with parallel replicas");
+    if (query_info.isStream())
+    {
+        if (enable_parallel_reading)
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "STREAM is not supported with parallel replicas");
+
+        auto plan = std::make_unique<QueryPlan>();
+        plan->addStep(std::make_unique<StreamFromMergeTree>(data, column_names_to_return, query_info, storage_snapshot, context, max_block_size, num_streams));
+        return plan;
+    }
 
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
@@ -770,9 +774,7 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
                 sampling.filter_function->children.push_back(sampling.filter_function->arguments);
             }
 
-            ASTPtr query = sampling.filter_function;
-            auto syntax_result = TreeRewriter(context).analyze(query, available_real_columns);
-            sampling.filter_expression = std::make_shared<const ActionsDAG>(ExpressionAnalyzer(sampling.filter_function, syntax_result, context).getActionsDAG(false));
+            sampling.filter_expression = std::make_shared<const ActionsDAG>(analyzeExpressionToActionsDAG(sampling.filter_function, available_real_columns, context));
         }
     }
 
@@ -794,8 +796,8 @@ ConditionTemplate<KeyCondition>::Ptr MergeTreeDataSelectExecutor::buildKeyCondit
     if (!filter_dag || !filter_dag->predicate)
         return nullptr;
 
-    auto part_offset_type = std::make_shared<DataTypeUInt64>();
-    auto part_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto part_offset_type = make_intrusive<DataTypeUInt64>();
+    auto part_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     Block sample
         = {ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_offset"),
            ColumnWithTypeAndName(part_type->createColumn(), part_type, "_part")};
@@ -832,7 +834,7 @@ ConditionTemplate<KeyCondition>::Ptr MergeTreeDataSelectExecutor::buildKeyCondit
     if (!filter_dag || !filter_dag->predicate)
         return nullptr;
 
-    auto part_offset_type = std::make_shared<DataTypeUInt64>();
+    auto part_offset_type = make_intrusive<DataTypeUInt64>();
     Block sample
         = {ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_offset"),
            ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_starting_offset")};
@@ -1438,7 +1440,7 @@ SkipIndexOrder MergeTreeDataSelectExecutor::computeSkipIndexOrder(
     std::vector<size_t> & index_sizes_scratch)
 {
     auto index_order = std::make_shared<VectorWithMemoryTracking<size_t>>(useful_indices.size());
-    std::iota(index_order->begin(), index_order->end(), 0);
+    iota(index_order->data(), index_order->size(), size_t{0});
 
     index_sizes_scratch.clear();
 
@@ -1616,6 +1618,9 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         /// in a disjunction the indexes exclude granules together in the merge below
         std::vector<size_t> indexes_without_own_drops;
+        /// The indexes whose partial results take part in that merge, for `applied_skip_indexes`, and the bits they changed to false.
+        std::vector<size_t> indexes_in_disjunction;
+        std::vector<PartialDisjunctionResult> false_partial_results_in_disjunction;
         size_t total_granules = ranges.ranges.getNumberOfMarks();
 
         for (size_t idx = 0; idx < num_indexes; ++idx)
@@ -1641,6 +1646,14 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
             if (!is_index_supported_on_data_read(index_and_condition.index))
             {
+                const bool takes_part_in_disjunction = rpn_template_for_part
+                    && index_and_condition.index->getDeserializedFormat(part, index_and_condition.index->getFileName());
+
+                /// The bits that this index changes to false, kept to find the granules it helps to exclude in the merge below.
+                PartialDisjunctionResult false_partial_results;
+                if (takes_part_in_disjunction)
+                    false_partial_results = partial_eval_results;
+
                 std::tie(ranges.ranges, ranges.read_hints) = filterMarksUsingIndex(
                     index_and_condition.index,
                     index_and_condition.condition_template->generateForPart(part),
@@ -1660,8 +1673,20 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
                 if (ranges.ranges.getNumberOfMarks() < total_granules)
                     stats.used_skip_indexes[index_idx] = true;
-                else if (rpn_template_for_part && index_and_condition.index->getDeserializedFormat(part, index_and_condition.index->getFileName()))
+                else if (takes_part_in_disjunction)
                     indexes_without_own_drops.push_back(index_idx);
+                if (takes_part_in_disjunction)
+                {
+                    false_partial_results -= partial_eval_results;
+                    indexes_in_disjunction.push_back(index_idx);
+                    false_partial_results_in_disjunction.push_back(std::move(false_partial_results));
+                }
+
+                auto & applied = stats.applied_skip_indexes[index_idx];
+                applied.total_parts.fetch_add(1, std::memory_order_relaxed);
+                applied.total_granules.fetch_add(total_granules, std::memory_order_relaxed);
+                applied.granules_dropped.fetch_add(total_granules - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
+                applied.elapsed_us.fetch_add(watch.elapsed(), std::memory_order_relaxed);
             }
 
             stat.granules_dropped.fetch_add(total_granules - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
@@ -1674,6 +1699,7 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         if (rpn_template_for_part)
         {
+            const MarkRanges ranges_before_merge = ranges.ranges;
             ranges.ranges = mergePartialResultsForDisjunctions(*part_for_skip_indexes,
                                 ranges.ranges, *rpn_template_for_part,
                                 partial_eval_results, reader_settings, log);
@@ -1681,6 +1707,12 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             if (ranges.ranges.getNumberOfMarks() < total_granules)
                 for (size_t index_idx : indexes_without_own_drops)
                     stats.used_skip_indexes[index_idx] = true;
+
+            /// A granule that the indexes exclude together counts for each index that found its part of the condition false in it.
+            const auto excluded_together = countGranulesExcludedTogether(
+                ranges_before_merge, ranges.ranges, partial_eval_results, false_partial_results_in_disjunction, rpn_template_for_part->getRPN().size());
+            for (auto [index_idx, excluded] : std::views::zip(indexes_in_disjunction, excluded_together))
+                stats.applied_skip_indexes[index_idx].granules_dropped.fetch_add(excluded, std::memory_order_relaxed);
 
             stats.marks_after_disjunctions.fetch_add(ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
         }
@@ -1972,6 +2004,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
     const size_t sum_marks_before_top_k = parts_with_ranges.getMarksCountAllParts();
     size_t sum_marks_after_top_k = 0;
     size_t sum_parts_after_top_k = 0;
+    size_t sum_parts_with_top_k_index = 0;
     if (perform_top_k_optimization)
     {
         std::vector<MarkRanges> top_k_granules_result;
@@ -1981,7 +2014,10 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
         for (size_t part_index = 0; part_index < parts_with_ranges.size(); ++part_index)
         {
             if (!parts_top_k_granules[part_index].empty())
+            {
+                ++sum_parts_with_top_k_index;
                 parts_with_ranges[part_index].ranges = std::move(top_k_granules_result[part_index]);
+            }
             if (!parts_with_ranges[part_index].ranges.empty())
             {
                 sum_parts_after_top_k++;
@@ -2004,8 +2040,38 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             if (used)
                 add_used_index(index_and_condition.index);
 
+        if (!parts_with_ranges.empty())
+        {
+            const auto storage_id = parts_with_ranges.front().data_part->storage.getStorageID();
+            for (auto [applied, index_and_condition] : std::views::zip(stats.applied_skip_indexes, skip_indexes.useful_indices))
+            {
+                const size_t parts = applied.total_parts.load(std::memory_order_relaxed);
+                if (parts == 0)
+                    continue;
+
+                const size_t granules_before = applied.total_granules.load(std::memory_order_relaxed);
+                context->getQueryContext()->addDataSkippingIndexReadStats(storage_id, index_and_condition.index->index.name, DataSkippingIndexReadStats{
+                    .parts = parts,
+                    .granules_before = granules_before,
+                    .granules_after = granules_before - applied.granules_dropped.load(std::memory_order_relaxed),
+                    .elapsed_us = applied.elapsed_us.load(std::memory_order_relaxed)});
+            }
+        }
+
         if (perform_top_k_optimization && sum_marks_after_top_k < sum_marks_before_top_k)
             add_used_index(skip_indexes.skip_index_for_top_k_filtering);
+
+        if (perform_top_k_optimization && sum_parts_with_top_k_index != 0)
+        {
+            context->getQueryContext()->addDataSkippingIndexReadStats(
+                parts_with_ranges.front().data_part->storage.getStorageID(),
+                skip_indexes.skip_index_for_top_k_filtering->index.name,
+                DataSkippingIndexReadStats{
+                    .parts = sum_parts_with_top_k_index,
+                    .granules_before = sum_marks_before_top_k,
+                    .granules_after = sum_marks_after_top_k,
+                    .elapsed_us = top_k_elapsed_us.load(std::memory_order_relaxed)});
+        }
     }
 
     if (metadata_snapshot->hasPrimaryKey())
@@ -2692,17 +2758,12 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     /// If merge_tree_select_result_ptr != nullptr, we use analyzed result so parts will always be empty.
     if (merge_tree_select_result_ptr)
     {
-        if (!query_info.isStream() && merge_tree_select_result_ptr->parts_with_ranges.empty())
+        if (merge_tree_select_result_ptr->parts_with_ranges.empty())
             return {};
     }
     else if (!parts)
-    {
-        if (!query_info.isStream())
-            return {};
-
-        parts = std::make_shared<const RangesInDataParts>();
-    }
-    else if (parts->empty() && !query_info.isStream())
+        return {};
+    else if (parts->empty())
         return {};
 
     std::optional<MergeTreeAllRangesCallback> all_ranges_callback;
@@ -3140,7 +3201,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
     /// For _part_offset and _part virtual columns
     DataTypes part_offset_types
-        = {std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
+        = {make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
     std::vector<FieldRef> part_offset_left(2);
     std::vector<FieldRef> part_offset_right(2);
 
@@ -4052,6 +4113,55 @@ bool MergeTreeDataSelectExecutor::useSkipIndexesForDisjunctions(
 /// to see if the range qualifies on the whole condition.
 /// rpn_template_for_eval_result is a "template" only. Hence the code
 /// below only processes 5 specific RPNElement types.
+std::vector<size_t> MergeTreeDataSelectExecutor::countGranulesExcludedTogether(
+    const MarkRanges & ranges_before_merge,
+    const MarkRanges & ranges_after_merge,
+    const PartialDisjunctionResult & partial_eval_results,
+    const std::vector<PartialDisjunctionResult> & false_partial_results,
+    size_t rpn_size)
+{
+    std::vector<size_t> result(false_partial_results.size(), 0);
+    if (rpn_size == 0)
+        return result;
+
+    const size_t marks_count = partial_eval_results.size() / rpn_size;
+    boost::dynamic_bitset<> excluded(marks_count);
+    auto set_marks = [&](const MarkRanges & ranges, bool value)
+    {
+        for (const auto & range : ranges)
+        {
+            const size_t end = std::min(range.end, marks_count);
+            if (range.begin < end)
+                excluded.set(range.begin, end - range.begin, value);
+        }
+    };
+    set_marks(ranges_before_merge, true);
+    set_marks(ranges_after_merge, false);
+
+    if (excluded.none())
+        return result;
+
+    for (size_t i = 0; i < false_partial_results.size(); ++i)
+    {
+        /// A later index may have written true over a bit, then the merge did not use the false one.
+        const PartialDisjunctionResult still_false = false_partial_results[i] - partial_eval_results;
+
+        size_t last_mark = marks_count;
+        for (size_t bit = still_false.find_first(); bit != PartialDisjunctionResult::npos; bit = still_false.find_next(bit))
+        {
+            const size_t mark = bit / rpn_size;
+            if (mark == last_mark)
+                continue;
+
+            last_mark = mark;
+            if (excluded[mark])
+                ++result[i];
+        }
+    }
+
+    return result;
+}
+
 MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
     const IMergeTreeDataPartInfoForReader & part_info,
     const MarkRanges & ranges,

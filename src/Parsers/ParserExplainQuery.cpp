@@ -10,6 +10,7 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/ParserSystemQuery.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -189,9 +190,9 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     return true;
 }
 
-std::map<String, Documentation> ParserExplainQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserExplainQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["EXPLAIN"] =
     {
@@ -1694,7 +1695,7 @@ Estimation:
   elapsed_us:       1126
 ```
 
-`marks` and `rows` are what the projection read itself would touch, not a share of the base-table read, because a projection granule holds different rows than a base granule. `read_ratio` is those marks over the base-table marks, so `0.02x` is fifty times less work and `15x` is fifteen times more. `verdict` applies the optimizer's own rule — fewer marks than the base table, or the same number when the projection serves the query's `ORDER BY` — so a candidate can be `applicable` and still not be chosen.
+`marks` and `rows` are what the projection read itself would touch, not a share of the base-table read, because a projection granule holds different rows than a base granule. `read_ratio` is those marks over the marks of the base table that the optimizer compares the projection with, so `0.02x` is fifty times less work and `15x` is fifteen times more. The baseline can show fewer marks than that: it counts the marks after the skip indexes of the table, and with `use_skip_indexes_on_data_read = 1` the optimizer can compare the projection before it applies them. `verdict` applies the optimizer's own rule — fewer marks than the base table, or the same number when the projection serves the query's `ORDER BY` — so a candidate can be `applicable` and still not be chosen.
 
 ### EXPLAIN CURRENT TRANSACTION {#explain-current-transaction}
 
