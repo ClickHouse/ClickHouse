@@ -9,7 +9,7 @@ import SelfManaged from '/snippets/ja/_self_managed_only_no_roadmap.mdx';
 
 <SelfManaged />
 
-[SSL &#39;strict&#39; オプション](/ja/reference/settings/server-settings/settings/other#openssl)を有効にすると、受信接続に対する証明書の検証が必須になります。この場合、確立できるのは信頼された証明書を使用する connection のみです。信頼されていない証明書を使用する connection は拒否されます。したがって、証明書の検証により、受信 connection を一意に認証できます。接続中のユーザーの識別には、証明書の `Common Name` または `subjectAltName extension` フィールドが使用されます。`subjectAltName extension` では、サーバー設定内で 1 つのワイルドカード &#39;*&#39; を使用できます。これにより、複数の証明書を同じユーザーに関連付けることができます。さらに、証明書の再発行や失効を行っても、ClickHouse の設定には影響しません。
+[SSL &#39;strict&#39; オプション](/ja/reference/settings/server-settings/settings/other#openssl)を有効にすると、受信接続に対する証明書の検証が必須になります。この場合、確立できるのは信頼された証明書を使用する connection のみです。信頼されていない証明書を使用する connection は拒否されます。したがって、証明書の検証により、受信 connection を一意に認証できます。接続中のユーザーの識別には、証明書の `Common Name` または `subjectAltName extension` フィールドが使用されます。`subjectAltName extension` は DNS、URI、EMAIL の型をサポートしています。型のプレフィックス (`DNS:`、`URI:`、`EMAIL:`) は大文字と小文字を区別しないため、`openssl x509 -text` が出力する小文字表記 (例: `email:user@example.com`) も受け入れられ、標準の大文字形式で保存されます。また、この拡張機能では、`Common Name` および `DNS:` と `URI:` の SAN について、サーバー設定内で 1 つのワイルドカード &#39;*&#39; を使用できます。これにより、複数の証明書を同じユーザーに関連付けることができます。`EMAIL:` の SAN は `rfc822Name` として照合されます。ローカル部 (`@` の前) は完全一致で比較され、ホスト部 (`@` の後) は DNS名として大文字と小文字を区別せずに比較されます。そのため、`EMAIL:user@example.com` は `EMAIL:user@EXAMPLE.COM` を含む証明書にも一致します。`EMAIL:` の SAN 内の &#39;*&#39; はリテラル文字として扱われるため (RFC 5321 に従い、メールアドレス内で有効な文字です) 、`EMAIL:*@example.com` のようなパターンはそのアドレスにのみ完全一致し、ワイルドカードとしては展開されません。さらに、証明書の再発行や失効を行っても、ClickHouse の設定には影響しません。
 
 SSL 証明書認証を有効にするには、各 ClickHouse ユーザーについて、`Common Name` または `Subject Alt Name` の一覧を設定ファイル `users.xml ` に指定する必要があります。
 
@@ -40,6 +40,12 @@ SSL 証明書認証を有効にするには、各 ClickHouse ユーザーにつ�
                 <subject_alt_name>URI:spiffe://foo.com/*/bar</subject_alt_name>
             </ssl_certificates>
         </user_name_3>
+        <user_name_4>
+            <ssl_certificates>
+                <!-- Email address in SAN -->
+                <subject_alt_name>EMAIL:user@example.com</subject_alt_name>
+            </ssl_certificates>
+        </user_name_4>
     </users>
 </clickhouse>
 ```

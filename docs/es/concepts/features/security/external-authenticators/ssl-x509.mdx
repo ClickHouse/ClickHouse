@@ -9,7 +9,7 @@ import SelfManaged from '/snippets/es/_self_managed_only_no_roadmap.mdx';
 
 <SelfManaged />
 
-La [opción SSL &#39;strict&#39;](/es/reference/settings/server-settings/settings/other#openssl) habilita la validación obligatoria de certificados para las conexiones entrantes. En este caso, solo se pueden establecer conexiones con certificados de confianza. Las conexiones con certificados no confiables serán rechazadas. Por lo tanto, la validación de certificados permite autenticar de forma unívoca una conexión entrante. El campo `Common Name` o la `subjectAltName extension` del certificado se utilizan para identificar al usuario conectado. La `subjectAltName extension` admite el uso de un comodín &#39;*&#39; en la configuración del servidor. Esto permite asociar varios certificados al mismo usuario. Además, la reemisión y la revocación de los certificados no afectan a la configuración de ClickHouse.
+La [opción SSL &#39;strict&#39;](/es/reference/settings/server-settings/settings/other#openssl) habilita la validación obligatoria de certificados para las conexiones entrantes. En este caso, solo se pueden establecer conexiones con certificados de confianza. Las conexiones con certificados no confiables serán rechazadas. Por lo tanto, la validación de certificados permite autenticar de forma unívoca una conexión entrante. El campo `Common Name` o la `subjectAltName extension` del certificado se utilizan para identificar al usuario conectado. La `subjectAltName extension` admite los tipos DNS, URI y EMAIL. El prefijo de tipo (`DNS:`, `URI:`, `EMAIL:`) no distingue entre mayúsculas y minúsculas, por lo que la grafía en minúsculas que muestra `openssl x509 -text` (por ejemplo, `email:user@example.com`) se acepta y se almacena en su forma canónica en mayúsculas. La extensión también admite el uso de un comodín &#39;*&#39; en la configuración del servidor para el `Common Name` y para los SAN `DNS:` y `URI:`. Esto permite asociar varios certificados al mismo usuario. Los SAN `EMAIL:` se comparan como un `rfc822Name`: la parte local (antes de `@`) se compara de forma exacta, mientras que la parte del host (después de `@`) es un nombre DNS y se compara sin distinguir entre mayúsculas y minúsculas, por lo que `EMAIL:user@example.com` también coincide con un certificado que contenga `EMAIL:user@EXAMPLE.COM`. Un &#39;*&#39; en un SAN `EMAIL:` se trata como un carácter literal (es válido dentro de una dirección de correo electrónico según la RFC 5321), por lo que un patrón como `EMAIL:*@example.com` solo coincide con esa dirección exacta y no se interpreta como comodín. Además, la reemisión y la revocación de los certificados no afectan a la configuración de ClickHouse.
 
 Para habilitar la autenticación mediante certificados SSL, se debe especificar una lista de `Common Name` o `Subject Alt Name` para cada usuario de ClickHouse en el archivo de configuración `users.xml `:
 
@@ -40,6 +40,12 @@ Para habilitar la autenticación mediante certificados SSL, se debe especificar 
                 <subject_alt_name>URI:spiffe://foo.com/*/bar</subject_alt_name>
             </ssl_certificates>
         </user_name_3>
+        <user_name_4>
+            <ssl_certificates>
+                <!-- Email address in SAN -->
+                <subject_alt_name>EMAIL:user@example.com</subject_alt_name>
+            </ssl_certificates>
+        </user_name_4>
     </users>
 </clickhouse>
 ```

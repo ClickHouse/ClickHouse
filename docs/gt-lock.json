@@ -7,42 +7,42 @@
       "versionId": "c33c082ec2260c6f4f3b7a67780dabde513078879bf6c10f878a75a00b604e2d",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-13T21:31:38.097Z",
+          "updatedAt": "2026-12-13T21:35:22.535Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "ar": {
-          "updatedAt": "2026-12-13T21:31:38.592Z",
+          "updatedAt": "2026-12-13T21:35:23.026Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "zh": {
-          "updatedAt": "2026-12-13T21:31:38.514Z",
+          "updatedAt": "2026-12-13T21:35:22.951Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-13T21:31:38.361Z",
+          "updatedAt": "2026-12-13T21:35:22.802Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "ru": {
-          "updatedAt": "2026-12-13T21:31:38.436Z",
+          "updatedAt": "2026-12-13T21:35:22.876Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "fr": {
-          "updatedAt": "2026-12-13T21:31:38.670Z",
+          "updatedAt": "2026-12-13T21:35:23.103Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "ja": {
-          "updatedAt": "2026-12-13T21:31:38.197Z",
+          "updatedAt": "2026-12-13T21:35:22.641Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         },
         "ko": {
-          "updatedAt": "2026-12-13T21:31:38.276Z",
+          "updatedAt": "2026-12-13T21:35:22.726Z",
           "fileName": "docs.json",
           "postProcessHash": "6232eb2c3c056d672ee8373dc28a1d70593b37072ccbe96baeadbd3e16e8f248"
         }
@@ -73433,51 +73433,50 @@
     },
     {
       "fileId": "bbaf7f1bd9f5387e569bfde39efb6bafc4379c87b3537d45336a4c6b5a6169eb",
-      "versionId": "3cb38b40a740f3e909634b41b69142795226a716d463aa51a5a2f2658a033874",
+      "versionId": "cb1738464bb2fb5da64d7c697d5cbeacd5b22a3164e43e91ee61a0f607cd3e88",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:07.887Z",
-          "fileName": "es/concepts/features/security/external-authenticators/ssl-x509.mdx",
-          "postProcessHash": "de4a5b339e5a912f92ba79ff45e019ee6988f598bc281b43bae1864168fa70e1"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:07.887Z",
-          "fileName": "ja/concepts/features/security/external-authenticators/ssl-x509.mdx",
-          "postProcessHash": "9b66cffd02cd909bdd7a0b72b451f2550317f28c463be23bca94cc44ee33a471"
-        },
-        "ko": {
-          "updatedAt": "2026-08-14T10:41:07.887Z",
-          "fileName": "ko/concepts/features/security/external-authenticators/ssl-x509.mdx",
-          "postProcessHash": "0d9be5e87d6d8df3e2b2e9924f3f196ad71fd2706d1a2d36a751c72548a6a4f3"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:07.887Z",
-          "fileName": "pt-BR/concepts/features/security/external-authenticators/ssl-x509.mdx",
-          "postProcessHash": "e564290a230d791a1aca03ec16f407e8c5e58ec063ab21702a1da8a190205b6d"
-        },
         "ru": {
-          "updatedAt": "2026-08-14T10:41:07.888Z",
+          "updatedAt": "2026-12-13T21:35:25.219Z",
           "fileName": "ru/concepts/features/security/external-authenticators/ssl-x509.mdx",
-          "postProcessHash": "83efd4ac13277ebf3e00e0f9482a6661fa1fa143acedef4949873923cbda29c3"
+          "postProcessHash": "44a840af11bac1c9c6e7f9d1f91df79c696ab9733244145ac20112cfebb33421"
         },
         "zh": {
-          "updatedAt": "2026-08-14T10:41:07.888Z",
+          "updatedAt": "2026-12-13T21:35:25.220Z",
           "fileName": "zh/concepts/features/security/external-authenticators/ssl-x509.mdx",
-          "postProcessHash": "d4e68717208eb038be003f959d8bbb215a5f5644d214a7f2a45257ebe0ce1549"
-        },
-        "ar": {
-          "updatedAt": "2026-08-14T10:41:07.888Z",
-          "fileName": "ar/concepts/features/security/external-authenticators/ssl-x509.mdx",
-          "postProcessHash": "fef1050abd2a0e502ad0cdfee42cce2681e75e2c59fc2780ab4f8f46ee165859"
+          "postProcessHash": "fadee3d2e0bc87a9ee6f6811ab757288fec2bca79f90cf9995925d71598aa1ce"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:07.888Z",
+          "updatedAt": "2026-12-13T21:35:25.220Z",
           "fileName": "fr/concepts/features/security/external-authenticators/ssl-x509.mdx",
-          "postProcessHash": "a80dd05ed2692c0339dfa7725869c9b67563ccd5a95c8246184b6df984ff26b7"
+          "postProcessHash": "a5aaf09d07826886da851199b4b68e3b54455c10c03eac2630c73c923523ccd4"
+        },
+        "es": {
+          "updatedAt": "2026-12-13T21:35:25.220Z",
+          "fileName": "es/concepts/features/security/external-authenticators/ssl-x509.mdx",
+          "postProcessHash": "bfa523c5810b3298bf1231d347506d5af23a61cd96ee7fdbc6c74ef98fc90dad"
+        },
+        "ja": {
+          "updatedAt": "2026-12-13T21:35:25.221Z",
+          "fileName": "ja/concepts/features/security/external-authenticators/ssl-x509.mdx",
+          "postProcessHash": "1a86c1cd1e12506097c27bfdaf2ab07ae83d5230abaef15fb67eca43dbcce0ee"
+        },
+        "ko": {
+          "updatedAt": "2026-12-13T21:35:25.221Z",
+          "fileName": "ko/concepts/features/security/external-authenticators/ssl-x509.mdx",
+          "postProcessHash": "e32541bdb8870fe9550f979d8de35d99ce79ad56e5825c8bdb2169a972492c85"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-13T21:35:25.221Z",
+          "fileName": "pt-BR/concepts/features/security/external-authenticators/ssl-x509.mdx",
+          "postProcessHash": "c53adf24781077b8cc196c6991a2253e1c1c5a579d80faab48b005ab0f2972d1"
+        },
+        "ar": {
+          "updatedAt": "2026-12-13T21:35:25.221Z",
+          "fileName": "ar/concepts/features/security/external-authenticators/ssl-x509.mdx",
+          "postProcessHash": "14005f39185fbdef89b9eb481bcec3f927ec67751c5aa30977168552f2f4fdee"
         }
       },
-      "fileName": "concepts/features/security/external-authenticators/ssl-x509.mdx",
-      "staged": false
+      "fileName": "concepts/features/security/external-authenticators/ssl-x509.mdx"
     },
     {
       "fileId": "54a243c5b462f3ca403ea5e03ab4a4a45a60bd66bee1364f71ef89f1f340ece2",
@@ -153696,47 +153695,47 @@
     },
     {
       "fileId": "b7de1865348ba94b7d5cd95270a94139a435a8d5b06644456b83bf9275190090",
-      "versionId": "3ec972444d819d807202b26d6b95186dad8b6446098e4c09be1ddfa3cbebc7ce",
+      "versionId": "7f69f1f0e8a8ba17ccad211b1fd740884b535af884e51f6a2251274a06e6d1cd",
       "translations": {
-        "ar": {
-          "updatedAt": "2026-12-08T22:13:34.969Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "c0d8d4226f7b19336b699589f8b615f70f0483680a3d3bec7169904291370914"
-        },
-        "es": {
-          "updatedAt": "2026-12-08T22:13:34.974Z",
-          "fileName": "es/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "4df2ff3def61cae182aecf4661b4db43e061b7f05fdd668df7f3079a3aa62ccf"
-        },
-        "fr": {
-          "updatedAt": "2026-12-08T22:13:34.976Z",
-          "fileName": "fr/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "6c7c17d4ed4315b52c3472e26ad49c953d1d21558ac144c1bf347c6b7ce5aca5"
+        "pt-BR": {
+          "updatedAt": "2026-12-13T21:35:25.222Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "f3caa67878ffa15b56b70a6870df5a2a3b8d2eff3ca19f4a02a58dc8d525f755"
         },
         "ko": {
-          "updatedAt": "2026-12-08T22:13:34.978Z",
+          "updatedAt": "2026-12-13T21:35:25.222Z",
           "fileName": "ko/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "02eb1278d60f6049ff3351eab9b8b56a846a033a797114513007deca7616451f"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-08T22:13:34.982Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "02c16eaa84e1632c134be7c77b100b905730f892dff173b97ccdd64d536b39af"
+          "postProcessHash": "85de01d0ad2fc3422274552fea19fc63574a55fe5cd1593e24bc864a33cdcf4d"
         },
         "ru": {
-          "updatedAt": "2026-12-08T22:13:34.983Z",
+          "updatedAt": "2026-12-13T21:35:25.223Z",
           "fileName": "ru/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "8203bfe65dafd5afc4c6ec64d99541973874e401045a1d498aa8b9b7908096a2"
+          "postProcessHash": "420cb4ca53f920a86e5e22aac4f6a28051ac96727f889ee3c7e3c2a38641469c"
         },
-        "ja": {
-          "updatedAt": "2026-12-08T22:13:34.989Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "c6c25e923b86f761ed2314ae3a2030fb7066c9a85d5b1f41d649f7bee0384f0c"
+        "ar": {
+          "updatedAt": "2026-12-13T21:35:25.223Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "3a98482e168ac39ed78be10389ff7d624c84448c7ef45901fc888aefd90d9381"
+        },
+        "es": {
+          "updatedAt": "2026-12-13T21:35:25.224Z",
+          "fileName": "es/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "814ff5a9834d8e4291e883a571d6049fb1892b5a3b6a642bc004cb26e87ea857"
         },
         "zh": {
-          "updatedAt": "2026-12-08T22:13:34.991Z",
+          "updatedAt": "2026-12-13T21:35:25.224Z",
           "fileName": "zh/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "127f3c2cc1adcc4805e7898bc641913ddb1e387ddec4cbbdb455e20c2eadca2b"
+          "postProcessHash": "b2538cda12b2acaf8b7015cf06e6160e26bfeaa3c57da07204b78cffe6ac1717"
+        },
+        "fr": {
+          "updatedAt": "2026-12-13T21:35:25.225Z",
+          "fileName": "fr/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "db81c56b3a3c9c7c1d5fa08d75554427dff3a0d0fd3f21172730aca663673598"
+        },
+        "ja": {
+          "updatedAt": "2026-12-13T21:35:25.225Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "edf7ff28c067b02007280228cbabc7f79b22b70db58f253a8386b5ec91c954b0"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/iceberg-feature-support.mdx"
