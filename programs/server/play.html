@@ -2618,9 +2618,11 @@
 /// scripts that ship with the server (see `_loadJS`), and the sinks that turn a string into code
 /// (`eval`, `new Function`, `setTimeout` with a string) are blocked. The policy does not sanitize:
 /// every caller of `trustedHTML` builds its HTML from static markup and escaped text (`escapeHTML`,
-/// `escapeAttr`). What it gives is that all the places writing HTML are calls of `trustedHTML` that
-/// can be found and reviewed, while any other write - a new one, or one in a third-party library -
-/// throws instead of injecting markup.
+/// `escapeAttr`), or, as `buildSVGPicture` does with the text of a response, only reads what a
+/// `DOMParser` has made of the text and inserts nothing of it into the page. What it gives is that
+/// all the places writing HTML are calls of `trustedHTML` that can be found and reviewed, while
+/// any other write - a new one, or one in a third-party library - throws instead of injecting
+/// markup.
 /// A browser without Trusted Types gets a pass-through stand-in with the same interface.
 const play_policy = (window.trustedTypes ?? { createPolicy: (name, rules) => rules }).createPolicy('play', {
     createHTML: html => html,
@@ -3713,6 +3715,16 @@ class QueryResultElement extends HTMLElement
                 {
                     width: 100%;
                     height: auto;
+                }
+
+                /* The picture of the Chart format that is built out of elements of the page
+                   instead of being shown as an image (see renderImage). Its elements and its
+                   style rules are in a shadow tree of this element. */
+                #vector-image
+                {
+                    display: none;
+                    margin-top: 1rem;
+                    background-color: var(--element-background-color);
                 }
 
                 td
@@ -4952,6 +4964,7 @@ class QueryResultElement extends HTMLElement
                     <div class="monospace" id="pagination"></div>
                 </div>
                 <img id="image" class="shadow" alt="Query result image">
+                <div id="vector-image" class="shadow"></div>
                 <div id="chart"></div>
                 <div id="graph"></div>
                 <p id="error" class="monospace shadow"></p>
@@ -5047,6 +5060,10 @@ class QueryResultElement extends HTMLElement
         this._pager = this.shadowRoot.getElementById('pagination');
         this._dataUnparsed = this.shadowRoot.getElementById('data-unparsed');
         this._image = this.shadowRoot.getElementById('image');
+        /// A shadow tree of its own keeps the style rules of a picture to the picture: its sheet has
+        /// rules like `text` and `.title`, which would otherwise apply to the whole result.
+        this._vectorImage = this.shadowRoot.getElementById('vector-image');
+        this._vectorImageRoot = this._vectorImage.attachShadow({ mode: 'open' });
         this._chart = this.shadowRoot.getElementById('chart');
         this._graph = this.shadowRoot.getElementById('graph');
         this._error = this.shadowRoot.getElementById('error');
@@ -5139,6 +5156,8 @@ class QueryResultElement extends HTMLElement
         this._queryText = '';
         /// Object URL backing the displayed image, kept so it can be revoked when the result is cleared.
         this._imageObjectURL = null;
+        /// The two style sheets of the displayed picture (see `applyThemeToImage`), or null.
+        this._vectorImageStyleSheets = null;
 
         this._max_rows = 1_000;
         this._max_cells = 100_000;
@@ -8024,16 +8043,40 @@ class QueryResultElement extends HTMLElement
     }
 
     /// Display an image result (e.g. `FORMAT PNG`, or the SVG of `FORMAT Chart`) instead of a table.
-    /// `blob` is the raw response body; we wrap it in an object URL for the `<img>` element.
-    /// An SVG is shown in the `<img>` as well, not inserted into the page: an image never runs
-    /// scripts and never loads anything, whatever the response contains.
-    renderImage(blob)
+    /// `bytes` is the raw response body and `mime` is its type.
+    ///
+    /// The SVG of the `Chart` format is built out of elements of the page (see `buildSVGPicture`),
+    /// so that the page can reach its bars, points and lines: the tooltips and the hover styles of
+    /// the picture work, and scripts of the page can add more. Any other image, and an SVG that is
+    /// not entirely of what that format writes, is shown by the `<img>` through an object URL: an
+    /// image never runs scripts and never loads anything, whatever the response contains.
+    renderImage(bytes, mime)
     {
         this._clearImage();
-        this._imageObjectURL = URL.createObjectURL(blob);
-        this._image.classList.toggle('vector', blob.type.startsWith('image/svg+xml'));
+        const is_vector = mime.startsWith('image/svg+xml');
+        const picture = is_vector ? buildSVGPicture(new TextDecoder().decode(bytes)) : null;
+        if (picture)
+        {
+            this._vectorImageStyleSheets = [picture.style_sheet, picture.dark_style_sheet];
+            this.applyThemeToImage();
+            this._vectorImageRoot.replaceChildren(picture.svg);
+            this._vectorImage.style.display = 'block';
+            return;
+        }
+        this._imageObjectURL = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        this._image.classList.toggle('vector', is_vector);
         this._image.src = this._imageObjectURL;
         this._image.style.display = 'block';
+    }
+
+    /// The picture built by `buildSVGPicture` has the colors of the dark theme in a style sheet of
+    /// its own, which is used while the page has the dark theme. (In an `<img>` the same rules
+    /// follow the `color-scheme` of the page by themselves.)
+    applyThemeToImage()
+    {
+        if (!this._vectorImageStyleSheets) return;
+        const is_dark = document.documentElement.getAttribute('data-theme') === 'dark';
+        this._vectorImageRoot.adoptedStyleSheets = is_dark ? this._vectorImageStyleSheets : this._vectorImageStyleSheets.slice(0, 1);
     }
 
     _clearImage()
@@ -8045,6 +8088,10 @@ class QueryResultElement extends HTMLElement
         }
         this._image.removeAttribute('src');
         this._image.style.display = 'none';
+        this._vectorImageRoot.replaceChildren();
+        this._vectorImageRoot.adoptedStyleSheets = [];
+        this._vectorImageStyleSheets = null;
+        this._vectorImage.style.display = 'none';
     }
 
     update(json, fragment)
@@ -10970,6 +11017,168 @@ function chartImageWidth(targetResultEl)
     return Math.min(8192, Math.max(300, Math.round(width)));
 }
 
+/// The picture of the `Chart` format is an SVG, and the page builds it out of its own elements, so
+/// that its scripts can reach the bars, the points and the lines. An SVG shown by an `<img>` is
+/// opaque to the page: its elements get no events, and even its `<title>` tooltips and its
+/// `:hover` rules do nothing.
+///
+/// The response is not trusted: a link with `run=1` runs a query, and a query can return any bytes
+/// under the `image/svg+xml` content type. So nothing of the response is inserted into the page.
+/// The text is parsed into a separate document, which runs and loads nothing, and the picture is
+/// created again from it, node by node, out of the vocabulary below: what the `Chart` format
+/// writes and nothing else. None of these elements runs a script or loads anything, none of the
+/// attributes is an event handler or a reference, and their values have no parentheses, so there
+/// is no `url(...)` in them. The style sheet is created again as well, see
+/// `buildSVGPictureStyleSheets`.
+///
+/// If the text has anything outside of the vocabulary, it is not the picture of the format as this
+/// page knows it, and nothing is built of it: `renderImage` shows it in an `<img>`, as any other
+/// image. So a picture is never altered, and what is not known is never inserted. A change of what
+/// the format writes (`src/Formats/ChartSVG.cpp`) needs a change here.
+const SVG_PICTURE_NAMESPACE = 'http://www.w3.org/2000/svg';
+/// The elements, and the attributes of each of them.
+const SVG_PICTURE_ELEMENTS = new Map(Object.entries({
+    svg: ['width', 'height', 'viewBox', 'role', 'aria-label'],
+    style: [],
+    g: ['class'],
+    rect: ['class', 'x', 'y', 'width', 'height', 'rx'],
+    path: ['class', 'd', 'fill', 'fill-opacity'],
+    polyline: ['class', 'points'],
+    circle: ['class', 'cx', 'cy', 'r'],
+    text: ['class', 'x', 'y', 'text-anchor'],
+    title: [],
+}));
+/// A value of an attribute: numbers, names, a color like `#257de0`, the data of a path, a list of
+/// points. Only the label of the whole picture (`aria-label`) is any text.
+const SVG_PICTURE_VALUE = /^[\w\s.,#%+-]*$/;
+/// The deepest element of the format is `svg > g > path > title`. The limit bounds the recursion.
+const SVG_PICTURE_MAX_DEPTH = 8;
+/// The properties that a style rule of the picture can set: how its elements are painted, and the
+/// font of its texts. Nothing that places an element, so a picture cannot cover the page.
+const SVG_PICTURE_CSS_PROPERTY = /^(fill|stroke|stroke-width|stroke-linejoin|stroke-linecap|opacity|shape-rendering|line-height|font-[a-z-]+)$/;
+
+/// The style sheet of the picture is created again as well. Its text is parsed into a sheet that
+/// no document uses, and the rules are checked as the browser has understood them, so what is
+/// checked is what is applied: there are only style rules (no `@import`, no `@font-face`), every
+/// property is of the list above, and no value has a function other than a color, so nothing is
+/// loaded. The rules for `prefers-color-scheme: dark` go to a second sheet without that condition:
+/// the page has a theme of its own, see `applyThemeToImage`. Returns null if there is anything else.
+function buildSVGPictureStyleSheets(css)
+{
+    const source = new CSSStyleSheet();
+    source.replaceSync(css);
+
+    const checkedText = rule =>
+    {
+        if (!(rule instanceof CSSStyleRule) || rule.cssRules?.length) return null;
+        for (let i = 0; i < rule.style.length; ++i)
+        {
+            const property = rule.style[i];
+            const value = rule.style.getPropertyValue(property);
+            if (!SVG_PICTURE_CSS_PROPERTY.test(property) || value.includes('\\')
+                || [...value.matchAll(/([\w-]*)\(/g)].some(match => match[1] !== 'rgb' && match[1] !== 'rgba'))
+            {
+                return null;
+            }
+        }
+        return rule.cssText;
+    };
+
+    let text = '';
+    let dark_text = '';
+    let seen_dark = false;
+    for (const rule of source.cssRules)
+    {
+        const is_dark = rule instanceof CSSMediaRule
+            && rule.media.mediaText.replace(/\s/g, '').toLowerCase() === '(prefers-color-scheme:dark)';
+        /// The rules of the dark theme are the last ones, as they are in the second sheet.
+        if (seen_dark && !is_dark) return null;
+        seen_dark = is_dark;
+        for (const style_rule of is_dark ? rule.cssRules : [rule])
+        {
+            const rule_text = checkedText(style_rule);
+            if (rule_text === null) return null;
+            if (is_dark) dark_text += rule_text; else text += rule_text;
+        }
+    }
+
+    const style_sheet = new CSSStyleSheet();
+    style_sheet.replaceSync(text);
+    const dark_style_sheet = new CSSStyleSheet();
+    dark_style_sheet.replaceSync(dark_text);
+    return { style_sheet, dark_style_sheet };
+}
+
+/// Returns `{ svg, style_sheet, dark_style_sheet }`: the picture as an element that is not in the
+/// page yet and its two style sheets; or null if the text is not entirely of the vocabulary.
+function buildSVGPicture(text)
+{
+    /// The format writes the `<svg>` tag first: there is no XML declaration, which could name
+    /// another encoding, and no document type declaration, which could define entities.
+    if (!text.startsWith('<svg')) return null;
+
+    /// It is a sink of the Trusted Types, although the document that it makes runs and loads nothing.
+    const source = new DOMParser().parseFromString(trustedHTML(text), 'image/svg+xml');
+
+    let css = '';
+    const build = (from, depth) =>
+    {
+        const name = from.localName;
+        const attributes = SVG_PICTURE_ELEMENTS.get(name);
+        if (!attributes || from.namespaceURI !== SVG_PICTURE_NAMESPACE || (name === 'svg') !== (depth === 0))
+            return null;
+
+        const to = document.createElementNS(SVG_PICTURE_NAMESPACE, name);
+        for (const attribute of from.attributes)
+        {
+            /// A declaration of a namespace is not an attribute of the picture.
+            if (attribute.namespaceURI === 'http://www.w3.org/2000/xmlns/') continue;
+            if (attribute.namespaceURI !== null || !attributes.includes(attribute.name)
+                || (attribute.name !== 'aria-label' && !SVG_PICTURE_VALUE.test(attribute.value)))
+            {
+                return null;
+            }
+            to.setAttribute(attribute.name, attribute.value);
+        }
+
+        const has_text = name === 'text' || name === 'title' || name === 'style';
+        for (const child of from.childNodes)
+        {
+            if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE)
+            {
+                /// Between the elements there are only line feeds.
+                if (has_text) to.append(child.data);
+                else if (child.data.trim() !== '') return null;
+            }
+            else if (child.nodeType === Node.ELEMENT_NODE && !has_text && depth < SVG_PICTURE_MAX_DEPTH)
+            {
+                const built = build(child, depth + 1);
+                if (!built) return null;
+                /// The style sheet is a child of the picture itself. It is not inserted as it is.
+                if (built.localName !== 'style') to.append(built);
+                else if (depth === 0) css += built.textContent;
+                else return null;
+            }
+            else
+            {
+                return null;
+            }
+        }
+        return to;
+    };
+
+    const svg = build(source.documentElement, 0);
+    const style_sheets = svg ? buildSVGPictureStyleSheets(css) : null;
+    if (!style_sheets) return null;
+
+    /// The picture takes the whole width of the result and keeps its proportions, so it is resized
+    /// along with the window, as the image is (see `#image.vector`).
+    svg.style.display = 'block';
+    svg.style.width = '100%';
+    svg.style.height = 'auto';
+    return { svg, ...style_sheets };
+}
+
 /// If the bytes begin with a known image signature, return the corresponding MIME type, else null.
 function imageMimeFromBytes(bytes)
 {
@@ -10998,7 +11207,7 @@ function renderBinaryPayload(targetResultEl, chunks, imageMime)
     const mime = imageMime || imageMimeFromBytes(bytes);
     if (mime)
     {
-        targetResultEl.renderImage(new Blob([bytes], { type: mime }));
+        targetResultEl.renderImage(bytes, mime);
         return true;
     }
     targetResultEl.updateRaw(new TextDecoder().decode(bytes));
@@ -12302,12 +12511,10 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             /// A non-framed image response: the whole body is the image. (A framed image response is
             /// an event stream and is handled below, where the base64 payload is decoded to bytes.)
             is_image = true;
-            /// Use the format's MIME type when the response `Content-Type` does not carry it.
-            const blob = image_mime && !content_type.startsWith('image/')
-                ? new Blob([await response.arrayBuffer()], { type: image_mime })
-                : await response.blob();
+            const bytes = new Uint8Array(await response.arrayBuffer());
             if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
-            targetResultEl.renderImage(blob);
+            /// Use the format's MIME type when the response `Content-Type` does not carry it.
+            targetResultEl.renderImage(bytes, content_type.startsWith('image/') ? content_type.toLowerCase() : image_mime);
         } else if (content_type.startsWith('text/event-stream')) {
             /// The framing `EventStream` format: data/totals/extremes packets carry the bytes of the
             /// output format; progress, log, and profile-event packets drive the progress indicator,
@@ -21682,7 +21889,11 @@ function setColorTheme(new_theme, update_preference) {
     /// Recolor every materialized tab's chart(s), not just the active one, so a background tab's
     /// chart matches the theme when it is next opened. Runs before any panel exists at startup, so
     /// the query is safe (empty).
-    for (const el of resultPanelsEl.querySelectorAll('query-result')) el.redrawChart();
+    for (const el of resultPanelsEl.querySelectorAll('query-result'))
+    {
+        el.redrawChart();
+        el.applyThemeToImage();
+    }
 }
 /// The theme was already applied by the script in the head, see `theme_explicit`.
 let theme = document.documentElement.getAttribute('data-theme');
