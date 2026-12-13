@@ -94,6 +94,17 @@ IMergeTreeReader::IMergeTreeReader(
     columns_to_read.reserve(getColumns().size());
     serializations.reserve(getColumns().size());
 
+    if (data_part_info_for_read->isWidePart())
+    {
+        for (auto original = original_requested_columns.begin(), converted = converted_requested_columns.begin();
+             original != original_requested_columns.end() && converted != converted_requested_columns.end();
+             ++original, ++converted)
+        {
+            if (converted->getNameInStorage() != original->getNameInStorage())
+                nested_leaf_of_converted_column.emplace(converted->name, original->getNameInStorage());
+        }
+    }
+
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
     for (const auto & column : getColumns())
     {
@@ -543,9 +554,21 @@ namespace
 /// followed by a real subcolumn of the leaf (`.size0`, `.null`), so the leaf is found among the elements of the `Nested`
 /// type in the current metadata. The longest matching element wins: the leaves `x` and `x.y` may coexist, and a read of
 /// `x.y` must not be taken for the subcolumn `y` of the leaf `x`.
-std::optional<size_t> getNestedLeafLength(const NameAndTypePair & required_column)
+/// But when the column was requested from the table as a subcolumn of the leaf, @leaf_in_storage is the name of the leaf
+/// (`n.x` for `n.x.y.z` requested as the subcolumn `y.z` of `n.x`), and it is the leaf even if the longer leaf `x.y` is
+/// requested as well: the table resolved the name to the column `n.x`.
+std::optional<size_t> getNestedLeafLength(const NameAndTypePair & required_column, const String * leaf_in_storage)
 {
     const auto & subcolumn_name = required_column.getSubcolumnName();
+
+    if (leaf_in_storage)
+    {
+        auto [nested_name, leaf_name] = Nested::splitName(*leaf_in_storage);
+        if (nested_name == required_column.getNameInStorage() && !leaf_name.empty() && subcolumn_name.starts_with(leaf_name)
+            && (subcolumn_name.size() == leaf_name.size() || subcolumn_name[leaf_name.size()] == '.'))
+            return leaf_name.size();
+    }
+
     const auto & nested_names = typeid_cast<const DataTypeNestedCustomName &>(*required_column.getTypeInStorage()->getCustomName()).getNames();
 
     std::optional<size_t> leaf_length;
@@ -571,13 +594,17 @@ std::pair<String, String> IMergeTreeReader::getStorageAndSubcolumnNameInPart(
     if (nested_leaf_in_part)
         nested_leaf_in_part->reset();
 
+    const String * leaf_in_storage = nullptr;
+    if (auto it = nested_leaf_of_converted_column.find(required_column.name); it != nested_leaf_of_converted_column.end())
+        leaf_in_storage = &it->second;
+
     if (alter_conversions->isColumnRenamed(name_in_storage))
     {
         name_in_storage = alter_conversions->getColumnOldName(name_in_storage);
 
         if (nested_leaf_in_part && !subcolumn_name.empty() && isNested(required_column.getTypeInStorage()))
         {
-            if (auto leaf_length = getNestedLeafLength(required_column))
+            if (auto leaf_length = getNestedLeafLength(required_column, leaf_in_storage))
                 *nested_leaf_in_part = Nested::concatenateName(name_in_storage, subcolumn_name.substr(0, *leaf_length));
         }
     }
@@ -591,7 +618,7 @@ std::pair<String, String> IMergeTreeReader::getStorageAndSubcolumnNameInPart(
           * The leaf `x` must not be taken for the leaf `x.y` (see `getNestedLeafLength`), as it could have a
           * pending rename of its own.
           */
-        auto leaf_length = getNestedLeafLength(required_column);
+        auto leaf_length = getNestedLeafLength(required_column, leaf_in_storage);
         if (leaf_length)
         {
             auto leaf_name = Nested::concatenateName(name_in_storage, subcolumn_name.substr(0, *leaf_length));

@@ -388,6 +388,12 @@ private:
     /// The same as above but with converted Arrays to subcolumns of Nested.
     NamesAndTypesList converted_requested_columns;
 
+    /// For a column of `converted_requested_columns` that is a subcolumn of a `Nested` column only after the conversion,
+    /// the name in storage of the requested column, which is the flattened column of its leaf: `n.x` for the subcolumn
+    /// `n.x.y.z`, requested as the subcolumn `y.z` of `n.x`. The leaf cannot always be found in the `Nested` type alone,
+    /// because the leaves `x` and `x.y` may both be requested (see `getNestedLeafLength`).
+    std::unordered_map<String, String> nested_leaf_of_converted_column;
+
     /// A requested column that the part omits with a frozen default (see `SerializationInfoByName::MissingColumnInfo`).
     struct FrozenColumn
     {
