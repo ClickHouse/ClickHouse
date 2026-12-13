@@ -273,13 +273,16 @@ ALTER TABLE tal16 DROP COLUMN flag; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDE
 SELECT 'parameterized view policy after refused drops', arraySort(groupArray(id)) FROM al16 SETTINGS enable_parallel_replicas = 0;
 
 -- a quoted view name can have a dot
-CREATE TABLE tal16x (id UInt32, tenant UInt32) ENGINE = MergeTree ORDER BY id;
-INSERT INTO tal16x VALUES (1, 1), (2, 2), (3, 1);
+CREATE TABLE tal16x (id UInt32, tenant UInt32, flag UInt32, \`pv16.x.flag\` UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tal16x VALUES (1, 1, 1, 0), (2, 2, 1, 0), (3, 1, 1, 0);
 CREATE VIEW \`pv16.x\` AS SELECT * FROM $DB.tal16x WHERE id >= {n:UInt32};
 CREATE TABLE al16x ENGINE = Alias(tal16x);
-CREATE ROW POLICY pal16x ON $DB.al16x FOR SELECT USING id IN (SELECT id FROM \`pv16.x\`(n = 1) WHERE $DB.\`pv16.x\`.tenant = 1) TO CURRENT_USER;
+CREATE ROW POLICY pal16x ON $DB.al16x FOR SELECT USING id IN (SELECT id FROM \`pv16.x\`(n = 1) WHERE $DB.\`pv16.x\`.tenant = 1)
+    AND id IN (SELECT id FROM \`pv16.x\`(n = 1) WHERE \`pv16.x\`.flag = 1) TO CURRENT_USER;
 ALTER TABLE tal16x DROP COLUMN tenant; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-SELECT 'dotted parameterized view policy after a refused drop', arraySort(groupArray(id)) FROM al16x SETTINGS enable_parallel_replicas = 0;
+ALTER TABLE tal16x DROP COLUMN flag; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT 'dotted parameterized view policy after refused drops', arraySort(groupArray(id)) FROM al16x
+    SETTINGS enable_parallel_replicas = 0, analyzer_compatibility_prefer_alias_over_subcolumn = 1;
 
 -- also in a database whose name has a dot
 CREATE DATABASE \`${DB}.dot\`;
