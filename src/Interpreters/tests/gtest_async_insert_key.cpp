@@ -290,7 +290,7 @@ TEST(AsyncInsertKey, CurrentDatabaseIsPartOfKey)
 
     auto make_key = [&](const String & current_database)
     {
-        return AsynchronousInsertQueue::InsertQuery(query, {}, {}, {}, {}, {}, {}, {}, {}, {}, settings, kind, {}, {}, {}, current_database);
+        return AsynchronousInsertQueue::InsertQuery(query, {}, {}, {}, {}, {}, {}, {}, {}, {}, settings, kind, {}, {}, {}, {}, current_database);
     };
 
     /// Two different current databases must never coalesce with each other.
