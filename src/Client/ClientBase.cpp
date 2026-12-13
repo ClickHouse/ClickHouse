@@ -1188,15 +1188,35 @@ void ClientBase::onFormattedDataRequest(ASTPtr parsed_query)
 
     if (formatted_input_from_stdin)
     {
+        /// A failure to read the local data (e.g. a decompression error) is local: the connection is fine.
+        /// Report it as `LocalFormatError`, so that `receiveResult` sends `Cancel` and receives the rest of
+        /// the exchange, keeping the protocol in sync and the session (temporary tables, settings) alive.
+        auto read_local_data = [&](auto && read)
+        {
+            try
+            {
+                return read();
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("data for INSERT was read from stdin");
+                local_format_error_happened = true;
+                throw LocalFormatError(PreformattedMessage::create("{}", e.message()), e.code());
+            }
+        };
+
         try
         {
             if (default_input_compression_method != CompressionMethod::None)
-                std_in = wrapReadBufferWithCompressionMethod(
-                    std::move(std_in), default_input_compression_method,
-                    /*zstd_window_log_max=*/ 0, client_context->getSettingsRef()[Setting::snappy_mode]);
+                read_local_data([&]
+                {
+                    std_in = wrapReadBufferWithCompressionMethod(
+                        std::move(std_in), default_input_compression_method,
+                        /*zstd_window_log_max=*/ 0, client_context->getSettingsRef()[Setting::snappy_mode]);
+                });
 
             /// Send what has arrived, so that the server reads the data as it comes, e.g. from `tail -f`.
-            while (!std_in->eof())
+            while (!read_local_data([&] { return std_in->eof(); }))
             {
                 if (query_interrupt_handler.cancelled())
                 {
@@ -1214,6 +1234,10 @@ void ClientBase::onFormattedDataRequest(ASTPtr parsed_query)
                 if (auto packet_type = connection->checkPacket(0); packet_type && *packet_type == Protocol::Server::Exception)
                     break;
             }
+        }
+        catch (const LocalFormatError &)
+        {
+            throw;
         }
         catch (Exception & e)
         {

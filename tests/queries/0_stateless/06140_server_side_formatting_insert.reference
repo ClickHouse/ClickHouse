@@ -31,3 +31,7 @@ BAD_ARGUMENTS
 UNKNOWN_TABLE
 stdin is ignored
 0
+--- a local error reading the data keeps the session
+CANNOT_DECOMPRESS
+42
+0

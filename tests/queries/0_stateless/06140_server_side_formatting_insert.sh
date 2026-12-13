@@ -62,4 +62,16 @@ printf '1,a\n' | $CLIENT --query "INSERT INTO no_such_table FORMAT CSV" 2>&1 | g
 echo 'not the data of the query' | $CLIENT --query "SELECT 'stdin is ignored'"
 $CLICKHOUSE_CLIENT --query "SELECT count() FROM t"
 
+echo "--- a local error reading the data keeps the session"
+# A decompression error of stdin happens in the client: the INSERT is cancelled, and the next queries
+# run in the same session (the temporary table is still there).
+BAD_GZ="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.csv.gz"
+printf 'not a gzip stream\n' > "$BAD_GZ"
+$CLIENT --ignore-error \
+    --query "CREATE TEMPORARY TABLE t_recovery (x UInt64) ENGINE = Memory" \
+    --query "INSERT INTO t_recovery FORMAT CSV" \
+    --query "SELECT 42" \
+    --query "SELECT count() FROM t_recovery" < "$BAD_GZ" 2>&1 | grep -o "CANNOT_DECOMPRESS\|^[0-9]*$" | uniq
+rm -f "$BAD_GZ"
+
 $CLICKHOUSE_CLIENT --query "DROP TABLE t"
