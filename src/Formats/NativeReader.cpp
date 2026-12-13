@@ -352,7 +352,9 @@ Block NativeReader::read()
             index_column_it = index_block_it->columns.begin();
     }
 
-    if (rows && !header.empty())
+    /// A block without rows still has to match the requested columns: a `Native` file of an empty result is one such block.
+    /// Only the block without columns, which ends the data of an `INSERT` over TCP, is left as it is.
+    if ((rows || columns) && !header.empty())
     {
         /// Allow to skip columns. We will fill them with default values later.
         Block tmp_res;
