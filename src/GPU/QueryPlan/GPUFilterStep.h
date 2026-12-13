@@ -11,6 +11,29 @@
 namespace DB
 {
 
+/// A predicate the device evaluates, as `GPUFilterStep` takes it: of the columns of its input, by their names.
+class GPUFilter
+{
+public:
+    /// The predicate `filter_column_name` of `dag`, or none if the device does not evaluate it, with why in `refusal`.
+    static std::optional<GPUFilter> compile(const ActionsDAG & dag, const String & filter_column_name, String & refusal);
+
+    /// The columns the predicate reads.
+    const std::vector<NameAndTypePair> & columns() const { return predicate.columns; }
+
+    /// Whether `input` has each of the columns the predicate reads, of its type.
+    bool isOver(const Block & input) const;
+
+private:
+    friend class GPUFilterStep;
+
+    GPUFilter(GPU::CompiledGPUExpression predicate_, String description_);
+
+    GPU::CompiledGPUExpression predicate;
+    /// The predicate as the plan names it.
+    String description;
+};
+
 /// The rows on the device for which a predicate the device evaluates is true, as `FilterStep` on the CPU: of the columns of
 /// its input, which the predicate reads by their names.
 ///
@@ -20,7 +43,7 @@ namespace DB
 class GPUFilterStep : public ITransformingStep
 {
 public:
-    GPUFilterStep(SharedHeader input_header_, GPU::CompiledGPUExpression filter_, String description_);
+    GPUFilterStep(SharedHeader input_header_, GPUFilter filter_);
 
     String getName() const override { return "GPUFilter"; }
 
@@ -32,9 +55,7 @@ public:
 private:
     void updateOutputHeader() override { output_header = input_headers.front(); }
 
-    const GPU::CompiledGPUExpression filter;
-    /// The predicate as the plan names it.
-    const String description;
+    const GPUFilter filter;
 };
 
 }
