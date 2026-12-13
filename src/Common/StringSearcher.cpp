@@ -217,6 +217,7 @@ namespace TargetSpecific::Default
 UTF8CaseInsensitiveSearcherImpl::UTF8CaseInsensitiveSearcherImpl(const UInt8 * needle_, size_t needle_size_)
     : needle(reinterpret_cast<const uint8_t *>(needle_))
     , needle_size(needle_size_)
+    , min_match_size(std::max<size_t>(1, UTF8::countCodePoints(needle_, needle_size_)))
 {
     if (needle_size == 0)
         return;
@@ -307,13 +308,17 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
     if (needle_size == 0)
         return haystack;
 
+    if (static_cast<size_t>(haystack_end - haystack) < min_match_size)
+        return haystack_end;
+    const UInt8 * const last_start = haystack_end - min_match_size;
+
 #if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
     constexpr size_t N = sizeof(Vec);
 
     if (unlikely(force_fallback))
         goto scalar;
 
-    while (haystack < haystack_end)
+    while (haystack <= last_start)
     {
         /// The first load scans N bytes for first-char matches; the second loads N bytes
         /// from the match position (at most N-1 bytes ahead). Check 2*N upfront to cover both.
@@ -338,6 +343,8 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
 
             const auto offset = __builtin_ctz(mask);
             haystack += offset;
+            if (haystack > last_start)
+                return haystack_end;
 
             {
                 const auto v_haystack_offset = vecLoad(haystack);
@@ -357,9 +364,6 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
             }
         }
 
-        if (haystack == haystack_end)
-            return haystack_end;
-
         if (*haystack == l || *haystack == u)
         {
             const auto * haystack_pos = haystack + first_needle_symbol_is_ascii;
@@ -376,7 +380,7 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
 
 scalar:
 #endif
-    while (haystack < haystack_end)
+    while (haystack <= last_start)
     {
         if (*haystack == l || *haystack == u)
         {
