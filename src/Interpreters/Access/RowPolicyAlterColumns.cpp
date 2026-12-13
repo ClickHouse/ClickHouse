@@ -246,7 +246,7 @@ struct FilterNames
                 for (const auto & qualifier : scope.qualifiers)
                 {
                     /// .v. is v in any database
-                    const size_t at = qualifier.starts_with('.') ? name.find('.') : 0;
+                    const size_t at = !qualifier.starts_with('.') ? 0 : identifier->compound() ? identifier->name_parts.front().size() : String::npos;
                     if (at == String::npos || name.compare(at, qualifier.size(), qualifier) != 0)
                         continue;
                     candidates.push_back(name.substr(at + qualifier.size()));
