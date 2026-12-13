@@ -1592,7 +1592,8 @@ bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const 
 
     /// A replica executing the shipped INSERT does not read a view in coordination with the others, so each would insert
     /// all the rows of the view: https://github.com/ClickHouse/ClickHouse/issues/121735. The plan does not show it, the
-    /// read under the view looks like any other read with parallel replicas.
+    /// read under the view looks like any other read with parallel replicas. A shipped plan would let the replicas read a
+    /// view in coordination: https://github.com/ClickHouse/ClickHouse/issues/141050.
     if (const auto * query_node = interpreter.getQueryTree()->as<QueryNode>())
     {
         for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
