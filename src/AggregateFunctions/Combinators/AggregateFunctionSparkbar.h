@@ -593,11 +593,12 @@ public:
         }
 
         const bool dispatched = dispatch(UInt8{}) || dispatch(UInt16{}) || dispatch(UInt32{}) || dispatch(UInt64{})
-            || dispatch(UInt128{}) || dispatch(UInt256{})
+            || dispatch(UInt128{}) || dispatch(UInt256{}) || dispatch(UInt512{})
             || dispatch(Int8{}) || dispatch(Int16{}) || dispatch(Int32{}) || dispatch(Int64{})
-            || dispatch(Int128{}) || dispatch(Int256{})
+            || dispatch(Int128{}) || dispatch(Int256{}) || dispatch(Int512{})
             || dispatch(BFloat16{}) || dispatch(Float32{}) || dispatch(Float64{})
-            || dispatch(Decimal32{}) || dispatch(Decimal64{}) || dispatch(Decimal128{}) || dispatch(Decimal256{});
+            || dispatch(Decimal32{}) || dispatch(Decimal64{}) || dispatch(Decimal128{}) || dispatch(Decimal256{})
+            || dispatch(Decimal512{});
 
         if (!dispatched)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
