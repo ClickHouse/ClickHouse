@@ -45,6 +45,7 @@
 #    include <Disks/IO/WriteBufferFromDistributedCache.h>
 #    include <Server/DistributedCache/DistributedCacheServerConnectionRegistry.h>
 #endif
+#include <base/clickhouseGetEnv.h>
 #include <base/sanitizer_defs.h>
 #include <base/sort.h>
 #include <base/types.h>
@@ -2138,6 +2139,8 @@ The validation of the configuration is not skipped.
 
 The executable code is about 500 MiB, and both the `<mlock>` and the integrity check read all of it. On a cold page cache and a network disk, that takes several seconds, most of the startup time. It is useful where the server is often restarted, such as in tests, benchmarks and short-lived instances. The cost is that the code can be paged out under memory pressure, and a corrupted executable is not detected at startup.
 
+When the server is ready for connections, a background thread asks the kernel to read the code into the page cache (`madvise` with `MADV_WILLNEED`), so that the first queries wait less for the code to be read from the disk.
+
 **Example**
 
 ```xml
@@ -3323,7 +3326,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
                             /// variable's value as `<from_env>VALUE</from_env>` and imports its
                             /// children, so parse it the same way and exempt those imported keys.
                             const auto & env_name = elem->getAttribute("from_env");
-                            if (const char * env_val = std::getenv(env_name.c_str())) // NOLINT(concurrency-mt-unsafe)
+                            if (const char * env_val = clickhouseGetEnv(env_name.c_str()))
                             {
                                 try
                                 {
@@ -3577,7 +3580,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
             {
                 if (effective_include_from.has_from_env)
                 {
-                    if (const char * env_val = std::getenv(effective_include_from.from_env_name.c_str())) // NOLINT(concurrency-mt-unsafe)
+                    if (const char * env_val = clickhouseGetEnv(effective_include_from.from_env_name.c_str()))
                         src = env_val;
                 }
                 else if (effective_include_from.has_from_zk)
