@@ -103,6 +103,7 @@ TEST(IcebergMetadataListingRequests, EmptyMetadataPrefixIsListedOncePerAttempt)
             getContext().context,
             &Poco::Logger::get("IcebergMetadataListingRequestsTest"),
             /*table_uuid=*/std::nullopt,
+            /*table_identity=*/{},
             CompressionMethod::None);
         FAIL() << "Expected FILE_DOESNT_EXIST";
     }
@@ -141,6 +142,7 @@ TEST(IcebergMetadataListingRequests, ReportsTheListingThatDecidedTheThrow)
             getContext().context,
             &Poco::Logger::get("IcebergMetadataListingRequestsTest"),
             /*table_uuid=*/std::nullopt,
+            /*table_identity=*/{},
             CompressionMethod::None);
         FAIL() << "Expected FILE_DOESNT_EXIST";
     }
@@ -176,6 +178,7 @@ TEST(IcebergMetadataListingRequests, ReportsAnObjectKeyedExactlyAsThePrefix)
             getContext().context,
             &Poco::Logger::get("IcebergMetadataListingRequestsTest"),
             /*table_uuid=*/std::nullopt,
+            /*table_identity=*/{},
             CompressionMethod::None);
         FAIL() << "Expected FILE_DOESNT_EXIST";
     }
