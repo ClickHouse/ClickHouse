@@ -350,6 +350,9 @@ struct AggregateFunctionMatch
 {
     const AggregateDescription * description = nullptr;
     DataTypes argument_types;
+    /// The type of the condition which the function of the projection has in addition to `argument_types`,
+    /// when it is the function of the query with the -If combinator. See `matchAggregateFunctions`.
+    DataTypePtr projection_condition_type;
 };
 
 using AggregateFunctionMatches = VectorWithMemoryTracking<AggregateFunctionMatch>;
@@ -373,11 +376,32 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
     for (size_t i = 0; i < info.aggregates.size(); ++i)
         projection_aggregate_functions[GatherFunctionQuantileData::toFusedNameOrSelf(info.aggregates[i].function->getName())].push_back(i);
 
+    /// The physical column of the null check which the projection has in this argument of the function, if any.
+    auto find_null_check_column = [&](const AggregateDescription & candidate, size_t argument) -> const String *
+    {
+        auto it = info.null_check_arguments.find(candidate.column_name);
+        if (it == info.null_check_arguments.end() || argument >= it->second.size() || it->second[argument].empty())
+            return nullptr;
+        return &it->second[argument];
+    };
+
     for (const auto & aggregate : aggregates)
     {
-        /// Get a list of candidates by name first.
-        auto it = projection_aggregate_functions.find(GatherFunctionQuantileData::toFusedNameOrSelf(aggregate.function->getName()));
-        if (it == projection_aggregate_functions.end())
+        /// Get a list of candidates by name first: the functions with the name of the function of the query,
+        /// and then the functions with the -If combinator added to it. The analyzer removes the combinator from
+        /// a function of the query whose condition is a constant true (`AggregateFunctionIfConstantConditionPass`),
+        /// which `isNotNull(c)` is for a non-nullable `c`, while the projection stores the states of the function
+        /// with the combinator. These are the states of the function without it if the condition was true for every row.
+        VectorWithMemoryTracking<std::pair<size_t, bool>> candidates;
+        if (auto it = projection_aggregate_functions.find(GatherFunctionQuantileData::toFusedNameOrSelf(aggregate.function->getName()));
+            it != projection_aggregate_functions.end())
+            for (size_t idx : it->second)
+                candidates.emplace_back(idx, false);
+        if (allow_constant_null_check_match)
+            if (auto it = projection_aggregate_functions.find(aggregate.function->getName() + "If"); it != projection_aggregate_functions.end())
+                for (size_t idx : it->second)
+                    candidates.emplace_back(idx, true);
+        if (candidates.empty())
             return {};
 
         size_t num_args = aggregate.argument_names.size();
@@ -385,10 +409,9 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
         DataTypes argument_types;
         argument_types.reserve(num_args);
 
-        auto & candidates = it->second;
         bool found_match = false;
 
-        for (size_t idx : candidates)
+        for (const auto & [idx, has_removed_condition] : candidates)
         {
             argument_types.clear();
             const auto & candidate = info.aggregates[idx];
@@ -398,7 +421,8 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
             ///
             /// Note we already checked that aggregate function names are equal
             /// (or are spellings of one quantile function), so that functions
-            /// sum(...) and sumIf(...) with equal states will not match.
+            /// sum(...) and sumIf(...) with equal states will not match,
+            /// unless the condition of sumIf(...) is checked below to be true for every row.
             if (!candidate.function->getStateType()->equals(*aggregate.function->getStateType()))
                 continue;
 
@@ -410,17 +434,43 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
             {
                 /// we can ignore arguments for count()
                 found_match = true;
-                res.push_back({&candidate, DataTypes()});
+                res.push_back({&candidate, DataTypes(), nullptr});
                 break;
             }
 
             /// Now, function names and types matched.
             /// Next, match arguments from DAGs.
 
-            if (num_args != candidate.argument_names.size())
-                continue;
-
             NameSet candidate_non_nullable_part_columns;
+            DataTypePtr projection_condition_type;
+            if (has_removed_condition)
+            {
+                /// The condition is the last argument of the function of the projection. Only a null check directly
+                /// over a physical column with a non-nullable schema type is accepted, as for the arguments below,
+                /// and it has to be true: `isNotNull(c)`. Each projection part is then used only if it records `c`
+                /// as a non-nullable source of its states.
+                if (candidate.argument_names.size() != num_args + 1)
+                    continue;
+
+                const auto * null_check_column = find_null_check_column(candidate, num_args);
+                auto condition_it = proj_index.find(candidate.argument_names[num_args]);
+                if (!null_check_column || condition_it == proj_index.end())
+                    continue;
+
+                const auto * condition_node = skipAliases(condition_it->second);
+                if (condition_node->type != ActionsDAG::ActionType::COLUMN || !condition_node->column
+                    || !isColumnConst(*condition_node->column) || !condition_node->isDeterministic()
+                    || !WhichDataType(condition_node->result_type).isUInt8() || !condition_node->column->getBool(0))
+                    continue;
+
+                candidate_non_nullable_part_columns.insert(*null_check_column);
+                projection_condition_type = condition_node->result_type;
+            }
+            else if (num_args != candidate.argument_names.size())
+            {
+                continue;
+            }
+
             size_t next_arg = 0;
             while (next_arg < num_args)
             {
@@ -448,11 +498,7 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
                     /// The current schema does not prove the nullability of the column the stored states were computed from,
                     /// so the column is collected and each projection part is used only if it records the column as
                     /// a non-nullable source of its states.
-                    const String * null_check_column = nullptr;
-                    if (auto null_check_it = info.null_check_arguments.find(candidate.column_name);
-                        null_check_it != info.null_check_arguments.end() && next_arg < null_check_it->second.size()
-                        && !null_check_it->second[next_arg].empty())
-                        null_check_column = &null_check_it->second[next_arg];
+                    const auto * null_check_column = find_null_check_column(candidate, next_arg);
 
                     if (allow_constant_null_check_match && null_check_column
                         && query_node->type == ActionsDAG::ActionType::COLUMN && query_node->column
@@ -485,7 +531,7 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
 
             found_match = true;
             non_nullable_part_columns.merge(candidate_non_nullable_part_columns);
-            res.push_back({&candidate, std::move(argument_types)});
+            res.push_back({&candidate, std::move(argument_types), std::move(projection_condition_type)});
             break;
         }
 
@@ -513,13 +559,18 @@ static void appendAggregateFunctions(
         auto type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, match.argument_types, aggregate.parameters);
 
         /// The type of the state stored in the projection, as the aggregation header builds it. It can differ from the
-        /// query's (e.g. `quantile(0.3)` in projection and `quantile(0.5)` in query), and then the cast below makes
-        /// the states carry the function of the query.
+        /// query's (e.g. `quantile(0.3)` in projection and `quantile(0.5)` in query, or `countIf` in projection and
+        /// `count` in query), and then the cast below makes the states carry the function of the query.
         auto & input = inputs[match.description];
         if (!input)
+        {
+            auto projection_argument_types = match.argument_types;
+            if (match.projection_condition_type)
+                projection_argument_types.push_back(match.projection_condition_type);
             input = &proj_dag.addInput(
                 match.description->column_name,
-                make_intrusive<DataTypeAggregateFunction>(match.description->function, match.argument_types, match.description->parameters));
+                make_intrusive<DataTypeAggregateFunction>(match.description->function, projection_argument_types, match.description->parameters));
+        }
 
         const auto * node = input;
 

@@ -7374,6 +7374,8 @@ Possible values:
     DECLARE(Bool, optimize_use_projections_with_folded_null_checks, true, R"(
 Allows an aggregate [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) to serve a query whose aggregate function arguments contain `isNull(c)` or `isNotNull(c)` (`c IS NULL`, `c IS NOT NULL`) over a non-nullable column `c`, for example `SELECT countIf(c IS NULL) FROM t` with `PROJECTION p (SELECT countIf(c IS NULL))`. Such a null check is folded into a constant by the analyzer, so without this setting the projection cannot be matched. Only null checks written directly over a physical column in the projection are matched, not over an `ALIAS` column or an alias of `WITH`.
 
+The analyzer also removes the `-If` combinator from a function whose condition is always true, so `countIf(c IS NOT NULL)` and `sumIf(v, c IS NOT NULL)` of a query become `count()` and `sum(v)`. With this setting, they are calculated from the states of `countIf(c IS NOT NULL)` and `sumIf(v, c IS NOT NULL)` of the projection.
+
 A projection part is used only if it records that its states were computed from a non-nullable `c`; other parts are read from the table. Projection parts written by versions before 26.12 do not have this record, because such a part can hold states computed from a `c` that was `Nullable` at that time. They are rebuilt when their parts are merged, or by `ALTER TABLE ... CLEAR PROJECTION` followed by `ALTER TABLE ... MATERIALIZE PROJECTION`: `MATERIALIZE PROJECTION` alone does not rebuild projection parts that already exist.
 
 Possible values:
