@@ -83,8 +83,9 @@ public:
     /// global context, on the hosts of `ON CLUSTER`, on the replicas of a `Replicated` database, and each time a server
     /// loads the table. An expression that is still in the definition is evaluated there, and it can give another value
     /// than the one the access was checked for, e.g. a URL of another scheme, which is another table engine. So a function
-    /// whose access check depends on the value of an argument has to override this method if it parses a copy of the
-    /// definition. A function that replaces the arguments with their values in `parseArguments` does not need it.
+    /// whose access check depends on the value of an argument has to override this method. To replace the arguments with
+    /// their values in `parseArguments` is not enough: the access is checked on a copy of the definition, and the hosts
+    /// of `ON CLUSTER` get the definition as it was written.
     virtual void evaluateArgumentsOfTableDefinition(ASTFunction & /* ast_function */, const ContextPtr & /* context */) const {}
 
     /** The identity of the source this call reads, if a parallel-replicas read can be coordinated over it.
