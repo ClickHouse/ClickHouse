@@ -11,12 +11,7 @@ using namespace DB;
 class SourceNode final : public ITableExpressionNode
 {
 public:
-    SourceNode() : ITableExpressionNode(0 /*children_size*/) {}
-
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::TABLE;
-    }
+    SourceNode() : ITableExpressionNode(QueryTreeNodeType::TABLE, 0 /*children_size*/) {}
 
     void dumpTreeImpl(WriteBuffer &, FormatState &, size_t) const override
     {
