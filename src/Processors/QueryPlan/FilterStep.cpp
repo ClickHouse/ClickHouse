@@ -511,7 +511,7 @@ struct PrefilteredConditionsSplit
 /// Conjunction of `atoms` in `dag` as a new node: `and` also converts a single atom to the truth value of a conjunction.
 static const ActionsDAG::Node & addConjunction(ActionsDAG & dag, ActionsDAG::NodeRawConstPtrs atoms)
 {
-    auto true_type = std::make_shared<DataTypeUInt8>();
+    auto true_type = make_intrusive<DataTypeUInt8>();
     const auto & true_node = dag.addColumn(true_type->createColumnConst(1, Field(UInt64(1))), true_type, "__prefiltered_true");
     if (atoms.empty())
         return true_node;
