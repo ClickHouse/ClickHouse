@@ -7,6 +7,7 @@
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/RequestResponse.h>
 #include <Processors/Chunk.h>
+#include <Processors/ChunkHints.h>
 #include <Interpreters/SetSpillable.h>
 
 #include <unordered_set>
@@ -14,8 +15,6 @@
 
 namespace DB
 {
-
-class ChunkHints;
 
 struct PrewhereExprInfo;
 
@@ -231,10 +230,10 @@ private:
     /// Should we add part level to produced chunk. Part level is useful for next steps if query has FINAL
     bool add_part_level = false;
 
-    /// The hints of the chunks of a data part: the bounds of the values of its columns from its statistics
-    /// (see `ChunkHints`). Calculated once for a part, nullptr if there is nothing to tell.
-    std::shared_ptr<ChunkHints> getHintsFromStatistics(const MergeTreeReadTask & read_task) const;
-    mutable UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, std::shared_ptr<ChunkHints>> hints_of_parts;
+    /// The hints of the chunks of a data part: the bounds of the values of its columns from its statistics,
+    /// by the positions of the columns in the result (see `ChunkHints`). Calculated once for a part.
+    const ChunkHints::Bounds & getBoundsFromStatistics(const MergeTreeReadTask & read_task) const;
+    mutable UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, ChunkHints::Bounds> bounds_of_parts;
 
     /// Shared context used for building indexes during query execution.
     MergeTreeIndexBuildContextPtr merge_tree_index_build_context;

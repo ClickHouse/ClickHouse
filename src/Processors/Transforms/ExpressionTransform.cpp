@@ -21,7 +21,6 @@ ExpressionTransform::ExpressionTransform(
     , expression(std::move(expression_))
     , input_positions(expression->getInputPositions(*header_))
     , updater(std::move(updater_))
-    , hints_mapping(expression->getActionsDAG())
 {
     set_spillables.add(expression->getActionsDAG());
 }
@@ -35,7 +34,6 @@ ExpressionTransform::ExpressionTransform(
     , expression(std::move(expression_))
     , input_positions(expression->getInputPositions(*input_header_))
     , updater(std::move(updater_))
-    , hints_mapping(expression->getActionsDAG())
 {
     set_spillables.add(expression->getActionsDAG());
 }
@@ -49,8 +47,6 @@ void ExpressionTransform::transform(Chunk & chunk)
         chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
         return;
     }
-
-    hints_mapping.apply(chunk);
 
     /// The statistics updater needs the full output Block, so fall back to the block-based path when it is set.
     if (updater)

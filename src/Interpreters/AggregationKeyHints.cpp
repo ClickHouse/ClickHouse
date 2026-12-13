@@ -161,6 +161,8 @@ bool AggregationNarrowKeys::setLayout(const VectorWithMemoryTracking<IntegerRang
 {
     const size_t num_keys = ranges.size();
     chassert(num_keys == keys.size());
+    if (!num_keys)
+        return false;
 
     size_t required_bits = 0;
     for (size_t i = 0; i < num_keys; ++i)

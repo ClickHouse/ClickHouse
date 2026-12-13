@@ -88,6 +88,8 @@ namespace QueryPlanSerializationSetting
 namespace Setting
 {
     extern const SettingsBool use_aggregation_memory_tracker;
+    extern const SettingsBool use_block_hints_for_aggregation_key_ranges;
+    extern const SettingsBool use_block_hints_for_aggregation_key_runs;
     extern const SettingsUInt64 min_bytes_before_external_group_by;
 }
 
@@ -1878,6 +1880,11 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
             : bool(ctx.context->getSettingsRef()[Setting::use_aggregation_memory_tracker])};
 
     params.top_k = std::move(top_k);
+
+    /// The choices by the properties of the blocks do not change the result, so they are not a part of the plan:
+    /// every server takes them from its own settings.
+    params.use_key_range_hints = ctx.context->getSettingsRef()[Setting::use_block_hints_for_aggregation_key_ranges];
+    params.use_key_run_hints = ctx.context->getSettingsRef()[Setting::use_block_hints_for_aggregation_key_runs];
 
     auto aggregating_step = std::make_unique<AggregatingStep>(
         ctx.input_headers.front(),

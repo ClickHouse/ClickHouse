@@ -27,7 +27,6 @@ namespace Setting
     extern const SettingsFloat max_streams_to_max_threads_ratio;
     extern const SettingsUInt64 max_streams_for_merge_tree_reading;
     extern const SettingsBool use_query_condition_cache;
-    extern const SettingsBool use_statistics_for_block_hints;
     extern const SettingsBool use_query_condition_cache_for_time_conditions;
     extern const SettingsFloat query_condition_cache_time_condition_grid_factor;
     extern const SettingsBool load_marks_asynchronously;
@@ -166,7 +165,6 @@ MergeTreeReaderSettings MergeTreeReaderSettings::createFromContext(const Context
     /// `apply_deleted_mask = 0` reads deleted rows, so its entries and those of normal reads are not
     /// interchangeable. The setting is a debugging aid, so such queries skip the cache instead of
     /// getting a key space of their own. Mirrored on the read side in MergeTreeDataSelectExecutor.
-    result.use_statistics_for_block_hints = settings[Setting::use_statistics_for_block_hints];
     result.use_query_condition_cache = settings[Setting::use_query_condition_cache] && settings[Setting::apply_deleted_mask];
     result.use_query_condition_cache_for_time_conditions = settings[Setting::use_query_condition_cache_for_time_conditions];
     result.query_condition_cache_time_condition_grid_factor = static_cast<double>(settings[Setting::query_condition_cache_time_condition_grid_factor]);

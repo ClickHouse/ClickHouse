@@ -485,7 +485,7 @@ public:
 
     /// Whether `executeOnBlock` may aggregate in a lookup table of packed keys (see `AggregationNarrowKeys`).
     /// Then `finishNarrowKeys` must be called before the table is used by anything but `executeOnBlock`.
-    bool mayUseNarrowKeys() const { return narrow_keys_possible; }
+    [[nodiscard]] bool mayUseNarrowKeys() const { return narrow_keys_possible; }
 
     /// Converts the lookup table of packed keys, if the table is one, to the table of the chosen method.
     void finishNarrowKeys(AggregatedDataVariants & result) const;

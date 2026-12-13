@@ -50,14 +50,14 @@ struct AggregationNarrowKeys
         UInt8 bits = 0;
         UInt8 shift = 0;
 
-        bool fits(const IntegerRangeHint & range) const
+        [[nodiscard]] bool fits(const IntegerRangeHint & range) const
         {
             const UInt64 low = range.min - base;
             const UInt64 high = range.max - base;
             return low <= high && (high >> bits) == 0;
         }
 
-        UInt64 unpack(UInt16 packed) const { return base + ((static_cast<UInt64>(packed) >> shift) & ((1ULL << bits) - 1)); }
+        [[nodiscard]] UInt64 unpack(UInt16 packed) const { return base + ((static_cast<UInt64>(packed) >> shift) & ((1ULL << bits) - 1)); }
     };
 
     VectorWithMemoryTracking<Key> keys;
@@ -78,16 +78,16 @@ struct AggregationNarrowKeys
 
     /// Packs the keys of the rows `[row_begin, row_end)`. The result has `row_end` rows, the rows before `row_begin` are
     /// not filled. If `checked`, returns nullptr when a value is out of the layout.
-    ColumnPtr pack(const ColumnRawPtrs & key_columns, size_t row_begin, size_t row_end, bool checked) const;
+    [[nodiscard]] ColumnPtr pack(const ColumnRawPtrs & key_columns, size_t row_begin, size_t row_end, bool checked) const;
 
     /// The key columns of the declared types for the packed keys.
-    MutableColumns unpack(const PaddedPODArray<UInt16> & packed) const;
+    [[nodiscard]] MutableColumns unpack(const PaddedPODArray<UInt16> & packed) const;
 
     /// The bounds of the keys among the packed keys. `packed` must not be empty.
-    VectorWithMemoryTracking<IntegerRangeHint> getRanges(const PaddedPODArray<UInt16> & packed) const;
+    [[nodiscard]] VectorWithMemoryTracking<IntegerRangeHint> getRanges(const PaddedPODArray<UInt16> & packed) const;
 
     /// The packed key of another layout for the same key values.
-    UInt16 repack(UInt16 packed, const AggregationNarrowKeys & to) const
+    [[nodiscard]] UInt16 repack(UInt16 packed, const AggregationNarrowKeys & to) const
     {
         UInt64 res = 0;
         for (size_t i = 0; i < keys.size(); ++i)

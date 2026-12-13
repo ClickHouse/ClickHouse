@@ -1,5 +1,4 @@
 #pragma once
-#include <Processors/ChunkHints.h>
 #include <Processors/ISimpleTransform.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Transforms/ExceptionKeepingTransform.h>
@@ -58,9 +57,6 @@ private:
     VectorWithMemoryTracking<ssize_t> input_positions;
 
     RuntimeDataflowStatisticsCacheUpdaterPtr updater;
-
-    /// The hints of the chunks hold for the columns that the expression passes as they are.
-    ChunkHintsMapping hints_mapping;
 };
 
 class ConvertingTransform final : public ExceptionKeepingTransform

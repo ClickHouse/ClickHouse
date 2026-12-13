@@ -1,0 +1,35 @@
+<test>
+    <!-- The types of the `GROUP BY` keys are wide, but their values are in narrow ranges: the keys of a row are packed
+         into one number of 16 bits, and the aggregation works in a lookup table instead of a hash table
+         (see `use_block_hints_for_aggregation_key_ranges`).
+         The blocks that consist of long runs of rows with equal keys are aggregated by the runs
+         (see `use_block_hints_for_aggregation_key_runs`). -->
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE group_by_narrow_keys (year Int64, month Int64, day Int64, code UInt32, run UInt64, name String, v Int64) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO group_by_narrow_keys SELECT 2000 + intHash32(number) % 27, 1 + intHash32(number + 1000000000) % 12, 1 + intHash32(number + 2000000000) % 28, 100000 + intHash32(number + 3000000000) % 1000, intHash64(intDiv(number, 1000)), toString(intDiv(number, 500)), number FROM numbers(20000000)</fill_query>
+
+    <!-- One key in a narrow range. -->
+    <query>SELECT year, count() FROM group_by_narrow_keys GROUP BY year FORMAT Null</query>
+    <query>SELECT year, sum(v) FROM group_by_narrow_keys GROUP BY year FORMAT Null</query>
+    <query>SELECT code, sum(v), max(v) FROM group_by_narrow_keys GROUP BY code FORMAT Null</query>
+
+    <!-- Several keys in narrow ranges. -->
+    <query>SELECT year, month, count() FROM group_by_narrow_keys GROUP BY year, month FORMAT Null</query>
+    <query>SELECT year, month, day, count() FROM group_by_narrow_keys GROUP BY year, month, day FORMAT Null</query>
+    <query>SELECT year, month, day, sum(v), max(v) FROM group_by_narrow_keys GROUP BY year, month, day FORMAT Null</query>
+
+    <!-- The ranges are not narrow: the usual hash table. -->
+    <query>SELECT year, code, sum(v) FROM group_by_narrow_keys GROUP BY year, code FORMAT Null</query>
+    <query>SELECT v % 100000 AS k, count() FROM group_by_narrow_keys GROUP BY k FORMAT Null</query>
+
+    <!-- Runs of equal keys. -->
+    <query>SELECT run, sum(v) FROM group_by_narrow_keys GROUP BY run FORMAT Null</query>
+    <query>SELECT run, count(), sum(v), max(v) FROM group_by_narrow_keys GROUP BY run FORMAT Null</query>
+    <query>SELECT name, sum(v) FROM group_by_narrow_keys GROUP BY name FORMAT Null</query>
+    <query>SELECT name, run, sum(v), max(v) FROM group_by_narrow_keys GROUP BY name, run FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS group_by_narrow_keys</drop_query>
+</test>

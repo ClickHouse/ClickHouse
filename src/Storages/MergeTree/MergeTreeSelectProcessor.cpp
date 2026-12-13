@@ -488,22 +488,25 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
     return prewhere_actions;
 }
 
-std::shared_ptr<ChunkHints> MergeTreeSelectProcessor::getHintsFromStatistics(const MergeTreeReadTask & read_task) const
+const ChunkHints::Bounds & MergeTreeSelectProcessor::getBoundsFromStatistics(const MergeTreeReadTask & read_task) const
 {
+    static const ChunkHints::Bounds nothing;
+
     const auto & info = read_task.getInfo();
     const auto part = info.data_part_info->getDataPart();
     if (!part)
-        return nullptr;
+        return nothing;
 
-    auto [it, inserted] = hints_of_parts.try_emplace(part.get());
+    auto [it, inserted] = bounds_of_parts.try_emplace(part.get());
+    auto & bounds = it->second;
     if (!inserted)
-        return it->second;
+        return bounds;
 
     /// The statistics describe the values as they are stored in the part. Mutations on the fly, patch parts and
     /// conversions of altered columns change the values that are read. What only removes rows (`PREWHERE`,
     /// lightweight deletes, sampling) keeps the bounds.
     if (read_task.appliesMutationsBeforePrewhere() || (info.alter_conversions && info.alter_conversions->hasMutations()))
-        return nullptr;
+        return bounds;
 
     /// The integer-like columns of the result that the part stores with the same type.
     NameSet names;
@@ -517,9 +520,8 @@ std::shared_ptr<ChunkHints> MergeTreeSelectProcessor::getHintsFromStatistics(con
             names.insert(column.name);
     }
     if (names.empty())
-        return nullptr;
+        return bounds;
 
-    auto hints = std::make_shared<ChunkHints>();
     for (const auto & [name, estimate] : part->getEstimates(names))
     {
         /// Statistics that describe a different number of rows than the part cannot be trusted.
@@ -546,12 +548,10 @@ std::shared_ptr<ChunkHints> MergeTreeSelectProcessor::getHintsFromStatistics(con
         else
             continue;
 
-        hints->columns.emplace_back(name, ChunkHints::ColumnHints{.range = range});
+        bounds.push_back({.position = result_header.getPositionByName(name), .range = range});
     }
 
-    if (!hints->columns.empty())
-        it->second = std::move(hints);
-    return it->second;
+    return bounds;
 }
 
 ChunkAndProgress
@@ -586,11 +586,11 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
         if (add_part_level)
             chunk.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(data_part_info->getPartInfo().level));
 
-        if (reader_settings.use_statistics_for_block_hints)
+        if (reader_settings.attach_block_hints)
         {
-            if (auto hints = getHintsFromStatistics(current_task))
+            if (const auto & bounds = getBoundsFromStatistics(current_task); !bounds.empty())
             {
-                chunk.getChunkInfos().add(std::move(hints));
+                ChunkHints::attachBounds(chunk, bounds, chunk.getColumns());
                 ProfileEvents::increment(ProfileEvents::BlockHintsFromStatistics);
             }
         }

@@ -486,6 +486,7 @@ namespace Setting
     extern const SettingsBool use_primary_key;
     extern const SettingsBool use_partition_pruning;
     extern const SettingsBool use_statistics;
+    extern const SettingsBool use_statistics_for_block_hints;
     extern const SettingsBool use_skip_indexes;
     extern const SettingsBool use_skip_indexes_if_final;
     extern const SettingsBool use_skip_indexes_for_disjunctions;
@@ -3658,6 +3659,12 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadApplyi
         uk_read_snapshot->dropFullyDeadGranules(result->parts_with_ranges);
 
     return result;
+}
+
+void ReadFromMergeTree::requestBlockHints()
+{
+    /// The rows of `FINAL` are merged into new columns, and the hints would only hold the columns of the parts.
+    reader_settings.attach_block_hints = !query_info.isFinal() && context->getSettingsRef()[Setting::use_statistics_for_block_hints];
 }
 
 bool ReadFromMergeTree::hasThrowingReadRowLimit() const

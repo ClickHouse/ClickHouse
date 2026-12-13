@@ -1,70 +1,43 @@
 #include <Processors/ChunkHints.h>
 
-#include <Common/typeid_cast.h>
-#include <Interpreters/ActionsDAG.h>
-
 
 namespace DB
 {
 
-ChunkInfo::Ptr ChunkHints::merge(const ChunkInfo::Ptr & right) const
+ChunkInfo::Ptr ChunkHints::merge(const ChunkInfo::Ptr &) const
 {
-    const auto * right_hints = typeid_cast<const ChunkHints *>(right.get());
-    if (!right_hints)
-        return right;
+    return std::make_shared<ChunkHints>();
+}
 
-    /// A hint holds for the rows of both chunks if both chunks have it.
-    auto res = std::make_shared<ChunkHints>();
-    for (const auto & [name, hints] : columns)
+ChunkHints::Bounds ChunkHints::extractBounds(Chunk & chunk, const Columns & columns)
+{
+    Bounds bounds;
+    const auto hints = chunk.getChunkInfos().extract<ChunkHints>();
+    if (!hints)
+        return bounds;
+
+    for (const auto & column_hints : hints->columns)
     {
-        const auto * other = right_hints->tryGet(name);
-        if (!other)
+        if (!column_hints.range)
             continue;
 
-        ColumnHints merged;
-        if (hints.range && other->range && hints.range->is_signed == other->range->is_signed)
-        {
-            merged.range = hints.range;
-            merged.range->extend(*other->range);
-        }
-        res->columns.emplace_back(name, merged);
+        for (size_t position = 0; position < columns.size(); ++position)
+            if (columns[position].get() == column_hints.column.get())
+                bounds.push_back({.position = position, .range = *column_hints.range});
     }
-    return res;
+    return bounds;
 }
 
-ChunkHintsMapping::ChunkHintsMapping(const ActionsDAG & actions)
+void ChunkHints::attachBounds(Chunk & chunk, const Bounds & bounds, const Columns & columns)
 {
-    for (const auto * output : actions.getOutputs())
-    {
-        const auto * node = output;
-        while (node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
-            node = node->children.front();
-
-        if (node->type == ActionsDAG::ActionType::INPUT)
-            passed_columns.emplace_back(node->result_name, output->result_name);
-    }
-}
-
-void ChunkHintsMapping::apply(Chunk & chunk)
-{
-    auto & infos = chunk.getChunkInfos();
-    auto input = infos.extract<ChunkHints>();
-    if (!input)
+    if (bounds.empty())
         return;
 
-    if (input != last_input)
-    {
-        auto output = std::make_shared<ChunkHints>();
-        for (const auto & [input_name, output_name] : passed_columns)
-            if (const auto * hints = input->tryGet(input_name))
-                output->columns.emplace_back(output_name, *hints);
-
-        last_input = std::move(input);
-        last_output = std::move(output);
-    }
-
-    if (!last_output->columns.empty())
-        infos.add(last_output);
+    auto hints = std::make_shared<ChunkHints>();
+    hints->columns.reserve(bounds.size());
+    for (const auto & bound : bounds)
+        hints->columns.push_back({.column = columns[bound.position], .range = bound.range});
+    chunk.getChunkInfos().add(std::move(hints));
 }
 
 }

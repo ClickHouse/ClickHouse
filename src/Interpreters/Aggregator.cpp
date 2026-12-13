@@ -2689,6 +2689,9 @@ void Aggregator::executeAggregateInstructions(
 /// A run of equal keys pays for its lookup and for the calls of the aggregate functions if it is long enough.
 static constexpr size_t min_average_run_length = 32;
 
+/// The lookup table of packed keys of 16 bits is chosen only if the first block has at least this number of rows.
+static constexpr size_t min_rows_to_start_with_wide_packed_keys = 4096;
+
 bool Aggregator::prepareNarrowKeys(
     AggregatedDataVariants & result,
     ColumnRawPtrs & key_columns,
@@ -2776,6 +2779,15 @@ bool Aggregator::prepareNarrowKeys(
         }
 
         if (!has_layout)
+        {
+            speculation.narrow_keys_rejected = true;
+            return false;
+        }
+
+        /// The table of 65536 cells takes a fraction of a millisecond to allocate and to release, as much as it saves
+        /// on tens of thousands of rows. What comes after the first block is unknown, but a query that reads
+        /// a few rows starts with a small block, and such a query must not pay for the table.
+        if (narrow_keys->packed_bits == 16 && row_end - row_begin < min_rows_to_start_with_wide_packed_keys)
         {
             speculation.narrow_keys_rejected = true;
             return false;

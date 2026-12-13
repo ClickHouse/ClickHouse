@@ -1937,10 +1937,11 @@ void AggregatingTransform::consume(Chunk chunk)
         {
             if (const auto hints = chunk.getChunkInfos().get<ChunkHints>())
             {
-                const auto & keys = params->params.keys;
-                key_hints.ranges.resize(keys.size());
-                for (size_t i = 0; i < keys.size(); ++i)
-                    if (const auto * column_hints = hints->tryGet(keys[i]))
+                const auto & columns = chunk.getColumns();
+                const auto & keys_positions = params->aggregator.getKeysPositions();
+                key_hints.ranges.resize(keys_positions.size());
+                for (size_t i = 0; i < keys_positions.size(); ++i)
+                    if (const auto * column_hints = hints->tryGet(*columns[keys_positions[i]]))
                         key_hints.ranges[i] = column_hints->range;
                 key_hints_ptr = &key_hints;
             }
