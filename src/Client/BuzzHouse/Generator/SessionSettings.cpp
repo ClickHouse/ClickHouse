@@ -613,6 +613,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"optimize_trivial_group_by_limit_query", trueOrFalseSetting},
        {"optimize_trivial_view_pushdown_to_distributed", trueOrFalseSetting},
        {"optimize_truncate_order_by_after_group_by_keys", trueOrFalseSetting},
+       {"optimize_tuple_element_of_tuple", trueOrFalseSetting},
        {"optimize_uniq_exact_radix_partitioning", trueOrFalseSetting},
        {"optimize_uniq_to_count", trueOrFalseSetting},
        {"optimize_use_implicit_projections", trueOrFalseSetting},

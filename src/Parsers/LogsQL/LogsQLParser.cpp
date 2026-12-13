@@ -233,12 +233,27 @@ ASTPtr LogsQLParser::columnExpr(const String & field_name) const
     return make_intrusive<ASTIdentifier>(columnName(field_name));
 }
 
-ASTPtr LogsQLParser::chooseByColumnType(ASTPtr column, const String & type_name_regexp, ASTPtr typed, ASTPtr generic)
+ASTPtr LogsQLParser::columnTypeMatches(ASTPtr column, const String & type_name_regexp)
 {
-    return makeASTFunction("staticIf",
-        makeASTFunction("match", makeASTFunction("toTypeName", std::move(column)), make_intrusive<ASTLiteral>(Field(type_name_regexp))),
-        std::move(typed),
+    return makeASTFunction("match", makeASTFunction("toTypeName", std::move(column)), make_intrusive<ASTLiteral>(Field(type_name_regexp)));
+}
+
+ASTPtr LogsQLParser::chooseByColumnType(ASTPtr column, const String & type_name_regexp, const String & result_type_name, ASTPtr typed, ASTPtr generic)
+{
+    return makeASTFunction("if",
+        columnTypeMatches(std::move(column), type_name_regexp),
+        makeASTFunction("CAST", std::move(typed), make_intrusive<ASTLiteral>(Field(result_type_name))),
         std::move(generic));
+}
+
+ASTPtr LogsQLParser::chooseElementByColumnType(ASTPtr column, const String & type_name_regexp, ASTPtr matched, ASTPtr other)
+{
+    return makeASTFunction("tupleElement",
+        makeASTFunction("tuple", std::move(matched), std::move(other)),
+        makeASTFunction("if",
+            columnTypeMatches(std::move(column), type_name_regexp),
+            make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(1))),
+            make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(2)))));
 }
 
 ASTPtr LogsQLParser::numericValueExpr(const String & field_name) const
@@ -261,14 +276,16 @@ ASTPtr LogsQLParser::numericValueExpr(const String & field_name) const
         makeASTFunction("toFloat64OrNull", makeASTFunction("toString", columnExpr(field_name))));
 
     /// The text of a `String` column is the column itself, so there is nothing else to parse.
-    generic = chooseByColumnType(columnExpr(field_name), R"(^(LowCardinality\()?(Nullable\()?String\)?\)?$)", make_parsed(), std::move(generic));
+    generic = chooseByColumnType(columnExpr(field_name), R"(^(LowCardinality\()?(Nullable\()?String\)?\)?$)", "Nullable(Float64)",
+        make_parsed(), std::move(generic));
 
     /// Every value of an integer or a floating point column is a number, so there is nothing to parse
     /// and nothing to skip: the value is converted like its text would be parsed, to the nearest `Float64`.
     /// The type remains `Nullable`, so that an aggregate function over no values is NULL in both cases.
-    ASTPtr typed = makeASTFunction("toNullable", makeASTFunction("toFloat64", columnExpr(field_name)));
+    ASTPtr typed = makeASTFunction("toFloat64", columnExpr(field_name));
 
-    return chooseByColumnType(columnExpr(field_name), "^(Nullable\\()?(U?Int(8|16|32|64)|Float(32|64))\\)?$", std::move(typed), std::move(generic));
+    return chooseByColumnType(columnExpr(field_name), "^(Nullable\\()?(U?Int(8|16|32|64)|Float(32|64))\\)?$", "Nullable(Float64)",
+        std::move(typed), std::move(generic));
 }
 
 ASTPtr LogsQLParser::stringValueExpr(const String & field_name) const
@@ -279,7 +296,9 @@ ASTPtr LogsQLParser::stringValueExpr(const String & field_name) const
 
     /// A `String` column is the value itself. Without the conversions around it, a filter on the column
     /// is visible to the analysis of indexes, and the checks for emptiness read only the sizes of the strings.
-    return chooseByColumnType(columnExpr(field_name), "^String$", columnExpr(field_name), std::move(generic));
+    /// The column is chosen as an element of a tuple, and not as an argument of `if`: for a column of another type
+    /// `if` would convert the value to the common type of that column and `String`.
+    return chooseElementByColumnType(columnExpr(field_name), "^String$", columnExpr(field_name), std::move(generic));
 }
 
 String LogsQLParser::columnName(const String & field_name) const
@@ -1720,10 +1739,18 @@ ASTPtr LogsQLParser::makeNumericComparison(const String & field_name, const Stri
     /// with the literal: every value is a number, and its decimal text is the integer itself.
     /// The plain comparison is the one that the primary key and the other indexes can use,
     /// and it does not convert every value to text and to `Decimal256`.
+    /// It is chosen as an element of a tuple, so that it keeps its type, which is not `Nullable` for a column
+    /// that is not. For a column of another type the comparison can be invalid, and the analyzer allows that
+    /// only in an argument of `if` that is not chosen.
     if (literal_value.getType() == Field::Types::Int64 || literal_value.getType() == Field::Types::UInt64)
-        result = chooseByColumnType(columnExpr(field_name), "^(Nullable\\()?U?Int(8|16|32|64)\\)?$",
+    {
+        static constexpr auto integer_type_regexp = "^(Nullable\\()?U?Int(8|16|32|64)\\)?$";
+        ASTPtr plain_comparison = makeASTFunction("if",
+            columnTypeMatches(columnExpr(field_name), integer_type_regexp),
             makeASTFunction(function_name, columnExpr(field_name), literal->clone()),
-            std::move(result));
+            make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(0))));
+        result = chooseElementByColumnType(columnExpr(field_name), integer_type_regexp, std::move(plain_comparison), std::move(result));
+    }
 
     return result;
 }

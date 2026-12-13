@@ -2613,7 +2613,7 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
                     make_intrusive<ASTLiteral>(Field()),
                     exact);
 
-                return chooseByColumnType(first_column->clone(), "^U?Int(8|16)$", std::move(exact), std::move(generic));
+                return chooseByColumnType(first_column->clone(), "^U?Int(8|16)$", "Nullable(Float64)", std::move(exact), std::move(generic));
             }
 
             if (!is_avg)

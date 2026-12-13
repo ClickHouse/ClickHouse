@@ -118,9 +118,21 @@ public:
         QueryTreeNodePtr argument_node = arguments[condition_boolean_value ? 1 : 2];
         const auto & dropped_node = arguments[condition_boolean_value ? 2 : 1];
 
-        /// Aggregate functions and `arrayJoin` decide the number of rows, so a branch with them must not be dropped.
-        if (!isQueryOrUnionNode(dropped_node) && (hasAggregateFunctionNodes(dropped_node) || hasFunctionNode(dropped_node, "arrayJoin")))
-            return;
+        /// Aggregate functions and `arrayJoin` decide the number of rows. A branch with `arrayJoin` must not be dropped,
+        /// and a branch with aggregate functions only if the query calculates aggregate functions without it,
+        /// which is if the chosen branch has them as well:
+        ///
+        /// SELECT if(toTypeName(x) = 'UInt8', toFloat64(sum(x)), sum(toFloat64(x))) FROM test_table;
+        ///
+        /// Here only one of the two aggregate functions is calculated.
+        if (!isQueryOrUnionNode(dropped_node))
+        {
+            if (hasFunctionNode(dropped_node, "arrayJoin"))
+                return;
+
+            if (hasAggregateFunctionNodes(dropped_node) && (isQueryOrUnionNode(argument_node) || !hasAggregateFunctionNodes(argument_node)))
+                return;
+        }
 
         /// `equals` does not tell `Bool` from `UInt8`: `if(0, x, b)` is `UInt8` for `x UInt8, b Bool`.
         if (isSameType(*node->getResultType(), *argument_node->getResultType()))
