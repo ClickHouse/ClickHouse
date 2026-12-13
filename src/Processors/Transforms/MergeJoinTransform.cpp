@@ -203,6 +203,11 @@ ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, Padded
     /// Runs of at least this many rows are inserted with one call, shorter runs row by row.
     static constexpr size_t min_run = 8;
 
+    /// Repeated and consecutive rows of columns with `LowCardinality` inside are inserted row by row.
+    bool has_low_cardinality = column->lowCardinality();
+    column->forEachSubcolumnRecursively([&](const IColumn & subcolumn) { has_low_cardinality |= subcolumn.lowCardinality(); });
+    const size_t min_run_of_rows = has_low_cardinality ? std::numeric_limits<size_t>::max() : min_run;
+
     auto new_col = column->cloneEmpty();
     new_col->reserve(indices.size());
     const size_t rows = column->size();
@@ -233,7 +238,7 @@ ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, Padded
         {
             while (j < count && indices[j] == idx)
                 ++j;
-            if (j - i >= min_run)
+            if (j - i >= min_run_of_rows)
             {
                 new_col->insertManyFrom(*column, idx, j - i);
             }
@@ -247,7 +252,7 @@ ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, Padded
         {
             while (j < count && indices[j] == indices[j - 1] + 1 && indices[j] < rows)
                 ++j;
-            if (j - i >= min_run)
+            if (j - i >= min_run_of_rows)
             {
                 new_col->insertRangeFrom(*column, idx, j - i);
             }
