@@ -217,7 +217,7 @@ bool MergeTreeDataPartTTLInfos::applyColumnRenames(const AlterConversions & alte
     part_min_ttl = 0;
     part_max_ttl = 0;
     for (const auto & [_, ttl_info] : columns_ttl)
-        updatePartMinMaxTTL(ttl_info);
+        updatePartMinMaxColumnTTL(ttl_info);
     updatePartMinMaxTTL(table_ttl);
     for (const auto & [_, ttl_info] : group_by_ttl)
         updatePartMinMaxTTL(ttl_info);
