@@ -309,8 +309,7 @@ void KeeperRequestDispatcher::drainAndCheckQueues(bool closed_all_connections)
     }
 }
 
-PutRequestResult KeeperRequestDispatcher::tryPutRequest(
-    const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry)
+bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64)
 {
     /// (We could check session liveness here, but we already check it when dequeueing, and
     ///  putRequest is called from a place where the session is very likely still alive.)
@@ -323,33 +322,17 @@ PutRequestResult KeeperRequestDispatcher::tryPutRequest(
     request_info.session_id = session_id;
 
     if (keeper_context->isShutdownCalled())
-        return PutRequestResult::ShuttingDown;
+        return false;
 
-    if (!is_retry)
-        request->spans.maybeInitialize(KeeperSpan::DispatcherRequestsQueue, request->tracing_context.get());
+    request->spans.maybeInitialize(KeeperSpan::DispatcherRequestsQueue, request->tracing_context.get());
 
     int64_t max_request_queue_bytes = int64_t(keeper_context->getCoordinationSettings()[CoordinationSetting::max_request_queue_bytes_size]);
-    if (requests_queue_bytes.load() > max_request_queue_bytes || !requests_queue.tryPush(request_info))
-        return PutRequestResult::QueueFull;
+    auto try_push = [&]
+    {
+        return requests_queue_bytes.load() <= max_request_queue_bytes && requests_queue.tryPush(request_info);
+    };
 
-    /// We increment requests_queue_bytes after adding it to queue rather than before. So
-    ///  * it may briefly become negative if the other thread popped the request and decreased the
-    ///     counter very quickly,
-    ///  * we may go a little over the limit if multiple threads check the counter simultaneously,
-    ///     then increment it before seeing each other's changes.
-    /// This is all fine. Alternatively, we could pre-increment the counter and have these problems instead:
-    ///  * can get stuck if multiple threads try to enqueue requests whose total size is above the limit,
-    ///  * have to un-increment if failed to enqueue.
-    requests_queue_bytes.fetch_add(int64_t(getRequestBytesCost(*request)));
-    CurrentMetrics::add(CurrentMetrics::KeeperOutstandingRequests);
-
-    return PutRequestResult::Queued;
-}
-
-bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64)
-{
-    PutRequestResult result = tryPutRequest(request, session_id, use_xid_64, /* is_retry = */ false);
-    if (result == PutRequestResult::QueueFull)
+    if (!try_push())
     {
         /// Queue too big, busy-wait for it to get smaller.
         auto start_time = std::chrono::steady_clock::now();
@@ -360,8 +343,7 @@ bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr
             ///  shorter than the time it takes to process a full queue of requests.)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-            result = tryPutRequest(request, session_id, use_xid_64, /* is_retry = */ true);
-            if (result != PutRequestResult::QueueFull)
+            if (try_push())
                 break;
 
             std::chrono::milliseconds operation_timeout = saturatedWaitMilliseconds(
@@ -377,7 +359,18 @@ bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr
         }
     }
 
-    return result == PutRequestResult::Queued;
+    /// We increment requests_queue_bytes after adding it to queue rather than before. So
+    ///  * it may briefly become negative if the other thread popped the request and decreased the
+    ///     counter very quickly,
+    ///  * we may go a little over the limit if multiple threads check the counter simultaneously,
+    ///     then increment it before seeing each other's changes.
+    /// This is all fine. Alternatively, we could pre-increment the counter and have these problems instead:
+    ///  * can get stuck if multiple threads try to enqueue requests whose total size is above the limit,
+    ///  * have to un-increment if failed to enqueue.
+    requests_queue_bytes.fetch_add(int64_t(getRequestBytesCost(*request)));
+    CurrentMetrics::add(CurrentMetrics::KeeperOutstandingRequests);
+
+    return true;
 }
 
 bool KeeperRequestDispatcher::tryPopRequest(KeeperRequestForSession & request)
@@ -428,10 +421,6 @@ void KeeperRequestDispatcher::onResponse(KeeperResponseForSession response) noex
         auto start_time = std::chrono::steady_clock::now();
         while (true)
         {
-            /// Once shutting_down is set, queued responses are never delivered, so drop this one.
-            if (shutting_down.load())
-                return;
-
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
             if (try_push())
@@ -817,17 +806,17 @@ void KeeperRequestDispatcher::dispatchThread()
                 {
                     Session * session = nullptr;
                     auto op = request.request->getOpNum();
-                    if (op != Coordination::OpNum::SessionID && request.session_id >= 0)
+                    if (op != Coordination::OpNum::Close &&
+                        op != Coordination::OpNum::SessionID &&
+                        request.session_id >= 0)
                     {
                         auto it = sessions.find(request.session_id);
-                        /// `Close` is never dropped: it may be for a session that is not registered here or already dead.
-                        if (it != sessions.end() && (op == Coordination::OpNum::Close || !it->second.dead.load()))
-                            session = &it->second;
-                        else if (op != Coordination::OpNum::Close)
+                        if (it == sessions.end() || it->second.dead.load())
                         {
                             ProfileEvents::increment(ProfileEvents::KeeperStaleRequestsSkipped);
                             continue;
                         }
+                        session = &it->second;
                     }
 
                     if (request.request->getOpNum() == Coordination::OpNum::Reconfig)

@@ -427,8 +427,6 @@ public:
 
     [[nodiscard]] String toString() const;
     void parseFromString(const String & str);
-    void writeBinary(WriteBuffer & out) const;
-    void readBinary(ReadBuffer & in);
 };
 
 struct SettingFieldChar final
@@ -726,25 +724,6 @@ public:
 
 private:
     void checkValueNonZero() const;
-};
-
-/// A `UInt64` that is 0 or at least 2, for a limit on the inputs that a merge reads at once: 0 means no
-/// limit, and 1 is rejected, because a merge of one input removes none. Every way of setting the value
-/// checks it, including the string that a serialized query plan carries.
-struct SettingFieldUInt64ZeroOrAtLeastTwo : public SettingFieldUInt64
-{
-public:
-    explicit SettingFieldUInt64ZeroOrAtLeastTwo(UInt64 x = 0);
-    explicit SettingFieldUInt64ZeroOrAtLeastTwo(const Field & f);
-
-    SettingFieldUInt64ZeroOrAtLeastTwo & operator=(UInt64 x);
-    SettingFieldUInt64ZeroOrAtLeastTwo & operator=(const Field & f);
-
-    void parseFromString(const String & str);
-    void readBinary(ReadBuffer & in);
-
-private:
-    void checkValue() const;
 };
 
 }

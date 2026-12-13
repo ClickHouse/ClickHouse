@@ -29,7 +29,7 @@ void TableFunctionFuzzJSON::parseArguments(const ASTPtr & ast_function, ContextP
 
 ColumnsDescription TableFunctionFuzzJSON::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
-    return ColumnsDescription{{"json", make_intrusive<DataTypeString>()}};
+    return ColumnsDescription{{"json", std::make_shared<DataTypeString>()}};
 }
 
 StoragePtr TableFunctionFuzzJSON::executeImpl(
@@ -148,7 +148,7 @@ U"name":"FuzzJSON*"SpByjZKtr2VAyHCO"falseh
 {"DBhz":YFuzzJSON5}
 ```
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
-        {.allow_readonly = true, .named_collection_argument = 0});
+        {.allow_readonly = true});
 }
 
 }

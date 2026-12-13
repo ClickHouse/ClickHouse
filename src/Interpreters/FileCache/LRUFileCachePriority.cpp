@@ -4,7 +4,6 @@
 #include <pcg-random/pcg_random.hpp>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
-#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
@@ -24,8 +23,6 @@ namespace ProfileEvents
     extern const Event FilesystemCacheSkippedBusyPriorityLock;
     extern const Event FilesystemCacheEvictionSkippedEvictingFileSegments;
     extern const Event FilesystemCacheEvictionSkippedMovingFileSegments;
-    extern const Event FilesystemCacheEvictionSkippedLockedKeyFileSegments;
-    extern const Event FilesystemCacheEvictionCollectCandidatesMicroseconds;
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheBackgroundRemovedInvalidatedEntries;
 }
@@ -233,11 +230,11 @@ void LRUFileCachePriority::addInvalidatedRef(std::weak_ptr<Entry> entry, LRUQueu
         prev = invalidated_count.fetch_add(1, std::memory_order_relaxed);
     }
 
-    /// `wake` is called outside `invalidated_mutex`, because it can take the lock of the schedule pool task.
-    /// It is called once, when the count reaches the threshold: the run which it starts sees the later entries too.
-    if (maintenance
-        && prev + 1 == maintenance->settings.invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed))
-        maintenance->invalidated_entries_cleanup_job.wake();
+    /// `invalidate_notifier` is set once on startup and never changed, so it needs no lock.
+    /// Notify outside `invalidated_mutex` to avoid calling into the schedule pool under it.
+    const size_t threshold = invalidated_threshold.load(std::memory_order_relaxed);
+    if (invalidate_notifier && threshold && prev + 1 == threshold)
+        invalidate_notifier();
 }
 
 LRUFileCachePriority::LRUIterator::LRUIterator(
@@ -288,7 +285,7 @@ void LRUFileCachePriority::iterate(IterateFunc func, FileCacheReserveStat & stat
 {
     assertNotSealed("iterate");
     auto lock = getPriorityGuard().readLock();
-    iterateImpl(queue.begin(), func, stat, LockedKeyPolicy::Wait, lock);
+    iterateImpl(queue.begin(), func, stat, lock);
 }
 
 size_t LRUFileCachePriority::removeInvalidatedEntries(size_t max_batch)
@@ -355,7 +352,6 @@ LRUFileCachePriority::iterateImpl(
     LRUQueue::iterator start_pos,
     IterateFunc func,
     FileCacheReserveStat & stat,
-    LockedKeyPolicy locked_key_policy,
     const CachePriorityGuard::ReadLock &)
 {
     const size_t max_elements_to_iterate = queue.size();
@@ -391,7 +387,7 @@ LRUFileCachePriority::iterateImpl(
                 }
                 case Entry::State::Invalidated:
                 {
-                    /// Skip invalidated entries; the background maintenance task removes them.
+                    /// Skip invalidated entries; the background cleanup task removes them.
                     stat.update(entry.size, FileSegmentKind::Regular, FileCacheReserveStat::State::Invalidated);
                     return false;
                 }
@@ -429,25 +425,7 @@ LRUFileCachePriority::iterateImpl(
         }
 
         auto key_metadata = entry.key_metadata.lock();
-        bool key_mutex_is_taken = false;
-        LockedKeyPtr locked_key;
-        if (key_metadata)
-        {
-            /// Waiting would keep the priority lock held for as long as the key is locked,
-            /// e.g. while another thread removes files of this key.
-            locked_key = locked_key_policy == LockedKeyPolicy::Skip
-                ? key_metadata->tryLockNoWait(key_mutex_is_taken)
-                : key_metadata->tryLock();
-        }
-
-        if (key_mutex_is_taken)
-        {
-            ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictionSkippedLockedKeyFileSegments);
-            stat.update(entry.size, FileSegmentKind::Regular, FileCacheReserveStat::State::LockedKey);
-            ++it;
-            continue;
-        }
-
+        auto locked_key = key_metadata ? key_metadata->tryLock() : nullptr;
         if (!locked_key)
         {
             /// locked_key == nullptr means that the cache key of
@@ -646,8 +624,6 @@ bool LRUFileCachePriority::collectCandidatesForEvictionImpl(
     size_t max_candidates_size,
     const CachePriorityGuard::ReadLock & lock)
 {
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheEvictionCollectCandidatesMicroseconds);
-
     const auto & info = eviction_info.get(queue_id);
     const size_t size = info.size_to_evict;
     const size_t elements = info.elements_to_evict;
@@ -708,7 +684,7 @@ bool LRUFileCachePriority::collectCandidatesForEvictionImpl(
 
         return IterationResult::CONTINUE;
     },
-    stat, LockedKeyPolicy::Skip, lock);
+    stat, lock);
 
     if (use_cursor)
         setEvictionPos(eviction_cursor, iteration_pos, lock);
@@ -770,7 +746,7 @@ IFileCachePriority::PriorityDumpPtr LRUFileCachePriority::dump()
     {
         res.emplace_back(FileSegment::getInfo(segment_metadata->file_segment));
         return IterationResult::CONTINUE;
-    }, stat, LockedKeyPolicy::Wait, lock);
+    }, stat, lock);
     return std::make_shared<IPriorityDump>(res);
 }
 
@@ -863,7 +839,7 @@ void LRUFileCachePriority::LRUIterator::invalidate() noexcept
 {
     invalidateImpl();
 
-    /// Only the `Main` priority drains `invalidated_refs` via the background maintenance task.
+    /// Only the `Main` priority drains `invalidated_refs` via the background cleanup task.
     if (cache_priority->getQueueType() == QueueType::Main)
         cache_priority->addInvalidatedRef(entry, iterator);
 }

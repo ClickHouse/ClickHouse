@@ -274,7 +274,7 @@ La cláusula `REFRESH` debe especificar al menos uno de `EVERY`, `AFTER` o `DEPE
 Ejecuta periódicamente la consulta correspondiente y almacena su resultado en una tabla.
 
 * Si se especifica `APPEND`, cada actualización inserta filas en la tabla sin eliminar las existentes. La inserción no es atómica, igual que en una consulta `INSERT INTO ... SELECT` normal.
-* Si se especifica `APPEND INCREMENTAL`, cada actualización ejecuta la consulta únicamente sobre las filas confirmadas en la tabla de origen desde la actualización anterior, y añade el resultado. Mientras exista la vista, la tabla de origen no puede eliminarse, renombrarse ni intercambiarse (incluso mediante `CREATE OR REPLACE TABLE`), y su base de datos no puede eliminarse ni renombrarse.
+* Si se especifica `APPEND INCREMENTAL`, cada actualización ejecuta la consulta únicamente sobre las filas confirmadas en la tabla de origen desde la actualización anterior, y añade el resultado.
 * De lo contrario, cada actualización reemplaza atómicamente el contenido previo de la tabla.
 
 Diferencias con las vistas materializadas normales no actualizables:
@@ -420,7 +420,7 @@ SYSTEM REFRESH VIEW current_batch_v;
 
 Las cadenas más largas también funcionan.
 
-Esto solo funciona bien cuando la coordinación de actualización está habilitada, es decir, cuando las vistas están en una base de datos Replicated o Shared. Sin coordinación, el ciclo también sobrevive a un reinicio del servidor, pero solo si cada una de sus vistas ya ha persistido el estado de una actualización completada: si al reiniciar no se encuentra ninguno, todas las vistas quedan esperando a las demás, por lo que vuelve a ser necesario el `SYSTEM REFRESH VIEW` manual indicado arriba. Las vistas de una base de datos `Ordinary`, `Memory` o `Lazy`, así como las vistas cuyo destino conserva sus datos solo en memoria, es una tabla `TimeSeries` o es una tabla `Distributed` con un segmento local, nunca lo persisten, por lo que en su caso es necesario después de cada reinicio, en lugar de solo una vez tras crear las vistas.
+Esto solo funciona bien cuando la coordinación de actualización está habilitada, es decir, cuando las vistas están en una base de datos Replicated o Shared. Sin coordinación, un reinicio del servidor interrumpe el ciclo, por lo que se requiere un `SYSTEM REFRESH VIEW` manual después de cada reinicio, en lugar de solo una vez tras crear las vistas.
 
 ### Parámetros de actualización {#refresh-settings}
 
@@ -430,8 +430,6 @@ Parámetros de actualización disponibles:
 * `refresh_retry_initial_backoff_ms` - Retraso antes del primer reintento, si `refresh_retries` no es cero. Cada reintento posterior duplica el retraso, hasta `refresh_retry_max_backoff_ms`. Predeterminado: 100 ms.
 * `refresh_retry_max_backoff_ms` - Límite del crecimiento exponencial del retraso entre intentos de actualización. Predeterminado: 60000 ms (1 minuto).
 * `all_replicas` - En una [base de datos Replicated](/es/reference/engines/database-engines/replicated) con `APPEND`, controla si todas las réplicas se actualizan de forma independiente o si solo una réplica se actualiza en cada momento programado. No se puede cambiar después de crear la vista. Predeterminado: `false`.
-* `refresh_coordination_jitter_ms` - Si las actualizaciones están coordinadas entre réplicas, cada réplica espera un retraso aleatorio de hasta este valor antes de iniciar una actualización pendiente, de modo que las actualizaciones se repartan entre las réplicas incluso sin `RANDOMIZE FOR`. El retraso no se refleja en `next_refresh_time`. 0 deshabilita el retraso. Predeterminado: 1000 ms.
-* `allow_refresh` - Indica si esta réplica inicia actualizaciones. Si es `false`, la réplica no inicia actualizaciones nuevas, la que ya esté en curso termina y [`system.view_refreshes`](/es/reference/system-tables/view_refreshes) muestra el estado `RefreshNotAllowed`. En ClickHouse Cloud se puede cambiar para un único servicio con [`MODIFY SETTING ... ON LOCAL GROUP`](/es/reference/statements/alter/setting#on-local-group), por ejemplo, para actualizar una vista solo en un servicio de un almacén. Predeterminado: `true`.
 
 ### Cambiar los parámetros de actualización {#changing-refresh-parameters}
 

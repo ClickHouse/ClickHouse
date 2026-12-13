@@ -90,7 +90,7 @@ static std::unique_ptr<FilterStep> buildFilterStepWithIn(const ColumnWithTypeAnd
 
     const auto * key_node = filter_dag.getOutputs().front();
 
-    DataTypePtr set_type = make_intrusive<DataTypeSet>();
+    DataTypePtr set_type = std::make_shared<DataTypeSet>();
     auto future_set = std::make_shared<FutureSetFromTuple>(CityHash_v1_0_2::uint128{}, ASTPtr{}, ColumnsWithTypeAndName{key_column}, false, SizeLimits{});
 
     auto set_column = ColumnConst::create(ColumnSet::create(1, future_set), 0);
@@ -129,10 +129,10 @@ Chunk DirectJoinMergeTreeEntity::executePlan(QueryPlan & plan) const
         if (!result_chunk)
         {
             /// Materialize columns to ensure consistent types across blocks
-            /// (e.g., ColumnConst or ColumnSparse, also as a Tuple element, may appear in some blocks but not others).
+            /// (e.g., ColumnConst or ColumnSparse may appear in some blocks but not others).
             auto columns = result_block.getColumns();
             for (auto & col : columns)
-                col = col->convertToFullIfWrapped();
+                col = col->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
             result_chunk = Chunk(std::move(columns), result_block.rows());
         }
         else
@@ -143,7 +143,7 @@ Chunk DirectJoinMergeTreeEntity::executePlan(QueryPlan & plan) const
 
             for (size_t i = 0; i < columns.size(); ++i)
             {
-                auto new_col = new_columns[i]->convertToFullIfWrapped();
+                auto new_col = new_columns[i]->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
                 auto mutable_col = IColumn::mutate(std::move(columns[i]));
                 mutable_col->insertRangeFrom(*new_col, 0, new_col->size());
                 columns[i] = std::move(mutable_col);

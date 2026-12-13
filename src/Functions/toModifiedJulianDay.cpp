@@ -11,8 +11,6 @@
 #include <Functions/GregorianDate.h>
 #include <IO/ReadBufferFromMemory.h>
 
-#include <optional>
-
 namespace DB
 {
     namespace ErrorCodes
@@ -35,18 +33,18 @@ namespace DB
             const ColumnString * col_from_string = checkAndGetColumn<ColumnString>(col_from);
             const ColumnFixedString * col_from_fixed_string = checkAndGetColumn<ColumnFixedString>(col_from);
 
-            std::optional<ColumnString::CharsView> chars;
-            std::optional<IColumn::OffsetsView> offsets;
+            const ColumnString::Chars * chars = nullptr;
+            const IColumn::Offsets * offsets = nullptr;
             size_t fixed_string_size = 0;
 
             if (col_from_string)
             {
-                chars = col_from_string->getChars();
-                offsets = col_from_string->getOffsets();
+                chars = &col_from_string->getChars();
+                offsets = &col_from_string->getOffsets();
             }
             else if (col_from_fixed_string)
             {
-                chars = col_from_fixed_string->getChars();
+                chars = &col_from_fixed_string->getChars();
                 fixed_string_size = col_from_fixed_string->getN();
             }
             else

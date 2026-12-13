@@ -13,6 +13,7 @@
 
 
 #include "Poco/Util/Application.h"
+#include "Poco/Util/SystemConfiguration.h"
 #include "Poco/Util/MapConfiguration.h"
 #include "Poco/Util/PropertyFileConfiguration.h"
 #include "Poco/Util/IniFileConfiguration.h"
@@ -34,6 +35,9 @@
 #include "Poco/String.h"
 #include "Poco/ConsoleChannel.h"
 #include "Poco/AutoPtr.h"
+#if defined(POCO_OS_FAMILY_UNIX) && !defined(POCO_VXWORKS)
+#include "Poco/SignalHandler.h"
+#endif
 
 
 using Poco::Logger;
@@ -87,12 +91,17 @@ void Application::setup()
 {
 	poco_assert (_pInstance == 0);
 
+	_pConfig->add(new SystemConfiguration, PRIO_SYSTEM, false, false);
 	_pConfig->add(new MapConfiguration, PRIO_APPLICATION, true, false);
 
 	addSubsystem(new LoggingSubsystem);
 
 #if defined(POCO_OS_FAMILY_UNIX) && !defined(POCO_VXWORKS)
 	_workingDirAtLaunch = Path::current();
+
+	#if !defined(_DEBUG)
+	Poco::SignalHandler::install();
+	#endif
 #else
 	setUnixOptions(false);
 #endif

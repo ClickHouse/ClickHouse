@@ -226,9 +226,7 @@ Use BSON String type instead of Binary for String columns.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "3"},{"label": "Allow to change compression level in the query output"}]}]}/>
 
-Default compression level if query output is compressed. The setting is applied when `SELECT` query has `INTO OUTFILE` or when writing to table functions `file`, `url`, `hdfs`, `s3`, or `azureBlobStorage`. In the HTTP interface, it is applied when the response body is compressed by the [compression](/reference/settings/session-settings/other#compression) setting or by a file extension in the URL path.
-
-The setting is not applied to the HTTP compression of the response (the `Content-Encoding` chosen by the `Accept-Encoding` request header, see [enable_http_compression](/reference/settings/session-settings/enable#enable_http_compression)): its level for `gzip` and `deflate` is set by [http_zlib_compression_level](/reference/settings/session-settings/http#http_zlib_compression_level).
+Default compression level if query output is compressed. The setting is applied when `SELECT` query has `INTO OUTFILE` or when writing to table functions `file`, `url`, `hdfs`, `s3`, or `azureBlobStorage`. It is also applied to the compressed response to an HTTP request with a method other than `gzip` and `deflate`, for which [http_zlib_compression_level](/reference/settings/session-settings/http#http_zlib_compression_level) is used.
 
 Possible values: from `1` to `22`
 
@@ -876,14 +874,6 @@ Use Parquet String type instead of Binary for String columns.
 
 Encode `Float32` and `Float64` columns (Parquet `FLOAT` and `DOUBLE`) with the `ALP` (Adaptive Lossless floating-Point) encoding. `ALP` is lossless and compresses decimal-like floating-point data (prices, measurements, coordinates) much better than `PLAIN`. Such columns are written without a dictionary, and a page for which `ALP` would be bigger than `PLAIN` is written with `PLAIN`. The encoding was added to the Parquet format recently, so not every Parquet reader supports it yet: enable it only if the files are read by readers that do.
 
-## output_format_parquet_use_data_page_v2 {#output_format_parquet_use_data_page_v2}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting."}]}]}/>
-
-Write Parquet data pages as `DataPageV2` instead of `DataPage` (V1). `DataPageV2` stores the repetition and definition levels uncompressed, so that readers can get nulls and array sizes without decompressing the values, records the numbers of rows and nulls in the page header, and starts pages at row boundaries. Some Parquet readers do not support `DataPageV2`.
-
 ## output_format_parquet_wide_integer_as_decimal {#output_format_parquet_wide_integer_as_decimal}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1281,25 +1271,6 @@ If it is set true, end of line in TSV format will be \\r\\n instead of \\n.
 
 If true escape ' with '', otherwise quoted with \\'
 
-## output_format_vortex_compression {#output_format_vortex_compression}
-
-<SettingsInfoBlock type="VortexCompression" default_value="default" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "New setting to write `Vortex` files with the compact preset of the compressor, which also uses Zstd for strings and Pco for numbers."}]}]}/>
-
-The preset of the compressor that writes `Vortex` files. Possible values:
-
-- `default` — the default preset of Vortex: lightweight encodings only, which are fast to write and to decode.
-- `compact` — also tries Zstd for strings and binary data and Pco for integers and floating-point numbers. The files are smaller, but slower to write and to decode. A filter or a point read on such a column decompresses the block first, so the preset fits files that are stored for a long time or read over the network.
-
-## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
-
-<SettingsInfoBlock type="Map" default_value="{}" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "New setting to select the preset of the `Vortex` compressor for single columns."}]}]}/>
-
-Overrides the `Vortex` compression preset for individual top-level output columns. Keys are exact output column names, including aliases. Values are `default` or `compact`. Columns absent from the map use [output_format_vortex_compression](/reference/settings/formats/output-format#output_format_vortex_compression).
-
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1315,21 +1286,5 @@ Write `String` columns of the `Vortex` format as `Utf8` instead of `Binary`. Vor
 Write statistics about read rows, bytes, time elapsed in suitable output formats.
 
 Enabled by default
-
-## output_format_xlsx_sheet_name {#output_format_xlsx_sheet_name}
-
-<SettingsInfoBlock type="String" default_value="Sheet1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "Sheet1"},{"label": "New setting for the `XLSX` output format: the name of the sheet."}]}]}/>
-
-The name of the sheet in `XLSX` output. If the output has more rows than a sheet can contain, the following sheets are named with a suffix like ` (2)`.
-
-## output_format_xlsx_write_header {#output_format_xlsx_write_header}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "New setting for the `XLSX` output format: write the column names."}]}]}/>
-
-Write the column names in the first row of each sheet in `XLSX` output.
 
 {/*AUTOGENERATED_END*/}

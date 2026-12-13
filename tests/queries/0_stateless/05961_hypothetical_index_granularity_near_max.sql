@@ -4,10 +4,10 @@
 SET use_statistics_for_part_pruning = 0;
 
 CREATE TABLE t_near_max (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a
-    SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+    SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
 CREATE TABLE t_near_max_real (a UInt64, b UInt64, INDEX idx_b b TYPE minmax GRANULARITY 1000000)
     ENGINE = MergeTree ORDER BY a
-    SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+    SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
 SYSTEM STOP MERGES t_near_max;
 SYSTEM STOP MERGES t_near_max_real;
 INSERT INTO t_near_max SELECT number, number FROM numbers(1000);

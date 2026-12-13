@@ -28,7 +28,7 @@ void SerializationDecimalBase<T>::serializeBinary(const IColumn & column, size_t
 template <typename T>
 void SerializationDecimalBase<T>::serializeBinaryBulk(const IColumn & column, WriteBuffer & ostr, size_t offset, size_t limit) const
 {
-    typename ColumnType::ContainerView x = typeid_cast<const ColumnType &>(column).getData();
+    const typename ColumnType::Container & x = typeid_cast<const ColumnType &>(column).getData();
     if (const size_t size = x.size(); limit == 0 || offset + limit > size)
         limit = size - offset;
 
@@ -83,7 +83,6 @@ template class SerializationDecimalBase<Decimal32>;
 template class SerializationDecimalBase<Decimal64>;
 template class SerializationDecimalBase<Decimal128>;
 template class SerializationDecimalBase<Decimal256>;
-template class SerializationDecimalBase<Decimal512>;
 template class SerializationDecimalBase<DateTime64>;
 template class SerializationDecimalBase<Time64>;
 
