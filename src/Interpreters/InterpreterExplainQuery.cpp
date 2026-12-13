@@ -71,6 +71,8 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
+#include <Common/maskURIPassword.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Interpreters/HypotheticalObjectStore.h>
@@ -95,6 +97,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool explain_syntax_single_record;
+    extern const SettingsBool use_skip_indexes_on_data_read;
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool use_concurrency_control;
@@ -1210,6 +1213,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 auto optimization_settings = QueryPlanOptimizationSettings(context);
                 optimization_settings.keep_logical_steps = settings.keep_logical_steps;
                 optimization_settings.is_explain = true;
+                optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
                 plan.optimize(optimization_settings);
             }
@@ -1227,6 +1231,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 auto format_settings = getFormatSettings(query_context);
                 format_settings.json.quote_64bit_integers = false;
+                /// Unescaped, so that the masking of the output recognizes the URLs in it.
+                format_settings.json.escape_forward_slashes = false;
 
                 JSONBuilder::FormatSettings json_format_settings{.settings = format_settings};
                 JSONBuilder::FormatContext format_context{.out = buf};
@@ -1258,6 +1264,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 auto optimization_settings = QueryPlanOptimizationSettings(context);
                 optimization_settings.is_explain = true;
+                optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
                 auto pipeline = plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
 
@@ -1326,7 +1333,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             // Collect the selected marks, rows, parts during build query pipeline.
             // Hold on to the returned QueryPipelineBuilderPtr because `plan` may have pointers into
             // it (through QueryPlanResourceHolder).
-            auto builder = plan.buildQueryPipeline(QueryPlanOptimizationSettings(context), BuildQueryPipelineSettings(context));
+            auto optimization_settings = QueryPlanOptimizationSettings(context);
+            optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
+            auto builder = plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
 
             plan.explainEstimate(res_columns);
             insert_buf = false;
@@ -1513,10 +1522,22 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     buf.finalize();
     if (insert_buf)
     {
+        /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
+        /// that a plan step prints, and the text that `query_masking_rules` match are hidden
+        /// like in an exception message: the configured rules first, then the built-in masking.
+        std::optional<String> masked;
+        if (!canDisplaySecrets(query_context))
+        {
+            masked = buf.str();
+            if (auto masker = SensitiveDataMasker::getInstance())
+                masker->wipeSensitiveData(*masked);
+            maskCredentialsInText(*masked);
+        }
+        const String & text = masked ? *masked : buf.str();
         if (single_record)
-            res_columns[0]->insertData(buf.str().data(), buf.str().size());
+            res_columns[0]->insertData(text.data(), text.size());
         else
-            fillColumn(*res_columns[0], buf.str());
+            fillColumn(*res_columns[0], text);
     }
 
     return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(sample_block.cloneWithColumns(std::move(res_columns)))));

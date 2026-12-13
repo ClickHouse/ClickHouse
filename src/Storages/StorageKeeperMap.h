@@ -70,7 +70,6 @@ public:
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
     void mutate(const MutationCommands & commands, ContextPtr context) override;
 
-    bool supportsParallelInsert() const override { return true; }
     bool supportsDelete() const override { return true; }
 
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
@@ -114,6 +113,9 @@ public:
     }
 
     static void dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, String path_prefix_, String zk_root_path_, String uuid, LoggerPtr logger);
+
+    /// Path of the table in Keeper: `path_prefix` without trailing slashes, followed by `zk_root_path` (starts with '/').
+    static String getRootPathWithPrefix(const String & path_prefix, const String & zk_root_path);
 
 private:
     bool dropTableData(zkutil::ZooKeeperPtr zookeeper, const zkutil::EphemeralNodeHolder::Ptr & metadata_drop_lock);

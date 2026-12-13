@@ -652,8 +652,9 @@ public:
       */
     std::vector<AggregatedChunk> convertBlockToTwoLevel(const Columns & columns, size_t rows) const;
 
-    /// For external aggregation.
-    void writeToTemporaryFile(AggregatedDataVariants & data_variants, size_t max_temp_file_size = 0) const;
+    /// For external aggregation. With `capture_kept_keys_seed` the flush snapshots the keys it
+    /// writes out, for the caller to put back into the emptied table (see `keepsKeysAcrossSpills`).
+    void writeToTemporaryFile(AggregatedDataVariants & data_variants, size_t max_temp_file_size = 0, bool capture_kept_keys_seed = false) const;
 
     /// Flushes the table on request of the memory scheduler; returns the released bytes.
     /// Requires a two-level or convertible table and temporary data storage.
@@ -1092,13 +1093,14 @@ private:
         Arena * arena,
         bool use_compiled_functions) const;
 
-    void flushToTemporaryFile(AggregatedDataVariants & data_variants, size_t max_temp_file_size, bool reinitialize) const;
+    void flushToTemporaryFile(AggregatedDataVariants & data_variants, size_t max_temp_file_size, bool reinitialize, bool capture_kept_keys_seed) const;
 
     template <typename Method>
     void writeToTemporaryFileImpl(
         AggregatedDataVariants & data_variants,
         Method & method,
-        TemporaryBlockStreamHolder & out) const;
+        TemporaryBlockStreamHolder & out,
+        bool capture_kept_keys_seed) const;
 
     /// Parameters for parallel merge workers for single level.
     struct ParallelMergeWorker
@@ -1106,6 +1108,10 @@ private:
         UInt32 worker_id;
         UInt32 total_worker;
     };
+
+    /// Destroy the states of the aggregate functions from `first_function` on of the detached source rows `src_places`,
+    /// except, with `skip_compiled`, those of the compiled functions (see `mergeAndDestroyDetachedBatch`).
+    void destroyDetachedSources(PaddedPODArray<AggregateDataPtr> & src_places, size_t first_function, bool skip_compiled) const noexcept;
 
     /// Merge NULL key data from hash table `src` into `dst`.
     template <typename Method, typename Table>
@@ -1121,6 +1127,16 @@ private:
         Table & table_dst, Table & table_src, Arena * arena, bool use_compiled_functions, bool prefetch,
         std::atomic<bool> & is_cancelled, const ParallelMergeWorker * parallel_worker = nullptr)
         const;
+
+    /// Merge the batch of source rows `src_places` into `dst_places` and destroy them. The source rows are detached
+    /// from their hash table: if it throws, every state of the batch has been destroyed, except, with `skip_compiled`,
+    /// the states of the compiled functions, which the caller has merged by the JIT-compiled function.
+    void mergeAndDestroyDetachedBatch(
+        PaddedPODArray<AggregateDataPtr> & dst_places,
+        PaddedPODArray<AggregateDataPtr> & src_places,
+        Arena * arena,
+        std::atomic<bool> & is_cancelled,
+        bool skip_compiled) const;
 
     /// Merge data from hash table `src` into `dst`, but only for keys that already exist in dst. In other cases, merge the data into `overflows`.
     template <typename Method, typename Table>
@@ -1464,10 +1480,19 @@ private:
     /// May permanently abandon the cutoff, so call it only when the spill would proceed.
     bool spillAllowedUnderKeptKeysCutoff(bool no_more_keys, const AggregatedDataVariants & result) const;
 
-    /// Re-inserts the frozen kept keys, with empty states, into a table just emptied by a spill,
-    /// so the remaining rows of those keys keep being aggregated (see
-    /// `Params::SharedKeptKeysControl`). No-op unless the table is restricted to the kept keys.
+    /// Re-inserts the keys of the last flush, with empty states, into the table it emptied, so
+    /// they keep aggregating instead of being dropped by the `ANY` overflow mode. No-op unless
+    /// the flush captured them.
     void reseedKeptKeysAfterSpill(AggregatedDataVariants & result) const;
+
+    /// A plain `max_rows_to_group_by` with `ANY`: every flush puts the keys it wrote out back
+    /// into the emptied table, so the limit counts every key ever admitted instead of restarting
+    /// at each flush, and it bounds what is retained. The shared cutoff manages its own set.
+    bool keepsKeysAcrossSpills() const
+    {
+        return params.max_rows_to_group_by != 0 && params.group_by_overflow_mode == OverflowMode::ANY
+            && !params.shared_kept_keys_control;
+    }
 
     void ensureLimitsFixedMapMerge(AggregatedDataVariantsPtr data) const;
 

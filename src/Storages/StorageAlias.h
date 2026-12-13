@@ -66,6 +66,10 @@ public:
     /// alias resolves through. Resolves the chain once, whatever the grants look like.
     NameSet filterColumnsGrantedThroughChain(ContextPtr query_context, AccessType access_type, const Names & column_names) const;
 
+    /// Returns the database and table names of every table this alias resolves through, in order, i.e. the whole
+    /// chain when the target is itself an Alias. The chain stops at a cycle or at a target that does not exist.
+    std::vector<std::pair<String, String>> getTargetChain() const;
+
     /// Read from target table
     void read(
         QueryPlan & query_plan,
@@ -192,6 +196,11 @@ public:
         auto target = tryGetTargetTable();
         return target && target->supportsParallelInsert();
     }
+    bool isInsertOrderSensitive() const override
+    {
+        auto target = tryGetTargetTable();
+        return !target || target->isInsertOrderSensitive();
+    }
     bool supportsDeduplication() const override
     {
         auto target = tryGetTargetTable();
@@ -309,14 +318,7 @@ public:
 
     ColumnSizeByName getColumnSizes() const override { auto target = tryGetTargetTable(); return target ? target->getColumnSizes() : ColumnSizeByName{}; }
     ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override { auto target = tryGetTargetTable(); return target ? target->getColumnSizes(columns, calculate_subcolumn_sizes) : ColumnSizeByName{}; }
-    std::optional<ColumnSizeByName> tryGetColumnSizes() const override
-    {
-        auto target = tryGetTargetTable();
-        if (!target)
-            return std::nullopt;
-
-        return target->getColumnSizes();
-    }
+    std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr & query_context) const override;
 
     IndexSizeByName getSecondaryIndexSizes() const override { auto target = tryGetTargetTable(); return target ? target->getSecondaryIndexSizes() : IndexSizeByName{}; }
 

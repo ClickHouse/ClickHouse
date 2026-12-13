@@ -54,7 +54,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/thread_local_rng.h>
 #include <Common/logger_useful.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
 
@@ -562,11 +561,6 @@ size_t StorageURLSource::DisclosedGlobIterator::sizeForStreams(size_t requested)
     return pimpl->sizeForStreams(requested);
 }
 
-void StorageURLSource::setCredentials(Poco::Net::HTTPBasicCredentials & credentials, const Poco::URI & request_uri)
-{
-    setCredentialsFromURL(credentials, request_uri);
-}
-
 StorageURLSource::StorageURLSource(
     const ReadFromFormatInfo & info,
     std::shared_ptr<IteratorWrapper> uri_iterator_,
@@ -592,7 +586,7 @@ StorageURLSource::StorageURLSource(
     , columns_description(info.columns_description)
     , requested_columns(info.requested_columns)
     , need_headers_virtual_column(info.requested_virtual_columns.contains("_headers"))
-    , requested_virtual_columns(info.requested_virtual_columns.eraseNames({"_headers"}))
+    , requested_virtual_columns(info.requested_virtual_columns)
     , block_for_format(info.format_header)
     , uri_iterator(uri_iterator_)
     , format(format_)
@@ -691,7 +685,9 @@ StorageURLSource::StorageURLSource(
 
         QueryPipelineBuilder builder;
         std::optional<size_t> num_rows_from_cache = std::nullopt;
-        if (need_only_count && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files])
+        /// The number of rows from the cache is returned without a request for the data, while the `_headers`
+        /// virtual column is the headers of the response to that request. Do the request when `_headers` is requested.
+        if (need_only_count && !need_headers_virtual_column && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files])
             num_rows_from_cache = tryGetNumRowsFromCache(curr_uri.toString(), current_file_last_modified);
 
         if (num_rows_from_cache)
@@ -931,6 +927,15 @@ Chunk StorageURLSource::generate()
                     getContext());
             }
 
+            chassert(dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get()));
+            if (need_headers_virtual_column && !http_response_headers_initialized)
+            {
+                http_response_headers = dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get())->getResponseHeaders();
+                http_response_headers_initialized = true;
+            }
+
+            /// `_headers` is added along with the other virtual columns, in the order they are requested in,
+            /// which is the order of the columns in the header of the source.
             VirtualColumnUtils::addRequestedFileLikeStorageVirtualsToChunk(
                 chunk,
                 requested_virtual_columns,
@@ -941,25 +946,11 @@ Chunk StorageURLSource::generate()
                     .last_modified = current_file_last_modified
                         ? std::optional<Poco::Timestamp>(Poco::Timestamp::fromEpochTime(*current_file_last_modified))
                         : std::nullopt,
+                    .http_response_headers = need_headers_virtual_column ? &http_response_headers : nullptr,
                 },
                 getContext(),
                 format_settings);
 
-            chassert(dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get()));
-            if (need_headers_virtual_column)
-            {
-                if (!http_response_headers_initialized)
-                {
-                    http_response_headers = dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get())->getResponseHeaders();
-                    http_response_headers_initialized = true;
-                }
-
-                auto type = std::make_shared<DataTypeMap>(
-                    std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                    std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()));
-
-                chunk.addColumn(type->createColumnConst(chunk.getNumRows(), http_response_headers)->convertToFullColumnIfConst());
-            }
             return chunk;
         }
 
@@ -1096,7 +1087,8 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
         for (const auto & [param, value] : params)
             request_uri.addQueryParameter(param, value);
 
-        setCredentials(credentials, request_uri);
+        /// Not inside the `try` below: a forbidden option must fail the read, not fall through to the next one.
+        setCredentialsFromURL(credentials, request_uri, context_->getHTTPHeaderFilter());
 
         const auto & settings = context_->getSettingsRef();
 
@@ -1341,7 +1333,8 @@ public:
         const ConnectionTimeouts & timeouts_,
         const CompressionMethod compression_method_,
         const HTTPHeaderEntries & headers_,
-        const String & http_method_)
+        const String & http_method_,
+        PartitionedWriteAccessCheck write_access_check_)
         : PartitionedSink(partition_strategy_, context_, std::make_shared<const Block>(sample_block_))
         , uri(uri_)
         , format(format_)
@@ -1352,12 +1345,17 @@ public:
         , compression_method(compression_method_)
         , headers(headers_)
         , http_method(http_method_)
+        , write_access_check(std::move(write_access_check_))
     {
     }
 
     SinkPtr createSinkForPartition(const String & partition_id) override
     {
         std::string partition_path = partition_strategy->getPathForWrite(uri, partition_id);
+
+        /// The partition id comes from the data, so its destination is checked before anything is written to it.
+        if (write_access_check)
+            write_access_check(context, partition_path);
 
         context->getRemoteHostFilter().checkURL(Poco::URI(partition_path));
         return std::make_shared<StorageURLSink>(
@@ -1375,6 +1373,7 @@ private:
     const CompressionMethod compression_method;
     const HTTPHeaderEntries headers;
     const String http_method;
+    const PartitionedWriteAccessCheck write_access_check;
 };
 
 std::string IStorageURLBase::getReadMethod() const
@@ -2161,7 +2160,8 @@ SinkToStoragePtr IStorageURLBase::write(const ASTPtr & query, const StorageMetad
             getHTTPTimeouts(context),
             compression_method,
             headers,
-            http_method);
+            http_method,
+            getPartitionedWriteAccessCheck());
     }
 
     return std::make_shared<StorageURLSink>(
@@ -3223,19 +3223,25 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
         configuration.url, std::move(resolved_format), is_replayed_definition);
 }
 
-/// Masks the credentials a url carries: its userinfo password, the presigned S3/GCS parameters and every query
-/// parameter named like a credential (`access_token`, Azure SAS `sig`, ...). Returns whether anything was masked.
-static bool maskURLCredentials(String & url)
+/// `url` and `URL` take failover options separated by `|`, which is not URL syntax: mask each option on its own.
+static bool maskFailoverURLCredentials(String & url)
 {
-    bool changed = maskURIPassword(&url, URI_AUTHORITY_TERMINATORS);
-    changed |= maskPresignedURLParameters(url);
-    String masked = maskSensitiveQueryParametersInURI(url);
-    if (masked != url)
+    bool masked = false;
+    String result;
+    for (size_t begin = 0;;)
     {
-        url = std::move(masked);
-        changed = true;
+        size_t end = std::min(url.find('|', begin), url.size());
+        String option = url.substr(begin, end - begin);
+        masked |= maskURICredentials(option);
+        result += option;
+        if (end == url.size())
+            break;
+        result += '|';
+        begin = end + 1;
     }
-    return changed;
+    if (masked)
+        url = std::move(result);
+    return masked;
 }
 
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)
@@ -3279,7 +3285,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                     String url;
                     if (equals_func->arguments->at(1)->tryGetString(&url, /* allow_identifier= */ false))
                     {
-                        if (maskURLCredentials(url))
+                        if (maskFailoverURLCredentials(url))
                             finder.result.replaced_arguments[i] = "url = " + quoteString(url);
                     }
                     else
@@ -3298,7 +3304,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
         if (finder.tryGetStringFromArgument(url_offset, &uri, /* allow_identifier= */ false))
         {
             /// A readable url literal: mask only its credentials, keeping the host and path visible.
-            if (maskURLCredentials(uri))
+            if (maskFailoverURLCredentials(uri))
                 finder.result.replaced_arguments[url_offset] = quoteString(uri);
         }
         else

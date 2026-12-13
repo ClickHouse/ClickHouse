@@ -13,6 +13,7 @@
 #include <Common/BSONCXXHelper.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
@@ -635,6 +636,8 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereNode(
     const QueryTreeNodePtr & where_node,
     const JoinNode * join_node)
 {
+    checkStackSize();
+
     if (const auto * func = where_node->as<FunctionNode>())
         return visitWhereFunction(context, func, join_node);
 
@@ -654,6 +657,13 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
     options.projection(projection.extract());
 
     bool throw_on_error = context->getSettingsRef()[Setting::mongodb_throw_on_unsupported_query];
+
+    if (!query.query_tree)
+    {
+        if (throw_on_error)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "MongoDB storage requires the query tree, which is not available for this query. You can disable this error with 'SET mongodb_throw_on_unsupported_query=0', but this may cause poor performance, and is highly not recommended");
+        return make_document();
+    }
 
     const auto & query_tree = query.query_tree->as<QueryNode &>();
 

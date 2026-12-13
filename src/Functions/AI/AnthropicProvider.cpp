@@ -30,7 +30,7 @@ AnthropicProvider::AnthropicProvider(const String & endpoint_, const String & ap
     /// Currently support only a single API version
     if (api_version != DEFAULT_ANTHROPIC_API_VERSION)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Unsupported Anthropic API version '{}'. Supported: '{}'", api_version, DEFAULT_ANTHROPIC_API_VERSION);
+            "Unsupported Anthropic API version. Supported: '{}'", DEFAULT_ANTHROPIC_API_VERSION);
 }
 
 HTTPHeaderEntries AnthropicProvider::getHeaders() const
@@ -112,7 +112,7 @@ void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionT
     {
         throw AIProviderHTTPException(
             status,
-            PreformattedMessage::create("Anthropic provider error: {}", formatProviderError(static_cast<int>(status), response_body)));
+            PreformattedMessage::create("Anthropic provider error: {}", formatProviderError(static_cast<int>(status), response_body, api_key)));
     }
 
     Poco::JSON::Parser parser;
@@ -127,6 +127,11 @@ void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionT
         {
             response.input_tokens = usage->optValue<UInt64>("input_tokens", 0);
             response.output_tokens = usage->optValue<UInt64>("output_tokens", 0);
+            response.cache_read_tokens = usage->optValue<UInt64>("cache_read_input_tokens", 0);
+            response.cache_write_tokens = usage->optValue<UInt64>("cache_creation_input_tokens", 0);
+
+            /// Anthropic reports uncached input separately from cache reads and writes.
+            response.input_tokens += response.cache_read_tokens + response.cache_write_tokens;
         }
     }
 

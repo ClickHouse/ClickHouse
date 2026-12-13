@@ -2423,7 +2423,7 @@ public:
     }
 
 protected:
-    /// `DataTypesWithConstInfo` does not carry the value of a constant divisor, so `intDiv` and `modulo` are
+    /// The value of a constant divisor is not used here, so `intDiv` and `modulo` are
     /// described as not throwing only if the caller knows that the constant divisor is safe: it is not zero
     /// and, for a signed dividend, it does not become negative after the cast to a signed type.
     bool canThrowImpl(const DataTypesWithConstInfo & arguments, bool divisor_is_known_safe) const
@@ -3858,6 +3858,14 @@ ColumnPtr executeStringInteger(const ColumnsWithTypeAndName & arguments, const A
 #endif
 
     bool canBeExecutedOnDefaultArguments() const override { return valid_on_default_arguments; }
+
+    /// The String operand of a date and interval operation is parsed for every row, and its default value is not a valid date.
+    bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return canBeExecutedOnDefaultArguments()
+            && !(prepared_interval_function
+                 && std::ranges::any_of(arguments, [](const auto & argument) { return isString(removeLowCardinalityAndNullable(argument.type)); }));
+    }
 };
 
 

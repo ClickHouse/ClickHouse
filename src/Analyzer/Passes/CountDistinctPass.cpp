@@ -79,6 +79,12 @@ public:
         if (isNullableOrLowCardinalityNullable(count_distinct_argument_column_typed.getColumnType()))
             return;
 
+        /// The argument must come from the table expression of this query.
+        /// A correlated column from an outer query cannot move into the new subquery:
+        /// the subquery would use it without being marked as correlated.
+        if (count_distinct_argument_column_typed.getColumnSourceOrNull() != query_node->getJoinTreeNode())
+            return;
+
         /// Build subquery SELECT count_distinct_argument_column FROM table_expression GROUP BY count_distinct_argument_column
         auto subquery = std::make_shared<QueryNode>(Context::createCopy(query_node->getContext()));
         subquery->getJoinTreeNode() = query_node->getJoinTreeNode();

@@ -31,6 +31,10 @@ void CachedCompressedReadBuffer::initInput()
 
 void CachedCompressedReadBuffer::prefetch(Priority priority)
 {
+    /// The next block is served from the cache without touching the file, see `nextImpl`.
+    if (!(read_until_position && file_pos >= *read_until_position) && cache->contains(UncompressedCache::hash(path, file_pos)))
+        return;
+
     initInput();
     file_in->prefetch(priority);
 }
@@ -84,6 +88,8 @@ bool CachedCompressedReadBuffer::nextImpl()
         throw Exception(ErrorCodes::SEEK_POSITION_OUT_OF_BOUND, "Seek position is beyond the decompressed block (pos: "
         "{}, block size: {})", nextimpl_working_buffer_offset, toString(working_buffer.size()));
 
+    if (ranges_read)
+        recordBlockRead(file_pos, file_pos + owned_cell->compressed_size);
     file_pos += owned_cell->compressed_size;
 
     return true;

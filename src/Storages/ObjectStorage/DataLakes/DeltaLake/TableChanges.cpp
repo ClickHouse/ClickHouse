@@ -148,7 +148,7 @@ TableChanges::KernelTableChangesScanIterator & TableChanges::getTableChangesScan
     return table_changes_scan_iterator;
 }
 
-DB::Chunk TableChanges::next()
+std::optional<DB::Chunk> TableChanges::next()
 {
     std::lock_guard lock(mutex);
 
@@ -157,10 +157,11 @@ DB::Chunk TableChanges::next()
         "scan_table_changes_next");
 
     if (!ffi_arrow_data)
-        return {};
+        return std::nullopt;
     SCOPE_EXIT({ ffi::free_arrow_ffi_data(ffi_arrow_data); });
+    /// A batch without rows is not the end of the data.
     if (ffi_arrow_data->array.length == 0)
-        return {};
+        return DB::Chunk();
 
     auto record_batch = arrow::ImportRecordBatch(
         reinterpret_cast<ArrowArray *>(&ffi_arrow_data->array),
@@ -181,7 +182,7 @@ DB::Chunk TableChanges::next()
     const std::shared_ptr<arrow::Table> & table = *table_result;
     const size_t num_rows = (*table_result)->num_rows();
     if (num_rows == 0)
-        return {};
+        return DB::Chunk();
 
     LOG_TEST(log, "Received {} rows", num_rows);
 

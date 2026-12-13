@@ -251,8 +251,26 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
     SnapshotState state;
 
     {
-        auto [snapshot, table_state] = catalog ? metadata.getRelevantState(context, catalog, storage_id.getTableName())
-                                               : metadata.getRelevantState(context, /*force_fetch_latest_metadata=*/true);
+        std::optional<MetadataFileWithInfo> catalog_metadata_file;
+        if (catalog)
+        {
+            catalog_metadata_file = getLatestMetadataFileAndVersionWithCatalog(
+                object_storage,
+                catalog,
+                storage_id.getTableName(),
+                components.table_path,
+                data_lake_settings,
+                components.metadata_cache,
+                context,
+                log.get(),
+                components.table_uuid,
+                components.metadata_compression_method);
+            state.catalog_metadata_location = catalog_metadata_file->catalog_metadata_location;
+        }
+
+        auto [snapshot, table_state] = catalog_metadata_file
+            ? metadata.getRelevantState(context, *catalog_metadata_file)
+            : metadata.getRelevantState(context, /*force_fetch_latest_metadata=*/true);
         if (!snapshot)
             return std::nullopt;
 
@@ -552,7 +570,7 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
         throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Parent snapshot {} has no summary", parent_snapshot_id);
 
     auto parent_summary = parent_snapshot->getObject(f_summary);
-    auto parsed_summary = SnapshotSummary::fromJSON(*parent_summary, /*with_extra_fields=*/true, /*require_totals=*/true);
+    auto parsed_summary = SnapshotSummary::fromJSON(*parent_summary, /*with_extra_fields=*/false, /*require_totals=*/true);
     if (!parsed_summary)
         throw Exception(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
@@ -560,8 +578,9 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
             parent_snapshot_id,
             parsed_summary.error());
 
-    /// TODO: copy refresh cursor explicitly
-    auto summary = SnapshotSummary{plan.snapshot_summary_update, parsed_summary->getTotals(), parsed_summary->getExtraFields()}.toJSON();
+    auto summary = SnapshotSummary{plan.snapshot_summary_update, parsed_summary->getTotals()}.toJSON();
+    if (parent_summary->has(f_refresh_cursor))
+        summary->set(f_refresh_cursor, parent_summary->getValue<String>(f_refresh_cursor));
     new_snapshot->set(f_summary, summary);
 
     const String storage_manifest_list_path = components.path_resolver.resolve(manifest_list_path);
@@ -637,8 +656,12 @@ bool AlterDropPartitionExecutor::commitMetadataJSON(
     {
         auto catalog_filename = components.path_resolver.resolveForCatalog(metadata_info.path);
         const auto & [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
-        if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, new_snapshot))
+        if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, state.catalog_metadata_location, new_snapshot, state.metadata_object))
+        {
+            if (!catalog_writes_metadata_file)
+                removeRejectedMetadataFile(components.path_resolver, metadata_info, object_storage);
             return false;
+        }
     }
 
     return true;

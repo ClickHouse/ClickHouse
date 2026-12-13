@@ -54,6 +54,13 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+    /// The CPU slot (a lease) that the current thread runs on, or nullptr.
+    /// A pipeline executor started on this thread runs on it instead of taking a CPU slot of its own.
+    thread_local ISlotLease * current_cpu_slot = nullptr;
+}
+
 namespace Runtime::V1
 {
 
@@ -68,6 +75,10 @@ struct WorkloadResources
     MemoryReservation * reservation;
     MemoryTracker * tracker;
 
+    // The previously published CPU slot, restored on destruction
+    ISlotLease * prev_cpu_slot = nullptr;
+    bool publishes_slot = false; // moved to the new instance by the move constructor
+
     WorkloadResources(IAcquiredSlot * cpu_slot, const QueryStatusPtr & status)
         : lease(dynamic_cast<ISlotLease*>(cpu_slot))
         , reservation(status ? status->getMemoryReservation() : nullptr)
@@ -77,10 +88,30 @@ struct WorkloadResources
         {
             lease->startConsumption();
             last_renew_ns = clock_gettime_ns();
+
+            // Publish own lease. Without one, a nested executor runs on the lease of the outer executor's thread (if any).
+            prev_cpu_slot = current_cpu_slot;
+            current_cpu_slot = lease;
+            publishes_slot = true;
         }
     }
 
-    WorkloadResources(WorkloadResources && other) = default;
+    WorkloadResources(WorkloadResources && other) noexcept
+        : lease(other.lease)
+        , last_renew_ns(other.last_renew_ns)
+        , reservation(other.reservation)
+        , tracker(other.tracker)
+        , prev_cpu_slot(other.prev_cpu_slot)
+        , publishes_slot(other.publishes_slot)
+    {
+        other.publishes_slot = false; // the moved-to instance now owns the publication
+    }
+
+    ~WorkloadResources()
+    {
+        if (publishes_slot)
+            current_cpu_slot = prev_cpu_slot;
+    }
 
     bool isCPULeaseRenewNeeded()
     {
@@ -201,6 +232,10 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
 
     num_threads = std::max<size_t>(num_threads, 1);
 
+    /// The only thread is the calling one: it runs on the CPU lease that it already has, as in `executeUntil`.
+    if (num_threads == 1 && current_cpu_slot)
+        concurrency_control = false;
+
     OpenTelemetry::SpanHolder span("PipelineExecutor::execute()");
     span.addAttribute("clickhouse.thread_num", num_threads);
 
@@ -231,7 +266,9 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
     });
     if (!is_execution_initialized)
     {
-        initializeExecution(1, true);
+        /// In a processor of an outer executor, the thread already runs on a CPU lease, and so does every step here.
+        /// A slot of its own would be a second slot for the same thread: it could wait for the slot that it holds.
+        initializeExecution(1, /*concurrency_control=*/ !current_cpu_slot);
 
         // Acquire slot until we are done
         single_thread_cpu_slot = cpu_slots->acquire();

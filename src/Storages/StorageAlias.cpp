@@ -136,9 +136,45 @@ NameSet StorageAlias::filterColumnsGrantedThroughChain(
     return granted;
 }
 
+std::vector<std::pair<String, String>> StorageAlias::getTargetChain() const
+{
+    std::vector<std::pair<String, String>> chain;
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+    const StorageAlias * alias = this;
+    /// Owns the storage `alias` points into, from the second hop on.
+    StoragePtr alias_holder;
+
+    while (alias && visited.emplace(alias->target_database, alias->target_table).second)
+    {
+        chain.emplace_back(alias->target_database, alias->target_table);
+        alias_holder = alias->tryGetTargetTable();
+        alias = alias_holder ? alias_holder->as<StorageAlias>() : nullptr;
+    }
+
+    return chain;
+}
+
 bool StorageAlias::isTargetTableGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
 {
     return !filterColumnsGrantedThroughChain(query_context, access_type, {column_name}).empty();
+}
+
+std::optional<IStorage::ColumnSizeByName> StorageAlias::tryGetColumnSizes(const ContextPtr & query_context) const
+{
+    auto target = tryGetTargetTable();
+    if (!target)
+        return std::nullopt;
+
+    auto sizes = target->tryGetColumnSizes(query_context);
+    if (sizes)
+    {
+        Names names;
+        for (const auto & [name, _] : *sizes)
+            names.push_back(name);
+        auto granted = filterColumnsGrantedThroughChain(query_context, AccessType::SHOW_COLUMNS, names);
+        std::erase_if(*sizes, [&](const auto & column_size) { return !granted.contains(column_size.first); });
+    }
+    return sizes;
 }
 
 /// AliasSink: Writes data to the target table using full INSERT pipeline

@@ -19,6 +19,7 @@
 #include <Compression/CachedCompressedReadBuffer.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Common/SipHash.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/Context.h>
@@ -115,7 +116,12 @@ IMergeTreeReader::IMergeTreeReader(
     /// queries, which must not see the substituted empty strings. Read the values in full then.
     const bool may_write_to_columns_cache = columns_cache && settings.enable_columns_cache_writes;
 
-    if (settings.string_value_filters && !settings.string_value_filters->empty() && !has_mutations_on_fly && !may_write_to_columns_cache)
+    /// Patches are applied to the rows matched by the sorting key values read from the part and from its patch parts,
+    /// so these values must not be substituted. Read the values in full then.
+    const bool applies_patches = (alter_conversions && alter_conversions->hasPatches()) || data_part_info_for_read->getPartInfo().isPatch();
+
+    if (settings.string_value_filters && !settings.string_value_filters->empty() && !has_mutations_on_fly && !may_write_to_columns_cache
+        && !applies_patches)
     {
         /// Count how many requested columns read from each storage column
         /// (e.g. a column requested together with its subcolumn).
@@ -658,6 +664,13 @@ bool IMergeTreeReader::hasSubcolumnInPart(const String & name_in_part, const IDa
         return type_in_part.tryGetSubcolumnType(subcolumn_name, serialization_in_part) != nullptr;
 
     return type_in_part.hasSubcolumn(subcolumn_name);
+}
+
+UInt64 IMergeTreeReader::getReadRangesPartHash()
+{
+    if (!read_ranges_part_hash)
+        read_ranges_part_hash = sipHash64(data_part_info_for_read->getDataPartStorage()->getFullPath());
+    return *read_ranges_part_hash;
 }
 
 void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const

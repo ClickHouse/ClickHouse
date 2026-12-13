@@ -90,6 +90,18 @@ public:
     /// `fillMissingColumns` runs and must not be consumed as regular columns before that.
     const NameSet & getPartiallyReadColumns() const { return partially_read_columns; }
 
+    /// Registers the ranges of the compressed blocks loaded since the previous call (from the uncompressed cache too) in the
+    /// `ReadRangesRegistry` of `setReadRangesRegistry`.
+    virtual void registerReadRanges() = 0;
+
+    /// Enables `registerReadRanges`. The readers of a read share `registry`, so a block several of them load is counted
+    /// once. A reader is reused only for the tasks of its read, so `registry` doesn't change.
+    virtual void setReadRangesRegistry(ReadRangesRegistryPtr registry)
+    {
+        chassert(!read_ranges_registry || read_ranges_registry == registry);
+        read_ranges_registry = std::move(registry);
+    }
+
     size_t getFirstMarkToRead() const { return all_mark_ranges.front().begin; }
 
     MergeTreeDataPartInfoForReaderPtr data_part_info_for_read;
@@ -150,6 +162,13 @@ protected:
     StringValueFilterPtr getStringValueFilter(const NameAndTypePair & column_in_part) const;
 
     void checkNumberOfColumns(size_t num_columns_to_read) const;
+
+    /// See `setReadRangesRegistry`.
+    ReadRangesRegistryPtr read_ranges_registry;
+
+    /// The hash of the path of the part, which the keys of its files in `read_ranges_registry` are made of.
+    [[nodiscard]] UInt64 getReadRangesPartHash();
+    std::optional<UInt64> read_ranges_part_hash;
 
     String getMessageForDiagnosticOfBrokenPart(size_t from_mark, size_t max_rows_to_read) const;
 
