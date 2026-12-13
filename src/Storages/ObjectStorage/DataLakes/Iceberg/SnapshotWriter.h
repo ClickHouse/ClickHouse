@@ -29,6 +29,8 @@ struct ManifestListEntry
     Int64 added_rows_count = 0;
     Int64 existing_files_count = 0;
     Int64 existing_rows_count = 0;
+    Int64 deleted_files_count = 0;
+    Int64 deleted_rows_count = 0;
     /// The lineage of a manifest that an earlier snapshot added; unset for the snapshot of the manifest list.
     std::optional<Int64> added_snapshot_id;
     std::optional<Int64> sequence_number;

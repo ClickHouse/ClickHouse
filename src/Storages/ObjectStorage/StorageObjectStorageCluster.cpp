@@ -320,7 +320,7 @@ bool StorageObjectStorageCluster::optimize(
     ContextPtr context)
 {
     StorageObjectStorage::checkOptimizeModifiers(partition, deduplicate, cleanup, getName());
-    return configuration->optimize(object_storage, metadata_snapshot, context, format_settings, catalog);
+    return configuration->optimize(object_storage, metadata_snapshot, context, format_settings, catalog, getStorageID());
 }
 
 void StorageObjectStorageCluster::mutate(const MutationCommands & commands, ContextPtr context)

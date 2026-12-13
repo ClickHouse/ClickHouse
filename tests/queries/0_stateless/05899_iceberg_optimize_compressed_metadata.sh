@@ -32,14 +32,19 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE
 
 # Cloud can return from `OPTIMIZE TABLE` before the compaction is visible.
 for ((attempt = 0; attempt < 30; ++attempt)); do
-    if test -f "${TABLE_PATH}metadata/v4.gz.metadata.json" && test -z "$(find "${TABLE_PATH}data" -name '*-deletes.parquet')"; then
+    if test -f "${TABLE_PATH}metadata/v4.gz.metadata.json"; then
         break
     fi
     sleep 1
 done
 
 test -f "${TABLE_PATH}metadata/v4.gz.metadata.json"; echo $?
-find "${TABLE_PATH}data" -name '*-deletes.parquet' | wc -l
+${CLICKHOUSE_CLIENT} --query "
+    SELECT JSONExtractString(snapshot, 'summary', 'total-delete-files')
+    FROM file('${TABLE_PATH}metadata/v4.gz.metadata.json', JSONAsString, 'json String', 'gzip')
+    ARRAY JOIN JSONExtractArrayRaw(json, 'snapshots') AS snapshot
+    WHERE JSONExtractInt(snapshot, 'snapshot-id') = JSONExtractInt(json, 'current-snapshot-id')
+"
 ${CLICKHOUSE_CLIENT} --query "SELECT arraySort(groupArray(id)) FROM ${TABLE}"
 # A fresh reader decompresses the new metadata file from storage.
 ${CLICKHOUSE_CLIENT} --query "
