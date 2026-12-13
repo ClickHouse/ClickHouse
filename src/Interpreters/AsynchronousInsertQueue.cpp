@@ -156,7 +156,8 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     const String & authenticated_user_,
     const Settings & settings_,
     AsynchronousInsertQueueDataKind data_kind_,
-    const String & auth_initial_address_)
+    const String & auth_initial_address_,
+    const String & forwarded_quota_key_)
     : query(query_->clone())
     , query_str_with_secrets(query->formatWithSecretsOneLine())
     , user_id(user_id_)
@@ -168,6 +169,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     , initial_user(initial_user_)
     , authenticated_user(authenticated_user_)
     , auth_initial_address(auth_initial_address_)
+    , forwarded_quota_key(forwarded_quota_key_)
     , settings(std::make_unique<Settings>(settings_))
     , data_kind(data_kind_)
 {
@@ -221,6 +223,14 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
         siphash.update(auth_initial_address);
     }
 
+    /// Hashed with a leading marker, so that it never collides with `auth_initial_address`, which is also optional.
+    if (!forwarded_quota_key.empty())
+    {
+        siphash.update(UInt8(1));
+        siphash.update(forwarded_quota_key.size());
+        siphash.update(forwarded_quota_key);
+    }
+
     setting_changes = settings->changes();
     for (auto it = setting_changes.begin(); it != setting_changes.end();)
     {
@@ -252,6 +262,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     initial_user = other.initial_user;
     authenticated_user = other.authenticated_user;
     auth_initial_address = other.auth_initial_address;
+    forwarded_quota_key = other.forwarded_quota_key;
     settings = std::make_unique<Settings>(*other.settings);
     data_kind = other.data_kind;
     hash = other.hash;
@@ -274,6 +285,7 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         initial_user = other.initial_user;
         authenticated_user = other.authenticated_user;
         auth_initial_address = other.auth_initial_address;
+        forwarded_quota_key = other.forwarded_quota_key;
         settings = std::make_unique<Settings>(*other.settings);
         data_kind = other.data_kind;
         hash = other.hash;
@@ -577,7 +589,7 @@ void AsynchronousInsertQueue::scheduleDataProcessingJob(
     }
 }
 
-void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context)
+bool AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context)
 {
     auto & insert_query = query->as<ASTInsertQuery &>();
     insert_query.async_insert_flush = true;
@@ -654,6 +666,8 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     insert_query.columns = make_intrusive<ASTExpressionList>();
     for (const auto & column : sample_block)
         insert_query.columns->children.push_back(make_intrusive<ASTIdentifier>(column.name));
+
+    return table->isRemote();
 }
 
 AsynchronousInsertQueue::PushResult
@@ -670,7 +684,7 @@ AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query
                 insert_query->tail.reset();
         }
     }
-    preprocessInsertQuery(query, query_context);
+    const bool forwards_quota_key = preprocessInsertQuery(query, query_context);
 
     /// The data outlives this query once queued, so it is charged to a tracker of its own from the start.
     auto queued_data_tracker = tryCreateMemoryTrackerUnderCurrentQuery(VariableContext::Process);
@@ -729,7 +743,7 @@ AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query
         }
     }
 
-    return pushDataChunk(std::move(query), std::move(bytes), std::move(query_context), std::move(queued_data_tracker));
+    return pushDataChunk(std::move(query), std::move(bytes), std::move(query_context), forwards_quota_key, std::move(queued_data_tracker));
 }
 
 AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
@@ -751,9 +765,9 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
                 elem.name, elem.column->dumpStructure());
 
     query = query->clone();
-    preprocessInsertQuery(query, query_context);
+    const bool forwards_quota_key = preprocessInsertQuery(query, query_context);
     return pushDataChunk(
-        std::move(query), std::move(block), std::move(query_context), std::move(queued_data_tracker), std::move(on_success));
+        std::move(query), std::move(block), std::move(query_context), forwards_quota_key, std::move(queued_data_tracker), std::move(on_success));
 }
 
 std::vector<std::string> AsynchronousInsertQueue::getInsertQueryIds(InsertData & data)
@@ -768,6 +782,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     ASTPtr query,
     DataChunk && chunk,
     ContextPtr query_context,
+    bool forwards_quota_key,
     std::unique_ptr<MemoryTracker> queued_data_tracker,
     std::function<void()> on_success)
 {
@@ -821,6 +836,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     entry->quota_normalized_query_hash = query_context->getNormalizedQueryHash();
 
     const auto & client_info = query_context->getClientInfo();
+    entry->quota_key = client_info.quota_key;
 
     /// Kept for a user restricted to specific hosts, whose initial address a remote shard checks during the INSERT.
     String auth_initial_address;
@@ -840,7 +856,8 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         client_info.authenticated_user,
         settings,
         data_kind,
-        auth_initial_address};
+        auth_initial_address,
+        forwards_quota_key ? client_info.quota_key : String{}};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
 
@@ -1439,6 +1456,12 @@ try
     /// quota, and every entry is charged to the quota of the query that submitted it instead: the rows and bytes
     /// while the entries are processed (see `InsertData::Entry::chargeQuota`), the rest in `chargeFlushToQuotas`.
     insert_context->setQuotaAccountedByCaller();
+    /// The quota key is still sent to the remote servers the flush writes to, which charge their own quotas by it: by
+    /// an insert into a remote storage, whose entries all have the same quota key (see `InsertQuery::forwarded_quota_key`),
+    /// or by a materialized view that writes to one, if the entries happen to have the same quota key.
+    if (!data->entries.empty()
+        && std::ranges::all_of(data->entries, [&](const auto & entry) { return entry->quota_key == data->entries.front()->quota_key; }))
+        insert_context->setQuotaClientKey(data->entries.front()->quota_key);
     if (!key.auth_initial_address.empty())
         insert_context->setInitialAddress(Poco::Net::SocketAddress(key.auth_initial_address, 0));
 
@@ -1504,37 +1527,45 @@ try
     auto query_status = process_list_entry->getQueryStatus();
 
     /// What the flush reads (e.g. the scalar subqueries of the materialized views that run as the user who inserts) is
-    /// charged to the quotas of the queries that submitted the inserts. If they all belong to the same bucket of a quota,
-    /// as when the clients do not differ by what the quota is keyed by, the reads are charged to it directly and are
-    /// checked against its limits, as for a synchronous insert. Otherwise they are shared in `chargeFlushToQuotas`.
+    /// charged to the quotas of the queries that submitted the inserts. The buckets that all the entries are charged to,
+    /// as the bucket of a quota that the clients do not differ by the key of, are charged with it directly and are checked
+    /// against their limits, as for a synchronous insert. The other buckets get their shares in `chargeFlushToQuotas`.
+    /// The buckets are compared rather than the quota objects: those of two clients can differ by what the quota is not
+    /// keyed by (e.g. the client key or the address under a quota keyed by the user name), and a client can be governed
+    /// by several quotas, of which only some are shared with the others.
+    auto shared_buckets = std::make_shared<EnabledQuota::Buckets>();
+    std::shared_ptr<const EnabledQuota> quota_of_shared_buckets;
     {
-        std::shared_ptr<const EnabledQuota> single_quota;
-        UInt64 single_quota_normalized_query_hash = 0;
-        bool single_bucket = !data->entries.empty();
+        const EnabledQuota * previous_quota = nullptr;
+        UInt64 previous_normalized_query_hash = 0;
         for (const auto & entry : data->entries)
         {
             if (!entry->hasQuota())
             {
-                single_bucket = false;
+                shared_buckets->clear();
                 break;
             }
-            if (!single_quota)
+            if (!quota_of_shared_buckets)
             {
-                single_quota = entry->quota;
-                single_quota_normalized_query_hash = entry->quota_normalized_query_hash;
+                quota_of_shared_buckets = entry->quota;
+                *shared_buckets = entry->quota->getBucketsForQuery(entry->quota_normalized_query_hash);
             }
-            /// Compare the buckets rather than the quota objects: those of two clients can differ by what the quota is
-            /// not keyed by (e.g. the client key or the address under a quota keyed by the user name).
-            else if (single_quota != entry->quota || single_quota_normalized_query_hash != entry->quota_normalized_query_hash)
+            else if (entry->quota.get() != previous_quota || entry->quota_normalized_query_hash != previous_normalized_query_hash)
             {
-                if (single_quota->chargesSameBucketsAs(single_quota_normalized_query_hash, *entry->quota, entry->quota_normalized_query_hash))
-                    continue;
-                single_bucket = false;
+                EnabledQuota::intersectBuckets(*shared_buckets, entry->quota->getBucketsForQuery(entry->quota_normalized_query_hash));
+            }
+            if (shared_buckets->empty())
                 break;
-            }
+            previous_quota = entry->quota.get();
+            previous_normalized_query_hash = entry->quota_normalized_query_hash;
         }
-        if (single_bucket)
-            query_status->setReadQuotaOfCaller(std::move(single_quota), single_quota_normalized_query_hash);
+        if (!shared_buckets->empty())
+        {
+            query_status->setChargeReadOfCaller([quota = quota_of_shared_buckets, buckets = shared_buckets](UInt64 rows, UInt64 bytes)
+            {
+                quota->usedInBuckets(*buckets, {{QuotaType::READ_ROWS, rows}, {QuotaType::READ_BYTES, bytes}});
+            });
+        }
     }
 
     insert_context->setProcessListElement(std::move(query_status));
@@ -1663,7 +1694,7 @@ try
         /// so count their failure now, before the snapshot of the profile events charged to the quotas.
         countFailureOfUnfinishedEntries(*data);
         logExceptionBeforeStart(query_for_logging, normalized_query_hash, insert_context, key.query, query_span, start_watch.elapsedMilliseconds(), internal, /*log_as_internal=*/ internal);
-        chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), /*failed_before_start=*/ true);
+        chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), *shared_buckets, /*failed_before_start=*/ true);
 
         if (async_insert_log)
         {
@@ -1711,7 +1742,7 @@ try
         flush_charged_to_quotas = true;
         try
         {
-            chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), /*failed_before_start=*/ false);
+            chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), *shared_buckets, /*failed_before_start=*/ false);
         }
         catch (...)
         {
@@ -1771,7 +1802,7 @@ try
         bool log_error = true;
         logQueryException(query_log_elem, insert_context, start_watch, key.query, query_span, internal, /*log_as_internal=*/ internal, log_error);
         if (!flush_charged_to_quotas)
-            chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), /*failed_before_start=*/ false);
+            chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), *shared_buckets, /*failed_before_start=*/ false);
         if (!log_elements.empty())
         {
             auto exception = getCurrentExceptionMessage(false);
@@ -2036,7 +2067,11 @@ void AsynchronousInsertQueue::rejectEntryByQuota(
 }
 
 void AsynchronousInsertQueue::chargeFlushToQuotas(
-    const InsertData & data, const PerEntryProgress & per_entry_progress, const QueryStatusPtr & process_list_elem, bool failed_before_start)
+    const InsertData & data,
+    const PerEntryProgress & per_entry_progress,
+    const QueryStatusPtr & process_list_elem,
+    const EnabledQuota::Buckets & shared_buckets,
+    bool failed_before_start)
 {
     /// Like the predefined `errors` counter of a query that failed before it started: the flush has failed for every
     /// query whose insert it carried. `check_exceeded == false`: there is nothing left to reject.
@@ -2106,8 +2141,8 @@ void AsynchronousInsertQueue::chargeFlushToQuotas(
     /// have in the flush, or to the number of the entries if the flush has no rows:
     /// - the rows and bytes written by the materialized views that run as the user who inserts (the views that run
     ///   as their definer charge the quota of the definer);
-    /// - the rows and bytes read by them, e.g. by their scalar subqueries, unless the entries belong to a single bucket
-    ///   of a quota, which is charged with them directly (see `QueryStatus::setReadQuotaOfCaller`);
+    /// - the rows and bytes read by them, e.g. by their scalar subqueries, except to `shared_buckets`, which are charged
+    ///   with them directly (see `QueryStatus::setChargeReadOfCaller`);
     /// - the profile events of the flush, and what the remote servers did for an insert into a `Distributed` table.
     const UInt64 views_rows = process_list_elem->getWrittenRowsAccountedByCaller();
     const UInt64 views_bytes = process_list_elem->getWrittenBytesAccountedByCaller();
@@ -2161,15 +2196,19 @@ void AsynchronousInsertQueue::chargeFlushToQuotas(
         /// rejects the following inserts of its bucket (see `InsertData::Entry::checkQuota`).
         const UInt64 views_rows_of_share = share_of(views_rows);
         const UInt64 views_bytes_of_share = share_of(views_bytes);
-        const UInt64 read_rows_of_share = share_of(read_rows);
-        const UInt64 read_bytes_of_share = share_of(read_bytes);
-        if (views_rows_of_share || views_bytes_of_share || read_rows_of_share || read_bytes_of_share)
+        if (views_rows_of_share || views_bytes_of_share)
             share.quota->usedForQuery(
                 share.normalized_query_hash,
-                {{QuotaType::WRITTEN_ROWS, views_rows_of_share},
-                 {QuotaType::WRITTEN_BYTES, views_bytes_of_share},
-                 {QuotaType::READ_ROWS, read_rows_of_share},
-                 {QuotaType::READ_BYTES, read_bytes_of_share}},
+                {{QuotaType::WRITTEN_ROWS, views_rows_of_share}, {QuotaType::WRITTEN_BYTES, views_bytes_of_share}},
+                /* check_exceeded = */ false);
+
+        const UInt64 read_rows_of_share = share_of(read_rows);
+        const UInt64 read_bytes_of_share = share_of(read_bytes);
+        if (read_rows_of_share || read_bytes_of_share)
+            share.quota->usedForQueryOutsideBuckets(
+                share.normalized_query_hash,
+                shared_buckets,
+                {{QuotaType::READ_ROWS, read_rows_of_share}, {QuotaType::READ_BYTES, read_bytes_of_share}},
                 /* check_exceeded = */ false);
 
         if (flush_events.empty() || !share.quota->hasProfileEventLimits())

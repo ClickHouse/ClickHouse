@@ -1,5 +1,4 @@
 #include <Interpreters/ProcessList.h>
-#include <Access/EnabledQuota.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
@@ -588,15 +587,11 @@ ProcessListEntry::~ProcessListEntry()
 
 void QueryStatus::addReadAccountedByCaller(UInt64 rows, UInt64 bytes)
 {
-    if (read_quota_of_caller)
-    {
-        read_quota_of_caller->usedForQuery(
-            read_quota_of_caller_normalized_query_hash, {{QuotaType::READ_ROWS, rows}, {QuotaType::READ_BYTES, bytes}});
-        return;
-    }
-
     read_rows_accounted_by_caller.fetch_add(rows, std::memory_order_relaxed);
     read_bytes_accounted_by_caller.fetch_add(bytes, std::memory_order_relaxed);
+
+    if (charge_read_of_caller)
+        charge_read_of_caller(rows, bytes);
 }
 
 QueryStatus::QueryStatus(

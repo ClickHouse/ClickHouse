@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Access/EnabledQuota.h>
 #include <Core/Block.h>
 #include <Parsers/IAST_fwd.h>
 #include <Processors/Chunk.h>
@@ -28,7 +29,6 @@ class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
 class AccessRightsElements;
-class EnabledQuota;
 
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
@@ -137,6 +137,10 @@ public:
         /// forwarded address, the normalized query hash) is not a part of the batching key: inserts of clients with
         /// different buckets are coalesced into one flush, and every insert is charged to the quota of the query
         /// that submitted it (see `InsertData::Entry::quota`).
+        /// The exception is the quota key of an insert into a remote storage (e.g. `Distributed` or the `remote`
+        /// table function): the flush sends it to the remote servers, which charge their own quotas by it, so the
+        /// inserts with different quota keys are not coalesced. Empty for the other inserts. Part of the batching key.
+        String forwarded_quota_key;
         /// Host of `initial_address`, which a remote shard over an interserver secret authenticates the user against.
         /// Empty unless the user is restricted to specific hosts, so that inserts from different clients still coalesce.
         /// Part of the batching key.
@@ -158,7 +162,8 @@ public:
             const String & authenticated_user_,
             const Settings & settings_,
             AsynchronousInsertQueueDataKind data_kind_,
-            const String & auth_initial_address_ = {});
+            const String & auth_initial_address_ = {},
+            const String & forwarded_quota_key_ = {});
 
         InsertQuery(const InsertQuery & other);
         InsertQuery & operator=(const InsertQuery & other);
@@ -168,7 +173,7 @@ public:
     private:
         /// `authentication_grants` is compared by content in `operator==` (a shared_ptr would compare
         /// identity, which is inconsistent with the content-based hash), so it is not part of this tuple.
-        [[nodiscard]] auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, authentication_valid_until, current_user, initial_user, authenticated_user, auth_initial_address, setting_changes); }
+        [[nodiscard]] auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, authentication_valid_until, current_user, initial_user, authenticated_user, auth_initial_address, forwarded_quota_key, setting_changes); }
 
         std::vector<SettingChange> setting_changes;
     };
@@ -232,6 +237,10 @@ private:
             /// quota of its own query instead of having a quota of its own.
             std::shared_ptr<const EnabledQuota> quota;
             UInt64 quota_normalized_query_hash = 0;
+            /// The quota key of the query that submitted the insert. The flush restores it in its `ClientInfo`, which
+            /// it sends to the remote servers (e.g. from a materialized view that writes to a `Distributed` table), if
+            /// all its entries have the same quota key.
+            String quota_key;
 
             Entry(
                 DataChunk && chunk_,
@@ -394,6 +403,7 @@ private:
         ASTPtr query,
         DataChunk && chunk,
         ContextPtr query_context,
+        bool forwards_quota_key,
         std::unique_ptr<MemoryTracker> queued_data_tracker,
         std::function<void()> on_success = {});
 
@@ -403,7 +413,8 @@ private:
         const QueueShardFlushTimeHistory::TimePoints & flush_time_points,
         std::chrono::steady_clock::time_point now) const TSA_REQUIRES(shard.mutex);
 
-    void preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context);
+    /// Returns whether the insert goes to a remote storage, which forwards the quota key of the flush (see `InsertQuery::forwarded_quota_key`).
+    [[nodiscard]] bool preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context);
 
     void processBatchDeadlines(size_t shard_num);
     void scheduleDataProcessingJob(const InsertQuery & key, InsertDataPtr data, ContextPtr global_context, size_t shard_num, ThreadGroupPtr current_query_thread_group = nullptr);
@@ -446,8 +457,14 @@ private:
     /// if it `failed_before_start`) to the quotas of the queries that submitted its inserts. The rows and bytes of
     /// the inserts themselves are charged per entry instead, while the entries are processed (see
     /// `InsertData::Entry::chargeQuota`). `per_entry_progress` has the rows of the entries that are in the flush.
+    /// What the flush read is not charged to `shared_buckets`, the buckets of all its entries, which are charged with
+    /// it directly while it reads (see `QueryStatus::setChargeReadOfCaller`).
     static void chargeFlushToQuotas(
-        const InsertData & data, const PerEntryProgress & per_entry_progress, const QueryStatusPtr & process_list_elem, bool failed_before_start);
+        const InsertData & data,
+        const PerEntryProgress & per_entry_progress,
+        const QueryStatusPtr & process_list_elem,
+        const EnabledQuota::Buckets & shared_buckets,
+        bool failed_before_start);
 
     template <typename E>
     static void finishWithException(const ASTPtr & query, const std::list<InsertData::EntryPtr> & entries, const E & exception);
