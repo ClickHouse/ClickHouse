@@ -1,8 +1,13 @@
 #include <Columns/IColumn.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/TypeTree.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromString.h>
 #include <Interpreters/IdentifierSemantic.h>
@@ -13,14 +18,14 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
-#include <Parsers/ASTQueryWithOutput.h>
-#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/FieldFromAST.h>
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
+#include <Parsers/Access/ASTCreateUserQuery.h>
+#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Analyzer/Utils.h>
 #include <Common/SettingsChanges.h>
@@ -54,45 +59,19 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
         visitIdentifier(ast);
     else if (auto * set_query = ast->as<ASTSetQuery>())
         visitSetQuery(*set_query);
-    else if (const auto * settings = [&] -> const ASTSetQuery *
-             {
-                 if (const auto * select_query = ast->as<ASTSelectQuery>(); select_query && select_query->settings())
-                     return select_query->settings()->as<ASTSetQuery>();
-
-                 if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get());
-                     query_with_output && query_with_output->settings_ast)
-                     return query_with_output->settings_ast->as<ASTSetQuery>();
-
-                 /// A trailing `SETTINGS` clause of a UNION is query-level - it applies to the whole
-                 /// union - but the grammar leaves it on the LAST arm (`ASTQueryWithOutput::settings_ast`
-                 /// is filled only for the top-level query). Scope its `param_*` bindings over every arm,
-                 /// the same way `InterpreterSetQuery::applySettingsFromQuery` applies that clause to the
-                 /// whole query and `QueryTreeBuilder` applies it to the whole union; otherwise a
-                 /// placeholder in a non-last arm would be reported as an unknown query parameter.
-                 if (const auto * select_with_union = ast->as<ASTSelectWithUnionQuery>();
-                     select_with_union && select_with_union->list_of_selects && !select_with_union->list_of_selects->children.empty())
-                 {
-                     if (const auto * last_select = select_with_union->list_of_selects->children.back()->as<ASTSelectQuery>();
-                         last_select && last_select->settings())
-                         return last_select->settings()->as<ASTSetQuery>();
-                 }
-
-                 return nullptr;
-             }();
-             settings && !settings->query_parameters.empty())
-    {
-        NameToNameMap scoped_parameters = query_parameters;
-        for (const auto & [name, value] : settings->query_parameters)
-            scoped_parameters.insert_or_assign(name, value);
-
-        ReplaceQueryParameterVisitor scoped_visitor(scoped_parameters);
-        scoped_visitor.visitChildren(ast);
-        num_replaced_parameters += scoped_visitor.getNumberOfReplacedParameters();
-    }
     else
     {
         if (auto * describe_query = dynamic_cast<ASTDescribeQuery *>(ast.get()); describe_query && describe_query->table_expression)
             visitChildren(describe_query->table_expression);
+        else if (auto * create_user_query = dynamic_cast<ASTCreateUserQuery *>(ast.get()))
+        {
+            if (create_user_query->names)
+            {
+                ASTPtr names = create_user_query->names;
+                visitChildren(names);
+            }
+            visitChildren(ast);
+        }
         else if (dynamic_cast<ASTCreateHandlerQuery *>(ast.get()))
         {
             /// The handler's query (the AS clause) is the parameterizable interface of the handler;
@@ -190,7 +169,78 @@ bool needCastFromString(const DataTypePtr & type)
     if (type->getCustomSerialization())
         return true;
 
-    return anyInTypeTree(*type, [](const IDataType & t) { return isVariant(t) || isDynamic(t) || isObject(t); });
+    bool result = false;
+    auto check = [&](const IDataType & t)
+    {
+        result |= isVariant(t) || isDynamic(t) || isObject(t);
+    };
+
+    check(*type);
+    type->forEachChild(check);
+    return result;
+}
+
+bool hasDateTime64OrTime64(const DataTypePtr & type)
+{
+    bool result = false;
+    auto check = [&](const IDataType & t)
+    {
+        result |= isDateTime64(t) || isTime64(t);
+    };
+
+    check(*type);
+    type->forEachChild(check);
+    return result;
+}
+
+/// Return true if the text of a `Field` of this type is not cast back from `String` to the same value:
+/// a `DateTime64` / `Time64` value is printed as a decimal, which a cast from `String` parses as date-time text.
+bool needExactLiteral(const DataTypePtr & type)
+{
+    return !needCastFromString(type) && hasDateTime64OrTime64(type);
+}
+
+/// `type` with each `DateTime64` / `Time64` replaced by `Decimal128` of the same scale, or nullptr if it can't be rebuilt.
+DataTypePtr makeDecimalCarrierType(const DataTypePtr & type)
+{
+    if (!hasDateTime64OrTime64(type))
+        return type;
+    if (isDateTime64(type) || isTime64(type))
+        return std::make_shared<DataTypeDecimal<Decimal128>>(DecimalUtils::max_precision<Decimal128>, getDecimalScale(*type));
+    /// A custom name other than `SimpleAggregateFunction` is not rebuilt, the plain nested type of that one is cast.
+    if (type->hasCustomName() && !typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
+        return nullptr;
+
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+    {
+        auto nested = makeDecimalCarrierType(nullable->getNestedType());
+        return nested ? std::make_shared<DataTypeNullable>(nested) : nullptr;
+    }
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+    {
+        auto nested = makeDecimalCarrierType(array->getNestedType());
+        return nested ? std::make_shared<DataTypeArray>(nested) : nullptr;
+    }
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+    {
+        auto key = makeDecimalCarrierType(map->getKeyType());
+        auto value = makeDecimalCarrierType(map->getValueType());
+        return key && value ? std::make_shared<DataTypeMap>(key, value) : nullptr;
+    }
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        DataTypes elements;
+        for (const auto & element : tuple->getElements())
+        {
+            elements.push_back(makeDecimalCarrierType(element));
+            if (!elements.back())
+                return nullptr;
+        }
+        if (tuple->hasExplicitNames())
+            return std::make_shared<DataTypeTuple>(elements, tuple->getElementNames());
+        return std::make_shared<DataTypeTuple>(elements);
+    }
+    return nullptr;
 }
 
 /// Build an AST literal for a query parameter, optionally wrapping it in a CAST.
@@ -200,6 +250,15 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
 {
     if (typeid_cast<const DataTypeString *>(data_type.get()))
         return make_intrusive<ASTLiteral>(literal);
+    if (needExactLiteral(data_type))
+    {
+        /// The printed decimal of each `DateTime64` / `Time64` is cast back exactly through `Decimal128` of the same scale.
+        /// A `SimpleAggregateFunction` is dropped: parsing its name checks the argument types, which may reject the
+        /// decimals, e.g. `SimpleAggregateFunction(timeSeriesGroupArray, ...)`.
+        auto carrier_type = makeDecimalCarrierType(data_type);
+        if (carrier_type)
+            return addTypeConversionToAST(addTypeConversionToAST(make_intrusive<ASTLiteral>(literal), carrier_type->getName()), type_name);
+    }
     return addTypeConversionToAST(make_intrusive<ASTLiteral>(literal), type_name);
 }
 

@@ -1,7 +1,6 @@
 #include <Columns/ColumnConst.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
-#include <Interpreters/normalizeDivision.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
@@ -44,6 +43,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int INCORRECT_DATA;
 }
 
 
@@ -344,8 +344,7 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
     {
         /// Do not consider decimal overflow as parse error to avoid attempts to parse it as expression with float literal
         bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND;
-        /// A throwing read cancels its buffer for good, and the recovery below reads it again.
-        if (!isParseError(e.code()) || decimal_overflow || buf->isCanceled())
+        if (!isParseError(e.code()) || decimal_overflow)
         {
             e.recordToSystemErrors();
             throw;
@@ -549,6 +548,27 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     ++(*token_iterator);
 
+    /** The data may be read with a context that has no user, so that nothing in it is checked against access rights:
+      * this is how a streaming table engine consumes on its own and how a dictionary is loaded
+      * (see `Context::areExpressionsInInputDataAllowed`).
+      * An expression from such data, e.g. a subquery or `dictGet`, would run with unrestricted access on behalf of
+      * whoever wrote the data, so only literals are accepted there. A literal is not an expression: it is converted
+      * to the type of the column without running anything. The check stands before both ways an expression gets
+      * evaluated below (a template and a single evaluation), and neither `input_format_values_interpret_expressions`
+      * nor `input_format_values_deduce_templates_of_expressions` lifts it.
+      * The error code is one of `isParseError`: the value is broken data, and the engines skip it or report it
+      * the way they do with any other record that cannot be parsed.
+      */
+    if (!context->areExpressionsInInputDataAllowed() && !ast->as<ASTLiteral>())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Cannot parse the value of column {} of type {} here: {}. Only literals are accepted: SQL expressions "
+            "are not interpreted in the data read without a user (consumed by a streaming table engine "
+            "or loaded by a dictionary), because no access rights would apply to them",
+            backQuote(header.getByPosition(column_idx).name),
+            type.getName(),
+            text_here());
+
     if (parser_type_for_column[column_idx] != ParserType::Streaming && dynamic_cast<const ASTLiteral *>(ast.get()))
     {
         /// It's possible that streaming parsing has failed on some row (e.g. because of an exponent
@@ -583,8 +603,6 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         if (rollback_on_exception)
             column.popBack(1);
     }
-
-    normalizeDivision(*ast, context);
 
     parser_type_for_column[column_idx] = ParserType::SingleExpressionEvaluation;
 
@@ -967,6 +985,21 @@ SELECT * FROM prices ORDER BY total;
 │ pear  │    15 │
 └───────┴───────┘
 ```
+
+An expression is evaluated with the access rights of the user who runs the query,
+the same way as if it were written in the query itself. For example, a subquery in
+the data can read only the tables which that user can read.
+
+A streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
+[RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
+[NATS](/reference/engines/table-engines/integrations/nats),
+[S3Queue](/reference/engines/table-engines/integrations/s3queue),
+[FileLog](/reference/engines/table-engines/special/filelog) and the like) consumes the
+data on its own when it feeds materialized views, and there is no user whose access rights
+could apply. The same is true for the source of a [dictionary](/reference/statements/create/dictionary)
+(a file, a response of an HTTP server, the output of a command). Expressions are never
+interpreted in such data, regardless of the settings: only literals are accepted, and a
+value that is not a literal is a parsing error.
 
 ### Selecting data {#selecting-data}
 
