@@ -1638,7 +1638,16 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
     const CredentialsConfiguration & credentials_configuration_)
 {
     if (credentials_configuration_.use_server_web_identity)
-        return createWebIdentityProvider(configuration, credentials_configuration_, /*role_arn*/ "");
+    {
+        auto provider = createWebIdentityProvider(configuration, credentials_configuration_, /*role_arn*/ "");
+        /// Provider is the only credential source here. With empty credentials S3 requests are sent anonymously.
+        const auto server_credentials = provider->GetAWSCredentials();
+        if (server_credentials.GetAWSAccessKeyId().empty() || server_credentials.GetAWSSecretKey().empty())
+            throw DB::Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot get credentials of web identity of server from STS. See the server log for the STS error");
+        return provider;
+    }
 
     CredentialsConfiguration credentials_configuration = credentials_configuration_;
 
