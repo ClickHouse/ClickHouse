@@ -28,6 +28,7 @@
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -632,8 +633,20 @@ void TreeOptimizer::optimizeIf(ASTPtr & query, Aliases & aliases, bool if_chain_
 
 void TreeOptimizer::foldIfWithConstantCondition(ASTPtr & query)
 {
+    /// The first part of a compound identifier may be an alias too (an element of a tuple). A name that is shadowed, e.g. by
+    /// an argument of a lambda, is counted as well: then the `if` is kept, which is correct anyway.
+    std::unordered_set<String> referenced_names;
+    std::function<void(const IAST &)> collect_names = [&](const IAST & ast)
+    {
+        if (const auto * identifier = ast.as<ASTIdentifier>())
+            referenced_names.insert(identifier->name_parts.empty() ? identifier->name() : identifier->name_parts.front());
+        for (const auto & child : ast.children)
+            collect_names(*child);
+    };
+    collect_names(*query);
+
     Aliases aliases;
-    OptimizeIfWithConstantConditionVisitorData visitor_data(aliases, /*keep_if_dropping_aliases=*/ true);
+    OptimizeIfWithConstantConditionVisitorData visitor_data(aliases, &referenced_names);
     OptimizeIfWithConstantConditionVisitor(visitor_data).visit(query);
 }
 

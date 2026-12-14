@@ -84,12 +84,13 @@ static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & 
     return false;
 }
 
-static bool definesAlias(const IAST & ast)
+/// Whether `ast` defines an alias that is referenced by one of `referenced_names`.
+static bool definesReferencedAlias(const IAST & ast, const std::unordered_set<String> & referenced_names)
 {
-    if (!ast.tryGetAlias().empty())
+    if (const auto & alias = ast.tryGetAlias(); !alias.empty() && referenced_names.contains(alias))
         return true;
     for (const auto & child : ast.children)
-        if (definesAlias(*child))
+        if (definesReferencedAlias(*child, referenced_names))
             return true;
     return false;
 }
@@ -119,11 +120,22 @@ void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_no
     if (tryExtractConstValueFromCondition(condition_expr, condition))
     {
         ASTPtr replace_ast = condition ? then_expr : else_expr;
-        if (keep_if_dropping_aliases && (definesAlias(*condition_expr) || definesAlias(condition ? *else_expr : *then_expr)))
-            return;
+        String if_alias = ast->tryGetAlias();
+
+        if (referenced_names)
+        {
+            /// The definitions of aliases in the condition and in the branch that is not taken disappear.
+            if (definesReferencedAlias(*condition_expr, *referenced_names)
+                || definesReferencedAlias(condition ? *else_expr : *then_expr, *referenced_names))
+                return;
+
+            /// The alias of the taken branch is replaced by the alias of `if`.
+            String replace_alias = replace_ast->tryGetAlias();
+            if (!if_alias.empty() && !replace_alias.empty() && replace_alias != if_alias && referenced_names->contains(replace_alias))
+                return;
+        }
 
         bool replacement_supports_alias = dynamic_cast<ASTWithAlias *>(replace_ast.get());
-        String if_alias = ast->tryGetAlias();
         /// We cannot set the resulting alias if the replace ast does not support it (e.g. ASTAsterisk), so it's better to do nothing
         if (!if_alias.empty() && !replacement_supports_alias)
             return;
