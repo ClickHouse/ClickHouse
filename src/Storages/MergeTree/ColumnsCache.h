@@ -265,10 +265,11 @@ public:
     /// entries of one pass evicted before the next pass reaches them, every read pays for
     /// copying its rows into the cache and none is served from it. The protected segment of
     /// the SLRU policy keeps what was found at least once, but the probationary segment churns.
-    /// So the entries evicted before any read found them are counted against the entries
-    /// admitted: while most of the admitted entries go unused, the admission probability is
-    /// halved (down to 1/64), and while most of them are used, or nothing is evicted, it is
-    /// doubled back. A cache that holds its working set is not affected: nothing is evicted.
+    /// So the bytes of the entries evicted before any read found them are counted against the
+    /// bytes of the entries admitted: while most of what is admitted goes unused, the admission
+    /// probability is halved (down to 1/64), and while most of it is used, or nothing is
+    /// evicted, it is doubled back. A cache that holds its working set is not affected: nothing
+    /// is evicted.
     bool shouldAdmit();
 
     /// Current invalidation token for a table. Advances each time removeTable is
@@ -477,15 +478,25 @@ private:
     size_t peak_memory_buckets[2] = {0, 0};
 
     /// Admission control, see `shouldAdmit`: the entries admitted and the entries evicted before
-    /// any read found them, since the last adjustment, and the current admission probability as
-    /// 2^-admission_log2.
+    /// any read found them, since the last adjustment, counted and in bytes, and the current
+    /// admission probability as 2^-admission_log2.
+    ///
+    /// The two are compared in bytes: an entry of a column of long values is thousands of times
+    /// larger than an entry of a column of numbers, and what the churn costs is the bytes copied.
+    /// The adjustment is made after `ADMISSION_WINDOW` entries, or earlier, after
+    /// `ADMISSION_WINDOW_MIN_ENTRIES` entries that are as large together as the cache: with
+    /// entries of tens of MB a window of entries is many times the cache, which would churn
+    /// through all of it before the first adjustment.
     static constexpr size_t ADMISSION_WINDOW = 1024;
+    static constexpr size_t ADMISSION_WINDOW_MIN_ENTRIES = 8;
     static constexpr UInt64 MAX_ADMISSION_LOG2 = 6;
     std::atomic<size_t> recent_admitted{0};
     std::atomic<size_t> recent_evicted_unused{0};
+    std::atomic<size_t> recent_admitted_bytes{0};
+    std::atomic<size_t> recent_evicted_unused_bytes{0};
     std::atomic<UInt64> admission_log2{0};
 
-    void accountAdmitted(size_t admitted);
+    void accountAdmitted(size_t entries, size_t bytes);
 
     void setShardsMaxSize(size_t total_max_size_in_bytes);
 
