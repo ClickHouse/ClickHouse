@@ -21,6 +21,7 @@ Contient les entrées du journal des modifications de ClickHouse, tel qu&#39;il 
 * `description` ([String](/fr/reference/data-types/string)) — Texte de l&#39;entrée du journal des modifications.
 * `pull_requests` ([Array(UInt32)](/fr/reference/data-types/array)) — Numéros des pull requests référencées par l&#39;entrée.
 * `authors` ([Array(String)](/fr/reference/data-types/array)) — Auteurs des pull requests référencées.
+* `merged_by` ([Array(String)](/fr/reference/data-types/array)) — Pour les pull requests référencées rédigées par des agents d’IA, les personnes qui les ont fusionnées : les membres de l&#39;organisation ClickHouse qui ont approuvé la pull request ou, à défaut d&#39;approbation, la personne qui l&#39;a fusionnée. Vide pour les autres entrées.
 
 ## Exemple {#example}
 
