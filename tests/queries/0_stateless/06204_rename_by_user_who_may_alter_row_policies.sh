@@ -2,7 +2,8 @@
 
 # A user for whom a row policy restricts the rows of a table is not allowed to rename the table: the row policy stays
 # with the old name. A user who is allowed to alter the row policies of the table is not held by them, because such
-# a user can lift every one of them. The grant has to cover the table that is renamed.
+# a user can lift every one of them. The grant has to cover every row policy that applies to the table that is renamed:
+# the ones for its name, and the ones for all the tables of its database (`ON db.*`).
 # It is also what lets a user rename a table whose row policies are for other users
 # when `access_control_improvements.throw_on_unmatched_row_policies` is set.
 
@@ -82,6 +83,17 @@ run_as_user "RENAME TABLE renamed TO restricted"
 run_as_user "EXCHANGE TABLES restricted AND swap"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM swap"
 
+echo "--- the grant for a table is not one for a row policy for all the tables of its database"
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO ${whole_db}.t VALUES (1, 'a'), (2, 'b');
+    GRANT ALTER ROW POLICY ON ${whole_db}.t TO ${user};
+"
+$CLICKHOUSE_CLIENT --user "${user}" -q "SELECT count() FROM ${whole_db}.t"
+run_as_user "ALTER ROW POLICY policy_${db} ON ${whole_db}.* USING 1"
+run_as_user "RENAME TABLE ${whole_db}.t TO ${whole_db}.t_renamed"
+run_as_user "RENAME TABLE ${whole_db}.t TO ${db}.t_moved"
+$CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database = '${whole_db}' ORDER BY name"
+
 echo "--- the grant to alter the row policies of the tables of the database"
 run_as_user "RENAME DATABASE ${whole_db} TO ${renamed_db}"
 $CLICKHOUSE_CLIENT -q "GRANT ALTER ROW POLICY ON ${whole_db}.* TO ${user}"
@@ -94,4 +106,14 @@ $CLICKHOUSE_CLIENT -q "
     EXCHANGE TABLES for_others AND plain;
     RENAME TABLE for_others TO for_others_renamed;
 "
+show_tables
+
+echo "--- the grant for the tables of the database without the table"
+$CLICKHOUSE_CLIENT -q "
+    REVOKE ALTER ROW POLICY ON ${db}.restricted FROM ${user};
+    GRANT ALTER ROW POLICY ON ${db}.* TO ${user};
+    REVOKE ALTER ROW POLICY ON ${db}.restricted FROM ${user};
+"
+run_as_user "ALTER ROW POLICY policy_${db} ON ${db}.restricted USING 1"
+run_as_user "RENAME TABLE restricted TO renamed"
 show_tables

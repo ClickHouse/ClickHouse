@@ -134,7 +134,8 @@ bool canBeInnerTableRenamedAlong(std::string_view name, std::string_view table_n
 /// A user who is allowed to alter the row policies of the table is not held by them: such a user can lift every one
 /// of them, so the rename gives nothing that the user could not take. This is also how a table whose row policies
 /// are for other users is renamed with `throw_on_unmatched_row_policies`, which refuses to tell the filter of a user
-/// that no row policy of the table is for.
+/// that no row policy of the table is for. The row policies of a table are the ones for its name and the ones for
+/// all the tables of its database (`ON db.*`), and the grant for the name of the table is not a grant for the latter.
 ///
 /// The inner tables of a materialized view and of a `TimeSeries` table are renamed along with it, by the server itself,
 /// if their names are made of its name and not of its UUID (see `getInnerTablesRenamedAlong`). The row policies of
@@ -152,12 +153,34 @@ void checkNoRowPolicyForRenamedTables(
 
     const auto access = context->getAccess();
 
+    /// Whether the database has a row policy for all its tables (`ON db.*`).
+    const auto has_row_policy_for_all_tables = [&](const String & database_name)
+    {
+        const auto & access_control = context->getAccessControl();
+        for (const auto & id : access_control.findAll<RowPolicy>())
+        {
+            auto policy = access_control.tryRead<RowPolicy>(id);
+            if (policy && policy->isForDatabase() && policy->getDatabase() == database_name)
+                return true;
+        }
+        return false;
+    };
+
+    /// Whether the user is allowed to alter every row policy that applies to the table.
+    const auto may_alter_row_policies = [&](const String & database_name, const String & table_name)
+    {
+        const bool may_alter_policies_for_all_tables = access->isGranted(AccessType::ALTER_ROW_POLICY, database_name);
+        if (table_name == RowPolicyName::ANY_TABLE_MARK)
+            return may_alter_policies_for_all_tables;
+
+        /// The grant for the database may be without this table (a partial revoke), so the table is asked about as well.
+        return access->isGranted(AccessType::ALTER_ROW_POLICY, database_name, table_name)
+            && (may_alter_policies_for_all_tables || !has_row_policy_for_all_tables(database_name));
+    };
+
     const auto check = [&](const String & database_name, const String & table_name)
     {
-        const bool may_alter_row_policies = table_name == RowPolicyName::ANY_TABLE_MARK
-            ? access->isGranted(AccessType::ALTER_ROW_POLICY, database_name)
-            : access->isGranted(AccessType::ALTER_ROW_POLICY, database_name, table_name);
-        if (may_alter_row_policies)
+        if (may_alter_row_policies(database_name, table_name))
             return;
 
         auto row_policy_filter = context->getRowPolicyFilter(database_name, table_name, RowPolicyFilterType::SELECT_FILTER);
