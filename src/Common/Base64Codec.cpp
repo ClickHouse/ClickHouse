@@ -14,6 +14,10 @@
 #include <immintrin.h>
 #endif
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 
 namespace DB::Base64
 {
@@ -202,6 +206,21 @@ X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE inline void encodeGroups(const U8<64>
 }
 #endif
 
+/// The characters of the 6-bit values `i`. The offset from a value to its character depends on its range, which is
+/// numbered 0 for 26..51, 1..10 for the digits, 11 and 12 for the two symbols and 13 for 0..25 (Wojciech Muła, "Base64
+/// encoding with SIMD instructions").
+template <size_t N, Variant variant>
+ALWAYS_INLINE void translate(const U8<N> & i, U8<N> & out)
+{
+    static constexpr U8<16> offsets = encodeOffsets(variant);
+    U8<N> range;
+    subSaturated<N>(i, U8<N>{} + 51, range);
+    range |= __builtin_bit_cast(U8<N>, i < 26) & 13;
+    U8<N> offset;
+    lookup16<N>(offsets, range, offset);
+    out = i + offset;
+}
+
 /// Encodes the first `N / 4 * 3` bytes of `in` into `N` characters.
 template <size_t N, Variant variant>
 ALWAYS_INLINE void encodeVector(const U8<N> & in, U8<N> & out)
@@ -221,17 +240,52 @@ ALWAYS_INLINE void encodeVector(const U8<N> & in, U8<N> & out)
     const U32<N> indices = ((groups >> 18) & 63) | (((groups >> 12) & 63) << 8) | (((groups >> 6) & 63) << 16) | ((groups & 63) << 24);
     auto i = __builtin_bit_cast(U8<N>, indices);
     littleEndianLanes<N>(i);
-
-    /// The offset from a value to its character depends on its range, which is numbered 0 for 26..51, 1..10 for
-    /// the digits, 11 and 12 for the two symbols and 13 for 0..25 (Wojciech Muła, "Base64 encoding with SIMD instructions").
-    static constexpr U8<16> offsets = encodeOffsets(variant);
-    U8<N> range;
-    subSaturated<N>(i, U8<N>{} + 51, range);
-    range |= __builtin_bit_cast(U8<N>, i < 26) & 13;
-    U8<N> offset;
-    lookup16<N>(offsets, range, offset);
-    out = i + offset;
+    translate<N, variant>(i, out);
 }
+
+#if defined(__aarch64__)
+template <size_t... I>
+ALWAYS_INLINE void deinterleave3(const U8<48> & in, U8<16> & a, U8<16> & b, U8<16> & c, std::index_sequence<I...>)
+{
+    a = __builtin_shufflevector(in, in, (I * 3)...);
+    b = __builtin_shufflevector(in, in, (I * 3 + 1)...);
+    c = __builtin_shufflevector(in, in, (I * 3 + 2)...);
+}
+
+template <size_t... I>
+ALWAYS_INLINE void interleave4(const U8<16> & a, const U8<16> & b, const U8<16> & c, const U8<16> & d, U8<64> & out, std::index_sequence<I...>)
+{
+    U8<32> ab;
+    U8<32> cd;
+    Impl::concat<16>(a, b, ab, std::make_index_sequence<32>{});
+    Impl::concat<16>(c, d, cd, std::make_index_sequence<32>{});
+    out = __builtin_shufflevector(ab, cd, ((I % 4) * 16 + I / 4)...);
+}
+
+/// Encodes 48 bytes into 64 characters, reading and writing only them. LLVM turns the strided shuffles after the load
+/// and before the store into `ld3` and `st4`.
+template <Variant variant>
+ALWAYS_INLINE void encodeBlock48(const char * src, char * dst)
+{
+    U8<48> in;
+    memcpy(&in, src, 48);
+    U8<16> a;
+    U8<16> b;
+    U8<16> c;
+    deinterleave3(in, a, b, c, std::make_index_sequence<16>{});
+    /// One `tbl` from the 64 characters in 4 registers. An intrinsic, because LLVM emits `tbl` only for a table of one
+    /// register (see `lookup16`).
+    const auto & characters = variant == Variant::URL ? encode_table_url : encode_table_normal;
+    const uint8x16x4_t table = vld1q_u8_x4(reinterpret_cast<const uint8_t *>(characters.data()));
+    const auto c0 = __builtin_bit_cast(U8<16>, vqtbl4q_u8(table, __builtin_bit_cast(uint8x16_t, U8<16>(a >> 2))));
+    const auto c1 = __builtin_bit_cast(U8<16>, vqtbl4q_u8(table, __builtin_bit_cast(uint8x16_t, U8<16>(((a & 3) << 4) | (b >> 4)))));
+    const auto c2 = __builtin_bit_cast(U8<16>, vqtbl4q_u8(table, __builtin_bit_cast(uint8x16_t, U8<16>(((b & 15) << 2) | (c >> 6)))));
+    const auto c3 = __builtin_bit_cast(U8<16>, vqtbl4q_u8(table, __builtin_bit_cast(uint8x16_t, U8<16>(c & 63))));
+    U8<64> out;
+    interleave4(c0, c1, c2, c3, out, std::make_index_sequence<64>{});
+    memcpy(dst, &out, 64);
+}
+#endif
 
 /// Encodes `N / 4 * 3` bytes from `src` into `N` characters, reading `N` bytes.
 template <size_t N, Variant variant>
@@ -339,10 +393,14 @@ ALWAYS_INLINE size_t encodeImpl(const char * src, size_t size, char * dst)
     constexpr size_t consumed = N / 4 * 3;
     const char * in = src;
     char * out = dst;
+#if defined(__aarch64__)
+    for (; size >= 48; size -= 48, in += 48, out += 64)
+        encodeBlock48<variant>(in, out);
+#endif
     if constexpr (memory == Memory::Padded)
     {
         if (size <= consumed)
-            return size == 0 ? 0 : encodeLastBlockPadded<N, variant, false>(in, size, out);
+            return size == 0 ? out - dst : out - dst + encodeLastBlockPadded<N, variant, false>(in, size, out);
         for (; size > consumed; size -= consumed, in += consumed, out += N)
             encodeBlock<N, variant>(in, out);
         return out - dst + encodeLastBlockPadded<N, variant, true>(in, size, out);
