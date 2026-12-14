@@ -126,10 +126,9 @@ void hardenSQLiteConnection(sqlite3 * db, int open_flags)
     setSQLiteConfig(db, SQLITE_DBCONFIG_ENABLE_ATTACH_WRITE, 0);
 
     sqlite3_limit(db, SQLITE_LIMIT_ATTACHED, 0);
-    /// The maximum size of a string or a blob (the default is 1e9), which bounds the memory a single value of the file
-    /// or a function like `randomblob` or `printf` can take. The length of the SQL and the depth of expressions keep
-    /// their defaults: ClickHouse sends filters to SQLite, and they can be long.
-    sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 256 << 20);
+    /// The maximum size of a string, a blob and a row keeps its default (1e9): `SQLITE_LIMIT_LENGTH` bounds a whole row
+    /// too, so a lower value would refuse rows of valid files. The length of the SQL and the depth of expressions keep
+    /// their defaults as well: ClickHouse sends filters to SQLite, and they can be long.
     sqlite3_limit(db, SQLITE_LIMIT_TRIGGER_DEPTH, 16);
     sqlite3_limit(db, SQLITE_LIMIT_WORKER_THREADS, 0);
 

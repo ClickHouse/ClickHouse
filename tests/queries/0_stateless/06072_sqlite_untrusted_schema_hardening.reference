@@ -14,9 +14,8 @@ SQLITE_ENGINE_ERROR: unsafe use of virtual table
 3
 s
 x
--- query: extension loading and huge values are refused
+-- query: extension loading is refused
 SQLITE_ENGINE_ERROR: no such function: load_extension
-SQLITE_ENGINE_ERROR: string or blob too big
 -- insert: a trigger of the file may insert
 OK
 OK

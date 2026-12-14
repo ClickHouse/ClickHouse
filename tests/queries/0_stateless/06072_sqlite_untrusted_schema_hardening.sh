@@ -4,8 +4,7 @@
 
 # Every SQLite connection is hardened (`hardenSQLiteConnection`): the schema of the database file may not use functions
 # or virtual tables with side effects (`trusted_schema` is off), the SQL that runs on a connection may only read (or, on
-# a write connection, insert, create tables and run transactions), extensions cannot be loaded, and values are limited
-# to 256 MiB. Views, generated columns and schema introspection keep working.
+# a write connection, insert, create tables and run transactions), and extensions cannot be loaded. Views, generated columns and schema introspection keep working.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -51,7 +50,7 @@ function run()
     if grep -q -F 'DB::Exception' "${STDERR_FILE}"; then
         local code reason
         code=$(grep -o -E '\((SQLITE_ENGINE_ERROR|INCORRECT_QUERY|PATH_ACCESS_DENIED|BAD_ARGUMENTS)\)' "${STDERR_FILE}" | head -n1 | tr -d '()')
-        reason=$(grep -o -E 'not authorized|unsafe use of virtual table|no such function: load_extension|string or blob too big' "${STDERR_FILE}" | head -n1)
+        reason=$(grep -o -E 'not authorized|unsafe use of virtual table|no such function: load_extension' "${STDERR_FILE}" | head -n1)
         echo "${code}: ${reason}"
     elif [[ ${status} -ne 0 ]]; then
         echo "exit status ${status}"
@@ -76,9 +75,8 @@ echo '-- query: reads and schema introspection work'
 run ${CLICKHOUSE_CLIENT} --query "SELECT * FROM sqlite('${DB_NAME}', query('WITH RECURSIVE r(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r')) ORDER BY n"
 run ${CLICKHOUSE_CLIENT} --query "SELECT name FROM sqlite('${DB_NAME}', query('SELECT name FROM pragma_table_info(''t'')')) ORDER BY name"
 
-echo '-- query: extension loading and huge values are refused'
+echo '-- query: extension loading is refused'
 run ${CLICKHOUSE_CLIENT} --query "SELECT * FROM sqlite('${DB_NAME}', query('SELECT load_extension(''x'') AS e'))"
-run ${CLICKHOUSE_CLIENT} --query "SELECT * FROM sqlite('${DB_NAME}', query('SELECT length(zeroblob(300000000)) AS n'))"
 
 echo '-- insert: a trigger of the file may insert'
 run ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_trigger_insert (x Nullable(Int64)) ENGINE = SQLite('${DB_NAME}', 'trigger_insert')"
