@@ -350,7 +350,7 @@ In both cases, use the user, password, and database from the [**Connect** view](
 
 Once [private DNS is enabled](#enable-private-dns) on your VPC endpoint, the private hostname of your instance resolves to the VPC endpoint from inside your VPC.
 
-To get the private hostname in the ClickHouse Cloud console, click **Connect** in the left sidebar of your instance and select **Private link** under **Network**. The **Server** field shows the private hostname, and the connection strings under **Connect via** use it:
+To get the private hostname in the ClickHouse Cloud console, click **Connect** in the left sidebar of your instance and select **Private link** under **Network**. The **Server** field shows the private hostname, and the connection strings under **Connect via** use it. Turn on **Use SSL** to download the CA certificate and add `sslmode=verify-full` to the connection strings, then copy the certificate to the client in your VPC:
 
 <div className="ch-image-md">
 
