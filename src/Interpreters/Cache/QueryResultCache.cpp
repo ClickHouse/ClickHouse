@@ -7,6 +7,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -40,6 +41,7 @@ namespace ProfileEvents
     extern const Event QueryCacheMisses;
     extern const Event QueryCacheOnDiskHits;
     extern const Event QueryCacheOnDiskMisses;
+    extern const Event QueryCacheOnDiskReadBytes;
     extern const Event QueryCacheAgeSeconds;
     extern const Event QueryCacheReadRows;
     extern const Event QueryCacheReadBytes;
@@ -91,40 +93,53 @@ struct HasNonDeterministicFunctionsMatcher
         if (data.has_non_deterministic_functions)
             return;
 
-        if (const auto * function = node->as<ASTFunction>())
+        if (const auto * select = node->as<ASTSelectQuery>(); select && select->shuffle)
         {
-            /// The `eval` table function hides its real query inside an opaque string argument, so the
-            /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
-            /// HasSystemTablesMatcher, as touching a system table) to keep such queries out of the cache,
-            /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
-            if (function->name == "eval")
+            data.has_non_deterministic_functions = true;
+            return;
+        }
+
+        if (const auto * function = node->as<ASTFunction>())
+            visitFunction(function->name, data);
+        /// The function of `APPLY(f)` is a name in the transformer, as the name of a function is in `ASTFunction`:
+        /// there is no node of this function among the children. The function of `APPLY(x -> f(x))` is.
+        else if (const auto * apply = node->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())
+            visitFunction(apply->func_name, data);
+    }
+
+    static void visitFunction(const String & name, Data & data)
+    {
+        /// The `eval` table function hides its real query inside an opaque string argument, so the
+        /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
+        /// HasSystemTablesMatcher, as touching a system table) to keep such queries out of the cache,
+        /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
+        if (name == "eval")
+        {
+            data.has_non_deterministic_functions = true;
+            return;
+        }
+        if (const auto func = FunctionFactory::instance().tryGet(name, data.context))
+        {
+            if (!func->isDeterministic())
+                data.has_non_deterministic_functions = true;
+            return;
+        }
+        if (const auto udf_sql = UserDefinedSQLFunctionFactory::instance().tryGet(name))
+        {
+            /// Driver-created executable functions are also persisted in the SQL-object storage,
+            /// but their determinism is described by the generated executable UDF configuration checked below.
+            if (!udf_sql->as<ASTCreateFunctionWithDriverQuery>())
             {
+                /// ClickHouse currently doesn't know if SQL-based UDFs are deterministic or not. We must assume they are non-deterministic.
                 data.has_non_deterministic_functions = true;
                 return;
             }
-            if (const auto func = FunctionFactory::instance().tryGet(function->name, data.context))
-            {
-                if (!func->isDeterministic())
-                    data.has_non_deterministic_functions = true;
-                return;
-            }
-            if (const auto udf_sql = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
-            {
-                /// Driver-created executable functions are also persisted in the SQL-object storage,
-                /// but their determinism is described by the generated executable UDF configuration checked below.
-                if (!udf_sql->as<ASTCreateFunctionWithDriverQuery>())
-                {
-                    /// ClickHouse currently doesn't know if SQL-based UDFs are deterministic or not. We must assume they are non-deterministic.
-                    data.has_non_deterministic_functions = true;
-                    return;
-                }
-            }
-            if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(function->name, data.context))
-            {
-                if (!udf_executable->isDeterministic())
-                    data.has_non_deterministic_functions = true;
-                return;
-            }
+        }
+        if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(name, data.context))
+        {
+            if (!udf_executable->isDeterministic())
+                data.has_non_deterministic_functions = true;
+            return;
         }
     }
 };
@@ -217,49 +232,18 @@ using HasSystemTablesVisitor = InDepthNodeVisitor<HasSystemTablesMatcher, true>;
 }
 
 /// Returns the context a (sub)query runs with after its query-level `SETTINGS` clause has been applied
-/// to `context`, as far as `obfuscate_seed` is concerned. Besides `obfuscate_seed` itself, the seed can
-/// be changed by `profile`, which applies all settings of a settings profile, so replay both - in the
-/// same way as `applyQueryLevelSettings` in `QueryTreeBuilder` does when it builds the context of the
-/// nested query: changes one at a time, each clamped to the settings constraints, then the resets.
-/// Returns `context` itself when the clause can not change the seed, to avoid copying the context.
-static ContextPtr applyObfuscateSeedChanges(const ASTPtr & settings_ast, const ContextPtr & context)
+/// to `context`, in the same way as `applyQueryLevelSettings` in `QueryTreeBuilder` does when it builds
+/// the context of the nested query. The whole clause is replayed, not only `obfuscate_seed`: other
+/// settings decide whether the seed assignment is allowed at all - e.g. `readonly = 1` before it makes
+/// the constraints drop it - and `profile` can change the seed too.
+static ContextPtr applyQueryLevelSettings(const ASTPtr & settings_ast, const ContextPtr & context)
 {
     const auto * set_query = settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr;
-    if (!set_query)
-        return context;
-
-    auto affects_seed = [](const String & name) { return name == "obfuscate_seed" || name == "profile"; };
-
-    SettingsChanges changes;
-    for (const auto & change : set_query->changes)
-        if (affects_seed(change.name))
-            changes.push_back(change);
-
-    /// `SETTINGS name = DEFAULT` is stored separately.
-    std::vector<String> resets;
-    for (const auto & name : set_query->default_settings)
-        if (affects_seed(name))
-            resets.push_back(name);
-
-    if (changes.empty() && resets.empty())
+    if (!set_query || (set_query->changes.empty() && set_query->default_settings.empty()))
         return context;
 
     auto updated_context = Context::createCopy(context);
-    for (const auto & change : changes)
-    {
-        SettingsChanges single_change{change};
-        updated_context->clampToSettingsConstraints(single_change, SettingSource::QUERY);
-        updated_context->applySettingsChanges(single_change);
-    }
-
-    if (!resets.empty())
-    {
-        SettingsChanges clamped_resets;
-        updated_context->clampSettingsConstraintsForSettingsReset(resets, clamped_resets, SettingSource::QUERY);
-        updated_context->resetSettingsToDefaultValue(resets);
-        updated_context->applySettingsChanges(clamped_resets);
-    }
-
+    updated_context->applyNestedQuerySettingsClamped(set_query->changes, set_query->default_settings);
     return updated_context;
 }
 
@@ -280,17 +264,17 @@ static bool hasNonDeterministicObfuscate(const ASTPtr & node, ContextPtr context
     ///  - `ASTSelectQuery::settings()` - a plain `SELECT`;
     ///  - the *last* arm of a `UNION` - in every nested position the parser leaves a trailing
     ///    union-level clause there instead of filling `settings_ast`. After
-    ///    `SelectIntersectExceptQueryVisitor` has normalized the arms, the same carrier is the last
-    ///    operand of an `ASTSelectIntersectExceptQuery`.
+    ///    `SelectIntersectExceptQueryVisitor` has normalized the arms, the same carrier can be nested
+    ///    into `ASTSelectIntersectExceptQuery` nodes (see `ASTSelectIntersectExceptQuery::getTrailingSettings`),
+    ///    and it governs every node on the way to it.
     if (const auto * query_with_output = node->as<ASTQueryWithOutput>())
-        context = applyObfuscateSeedChanges(query_with_output->settings_ast, context);
+        context = applyQueryLevelSettings(query_with_output->settings_ast, context);
 
     if (const auto * select_with_union = node->as<ASTSelectWithUnionQuery>())
     {
         const auto & arms = select_with_union->list_of_selects->children;
         if (!arms.empty())
-            if (const auto * last_arm = arms.back()->as<ASTSelectQuery>())
-                context = applyObfuscateSeedChanges(last_arm->settings(), context);
+            context = applyQueryLevelSettings(ASTSelectIntersectExceptQuery::getTrailingSettings(arms.back()), context);
     }
 
     /// Check the intersect/except node before the plain-select check: it inherits `ASTSelectQuery`,
@@ -299,12 +283,11 @@ static bool hasNonDeterministicObfuscate(const ASTPtr & node, ContextPtr context
     {
         const auto & operands = intersect_except->children;
         if (!operands.empty())
-            if (const auto * last_operand = operands.back()->as<ASTSelectQuery>())
-                context = applyObfuscateSeedChanges(last_operand->settings(), context);
+            context = applyQueryLevelSettings(ASTSelectIntersectExceptQuery::getTrailingSettings(operands.back()), context);
     }
 
     if (const auto * select = node->as<ASTSelectQuery>())
-        context = applyObfuscateSeedChanges(select->settings(), context);
+        context = applyQueryLevelSettings(select->settings(), context);
 
     if (const auto * function = node->as<ASTFunction>())
         if (function->name == "obfuscate" && context->getSettingsRef()[Setting::obfuscate_seed].value.empty())
@@ -740,6 +723,14 @@ bool QueryResultCache::IsStale::operator()(const Key & key) const
     return (key.expires_at < std::chrono::system_clock::now());
 };
 
+bool QueryResultCache::IsAccessible::operator()(const Key & key, const Key & entry_key) const
+{
+    if (entry_key.is_shared)
+        return true;
+
+    return entry_key.user_id == key.user_id && entry_key.current_user_roles == key.current_user_roles;
+}
+
 QueryResultCacheWriter::QueryResultCacheWriter(
     Cache & cache_,
     const QueryResultCache::Key & key_,
@@ -780,6 +771,13 @@ QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & ot
     , key(other.key)
     , max_entry_size_in_bytes(other.max_entry_size_in_bytes)
     , max_entry_size_in_rows(other.max_entry_size_in_rows)
+    /// The copy keeps the original's notion of when the query started, so `min_query_runtime` is still
+    /// measured from the construction of the first writer. A copy is made when the plan holding the writer
+    /// is cloned - e.g. by `FutureSetFromSubquery::buildOrderedSetInplace`, where the copy is the only
+    /// writer that is ever finalized - and restarting the timer there would make cache eligibility depend
+    /// on the plan shape: a subquery would silently stop populating the cache just because its plan became
+    /// clonable.
+    , query_start_time(other.query_start_time)
     , min_query_runtime(other.min_query_runtime)
     , squash_partial_results(other.squash_partial_results)
     , max_block_size(other.max_block_size)
@@ -787,6 +785,12 @@ QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & ot
     , on_disk_cache(other.on_disk_cache)
     , skip_memory_insert(other.skip_memory_insert)
     , skip_disk_insert(other.skip_disk_insert)
+    /// The copy also inherits the original's early-skip decision. `skip_insert` is set in the
+    /// constructor when the cache already holds a non-stale entry for the key, which happens whenever
+    /// the read probe is not performed (`enable_reads_from_query_cache = 0`) or another query filled the
+    /// key in the meantime. Resetting it to `false` in the copy would make the cloned plan - the only one
+    /// that is ever finalized on the successful in-place build path - buffer the whole result just to
+    /// discard it in `finalizeWrite`.
     , skip_insert(other.skip_insert.load())
 {
 }
@@ -1015,8 +1019,10 @@ void QueryResultCacheReader::buildSourceFromChunks(SharedHeader header, Chunks &
         total_rows += chunk.getNumRows();
         total_bytes += chunk.bytes();
     }
-    ProfileEvents::increment(ProfileEvents::QueryCacheReadRows, total_rows);
-    ProfileEvents::increment(ProfileEvents::QueryCacheReadBytes, total_bytes);
+    /// Recorded by `hasCacheEntryForKey`, not here: a query whose quota over profile events is exhausted probes the cache, but is
+    /// rejected before it reads the result, so it must not be charged with these events.
+    read_rows = total_rows;
+    read_bytes = total_bytes;
 
     source_from_chunks = std::make_unique<SourceFromChunks>(header, std::move(chunks));
 
@@ -1046,13 +1052,17 @@ QueryResultCacheReader::QueryResultCacheReader(
     QueryResultCache::Entry && entry,
     ResultColumnOrigins && result_column_origins_,
     std::chrono::time_point<std::chrono::system_clock> created_at_,
-    std::chrono::time_point<std::chrono::system_clock> expires_at_)
+    std::chrono::time_point<std::chrono::system_clock> expires_at_,
+    bool ignore_quota_,
+    size_t on_disk_read_bytes_)
     : source(source_)
+    , on_disk_read_bytes(on_disk_read_bytes_)
 {
     buildSourceFromChunks(header, std::move(entry.chunks), entry.totals, entry.extremes);
 
     created_at = created_at_;
     expires_at = expires_at_;
+    ignore_quota = ignore_quota_;
     result_column_origins = std::move(result_column_origins_);
 }
 
@@ -1069,9 +1079,7 @@ QueryResultCacheReader::QueryResultCacheReader(Cache & cache_, const Cache::Key 
     const auto & entry_key = entry->key;
     const auto & entry_mapped = entry->mapped;
 
-    const bool is_same_user_id = ((!entry_key.user_id.has_value() && !key.user_id.has_value()) || (entry_key.user_id.has_value() && key.user_id.has_value() && *entry_key.user_id == *key.user_id));
-    const bool is_same_current_user_roles = (entry_key.current_user_roles == key.current_user_roles);
-    if (!entry_key.is_shared && (!is_same_user_id || !is_same_current_user_roles))
+    if (!QueryResultCache::IsAccessible()(key, entry_key))
     {
         LOG_TRACE(logger, "Inaccessible query result found for query {}", doubleQuoteString(key.query_string));
         return;
@@ -1119,6 +1127,7 @@ QueryResultCacheReader::QueryResultCacheReader(Cache & cache_, const Cache::Key 
 
     created_at = entry_key.created_at;
     expires_at = entry_key.expires_at;
+    ignore_quota = entry_key.ignore_quota;
     result_column_origins = entry_key.result_column_origins;
 
     LOG_TRACE(logger, "Query result found for query {}", doubleQuoteString(key.query_string));
@@ -1136,6 +1145,14 @@ bool QueryResultCacheReader::hasCacheEntryForKey(bool update_profile_events) con
         if (source == Source::OnDisk)
             ProfileEvents::increment(has_entry ? ProfileEvents::QueryCacheOnDiskHits : ProfileEvents::QueryCacheOnDiskMisses);
 
+        if (has_entry)
+        {
+            ProfileEvents::increment(ProfileEvents::QueryCacheReadRows, read_rows);
+            ProfileEvents::increment(ProfileEvents::QueryCacheReadBytes, read_bytes);
+            if (on_disk_read_bytes)
+                ProfileEvents::increment(ProfileEvents::QueryCacheOnDiskReadBytes, on_disk_read_bytes);
+        }
+
         /// The age of the entry is a property of the hit and not of the backend that served it, so it is recorded for both.
         if (has_entry)
         {
@@ -1152,6 +1169,13 @@ void QueryResultCacheReader::recordProbeResult(bool has_entry)
     ProfileEvents::increment(has_entry ? ProfileEvents::QueryCacheHits : ProfileEvents::QueryCacheMisses);
 }
 
+void QueryResultCacheReader::recordMiss(bool probed_on_disk)
+{
+    if (probed_on_disk)
+        ProfileEvents::increment(ProfileEvents::QueryCacheOnDiskMisses);
+    recordProbeResult(false);
+}
+
 
 std::chrono::time_point<std::chrono::system_clock> QueryResultCacheReader::entryCreatedAt()
 {
@@ -1163,6 +1187,12 @@ std::chrono::time_point<std::chrono::system_clock> QueryResultCacheReader::entry
 {
     chassert(hasCacheEntryForKey(false));
     return expires_at;
+}
+
+bool QueryResultCacheReader::entryIgnoresQuota() const
+{
+    chassert(hasCacheEntryForKey(false));
+    return ignore_quota;
 }
 
 const ResultColumnOrigins & QueryResultCacheReader::entryResultColumnOrigins() const
@@ -1187,7 +1217,7 @@ std::unique_ptr<SourceFromChunks> QueryResultCacheReader::getSourceExtremes()
 }
 
 QueryResultCache::QueryResultCache(size_t max_size_in_bytes, size_t max_entries, size_t max_entry_size_in_bytes_, size_t max_entry_size_in_rows_)
-    : cache(std::make_unique<TTLCachePolicy<Key, Entry, KeyHasher, EntryWeight, IsStale>>(
+    : cache(std::make_unique<TTLCachePolicy<Key, Entry, KeyHasher, EntryWeight, IsStale, IsAccessible>>(
             CurrentMetrics::QueryCacheBytes, CurrentMetrics::QueryCacheEntries, std::make_unique<PerUserTTLCachePolicyUserQuota>()))
 {
     updateConfiguration(max_size_in_bytes, max_entries, max_entry_size_in_bytes_, max_entry_size_in_rows_);
@@ -1276,6 +1306,17 @@ bool QueryResultCache::entrySizeLimitsAllowEntries() const
 size_t QueryResultCache::maxSizeInBytes() const
 {
     return cache.maxSizeInBytes();
+}
+
+size_t QueryResultCache::maxCount() const
+{
+    return cache.maxCount();
+}
+
+size_t QueryResultCache::maxEntrySizeInBytes() const
+{
+    std::lock_guard lock(mutex);
+    return max_entry_size_in_bytes;
 }
 
 size_t QueryResultCache::sizeInBytes() const

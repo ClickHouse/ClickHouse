@@ -4,6 +4,8 @@
 #include <Columns/ColumnIndex.h>
 
 #include <memory>
+#include <optional>
+#include <span>
 
 class Collator;
 
@@ -31,12 +33,23 @@ public:
 
     static Ptr create(const ColumnPtr & nested_column_, const ColumnPtr & indexes_)
     {
-        return Base::create(nested_column_->assumeMutable(), indexes_->assumeMutable());
+        /// The underlying columns may be shared with the caller (the nested
+        /// column is in particular intentionally shared with the source block
+        /// during lazy join replication). `assumeMutable` here would
+        /// `chassert(use_count() == 1)` and abort. Bypass via `const_cast` +
+        /// `getPtr` — equivalent to the old `assumeMutable` fast path. The
+        /// result is returned as `Ptr` (immutable), and any mutation must go
+        /// through `IColumn::mutate`, which deep-clones shared sub-columns at
+        /// the proper time.
+        return Base::create(
+            const_cast<IColumn *>(nested_column_.get())->getPtr(),
+            const_cast<IColumn *>(indexes_.get())->getPtr());
     }
 
     static Ptr create(const ColumnPtr & nested_column_)
     {
-        return Base::create(nested_column_->assumeMutable());
+        /// Same rationale as the two-argument overload above.
+        return Base::create(const_cast<IColumn *>(nested_column_.get())->getPtr());
     }
 
     static MutablePtr create(MutableColumnPtr && nested_column_, MutableColumnPtr && indexes_)
@@ -56,7 +69,9 @@ public:
 
     static Ptr create(const ColumnPtr & nested_column_, ColumnIndex && indexes_)
     {
-        return Base::create(nested_column_->assumeMutable(), std::move(indexes_));
+        /// The nested column may be shared with the caller; same rationale as the
+        /// `create(const ColumnPtr &, const ColumnPtr &)` overload above.
+        return Base::create(const_cast<IColumn *>(nested_column_.get())->getPtr(), std::move(indexes_));
     }
 
     bool isReplicated() const override { return true; }
@@ -108,10 +123,10 @@ public:
     void insertManyDefaults(size_t length) override;
 
     void popBack(size_t n) override;
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
-    void filter(const Filter & filt) override;
-    void expand(const Filter & mask, bool inverted) override;
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    void filter(FilterView filt) override;
+    void expand(FilterView mask, bool inverted) override;
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
 
     ColumnPtr index(const IColumn & res_indexes, size_t limit) const override;
 
@@ -157,7 +172,7 @@ public:
     size_t byteSizeAt(size_t n) const override;
     size_t allocatedBytes() const override;
     void protect() override;
-    ColumnPtr replicate(const Offsets & offsets) const override;
+    ColumnPtr replicate(OffsetsView offsets) const override;
     void updateHashWithValue(size_t n, SipHash & hash) const override;
     void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
     void updateHashFast(SipHash & hash) const override;
@@ -200,6 +215,18 @@ public:
     const ColumnPtr & getNestedColumn() const { return nested_column; }
     WrappedPtr & getNestedColumn() { return nested_column; }
 
+    /// The values of the nested column that the rows `[start, start + length)` refer to: each row of the nested column once,
+    /// in the order of the first row that refers to it. A consumer that does not care how many times a value occurs
+    /// (`uniq`, `min`, a set) takes them instead of the rows.
+    [[nodiscard]] ColumnPtr getUsedValues(size_t start, size_t length) const;
+
+    /// Whether it is worth asking for the used values of the rows `[start, start + length)` instead of the rows:
+    /// an estimate, see `ColumnIndex::hasManyRepeatedRows`.
+    [[nodiscard]] bool hasManyRepeatedRows(size_t start, size_t length) const
+    {
+        return indexes.hasManyRepeatedRows(start, start + length, nested_column->size());
+    }
+
     /// Frees the insertion cache once no more inserts from other ColumnReplicated are expected.
     void dropInsertionCache();
 
@@ -229,7 +256,7 @@ private:
     static std::atomic<UInt64> global_id_counter;
 };
 
-ColumnPtr convertOffsetsToIndexes(const IColumn::Offsets & offsets);
+ColumnPtr convertOffsetsToIndexes(IColumn::OffsetsView offsets);
 
 /// For some columns like Const/LowCardinality/Int* lazy replication is useless and can lead to worse performance.
 bool isLazyReplicationUseful(const ColumnPtr & column);
@@ -255,4 +282,29 @@ void compactReplicatedColumns(Columns & columns);
 /// For a column a merge has finished filling: drops the insertion cache and, when the indexes are
 /// 0, 1, ..., size - 1 (nothing was deduplicated), replaces it with its nested column at no copy cost.
 void finishMergedReplicatedColumn(MutableColumnPtr & column);
+
+/// The rows of a block, grouped by the rows of the nested columns that its replicated key columns refer to.
+/// The rows of a group have equal keys, and a consumer of the keys finds it out without looking at the values.
+/// The rows of different groups may have equal keys as well: a nested column may hold a value more than once.
+struct ReplicatedRowsGroups
+{
+    /// The group of every row. The groups are numbered in the order of their first rows.
+    PaddedPODArray<UInt32> group_of_row;
+    size_t num_groups = 0;
+    /// The row of the nested columns that the rows of every group refer to.
+    ColumnPtr rows_of_groups;
+    /// The rows of the groups are all the rows of the nested columns in their own order.
+    bool rows_of_groups_are_identity = false;
+};
+
+/// Groups the rows by the columns at `key_positions`, if every one of them is either constant or replicated,
+/// there is a replicated one, all the replicated ones have common indexes, and many of the rows are estimated to repeat
+/// (see `ColumnIndex::hasManyRepeatedRows`): otherwise the grouping would cost more than it saves.
+std::optional<ReplicatedRowsGroups> groupRowsOfReplicatedColumns(const Columns & columns, size_t num_rows, std::span<const size_t> key_positions);
+
+/// The value of a key column (constant or replicated, see `groupRowsOfReplicatedColumns`) for every group: one row per group.
+ColumnPtr getKeyOfGroups(const ColumnPtr & key, const ReplicatedRowsGroups & groups);
+
+/// Leaves the first `max_rows_in_group` rows of every group, in all the columns. Returns the number of the rows left.
+size_t filterRowsOfGroups(Columns & columns, const ReplicatedRowsGroups & groups, UInt64 max_rows_in_group);
 }
