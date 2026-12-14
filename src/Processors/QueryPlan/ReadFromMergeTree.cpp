@@ -977,10 +977,6 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
 void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const
 {
     const auto & settings = context->getSettingsRef();
-    if (settings[Setting::use_skip_indexes_on_data_read_per_task] > 1)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Value {} of setting `use_skip_indexes_on_data_read_per_task` is not supported yet, only 0 and 1 are",
-            settings[Setting::use_skip_indexes_on_data_read_per_task].value);
     /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
     /// part. A read with `FINAL` reads some parts by the pool, but merges others in order.
     if (!index_build_context || !settings[Setting::use_skip_indexes_on_data_read_per_task]
@@ -990,6 +986,12 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
     const size_t max_granularity = index_build_context->index_reader_pool->getMaxGranularityOfPlainSkipIndexes();
     if (!max_granularity)
         return;
+
+    /// Checked here, so that only a read that would evaluate the indexes per task fails.
+    if (settings[Setting::use_skip_indexes_on_data_read_per_task] > 1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Value {} of setting `use_skip_indexes_on_data_read_per_task` is not supported yet, only 0 and 1 are",
+            settings[Setting::use_skip_indexes_on_data_read_per_task].value);
 
     index_build_context->evaluate_skip_indexes_per_task = true;
     /// A granule of an index of `GRANULARITY 1` is one mark, read by one task whatever its size. A coarser granule spans

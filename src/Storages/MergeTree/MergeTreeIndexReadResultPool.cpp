@@ -146,7 +146,12 @@ size_t MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes() const
         return 0;
     size_t max_granularity = 0;
     for (const auto & index : skip_indexes.useful_indices)
-        max_granularity = std::max<size_t>(max_granularity, index.index->index.granularity);
+    {
+        /// The granule of a text index spans the whole part, but evaluating it reads only the searched tokens and their
+        /// short postings, which the text index caches keep, so a task evaluating it does not read the whole granule.
+        const size_t granularity = index.index->isTextIndex() ? 1 : index.index->index.granularity;
+        max_granularity = std::max(max_granularity, granularity);
+    }
     return max_granularity;
 }
 

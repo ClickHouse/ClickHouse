@@ -7,12 +7,14 @@ SET max_rows_to_read = 0;
 
 DROP TABLE IF EXISTS t_skip_per_task;
 DROP TABLE IF EXISTS t_skip_per_task_coarse;
+DROP TABLE IF EXISTS t_skip_per_task_text;
 
 CREATE TABLE t_skip_per_task
 (
     id UInt64,
     msg String,
-    INDEX msg_idx msg TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1
+    INDEX msg_idx msg TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1,
+    INDEX mod_idx id % 1000 TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 ORDER BY id
@@ -37,12 +39,28 @@ ORDER BY id
 SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
 INSERT INTO t_skip_per_task_coarse SELECT * FROM t_skip_per_task;
 
+-- The granule of a text index spans the whole part, but a task evaluates it as an index of `GRANULARITY 1`.
+CREATE TABLE t_skip_per_task_text
+(
+    id UInt64,
+    msg String,
+    INDEX msg_idx msg TYPE text(tokenizer = splitByNonAlpha)
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+INSERT INTO t_skip_per_task_text SELECT * FROM t_skip_per_task;
+
 SET enable_parallel_replicas = 0, optimize_read_in_order = 1;
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle');
 SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle');
 -- The limit is above the number of rows found, so the read in order reads every mark.
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100);
+SELECT arrayStringConcat(groupArray(toString(id)), ',')
+FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id DESC LIMIT 100);
+SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle') OR id % 1000 BETWEEN 500 AND 509;
+SELECT count(), sum(id) FROM t_skip_per_task_text WHERE hasToken(msg, 'needle');
 
 -- Automatic parallel replicas would run the query in other ways as well, and count their marks too.
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 3,
@@ -62,13 +80,25 @@ SETTINGS use_indexes_refiner_in_read_pools = 0, parallel_replicas_mark_segment_s
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100)
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_order';
+-- In reverse order the tasks of a part go from its end to its start.
+SELECT arrayStringConcat(groupArray(toString(id)), ',')
+FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id DESC LIMIT 100)
+SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_reverse_order';
+-- An `OR` over two indexes keeps a partial result per mark of the task.
+SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle') OR id % 1000 BETWEEN 500 AND 509
+SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_or';
+SELECT count(), sum(id) FROM t_skip_per_task_text WHERE hasToken(msg, 'needle')
+SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_text';
 
 SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
 
 -- Per task, every mark is evaluated once, by the task that reads it; per part, no task evaluates any. The replicas log
 -- their own queries.
-WITH (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active) AS marks
+WITH
+    (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active) AS marks_plain,
+    (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task_text' AND active) AS marks_text,
+    if(i.log_comment = '06138_text', marks_text, marks_plain) AS marks
 SELECT
     i.log_comment,
     i.log_comment = '06138_parts' OR sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks,
@@ -79,7 +109,7 @@ INNER JOIN
     SELECT query_id, log_comment
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-        AND log_comment IN ('06138_tasks', '06138_parts', '06138_in_order')
+        AND log_comment IN ('06138_tasks', '06138_parts', '06138_in_order', '06138_in_reverse_order', '06138_or', '06138_text')
 ) AS i ON q.initial_query_id = i.query_id
 WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
 GROUP BY i.log_comment
@@ -87,3 +117,4 @@ ORDER BY i.log_comment;
 
 DROP TABLE t_skip_per_task;
 DROP TABLE t_skip_per_task_coarse;
+DROP TABLE t_skip_per_task_text;
