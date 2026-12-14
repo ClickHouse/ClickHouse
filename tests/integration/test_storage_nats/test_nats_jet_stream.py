@@ -227,6 +227,7 @@ def test_nats_select_empty(nats_cluster):
         """
     )
 
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
     assert int(instance.query("SELECT count() FROM test.nats")) == 0
 
 

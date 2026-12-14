@@ -114,6 +114,10 @@ public:
 
     virtual bool canBeUsedToCreateTable() const { return true; }
 
+    /// Like `canBeUsedToCreateTable`, for a table function that may be used to create a table only under some settings of
+    /// the query. Throws if it may not. Called with the arguments parsed, see `setReplayedDefinition`.
+    virtual void checkCanBeUsedToCreateTable(const ContextPtr & /* context */) const {}
+
     /// Whether the storage this table function returns is chosen by the current user's grants
     /// (e.g. `viewIfPermitted`). Such a function cannot appear anywhere in a persisted table
     /// definition, not even nested in an argument of another table function such as `remote`:
@@ -162,6 +166,9 @@ public:
 
     /// Check that the user has the required source access (e.g. READ ON MYSQL, WRITE ON S3).
     void checkSourceAccess(ContextPtr context, bool is_insert_query) const;
+
+    /// Whether `checkSourceAccess` passes, without throwing.
+    bool isSourceAccessGranted(ContextPtr context, bool is_insert_query) const;
 
     /// Check the access needed to read the metadata of the objects this function derives from, as
     /// opposed to its source kind, which `checkSourceAccess` covers. Called from both base-class
@@ -254,6 +261,9 @@ struct TableFunctionProperties
       * In those cases, the table function should not be allowed in readonly mode.
       */
     bool allow_readonly = false;
+    /// The position among the arguments of the name of a named collection, if the function takes one as an identifier.
+    /// The hosts of a replay may use the collection named this way, see `getNamedCollectionsOfQuery`.
+    std::optional<size_t> named_collection_argument = std::nullopt;
 };
 
 
