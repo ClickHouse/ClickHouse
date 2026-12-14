@@ -6,6 +6,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Interpreters/StorageID.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -114,6 +115,8 @@ public:
     [[nodiscard]] virtual std::string getTypeName() const = 0;
     /// Engine name: S3, HDFS, Azure.
     [[nodiscard]] virtual std::string getEngineName() const = 0;
+    /// The spec of the engine, for the checks of named collection overrides.
+    [[nodiscard]] virtual SecretArgumentsSpec getSecretArgumentsSpec() const = 0;
     /// Sometimes object storages have something similar to chroot or namespace, for example
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     [[nodiscard]] virtual std::string getNamespaceType() const { return "namespace"; }
@@ -178,6 +181,7 @@ public:
 
     [[nodiscard]] virtual bool isDataLakeConfiguration() const { return false; }
     [[nodiscard]] virtual bool isIcebergConfiguration() const { return false; }
+    [[nodiscard]] virtual bool isDeltaLakeConfiguration() const { return false; }
 
     /// Data file formats a data lake engine can actually read back. A data lake stores its data
     /// files in one of a few columnar/row formats named by the table format's own specification;
@@ -187,6 +191,13 @@ public:
     [[nodiscard]] virtual Strings getSupportedDataLakeFormats() const { return {}; }
 
     [[nodiscard]] virtual bool supportsFullyQualifiedPaths() const { return false; }
+
+    /// Set by an Iceberg or Delta Lake table function that only a filtered source grant allows, before the metadata is built.
+    /// It checks the grant for a path in the storage, or for a URI in another bucket.
+    using SourceAccessCheck = std::function<void(const String & path, bool is_uri)>;
+    void setSourceAccessCheck(SourceAccessCheck check) { source_access_check = std::move(check); }
+    [[nodiscard]] const SourceAccessCheck & getSourceAccessCheck() const { return source_access_check; }
+    [[nodiscard]] bool isSourceAccessFiltered() const { return static_cast<bool>(source_access_check); }
 
     [[nodiscard]] virtual bool supportsTotalRows(ContextPtr, ObjectStorageType) const { return false; }
     virtual std::optional<size_t> totalRows(ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) { return {}; }
@@ -480,8 +491,8 @@ public:
     /// exempts no other check.
     bool arguments_from_stored_definition = false;
 
-    /// Set by `initialize` when the arguments come from a named collection.
-    bool initialized_from_named_collection = false;
+    /// Set by `initialize` to the named collection the arguments come from.
+    String named_collection_name;
 
     /// False when the storage is instantiated from anything other than a user-issued `CREATE`
     /// (ATTACH, server startup, RESTORE, replicated-DDL replay). `initPartitionStrategy` must not
@@ -533,6 +544,8 @@ private:
     // Path used for reading, by default it is the same as `getRawPath`
     // When using `partition_strategy=hive`, a recursive reading pattern will be appended `'table_root/**.parquet'
     Path read_path;
+
+    SourceAccessCheck source_access_check;
 };
 
 using StorageObjectStorageConfigurationPtr = std::shared_ptr<StorageObjectStorageConfiguration>;
