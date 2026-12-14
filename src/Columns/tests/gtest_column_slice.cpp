@@ -418,17 +418,17 @@ TEST(ColumnSlice, RefersToTheMemoryOfTheSource)
         const auto & slice_string = assert_cast<const ColumnString &>(slice_nullable.getNestedColumn());
         EXPECT_EQ(slice_string.getChars().data(), source_string.getChars().data());
         EXPECT_EQ(slice_string.getOffsets().data(), source_string.getOffsets().data());
-        EXPECT_EQ(slice_nullable.getNullMapData().data(), source_nullable.getNullMapData().data());
+        EXPECT_EQ(slice_nullable.tryGetNullMapColumn()->getData().data(), source_nullable.tryGetNullMapColumn()->getData().data());
         EXPECT_EQ(source->use_count(), 4);
         EXPECT_EQ(source_nullable.getNestedColumnPtr()->use_count(), 1);
-        EXPECT_EQ(source_nullable.getNullMapColumnPtr()->use_count(), 1);
+        EXPECT_EQ(source_nullable.tryGetNullMapColumn()->use_count(), 1);
 
         /// The offsets of a range that does not start from the first row are a copy.
         auto middle = source->slice(10, 20);
         const auto & middle_nullable = assert_cast<const ColumnNullable &>(*middle);
         const auto & middle_string = assert_cast<const ColumnString &>(middle_nullable.getNestedColumn());
         EXPECT_EQ(middle_string.getChars().data(), source_string.getChars().data() + source_string.getOffsets()[9]);
-        EXPECT_EQ(middle_nullable.getNullMapData().data(), source_nullable.getNullMapData().data() + 10);
+        EXPECT_EQ(middle_nullable.tryGetNullMapColumn()->getData().data(), source_nullable.tryGetNullMapColumn()->getData().data() + 10);
         EXPECT_EQ(source->use_count(), 6);
 
         /// A slice is not filtered in place, also when it is a column of several parts.

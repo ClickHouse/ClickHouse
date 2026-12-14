@@ -13,6 +13,7 @@
 
 #include <numeric>
 #include <pdqsort.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -177,7 +178,7 @@ private:
     static PODArrayWithStackMemory<size_t, 1024> sortIndexes(PaddedSpan<const T> array, size_t offset, size_t array_size)
     {
         PODArrayWithStackMemory<size_t, 1024> idx(array_size);
-        std::iota(idx.begin(), idx.end(), 0);
+        iota(idx.data(), idx.size(), size_t{0});
         pdqsort(idx.begin(), idx.end(), [&array, offset](size_t i1, size_t i2) { return array[i1 + offset] < array[i2 + offset]; });
         return idx;
     }
@@ -225,8 +226,8 @@ public:
                 getName(),
                 arguments[1]->getName());
 
-        return std::make_shared<DataTypeTuple>(
-            DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()});
+        return make_intrusive<DataTypeTuple>(
+            DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()});
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
