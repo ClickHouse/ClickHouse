@@ -126,8 +126,11 @@ SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ()) ORDER BY ALL
 SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 
--- Without aggregate functions a constant-key set stays keyed and produces no row, so only
--- the grand total remains, same as GROUPING SETS.
+-- Without aggregate functions the planner keeps constant keys for GROUPING SETS as well
+-- (see `AggregateFunctionOfGroupByKeysPass`), so the empty-set row of the GROUPING SETS query
+-- is reported, while the modifier produces no rows over an empty input: its only non-keyless
+-- sets are made of constants, which the constant-keys suppression suppresses together with the
+-- grand total (see `addCubeOrRollupStepIfNeeded`).
 SELECT grouping('k') FROM numbers(0) GROUP BY ROLLUP('k');
 SELECT grouping('k') FROM numbers(0) GROUP BY CUBE('k');
 SELECT grouping('k') FROM numbers(0) GROUP BY GROUPING SETS (('k'), ());

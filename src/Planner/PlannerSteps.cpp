@@ -1237,6 +1237,23 @@ void addCubeOrRollupStepIfNeeded(QueryPlan & query_plan,
         settings,
         true /*aggregate_descriptions_remove_arguments*/);
 
+    /// With every GROUP BY key a constant, the equivalent GROUPING SETS query drops the keys
+    /// (see `AggregateFunctionOfGroupByKeysPass`) and, with the suppression on, produces no rows
+    /// over an empty input: the modifier keeps its constant keys, so gate its empty-input
+    /// synthesis (`RollupTransform`/`CubeTransform`, which check this flag) the same way, keeping
+    /// `GROUP BY 'k' WITH ROLLUP` consistent with `GROUP BY GROUPING SETS (('k'), ())`.
+    bool all_keys_constant = !query_node.getGroupBy().getNodes().empty();
+    for (const auto & group_by_key_node : query_node.getGroupBy().getNodes())
+    {
+        if (!group_by_key_node->as<ConstantNode>())
+        {
+            all_keys_constant = false;
+            break;
+        }
+    }
+    if (all_keys_constant && settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set])
+        aggregator_params.empty_result_for_aggregation_by_empty_set = true;
+
     if (query_node.isGroupByWithRollup())
     {
         auto rollup_step = std::make_unique<RollupStep>(
