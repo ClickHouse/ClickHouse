@@ -8,6 +8,7 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/FailPoint.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
@@ -783,7 +784,7 @@ void StorageStripeLog::restoreDataImpl(
             {
                 if (block.columns.empty())
                     throw Exception(ErrorCodes::INCORRECT_INDEX, "File {} in backup has a block without columns", index_path_in_backup);
-                NameSet names;
+                UnorderedSetWithMemoryTracking<std::string_view> names;
                 for (auto & column : block.columns)
                 {
                     if (!names.insert(column.name).second)
