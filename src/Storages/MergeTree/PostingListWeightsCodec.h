@@ -11,7 +11,7 @@
 namespace DB
 {
 
-/// Per-block codec of the per-row weights of a token, stored after the block of the row ids of the same rows
+/// Per-block codec of the per-row weights of a token, stored after the row ids of the posting list segment
 /// in the posting lists of a text index with scoring. The weights are positive integers, e.g. term frequencies.
 /// The scoring kind of the index determines the codec (see `createWeightsCodec`).
 class IPostingListWeightsCodec

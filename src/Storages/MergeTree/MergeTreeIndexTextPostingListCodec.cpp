@@ -264,6 +264,7 @@ void SegmentedPostingListCodec::append(std::span<const UInt32> row_ids, std::spa
             auto & descriptor = segment_descriptors.emplace_back();
             descriptor.row_id_begin = row_ids[pos];
             descriptor.compressed_data_offset = compressed_data.size();
+            descriptor.compressed_weights_offset = compressed_weights.size();
             segment_block_metas.emplace_back();
             prev_row_id = row_ids[pos];
         }
@@ -312,10 +313,8 @@ SegmentedPostingListCodec::SegmentData SegmentedPostingListCodec::readSegmentDat
             header.cardinality, max_cardinality);
     }
 
-    /// With weights every block is followed by a block of the weights.
     const UInt64 max_blocks = (header.cardinality + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    const UInt64 max_block_bytes = block_codec->maxBlockBytes() + (has_weights ? weights_codec->maxBlockBytes() : 0);
-    const UInt64 max_payload_bytes = max_blocks * max_block_bytes;
+    const UInt64 max_payload_bytes = max_blocks * block_codec->maxBlockBytes();
 
     if (header.payload_bytes > max_payload_bytes)
     {
@@ -329,10 +328,46 @@ SegmentedPostingListCodec::SegmentData SegmentedPostingListCodec::readSegmentDat
     return segment_data;
 }
 
+std::span<const std::byte> SegmentedPostingListCodec::readWeightsData(ReadBuffer & in, const Header & header, PaddedPODArray<char> & buffer)
+{
+    chassert(weights_codec);
+    const UInt64 num_blocks = (header.cardinality + BLOCK_SIZE - 1) / BLOCK_SIZE;
+
+    /// The Index Section: the number of blocks, then the last row id and the offset of each block.
+    UInt64 index_num_blocks = 0;
+    readVarUInt(index_num_blocks, in);
+
+    if (index_num_blocks != num_blocks)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: Index Section has {} blocks while {} row ids take {} blocks",
+            index_num_blocks, header.cardinality, num_blocks);
+    }
+
+    for (UInt64 i = 0; i < 2 * num_blocks; ++i)
+    {
+        UInt64 value = 0;
+        readVarUInt(value, in);
+    }
+
+    /// The weights start with the arrays of the per-block `min_dl_byte` and `max_weight_minus_one`.
+    const UInt64 arrays_bytes = 2 * num_blocks;
+    const UInt64 max_weights_bytes = arrays_bytes + num_blocks * weights_codec->maxBlockBytes();
+
+    if (header.weights_bytes < arrays_bytes || header.weights_bytes > max_weights_bytes)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: weights of {} bytes are not in the range [{}, {}] for {} row ids",
+            header.weights_bytes, arrays_bytes, max_weights_bytes, header.cardinality);
+    }
+
+    const char * weights_data = readContiguousBytes(in, header.weights_bytes, buffer);
+    return std::span(reinterpret_cast<const std::byte *>(weights_data) + arrays_bytes, header.weights_bytes - arrays_bytes);
+}
+
 void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer)
 {
     auto segment_data = readSegmentData(in, max_cardinality, buffer);
-    const bool has_weights = hasScoring();
 
     const size_t num_blocks = segment_data.header.cardinality / BLOCK_SIZE;
     const size_t tail_size = segment_data.header.cardinality % BLOCK_SIZE;
@@ -343,15 +378,11 @@ void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, 
     for (size_t i = 0; i < num_blocks; i++)
     {
         decodeBlock(segment_data.payload, std::span(block_values.data(), BLOCK_SIZE));
-        if (has_weights)
-            skipWeights(segment_data.payload, BLOCK_SIZE);
         builder.add(std::span(block_values.data(), BLOCK_SIZE));
     }
     if (tail_size)
     {
         decodeBlock(segment_data.payload, std::span(block_values.data(), tail_size));
-        if (has_weights)
-            skipWeights(segment_data.payload, tail_size);
         builder.add(std::span(block_values.data(), tail_size));
     }
     builder.finish();
@@ -360,8 +391,11 @@ void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, 
 void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<char> & buffer)
 {
     auto segment_data = readSegmentData(in, max_cardinality, buffer);
-    const bool has_weights = hasScoring();
+    decodeRowIds(segment_data, row_ids);
+}
 
+void SegmentedPostingListCodec::decodeRowIds(SegmentData & segment_data, PaddedPODArray<UInt32> & row_ids)
+{
     const size_t num_blocks = segment_data.header.cardinality / BLOCK_SIZE;
     const size_t tail_size = segment_data.header.cardinality % BLOCK_SIZE;
 
@@ -371,16 +405,10 @@ void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, 
     for (size_t i = 0; i < num_blocks; i++)
     {
         decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, BLOCK_SIZE));
-        if (has_weights)
-            skipWeights(segment_data.payload, BLOCK_SIZE);
         out_pos += BLOCK_SIZE;
     }
     if (tail_size)
-    {
         decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, tail_size));
-        if (has_weights)
-            skipWeights(segment_data.payload, tail_size);
-    }
 }
 
 void SegmentedPostingListCodec::decodeWithWeights(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<UInt32> & weights, PaddedPODArray<char> & buffer)
@@ -389,22 +417,23 @@ void SegmentedPostingListCodec::decodeWithWeights(ReadBuffer & in, UInt64 max_ca
     chassert(hasScoring());
     auto segment_data = readSegmentData(in, max_cardinality, buffer);
 
+    /// The row ids may point into `buffer`, which the weights reuse, so decode them first.
+    decodeRowIds(segment_data, row_ids);
+    auto weights_data = readWeightsData(in, segment_data.header, buffer);
+
     const size_t num_blocks = segment_data.header.cardinality / BLOCK_SIZE;
     const size_t tail_size = segment_data.header.cardinality % BLOCK_SIZE;
 
-    size_t out_pos = row_ids.size();
-    row_ids.resize(out_pos + segment_data.header.cardinality);
-
     for (size_t i = 0; i < num_blocks; i++)
-    {
-        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, BLOCK_SIZE));
-        decodeWeights(segment_data.payload, BLOCK_SIZE, weights);
-        out_pos += BLOCK_SIZE;
-    }
+        decodeWeights(weights_data, BLOCK_SIZE, weights);
     if (tail_size)
+        decodeWeights(weights_data, tail_size, weights);
+
+    if (!weights_data.empty())
     {
-        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, tail_size));
-        decodeWeights(segment_data.payload, tail_size, weights);
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: {} bytes are left after the weights of {} row ids",
+            weights_data.size(), segment_data.header.cardinality);
     }
 }
 
@@ -433,6 +462,8 @@ void SegmentedPostingListCodec::serializeTo(WriteBuffer & out, TokenPostingsInfo
                 header.segment_min_dl_byte = std::min(header.segment_min_dl_byte, meta.min_dl_byte);
                 header.segment_max_weight_minus_one = std::max(header.segment_max_weight_minus_one, meta.max_weight_minus_one);
             }
+
+            header.weights_bytes = 2 * block_metas.size() + descriptor.compressed_weights_size;
         }
 
         header.write(out, block_codec->type(), hasScoring());
@@ -449,8 +480,9 @@ void SegmentedPostingListCodec::serializeTo(WriteBuffer & out, TokenPostingsInfo
         for (const auto & meta : block_metas)
             writeVarUInt(meta.relative_offset, out);
 
-        /// When scoring is on, the per-block block-max UB arrays follow `block_offsets[]`
-        /// as two raw `UInt8` arrays: `min_dl_byte[]` then `max_weight_minus_one[]`.
+        /// When scoring is on, the weights follow the Index Section, so that a reader of the row ids alone stops before them:
+        /// the per-block block-max UB inputs as two raw `UInt8` arrays, `min_dl_byte[]` then `max_weight_minus_one[]`,
+        /// and then the weights blocks.
         if (hasScoring())
         {
             for (const auto & meta : block_metas)
@@ -458,6 +490,8 @@ void SegmentedPostingListCodec::serializeTo(WriteBuffer & out, TokenPostingsInfo
 
             for (const auto & meta : block_metas)
                 writeBinaryLittleEndian(meta.max_weight_minus_one, out);
+
+            out.write(compressed_weights.data() + descriptor.compressed_weights_offset, descriptor.compressed_weights_size);
         }
     }
 }
@@ -513,6 +547,7 @@ void SegmentedPostingListCodec::encodeBlock(
         block_meta.min_dl_byte = min_dl_byte;
         block_meta.max_weight_minus_one = static_cast<UInt8>(std::min<UInt32>(255, max_weight - 1));
         encodeWeights(weights, block_row_ids.size());
+        segment_descriptor.compressed_weights_size = compressed_weights.size() - segment_descriptor.compressed_weights_offset;
     }
 
     segment_descriptor.compressed_data_size = compressed_data.size() - segment_descriptor.compressed_data_offset;
@@ -526,9 +561,9 @@ void SegmentedPostingListCodec::encodeWeights(std::span<const UInt32> weights, s
 
     /// An empty `weights` means every weight in the block is 1.
     if (weights.empty())
-        weights_codec->encodeOnes(count, compressed_data);
+        weights_codec->encodeOnes(count, compressed_weights);
     else
-        weights_codec->encodeBlock(weights, compressed_data);
+        weights_codec->encodeBlock(weights, compressed_weights);
 }
 
 void SegmentedPostingListCodec::decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out)
@@ -540,13 +575,6 @@ void SegmentedPostingListCodec::decodeBlock(std::span<const std::byte> & in, std
     /// its own bytes remaining (the Index Section is not part of this buffer). We only need `in` advanced past it.
     block_codec->decodeBlock(in, out.size(), out, prev_row_id);
     prev_row_id = out.back();
-}
-
-void SegmentedPostingListCodec::skipWeights(std::span<const std::byte> & in, size_t count)
-{
-    chassert(count <= BLOCK_SIZE);
-    chassert(weights_codec);
-    weights_codec->skipBlock(in, count);
 }
 
 void SegmentedPostingListCodec::decodeWeights(std::span<const std::byte> & in, size_t count, PaddedPODArray<UInt32> & weights)

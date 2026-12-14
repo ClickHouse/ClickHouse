@@ -4,7 +4,6 @@
 #include <base/defines.h>
 #include <base/types.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
-#include <Storages/MergeTree/PostingListWeightsCodec.h>
 #include <Storages/MergeTree/PostingListSegment.h>
 #include <Core/SettingsEnums.h>
 #include <algorithm>
@@ -94,7 +93,8 @@ class PostingListCursor
 public:
     /// Compressed posting list, decoded lazily from `.pst`. With a `postings_cache_`, decoded segments are
     /// memoized (keyed by `index_id_for_cache_` + byte offset) and shared; pass `nullptr` to skip caching.
-    /// `scoring_` is the scoring kind of the index, which determines the codec of the weights in the posting list.
+    /// `scoring_` is the scoring kind of the index: with scoring the segment headers carry the sizes of the weights,
+    /// which the cursor does not read.
     PostingListCursor(
         MergeTreeReaderStream & stream_,
         const TokenPostingsInfo & info_,
@@ -213,8 +213,6 @@ private:
     /// Per-block payload codec for the current segment's codec type; lazily created and reused across all
     /// blocks of this cursor (a posting list is written with a single codec).
     std::unique_ptr<IPostingListBlockCodec> block_codec;
-    /// Codec of the weights. The cursor skips the weights, so it only bounds the payload size of the segment.
-    std::unique_ptr<IPostingListWeightsCodec> weights_codec;
 
     size_t decoded_count = 0;    /// Number of valid entries reachable via `decoded_values_ptr`.
     size_t index = 0;            /// Read position within `decoded_values_ptr`.

@@ -19,10 +19,6 @@ struct PostingListSegment
     PaddedPODArray<UInt32> block_last_row_ids;
     /// Byte offset of packed block j within payload_buffer
     PaddedPODArray<UInt64> block_offsets;
-    /// Per-block block-max upper-bound (UB) inputs for BM25 scoring.
-    PaddedPODArray<UInt8> block_min_dl_byte;
-    /// Max saturating `(weight - 1)` of packed block j (`255` is the "max weight >= 256" sentinel).
-    PaddedPODArray<UInt8> block_max_weight_minus_one;
 
     /// Total doc count in this segment.
     UInt32 doc_count = 0;
@@ -44,9 +40,7 @@ struct PostingListSegment
         return sizeof(*this)
             + payload_buffer.allocated_bytes()
             + block_last_row_ids.allocated_bytes()
-            + block_offsets.allocated_bytes()
-            + block_min_dl_byte.allocated_bytes()
-            + block_max_weight_minus_one.allocated_bytes();
+            + block_offsets.allocated_bytes();
     }
 };
 
