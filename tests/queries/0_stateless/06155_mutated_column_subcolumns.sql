@@ -46,7 +46,17 @@ UPDATE t_patch SET arr = [1] WHERE id = 1 SETTINGS enable_lightweight_update = 1
 SELECT 'patch part after the mutation';
 SELECT arr, arr.size0 FROM t_patch SETTINGS apply_mutations_on_fly = 1;
 
+CREATE TABLE t_dotted (`a.b` Tuple(c UInt64), a JSON) ENGINE = MergeTree ORDER BY tuple();
+
+SYSTEM STOP MERGES t_dotted;
+INSERT INTO t_dotted VALUES ((42), '{"b" : {"c" : 8}}');
+ALTER TABLE t_dotted UPDATE a = '{"b" : {"c" : 7}}' WHERE 1 SETTINGS mutations_sync = 0;
+
+SELECT 'column name with a dot';
+SELECT a, `a.b.c` FROM t_dotted SETTINGS apply_mutations_on_fly = 1;
+
 DROP TABLE t_on_fly;
 DROP TABLE t_commands_on_fly;
 DROP TABLE t_commands;
 DROP TABLE t_patch;
+DROP TABLE t_dotted;

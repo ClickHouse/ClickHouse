@@ -9,3 +9,5 @@ several commands
 100	[]
 patch part after the mutation
 [1]	1
+column name with a dot
+{"b":{"c":7}}	42
