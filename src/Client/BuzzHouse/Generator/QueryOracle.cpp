@@ -1104,6 +1104,8 @@ void QueryOracle::dumpOracleIntermediateSteps(
             msg->mutable_cluster()->set_cluster(cluster.value());
         if (rg.nextSmallNumber() < 3)
             gen.generateSettingValues(rg, formatSettings, msg->mutable_setting_values());
+        /// Fuzzed copies of a step from the server-side AST fuzzer, e.g. an `UPDATE` turned into a `DELETE`, change the data
+        StatementGenerator::appendSetting(msg->mutable_setting_values(), "ast_fuzzer_runs", "0");
     };
     auto dumpTableSteps = [&](const SQLTable & tbl)
     {
