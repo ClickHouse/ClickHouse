@@ -5,11 +5,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
 #include <Core/Field.h>
-
-#include <optional>
 
 
 namespace DB
@@ -29,17 +26,6 @@ struct EmptyImpl
     static constexpr auto is_volume_reducing = true;
 
     static constexpr bool has_information_about_monotonicity = true;
-
-    /// Only the sizes or the bytes of these values are read.
-    static std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments)
-    {
-        if (arguments.size() != 1)
-            return {};
-        const WhichDataType which(removeLowCardinalityAndNullable(arguments[0].type));
-        if (which.isStringOrFixedString() || which.isArray() || which.isMap() || which.isUUID() || which.isIPv4() || which.isIPv6())
-            return false;
-        return {};
-    }
 
     /// For String type, the empty string '' is the minimum value in lexicographic order.
     /// empty(s) = 1 iff s == ''. The function is constant (and thus monotone) on any
@@ -71,7 +57,7 @@ struct EmptyImpl
         return {};
     }
 
-    static void vector(ColumnString::CharsView /*data*/, ColumnString::OffsetsView offsets, PaddedPODArray<UInt8> & res, size_t input_rows_count)
+    static void vector(const ColumnString::Chars & /*data*/, const ColumnString::Offsets & offsets, PaddedPODArray<UInt8> & res, size_t input_rows_count)
     {
         ColumnString::Offset prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -83,18 +69,18 @@ struct EmptyImpl
     }
 
     /// Only make sense if is_fixed_to_constant.
-    static void vectorFixedToConstant(ColumnString::CharsView, size_t, UInt8 &, size_t)
+    static void vectorFixedToConstant(const ColumnString::Chars &, size_t, UInt8 &, size_t)
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "'vectorFixedToConstant method' is called");
     }
 
-    static void vectorFixedToVector(ColumnString::CharsView data, size_t n, PaddedPODArray<UInt8> & res, size_t input_rows_count)
+    static void vectorFixedToVector(const ColumnString::Chars & data, size_t n, PaddedPODArray<UInt8> & res, size_t input_rows_count)
     {
         for (size_t i = 0; i < input_rows_count; ++i)
             res[i] = negative ^ memoryIsZeroSmallAllowOverflow15(data.data() + i * n, n);
     }
 
-    static void array(ColumnString::OffsetsView offsets, PaddedPODArray<UInt8> & res, size_t input_rows_count)
+    static void array(const ColumnString::Offsets & offsets, PaddedPODArray<UInt8> & res, size_t input_rows_count)
     {
         ColumnString::Offset prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -104,19 +90,19 @@ struct EmptyImpl
         }
     }
 
-    static void uuid(ColumnUUID::ContainerView container, size_t n, PaddedPODArray<UInt8> & res, size_t)
+    static void uuid(const ColumnUUID::Container & container, size_t n, PaddedPODArray<UInt8> & res, size_t)
     {
         for (size_t i = 0; i < n; ++i)
             res[i] = negative ^ (container[i].toUnderType() == 0);
     }
 
-    static void ipv6(ColumnIPv6::ContainerView container, size_t n, PaddedPODArray<UInt8> & res, size_t)
+    static void ipv6(const ColumnIPv6::Container & container, size_t n, PaddedPODArray<UInt8> & res, size_t)
     {
         for (size_t i = 0; i < n; ++i)
             res[i] = negative ^ (container[i].toUnderType() == 0);
     }
 
-    static void ipv4(ColumnIPv4::ContainerView container, size_t n, PaddedPODArray<UInt8> & res, size_t)
+    static void ipv4(const ColumnIPv4::Container & container, size_t n, PaddedPODArray<UInt8> & res, size_t)
     {
         for (size_t i = 0; i < n; ++i)
             res[i] = negative ^ (container[i].toUnderType() == 0);

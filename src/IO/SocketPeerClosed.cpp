@@ -1,27 +1,35 @@
 #include <IO/SocketPeerClosed.h>
-#include <IO/ScopedNonBlocking.h>
 
 #include <Poco/Net/StreamSocket.h>
 #include <Poco/Net/SocketImpl.h>
 
-#include <Common/Socket.h>
+#include <sys/socket.h>
+#include <cerrno>
 
 #if USE_SSL
+#include <Common/Exception.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #endif
 
+#if USE_SILK && USE_SSL
+#include <IO/SilkSecureFiberStreamSocketImpl.h>
+#endif
+
 namespace DB
 {
 
-SocketState getSocketState(Socket socket)
+SocketState getSocketState(int fd)
 {
-    if (!socket.isValid())
+    if (fd < 0)
         return SocketState::Closed;
 
     char c = 0;
-    const Int64 res = socket.peek(&c, 1);
+    ssize_t res = 0;
+    do
+        res = ::recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+    while (res < 0 && errno == EINTR);
 
     if (res > 0)
         return SocketState::DataPending;    /// Bytes are waiting to be read; the peer is alive.
@@ -29,7 +37,7 @@ SocketState getSocketState(Socket socket)
         return SocketState::Closed;         /// Orderly shutdown: the peer sent a FIN, the next read would return EOF.
 
     /// res < 0
-    if (Socket::isWouldBlock(Socket::lastError()))
+    if (errno == EAGAIN || errno == EWOULDBLOCK)
         return SocketState::Idle;           /// Nothing to read and no FIN: a healthy idle connection.
     return SocketState::Closed;             /// Any other error (e.g. ECONNRESET): treat as closed/broken.
 }
@@ -97,6 +105,49 @@ SSLSocketStateResult getSSLSocketStateImpl(ssl_st * ssl)
     return result;
 }
 
+/// Force the socket into non-blocking mode for the duration of a call, restoring the original
+/// mode afterwards, so that `SSL_peek` on an idle pooled connection can never block.
+class ScopedNonBlocking
+{
+public:
+    explicit ScopedNonBlocking(Poco::Net::SocketImpl & socket_impl_)
+        : socket_impl(socket_impl_)
+    {
+#if USE_SILK
+        /// The Silk TLS BIO is always non-blocking so that an OpenSSL operation cannot
+        /// suspend and migrate between the operation and `SSL_get_error`.
+        if (dynamic_cast<Silk::SecureFiberStreamSocketImpl *>(&socket_impl))
+            return;
+#endif
+        was_blocking = socket_impl.getBlocking();
+        if (was_blocking)
+            socket_impl.setBlocking(false);
+    }
+
+    ~ScopedNonBlocking()
+    {
+        if (!was_blocking)
+            return;
+
+        try
+        {
+            socket_impl.setBlocking(true);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
+    }
+
+    ScopedNonBlocking(const ScopedNonBlocking &) = delete;
+    ScopedNonBlocking & operator=(const ScopedNonBlocking &) = delete;
+
+private:
+    Poco::Net::SocketImpl & socket_impl;
+    /// Whether a regular (non-Silk) socket was blocking before the probe.
+    bool was_blocking = false;
+};
+
 }
 
 SocketState getSSLSocketState(ssl_st * ssl)
@@ -115,7 +166,6 @@ SocketState getSocketState(const Poco::Net::StreamSocket & socket)
         /// performed) has no TLS state to inspect, so fall back to the raw file-descriptor check.
         if (auto * ssl = secure->ssl())
         {
-            /// Non-blocking, so that `SSL_peek` on an idle pooled connection can never block.
             ScopedNonBlocking non_blocking(*secure);
             auto result = getSSLSocketStateImpl(ssl);
             if (result.fatal_error)
@@ -124,12 +174,12 @@ SocketState getSocketState(const Poco::Net::StreamSocket & socket)
         }
     }
 #endif
-    return getSocketState(Socket(socket.impl()->sockfd()));
+    return getSocketState(socket.impl()->sockfd());
 }
 
-bool isSocketPeerClosed(Socket socket)
+bool isSocketPeerClosed(int fd)
 {
-    return getSocketState(socket) == SocketState::Closed;
+    return getSocketState(fd) == SocketState::Closed;
 }
 
 bool isSocketPeerClosed(const Poco::Net::StreamSocket & socket)

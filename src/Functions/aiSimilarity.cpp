@@ -3,7 +3,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionBaseAI.h>
-#include <Functions/FunctionAccessCheck.h>
 #include <Functions/AI/IAIProvider.h>
 #include <Functions/AI/AIQuotaTracker.h>
 
@@ -84,46 +83,40 @@ public:
 
     static FunctionPtr create(ContextPtr context)
     {
+        context->checkAccess(AccessType::aiSimilarity);
         return std::make_shared<FunctionAiSimilarity>(context);
     }
 
-    explicit FunctionAiSimilarity(ContextPtr context_) : context(context_), access_check(context_) {}
+    explicit FunctionAiSimilarity(ContextPtr context_) : context(context_) { FunctionBaseAI::throwIfBackgroundExpression(context); }
 
-    [[nodiscard]] String getName() const override { return name; }
-
-    void checkAccessOnBuild() const override
-    {
-        access_check.check(AccessType::aiSimilarity);
-        FunctionBaseAI::throwIfNotAllowed(context);
-    }
-
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    String getName() const override { return name; }
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
 
     /// func has side effects, f.e. each call updates quota, makes potentially expensive outside call, etc.
-    [[nodiscard]] bool isStateful() const override { return true; }
+    bool isStateful() const override { return true; }
 
     /// Like `aiEmbed`, folding calls with identical args together is preferable.
-    [[nodiscard]] bool isDeterministic() const override { return true; }
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return true; }
+    bool isDeterministic() const override { return true; }
+    bool isDeterministicInScopeOfQuery() const override { return true; }
 
-    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
-    [[nodiscard]] bool isExpensive() const override { return true; }
+    bool isSuitableForConstantFolding() const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    bool isExpensive() const override { return true; }
 
     /// Handle Nullable cols explicitly, since setting this to true may call func with arbitrary input values
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForConstants() const override { return false; }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
             {"text1", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
             {"text2", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
-            {"model", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
+            {"model", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
         };
         FunctionArgumentDescriptors optional_args{
-            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
+            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isColumnConst, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
@@ -131,7 +124,7 @@ public:
         return makeNullable(std::make_shared<DataTypeFloat32>());
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         /// Before resolving the credentials: their validation errors must not reveal a named collection.
         FunctionBaseAI::checkHasUser(getContext());
@@ -205,8 +198,7 @@ public:
         FunctionBaseAI::EmbeddingResult embedding_result;
         FunctionBaseAI::embedTexts(
             provider, model, dimensions, getName(), getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
-            inputs, max_batch_size, max_concurrent_requests, policy, quota_tracker, embedding_result,
-            FunctionBaseAI::getResultCache(getContext()), params.collection, getContext()->getUserID());
+            inputs, max_batch_size, max_concurrent_requests, policy, quota_tracker, embedding_result);
 
         const auto & embeddings = embedding_result.embeddings;
 
@@ -261,8 +253,7 @@ private:
     static constexpr size_t model_arg_index = 2;
 
     ContextPtr context;
-    FunctionAccessCheck access_check;
-    [[nodiscard]] ContextPtr getContext() const { return context; }
+    ContextPtr getContext() const { return context; }
 };
 
 }

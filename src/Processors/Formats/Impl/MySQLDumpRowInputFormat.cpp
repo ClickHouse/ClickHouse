@@ -1,16 +1,12 @@
 #include <Processors/Formats/Impl/MySQLDumpRowInputFormat.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <Common/assert_cast.h>
-#include <Core/Names.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <IO/ReadHelpers.h>
 #include <IO/PeekableReadBuffer.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Interpreters/ExpressionAnalyzer.h>
@@ -26,9 +22,6 @@
 #include <Parsers/ASTDropQuery.h>
 #include <Storages/IStorage.h>
 
-#include <Common/isValidUTF8.h>
-#include <Poco/String.h>
-#include <Poco/UTF8String.h>
 #include <boost/algorithm/string.hpp>
 #include <base/find_symbols.h>
 
@@ -71,9 +64,7 @@ static String readTableName(ReadBuffer & in)
 
     String table_name;
     if (*in.position() == '`')
-        readBackQuotedStringWithSQLStyle(table_name, in);
-    else if (*in.position() == '"')
-        readDoubleQuotedStringWithSQLStyle(table_name, in);
+        readBackQuotedString(table_name, in);
     else
         readStringUntilWhitespace(table_name, in);
     return table_name;
@@ -153,7 +144,7 @@ static void skipQuery(ReadBuffer & in)
 }
 
 
-static bool skipUntilRowStartedWithOneOfKeywords(const UnorderedSetWithMemoryTracking<String> & keywords, ReadBuffer & in, String * keyword_out = nullptr)
+static bool skipUntilRowStartedWithOneOfKeywords(const std::unordered_set<String> & keywords, ReadBuffer & in, String * keyword_out = nullptr)
 {
     while (true)
     {
@@ -184,7 +175,7 @@ static bool skipUntilRowStartedWithOneOfKeywords(const UnorderedSetWithMemoryTra
     }
 }
 
-static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_definition, NameSet * bit_columns = nullptr)
+static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_definition)
 {
     NamesAndTypesList columns_name_and_type;
     for (const auto & declare_column_ast : columns_definition->children)
@@ -215,9 +206,6 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
         {
             String type_name_upper = Poco::toUpper(data_type_node->name);
 
-            if (bit_columns && type_name_upper == "BIT")
-                bit_columns->insert(declare_column->name);
-
             if (is_unsigned)
             {
                 /// For example(in MySQL): CREATE TABLE test(column_name INT NOT NULL ... UNSIGNED)
@@ -226,13 +214,8 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
                     data_type_node->name = type_name_upper + " UNSIGNED";
             }
 
-            /// A dump writes `SET` values as strings of comma-separated members, e.g. 'a,b'. `SET` is also a ClickHouse
-            /// alias of `UInt64`, so name the type explicitly, as the `mysql` table engine reads it.
             if (type_name_upper == "SET")
-            {
-                data_type_node->name = "String";
                 data_type_node->resetArguments();
-            }
 
             /// Transforms MySQL ENUM's list of strings to ClickHouse string-integer pairs
             /// For example ENUM('a', 'b', 'c') -> ENUM('a'=1, 'b'=2, 'c'=3)
@@ -263,16 +246,10 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
             if (type_name_upper == "DATE")
                 data_type_node->name = "Date32";
         }
-        DataTypePtr type = DataTypeFactory::instance().get(data_type);
         if (is_nullable)
-        {
-            /// Same fallback as convertMySQLDataType: `Geometry` cannot be inside `Nullable`.
-            if (!type->canBeInsideNullable())
-                type = std::make_shared<DataTypeString>();
-            type = std::make_shared<DataTypeNullable>(type);
-        }
+            data_type = makeASTDataType("Nullable", data_type);
 
-        columns_name_and_type.emplace_back(declare_column->name, type);
+        columns_name_and_type.emplace_back(declare_column->name, DataTypeFactory::instance().get(data_type));
     }
 
     return columns_name_and_type;
@@ -283,7 +260,7 @@ static void readUnquotedColumnName(String & name, ReadBuffer & in)
     name.clear();
     while (!in.eof())
     {
-        char * pos = find_first_symbols<',', ')', ' ', '\t', '\n', '\r', '\f', '\v'>(in.position(), in.buffer().end());
+        char * pos = find_first_symbols<',', ')', ' '>(in.position(), in.buffer().end());
         name.append(in.position(), pos - in.position());
         in.position() = pos;
 
@@ -294,7 +271,7 @@ static void readUnquotedColumnName(String & name, ReadBuffer & in)
 
 /// Try to read column names from a list in INSERT query.
 /// Like '(x, `column name`, z)'
-static void tryReadColumnNames(ReadBuffer & in, Names * column_names)
+static void tryReadColumnNames(ReadBuffer & in, std::vector<String> * column_names)
 {
     skipWhitespaceIfAny(in);
     /// Check that we have the list of columns.
@@ -316,9 +293,7 @@ static void tryReadColumnNames(ReadBuffer & in, Names * column_names)
 
         String name;
         if (!in.eof() && *in.position() == '`')
-            readBackQuotedStringWithSQLStyle(name, in);
-        else if (!in.eof() && *in.position() == '"')
-            readDoubleQuotedStringWithSQLStyle(name, in);
+            readBackQuotedString(name, in);
         else
             readUnquotedColumnName(name, in);
 
@@ -337,7 +312,7 @@ static MySQLQueryType skipToInsertOrCreateQuery(String & table_name, ReadBuffer 
     String keyword;
     MySQLQueryType type = MySQLQueryType::NONE;
     /// In MySQL dumps INSERT queries might be replaced with REPLACE queries.
-    UnorderedSetWithMemoryTracking<String> keywords = {"insert", "replace"};
+    std::unordered_set<String> keywords = {"insert", "replace"};
     if (!skip_create_query)
         keywords.insert("create");
 
@@ -363,11 +338,6 @@ static MySQLQueryType skipToInsertOrCreateQuery(String & table_name, ReadBuffer 
         current_table_name = readTableName(in);
         if (table_name.empty())
             table_name = current_table_name;
-        else if (current_table_name != table_name)
-        {
-            /// The keyword scan splits at spaces, so it must start at a statement: skip the rest of this one.
-            skipQuery(in);
-        }
     } while (current_table_name != table_name);
 
     /// Note that now position in the buffer is located in CREATE/INSERT query after table name.
@@ -379,7 +349,7 @@ static bool skipToInsertQuery(String & table_name, ReadBuffer & in)
     return skipToInsertOrCreateQuery(table_name, in, true) != MySQLQueryType::NONE;
 }
 
-static void skipToDataInInsertQuery(ReadBuffer & in, Names * column_names = nullptr)
+static void skipToDataInInsertQuery(ReadBuffer & in, std::vector<String> * column_names = nullptr)
 {
     tryReadColumnNames(in, column_names);
     skipWhitespaceIfAny(in);
@@ -387,7 +357,7 @@ static void skipToDataInInsertQuery(ReadBuffer & in, Names * column_names = null
     skipWhitespaceIfAny(in);
 }
 
-static bool tryToExtractStructureFromCreateQuery(ReadBuffer & in, NamesAndTypesList & structure, NameSet * bit_columns)
+static bool tryToExtractStructureFromCreateQuery(ReadBuffer & in, NamesAndTypesList & structure)
 {
     /// To extract structure from CREATE query we read it all into a string and parse using MySQLParser
     /// and then extract columns names and types from MySQLParser::ASTCreateDefines
@@ -415,7 +385,7 @@ static bool tryToExtractStructureFromCreateQuery(ReadBuffer & in, NamesAndTypesL
     if (!create_defines || !create_defines->columns)
         return false;
 
-    structure = getColumnsList(create_defines->columns, bit_columns);
+    structure = getColumnsList(create_defines->columns);
     return true;
 }
 
@@ -431,48 +401,6 @@ static void skipFieldDelimiter(ReadBuffer & in)
     skipWhitespaceIfAny(in);
     assertChar(',', in);
     skipWhitespaceIfAny(in);
-}
-
-static void skipBinaryIntroducerIfAny(ReadBuffer & in)
-{
-    if (checkStringCaseInsensitive("_binary", in))
-        skipWhitespaceIfAny(in);
-}
-
-/// Read a quoted string as raw bytes. Besides the usual escapes, mysqldump writes the byte 0x1A as `\Z`.
-static String readQuotedBytes(ReadBuffer & in)
-{
-    String bytes;
-    assertChar('\'', in);
-    while (!in.eof())
-    {
-        char * pos = find_first_symbols<'\\', '\''>(in.position(), in.buffer().end());
-        if (bytes.size() + (pos - in.position()) > sizeof(UInt64))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
-        bytes.append(in.position(), pos - in.position());
-        in.position() = pos;
-        if (pos == in.buffer().end())
-            continue;
-
-        char c = *in.position();
-        ++in.position();
-        if (c == '\'')
-        {
-            if (in.eof() || *in.position() != '\'')
-                return bytes;
-            bytes.push_back('\'');
-        }
-        else
-        {
-            if (in.eof())
-                break;
-            bytes.push_back(*in.position() == 'Z' ? '\x1A' : parseEscapeSequence(*in.position()));
-        }
-        ++in.position();
-        if (bytes.size() > sizeof(UInt64))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
-    }
-    throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected EOF while parsing a quoted BIT value in MySQLDump format");
 }
 
 static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name)
@@ -500,22 +428,7 @@ static void skipEndOfRow(ReadBuffer & in, String & table_name)
     skipEndOfInsertQueryIfNeeded(in, table_name);
 }
 
-/// Poco decodes every invalid UTF-8 sequence to the same code point, so a name that is not valid UTF-8 is compared ignoring ASCII case only.
-static bool namesEqualCaseInsensitive(const String & lhs, const String & rhs)
-{
-    auto is_valid_utf8 = [](const String & s) { return UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(s.data()), s.size()); };
-    if (is_valid_utf8(lhs) && is_valid_utf8(rhs))
-        return Poco::UTF8::icompare(lhs, rhs) == 0;
-    return Poco::icompare(lhs, rhs) == 0;
-}
-
-static void readFirstCreateAndInsertQueries(
-    ReadBuffer & in,
-    String & table_name,
-    NamesAndTypesList & structure_from_create,
-    Names & column_names,
-    const BlockNameMap * header_names = nullptr,
-    NameSet * bit_columns = nullptr)
+static void readFirstCreateAndInsertQueries(ReadBuffer & in, String & table_name, NamesAndTypesList & structure_from_create, Names & column_names)
 {
     auto type = skipToInsertOrCreateQuery(table_name, in);
     bool insert_query_present = type == MySQLQueryType::INSERT;
@@ -524,7 +437,7 @@ static void readFirstCreateAndInsertQueries(
         /// If we have CREATE query, we can extract columns names and types from it.
         /// `tryToExtractStructureFromCreateQuery` reads the CREATE query up to and including its `;`,
         /// so the next query must not be skipped: it can be the first INSERT query.
-        if (tryToExtractStructureFromCreateQuery(in, structure_from_create, bit_columns))
+        if (tryToExtractStructureFromCreateQuery(in, structure_from_create))
             column_names = structure_from_create.getNames();
         insert_query_present = skipToInsertQuery(table_name, in);
     }
@@ -533,51 +446,19 @@ static void readFirstCreateAndInsertQueries(
         throw Exception(ErrorCodes::EMPTY_DATA_PASSED, "There is no INSERT queries{} in MySQL dump file",
                         table_name.empty() ? "" : " for table " + table_name);
 
-    /// The values are in the order of the INSERT column list, which can differ from CREATE (mysqldump omits generated columns).
-    Names insert_column_names;
-    skipToDataInInsertQuery(in, &insert_column_names);
-    if (insert_column_names.empty())
-        return;
-
-    /// MySQL column names are case-insensitive, so take the spelling from CREATE. A name in the header or not in CREATE stays as is.
-    if (!structure_from_create.empty())
-    {
-        for (auto & name : insert_column_names)
-        {
-            if (std::ranges::find(column_names, name) != column_names.end())
-                continue;
-            if (header_names && header_names->find(name) != header_names->end())
-                continue;
-            auto it = std::ranges::find_if(column_names, [&](const String & create_name) { return namesEqualCaseInsensitive(create_name, name); });
-            if (it != column_names.end())
-                name = *it;
-        }
-    }
-
-    column_names = std::move(insert_column_names);
+    skipToDataInInsertQuery(in, column_names.empty() ? &column_names : nullptr);
 }
 
 void MySQLDumpRowInputFormat::readPrefix()
 {
     NamesAndTypesList structure_from_create;
     Names column_names;
-    NameSet bit_columns;
-    readFirstCreateAndInsertQueries(*in, table_name, structure_from_create, column_names, &column_indexes_by_names, &bit_columns);
+    readFirstCreateAndInsertQueries(*in, table_name, structure_from_create, column_names);
 
     if (!column_names.empty() && format_settings.mysql_dump.map_column_names)
         column_mapping->addColumns(column_names, column_indexes_by_names, format_settings);
     else
         column_mapping->setupByHeader(getPort().getHeader());
-
-    is_bit_column.assign(types.size(), false);
-    for (size_t file_column = 0; file_column < column_mapping->column_indexes_for_input_fields.size() && file_column < column_names.size(); ++file_column)
-    {
-        const auto & column_index = column_mapping->column_indexes_for_input_fields[file_column];
-        if (column_index
-            && std::ranges::any_of(bit_columns, [&](const String & bit_column) { return namesEqualCaseInsensitive(bit_column, column_names[file_column]); })
-            && isUInt64(removeLowCardinalityAndNullable(types[*column_index])))
-            is_bit_column[*column_index] = true;
-    }
 }
 
 bool MySQLDumpRowInputFormat::readRow(MutableColumns & columns, RowReadExtension & ext)
@@ -601,7 +482,7 @@ bool MySQLDumpRowInputFormat::readRow(MutableColumns & columns, RowReadExtension
     }
     skipEndOfRow(*in, table_name);
 
-    column_mapping->insertDefaultsForNotSeenColumns(columns, types, ext.read_columns);
+    column_mapping->insertDefaultsForNotSeenColumns(columns, ext.read_columns);
 
     /// If defaults_for_omitted_fields is set to 0, we should leave already inserted defaults.
     if (!format_settings.defaults_for_omitted_fields)
@@ -627,21 +508,8 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
 {
     const auto & type = types[column_idx];
     const auto & serialization = serializations[column_idx];
-    skipBinaryIntroducerIfAny(*in);
-
-    /// mysqldump writes a `BIT` value as the bytes of a big-endian number, e.g. `_binary 'A'` for 65.
-    if (!in->eof() && *in->position() == '\'' && is_bit_column[column_idx])
-    {
-        String bytes = readQuotedBytes(*in);
-        UInt64 value = 0;
-        for (unsigned char byte : bytes)
-            value = (value << 8) | byte;
-        column.insert(value);
-        return true;
-    }
-
     if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
-        return SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *in, format_settings, serialization, type.get());
+        return SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *in, format_settings, serialization);
 
     serialization->deserializeTextQuoted(column, *in, format_settings);
     return true;
@@ -650,7 +518,6 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
 void MySQLDumpRowInputFormat::skipField()
 {
     NullOutput out;
-    skipBinaryIntroducerIfAny(*in);
     readQuotedFieldInto(out, *in);
 }
 
@@ -687,7 +554,6 @@ std::optional<DataTypes> MySQLDumpSchemaReader::readRowAndGetDataTypes()
         if (!data_types.empty())
             skipFieldDelimiter(in);
 
-        skipBinaryIntroducerIfAny(in);
         readQuotedField(value, in);
         auto type = tryInferDataTypeByEscapingRule(value, format_settings, FormatSettings::EscapingRule::Quoted);
         data_types.push_back(std::move(type));
