@@ -1207,6 +1207,37 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         for (size_t i = chars; i < buffered; ++i)
             push(static_cast<UInt8>(buffer[i]));
     };
+
+    /// Line-wrapped input, as of MIME or PEM, where the first `line` characters, from 64 and a multiple of 4, were a
+    /// line: decodes the lines after it in place while each has as many characters and follows whitespace.
+    auto decode_lines = [&](size_t line) ALWAYS_INLINE
+    {
+        const size_t blocks = line / 64;
+        const size_t tail = line % 64;
+        while (in != in_end && is_whitespace(*in))
+        {
+            const char * next = in + 1;
+            while (next != in_end && is_whitespace(*next))
+                ++next;
+            if (in_end - next < ptrdiff_t(line))
+                return;
+            in = next;
+            for (size_t i = 0; i < blocks; ++i)
+            {
+                if (!decodeBlock64<variant>(in, out))
+                    return;
+                in += 64;
+                out += 48;
+            }
+            if (tail)
+            {
+                if (!(tail <= 16 ? decodeBlockPadded<16, variant>(in, tail, out) : decodeBlockPadded<N, variant>(in, tail, out)))
+                    return;
+                in += tail;
+                out += tail / 4 * 3;
+            }
+        }
+    };
 #else
     /// For whitespace too dense for whole blocks: gathers the other characters of the blocks in `buffer` and decodes
     /// them from there, while the blocks have only those and whitespace. It decodes several blocks at a time, since a
@@ -1288,6 +1319,15 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
             in += chars;
             out += chars / 4 * 3;
         }
+#if defined(__aarch64__)
+        if constexpr (memory == Memory::Padded)
+        {
+            /// Whitespace first after the decoded blocks from the start, as at the end of the first line.
+            const size_t line = in - src;
+            if (chars == first_invalid && line >= 64 && line % 64 <= N)
+                decode_lines(line);
+        }
+#endif
         if constexpr (memory != Memory::Exact)
             decode_compacted();
         scalar_until = in + std::min(in_end - in, ptrdiff_t(N));
