@@ -138,6 +138,8 @@ Connect the resource to a Vercel project. Vercel adds these environment variable
 | `PGUSER` | The user name |
 | `PGPASSWORD` | The password |
 | `PGDATABASE` | The database name |
+| `PGUSER_READONLY` | The read-only user that logs in with a token, see [Connect with a short-lived token](#connect-with-a-token) |
+| `PGUSER_ADMIN` | The admin user that logs in with a token, see [Connect with a short-lived token](#connect-with-a-token) |
 
 Serverless functions can open many short-lived connections. To pool them, use [PgBouncer](/products/managed-postgres/connection#pgbouncer): copy the connection string with **via PgBouncer** turned on from the console, save it in the project as your own variable, for example `DATABASE_POOLED_URL`, and read that variable instead of `DATABASE_URL` in the snippet below.
 
@@ -201,6 +203,70 @@ export default function Page() {
 To start from a working app, use the
 [`vercel-postgres` template](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
 Its **Deploy with Vercel** button provisions a database and deploys a todo list.
+
+## Connect with a short-lived token {#connect-with-a-token}
+
+Instead of a password, a Vercel Function can log in with a short-lived token that Vercel mints for the resource. Get the token with `getIntegrationToken` from [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). It uses the deployment's [Vercel OIDC token](https://vercel.com/docs/oidc), so the resource must be connected to the project in the environment you deploy to. The password variables keep working alongside.
+
+```bash
+npm install @vercel/integrations
+```
+
+The first argument of `getIntegrationToken` names the resource: its Vercel resource ID (`store_…` or `ir_…`), or the product alias with the environment variable prefix. See the [package README](https://www.npmjs.com/package/@vercel/integrations).
+
+Each resource has two roles. A token requested without `role` gets the read-only one:
+
+| Product | Role | Access |
+|---|---|---|
+| ClickHouse | `readonly` (default) | Read-only |
+| ClickHouse | `readwrite` | Reads and writes |
+| Postgres | `chpg_jwt_readonly` (default) | Read-only |
+| Postgres | `chpg_jwt_admin` | Admin |
+
+### ClickHouse {#token-clickhouse}
+
+Pass the token to the client as `access_token`. Request it for each query: `getIntegrationToken` caches the token and replaces it before it expires.
+
+```ts
+import { createClient } from '@clickhouse/client';
+import { getIntegrationToken } from '@vercel/integrations';
+
+const client = createClient({ url: process.env.CLICKHOUSE_HOST });
+
+export async function readVersion(): Promise<string> {
+  const result = await client.query({
+    query: 'SELECT version() AS version',
+    format: 'JSONEachRow',
+    auth: { access_token: await getIntegrationToken('<resource ID>') },
+  });
+  const rows = await result.json<{ version: string }>();
+  return rows[0].version;
+}
+```
+
+To write, request the `readwrite` role: `getIntegrationToken('<resource ID>', { role: 'readwrite' })`.
+
+### Postgres {#token-postgres}
+
+Log in as `PGUSER_READONLY` or `PGUSER_ADMIN`, with a token of the same role as the password. `PGPASSWORD` is only the password of `PGUSER`: with the token users, it fails with `PAM authentication failed`.
+
+As in the quick start, the connection is encrypted, and the server certificate isn't verified.
+
+```ts
+import { Pool } from 'pg';
+import { getIntegrationToken } from '@vercel/integrations';
+
+const pool = new Pool({
+  host: process.env.PGHOST,
+  port: Number(process.env.PGPORT),
+  database: process.env.PGDATABASE,
+  user: process.env.PGUSER_READONLY,
+  password: () => getIntegrationToken('<resource ID>'),
+  ssl: { rejectUnauthorized: false },
+});
+```
+
+To log in as the admin user, set `user` to `process.env.PGUSER_ADMIN` and request its role: `getIntegrationToken('<resource ID>', { role: 'chpg_jwt_admin' })`.
 
 ## Managed in Vercel and in the ClickHouse Cloud console {#managed-in-vercel-and-console}
 
