@@ -21,10 +21,10 @@ String highlightDigitGroups(String source);
 /// Highlights and underscores trailing spaces using ANSI escape sequences.
 String highlightTrailingSpaces(String source);
 
-/// Makes the controls in `source` visible (see `sanitizeTerminalOutput` with `keep_sgr`): the C0
-/// controls and DEL become their Unicode "Control Pictures", the C1 controls and the bytes that are
-/// not UTF-8 become U+FFFD. `TAB`, the line feed (a multi-line value is read and copy-pasted across
-/// lines) and a complete SGR sequence (it only sets the colors and the style of the text) are kept.
+/// Makes the controls in `source` visible (see `sanitizeTerminalOutput`): the C0 controls and DEL
+/// become their Unicode "Control Pictures", the C1 controls and the bytes that are not UTF-8 become
+/// U+FFFD. `TAB`, the line feed (a multi-line value is read and copy-pasted across lines) and a
+/// complete SGR sequence (it only sets the colors and the style of the text) are kept.
 /// With `highlight_trailing_whitespace`, trailing whitespace is also highlighted the same way as
 /// `highlightTrailingSpaces` does. It has to happen in one pass here, because the trailing
 /// whitespace must be detected on the pre-replacement bytes: after the replacement, a trailing
@@ -34,10 +34,7 @@ String highlightTrailingSpaces(String source);
 /// rendered on a single line by construction - padded to a fixed width by `Vertical`, and put into
 /// the one-line header and footer by the `Pretty*` formats - so there a line feed only deforms the
 /// output instead of breaking the line in a meaningful way.
-/// With `sanitize_for_terminal`, no SGR sequence is kept either, so the only ones in the result are
-/// those of the highlighting (see `FormatSettings::sanitize_data_for_terminal`).
-String replaceControlCharactersWithPictures(
-    String source, bool highlight_trailing_whitespace, bool replace_line_feeds, bool sanitize_for_terminal);
+String replaceControlCharactersWithPictures(String source, bool highlight_trailing_whitespace, bool replace_line_feeds);
 
 /// If the visible width of the name is longer than `cut_to` + `hysteresis`,
 /// and it isn't a proper identifier, truncate it to `cut_to`

@@ -351,7 +351,7 @@ private:
     {
         if constexpr (!sharded_)
             return 0;
-        return StringViewHash()(key) % configuration.shards;
+        return intHashCRC32(StringViewHash()(key)) % configuration.shards;
     }
 
     UInt64 getShard(UInt64 key) const { return sharded() ? getShard<true>(key) : 0; }
@@ -1210,7 +1210,8 @@ void HashedDictionary<dictionary_key_type, sparse>::blockToAttributes(const Bloc
             if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&attribute_column))
             {
                 values_column = &nullable_column->getNestedColumn();
-                null_map = nullable_column->getNullMapData().data();
+                if (auto map = nullable_column->tryGetNullMapData())
+                    null_map = map->data();
             }
         }
 
@@ -1630,7 +1631,7 @@ Pipe HashedDictionary<dictionary_key_type, sparse>::read(const Names & column_na
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
         auto keys_column = getColumnFromPODArray(std::move(keys));
-        key_columns = {ColumnWithTypeAndName(std::move(keys_column), std::make_shared<DataTypeUInt64>(), dict_struct.id->name)};
+        key_columns = {ColumnWithTypeAndName(std::move(keys_column), make_intrusive<DataTypeUInt64>(), dict_struct.id->name)};
     }
 
     std::shared_ptr<const IDictionary> dictionary = shared_from_this();
