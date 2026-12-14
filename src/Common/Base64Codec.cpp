@@ -394,6 +394,9 @@ ALWAYS_INLINE size_t encodeImpl(const char * src, size_t size, char * dst)
     const char * in = src;
     char * out = dst;
 #if defined(__aarch64__)
+    /// Below this the scalar code is faster on Neoverse V2.
+    if (size < 9)
+        return encodeTail<variant>(reinterpret_cast<const UInt8 *>(in), size, out);
     for (; size >= 48; size -= 48, in += 48, out += 64)
         encodeBlock48<variant>(in, out);
 #endif
@@ -859,6 +862,11 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
     size_t pending = 0;
     /// After a block fell back to the scalar loop, the scalar loop runs at least until `scalar_until`.
     const char * scalar_until = in;
+#if defined(__aarch64__)
+    /// Below this the scalar loop is faster on Neoverse V2.
+    if (end < 8)
+        scalar_until = in_end;
+#endif
 
     auto push = [&](UInt8 value) ALWAYS_INLINE
     {
