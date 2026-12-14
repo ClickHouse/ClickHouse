@@ -1231,6 +1231,10 @@ TokenPostingsInfo MergeTextIndexesTask::flushPostings(MergeTreeIndexWriterStream
         encoder->finalize(postings_stream.plain_hashing, token_info);
     }
 
+    /// A token without row ids, or with embedded ones, has nothing in the postings file.
+    if (!token_info.offsets.empty())
+        TextIndexSerialization::setPostingsBytes(postings_stream.plain_hashing, token_info);
+
     return token_info;
 }
 

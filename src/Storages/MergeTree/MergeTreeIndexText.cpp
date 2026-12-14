@@ -1365,6 +1365,7 @@ void TextIndexSerialization::serializePostingsAndTokenInfo(
         info.ranges.emplace_back(raw_values.front(), raw_values.back());
 
         TextIndexSerialization::serializeRawPostings(raw_values, postings_stream.plain_hashing);
+        TextIndexSerialization::setPostingsBytes(postings_stream.plain_hashing, info);
         TextIndexSerialization::serializeTokenInfo(dictionary_stream.compressed_hashing, info);
         return;
     }
@@ -1374,6 +1375,7 @@ void TextIndexSerialization::serializePostingsAndTokenInfo(
     auto & large = postings.getLarge();
     chassert(large.values.empty() && large.encoder);
     large.encoder->finalize(postings_stream.plain_hashing, info);
+    TextIndexSerialization::setPostingsBytes(postings_stream.plain_hashing, info);
     TextIndexSerialization::serializeTokenInfo(dictionary_stream.compressed_hashing, info);
 }
 
@@ -1381,6 +1383,12 @@ void TextIndexSerialization::serializeRawPostings(std::span<const UInt32> row_id
 {
     for (UInt32 row_id : row_ids)
         writeVarUInt(row_id, ostr);
+}
+
+void TextIndexSerialization::setPostingsBytes(const WriteBuffer & postings_out, TokenPostingsInfo & info)
+{
+    chassert(!info.offsets.empty() && postings_out.count() > info.offsets.front());
+    info.postings_bytes = postings_out.count() - info.offsets.front();
 }
 
 void TextIndexSerialization::serializePositions(TokenPostingsInfo & info, WriteBuffer & positions_out, const std::function<void(WriteBuffer &)> & finalize)
@@ -1464,6 +1472,12 @@ void TextIndexSerialization::serializeTokenInfo(WriteBuffer & ostr, const TokenP
         writeVarUInt(token_info.offsets[i], ostr);
         writeVarUInt(token_info.ranges[i].begin, ostr);
         writeVarUInt(token_info.ranges[i].end, ostr);
+    }
+
+    if (token_info.header & HasPositions)
+    {
+        chassert(token_info.postings_bytes != 0);
+        writeVarUInt(token_info.postings_bytes, ostr);
     }
 }
 
@@ -1686,6 +1700,17 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
             info.offsets.emplace_back(offset_in_file);
             info.ranges.emplace_back(std::move(rows_range));
         }
+
+        if (info.header & HasPositions)
+        {
+            readVarUInt(info.postings_bytes, istr);
+            if (info.offsets.empty() || info.postings_bytes == 0 || info.offsets.back() - info.offsets.front() >= info.postings_bytes)
+            {
+                throw Exception(ErrorCodes::CORRUPTED_DATA,
+                    "Corrupted data in text index: posting list of {} bytes does not hold its {} segments",
+                    info.postings_bytes, info.offsets.size());
+            }
+        }
     }
     return info;
 }
@@ -1731,6 +1756,9 @@ void TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
             ignoreVarUInt(istr);
             ignoreVarUInt(istr);
         }
+
+        if (header & HasPositions)
+            ignoreVarUInt(istr);
     }
 }
 

@@ -224,7 +224,7 @@ struct PostingsSerialization
         /// If set, each compressed segment has a V2 Index Section with per-block metadata
         /// (last_row_id + relative_offset arrays) enabling binary-search in PostingListCursor.
         HasBlockIndex = 1ULL << 4,
-        /// If set, the token has positional data in the .pos file.
+        /// If set, the token has positional data in the .pos file, and the byte length of its posting list follows the segments.
         HasPositions = 1ULL << 5,
         /// If set, the positional data is embedded into the dictionary block instead of .pos.
         EmbeddedPositions = 1ULL << 6,
@@ -273,6 +273,8 @@ struct TokenPostingsInfo
     absl::InlinedVector<UInt64, 1> offsets;
     absl::InlinedVector<RowsRange, 1> ranges;
     absl::InlinedVector<UInt32, MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS> embedded_postings;
+    /// Byte length of the posting list from `offsets.front()`, so readers bound it by the token's extent; zero if not stored.
+    UInt64 postings_bytes = 0;
 
     /// Position data offset in the .pos file
     UInt64 position_offset = 0;
@@ -366,6 +368,8 @@ struct TextIndexSerialization
     static void serializeTokens(const ColumnString & tokens, WriteBuffer & ostr, TokensFormat format);
     static void serializeTokenInfo(WriteBuffer & ostr, const TokenPostingsInfo & token_info);
     static void serializeRawPostings(std::span<const UInt32> row_ids, WriteBuffer & ostr);
+    /// Stores in `info` the byte length of its posting list, which `postings_out` has just written.
+    static void setPostingsBytes(const WriteBuffer & postings_out, TokenPostingsInfo & info);
     /// Embeds small positions into `info`, writes the rest to `positions_out`.
     static void serializePositions(TokenPostingsInfo & info, WriteBuffer & positions_out, const std::function<void(WriteBuffer &)> & finalize);
     /// Reject a token the reader would refuse (throws `TOO_LARGE_STRING_SIZE`); call before copying a token elsewhere.
