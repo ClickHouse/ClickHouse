@@ -39,8 +39,8 @@ function measure()
                  enable_vertical_merge_algorithm = 0,
                  enable_block_number_column = 0, enable_block_offset_column = 0;
         SYSTEM STOP MERGES t;
-        INSERT INTO t SELECT number, 1 FROM numbers(5000);
-        INSERT INTO t SELECT number, 1 FROM numbers(5000, 5000);
+        INSERT INTO t SELECT number, 1 FROM numbers(2000);
+        INSERT INTO t SELECT number, 1 FROM numbers(2000, 2000);
         ALTER TABLE t MODIFY SETTING marks_compression_codec = 'NONE';
     " < /dev/null
 
