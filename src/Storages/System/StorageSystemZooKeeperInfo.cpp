@@ -1,5 +1,4 @@
 #include <Interpreters/Context.h>
-#include <Core/AccurateComparison.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeString.h>
@@ -25,19 +24,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_PARSE_NUMBER;
-}
-
-/// ZooKeeper 3.6+ prints a `mntr` metric that is not a Java `long` or `int` (with `PrometheusMetricsProvider`, every metric)
-/// with `Double.toString`, which always has a `.`: `5.7692`, `5.0`, `1.2345678E7`. The fractional part is dropped.
-static UInt64 parseMntrValue(std::string_view value)
-{
-    if (!value.contains('.'))
-        return parse<UInt64>(value);
-
-    UInt64 result = 0;
-    if (!accurate::convertNumeric<Float64, UInt64, /*strict=*/ false>(parse<Float64>(value), result))
-        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse '{}' from the mntr response: expected a non-negative number", value);
-    return result;
 }
 
 ColumnsDescription StorageSystemZooKeeperInfo::getColumnsDescription()
@@ -132,12 +118,6 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
     zookeepers[zk->getArgs().zookeeper_name] = zk;
 
-    auto insert_defaults = [&](size_t first, size_t last)
-    {
-        for (size_t i = first; i <= last; ++i)
-            res_columns[i]->insertDefault();
-    };
-
     for (const auto & elem : zookeepers)
     {
         auto zookeeper = elem.second;
@@ -160,7 +140,7 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
             res_columns[3]->insert(index);
 
             /// ruok command
-            auto ruok_output = sendFourLetterCommand(host, port, "ruok", zk_args);
+            auto ruok_output = sendFourLetterCommand(host, port, "ruok");
             if (ruok_output.has_value())
             {
                 if (ruok_output.value() == "imok")
@@ -174,7 +154,7 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
             /// isro command
             /// The server will respond with "ro" if in read-only mode or "rw" if not in read-only mode.
-            auto isro_output = sendFourLetterCommand(host, port, "isro", zk_args);
+            auto isro_output = sendFourLetterCommand(host, port, "isro");
             if (isro_output.has_value())
                 res_columns[5]->insert(isro_output.value() == "ro");
             else
@@ -182,7 +162,7 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
 
             /// mntr command
-            auto mntr_output_expected = sendFourLetterCommand(host, port, "mntr", zk_args);
+            auto mntr_output_expected = sendFourLetterCommand(host, port, "mntr");
             if (mntr_output_expected.has_value())
             {
                 const String & mntr_output = mntr_output_expected.value();
@@ -196,37 +176,37 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
                 // /* 7 */ {"avg_latency", std::make_shared<DataTypeUInt64>(), "The average latency."},
                 if (const auto it = mntr_responses_map.find("zk_avg_latency"); it != mntr_responses_map.end())
-                    res_columns[7]->insert(parseMntrValue(it->second));
+                    res_columns[7]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[7]->insertDefault();
 
                 // /* 8 */ {"max_latency", std::make_shared<DataTypeUInt64>(), "The max latency."},
                 if (const auto it = mntr_responses_map.find("zk_max_latency"); it != mntr_responses_map.end())
-                    res_columns[8]->insert(parseMntrValue(it->second));
+                    res_columns[8]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[8]->insertDefault();
 
                 //  /* 9 */ {"min_latency", std::make_shared<DataTypeUInt64>(), "The min latency."},
                 if (const auto it = mntr_responses_map.find("zk_min_latency"); it != mntr_responses_map.end())
-                    res_columns[9]->insert(parseMntrValue(it->second));
+                    res_columns[9]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[9]->insertDefault();
 
                 // /* 10 */ {"packets_received", std::make_shared<DataTypeUInt64>(), "The number of packets received."},
                 if (const auto it = mntr_responses_map.find("zk_packets_received"); it != mntr_responses_map.end())
-                    res_columns[10]->insert(parseMntrValue(it->second));
+                    res_columns[10]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[10]->insertDefault();
 
                 // /* 11 */ {"packets_sent", std::make_shared<DataTypeUInt64>(), "The number of packets sent."},
                 if (const auto it = mntr_responses_map.find("zk_packets_sent"); it != mntr_responses_map.end())
-                    res_columns[11]->insert(parseMntrValue(it->second));
+                    res_columns[11]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[11]->insertDefault();
 
                 // /* 12 */ {"outstanding_requests", std::make_shared<DataTypeUInt64>(), "The number of outstanding requests."},
                 if (const auto it = mntr_responses_map.find("zk_outstanding_requests"); it != mntr_responses_map.end())
-                    res_columns[12]->insert(parseMntrValue(it->second));
+                    res_columns[12]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[12]->insertDefault();
 
@@ -236,65 +216,72 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[13]->insertDefault();
 
-                ///* 14 */ {"is_leader", std::make_shared<DataTypeUInt8>(), "Is this zookeeper leader."},
-                /// ClickHouse Keeper reports a leader with no responding voting followers, like an observer, as `standalone`.
-                /// Only the leader reports `zk_synced_followers`.
-                if (const auto it = mntr_responses_map.find("zk_server_state"); it != mntr_responses_map.end())
-                    res_columns[14]->insert(it->second == "leader" || mntr_responses_map.contains("zk_synced_followers"));
+                ///* 15 */ {"znode_count", std::make_shared<DataTypeUInt64>(), "The znode count."},
+                UInt64 followers = 0;
+                if (const auto it = mntr_responses_map.find("zk_followers"); it != mntr_responses_map.end())
+                {
+                    auto followers_in_string = mntr_responses_map["zk_followers"];
+                    if (!followers_in_string.empty())
+                        followers = parse<UInt64>(followers_in_string);
+
+                    ///* 14 */ {"is_leader", std::make_shared<DataTypeUInt8>(), "Is this zookeeper leader."},
+                    res_columns[14]->insert(followers > 0);
+                }
                 else
                     res_columns[14]->insertDefault();
 
-                ///* 15 */ {"znode_count", std::make_shared<DataTypeUInt64>(), "The znode count."},
                 if (const auto it = mntr_responses_map.find("zk_znode_count"); it != mntr_responses_map.end())
-                    res_columns[15]->insert(parseMntrValue(it->second));
+                    res_columns[15]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[15]->insertDefault();
 
                 // /* 16 */ {"watch_count", std::make_shared<DataTypeUInt64>(), "The watch count."},
                 if (const auto it = mntr_responses_map.find("zk_watch_count"); it != mntr_responses_map.end())
-                    res_columns[16]->insert(parseMntrValue(it->second));
+                    res_columns[16]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[16]->insertDefault();
 
                 // /* 17 */ {"ephemerals_count", std::make_shared<DataTypeUInt64>(), "The ephemerals count."},
                 if (const auto it = mntr_responses_map.find("zk_ephemerals_count"); it != mntr_responses_map.end())
-                    res_columns[17]->insert(parseMntrValue(it->second));
+                    res_columns[17]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[17]->insertDefault();
 
                 // /* 18 */ {"approximate_data_size", std::make_shared<DataTypeUInt64>(), "The approximate data size."},
                 if (const auto it = mntr_responses_map.find("zk_approximate_data_size"); it != mntr_responses_map.end())
-                    res_columns[18]->insert(parseMntrValue(it->second));
+                    res_columns[18]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[18]->insertDefault();
 
                 // /* 19 */ {"followers", std::make_shared<DataTypeUInt64>(), "The followers of the leader. This field is only exposed by the leader."},
                 if (const auto it = mntr_responses_map.find("zk_followers"); it != mntr_responses_map.end())
-                    res_columns[19]->insert(parseMntrValue(it->second));
+                    res_columns[19]->insert(parse<UInt64>(it->second));
                 else
                     res_columns[19]->insertDefault();
 
                 // /* 20 */ {"synced_followers", std::make_shared<DataTypeUInt64>(), "The synced followers of the leader. This field is only exposed by the leader."},
-                if (const auto it = mntr_responses_map.find("zk_synced_followers"); it != mntr_responses_map.end())
-                    res_columns[20]->insert(parseMntrValue(it->second));
-                else
-                    res_columns[20]->insertDefault();
-
                 // /* 21 */ {"pending_syncs", std::make_shared<DataTypeUInt64>(), "The pending syncs of the leader. This field is only exposed by the leader."},
-                if (const auto it = mntr_responses_map.find("zk_pending_syncs"); it != mntr_responses_map.end())
-                    res_columns[21]->insert(parseMntrValue(it->second));
+                if (const auto it = mntr_responses_map.find("zk_synced_followers"); it != mntr_responses_map.end())
+                {
+                    UInt64 synced_followers = parse<UInt64>(it->second);
+                    res_columns[20]->insert(synced_followers);
+                    res_columns[21]->insert(followers - synced_followers);
+                }
                 else
+                {
+                    res_columns[20]->insertDefault();
                     res_columns[21]->insertDefault();
+                }
 
-                /// Keeper and ZooKeeper report -1 (`-1.0` with the Prometheus metrics provider) for an unknown file descriptor count.
+                /// Keeper reports -1 for the file descriptor counts it could not determine.
                 /// Otherwise the values are unsigned: `max_file_descriptor_count` is printed as a `size_t`
                 /// and equals 2^64 - 1 (`RLIM_INFINITY`) when the limit is unlimited, so it must not be parsed as `Int64`.
                 auto insert_if_non_negative = [](IColumn & column, std::string_view value)
                 {
-                    if (value == "-1" || value == "-1.0")
+                    if (value == "-1")
                         column.insertDefault();
                     else
-                        column.insert(parseMntrValue(value));
+                        column.insert(parse<UInt64>(value));
                 };
 
                 // /* 22 */ {"open_file_descriptor_count", std::make_shared<DataTypeUInt64>(), "The open file descriptor count. Only available on Unix platforms."},
@@ -309,11 +296,9 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[23]->insertDefault();
             }
-            else
-                insert_defaults(6, 23);
 
             /// srvr command
-            auto srvr_output_expected = sendFourLetterCommand(host, port, "srvr", zk_args);
+            auto srvr_output_expected = sendFourLetterCommand(host, port, "srvr");
             if (srvr_output_expected.has_value())
             {
                 const String & srvr_output = srvr_output_expected.value();
@@ -350,12 +335,10 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[27]->insertDefault();
             }
-            else
-                insert_defaults(24, 27);
 
 
             /// dirs command
-            auto dirs_output_expected = sendFourLetterCommand(host, port, "dirs", zk_args);
+            auto dirs_output_expected = sendFourLetterCommand(host, port, "dirs");
             if (dirs_output_expected.has_value())
             {
                 const String & dirs_output = dirs_output_expected.value();
@@ -373,11 +356,9 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[29]->insertDefault();
             }
-            else
-                insert_defaults(28, 29);
 
             /// lgif command
-            auto lgif_output_expected = sendFourLetterCommand(host, port, "lgif", zk_args);
+            auto lgif_output_expected = sendFourLetterCommand(host, port, "lgif");
             if (lgif_output_expected.has_value())
             {
                 const String & lgif_output = lgif_output_expected.value();
@@ -431,14 +412,12 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[37]->insertDefault();
             }
-            else
-                insert_defaults(30, 37);
         }
     }
 }
 
 
-std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(const String & host, UInt16 port, std::string_view command, const zkutil::ZooKeeperArgs & zk_args) const
+std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(const String & host, UInt16 port, std::string_view command) const
 {
     Poco::Net::StreamSocket socket;
 
@@ -447,10 +426,7 @@ std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(c
     {
         auto address = DNSResolver::instance().resolveAddress(host, port);
         socket = Poco::Net::StreamSocket();
-        socket.connect(address, Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(zk_args.connection_timeout_ms) * 1000));
-        const Poco::Timespan operation_timeout(static_cast<Poco::Timespan::TimeDiff>(zk_args.operation_timeout_ms) * 1000);
-        socket.setReceiveTimeout(operation_timeout);
-        socket.setSendTimeout(operation_timeout);
+        socket.connect(address);
         socket.setNoDelay(true);
 
         auto in = std::make_shared<ReadBufferFromPocoSocket>(socket);
@@ -473,7 +449,7 @@ std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(c
         DNSResolver::instance().removeHostFromCache(host);
 
         LOG_INFO(getLogger("StorageSystemZooKeeperInfo"), "Exception  {} ", getCurrentExceptionMessage(true));
-        return std::unexpected(getCurrentExceptionMessage(true));
+        return getCurrentExceptionMessage(true);
     }
 
     return response;

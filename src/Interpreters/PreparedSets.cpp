@@ -723,7 +723,7 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
         if (!built_set.isCreated())
             return false;
 
-        logProcessorProfile(context, pipeline);
+        logProcessorProfile(context, pipeline.getProcessors());
 
         /// Finalize write in query cache to save subquery result (no-op if no cache writers exist in the pipeline)
         pipeline.finalizeWriteInQueryResultCache();

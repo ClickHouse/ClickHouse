@@ -91,22 +91,6 @@ public:
         ContextPtr context,
         bool async_insert) override;
 
-    StorageWriteSessionPtr beginWrite(
-        const ASTPtr & query,
-        const StorageMetadataPtr & metadata_snapshot,
-        ContextPtr context,
-        bool async_insert) override;
-
-    /// nullptr if the sinks from `createSink` finish their part of the insert themselves.
-    static StorageWriteSessionPtr createWriteSession(
-        const StorageObjectStorageConfigurationPtr & configuration,
-        const ObjectStoragePtr & object_storage,
-        const StorageID & storage_id,
-        const std::optional<FormatSettings> & format_settings,
-        const std::shared_ptr<DataLake::ICatalog> & catalog,
-        const StorageMetadataPtr & metadata_snapshot,
-        const ContextPtr & local_context);
-
     static SinkToStoragePtr createSink(
         const StorageObjectStorageConfigurationPtr & configuration,
         const ObjectStoragePtr & object_storage,
@@ -204,9 +188,6 @@ public:
         const std::shared_ptr<DataLake::ICatalog> & catalog,
         const StorageID & storage_id);
 
-    /// No object storage engine removes rows in `OPTIMIZE`, so the modifiers that ask for it are refused.
-    static void checkOptimizeModifiers(bool deduplicate, bool cleanup, const String & engine_name);
-
     /// True when the target commits the refresh cursor atomically with the data (Iceberg on a CAS catalog),
     /// so the refresh reads/persists the cursor here instead of in the Keeper znode.
     bool isTransactionalRefreshTarget();
@@ -227,8 +208,6 @@ public:
         ContextPtr context) override;
 
     bool supportsDelete() const override;
-
-    bool supportsTruncate() const override;
 
     bool supportsParallelInsert() const override;
 

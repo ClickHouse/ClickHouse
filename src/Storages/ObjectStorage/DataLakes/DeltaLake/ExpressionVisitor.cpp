@@ -35,7 +35,6 @@
 #include <Parsers/ASTExpressionList.h>
 
 #include <fmt/ranges.h>
-#include <unordered_set>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include "delta_kernel_ffi.hpp"
 
@@ -103,10 +102,6 @@ private:
     std::shared_ptr<DB::ActionsDAG> dag;
     /// Intermediate parsing result.
     std::map<size_t, DB::ActionsDAG::NodeRawConstPtrs> node_lists;
-    /// Input nodes of the columns of the read schema, see `isReadSchemaNode`.
-    std::unordered_set<const DB::ActionsDAG::Node *> read_schema_nodes;
-    /// Lists of struct patches that already start from the columns of the read schema.
-    std::unordered_set<size_t> lists_with_read_schema;
     /// First exception thrown from visitor functions.
     std::exception_ptr visitor_exception;
 
@@ -368,93 +363,8 @@ public:
         return std::pair(values, types);
     }
 
-    /// A struct patch starts from the columns of the read schema. The list is filled once, so that a patch that drops
-    /// every column leaves it empty.
-    void fillWithReadSchemaIfEmpty(size_t list_id)
-    {
-        if (!lists_with_read_schema.insert(list_id).second)
-            return;
-
-        /// `read_schema` is empty when every column of the table is a partition column.
-        if (node_lists[list_id].empty())
-        {
-            for (const auto & elem : read_schema)
-            {
-                addIdentifier(list_id, elem.name);
-                read_schema_nodes.insert(node_lists[list_id].back());
-            }
-        }
-    }
-
-    /// The input columns of the read schema. Field transforms refer to them by name, and an expression of the transform
-    /// can be a column with the same name (e.g. `_change_type`, which is dropped and inserted at another position).
-    [[nodiscard]] bool isReadSchemaNode(const DB::ActionsDAG::Node * node, const std::string & name) const
-    {
-        return node->type == DB::ActionsDAG::ActionType::INPUT && node->result_name == name && read_schema_nodes.contains(node);
-    }
-
-    /// Whether the list `list_id` of a struct patch has the input column `field_name`.
-    [[nodiscard]] bool hasReadSchemaField(size_t list_id, const std::string & field_name)
-    {
-        auto it = node_lists.find(list_id);
-        if (it == node_lists.end())
-            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot find list id {}", list_id);
-
-        fillWithReadSchemaIfEmpty(list_id);
-        return std::any_of(it->second.begin(), it->second.end(), [&](const auto * node) { return isReadSchemaNode(node, field_name); });
-    }
-
-    [[nodiscard]] bool isListEmpty(size_t list_id) const
-    {
-        auto it = node_lists.find(list_id);
-        if (it == node_lists.end())
-            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot find list id {}", list_id);
-        return it->second.empty();
-    }
-
-    void dropList(size_t list_id)
-    {
-        if (!node_lists.erase(list_id))
-            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot find list id {}", list_id);
-
-        if (enable_logging)
-            LOG_TEST(log, "Dropped list id {}", list_id);
-    }
-
-    /// Replaces the input column `field_name` in the list `to_list_id` with the list `from_list_id`,
-    /// or drops it if `from_list_id` is not specified.
-    void replaceField(size_t to_list_id, const std::string & field_name, std::optional<size_t> from_list_id)
-    {
-        auto to_it = node_lists.find(to_list_id);
-        if (to_it == node_lists.end())
-            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot find list id {}", to_list_id);
-
-        fillWithReadSchemaIfEmpty(to_list_id);
-        auto & to_list = to_it->second;
-
-        auto field_it = std::find_if(to_list.begin(), to_list.end(), [&](const auto * node) { return isReadSchemaNode(node, field_name); });
-        if (field_it == to_list.end())
-            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Did not find {} in list by id {}", field_name, to_list_id);
-
-        auto insert_pos = to_list.erase(field_it);
-
-        if (from_list_id)
-        {
-            auto from_it = node_lists.find(*from_list_id);
-            if (from_it == node_lists.end())
-                throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot find list id {}", *from_list_id);
-
-            auto & from_list = from_it->second;
-            to_list.insert(insert_pos, std::make_move_iterator(from_list.begin()), std::make_move_iterator(from_list.end()));
-            node_lists.erase(from_it);
-        }
-
-        if (enable_logging)
-            LOG_TEST(
-                log, "Replaced field {} in list id {} with list id {}",
-                field_name, to_list_id, from_list_id ? DB::toString(*from_list_id) : "None");
-    }
-
+    /// Move a list from `from_list_id` to `to_list_id`.
+    /// If prepend = false, moves one list in the end of another.
     /// If prepend = true, moves one list in the beginning of another.
     /// If after field name is specified, moves one list after specified field in another list.
     /// If such field does not exists, throws an exception.
@@ -481,7 +391,12 @@ public:
         auto & to_list = to_it->second;
         auto & from_list = from_it->second;
 
-        fillWithReadSchemaIfEmpty(to_list_id);
+        /// `read_schema` is empty when every column of the table is a partition column.
+        if (to_list.empty())
+        {
+            for (const auto & elem : read_schema)
+                addIdentifier(to_list_id, elem.name);
+        }
 
         if (after_field_name)
         {
@@ -491,7 +406,7 @@ public:
             {
                 ++pos;
                 const auto * node = *elem_it;
-                if (isReadSchemaNode(node, *after_field_name))
+                if (node->type == DB::ActionsDAG::ActionType::INPUT && node->result_name == *after_field_name)
                 {
                     result_pos = pos;
                     to_list.insert(
@@ -535,30 +450,30 @@ public:
 class ExpressionVisitor
 {
 public:
-    static void visit(const ::Expression * expression, ExpressionVisitorData & data)
+    static void visit(const ffi::Expression * expression, ExpressionVisitorData & data)
     {
         auto visitor = createVisitor(data);
-        [[maybe_unused]] uintptr_t result = ::visit_expression_ref(expression, &visitor);
+        [[maybe_unused]] uintptr_t result = ffi::visit_expression_ref(expression, &visitor);
         chassert(result == 0, "Unexpected result: " + DB::toString(result));
 
         if (auto e = data.getException())
             std::rethrow_exception(e);
     }
 
-    static void visit(::SharedExpression * expression, ExpressionVisitorData & data)
+    static void visit(ffi::SharedExpression * expression, ExpressionVisitorData & data)
     {
         auto visitor = createVisitor(data);
-        [[maybe_unused]] uintptr_t result = ::visit_expression(&expression, &visitor);
+        [[maybe_unused]] uintptr_t result = ffi::visit_expression(&expression, &visitor);
         chassert(result == 0, "Unexpected result: " + DB::toString(result));
 
         if (auto e = data.getException())
             std::rethrow_exception(e);
     }
 
-    static void visit(::SharedPredicate * predicate, ExpressionVisitorData & data)
+    static void visit(ffi::SharedPredicate * predicate, ExpressionVisitorData & data)
     {
         auto visitor = createVisitor(data);
-        [[maybe_unused]] uintptr_t result = ::visit_predicate(&predicate, &visitor);
+        [[maybe_unused]] uintptr_t result = ffi::visit_predicate(&predicate, &visitor);
         chassert(result == 0, "Unexpected result: " + DB::toString(result));
 
         if (auto e = data.getException())
@@ -586,13 +501,10 @@ private:
         PARSE_JSON,
         MAP_TO_STRUCT,
         COALESCE,
-        ARRAY,
-        INTERVAL_YEAR_MONTH_LITERAL,
-        INTERVAL_DAY_TIME_LITERAL,
     };
-    static ::EngineExpressionVisitor createVisitor(ExpressionVisitorData & data)
+    static ffi::EngineExpressionVisitor createVisitor(ExpressionVisitorData & data)
     {
-        return ::EngineExpressionVisitor{
+        return ffi::EngineExpressionVisitor{
             .data = &data,
             .make_field_list = &makeFieldList,
             .visit_literal_int = &visitSimpleLiteral<int32_t, DB::DataTypeInt32>,
@@ -606,8 +518,6 @@ private:
             .visit_literal_timestamp = &visitTimestampLiteral,
             .visit_literal_timestamp_ntz = &visitTimestampNtzLiteral,
             .visit_literal_date = &visitDateLiteral,
-            .visit_literal_interval_year_month = &throwNotImplementedLiteral<INTERVAL_YEAR_MONTH_LITERAL, int32_t>,
-            .visit_literal_interval_day_time = &throwNotImplementedLiteral<INTERVAL_DAY_TIME_LITERAL, int64_t>,
             .visit_literal_binary = &visitBinaryLiteral,
             .visit_literal_decimal = &visitDecimalLiteral,
             .visit_literal_struct = &visitStructLiteral,
@@ -620,7 +530,7 @@ private:
             .visit_is_null = &visitFunction<DB::FunctionIsNull>,
             .visit_to_json = &throwNotImplemented<TO_JSON>,
             .visit_parse_json = &throwNotImplementedParseJSON,
-            .visit_map_to_struct = &throwNotImplementedMapToStruct,
+            .visit_map_to_struct = &throwNotImplemented<MAP_TO_STRUCT>,
             .visit_lt = &throwNotImplemented<LT>,
             .visit_gt = &throwNotImplemented<GT>,
             .visit_eq = &throwNotImplemented<EQ>,
@@ -631,11 +541,10 @@ private:
             .visit_multiply = &throwNotImplemented<MULTIPLY>,
             .visit_divide = &throwNotImplemented<DIVIDE>,
             .visit_coalesce = &throwNotImplemented<COALESCE>,
-            .visit_array = &throwNotImplemented<ARRAY>,
             .visit_column = &visitColumnExpression,
             .visit_struct_expr = &visitStructExpression,
-            .visit_struct_patch_expr = &visitStructPatchExpression,
-            .visit_field_patch = &visitFieldPatch,
+            .visit_transform_expr = &visitTransformExpression,
+            .visit_field_transform = &visitFieldTransform,
             .visit_opaque_expr = &throwNotImplementedOpaqueExpression,
             .visit_opaque_pred = &throwNotImplementedOpaquePredicate,
             .visit_unknown = &throwNotImplementedUnknown,
@@ -682,49 +591,15 @@ private:
         });
     }
 
-    template <NotImplementedMethod method, typename T>
-    static void throwNotImplementedLiteral(void * data, uintptr_t sibling_list_id, T value)
-    {
-        UNUSED(sibling_list_id);
-        UNUSED(value);
-
-        ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
-        visitorImpl(*state, [&]()
-        {
-            throw DB::Exception(
-                DB::ErrorCodes::NOT_IMPLEMENTED,
-                "Method {} not implemented", magic_enum::enum_name(method));
-        });
-    }
-
-    static void throwNotImplementedMapToStruct(
-        void * data,
-        uintptr_t sibling_list_id,
-        uintptr_t child_list_id,
-        const ::FfiMapToStructOptions * options)
-    {
-        UNUSED(sibling_list_id);
-        UNUSED(child_list_id);
-        UNUSED(options);
-
-        ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
-        visitorImpl(*state, [&]()
-        {
-            throw DB::Exception(
-                DB::ErrorCodes::NOT_IMPLEMENTED,
-                "Method {} not implemented", magic_enum::enum_name(MAP_TO_STRUCT));
-        });
-    }
-
     static void throwNotImplementedParseJSON(
         void * data,
         uintptr_t sibling_list_id,
         uintptr_t child_list_id,
-        ::SharedSchema * output_schema)
+        ffi::SharedSchema * output_schema)
     {
         UNUSED(sibling_list_id);
         UNUSED(child_list_id);
-        ::free_schema(output_schema);
+        ffi::free_schema(output_schema);
 
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -738,12 +613,12 @@ private:
     static void throwNotImplementedOpaqueExpression(
         void * data,
         uintptr_t sibling_list_id,
-        ::SharedOpaqueExpressionOp * op,
+        ffi::SharedOpaqueExpressionOp * op,
         uintptr_t child_list_id)
     {
         UNUSED(sibling_list_id);
         UNUSED(child_list_id);
-        ::free_kernel_opaque_expression_op(op);
+        ffi::free_kernel_opaque_expression_op(op);
 
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -757,12 +632,12 @@ private:
     static void throwNotImplementedOpaquePredicate(
         void * data,
         uintptr_t sibling_list_id,
-        ::SharedOpaquePredicateOp * op,
+        ffi::SharedOpaquePredicateOp * op,
         uintptr_t child_list_id)
     {
         UNUSED(sibling_list_id);
         UNUSED(child_list_id);
-        ::free_kernel_opaque_predicate_op(op);
+        ffi::free_kernel_opaque_predicate_op(op);
 
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -776,7 +651,7 @@ private:
     static void throwNotImplementedUnknown(
         void * data,
         uintptr_t sibling_list_id,
-        ::KernelStringSlice name)
+        ffi::KernelStringSlice name)
     {
         UNUSED(data);
         UNUSED(sibling_list_id);
@@ -811,19 +686,12 @@ private:
         });
     }
 
-    static void visitColumnExpression(void * data, uintptr_t sibling_list_id, const ::KernelStringSlice * parts, uintptr_t parts_len)
+    static void visitColumnExpression(void * data, uintptr_t sibling_list_id, ffi::KernelStringSlice name)
     {
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
         {
-            /// A nested column is named by its parts joined with dots.
-            std::string name_str;
-            for (uintptr_t i = 0; i < parts_len; ++i)
-            {
-                if (i)
-                    name_str += '.';
-                name_str += KernelUtils::fromDeltaString(parts[i]);
-            }
+            const auto name_str = KernelUtils::fromDeltaString(name);
 
             if (state->enableLogging())
                 LOG_TEST(state->logger(), "List id: {}, name: {}, type: Column", sibling_list_id, name_str);
@@ -868,7 +736,7 @@ private:
         });
     }
 
-    static void visitStringLiteral(void * data, uintptr_t sibling_list_id, ::KernelStringSlice value)
+    static void visitStringLiteral(void * data, uintptr_t sibling_list_id, ffi::KernelStringSlice value)
     {
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -907,7 +775,7 @@ private:
             /// "The 128bit integer
             /// is split into the most significant 64 bits in `value_ms`, and the least significant 64
             /// bits in `value_ls`"
-            /// The halves are the numerical high and low parts of the value, independent of the byte order of the machine.
+            /// Also in clickhouse decimal is in little endian, so we switch the order for Decimal128.
 
             DB::Field value;
             if (precision <= DB::DecimalUtils::max_precision<DB::Decimal32>)
@@ -922,8 +790,7 @@ private:
             }
             else if (precision <= DB::DecimalUtils::max_precision<DB::Decimal128>)
             {
-                const auto combined_value = static_cast<DB::Int128>(
-                    (static_cast<DB::UInt128>(static_cast<UInt64>(value_ms)) << 64) | static_cast<DB::UInt128>(value_ls));
+                Int128 combined_value = (static_cast<DB::Int128>(value_ls) << 64) | value_ms;
                 value = DB::DecimalField<DB::Decimal128>(combined_value, scale);
                 state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeDecimal128>(precision, scale));
             }
@@ -1119,13 +986,11 @@ private:
         });
     }
 
-    static void visitStructPatchExpression(
+    static void visitTransformExpression(
         void * data,
         uintptr_t sibling_list_id,
         uintptr_t input_path_list_id,
-        uintptr_t prepended_field_list_id,
-        uintptr_t field_patch_list_id,
-        uintptr_t appended_field_list_id)
+        uintptr_t field_transform_list_id)
     {
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -1133,71 +998,72 @@ private:
             if (state->enableLogging())
                 LOG_TEST(
                     state->logger(),
-                    "List id: {}, input path list id: {}, prepended field list id: {}, "
-                    "field patch list id: {}, appended field list id: {}",
-                    sibling_list_id, input_path_list_id, prepended_field_list_id,
-                    field_patch_list_id, appended_field_list_id);
+                    "List id: {}, input path list id: {}, field transform list id: {}",
+                    sibling_list_id, input_path_list_id, field_transform_list_id);
 
-            /// The input path is a list of zero or one columns, and the patch applies to the top-level struct when it
-            /// is empty.
-            if (!state->isListEmpty(input_path_list_id))
+            if (input_path_list_id)
             {
                 throw DB::Exception(
                     DB::ErrorCodes::NOT_IMPLEMENTED,
-                    "A struct patch of a nested column is not supported at the moment");
+                    "Non zero input_path_list_id is not supported at the moment");
             }
-            state->dropList(input_path_list_id);
-
-            /// The field patches were applied to `field_patch_list_id` already, see `visitFieldPatch`. The prepended
-            /// fields come before all fields of the input, and the appended fields after them.
-            state->fillWithReadSchemaIfEmpty(field_patch_list_id);
-            state->moveList(field_patch_list_id, prepended_field_list_id, /* after_field_name */ nullptr, /* prepend */ true);
-            state->moveList(field_patch_list_id, appended_field_list_id, /* after_field_name */ nullptr, /* prepend */ false);
 
             DB::FunctionOverloadResolverPtr function =
                 std::make_unique<DB::FunctionToOverloadResolverAdaptor>(
                     std::make_shared<DB::FunctionTuple>());
 
-            state->addFunction(sibling_list_id, field_patch_list_id, std::move(function));
+            state->addFunction(sibling_list_id, field_transform_list_id, std::move(function));
         });
     }
 
-    static void visitFieldPatch(
+    static void visitFieldTransform(
         void * data,
         uintptr_t sibling_list_id,
-        ::KernelStringSlice field_name,
-        uintptr_t insertion_expr_list_id,
-        bool keep_input,
-        bool optional)
+        const ffi::KernelStringSlice * field_name,
+        uintptr_t expr_list_id,
+        bool is_replace)
     {
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
         {
-            const auto field_name_str = KernelUtils::fromDeltaString(field_name);
+            std::string field_name_str;
+            if (field_name)
+                field_name_str = KernelUtils::fromDeltaString(*field_name);
 
             if (state->enableLogging())
                 LOG_TEST(
                     state->logger(),
-                    "List id: {}, field name: {}, insertion expr list id: {}, keep input: {}, optional: {}",
-                    sibling_list_id, field_name_str, insertion_expr_list_id, keep_input, optional);
+                    "List id: {}, field name: {}, expr list id: {}, is replace: {}",
+                    sibling_list_id, field_name_str, expr_list_id, is_replace);
 
-            /// The patch of an optional field that the input does not have is ignored, with its insertions.
-            if (optional && !state->hasReadSchemaField(sibling_list_id, field_name_str))
+            /// From delta-kernel-rs doc:
+            /// |field_name? |expr_list? |is_replace? |meaning|
+            /// |-|-|-|-|
+            /// | NO  | NO  | *   | NO-OP (prepend an empty list of expressions to the output)
+            /// | NO  | YES | *   | Prepend a list of expressions to the output
+            /// | YES | NO  | NO  | NO-OP (insert an empty list of expressions after the named input field)
+            /// | YES | NO  | YES | Drop the named input field
+            /// | YES | YES | NO  | Insert a list of expressions after the named input field
+            /// | YES | YES | YES | Replace the named input field with a list of expressions
+
+            if (is_replace)
             {
-                state->dropList(insertion_expr_list_id);
-                return;
+                /// Will be implemented with CDF support.
+                throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Replace action is not implemented");
             }
 
-            if (keep_input)
+            if (expr_list_id)
             {
-                /// The input field stays, and the insertions follow it.
-                state->moveList(sibling_list_id, insertion_expr_list_id, &field_name_str, /* prepend */ false);
+                state->moveList(
+                    sibling_list_id,
+                    expr_list_id,
+                    field_name ? &field_name_str : nullptr,
+                    /* prepend */!field_name);
             }
             else
             {
-                /// The insertions take the place of the input field, which is dropped when there are none, e.g. the
-                /// `_change_type` column of the change data feed, which is taken from CDC files physically.
-                state->replaceField(sibling_list_id, field_name_str, insertion_expr_list_id);
+                /// Will be implemented with CDF support.
+                throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Drop action is not implemented");
             }
         });
     }
@@ -1225,7 +1091,7 @@ std::vector<DB::Field> getConstValuesFromExpression(const DB::Names & columns, c
 }
 
 std::shared_ptr<DB::ActionsDAG> visitScanCallbackExpression(
-    ::SharedExpression * expression,
+    ffi::SharedExpression * expression,
     const DB::NamesAndTypesList & read_schema,
     const DB::NamesAndTypesList & expression_schema,
     bool enable_logging)
@@ -1236,7 +1102,7 @@ std::shared_ptr<DB::ActionsDAG> visitScanCallbackExpression(
 }
 
 std::shared_ptr<DB::ActionsDAG> visitExpression(
-    ::SharedPredicate * expression,
+    ffi::SharedPredicate * expression,
     const DB::NamesAndTypesList & read_schema,
     const DB::NamesAndTypesList & expression_schema)
 {

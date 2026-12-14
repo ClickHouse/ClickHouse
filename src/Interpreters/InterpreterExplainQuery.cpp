@@ -76,8 +76,6 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
-#include <Common/maskURIPassword.h>
-#include <Common/SensitiveDataMasker.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
@@ -1048,8 +1046,8 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
     result->query_plan_options = analyze_settings.query_plan_options;
     result->time = analyze_settings.query_plan_options.time;
 
-    /// Turns join statistics on for this query. It must happen before any interpreter is built: every
-    /// join of the query reads the mode from the context, so joins in nested plans get it as well.
+    /// This is the only place that turns join statistics on, and it must happen before any interpreter
+    /// is built. Every join of the query reads the mode from the context, so joins in nested plans get it as well.
     planning_context->setJoinAnalyzeMode(
         result->query_plan_options.matches ? JoinAnalyzeMode::Exact : JoinAnalyzeMode::Derived);
 
@@ -1243,8 +1241,6 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 auto format_settings = getFormatSettings(query_context);
                 format_settings.json.quote_64bit_integers = false;
-                /// Unescaped, so that the masking of the output recognizes the URLs in it.
-                format_settings.json.escape_forward_slashes = false;
 
                 JSONBuilder::FormatSettings json_format_settings{.settings = format_settings, .camel_case_keys = camel_case_keys};
                 JSONBuilder::FormatContext format_context{.out = buf};
@@ -1564,9 +1560,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 planning_ns += watch.elapsed();
 
-                const PlanWalk walk = PlanWalk::of(plan, /*only_built_child_plans=*/ false);
-                chassert(!walk.has_step_without_index, "a step of a query was built outside of its thread group");
-                step_profiler = std::make_shared<StepProfiler>(walk, analyzed.time);
+                step_profiler = std::make_shared<StepProfiler>(PlanWalk::of(plan, /*only_built_child_plans=*/ false), analyzed.time);
                 pipeline.setStepProfiler(step_profiler);
 
                 CompletedPipelineExecutor executor(pipeline);
@@ -1605,26 +1599,10 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     buf.finalize();
     if (insert_buf)
     {
-        /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
-        /// that a plan step prints, and the text that `query_masking_rules` match are hidden
-        /// like in an exception message: the configured rules first, then the built-in masking.
-        std::optional<String> masked;
-        if (!canDisplaySecrets(query_context))
-        {
-            if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(buf.str()))
-            {
-                masked = buf.str();
-                masker->wipeSensitiveData(*masked);
-                maskCredentialsInText(*masked);
-            }
-            else
-                masked = maskCredentialsInText(std::string_view(buf.str()));
-        }
-        const String & text = masked ? *masked : buf.str();
         if (single_record)
-            res_columns[0]->insertData(text.data(), text.size());
+            res_columns[0]->insertData(buf.str().data(), buf.str().size());
         else
-            fillColumn(*res_columns[0], text);
+            fillColumn(*res_columns[0], buf.str());
     }
 
     return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(sample_block.cloneWithColumns(std::move(res_columns)))));

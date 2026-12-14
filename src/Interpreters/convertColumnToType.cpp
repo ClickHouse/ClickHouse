@@ -588,17 +588,17 @@ ColumnPtr convertColumnToTypeOrThrow(
 
 ColumnPtr convertColumnToTypeOrNull(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to)
 {
-    return convertColumnToTypeOrNull(value, from, to, getDefaultFormatSettings());
+    return convertColumnToTypeOrNull(value, from, to, FormatSettings{});
 }
 
 ColumnPtr tryConvertColumnToTypeOrNull(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to)
 {
-    return tryConvertColumnToTypeOrNull(value, from, to, getDefaultFormatSettings());
+    return tryConvertColumnToTypeOrNull(value, from, to, FormatSettings{});
 }
 
 ColumnPtr convertColumnToTypeOrThrow(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to)
 {
-    return convertColumnToTypeOrThrow(value, from, to, getDefaultFormatSettings());
+    return convertColumnToTypeOrThrow(value, from, to, FormatSettings{});
 }
 
 ConstantValue resolveActiveAlternative(const ConstantValue & value)

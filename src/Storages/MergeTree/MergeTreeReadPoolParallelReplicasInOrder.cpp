@@ -1,7 +1,5 @@
 #include <Storages/MergeTree/MergeTreeReadPoolParallelReplicasInOrder.h>
 
-#include <base/arithmeticOverflow.h>
-
 namespace ProfileEvents
 {
 extern const Event ParallelReplicasReadMarks;
@@ -61,8 +59,7 @@ MergeTreeReadPoolParallelReplicasInOrder::MergeTreeReadPoolParallelReplicasInOrd
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "Chosen number of marks to read is zero (likely because of weird interference of settings)");
 
-    if (common::mulOverflow(min_marks_per_task, pool_settings.threads, min_marks_per_request))
-        min_marks_per_request = std::numeric_limits<size_t>::max();
+    min_marks_per_request = min_marks_per_task * pool_settings.threads;
 
     for (const auto & part : parts_ranges)
     {

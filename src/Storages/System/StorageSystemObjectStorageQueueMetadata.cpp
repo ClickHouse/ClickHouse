@@ -1,7 +1,6 @@
 #include <Storages/System/StorageSystemObjectStorageQueueMetadata.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
-
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnString.h>
@@ -16,7 +15,6 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
@@ -140,7 +138,7 @@ void readFolder(
     const ObjectStorageQueueMetadata & metadata,
     ZooKeeperRetriesControl & zk_retries,
     size_t batch_size,
-    const String & base_path,
+    const std::filesystem::path & base_path,
     const std::string & folder,
     bool need_count,
     bool need_contents,
@@ -150,7 +148,7 @@ void readFolder(
     if (!need_count && !need_contents)
         return;
 
-    const std::string folder_path = zkutil::joinZooKeeperPath(base_path, folder);
+    const std::string folder_path = base_path / folder;
     if (!need_contents)
     {
         Coordination::Stat stat;
@@ -172,7 +170,7 @@ void readFolder(
     std::vector<std::string> node_paths;
     node_paths.reserve(nodes.size());
     for (const auto & node : nodes)
-        node_paths.push_back(zkutil::joinZooKeeperPath(base_path, folder, node));
+        node_paths.push_back(base_path / folder / node);
 
     const auto data = readNodeDataBatched(metadata, zk_retries, batch_size, node_paths);
 
@@ -199,17 +197,17 @@ NodeContents readProcessedPointers(
     const ObjectStorageQueueMetadata & metadata,
     ZooKeeperRetriesControl & zk_retries,
     size_t batch_size,
-    const String & base_path)
+    const std::filesystem::path & base_path)
 {
     std::vector<std::string> roots;
     if (metadata.useBucketsForProcessing())
     {
         for (size_t bucket = 0; bucket < metadata.getBucketsNum(); ++bucket)
-            roots.push_back(zkutil::joinZooKeeperPath(base_path, "buckets", toString(bucket), "processed"));
+            roots.push_back(base_path / "buckets" / toString(bucket) / "processed");
     }
     else
     {
-        roots.push_back(zkutil::joinZooKeeperPath(base_path, "processed"));
+        roots.push_back(base_path / "processed");
     }
 
     std::vector<std::string> leaf_paths;
@@ -243,7 +241,7 @@ NodeContents readProcessedPointers(
             leaf_is_node_metadata.push_back(1);
             for (const auto & partition : partitions)
             {
-                leaf_paths.push_back(zkutil::joinZooKeeperPath(root, partition));
+                leaf_paths.push_back(std::filesystem::path(root) / partition);
                 leaf_is_node_metadata.push_back(0);
             }
         }
@@ -263,14 +261,8 @@ NodeContents readProcessedPointers(
         std::string file_path = leaf_is_node_metadata[i]
             ? ObjectStorageQueueIFileMetadata::NodeMetadata::fromString(*data[i]).file_path
             : *data[i];
-        /// Every `leaf_paths[i]` was built by appending to `base_path`, so the key is whatever
-        /// follows it - computed in Keeper-path string space, since these are znode paths.
-        std::string_view key = leaf_paths[i];
-        chassert(key.starts_with(base_path));
-        key.remove_prefix(base_path.size());
-        while (key.starts_with('/'))
-            key.remove_prefix(1);
-        result.emplace_back(String(key), std::move(file_path));
+        auto key = std::filesystem::path(leaf_paths[i]).lexically_relative(base_path).string();
+        result.emplace_back(std::move(key), std::move(file_path));
     }
     return result;
 }
@@ -327,10 +319,8 @@ void StorageSystemObjectStorageQueueMetadata<type>::fillData(
         /// prefixed with "<keeper>:". It is used only for display. Keeper reads
         /// must use the raw path returned by `getPath`; the client returned by
         /// `getZooKeeper` is already bound to the right Keeper.
-        const String base_path = metadata->getPath();
+        const std::filesystem::path base_path(metadata->getPath());
         const bool unordered = metadata->getTableMetadata().mode == "unordered";
-        /// `exclusive` mode keeps the state of files only in memory, so it has no directories in keeper.
-        const bool exclusive = metadata->getTableMetadata().mode == "exclusive";
         const size_t batch_size = std::max<size_t>(1, metadata->getKeeperMultireadBatchSize());
 
         auto zk_retries = ObjectStorageQueueMetadata::getKeeperRetriesControl(log);
@@ -345,18 +335,15 @@ void StorageSystemObjectStorageQueueMetadata<type>::fillData(
 
         try
         {
-            if (!exclusive)
-            {
-                readFolder(*metadata, zk_retries, batch_size, base_path, "processing",
-                           columns_mask[PROCESSING_NODES_COUNT], columns_mask[PROCESSING_NODES], processing_count, processing_contents);
-                readFolder(*metadata, zk_retries, batch_size, base_path, "failed",
-                           columns_mask[FAILED_NODES_COUNT], columns_mask[FAILED_NODES], failed_count, failed_contents);
-                if (unordered)
-                    readFolder(*metadata, zk_retries, batch_size, base_path, "processed",
-                               columns_mask[PROCESSED_NODES_COUNT], columns_mask[PROCESSED_NODES], processed_count, processed_contents);
-                else if (columns_mask[PROCESSED_PATH])
-                    processed_path = readProcessedPointers(*metadata, zk_retries, batch_size, base_path);
-            }
+            readFolder(*metadata, zk_retries, batch_size, base_path, "processing",
+                       columns_mask[PROCESSING_NODES_COUNT], columns_mask[PROCESSING_NODES], processing_count, processing_contents);
+            readFolder(*metadata, zk_retries, batch_size, base_path, "failed",
+                       columns_mask[FAILED_NODES_COUNT], columns_mask[FAILED_NODES], failed_count, failed_contents);
+            if (unordered)
+                readFolder(*metadata, zk_retries, batch_size, base_path, "processed",
+                           columns_mask[PROCESSED_NODES_COUNT], columns_mask[PROCESSED_NODES], processed_count, processed_contents);
+            else if (columns_mask[PROCESSED_PATH])
+                processed_path = readProcessedPointers(*metadata, zk_retries, batch_size, base_path);
         }
         catch (const Coordination::Exception &)
         {

@@ -13,7 +13,6 @@
 #include <Common/VectorQuantizer.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <mutex>
 #include <vector>
 
 namespace DB
@@ -49,7 +48,7 @@ void readVectorRow(const ColumnArray & col_arr, size_t row, VectorWithMemoryTrac
 {
     const IColumn & array_data = col_arr.getData();
     const auto & array_offsets = col_arr.getOffsets();
-    const size_t begin = row == 0 ? 0 : array_offsets[static_cast<ssize_t>(row) - 1];
+    const size_t begin = row == 0 ? 0 : array_offsets[row - 1];
     const size_t size = array_offsets[row] - begin;
     result.resize(size);
 
@@ -87,7 +86,7 @@ void checkVectorArgument(const DataTypePtr & type, const String & fn, size_t idx
 ///
 /// Calculates the approximate distance between a data-independent `Quantize(...)` codec's `quantized_vector` and the
 /// full-precision query vector `vector`.
-/// The query state is prepared once, on the first non-empty block.
+/// The query state is prepared once per call.
 /// `is_l2` selects L2Distance (1) vs cosineDistance (0).
 /// Injected into the query plan by the vector-search optimizer; not registered in `FunctionFactory` (not user-callable).
 class FunctionQuantizeDistance : public IFunction
@@ -125,25 +124,21 @@ public:
         const String method = getConstStringArgument(arguments[2], name, 2);
         const UInt64 dimensions = getConstUIntArgument(arguments[3], name, 3);
         const UInt64 bits = getConstUIntArgument(arguments[4], name, 4);
+        const bool is_l2 = getConstUIntArgument(arguments[5], name, 5) != 0;
 
-        std::call_once(query_prepared, [&]
-        {
-            const bool is_l2 = getConstUIntArgument(arguments[5], name, 5) != 0;
+        const auto * col_vector_const_arr = checkAndGetColumnConst<ColumnArray>(arguments[1].column.get());
+        if (!col_vector_const_arr)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Query argument of function {} must be a constant array", name);
+        const auto * col_vector_arr = checkAndGetColumn<ColumnArray>(&col_vector_const_arr->getDataColumn());
 
-            const auto * col_vector_const_arr = checkAndGetColumnConst<ColumnArray>(arguments[1].column.get());
-            if (!col_vector_const_arr)
-                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Query argument of function {} must be a constant array", name);
-            const auto * col_vector_arr = checkAndGetColumn<ColumnArray>(&col_vector_const_arr->getDataColumn());
+        VectorWithMemoryTracking<float> vectors;
+        readVectorRow(*col_vector_arr, 0, vectors);
+        if (vectors.size() != dimensions)
+            throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+                "Query vector has {} elements but function {} was declared with {} dimensions",
+                vectors.size(), name, dimensions);
 
-            VectorWithMemoryTracking<float> vectors;
-            readVectorRow(*col_vector_arr, 0, vectors);
-            if (vectors.size() != dimensions)
-                throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
-                    "Query vector has {} elements but function {} was declared with {} dimensions",
-                    vectors.size(), name, dimensions);
-
-            prepared_query = VectorQuantizer::prepareQuery(method, vectors.data(), dimensions, bits, is_l2);
-        });
+        auto query = VectorQuantizer::prepareQuery(method, vectors.data(), dimensions, bits, is_l2);
 
         const auto * col_code = checkAndGetColumn<ColumnFixedString>(arguments[0].column.get());
         if (!col_code)
@@ -157,15 +152,11 @@ public:
 
         auto col_res = ColumnFloat32::create(input_rows_count);
         auto & res_data = col_res->getData();
-        VectorQuantizer::distances(*prepared_query, reinterpret_cast<const char *>(code_char.data()), n, input_rows_count, res_data.data());
+        for (size_t row = 0; row < input_rows_count; ++row)
+            res_data[row] = VectorQuantizer::distance(*query, reinterpret_cast<const char *>(&code_char[row * n]));
 
         return col_res;
     }
-
-private:
-    /// The optimizer builds one object per rewritten scan, and arguments 1-5 are constants of that scan.
-    mutable std::once_flag query_prepared;
-    mutable VectorQuantizer::QueryPtr prepared_query;
 };
 
 

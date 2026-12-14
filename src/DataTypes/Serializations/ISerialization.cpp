@@ -133,7 +133,7 @@ String ISerialization::kindStackToString(const KindStack & kind_stack)
     if (kind_stack.size() == 1)
         return kindToString(kind_stack.front());
 
-    for (ssize_t i = static_cast<ssize_t>(kind_stack.size()) - 1; i >= 1; i--)
+    for (ssize_t i = kind_stack.size() - 1; i >= 1; i--)
     {
         if (!result.empty())
             result += "Over";
@@ -219,9 +219,25 @@ void ISerialization::checkKindStack(const KindStack & kind_stack, KindSet allowe
                 kindToString(*it));
 }
 
+[[clang::no_destroy]] const std::set<SubstreamType> ISerialization::Substream::named_types
+{
+    StringSizes,
+    InlinedStringSizes,
+    TupleElement,
+    NamedOffsets,
+    NamedNullMap,
+    NamedVariantDiscriminators,
+    QuantizedCodes,
+    ProductQuantizationCodebook,
+    MapKeyValue,
+    ObjectDistinctPaths,
+    ObjectSubObject,
+    ObjectCombinedPath,
+};
+
 String ISerialization::Substream::toString() const
 {
-    if (isNamedType(type))
+    if (named_types.contains(type))
         return fmt::format("{}({})", type, name_of_substream);
 
     if (type == VariantElement)
@@ -378,7 +394,7 @@ String getNameForSubstreamPath(
             stream_name += ".repl";
         else if (it->type == Substream::ReplicatedIndexes)
             stream_name += ".repl.idx";
-        else if (Substream::isNamedType(it->type))
+        else if (Substream::named_types.contains(it->type))
         {
             /// For compatibility reasons, we use %2E (escaped dot) instead of dot.
             /// Because nested data may be represented not by Array of Tuple,
@@ -696,7 +712,7 @@ bool tryDeserializeText(const F deserialize, DB::IColumn & column)
 
 void ISerialization::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const
 {
-    serializeBinary(column, row_num, ostr, getDefaultFormatSettings());
+    serializeBinary(column, row_num, ostr, {});
 }
 
 void ISerialization::serializeTextHive(const IColumn & /*column*/, size_t /*row_num*/, WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/) const
@@ -902,7 +918,7 @@ ISerialization::createFromPath(const SubstreamPath & path, size_t prefix_len, co
     if (prefix_len == 0)
         return {};
 
-    ssize_t last_elem = static_cast<ssize_t>(prefix_len) - 1;
+    ssize_t last_elem = prefix_len - 1;
     auto res = path[last_elem].data;
 
     /// Materialize the column on demand via a lazy creator if one is attached.
@@ -923,8 +939,8 @@ ISerialization::createFromPath(const SubstreamPath & path, size_t prefix_len, co
                 creator = std::move(specialized);
 
             res.serialization = res.serialization ? creator->create(res.serialization, res.type) : res.serialization;
-            res.column = res.column ? creator->create(res.column, res.type) : res.column;
             res.type = res.type ? creator->create(res.type) : res.type;
+            res.column = res.column ? creator->create(res.column) : res.column;
         }
     }
 

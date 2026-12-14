@@ -51,8 +51,8 @@ public:
 protected:
     /// Override the network primitives instead of `getAuthHeaders` so the SigV4 signer has
     /// access to the final URL, method, and request body for canonicalisation.
-    /// `auth_headers` is unused here: authentication is derived from the SigV4 signer
-    /// rather than from the catalog state snapshot.
+    /// `catalog_state` and `auth_headers` are unused here: authentication is derived from the
+    /// SigV4 signer rather than from the catalog state snapshot.
     DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
         const CatalogState & catalog_state,
         const std::string & endpoint,
@@ -65,8 +65,7 @@ protected:
         const String & endpoint,
         Poco::JSON::Object::Ptr request_body,
         const String & method,
-        bool ignore_result,
-        bool allow_retries) const override;
+        bool ignore_result) const override;
 
 private:
     const String region;

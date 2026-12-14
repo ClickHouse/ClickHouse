@@ -1,5 +1,4 @@
 #include <Storages/IStorage.h>
-#include <Common/AsyncTaskExecutor.h>
 
 #include <Disks/IStoragePolicy.h>
 #include <Common/CurrentThread.h>
@@ -42,7 +41,6 @@ namespace ErrorCodes
 {
     extern const int TABLE_IS_DROPPED;
     extern const int NOT_IMPLEMENTED;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int DEADLOCK_AVOIDED;
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_RESTORE_TABLE;
@@ -212,45 +210,6 @@ SinkToStoragePtr IStorage::write(
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method write is not supported by storage {}", getName());
 }
 
-namespace
-{
-
-/// The sinks from `IStorage::write` finish their part of the insert themselves.
-class StorageWriteSessionWithoutCommit final : public IStorageWriteSession
-{
-public:
-    StorageWriteSessionWithoutCommit(
-        StoragePtr storage_, ASTPtr query_, StorageMetadataPtr metadata_snapshot_, ContextPtr context_, bool async_insert_)
-        : storage(std::move(storage_))
-        , query(std::move(query_))
-        , metadata_snapshot(std::move(metadata_snapshot_))
-        , context(std::move(context_))
-        , async_insert(async_insert_)
-    {
-    }
-
-    SinkToStoragePtr createSink() override { return storage->write(query, metadata_snapshot, context, async_insert); }
-    void commit() override {}
-
-private:
-    const StoragePtr storage;
-    const ASTPtr query;
-    const StorageMetadataPtr metadata_snapshot;
-    const ContextPtr context;
-    const bool async_insert;
-};
-
-}
-
-StorageWriteSessionPtr IStorage::beginWrite(
-    const ASTPtr & query,
-    const StorageMetadataPtr & metadata_snapshot,
-    ContextPtr context,
-    bool async_insert)
-{
-    return std::make_shared<StorageWriteSessionWithoutCommit>(shared_from_this(), query, metadata_snapshot, context, async_insert);
-}
-
 void IStorage::truncate(
     const ASTPtr & /*query*/,
     const StorageMetadataPtr & /* metadata_snapshot */,
@@ -295,7 +254,7 @@ void IStorage::read(
     /// `initializePipeline` and read `BuildQueryPipelineSettings::max_threads`, which is this same helper
     /// applied to the same settings.
     const auto & settings = context->getSettingsRef();
-    const size_t max_threads_execute_query = isRemote() && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote])
+    const size_t max_threads_execute_query = isRemote() && !settings[Setting::async_socket_for_remote]
         ? settings[Setting::max_distributed_connections]
         : getEffectiveMaxThreads(*context);
     const size_t resize_to = std::min(num_streams, max_threads_execute_query);
@@ -454,12 +413,6 @@ bool IStorage::hasUniqueKey() const
     return metadata.get()->hasUniqueKey();
 }
 
-void IStorage::deleteByUniqueKey(const ASTPtr &, ContextPtr)
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-        "DELETE on a UNIQUE KEY table is not supported by engine {}", getName());
-}
-
 VectorWithMemoryTracking<String> IStorage::getAllRegisteredNames() const
 {
     VectorWithMemoryTracking<String> result;
@@ -482,8 +435,7 @@ NameDependencies IStorage::getDependentViewsByColumn(ContextPtr context) const
         if (view_metadata->select.inner_query)
         {
             const auto & select_query = view_metadata->select.inner_query;
-            auto interpreter = InterpreterSelectQueryAnalyzer(
-                select_query, context, SelectQueryOptions{}.noModify().allowCompoundTableIdentifierQualification(false));
+            auto interpreter = InterpreterSelectQueryAnalyzer(select_query, context, SelectQueryOptions{}.noModify());
             auto query_tree = interpreter.getQueryTree();
             Names required_columns = collectSelectedColumnsFromTable(query_tree, current_storage_id, context);
 

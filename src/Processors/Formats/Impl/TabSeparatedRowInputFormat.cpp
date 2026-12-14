@@ -87,6 +87,11 @@ TabSeparatedFormatReader::TabSeparatedFormatReader(PeekableReadBuffer & in_, con
 {
 }
 
+void TabSeparatedFormatReader::skipFieldDelimiter()
+{
+    assertChar('\t', *buf);
+}
+
 void TabSeparatedFormatReader::skipRowEndDelimiter()
 {
     if (buf->eof())
