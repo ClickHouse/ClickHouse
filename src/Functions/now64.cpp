@@ -124,7 +124,7 @@ public:
         if (arguments.size() == 2)
             timezone_name = extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, allow_nonconst_timezone_arguments);
 
-        return std::make_shared<DataTypeDateTime64>(scale, timezone_name);
+        return make_intrusive<DataTypeDateTime64>(scale, timezone_name);
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override

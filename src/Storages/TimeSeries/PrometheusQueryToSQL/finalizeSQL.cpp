@@ -563,6 +563,8 @@ namespace
 
 ASTPtr finalizeSQL(SQLQueryPiece && result, ConverterContext & context)
 {
+    chassert(!(result.metric_name_dropped && result.single_metric_name));
+
     ASTPtr res;
 
     switch (result.type)

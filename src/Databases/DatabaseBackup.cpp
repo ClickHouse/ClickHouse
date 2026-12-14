@@ -45,6 +45,7 @@
 #include <Access/ContextAccess.h>
 
 #include <Backups/BackupFactory.h>
+#include <Backups/BackupUtils.h>
 #include <Backups/BackupInfo.h>
 #include <Backups/BackupPathUtils.h>
 #include <Backups/BackupMetadataFinder.h>
@@ -260,6 +261,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = getContext();
     backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
+    backup_open_params.download_packs = false;
 
     try
     {
@@ -603,7 +605,17 @@ void DatabaseBackup::parseAndAuthorizeLocator(const ASTs & engine_args, ContextP
       * not be echoed.
       */
     auto config = parseArguments(engine_args, query_context, /*allow_locator_in_string_literal=*/ false);
-    BackupFactory::instance().checkSourceAccess(BackupInfo::fromString(config.backup_info), query_context, IBackup::OpenMode::READ);
+    authorizeBackup(config.backup_info, query_context);
+}
+
+void DatabaseBackup::authorizeBackup(const SecretString & backup_info, ContextPtr query_context)
+{
+    /// The database opens the backup and its base backups later with its own context, which checks nothing.
+    BackupFactory::CreateParams backup_open_params;
+    backup_open_params.open_mode = IBackup::OpenMode::READ;
+    backup_open_params.context = query_context;
+    backup_open_params.backup_info = BackupInfo::fromString(backup_info);
+    BackupUtils::openBaseBackups(*BackupFactory::instance().createBackup(backup_open_params));
 }
 
 namespace
@@ -920,7 +932,7 @@ void registerDatabaseBackup(DatabaseFactory & factory)
         auto config = parseArguments(engine_args, args.context, /*allow_locator_in_string_literal=*/ from_existing_metadata);
         parseBackupSelection(engine_define, config);
         if (has_real_user && !from_existing_metadata)
-            BackupFactory::instance().checkSourceAccess(BackupInfo::fromString(config.backup_info), args.context, IBackup::OpenMode::READ);
+            DatabaseBackup::authorizeBackup(config.backup_info, args.context);
 
         if (args.mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION)
         {
