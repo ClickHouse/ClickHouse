@@ -2763,7 +2763,15 @@ namespace
                     tuple_data_type->getName());
             }
 
-            element_serializers[current_element_index]->readRow(row_num);
+            try
+            {
+                element_serializers[current_element_index]->readRow(row_num);
+            }
+            catch (...)
+            {
+                popRowsAddedSince(old_size);
+                throw;
+            }
             ++current_element_index;
         }
 
@@ -2782,12 +2790,7 @@ namespace
             }
             catch (...)
             {
-                for (size_t i : collections::range(tuple_size))
-                {
-                    auto & element_column = borrowColumnRef(column_tuple.getColumnPtr(i));
-                    if (element_column.size() > old_size)
-                        popBackBorrowed(element_column, element_column.size() - old_size);
-                }
+                popRowsAddedSince(old_size);
                 throw;
             }
         }
@@ -2808,6 +2811,18 @@ namespace
         }
 
     private:
+        /// Removes the rows added to the elements since the tuple had `old_size` rows.
+        void popRowsAddedSince(size_t old_size)
+        {
+            auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
+            for (size_t i : collections::range(tuple_size))
+            {
+                auto & element_column = borrowColumnRef(column_tuple.getColumnPtr(i));
+                if (element_column.size() > old_size)
+                    popBackBorrowed(element_column, element_column.size() - old_size);
+            }
+        }
+
         const String column_name;
         const boost::intrusive_ptr<const DataTypeTuple> tuple_data_type;
         const size_t tuple_size;
