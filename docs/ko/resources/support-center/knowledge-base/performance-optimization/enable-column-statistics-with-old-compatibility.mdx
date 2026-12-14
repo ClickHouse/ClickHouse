@@ -1,0 +1,164 @@
+---
+title: 'compatibility가 이전 버전으로 설정된 경우 JOIN 최적화를 위해 컬럼 통계(Column Statistics)를 활성화하는 방법'
+sidebarTitle: '이전 compatibility 설정에서의 통계'
+slug: /resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility
+description: '기본 프로필(default profile)의 compatibility 설정이 26.4 미만이면 업그레이드 후에도 테이블에 컬럼 통계(Column Statistics)가 자동으로 생성되지 않습니다. 테이블별로 통계를 활성화하고 기존 파트에 대해 백필하십시오.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Settings', 'Troubleshooting']
+keywords: ['column statistics', 'compatibility', 'auto_statistics_types', 'MATERIALIZE STATISTICS', 'allow_statistics', 'JOIN order', 'join reordering']
+---
+
+버전 26.4부터 `MergeTree` 테이블은 컬럼 통계(Column Statistics)를 자동으로 수집하며, 쿼리 최적화 도구(Query Optimizer)는 이 통계를 사용하여 필터의 선택도를 추정하고 `JOIN` 순서를 결정합니다. 기본 프로필(default profile)의 [`compatibility`](/ko/reference/settings/session-settings/compatibility#compatibility) 설정이 26.4 미만 버전으로 지정되어 있으면, 업그레이드된 서버는 이전 기본값을 그대로 유지하므로 통계를 생성하지 않습니다. 이 경우에도 테이블 단위로 통계를 활성화할 수 있습니다. 테이블에 `auto_statistics_types`를 설정하고 기존 파트의 통계를 구체화하십시오. 통계가 생성되는 즉시 최적화기가 이를 사용합니다.
+
+ClickHouse Cloud에서는 서비스 수준의 `compatibility` 값이 서비스 생성 시점에 고정되며 업그레이드 시에도 변경되지 않습니다. 자세한 내용은 [버전 호환성](/ko/products/cloud/features/admin-features/upgrades#version-compatibility)을 참조하십시오.
+
+## 테이블에 통계가 없는 이유 {#why-the-tables-have-no-statistics}
+
+`compatibility`는 지정한 버전 이후에 변경된 모든 기본값을 되돌립니다. 버전 26.12 기준으로 관련된 값은 다음과 같습니다.
+
+| 설정                                                | 기본값              | `compatibility = '26.2'` | `compatibility = '25.11'` |
+| ------------------------------------------------- | ---------------- | ------------------------ | ------------------------- |
+| `auto_statistics_types` (`MergeTree` 설정)          | `basic, uniq_v2` | 비어 있음                    | 비어 있음                     |
+| `allow_statistics`                                | `1`              | `0`                      | `0`                       |
+| `use_statistics`                                  | `1`              | `1`                      | `1`                       |
+| `materialize_statistics_on_insert_max_table_size` | `26843545600`    | `0`                      | `0`                       |
+| `use_statistics_for_part_pruning`                 | `1`              | `0`                      | `0`                       |
+| `enable_join_transitive_predicates`               | `1`              | `0`                      | `0`                       |
+| `enable_join_runtime_filters`                     | `1`              | `1`                      | `0`                       |
+| `query_plan_optimize_join_order_limit`            | `10`             | `10`                     | `1`                       |
+
+`auto_statistics_types`의 기본값은 26.4에서 비어 있지 않은 값으로 바뀌었고, `allow_statistics`는 26.3에서 활성화되었습니다. `use_statistics`는 `compatibility` 값과 관계없이 항상 활성화되어 있으므로, 통계가 존재하면 사용됩니다.
+
+`MergeTree` 설정의 서버 전역 기본값은 기본 프로필(default profile)의 `compatibility` 값에 따라 한 번만 결정됩니다. 사용자, 세션 또는 쿼리 단위로 `compatibility`를 올려도 이 기본값은 바뀌지 않으므로, `auto_statistics_types`는 테이블마다 따로 설정해야 합니다.
+
+서버에서 사용 중인 값을 확인하려면 다음을 실행하십시오.
+
+```sql
+SELECT name, value
+FROM system.merge_tree_settings
+WHERE name = 'auto_statistics_types';
+
+SELECT name, value
+FROM system.settings
+WHERE name IN ('compatibility', 'allow_statistics', 'use_statistics')
+ORDER BY name;
+```
+
+```text
+   ┌─name──────────────────┬─value─┐
+1. │ auto_statistics_types │       │
+   └───────────────────────┴───────┘
+   ┌─name─────────────┬─value─┐
+1. │ allow_statistics │ 0     │
+2. │ compatibility    │ 26.2  │
+3. │ use_statistics   │ 1     │
+   └──────────────────┴───────┘
+```
+
+## 테이블에 통계 활성화 {#enable-statistics-on-a-table}
+
+아래 예시는 `compatibility = '26.2'`를 설정한 26.12 버전에서 실행한 것입니다. 두 테이블을 조인하며, 쿼리에서는 작은 테이블을 먼저 지정합니다.
+
+```sql
+CREATE TABLE customers
+(
+    customer_id UInt32,
+    country LowCardinality(String)
+)
+ENGINE = MergeTree
+ORDER BY customer_id;
+
+CREATE TABLE orders
+(
+    order_id UInt64,
+    customer_id UInt32,
+    amount Decimal(18, 2)
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+INSERT INTO customers SELECT number, ['DE', 'FR', 'NL', 'ES'][number % 4 + 1] FROM numbers(10000);
+INSERT INTO orders SELECT number, number % 10000, number % 500 FROM numbers(1000000);
+
+SELECT trimLeft(explain) AS plan
+FROM
+(
+    EXPLAIN keep_logical_steps = 1, actions = 1
+    SELECT count()
+    FROM customers AS c
+    INNER JOIN orders AS o ON o.customer_id = c.customer_id
+    WHERE c.country = 'DE'
+)
+WHERE explain LIKE '%Join:%' OR explain LIKE '%ResultRows%';
+```
+
+```text
+   ┌─plan──────────────────────────────────────┐
+1. │ Join: c[no_stats~?] ⋈ o[no_stats~1000000] │
+2. │ ResultRows: unknown                       │
+   └───────────────────────────────────────────┘
+```
+
+통계가 없으면 최적화기는 필터링된 `customers` 테이블의 크기를 추정할 수 없으므로 쿼리에 작성된 순서를 그대로 유지합니다. 그 결과 해시 테이블은 `orders`의 100만 개 행(rows)으로 구축됩니다.
+
+먼저 통계를 선언하십시오. 이 작업은 테이블 메타데이터만 변경하며, 이후 삽입과 머지를 통해 기록되는 모든 파트에 적용됩니다.
+
+```sql
+ALTER TABLE customers MODIFY SETTING auto_statistics_types = 'basic, uniq_v2';
+ALTER TABLE orders MODIFY SETTING auto_statistics_types = 'basic, uniq_v2';
+```
+
+새 테이블에서는 `CREATE TABLE`에 `SETTINGS auto_statistics_types = 'basic, uniq_v2'`를 추가하십시오.
+
+그런 다음 이미 존재하는 파트의 통계를 빌드합니다. 이 작업은 모든 파트의 컬럼을 읽고 해당 통계를 기록하는 뮤테이션입니다. 대용량 테이블이라면 `JOIN` 및 `WHERE` 조건에 사용되는 컬럼부터 시작하십시오. `compatibility` 값이 26.3 미만이면 `allow_statistics = 0`으로 설정되므로 SQL 문에 `allow_statistics = 1`을 지정해야 합니다. 이 설정이 없으면 `Alter table with statistics is disabled. Turn on allow_statistics.` 오류가 발생하며 실패합니다.
+
+```sql
+ALTER TABLE customers MATERIALIZE STATISTICS ALL SETTINGS allow_statistics = 1, mutations_sync = 1;
+ALTER TABLE orders MATERIALIZE STATISTICS customer_id SETTINGS allow_statistics = 1, mutations_sync = 1;
+```
+
+`mutations_sync = 1`을 설정하면 SQL 문이 뮤테이션이 완료될 때까지 대기합니다. 대용량 테이블에서는 이 설정을 생략하고 `system.mutations`에서 진행 상황을 확인하십시오. 각 파트에 어떤 통계가 있는지는 `system.parts_columns`의 `statistics` 컬럼에서 확인할 수 있습니다:
+
+```sql
+SELECT table, column, statistics, count() AS parts
+FROM system.parts_columns
+WHERE database = currentDatabase() AND table IN ('customers', 'orders') AND active
+GROUP BY table, column, statistics
+ORDER BY table, column;
+```
+
+```text
+   ┌─table─────┬─column──────┬─statistics─────────┬─parts─┐
+1. │ customers │ country     │ ['Basic','UniqV2'] │     1 │
+2. │ customers │ customer_id │ ['Basic','UniqV2'] │     1 │
+3. │ orders    │ amount      │ []                 │     1 │
+4. │ orders    │ customer_id │ ['Basic','UniqV2'] │     1 │
+5. │ orders    │ order_id    │ []                 │     1 │
+   └───────────┴─────────────┴────────────────────┴───────┘
+```
+
+이제 같은 `EXPLAIN` 결과에 추정치가 표시되며, 더 작은 쪽을 사용해 해시 테이블을 빌드합니다:
+
+```text
+   ┌─plan───────────────────────┐
+1. │ Join: o[1000000] ⋈ c[2000] │
+2. │ ResultRows: 201025         │
+   └────────────────────────────┘
+```
+
+## 알아두어야 할 사항 {#things-to-know}
+
+* **통계 뮤테이션이 멈추는 문제가 수정된 릴리스를 사용하십시오.** 이전 릴리스에서는 서버 프로필에 `allow_statistics = 0`이 설정되어 있을 때 쿼리에 `allow_statistics = 1`을 지정하여 시작한 `MATERIALIZE STATISTICS` 및 `DROP STATISTICS`가 끝없이 실패했으며, 이로 인해 해당 테이블의 이후 모든 뮤테이션이 차단되었습니다. 이 문제는 26.10과 패치 릴리스 26.7.31, 26.8.27, 26.9.19에서 수정되었습니다.
+* **조인 키를 백필하십시오.** 일부 파트에만 통계가 있으면 추정치가 크게 어긋날 수 있습니다. 새로 삽입된 1,000개 행(rows)으로 구성된 파트 하나에만 통계가 있고 100만 개 행(rows)으로 구성된 기존 파트에는 통계가 없는 테스트에서 추정된 JOIN 결과는 1,001,000개 행(rows)이었지만, 조인 키를 백필한 후에는 201,226개 행(rows)이었습니다.
+* **열 목록(column list)을 지정하여 파티션 단위로 백필할 수 있습니다**: `ALTER TABLE orders MATERIALIZE STATISTICS customer_id IN PARTITION 202601`. `IN PARTITION`은 `ALL`과 함께 사용할 수 없습니다.
+* **삽입 시 테이블 크기와 관계없이 통계가 생성됩니다.** `compatibility`가 26.4 미만이면 `materialize_statistics_on_insert_max_table_size`가 `0`이 되어 최신 버전의 25 GiB 제한이 해제됩니다. 제한을 다시 적용하려면 삽입을 수행하는 사용자에 대해 이 설정을 지정하십시오: `ALTER USER etl_user MODIFY SETTING materialize_statistics_on_insert_max_table_size = 26843545600`.
+* **다른 최적화기 기본값도 이전 값으로 유지됩니다.** `enable_join_transitive_predicates`, `use_statistics_for_part_pruning` 등이 이에 해당합니다. 필요한 설정은 `ALTER USER ... MODIFY SETTING`을 사용하여 사용자별로 활성화하십시오. 명시적으로 지정한 설정은 `compatibility`의 영향을 받지 않습니다. 또는 [버전 호환성](/ko/products/cloud/features/admin-features/upgrades#version-compatibility) 페이지에 설명된 대로 사용자, 역할 또는 세션에 더 높은 `compatibility` 값을 지정할 수도 있습니다. 이 경우 고정된 버전 이후의 다른 모든 동작 변경 사항도 함께 적용되므로, 먼저 쿼리를 테스트하십시오.
+* 쿼리에서 통계가 사용되었는지 확인하려면 `system.query_log`의 `ProfileEvents['LoadedStatistics']`를 확인하십시오. 실행 계획을 비교하려면 `SETTINGS use_statistics = 0`을 지정하여 쿼리를 실행하십시오.
+
+## 관련 페이지 {#related-pages}
+
+* [컬럼 통계(Column Statistics)](/ko/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)
+* [`ALTER TABLE ... STATISTICS`](/ko/reference/statements/alter/statistics)
+* [`compatibility` 설정](/ko/reference/settings/session-settings/compatibility#compatibility)
+* [`auto_statistics_types`](/ko/reference/settings/merge-tree-settings/other#auto_statistics_types)

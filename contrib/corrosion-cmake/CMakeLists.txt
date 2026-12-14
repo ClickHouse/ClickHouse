@@ -39,11 +39,12 @@ macro(set_rust_target)
         message(FATAL_ERROR "Rust target ${Rust_CARGO_TARGET} does not match the glibc C toolchain target ${CMAKE_C_COMPILER_TARGET}")
     endif()
 
-    # FindRust.cmake
-    set(RUST_MODULE_PATH "${ClickHouse_SOURCE_DIR}/contrib/corrosion/cmake")
-    if (NOT "${RUST_MODULE_PATH}" IN_LIST "${CMAKE_MODULE_PATH}")
-        list (APPEND CMAKE_MODULE_PATH "${RUST_MODULE_PATH}")
-    endif()
+    # FindRust.cmake: our wrapper first, it includes the one of Corrosion
+    foreach (RUST_MODULE_PATH "${ClickHouse_SOURCE_DIR}/contrib/corrosion-cmake/cmake" "${ClickHouse_SOURCE_DIR}/contrib/corrosion/cmake")
+        if (NOT RUST_MODULE_PATH IN_LIST CMAKE_MODULE_PATH)
+            list (APPEND CMAKE_MODULE_PATH "${RUST_MODULE_PATH}")
+        endif()
+    endforeach()
 endmacro()
 
 # Keep in sync with toolchain in docker images
@@ -203,6 +204,24 @@ elseif (SANITIZE STREQUAL "address" OR SANITIZE STREQUAL "address,undefined")
     list(APPEND RUSTFLAGS "-Zsanitizer=address")
 endif()
 
+# The standard library is rebuilt with these flags too (see above): the prebuilt one lacks the BTI property, which
+# would disable BTI for the whole executable.
+if (USE_BTI)
+    list(APPEND RUSTFLAGS "-Zbranch-protection=bti,pac-ret")
+endif()
+
+if (ENABLE_FUZZING)
+    # Match CMakeLists.txt:1017 (`-fsanitize=fuzzer-no-link -fno-sanitize-coverage=pc-table`):
+    # C++ targets omit `pc-table` to stay within the 2 GiB small code model, and libFuzzer
+    # aborts at startup if `__sancov_cntrs` and `__sancov_pcs` have different total counts.
+    list(APPEND RUSTFLAGS
+        "-Cpasses=sancov-module"
+        "-Cllvm-args=-sanitizer-coverage-level=4"
+        "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters"
+        "-Cllvm-args=-sanitizer-coverage-trace-compares"
+    )
+endif()
+
 # Clang CFI is whole-program: the Rust code, its standard library included, is emitted as LLVM bitcode with CFI type
 # metadata and checked in the final link with the C and C++ code (which uses the same normalized integer encoding).
 if (ENABLE_CFI)
@@ -296,8 +315,16 @@ set(RUST_CONTRIB_WORKSPACE_MANIFEST "${ClickHouse_SOURCE_DIR}/contrib/rust-contr
 # Delta Lake reads). CI was unaffected only because it always passes -DSANITIZE= explicitly.
 if (SANITIZE)
     set(RUST_RELEASE_PROFILE_EXTRA "opt-level = 1
-codegen-units = 4")
-    message(STATUS "Rust release profile: opt-level = 1, to limit LLVM memory usage under sanitizers")
+codegen-units = 4
+[profile.release.package._ch_rust_dwarf]
+opt-level = 2
+[profile.release.package.gimli]
+opt-level = 2
+[profile.release.package.object]
+opt-level = 2
+[profile.release.package.memchr]
+opt-level = 2")
+    message(STATUS "Rust release profile: opt-level = 1 (opt-level = 2 for DWARF parser), to limit LLVM memory usage under sanitizers")
 elseif (ENABLE_CFI)
     # CFI links the crates as bitcode, where every codegen unit repeats the inline functions it uses.
     # vortex-array keeps 4 units so that it is not the longest ThinLTO backend job of the link.
@@ -398,6 +425,10 @@ if (RUST_BUILD_CACHE_DIR)
     string(SUBSTRING "${_rust_build_key}" 0 16 _rust_build_key)
     set(RUST_BUILD_DIR_CONFIG "[build]\nbuild-dir = \"${RUST_BUILD_CACHE_DIR}/${_rust_build_key}/{workspace-path-hash}\"\n")
     message(STATUS "Cargo build directory: ${RUST_BUILD_CACHE_DIR}/${_rust_build_key}")
+elseif (ENABLE_BUILD_PATH_MAPPING)
+    # The default build directory (corrosion's target directory) ends in a hash of the manifest's absolute path, which trim-paths
+    # passes to every rustc: no sccache entry could be shared with a checkout at another path.
+    set(RUST_BUILD_DIR_CONFIG "[build]\nbuild-dir = \"${CMAKE_BINARY_DIR}/cargo/build-dir\"\n")
 endif()
 
 # We now prepare a custom config.toml with all the flags and add it to cargo via flags
@@ -552,8 +583,8 @@ function(clickhouse_config_crate_env target_name)
        corrosion_set_env_vars(${target_name} "CARGO_BUILD_RUSTC_WRAPPER=${RUSTCWRAPPER}")
        # With SCCACHE_BASEDIRS, a crate that bakes these paths into its code (protoc-bin-vendored) is cached per checkout.
        corrosion_set_env_vars(${target_name} "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH")
-       if (SCCACHE_BASEDIRS)
-           corrosion_set_env_vars(${target_name} "SCCACHE_BASEDIRS=${SCCACHE_BASEDIRS}" "SCCACHE_DIRECT=false")
+       if (SCCACHE_COMPILE_ENV)
+           corrosion_set_env_vars(${target_name} ${SCCACHE_COMPILE_ENV})
        endif()
     endif()
 
@@ -578,6 +609,9 @@ function(clickhouse_config_crate_env target_name)
     # without the `.git` of the submodule, or nothing without Git. With `GIT_DIR` set to something that is not a
     # repository, Git commands in build scripts fail, and the version is the version of the crate.
     corrosion_set_env_vars(${target_name} "GIT_DIR=/dev/null")
+    # The build script of `pco` warns on x86-64 when BMI1, BMI2 and AVX2 are not enabled at compile time. Our fork of the
+    # crate (`contrib/pcodec`) selects the code for these instruction sets at runtime, so the warning does not apply.
+    corrosion_set_env_vars(${target_name} "PCO_DISMISS_BUILD_WARNINGS=1")
     # The build script of `delta_kernel_ffi` runs `cargo metadata` (cbindgen), which finds the vendored sources only through this.
     corrosion_set_env_vars(${target_name} "CARGO_HOME=${CMAKE_BINARY_DIR}/contrib/corrosion-cmake/")
     # Empty, so that `openssl-sys` does not bundle a copy of OpenSSL into the archive:

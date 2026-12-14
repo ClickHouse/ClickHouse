@@ -15,6 +15,10 @@ import { CloudNotSupportedBadge } from "/snippets/pt-BR/components/CloudNotSuppo
 
 Para revogar privilégios, use a instrução [REVOKE](/pt-BR/reference/statements/revoke). Você também pode listar os privilégios concedidos com a instrução [SHOW GRANTS](/pt-BR/reference/statements/show#show-grants).
 
+<Note>
+  O ClickHouse Cloud não oferece suporte a `GRANT ALL` nem a `GRANT TABLE ENGINE`. Consulte [GRANT no ClickHouse Cloud](#grant-in-clickhouse-cloud) para conhecer outras formas de conceder acesso amplo a um serviço ou banco de dados.
+</Note>
+
 ## Sintaxe de concessão de privilégios {#granting-privilege-syntax}
 
 ```sql
@@ -76,11 +80,23 @@ Além disso, `john` tem o privilégio `GRANT OPTION`, portanto pode conceder a o
 O acesso ao banco de dados `system` é sempre permitido (já que esse banco de dados é usado para processar consultas).
 
 <Note>
-  Embora existam muitas tabelas de sistema que novos usuários podem acessar por padrão, eles podem não conseguir acessar todas as tabelas de sistema por padrão sem privilégios concedidos.
-  Além disso, o acesso a determinadas tabelas de sistema, como `system.zookeeper`, é restrito para usuários do Cloud por motivos de segurança.
+  Embora existam muitas tabelas de sistema que novos usuários podem acessar por padrão, eles podem não conseguir acessar todas as tabelas de sistema por padrão sem concessões. Algumas tabelas de sistema têm acesso restrito no ClickHouse Cloud; consulte [GRANT no ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 Você pode conceder vários privilégios a várias contas em uma única consulta. A consulta `GRANT SELECT, INSERT ON *.* TO john, robin` permite que as contas `john` e `robin` executem as consultas `INSERT` e `SELECT` em todas as tabelas de todos os bancos de dados no servidor.
+
+## GRANT no ClickHouse Cloud {#grant-in-clickhouse-cloud}
+
+Todo o restante desta página se aplica tanto ao ClickHouse Cloud quanto ao ClickHouse autogerenciado. As [diferenças no ClickHouse Cloud](/pt-BR/products/cloud/guides/cloud-compatibility) que afetam o `GRANT` são:
+
+* Os privilégios [`ALL`](#all) e [`TABLE ENGINE`](#table-engine) não são suportados. `GRANT ALL` e `GRANT TABLE ENGINE` falham para todos os usuários, inclusive o `default`.
+* O acesso a determinadas tabelas de sistema, como `system.zookeeper`, é restrito por motivos de segurança.
+
+Em vez de `GRANT ALL`:
+
+* Para dar a um usuário acesso administrativo completo ao serviço, conceda a ele a `default_role`. Consulte [Gerenciar usuários do banco de dados](/pt-BR/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions).
+* Para dar a uma função todos os privilégios que você pode conceder em um banco de dados, use `GRANT CURRENT GRANTS ON db.* TO role`. Esse comando copia os seus privilégios no momento da execução. Consulte [Como criar um usuário e uma função com acesso completo a um único banco de dados no ClickHouse Cloud](/pt-BR/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database).
+* Para um acesso mais restrito, crie uma função com [`CREATE ROLE`](/pt-BR/reference/statements/create/role) e conceda a ela apenas os [privilégios](#privileges) necessários. No Console do Cloud, você também pode gerenciar o acesso ao banco de dados com [funções personalizadas](/pt-BR/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles).
 
 ## Concessões com curingas {#wildcard-grants}
 
@@ -281,9 +297,11 @@ A hierarquia de privilégios no ClickHouse é mostrada abaixo:
     * `JDBC`
     * `KAFKA`
     * `MONGO`
+    * `MSSQL`
     * `MYSQL`
     * `NATS`
     * `ODBC`
+    * `ORACLE`
     * `POSTGRES`
     * `RABBITMQ`
     * `REDIS`
@@ -630,7 +648,7 @@ Permite que um usuário execute consultas [SYSTEM](/pt-BR/reference/statements/s
   * `SYSTEM RESTART REPLICA`. Nível: `TABLE`. Aliases: `RESTART REPLICA`
   * `SYSTEM BACKGROUND`. Nível: `GROUP`
     * `SYSTEM STREAMING ENGINES`. Nível: `TABLE`
-    * `SYSTEM VIEWS`. Nível: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
+    * `SYSTEM VIEWS`. Nível: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
   * `SYSTEM FLUSH`. Nível: `GROUP`
     * `SYSTEM FLUSH DISTRIBUTED`. Nível: `TABLE`. Aliases: `FLUSH DISTRIBUTED`
     * `SYSTEM FLUSH LOGS`. Nível: `GLOBAL`. Aliases: `FLUSH LOGS`
@@ -668,9 +686,9 @@ Exemplos:
 * `GRANT AI FUNCTIONS ON *.* TO john`
 * `GRANT aiGenerate, aiClassify ON *.* TO john`
 
-### FONTES {#sources}
+### FONTES DE DADOS {#sources}
 
-Permite usar fontes de dados externas. Aplica-se a [motores de banco de dados](/pt-BR/reference/engines/database-engines/index), [motores de tabela](/pt-BR/reference/engines/table-engines/index) e [funções de tabela](/pt-BR/reference/functions/table-functions/index) baseados em fontes.
+Permite usar fontes de dados externas. Aplica-se a [motores de banco de dados](/pt-BR/reference/engines/database-engines/index), [motores de tabela](/pt-BR/reference/engines/table-engines/index) e [funções de tabela](/pt-BR/reference/functions/table-functions/index) baseados em fontes de dados.
 Também é necessário para locais de backup: `BACKUP`/`RESTORE` e `ENGINE = Backup` autorizam seus locais por meio dessas concessões.
 
 * `READ`. Nível: `GLOBAL_WITH_PARAMETER`
@@ -688,9 +706,11 @@ Parâmetros possíveis:
 * `JDBC`
 * `KAFKA`
 * `MONGO`
+* `MSSQL`
 * `MYSQL`
 * `NATS`
 * `ODBC`
+* `ORACLE`
 * `POSTGRES`
 * `RABBITMQ`
 * `REDIS`
@@ -700,7 +720,7 @@ Parâmetros possíveis:
 * `URL`
 
 <Note>
-  A separação das concessões de READ/WRITE para fontes está disponível a partir da versão 25.7 e somente com a configuração do servidor
+  A separação das concessões de READ/WRITE para fontes de dados está disponível a partir da versão 25.7 e somente com a configuração do servidor
   `access_control_improvements.enable_read_write_grants`
 
   Caso contrário, use a sintaxe `GRANT AZURE ON *.* TO user`, que é equivalente ao novo `GRANT READ, WRITE ON AZURE TO user`
@@ -836,6 +856,8 @@ Supondo que uma coleção nomeada se chame abc, concedemos o privilégio CREATE 
 
 <CloudNotSupportedBadge />
 
+`GRANT TABLE ENGINE` não é suportado no ClickHouse Cloud. Consulte [GRANT no ClickHouse Cloud](#grant-in-clickhouse-cloud) para ver outras diferenças no Cloud.
+
 Permite usar um motor de tabela específico ao criar uma tabela. Aplica-se a [motores de tabela](/pt-BR/reference/engines/table-engines/index).
 
 **Exemplos**
@@ -849,7 +871,7 @@ Permite usar um motor de tabela específico ao criar uma tabela. Aplica-se a [mo
   no config.xml.
 </Note>
 
-Alguns motores de tabela com fontes externas podem exigir permissões `READ`/`WRITE` na fonte correspondente. Veja [fonte](#sources).
+Alguns motores de tabela com fontes de dados externas podem exigir permissões `READ`/`WRITE` na fonte de dados correspondente. Veja [fontes de dados](#sources).
 
 Por exemplo, para o motor de tabela AzureBlobStorage, a concessão a seguir pode ser necessário.
 
@@ -862,8 +884,7 @@ Por exemplo, para o motor de tabela AzureBlobStorage, a concessão a seguir pode
 Concede todos os privilégios sobre a entidade regulada a uma conta de usuário ou a uma função.
 
 <Note>
-  O privilégio `ALL` não tem suporte no ClickHouse Cloud, onde o usuário `default` tem permissões limitadas. Os usuários podem conceder as permissões máximas a um usuário concedendo a `default_role`. Veja [aqui](/pt-BR/products/cloud/guides/security/cloud-access-management/manage-cloud-users) para mais detalhes.
-  Os usuários também podem usar `GRANT CURRENT GRANTS` como usuário `default` para obter um efeito semelhante ao de `ALL`.
+  `GRANT ALL` não tem suporte no ClickHouse Cloud. Para conhecer alternativas, consulte [GRANT no ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 ### NONE {#none}

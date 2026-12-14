@@ -4,10 +4,11 @@
 #include <time.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/StreamSocket.h>
-#include <Poco/Net/SocketStream.h>
 #include <Poco/Util/Application.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
+#include <IO/WriteBufferFromPocoSocket.h>
+#include <IO/WriteHelpers.h>
 
 
 /// Writes to Graphite in the following format
@@ -45,9 +46,10 @@ private:
         {
             Poco::Net::StreamSocket socket(resolveAddress());
             socket.setSendTimeout(Poco::Timespan(static_cast<Poco::Int64>(timeout * 1000000)));
-            Poco::Net::SocketStream str(socket);
+            DB::WriteBufferFromPocoSocket buf(socket);
 
-            out(str, data, timestamp, custom_root_path);
+            out(buf, data, timestamp, custom_root_path);
+            buf.finalize();
         }
         catch (const Poco::Exception & e)
         {
@@ -56,17 +58,23 @@ private:
     }
 
     template <typename T>
-    void out(std::ostream & os, const KeyValuePair<T> & key_val, time_t timestamp, const std::string & custom_root_path)
+    void out(DB::WriteBuffer & buf, const KeyValuePair<T> & key_val, time_t timestamp, const std::string & custom_root_path)
     {
-        os << (custom_root_path.empty() ? root_path : custom_root_path) <<
-            '.' << key_val.first << ' ' << key_val.second << ' ' << timestamp << '\n';
+        DB::writeString(custom_root_path.empty() ? root_path : custom_root_path, buf);
+        DB::writeChar('.', buf);
+        DB::writeString(key_val.first, buf);
+        DB::writeChar(' ', buf);
+        DB::writeText(key_val.second, buf);
+        DB::writeChar(' ', buf);
+        DB::writeIntText(timestamp, buf);
+        DB::writeChar('\n', buf);
     }
 
     template <typename T>
-    void out(std::ostream & os, const KeyValueVector<T> & key_val_vec, time_t timestamp, const std::string & custom_root_path)
+    void out(DB::WriteBuffer & buf, const KeyValueVector<T> & key_val_vec, time_t timestamp, const std::string & custom_root_path)
     {
         for (const auto & key_val : key_val_vec)
-            out(os, key_val, timestamp, custom_root_path);
+            out(buf, key_val, timestamp, custom_root_path);
     }
 
     /// Resolves `host` through the DNS cache. Defined out of line to keep `DNSResolver` out of this header.
