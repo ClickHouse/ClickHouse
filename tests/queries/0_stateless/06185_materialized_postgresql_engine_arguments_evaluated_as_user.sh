@@ -13,7 +13,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 user="user_06185_${CLICKHOUSE_DATABASE}"
-user_client="$CLICKHOUSE_CLIENT --user $user --password password --enable_materialized_postgresql_table 1"
+user_client="$CLICKHOUSE_CLIENT --user $user --password password --allow_experimental_materialized_postgresql_table 1"
 db="${CLICKHOUSE_DATABASE}"
 collection="nc_06185_${CLICKHOUSE_DATABASE}"
 

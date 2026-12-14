@@ -1,65 +1,65 @@
 #pragma once
 
-#include <Common/Logger.h>
-#include <Common/SecretString.h>
-#include <Storages/RabbitMQ/AMQPClient.h>
-
-#include <memory>
+#include <Storages/UVLoop.h>
+#include <Storages/RabbitMQ/RabbitMQHandler.h>
 
 
 namespace DB
 {
 
-/// Bounds waiting for any reply of the broker and every read or write on the socket. Also bounds how long
-/// DROP TABLE, the shutdown of an INSERT, or the server shutdown can block when the broker connection is dead.
-static constexpr UInt64 RABBITMQ_REQUEST_TIMEOUT_MS = 30000;
-
-/// Bounds the closing handshake of a connection. Short, because nothing is lost if it does not complete.
-static constexpr UInt64 RABBITMQ_CLOSE_TIMEOUT_MS = 1000;
-
 struct RabbitMQConfiguration
 {
     String host;
-    UInt16 port{};
+    UInt16 port;
     String username;
-    SecretString password;
+    String password;
     String vhost;
 
-    bool secure{};
-    /// `rabbitmq_address`: if set, it is used instead of the fields above.
-    SecretString connection_string;
-
-    [[nodiscard]] AMQP::ConnectionSettings getConnectionSettings() const;
-    [[nodiscard]] String getAddressForLog() const;
+    bool secure;
+    String connection_string;
 };
 
-/// A connection to RabbitMQ with one channel, which `connect` establishes again once it is lost.
-/// Not thread-safe: a connection is used by one thread at a time.
 class RabbitMQConnection
 {
 public:
     RabbitMQConnection(const RabbitMQConfiguration & configuration_, LoggerPtr log_);
-    ~RabbitMQConnection();
 
-    /// Whether there is a connection, and it has not failed and was not closed by the broker.
     bool isConnected();
 
-    /// Connects, closing the previous connection first. Throws `CANNOT_CONNECT_RABBITMQ`.
-    void connect();
+    bool connect();
 
-    /// Closes the connection gracefully if it is usable, otherwise just closes the socket.
-    void disconnect();
+    bool reconnect();
 
-    /// The current connection. Requires a successful `connect` before.
-    AMQP::Connection & get();
+    void disconnect(bool immediately = false);
 
-    [[nodiscard]] String connectionInfoForLog() const { return configuration.getAddressForLog(); }
+    void heartbeat();
+
+    bool closed();
+
+    ChannelPtr createChannel();
+
+    /// RabbitMQHandler is thread safe. Any public methods can be called concurrently.
+    RabbitMQHandler & getHandler() { return event_handler; }
+
+    String connectionInfoForLog() const;
 
 private:
-    const RabbitMQConfiguration configuration;
+    bool isConnectedImpl() const;
+
+    void connectImpl();
+
+    void disconnectImpl(bool immediately = false);
+
+    RabbitMQConfiguration configuration;
     LoggerPtr log;
 
-    std::unique_ptr<AMQP::Connection> connection;
+    UVLoop loop;
+    /// Preserve order of destruction here:
+    /// destruct connection and handler before the loop above.
+    RabbitMQHandler event_handler;
+    std::unique_ptr<AMQP::TcpConnection> connection;
+
+    std::mutex mutex;
 };
 
 using RabbitMQConnectionPtr = std::unique_ptr<RabbitMQConnection>;

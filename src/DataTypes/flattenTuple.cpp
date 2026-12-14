@@ -36,7 +36,7 @@ void flattenTupleTypeImpl(const DataTypePtr & type, const String & current_path,
         for (size_t i = 0; i < flattened_element_paths.size(); ++i)
         {
             flattened_paths.push_back(flattened_element_paths[i]);
-            flattened_types.push_back(make_intrusive<DataTypeArray>(flattened_element_types[i]));
+            flattened_types.push_back(std::make_shared<DataTypeArray>(flattened_element_types[i]));
         }
     }
     else
@@ -86,20 +86,18 @@ DataTypePtr flattenTuple(const DataTypePtr & type)
     DataTypes flattened_types;
     flattenTupleTypeImpl(removeNullable(type), "", flattened_paths, flattened_types);
 
-    DataTypePtr result_type = make_intrusive<DataTypeTuple>(flattened_types, flattened_paths);
+    DataTypePtr result_type = std::make_shared<DataTypeTuple>(flattened_types, flattened_paths);
     return is_nullable_tuple ? makeNullable(result_type) : result_type;
 }
 
 ColumnPtr flattenTuple(const ColumnPtr & column)
 {
-    const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get());
+    bool is_nullable_tuple = typeid_cast<const ColumnNullable *>(column.get()) != nullptr;
     Columns flattened_columns;
     Columns offset_columns;
-    flattenTupleColumnImpl(column_nullable ? column_nullable->getNestedColumnPtr() : column, flattened_columns, offset_columns);
+    flattenTupleColumnImpl(removeNullable(column), flattened_columns, offset_columns);
     ColumnPtr result_column = ColumnTuple::create(flattened_columns);
-    if (column_nullable)
-        return ColumnNullable::create(result_column, column_nullable->getNullMapColumnPtr());
-    return result_column;
+    return is_nullable_tuple ? makeNullable(result_column) : result_column;
 }
 
 }
