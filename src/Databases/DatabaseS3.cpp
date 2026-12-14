@@ -5,6 +5,8 @@
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabaseS3.h>
 
+#include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Common/Logger.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/quoteString.h>
@@ -100,6 +102,11 @@ StoragePtr DatabaseS3::getTableImpl(const String & name, ContextPtr context_) co
     /// restricted one. Rebuild every time. Caching can return once it keys on the credential mode.
     auto url = getFullUrl(name);
     checkUrl(url, context_, /* throw_on_error */true);
+
+    /// Resolving reads the object with the credentials of this database, so it requires a grant on the table first.
+    /// Any grant on the table or on its columns implies `SHOW TABLES`.
+    if (!context_->getAccess()->getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_TABLES, getDatabaseName(), name))
+        context_->checkAccess(AccessType::SELECT, getDatabaseName(), name);
 
     auto function = make_intrusive<ASTFunction>();
     function->name = "s3";
