@@ -1,5 +1,4 @@
 #include <unordered_set>
-#include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
@@ -19,6 +18,8 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageMergeTreeAnalyzeIndexes.h>
 #include <Storages/StorageProxy.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Access/Common/RowPolicyDefs.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
@@ -34,7 +35,26 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+}
+
+namespace
+{
+
+/// SELECT row policies of a table, or nullptr when none applies or the combined filter is always true.
+/// A `MergeTree` table has no underlying storages, so only the policies of the table itself matter.
+RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const ContextPtr & context)
+{
+    auto storage_id = storage.getStorageID();
+    if (!storage_id.hasDatabase())
+        return nullptr;
+    auto filter = context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+    if (!filter || filter->isAlwaysTrue())
+        return nullptr;
+    return filter;
+}
+
 }
 
 ///
@@ -147,10 +167,6 @@ protected:
 
             QueryAnalyzer analyzer(false);
             analyzer.resolveConstantExpression(expression, fake_table_expression, execution_context);
-
-            /// addQueryTreePasses does not run on this tree, so this pass has to be invoked
-            /// here: a correlated subquery must not be read with parallel replicas.
-            DisableParallelReplicasPass{}.run(expression, execution_context);
 
             GlobalPlannerContextPtr global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
             auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});
@@ -354,6 +370,15 @@ void StorageMergeTreeAnalyzeIndexes::readImpl(
     size_t num_streams)
 {
     context->checkAccess(AccessType::SELECT, source_table->getStorageID());
+
+    /// The indexes are analyzed for all the rows of the table, and a row policy cannot be applied to granules.
+    /// The ranges that are left for a predicate tell whether the table has rows that match it,
+    /// so a user could find out about the rows that a row policy hides, one predicate after another.
+    if (getEffectiveRowPolicyFilter(*source_table, context))
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot read from `mergeTreeAnalyzeIndexes` because a row policy is applied on table {}. "
+            "Analyzing the indexes could violate the row policy",
+            source_table->getStorageID().getNameForLogs());
 
     auto sample = storage_snapshot->metadata->getSampleBlock();
     auto [columns_mask, header] = getQueriedColumnsMaskAndHeader(sample, column_names);

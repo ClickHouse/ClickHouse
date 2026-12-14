@@ -79,6 +79,12 @@ StorageFile::FileSource parseFileSourceFromStringArray(const Array & sources, co
 
 }
 
+/// Listing the files tells whether they exist, so it needs a FILE grant that lets the query use them in some direction.
+bool TableFunctionFile::mayListFiles(const ContextPtr & context) const
+{
+    return isSourceAccessGranted(context, /*is_insert_query=*/ false) || isSourceAccessGranted(context, /*is_insert_query=*/ true);
+}
+
 void TableFunctionFile::parseFirstArguments(const ASTPtr & arg, const ContextPtr & context)
 {
     const auto * literal = arg->as<ASTLiteral>();
@@ -95,14 +101,15 @@ void TableFunctionFile::parseFirstArguments(const ASTPtr & arg, const ContextPtr
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The first argument of table function '{}' must be a path, not an array", getName());
 
         filename = arg->formatForErrorMessage();
-        file_source = parseFileSourceFromStringArray(literal->value.safeGet<Array>(), context);
+        file_source = mayListFiles(context) ? parseFileSourceFromStringArray(literal->value.safeGet<Array>(), context)
+                                            : StorageFile::FileSource{};
         return;
     }
 
     if (context->getApplicationType() != Context::ApplicationType::LOCAL)
     {
         ITableFunctionFileLike::parseFirstArguments(arg, context);
-        file_source = StorageFile::FileSource::parse(filename, context);
+        file_source = mayListFiles(context) ? StorageFile::FileSource::parse(filename, context) : StorageFile::FileSource{};
         return;
     }
 
@@ -116,7 +123,7 @@ void TableFunctionFile::parseFirstArguments(const ASTPtr & arg, const ContextPtr
         else if (filename == "stderr")
             fd = STDERR_FILENO;
         else
-            file_source = StorageFile::FileSource::parse(filename, context);
+            file_source = mayListFiles(context) ? StorageFile::FileSource::parse(filename, context) : StorageFile::FileSource{};
     }
     else if (type == Field::Types::Int64 || type == Field::Types::UInt64)
     {
@@ -359,7 +366,7 @@ all the files in the directory are selected.
 
 - `*` — Represents arbitrarily many characters except `/` but including the empty string.
 - `?` — Represents an arbitrary single character.
-- `{some_string,another_string,yet_another_one}` — Substitutes any of strings `'some_string', 'another_string', 'yet_another_one'`. The strings can contain the `/` symbol. Each string can itself contain the `*` and `?` wildcards, so `{csv,csv.*}` matches both `.csv` and `.csv.gz`.
+- `{some_string,another_string,yet_another_one}` — Substitutes any of strings `'some_string', 'another_string', 'yet_another_one'`. The strings can contain the `/` symbol.
 - `{N..M}` — Represents any number `>= N` and `<= M`.
 - `**` - Represents all files inside a folder recursively.
 
@@ -457,7 +464,7 @@ SELECT * FROM file('data/path/date=*/country=*/code=*/*.parquet') WHERE date > '
 
 - [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
 - [Rename files after processing](/reference/settings/session-settings/other#rename_files_after_processing)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction});
 }
 
 }

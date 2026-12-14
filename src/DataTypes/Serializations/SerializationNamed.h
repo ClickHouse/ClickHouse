@@ -1,5 +1,8 @@
 #pragma once
 #include <DataTypes/Serializations/SerializationWrapper.h>
+#include <Common/typeid_cast.h>
+
+#include <typeinfo>
 
 namespace DB
 {
@@ -80,5 +83,22 @@ private:
 };
 
 SerializationPtr removeNamedSerialization(const SerializationPtr & serialization);
+
+[[noreturn]] void throwUnexpectedSerialization(const ISerialization & serialization, const std::type_info & expected);
+
+/// Removes `SerializationNamed` and casts the result to `T`.
+/// Throws ILLEGAL_COLUMN if the result is not a `T`, for example if it is a Sparse or Detached wrapper.
+template <typename T>
+const T & removeNamedSerializationAndCast(const SerializationPtr & serialization)
+{
+    const ISerialization * nested = serialization.get();
+    if (const auto * named = typeid_cast<const SerializationNamed *>(nested))
+        nested = named->getNested().get();
+
+    if (const auto * result = dynamic_cast<const T *>(nested))
+        return *result;
+
+    throwUnexpectedSerialization(*nested, typeid(T));
+}
 
 }
