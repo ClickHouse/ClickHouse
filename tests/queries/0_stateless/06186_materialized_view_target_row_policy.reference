@@ -37,3 +37,9 @@ Code: 182
 -- a policy on an ALIAS column that reads a virtual column
 2
 Code: 497
+-- a target that cannot take the policy as a filter of its read
+2	SECRET_BOB
+1
+-- a view with an inner table
+2	SECRET_BOB
+1

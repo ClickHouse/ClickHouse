@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
-# Tag no-replicated-database: a refreshable materialized view without APPEND needs an Atomic database.
+# Tags: atomic-database
+# Tag atomic-database: a refreshable materialized view without APPEND and the inner table name need an Atomic database.
 
 # A materialized view applies the row policies of its target table to the rows it reads from it, for the user that
 # reads the target: the definer of a `SQL SECURITY DEFINER` view, as for an ordinary view.
@@ -147,15 +147,40 @@ EOF
 as_definer "SELECT id FROM $db.t7 ORDER BY id"
 error_code as_invoker "SELECT id FROM $db.mv7 ORDER BY id"
 
+echo '-- a target that cannot take the policy as a filter of its read'
+${CLICKHOUSE_CLIENT} <<EOF
+CREATE TABLE $db.t8 (id UInt64, owner String, secret String) ENGINE = Log;
+INSERT INTO $db.t8 VALUES $rows;
+GRANT SELECT ON $db.t8 TO $definer;
+CREATE ROW POLICY p_t8 ON $db.t8 USING owner = 'bob' TO $definer;
+CREATE MATERIALIZED VIEW $db.mv8 TO $db.t8 DEFINER = $definer SQL SECURITY DEFINER AS SELECT * FROM $db.src;
+GRANT SELECT ON $db.mv8 TO $invoker;
+EOF
+as_invoker "SELECT id, secret FROM $db.mv8 ORDER BY id"
+as_invoker "SELECT count() FROM $db.mv8"
+
+echo '-- a view with an inner table'
+${CLICKHOUSE_CLIENT} --query "CREATE MATERIALIZED VIEW $db.mv9 ENGINE = MergeTree ORDER BY id DEFINER = $definer SQL SECURITY DEFINER AS SELECT * FROM $db.src"
+inner=$(${CLICKHOUSE_CLIENT} --query "SELECT concat('.inner_id.', toString(uuid)) FROM system.tables WHERE database = currentDatabase() AND name = 'mv9'")
+${CLICKHOUSE_CLIENT} --query "INSERT INTO $db.\`$inner\` VALUES $rows"
+${CLICKHOUSE_CLIENT} --query "CREATE ROW POLICY p_inner ON $db.\`$inner\` USING owner = 'bob' TO $definer"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON $db.mv9 TO $invoker"
+as_invoker "SELECT id, secret FROM $db.mv9 ORDER BY id"
+as_invoker "SELECT count() FROM $db.mv9 SETTINGS optimize_trivial_count_query = 1"
+
+${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY p_inner ON $db.\`$inner\`"
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP TABLE $db.mv;
 DROP TABLE $db.mv4;
 DROP TABLE $db.mv6;
 DROP TABLE $db.mv7;
+DROP TABLE $db.mv8;
+DROP TABLE $db.mv9;
 DROP ROW POLICY p_target ON $db.target;
 DROP ROW POLICY p_t2 ON $db.t2;
 DROP ROW POLICY p_sub ON $db.t4;
 DROP ROW POLICY p_t6 ON $db.t6;
 DROP ROW POLICY p_t7 ON $db.t7;
+DROP ROW POLICY p_t8 ON $db.t8;
 DROP USER $definer, $invoker;
 EOF
