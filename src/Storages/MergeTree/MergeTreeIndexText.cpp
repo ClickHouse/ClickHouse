@@ -95,7 +95,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsNonZeroUInt64 text_index_posting_list_block_size;
     extern const MergeTreeSettingsTextIndexPostingListCodec text_index_posting_list_codec;
     extern const MergeTreeSettingsMergeTreeTextIndexSerializationVersion text_index_serialization_version;
-    extern const MergeTreeSettingsBool allow_experimental_text_index_phrase_search;
+    extern const MergeTreeSettingsBool enable_text_index_phrase_search;
 }
 
 namespace Setting
@@ -802,6 +802,16 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
     LOG_TEST(getLogger("MergeTreeIndexGranuleText"), "Reading tokens {} from part {}",
         formatTokensForLogs(*condition_text.getTokenizer(), tokens_to_read), state.part_info.getDataPartStorage()->getFullPath());
 
+    auto record_missing_token = [&](std::string_view token)
+    {
+        if (use_negative_tokens_cache)
+        {
+            tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
+            ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
+        }
+        analyzer->addMissingToken(token);
+    };
+
     /// Collect blocks ids in the same order as tokens are sorted by cardinality.
     std::vector<size_t> blocks_ids_to_read;
     std::unordered_map<size_t, std::vector<std::string_view>> block_id_to_tokens;
@@ -809,8 +819,13 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
     for (const auto & token : tokens_to_read)
     {
         size_t idx = sparse_index.upperBound(token);
-        if (idx != 0)
-            --idx;
+        if (idx == 0)
+        {
+            /// The first token in the sparse index is the dictionary minimum.
+            record_missing_token(token);
+            continue;
+        }
+        --idx;
 
         auto [it, inserted] = block_id_to_tokens.try_emplace(idx);
         if (inserted)
@@ -842,14 +857,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         auto [matched_indices, missing_tokens] = matchTokens(block_tokens, std::move(needed_tokens));
 
         for (const auto & token : missing_tokens)
-        {
-            if (use_negative_tokens_cache)
-            {
-                tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
-                ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
-            }
-            analyzer->addMissingToken(token);
-        }
+            record_missing_token(token);
 
         if (analyzer->alwaysFalse())
         {
@@ -2426,7 +2434,7 @@ void MergeTreeIndexAggregatorText::addDocumentsFromArray(
 {
     const ColumnArray * column_array = assert_cast<const ColumnArray *>(column.get());
     const IColumn & column_data = column_array->getData();
-    const IColumn::Offsets & column_offsets = column_array->getOffsets();
+    IColumn::OffsetsView column_offsets = column_array->getOffsets();
     const bool data_is_nullable = isColumnNullableOrLowCardinalityNullable(column_data);
 
     if constexpr (tokenize)
@@ -2852,10 +2860,9 @@ void textIndexValidator(const IndexDescription & index, bool /*is_stored_definit
     if (positions > 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' must be 0 or 1, but got {}", ARGUMENT_POSITIONS, positions);
 
-    if (positions && !settings[MergeTreeSetting::allow_experimental_text_index_phrase_search])
+    if (positions && !settings[MergeTreeSetting::enable_text_index_phrase_search])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Text index argument '{}' is experimental. Enable it with the MergeTree setting "
-            "`allow_experimental_text_index_phrase_search = 1`.", ARGUMENT_POSITIONS);
+            "Text index argument '{}' requires the MergeTree setting `enable_text_index_phrase_search` to be enabled.", ARGUMENT_POSITIONS);
 
     if (auto position_increment_gap = extractFieldOption<UInt64>(options, ARGUMENT_POSITION_INCREMENT_GAP))
     {
