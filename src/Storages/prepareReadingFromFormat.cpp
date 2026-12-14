@@ -69,21 +69,10 @@ bool canExtractColumnFromFormatHeader(const Block & format_header, const NameAnd
     return format_header.has(column.name) || format_header.has(column.getNameInStorage());
 }
 
-void addRetainedActionInputs(
-    Block & header,
-    const Block & header_before_actions,
-    const ActionsDAG & dag,
-    const NameSet & requested_input_names,
-    const std::optional<String> & removed_column_name,
-    bool retain_all_inputs)
+void addAllActionInputs(Block & header, const Block & header_before_actions, const ActionsDAG & dag)
 {
     for (const auto & col : dag.getRequiredColumns())
     {
-        const bool is_requested_input = requested_input_names.contains(col.name);
-        if (!is_requested_input && !retain_all_inputs)
-            continue;
-        if (removed_column_name && col.name == *removed_column_name && !retain_all_inputs)
-            continue;
         if (header.has(col.name))
             continue;
 
@@ -91,23 +80,15 @@ void addRetainedActionInputs(
     }
 }
 
-Block applyPrewhereHeaderActions(
-    Block header,
-    const PrewhereInfoPtr & prewhere_info,
-    const NameSet & requested_input_names)
+/// `ActionsDAG::updateHeader` removes the inputs of `PREWHERE` that are not its outputs.
+/// With `retain_all_inputs` they are kept.
+Block applyPrewhereHeaderActions(Block header, const PrewhereInfoPtr & prewhere_info, bool retain_all_inputs)
 {
     addRequiredColumnsToHeader(header, prewhere_info->prewhere_actions);
     const Block header_before_actions = header;
     header = SourceStepWithFilter::applyPrewhereActions(std::move(header), nullptr, prewhere_info);
-    addRetainedActionInputs(
-        header,
-        header_before_actions,
-        prewhere_info->prewhere_actions,
-        requested_input_names,
-        prewhere_info->remove_prewhere_column ? std::optional<String>{prewhere_info->prewhere_column_name} : std::nullopt,
-        /// `Parquet` may defer the whole `PREWHERE` expression when it refers to a `VARIANT` subcolumn.
-        /// Keep all of its inputs in the delivered header so deferred execution can evaluate the expression.
-        true);
+    if (retain_all_inputs)
+        addAllActionInputs(header, header_before_actions, prewhere_info->prewhere_actions);
 
     return header;
 }
@@ -612,15 +593,38 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     new_info.prewhere_info = prewhere_info;
 
     /// `ActionsDAG::updateHeader` removes columns used as inputs unless they are outputs.
-    /// Keep requested input columns explicitly and put filter-only inputs into
-    /// `format_filter_input_header`.
+    /// The inputs that are only used by `PREWHERE` go into `format_filter_input_header`.
     /// The row-level filter is not applied, see the comment for `ReadFromFormatInfo::prewhere_info`.
     Block format_header = info.format_header;
-    const NameSet requested_input_names = info.requested_columns.getNameSet();
 
-    /// `Parquet` can defer `PREWHERE` on `VARIANT` subcolumns until after chunk delivery.
-    /// Those inputs must stay in `format_header`, because `format_filter_input_header` is not delivered in that chunk.
-    new_info.format_header = applyPrewhereHeaderActions(std::move(format_header), prewhere_info, requested_input_names);
+    /// `Parquet` can defer the whole `PREWHERE` expression until after chunk delivery when it reads a `VARIANT`
+    /// subcolumn (see `Parquet::Reader::shouldDeferPrewhereExecution`). Then all its inputs must stay in
+    /// `format_header`, because `format_filter_input_header` is not delivered in that chunk. Otherwise an input
+    /// used only by `PREWHERE` stays out of `format_header`: the reader then knows that nothing else needs it, and
+    /// does not decode it in a row group where `PREWHERE` passes every row.
+    NameSet subcolumn_input_names;
+    for (const auto & column : info.requested_columns)
+        if (column.isSubcolumn())
+            subcolumn_input_names.insert(column.name);
+    const auto prewhere_inputs = prewhere_info->prewhere_actions.getRequiredColumns();
+    const bool prewhere_reads_subcolumn = std::ranges::any_of(
+        prewhere_inputs, [&](const auto & column) { return subcolumn_input_names.contains(column.name); });
+    new_info.format_header = applyPrewhereHeaderActions(
+        std::move(format_header), prewhere_info, /*retain_all_inputs=*/ prewhere_reads_subcolumn);
+
+    /// A requested column that `PREWHERE` does not consume is still read after it. If it is a subcolumn that the
+    /// format extracts from its whole column, which `PREWHERE` consumes, keep that column.
+    NameSet prewhere_input_names;
+    for (const auto & column : prewhere_inputs)
+        prewhere_input_names.insert(column.name);
+    for (const auto & column : info.requested_columns)
+    {
+        if (prewhere_input_names.contains(column.name) || new_info.format_header.has(column.name))
+            continue;
+        const String name_in_storage = column.getNameInStorage();
+        if (!new_info.format_header.has(name_in_storage) && info.format_header.has(name_in_storage))
+            new_info.format_header.insert(info.format_header.getByName(name_in_storage));
+    }
 
     new_info.format_filter_input_header = {};
     addInternalFilterInputColumns(new_info.format_filter_input_header, new_info.format_header, prewhere_info->prewhere_actions);
