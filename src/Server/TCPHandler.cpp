@@ -3211,7 +3211,7 @@ bool TCPHandler::skipDataPacket(QueryState & state)
 
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     if (state.compression == Protocol::Compression::Enable)
-        maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+        maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ !is_interserver_authenticated);
     else
         maybe_compressed_in = in;
 
@@ -3236,7 +3236,7 @@ void TCPHandler::initBlockInput(QueryState & state)
         /// with another codec that the rest of the data. Example: data sent by Distributed tables.
 
         if (state.compression == Protocol::Compression::Enable)
-            state.maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+            state.maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ !is_interserver_authenticated);
         else
             state.maybe_compressed_in = in;
 
