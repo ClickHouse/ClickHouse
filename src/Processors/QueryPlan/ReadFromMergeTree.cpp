@@ -413,7 +413,7 @@ namespace Setting
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
     extern const SettingsBool use_skip_indexes_if_final_exact_mode;
     extern const SettingsBool use_skip_indexes_on_data_read;
-    extern const SettingsBool use_skip_indexes_on_data_read_per_task;
+    extern const SettingsBool parallel_replicas_evaluate_skip_indexes_per_task;
     extern const SettingsBool use_index_for_in_with_subqueries;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsBool use_indexes_refiner_in_read_pools;
@@ -978,7 +978,7 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
     const auto & settings = context->getSettingsRef();
     /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
     /// part. A read with `FINAL` reads some parts by the pool, but merges others in order.
-    if (!index_build_context || !settings[Setting::use_skip_indexes_on_data_read_per_task]
+    if (!index_build_context || !settings[Setting::parallel_replicas_evaluate_skip_indexes_per_task]
         || settings[Setting::use_indexes_refiner_in_read_pools] || isQueryWithFinal() || output_each_partition_through_separate_port)
         return;
 
