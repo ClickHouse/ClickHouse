@@ -436,15 +436,58 @@ ASTPtr makeCanonicalDynamicNumber(const ASTPtr & value)
         "multiIf", std::move(is_number), std::move(number), std::move(is_decimal), std::move(decimal), std::move(dynamic));
 }
 
-/** `value` with its number in the form of `makeCanonicalDynamicNumber` when it is a `Dynamic`, and
-  * as it is otherwise. The type stays the same.
+/// Whether `value` is a `Dynamic` or an array of `Dynamic` elements, whose numbers are compared by
+/// their types rather than by value, see `makeCanonicalDynamicValue`. A constant.
+ASTPtr makeHasDynamic(const ASTPtr & value)
+{
+    return makeASTFunction("match", makeASTFunction("toTypeName", value->clone()), makeLiteral(Field(String(R"(^(Array\()?Dynamic)"))));
+}
+
+/** `value` as a `Dynamic` in the form of `makeCanonicalDynamicNumber`, where an array - an
+  * `Array(Dynamic)`, which a wire insert infers for an array that starts with a `null`, or an array a
+  * `Dynamic` holds - has each of its elements in that form: Mongo compares arrays element by element,
+  * and the `Int64` `7` that a wire insert stores in `[null, 7]` must equal the `7` of the literal
+  * `[null, 7]`. A value that is not an array is wrapped into an array of itself to be converted to
+  * `Array(Dynamic)`, which any value then analyzes for, and is taken out of it again:
+  *
+  *     if(isArray(d), CAST(arrayMap(e -> <canonical e>, elements), 'Dynamic'), arrayMap(...)[1])
+  *     where elements = CAST(if(isArray(d), d, CAST([d], 'Dynamic')), 'Array(Dynamic)')
+  *
+  * Only the elements of the outermost array are converted.
+  */
+ASTPtr makeCanonicalDynamicValue(const ASTPtr & value)
+{
+    const auto type = [](const char * name) { return makeLiteral(Field(String(name))); };
+    return withValue(makeASTFunction("CAST", value->clone(), type("Dynamic")), [&](const ASTPtr & dynamic)
+    {
+        const auto is_array = [&]
+        { return makeASTFunction("startsWith", makeASTFunction("dynamicType", dynamic->clone()), type("Array(")); };
+        auto wrapped = makeASTFunction("CAST", makeASTFunction("array", dynamic->clone()), type("Dynamic"));
+        auto elements = makeASTFunction(
+            "CAST", makeASTFunction("if", is_array(), dynamic->clone(), std::move(wrapped)), type("Array(Dynamic)"));
+        const std::string parameter = "__mongo_canonical_value_" + std::to_string(with_value_depth);
+        auto canonical = makeASTFunction(
+            "arrayMap", makeLambda(parameter, makeCanonicalDynamicNumber(make_intrusive<ASTIdentifier>(parameter))), std::move(elements));
+        return withValue(std::move(canonical), [&](const ASTPtr & canonical_elements)
+        {
+            return makeASTFunction(
+                "if",
+                is_array(),
+                makeASTFunction("CAST", canonical_elements->clone(), type("Dynamic")),
+                makeASTFunction("arrayElement", canonical_elements->clone(), makeLiteral(Field(UInt64(1)))));
+        });
+    });
+}
+
+/** `value` with its numbers in the form of `makeCanonicalDynamicValue` when it is a `Dynamic` or an
+  * array of `Dynamic` elements, and as it is otherwise. The type stays the same.
   */
 ASTPtr makeValueWithCanonicalNumber(const ASTPtr & value)
 {
     return withValue(value, [](const ASTPtr & bound)
     {
-        auto canonical = makeASTFunction("CAST", makeCanonicalDynamicNumber(bound), makeASTFunction("toTypeName", bound->clone()));
-        return makeASTFunction("if", makeIsDynamic(bound), std::move(canonical), bound->clone());
+        auto canonical = makeASTFunction("CAST", makeCanonicalDynamicValue(bound), makeASTFunction("toTypeName", bound->clone()));
+        return makeASTFunction("if", makeHasDynamic(bound), std::move(canonical), bound->clone());
     });
 }
 
@@ -752,8 +795,9 @@ ASTPtr makeComparison(std::string_view name, ASTPtr left, ASTPtr right)
     {
         /** A `Dynamic` compares values of different types by the names of the types, so the
           * `Int64` `7` a wire insert stores in a field that starts with `null` would differ from the
-          * `UInt8` `7` of a literal. When either operand is a `Dynamic`, both are compared with
-          * their numbers in one form, see `makeCanonicalDynamicNumber`, as `$in` does.
+          * `UInt8` `7` of a literal, also as an element of an array. When either operand is a
+          * `Dynamic` or an array of them, both are compared with their numbers in one form, see
+          * `makeCanonicalDynamicValue`, as `$in` does.
           */
         const char * function = name == "$eq" ? "isNotDistinctFrom" : "isDistinctFrom";
         return withValue(std::move(left), [&](const ASTPtr & lhs)
@@ -762,8 +806,8 @@ ASTPtr makeComparison(std::string_view name, ASTPtr left, ASTPtr right)
             {
                 return makeASTFunction(
                     "if",
-                    makeASTFunction("or", makeIsDynamic(lhs), makeIsDynamic(rhs)),
-                    makeASTFunction(function, makeCanonicalDynamicNumber(lhs), makeCanonicalDynamicNumber(rhs)),
+                    makeASTFunction("or", makeHasDynamic(lhs), makeHasDynamic(rhs)),
+                    makeASTFunction(function, makeCanonicalDynamicValue(lhs), makeCanonicalDynamicValue(rhs)),
                     makeASTFunction(function, lhs->clone(), rhs->clone()));
             });
         });
@@ -2584,8 +2628,8 @@ ASTPtr makeMongoValuesNotDistinct(const ASTPtr & lhs, const ASTPtr & rhs)
         {
             return makeASTFunction(
                 "if",
-                makeASTFunction("or", makeIsDynamic(left), makeIsDynamic(right)),
-                makeASTFunction("isNotDistinctFrom", makeCanonicalDynamicNumber(left), makeCanonicalDynamicNumber(right)),
+                makeASTFunction("or", makeHasDynamic(left), makeHasDynamic(right)),
+                makeASTFunction("isNotDistinctFrom", makeCanonicalDynamicValue(left), makeCanonicalDynamicValue(right)),
                 makeASTFunction("isNotDistinctFrom", left->clone(), right->clone()));
         });
     });

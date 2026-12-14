@@ -1110,7 +1110,7 @@ ASTPtr makePairsBooleanWithNumber(ASTPtr ours, ASTPtr theirs)
 /** The names and the type categories (see `makeMongoTypeCategory`) of the columns a `*` of a collection
   * expands to, in order, as a scalar subquery:
   *
-  *     (SELECT arrayMap(c -> (c.2, <category of c.3>), arraySort(groupArray((position, name, type))))
+  *     (SELECT arrayMap(c -> ((c.2, <tuple element names of c.3>), <category of c.3>), arraySort(groupArray((position, name, type))))
   *      FROM system.columns
   *      WHERE database = '<database>' AND table = '<collection>' AND default_kind != 'EPHEMERAL'
   *          AND (default_kind != 'MATERIALIZED' OR getSetting('asterisk_include_materialized_columns'))
@@ -1120,10 +1120,21 @@ ASTPtr makeCollectionColumns(const std::string & database, const std::string & c
 {
     auto column_element = [](UInt64 index)
     { return makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("__mongo_column"), makeLiteral(Field(index))); };
+    /** The names of the elements of the named tuples in the type of a column, which are names of
+      * fields as well: a named tuple is a document, while a union converts `Tuple(x Int32)` and
+      * `Tuple(y Int32)` to their common type `Tuple(Int32)`, which drops the names, and an unnamed
+      * tuple is an array. An element name follows the `(` of a `Tuple` or a `, ` and is followed by
+      * a space and its type, which no argument of another type is.
+      */
+    auto tuple_element_names = makeASTFunction(
+        "extractAll", column_element(3), makeLiteral(Field(String(R"re((?:Tuple\(|, )(`(?:[^`\\]|\\.)*`|[A-Za-z_][A-Za-z0-9_]*) )re"))));
     auto lambda = makeASTFunction(
         "lambda",
         makeASTFunction("tuple", make_intrusive<ASTIdentifier>("__mongo_column")),
-        makeASTFunction("tuple", column_element(2), makeMongoTypeCategory(column_element(3))));
+        makeASTFunction(
+            "tuple",
+            makeASTFunction("tuple", column_element(2), std::move(tuple_element_names)),
+            makeMongoTypeCategory(column_element(3))));
     auto names = makeASTFunction(
         "arrayMap",
         std::move(lambda),
@@ -1225,8 +1236,8 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
     if (ours.kind == Kind::Collection && theirs.kind == Kind::Collection)
     {
         /** Two different collections may have the same fields, which only the server knows, so the
-          * query checks that they do: the names of the columns of both, in order, must be equal, and
-          * no column may be a boolean in one of them and a number in the other (see
+          * query checks that they do: the names of the columns of both, in order, must be equal - also
+          * the names of the elements of their named tuples - and no column may be a boolean in one of them and a number in the other (see
           * `makeMongoTypeCategory`).
           */
         if (ours.database != theirs.database || ours.collection != theirs.collection)
@@ -1257,8 +1268,9 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
                     std::move(incompatible),
                     makeLiteral(Field(fmt::format(
                         "'$unionWith' of the collection '{}' requires it to have the same fields in the same order as the collection "
-                        "'{}', because the documents of a union are matched by the position of a field rather than by its name, "
-                        "and no field may be a boolean in one of them and a number in the other",
+                        "'{}', also within the named tuples of its columns, because the documents of a union are matched by the "
+                        "position of a field rather than by its name, and no field may be a boolean in one of them and a number in "
+                        "the other",
                         theirs.collection,
                         ours.collection)))),
                 makeLiteral(Field(UInt64(0))));

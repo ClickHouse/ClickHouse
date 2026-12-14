@@ -752,87 +752,124 @@ ASTPtr withoutFractionalElements(const ASTPtr & ast)
     return result;
 }
 
-/** A copy of a checkable constant whose integers are converted to `Int64` when the elements of the
-  * column - the type `type` folds to, flattened through its arrays - are `Dynamic`. A literal has the
-  * narrowest type that holds its value, so `7` would go into a `Dynamic` as a `UInt8`, while an
-  * insert through the wire protocol stores any integer that fits as an `Int64` and a double as a
-  * `Float64`: a `$push` or `$addToSet` of `7` to `[NULL, 7]` would append a value that `has` does
-  * not find equal to the existing one, and `$addToSet` would add it again. For a column of any
-  * other type the conversion is to the type of the literal itself and changes nothing. An integer
-  * beyond the range of `Int64` is kept as it is.
-  *
-  * The elements of an array of values of different kinds are converted to `Dynamic` as well, so
-  * that the array does not convert them to their common type: `[true, 2]` would otherwise become
-  * `[1, 2]`, which an `Array(Dynamic)` column holds as two integers.
+/** The kinds of the scalars of a checkable constant, through all levels of its arrays: the type of a
+  * literal, an integer being one kind whatever its sign, and the name of the function of any other
+  * element. Whether there is more than one of them goes to `mixed`.
   */
-ASTPtr withIntegersAsInt64ForDynamic(const ASTPtr & ast, const ASTPtr & type)
+void collectScalarKinds(const ASTPtr & ast, std::optional<String> & first_kind, bool & mixed)
 {
-    const auto make_has_dynamic_elements = [&]
+    String kind;
+    if (const auto * literal = ast->as<ASTLiteral>())
     {
-        return makeASTFunction("match", type->clone(), make_intrusive<ASTLiteral>(Field(String(R"(^(Array\()*Dynamic)"))));
+        const auto field_type = literal->value.getType();
+        kind = fieldTypeToString(field_type == Field::Types::UInt64 ? Field::Types::Int64 : field_type);
+    }
+    else if (const auto * function = ast->as<ASTFunction>())
+    {
+        if (function->name == "array" && function->arguments)
+        {
+            for (const auto & argument : function->arguments->children)
+                collectScalarKinds(argument, first_kind, mixed);
+            return;
+        }
+        kind = function->name;
+    }
+    else
+        kind = "?";
+    if (!first_kind)
+        first_kind = std::move(kind);
+    else if (*first_kind != kind)
+        mixed = true;
+}
+
+/** The form of a checkable constant for a column whose elements are `Dynamic`, see
+  * `withIntegersAsInt64ForDynamic`: its integers that fit an `Int64` converted to it, and, when
+  * `mixed`, its scalars converted to `Dynamic`, as well as its arrays that are elements of an array
+  * that also has scalars. Whether anything is converted goes to `changed`.
+  */
+ASTPtr makeDynamicElementsForm(const ASTPtr & ast, bool mixed, bool & changed)
+{
+    const auto to_type = [&](ASTPtr value, const char * type)
+    {
+        changed = true;
+        return makeASTFunction("CAST", std::move(value), make_intrusive<ASTLiteral>(Field(String(type))));
     };
+
+    const auto * function = ast->as<ASTFunction>();
+    if (function && function->name == "array" && function->arguments)
+    {
+        bool has_scalars = false;
+        for (const auto & argument : function->arguments->children)
+        {
+            const auto * element_function = argument->as<ASTFunction>();
+            if (!element_function || element_function->name != "array")
+                has_scalars = true;
+        }
+        auto result = makeASTFunction("array");
+        for (const auto & argument : function->arguments->children)
+        {
+            const auto * element_function = argument->as<ASTFunction>();
+            const bool is_array = element_function && element_function->name == "array";
+            auto element = makeDynamicElementsForm(argument, mixed, changed);
+            if (mixed && is_array && has_scalars)
+                element = to_type(std::move(element), "Dynamic");
+            result->arguments->children.push_back(std::move(element));
+        }
+        return result;
+    }
+
+    ASTPtr result = ast->clone();
     if (const auto * literal = ast->as<ASTLiteral>())
     {
         const auto & value = literal->value;
         const bool fits_int64 = value.getType() == Field::Types::Int64
             || (value.getType() == Field::Types::UInt64 && value.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max()));
-        if (!fits_int64)
-            return ast->clone();
-        return makeASTFunction(
-            "CAST",
-            ast->clone(),
-            makeASTFunction(
-                "if",
-                make_has_dynamic_elements(),
-                make_intrusive<ASTLiteral>(Field(String("Int64"))),
-                makeASTFunction("toTypeName", ast->clone())));
+        if (fits_int64)
+            result = to_type(std::move(result), "Int64");
     }
-    const auto * function = ast->as<ASTFunction>();
-    if (!function || !function->arguments || function->name != "array")
-        return ast->clone();
-    /// The kinds of the elements that are not arrays: the type of a literal, an integer being one kind
-    /// whatever its sign, and the name of the function of any other element.
-    std::optional<std::string_view> first_kind;
-    bool mixed = false;
-    for (const auto & argument : function->arguments->children)
-    {
-        std::string_view kind;
-        if (const auto * literal = argument->as<ASTLiteral>())
-        {
-            const auto field_type = literal->value.getType();
-            kind = fieldTypeToString(field_type == Field::Types::UInt64 ? Field::Types::Int64 : field_type);
-        }
-        else if (const auto * element_function = argument->as<ASTFunction>())
-        {
-            if (element_function->name == "array")
-                continue;
-            kind = element_function->name;
-        }
-        else
-            kind = "?";
-        if (!first_kind)
-            first_kind = kind;
-        else if (*first_kind != kind)
-            mixed = true;
-    }
-
-    auto result = makeASTFunction("array");
-    for (const auto & argument : function->arguments->children)
-    {
-        auto element = withIntegersAsInt64ForDynamic(argument, type);
-        const auto * element_function = argument->as<ASTFunction>();
-        if (mixed && !(element_function && element_function->name == "array"))
-            element = makeASTFunction(
-                "CAST",
-                element,
-                makeASTFunction(
-                    "if",
-                    make_has_dynamic_elements(),
-                    make_intrusive<ASTLiteral>(Field(String("Dynamic"))),
-                    makeASTFunction("toTypeName", element->clone())));
-        result->arguments->children.push_back(std::move(element));
-    }
+    if (mixed)
+        result = to_type(std::move(result), "Dynamic");
     return result;
+}
+
+/** A checkable constant whose integers are converted to `Int64` when the elements of the column -
+  * the type `type` folds to, flattened through its arrays - are `Dynamic`. A literal has the
+  * narrowest type that holds its value, so `7` would go into a `Dynamic` as a `UInt8`, while an
+  * insert through the wire protocol stores any integer that fits as an `Int64` and a double as a
+  * `Float64`: a `$push` or `$addToSet` of `7` to `[NULL, 7]` would append a value that `has` does
+  * not find equal to the existing one, and `$addToSet` would add it again. For a column of any
+  * other type the constant is kept as it is. An integer beyond the range of `Int64` is kept as it
+  * is.
+  *
+  * The scalars of an array of values of different kinds, at any level of its nested arrays, are
+  * converted to `Dynamic` as well, so that the array does not convert them to their common type:
+  * `[true, 2]` would otherwise become `[1, 2]`, which an `Array(Dynamic)` column holds as two
+  * integers, and so would `[[true], [2]]` in an `Array(Array(Dynamic))`.
+  *
+  * The constant is chosen by its position in a tuple of both forms, which keeps the type of each:
+  *
+  *     tupleElement((<the form for Dynamic>, <the constant>), if(match(<type>, '^(Array\()*Dynamic'), 1, 2))
+  *
+  * so that the type, which may be long - it is the type of the inserted value itself for a column
+  * that does not exist - is in the query once rather than once for each element.
+  */
+ASTPtr withIntegersAsInt64ForDynamic(const ASTPtr & ast, const ASTPtr & type)
+{
+    std::optional<String> first_kind;
+    bool mixed = false;
+    collectScalarKinds(ast, first_kind, mixed);
+    bool changed = false;
+    auto dynamic_form = makeDynamicElementsForm(ast, mixed, changed);
+    if (!changed)
+        return ast->clone();
+    return makeASTFunction(
+        "tupleElement",
+        makeASTFunction("tuple", std::move(dynamic_form), ast->clone()),
+        makeASTFunction(
+            "if",
+            makeASTFunction("match", type->clone(), make_intrusive<ASTLiteral>(Field(String(R"(^(Array\()*Dynamic)")))),
+            make_intrusive<ASTLiteral>(Field(UInt64(1))),
+            make_intrusive<ASTLiteral>(Field(UInt64(2)))));
 }
 
 /// The check of `withFoldedCheck` alone, to be evaluated along with a value.
