@@ -79,10 +79,6 @@ struct CostConfig
     Float64 aggregation_input_byte_cost = 0.0;
     /// The cost of each byte of the groups that an aggregation emits.
     Float64 aggregation_output_byte_cost = 1.0;
-    /// A shuffle and a scatter split the rows by the hash of the key before they send them. The cost of this
-    /// split for each byte, in the units of one scanned byte. It is work of the sender, not network, so a
-    /// shuffle can cost more for each byte than a gather or a broadcast.
-    Float64 scatter_cost_per_byte = 0.0;
 
     [[nodiscard]] String dump() const;
 };

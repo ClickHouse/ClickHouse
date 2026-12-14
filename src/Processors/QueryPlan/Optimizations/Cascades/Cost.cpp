@@ -75,7 +75,6 @@ CostConfig parseCostConfig(const String & json_str)
         read("filter_column_read_weight", config.filter_column_read_weight);
         read("aggregation_input_byte_cost", config.aggregation_input_byte_cost);
         read("aggregation_output_byte_cost", config.aggregation_output_byte_cost);
-        read("scatter_cost_per_byte", config.scatter_cost_per_byte);
     }
     catch (const Poco::Exception & e)
     {
@@ -108,7 +107,6 @@ CostConfig parseCostConfig(const String & json_str)
     require(config.filter_column_read_weight, "filter_column_read_weight");
     require(config.aggregation_input_byte_cost, "aggregation_input_byte_cost");
     require(config.aggregation_output_byte_cost, "aggregation_output_byte_cost");
-    require(config.scatter_cost_per_byte, "scatter_cost_per_byte");
     return config;
 }
 
@@ -130,7 +128,6 @@ String CostConfig::dump() const
     obj.set("filter_column_read_weight", filter_column_read_weight);
     obj.set("aggregation_input_byte_cost", aggregation_input_byte_cost);
     obj.set("aggregation_output_byte_cost", aggregation_output_byte_cost);
-    obj.set("scatter_cost_per_byte", scatter_cost_per_byte);
     std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     obj.stringify(oss);
     return oss.str();
@@ -340,10 +337,6 @@ static Cost exchangeCost(const CostInputs & inputs, const IQueryPlanStep & step)
     if (dynamic_cast<const ShuffleExchangeStep *>(&step))
         network_bytes /= std::max(1.0, inputs.node_count);
     cost.network += network_bytes;
-    /// The sender of a shuffle or of a scatter also splits the rows by the hash of the key.
-    if (inputs.config.scatter_cost_per_byte > 0
-        && (dynamic_cast<const ShuffleExchangeStep *>(&step) || dynamic_cast<const ScatterExchangeStep *>(&step)))
-        cost.work += inputs.config.scatter_cost_per_byte * network_bytes;
     cost.sequential += exchangeFixedCost(inputs);
     /// Gather (N->1) and Scatter (1->N) funnel every row through a single node that
     /// sends or receives them sequentially, so their transfer stays undivided and each row
