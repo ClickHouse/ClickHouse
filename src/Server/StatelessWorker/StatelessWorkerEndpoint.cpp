@@ -56,7 +56,9 @@ std::string StatelessWorkerEndpoint::getId(const std::string & path) const
 namespace
 {
 
-void writeParameters(const QueryPlanParameters & parameters, WriteBuffer & out)
+/// Every writer and reader of a part of a task batch takes the batch's `version`, so a field added later is read only from a batch
+/// that has it.
+void writeParameters(const QueryPlanParameters & parameters, WriteBuffer & out, [[maybe_unused]] UInt64 version)
 {
     writeVarUInt(parameters.parameters.size(), out);
     for (const auto & [name, field] : parameters.parameters)
@@ -66,7 +68,7 @@ void writeParameters(const QueryPlanParameters & parameters, WriteBuffer & out)
     }
 }
 
-void readParameters(QueryPlanParameters & parameters, ReadBuffer & in)
+void readParameters(QueryPlanParameters & parameters, ReadBuffer & in, [[maybe_unused]] UInt64 version)
 {
     size_t parameters_size = 0;
     readVarUInt(parameters_size, in);
@@ -79,7 +81,7 @@ void readParameters(QueryPlanParameters & parameters, ReadBuffer & in)
     }
 }
 
-void writeExchangeStreams(const VectorWithMemoryTracking<ExchangeStreamId> & streams, WriteBuffer & out)
+void writeExchangeStreams(const VectorWithMemoryTracking<ExchangeStreamId> & streams, WriteBuffer & out, [[maybe_unused]] UInt64 version)
 {
     writeVarUInt(streams.size(), out);
     for (const auto & stream_id : streams)
@@ -90,7 +92,7 @@ void writeExchangeStreams(const VectorWithMemoryTracking<ExchangeStreamId> & str
     }
 }
 
-void readExchangeStreams(VectorWithMemoryTracking<ExchangeStreamId> & streams, ReadBuffer & in)
+void readExchangeStreams(VectorWithMemoryTracking<ExchangeStreamId> & streams, ReadBuffer & in, [[maybe_unused]] UInt64 version)
 {
     size_t streams_size = 0;
     readVarUInt(streams_size, in);
@@ -103,7 +105,7 @@ void readExchangeStreams(VectorWithMemoryTracking<ExchangeStreamId> & streams, R
     }
 }
 
-void writeExchanges(const ExchangeDescriptions & exchanges, WriteBuffer & out)
+void writeExchanges(const ExchangeDescriptions & exchanges, WriteBuffer & out, [[maybe_unused]] UInt64 version)
 {
     writeVarUInt(exchanges.size(), out);
     for (const auto & [name, exchange] : exchanges)
@@ -116,7 +118,7 @@ void writeExchanges(const ExchangeDescriptions & exchanges, WriteBuffer & out)
     }
 }
 
-void readExchanges(ExchangeDescriptions & exchanges, ReadBuffer & in)
+void readExchanges(ExchangeDescriptions & exchanges, ReadBuffer & in, [[maybe_unused]] UInt64 version)
 {
     size_t exchanges_size = 0;
     readVarUInt(exchanges_size, in);
@@ -136,7 +138,7 @@ void readExchanges(ExchangeDescriptions & exchanges, ReadBuffer & in)
     }
 }
 
-void writeStreamSources(const ExchangeStreamSources & stream_sources, WriteBuffer & out)
+void writeStreamSources(const ExchangeStreamSources & stream_sources, WriteBuffer & out, [[maybe_unused]] UInt64 version)
 {
     writeVarUInt(stream_sources.stream_hosts.size(), out);
     for (const auto & [stream, address] : stream_sources.stream_hosts)
@@ -147,7 +149,7 @@ void writeStreamSources(const ExchangeStreamSources & stream_sources, WriteBuffe
     }
 }
 
-void readStreamSources(ExchangeStreamSources & stream_sources, ReadBuffer & in)
+void readStreamSources(ExchangeStreamSources & stream_sources, ReadBuffer & in, [[maybe_unused]] UInt64 version)
 {
     size_t exchange_stream_sources_size = 0;
     readVarUInt(exchange_stream_sources_size, in);
@@ -162,7 +164,7 @@ void readStreamSources(ExchangeStreamSources & stream_sources, ReadBuffer & in)
     }
 }
 
-void writeSettingsChanges(const SettingsChanges & settings_changes, WriteBuffer & out)
+void writeSettingsChanges(const SettingsChanges & settings_changes, WriteBuffer & out, [[maybe_unused]] UInt64 version)
 {
     writeVarUInt(settings_changes.size(), out);
     for (const auto & change : settings_changes)
@@ -172,7 +174,7 @@ void writeSettingsChanges(const SettingsChanges & settings_changes, WriteBuffer 
     }
 }
 
-void readSettingsChanges(SettingsChanges & settings_changes, ReadBuffer & in)
+void readSettingsChanges(SettingsChanges & settings_changes, ReadBuffer & in, [[maybe_unused]] UInt64 version)
 {
     size_t settings_changes_size = 0;
     readVarUInt(settings_changes_size, in);
@@ -186,7 +188,8 @@ void readSettingsChanges(SettingsChanges & settings_changes, ReadBuffer & in)
     }
 }
 
-void writeRuntimeFilterDescriptors(const VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, WriteBuffer & out)
+void writeRuntimeFilterDescriptors(
+    const VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, WriteBuffer & out, UInt64 version)
 {
     writeVarUInt(descriptors.size(), out);
     for (const auto & descriptor : descriptors)
@@ -194,14 +197,14 @@ void writeRuntimeFilterDescriptors(const VectorWithMemoryTracking<RuntimeFilterR
         writeStringBinary(descriptor.filter_key, out);
         writeStringBinary(descriptor.filter_name, out);
         encodeDataType(descriptor.key_column_type, out);
-        descriptor.geometry.write(out);
+        descriptor.geometry.write(out, version);
         writeStringBinary(descriptor.stream.exchange_id, out);
         writeStringBinary(descriptor.stream.source_bucket, out);
         writeStringBinary(descriptor.stream.destination_bucket, out);
     }
 }
 
-void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, ReadBuffer & in)
+void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, ReadBuffer & in, UInt64 version)
 {
     size_t descriptors_size = 0;
     readVarUInt(descriptors_size, in);
@@ -218,7 +221,7 @@ void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveD
         readStringBinary(descriptor.filter_name, in);
         /// Trusted server-to-server task: decode types without the input complexity limit.
         descriptor.key_column_type = decodeDataType(in, /*max_complexity=*/0);
-        descriptor.geometry = RuntimeFilterGeometry::read(in);
+        descriptor.geometry = RuntimeFilterGeometry::read(in, version);
         readStringBinary(descriptor.stream.exchange_id, in);
         readStringBinary(descriptor.stream.source_bucket, in);
         readStringBinary(descriptor.stream.destination_bucket, in);
@@ -244,8 +247,8 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
 
     writeVarUInt(version, out);
     writeStringBinary(batch.initial_query_id, out);
-    writeExchanges(batch.exchanges, out);
-    writeSettingsChanges(batch.settings_changes, out);
+    writeExchanges(batch.exchanges, out, version);
+    writeSettingsChanges(batch.settings_changes, out, version);
     writeVarUInt(batch.stages.size(), out);
     for (const auto & stage : batch.stages)
     {
@@ -256,11 +259,11 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
         for (const auto & [task, stream_sources] : stage.tasks)
         {
             writeStringBinary(task.task_id, out);
-            writeParameters(task.parameters, out);
-            writeExchangeStreams(task.input_exchange_streams, out);
-            writeExchangeStreams(task.output_exchange_streams, out);
-            writeStreamSources(stream_sources, out);
-            writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, out);
+            writeParameters(task.parameters, out, version);
+            writeExchangeStreams(task.input_exchange_streams, out, version);
+            writeExchangeStreams(task.output_exchange_streams, out, version);
+            writeStreamSources(stream_sources, out, version);
+            writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, out, version);
         }
     }
 }
@@ -278,8 +281,8 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
     batch.serialization_version = version;
 
     readStringBinary(batch.initial_query_id, in);
-    readExchanges(batch.exchanges, in);
-    readSettingsChanges(batch.settings_changes, in);
+    readExchanges(batch.exchanges, in, version);
+    readSettingsChanges(batch.settings_changes, in, version);
 
     /// Limits against a corrupt batch; real ones are far below them.
     constexpr size_t max_stages = 10000;
@@ -307,11 +310,11 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
         for (auto & [task, stream_sources] : stage.tasks)
         {
             readStringBinary(task.task_id, in);
-            readParameters(task.parameters, in);
-            readExchangeStreams(task.input_exchange_streams, in);
-            readExchangeStreams(task.output_exchange_streams, in);
-            readStreamSources(stream_sources, in);
-            readRuntimeFilterDescriptors(task.runtime_filter_descriptors, in);
+            readParameters(task.parameters, in, version);
+            readExchangeStreams(task.input_exchange_streams, in, version);
+            readExchangeStreams(task.output_exchange_streams, in, version);
+            readStreamSources(stream_sources, in, version);
+            readRuntimeFilterDescriptors(task.runtime_filter_descriptors, in, version);
         }
     }
 }
