@@ -28,6 +28,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE DICTIONARY $db.dict (id UInt64, value UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'dict_src' DB '$db')) LAYOUT(FLAT()) LIFETIME(0);
     CREATE TABLE $db.j (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k);
     REVOKE SELECT ON $db.j FROM $user;
+    CREATE FUNCTION ${db}_demangle AS (x) -> demangle(x);
 "
 
 function run()
@@ -59,6 +60,7 @@ run "ON CLUSTER" "CREATE TABLE $db.t ON CLUSTER test_shard_localhost (s String) 
 run "ALTER ON CLUSTER ADD INDEX" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i demangle(s) TYPE minmax"
 run "ALTER ON CLUSTER MODIFY TTL" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost MODIFY TTL d + toIntervalDay(length(demangle(s)))"
 run "ALTER ON CLUSTER ADD COLUMN" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN x String DEFAULT demangle(s)"
+run "ALTER ON CLUSTER ADD PROJECTION INDEX" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p INDEX demangle(s) TYPE basic()"
 # `GROUP BY` keys and `SET` assignments of a TTL are not in `children` of the AST.
 run "ON CLUSTER TTL GROUP BY SET" "CREATE TABLE $db.t_ttl ON CLUSTER test_shard_localhost (s String, d DateTime, x String) ENGINE = MergeTree ORDER BY s TTL d GROUP BY s SET x = any(demangle(x))"
 run "ALTER ON CLUSTER MODIFY TTL GROUP BY SET" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost MODIFY TTL d GROUP BY s SET d = max(d + length(demangle(s)))"
@@ -74,6 +76,7 @@ run "Unprivileged functions" "CREATE TABLE $db.t (s String) ENGINE = MergeTree O
 # The tables of a `MaterializedPostgreSQL` database are created from its table overrides with the global context.
 run "Table override" "CREATE DATABASE ${db}_pg ENGINE = MaterializedPostgreSQL('localhost:1', 'db', 'u', 'p') TABLE OVERRIDE t (PARTITION BY demangle(s))"
 run "ON CLUSTER table override" "CREATE DATABASE ${db}_pg ON CLUSTER test_shard_localhost ENGINE = MaterializedPostgreSQL('localhost:1', 'db', 'u', 'p') TABLE OVERRIDE t (PARTITION BY demangle(s))"
+run "Table override through a SQL UDF" "CREATE DATABASE ${db}_pg ENGINE = MaterializedPostgreSQL('localhost:1', 'db', 'u', 'p') TABLE OVERRIDE t (PARTITION BY ${db}_demangle(s))"
 run "Unprivileged ALTER ON CLUSTER" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i length(s) TYPE minmax"
 
 # A `Replicated` database executes the query from its queue without the user.
@@ -108,3 +111,4 @@ $CLICKHOUSE_CLIENT -q "GRANT dictGet ON $db.dict TO $user"
 run "MODIFY QUERY dictGet through WITH with the privilege" "ALTER TABLE $db.mv_dst ON CLUSTER test_shard_localhost MODIFY QUERY WITH '$db.dict' AS n SELECT toString(dictGet(n, 'value', toUInt64(1))) AS s FROM $db.dst"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $user"
+$CLICKHOUSE_CLIENT -q "DROP FUNCTION ${db}_demangle"

@@ -4635,9 +4635,15 @@ BlockIO InterpreterCreateQuery::execute()
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
     }
 
-    /// Check the functions of the table overrides of `CREATE DATABASE` before the handoff to `ON CLUSTER`.
+    /// Check the functions of the table overrides of `CREATE DATABASE` after UDF expansion, before the handoff to `ON CLUSTER`.
+    /// Expand UDFs in a copy: the database stores the overrides as written.
     if (is_create_database && create.table_overrides && !internal)
-        checkDefinitionFunctionsAccess(create, getContext());
+    {
+        ASTPtr expanded = query_ptr->clone();
+        if (!UserDefinedSQLFunctionFactory::instance().empty())
+            UserDefinedSQLFunctionVisitor::visit(expanded, getContext());
+        checkDefinitionFunctionsAccess(expanded->as<const ASTCreateQuery &>(), getContext());
+    }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {

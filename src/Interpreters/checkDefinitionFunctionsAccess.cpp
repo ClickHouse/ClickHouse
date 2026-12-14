@@ -74,8 +74,12 @@ void checkConstraintDeclaration(const IAST * ast, const ContextPtr & context)
 
 void checkProjectionDeclaration(const IAST * ast, const ContextPtr & context)
 {
-    if (const auto * projection = ast ? ast->as<ASTProjectionDeclaration>() : nullptr)
-        checkExpression(projection->query, context);
+    const auto * projection = ast ? ast->as<ASTProjectionDeclaration>() : nullptr;
+    if (!projection)
+        return;
+
+    checkExpression(projection->query, context);
+    checkExpression(projection->index, context);
 }
 
 void checkColumns(const ASTColumns * columns, const ContextPtr & context)
