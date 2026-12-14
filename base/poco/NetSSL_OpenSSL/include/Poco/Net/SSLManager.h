@@ -111,8 +111,7 @@ namespace Net
     ///    - certificateFile (string): The Path to the file containing the server's or client's certificate
     ///      in PEM format. Can be omitted if the the file given in privateKeyFile contains the certificate as well.
     ///    - caConfig (string): The path to the file or directory containing the trusted root certificates.
-    ///    - crlFile (string): The path to a PEM file with certificate revocation lists. If set, every certificate
-    ///      of the peer's chain is checked against them, so the file must contain a CRL from every CA in the chain.
+    ///    - crlFile (string): The path to a PEM file with a certificate revocation list from every CA in the peer's chain.
     ///    - verificationMode (string): Specifies whether and how peer certificates are validated (see
     ///      the Context class for details). Valid values are none, relaxed, strict, once.
     ///    - verificationDepth (integer, 1-9): Sets the upper limit for verification chain sizes. Verification

@@ -813,7 +813,6 @@ PostgreSQLHandler::PostgreSQLHandler(
         {
             auto ctx = Poco::Net::SSLManager::instance().defaultServerContext();
             params.caLocation = ctx->getCAPaths().caLocation;
-            /// Trusts the CAs of `openSSL.server`, so also their revocation lists.
             if (params.crlFile.empty())
                 params.crlFile = ctx->getCAPaths().crlFile;
         }
