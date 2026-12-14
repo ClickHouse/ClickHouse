@@ -236,10 +236,13 @@ class ElOraculoDeTablas:
 
     # Errors caused by the data, not the server, e.g. a mutation stuck on `MODIFY COLUMN` to a non-Nullable type
     # over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`,
-    # `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), and `NO_COMMON_TYPE`,
-    # which a comparison of a number with a non-constant `String` throws only when it runs
+    # `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), `NO_COMMON_TYPE`,
+    # which a comparison of a number with a non-constant `String` throws only when it runs, and `ILLEGAL_DIVISION`:
+    # an index not built on insert (`materialize_skip_indexes_on_insert`, `exclude_materialize_skip_indexes_on_insert`)
+    # is built by the merges, which fail on every retry when its expression divides by a value of the part,
+    # e.g. `modulo(365, c1)` over a row with `c1 = 0`
     DATA_CONVERSION_ERRORS = (
-        "(6, 25, 26, 27, 38, 41, 70, 72, 130, 321, 349, 376, 386, 407, 441, 467, 675, 676)"
+        "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676)"
     )
     # The same errors in a replicated mutation, which records them in its queue entry too. The code is only in the text.
     # `FAULT_INJECTED` (710) comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` (241) with
