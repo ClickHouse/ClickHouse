@@ -1,5 +1,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionTimestamp.h>
 
+#include <Common/Exception.h>
 #include <Core/DecimalFunctions.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -7,11 +8,15 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOffset.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/tryGetInstantSelector.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
+
+
+namespace DB::ErrorCodes
+{
+    extern const int CANNOT_EXECUTE_PROMQL_QUERY;
+}
 
 
 namespace DB::PrometheusQueryToSQL
@@ -19,6 +24,27 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
+    /// Returns the InstantSelector if `node` is a bare InstantSelector or an Offset node
+    /// directly wrapping a bare InstantSelector; returns nullptr for any other expression
+    /// (unary/binary operators, aggregations, functions, etc.).
+    const PrometheusQueryTree::InstantSelector * peelToInstantSelector(const Node * node, const PrometheusQueryTree::Offset *& offset_node)
+    {
+        if (node->node_type == NodeType::InstantSelector)
+        {
+            return static_cast<const PrometheusQueryTree::InstantSelector *>(node);
+        }
+        if (node->node_type == NodeType::Offset)
+        {
+            const auto * offset = static_cast<const PrometheusQueryTree::Offset *>(node);
+            if (offset->getExpression()->node_type == NodeType::InstantSelector)
+            {
+                offset_node = offset;
+                return static_cast<const PrometheusQueryTree::InstantSelector *>(offset->getExpression());
+            }
+        }
+        return nullptr;
+    }
+
     /// Evaluates timestamp() for a general instant vector expression (e.g. timestamp(test * 1), timestamp(-test),
     /// timestamp(timestamp(test))). For non-selector expressions, Prometheus materializes the expression at each
     /// query step evaluation timestamp T_eval, returning T_eval (in seconds since epoch) for every present sample.
@@ -34,7 +60,7 @@ namespace
             case StoreMethod::SINGLE_SCALAR:
             case StoreMethod::SCALAR_GRID:
             {
-                auto node_range = context.node_range_getter.getEvaluationRange(function_node);
+                auto node_range = context.node_range_getter.get(function_node);
                 if (node_range.empty())
                     return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
@@ -134,17 +160,30 @@ bool isFunctionTimestamp(std::string_view function_name)
 SQLQueryPiece applyFunctionTimestamp(
     const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)
 {
-    checkNumberOfArguments(function_node, arguments, 1);
-    checkArgumentType(function_node, arguments, 0, ResultType::INSTANT_VECTOR, context);
+    if (arguments.size() != 1)
+    {
+        throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
+                        "Function 'timestamp' expects 1 argument, but was called with {} arguments",
+                        arguments.size());
+    }
 
-    const auto * argument_node = function_node->getArguments().at(0);
-    if (const auto * instant_selector = tryGetInstantSelector(argument_node))
+    if (arguments[0].type != ResultType::INSTANT_VECTOR)
+    {
+        throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
+                        "Function 'timestamp' expects an argument of type {}, but expression {} has type {}",
+                        ResultType::INSTANT_VECTOR,
+                        getPromQLText(arguments[0], context), arguments[0].type);
+    }
+
+    const PrometheusQueryTree::Offset * offset_node = nullptr;
+    const auto * instant_selector = peelToInstantSelector(function_node->getArguments().at(0), offset_node);
+    if (instant_selector)
     {
         /// Direct instant vector selector (plus optional direct offset/@ modifier):
         /// Returns the raw sample timestamp from storage.
         auto res = fromSelectorSampleTimestamps(instant_selector, context);
-        if (argument_node->node_type == NodeType::Offset)
-            res = applyOffset(static_cast<const PrometheusQueryTree::Offset *>(argument_node), std::move(res), context);
+        if (offset_node)
+            res = applyOffset(offset_node, std::move(res), context);
         res.node = function_node;
         return dropMetricName(std::move(res), context);
     }

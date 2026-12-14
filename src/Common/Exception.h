@@ -45,8 +45,23 @@ public:
         capture_thread_frame_pointers = getThreadFramePointers();
     }
 
-    Exception(const PreformattedMessage & msg, int code);
-    Exception(PreformattedMessage && msg, int code);
+    Exception(const PreformattedMessage & msg, int code): Exception(msg.text, code, std::string(msg.format_string))
+    {
+        if (terminate_on_any_exception)
+            std::terminate();
+        capture_thread_frame_pointers = getThreadFramePointers();
+        message_format_string = msg.format_string;
+        message_format_string_args = msg.format_string_args;
+    }
+
+    Exception(PreformattedMessage && msg, int code): Exception(std::move(msg.text), code, std::string(msg.format_string))
+    {
+        if (terminate_on_any_exception)
+            std::terminate();
+        capture_thread_frame_pointers = getThreadFramePointers();
+        message_format_string = msg.format_string;
+        message_format_string_args = std::move(msg.format_string_args);
+    }
 
     ~Exception() override;
 
@@ -165,9 +180,8 @@ protected:
     static thread_local ThreadFramePointers thread_frame_pointers;
     static const ThreadFramePointersBase dummy_frame_pointers;
 
-    // Used to remove the sensitive information from exceptions. Both constructors run
-    // `SensitiveDataMasker::wipeSensitiveData` on `msg_` when a masker is registered, then hide credentials with
-    // `maskSecretsInText`.
+    // Used to remove the sensitive information from exceptions if `query_masking_rules` is configured.
+    // Both constructors run `SensitiveDataMasker::wipeSensitiveData` on `msg_` when a masker is registered.
     // There is intentionally no constructor that skips the masker - every code path that builds a
     // `MessageMasked` (initial `Exception` construction or `addMessage` extension) must mask consistently,
     // otherwise `query_masking_rules` cannot cover the appended portion (see issue #106441).
@@ -181,10 +195,6 @@ protected:
 
     Exception(const MessageMasked & msg_masked, int code, bool remote_);
     Exception(MessageMasked && msg_masked, int code, bool remote_);
-
-    // The implementation of the constructor with a format string and arguments, see `formatMessageAndArgs`.
-    struct FormatArgsTag {};
-    Exception(FormatArgsTag, int code, std::string_view message_format_string_, fmt::string_view fmt_str, fmt::format_args args, size_t num_args);
 
     // delegating constructor to mask sensitive information from the message
     Exception(const std::string & msg, int code, std::string format_string = "", bool remote_ = false): Exception(MessageMasked(msg, std::move(format_string)), code, remote_) {}
@@ -205,14 +215,8 @@ public:
     static Exception createRuntime(int code, String && message) { return Exception(std::move(message), code); }
 
     // Format message with fmt::format, like the logging functions.
-    // The constructor only packs the arguments, and the message is formatted by a constructor that is not a template,
-    // so that this code is not repeated for every combination of types of the arguments.
     template <typename... Args>
-    Exception(int code, FormatStringHelper<Args...> fmt, Args &&... args)
-        : Exception(FormatArgsTag{}, code, fmt.message_format_string, fmt.fmt_str.get(), fmt::make_format_args(args...), sizeof...(Args))
-    {
-        static_assert((can_be_formatted_twice<Args> && ...));
-    }
+    Exception(int code, FormatStringHelper<Args...> fmt, Args &&... args) : Exception(fmt.format(std::forward<Args>(args)...), code) {}
 
     struct CreateFromPocoTag {};
     struct CreateFromSTDTag {};
@@ -361,7 +365,7 @@ struct ExecutionStatus
 
     static ExecutionStatus fromText(const std::string & data);
 
-    [[nodiscard]] std::string serializeText() const;
+    std::string serializeText() const;
 
     void deserializeText(const std::string & data);
 

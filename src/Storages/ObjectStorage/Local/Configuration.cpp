@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -6,7 +5,6 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Storages/ObjectStorage/Utils.h>
-#include <Disks/IDisk.h>
 
 namespace DB
 {
@@ -112,8 +110,7 @@ StorageObjectStorageQuerySettings StorageLocalConfiguration::getQuerySettings(co
         .skip_empty_files = settings[Setting::engine_file_skip_empty_files],
         .list_object_keys_size = 0,
         .throw_on_zero_files_match = false,
-        .ignore_non_existent_file = false,
-        .skip_hidden_files = false};
+        .ignore_non_existent_file = false};
 }
 
 void StorageLocalConfiguration::initializeFromParsedArguments(const LocalStorageParsedArguments & parsed_arguments)
@@ -127,7 +124,7 @@ void StorageLocalConfiguration::fromAST(ASTs & args, ContextPtr context, bool wi
     LocalStorageParsedArguments parsed_arguments;
     parsed_arguments.fromAST(args, context, with_structure);
     initializeFromParsedArguments(parsed_arguments);
-    setPaths({path});
+    paths = {path};
 }
 void StorageLocalConfiguration::fromDisk(const String & disk_name_, ASTs & args, ContextPtr context, bool with_structure)
 {
@@ -138,7 +135,7 @@ void StorageLocalConfiguration::fromDisk(const String & disk_name_, ASTs & args,
     fs::path root = disk->getPath();
     fs::path suffix = parsed_arguments.path_suffix;
     initializeFromParsedArguments(parsed_arguments);
-    path = pathToGenericString(root / suffix);
+    path = String(root / suffix);
     setPathForRead(path);
     setPaths({path});
 }
@@ -148,6 +145,6 @@ void StorageLocalConfiguration::fromNamedCollection(const NamedCollection & coll
     LocalStorageParsedArguments parsed_arguments;
     parsed_arguments.fromNamedCollection(collection, context);
     initializeFromParsedArguments(parsed_arguments);
-    setPaths({path});
+    paths = {path};
 }
 }
