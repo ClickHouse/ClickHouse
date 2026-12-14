@@ -4,8 +4,6 @@
 #include <string_view>
 #include <base/types.h>
 #include <fmt/format.h>
-#include <Storages/Statistics/ConditionSelectivityEstimator.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -17,8 +15,7 @@ enum class RowEstimateSource : UInt8
     NoSource,
     /// Real column statistics (or an exact row count).
     Statistics,
-    /// Estimated from the primary index because column statistics are missing: the rows of the selected granules, an upper bound.
-    /// A step whose output can exceed the count turns it into `NoStatistics`.
+    /// Estimated from the primary index because column statistics are missing.
     PrimaryIndex,
     /// No estimate could be derived at all while column statistics are missing.
     NoStatistics,
@@ -28,8 +25,6 @@ enum class RowEstimateSource : UInt8
     Randomized,
     /// Measured row count reused from a previous run's hash table.
     HashTableCache,
-    /// Row count from data lake metadata (Iceberg manifest files).
-    DataLakeMetadata,
 };
 
 /// Imprecise specifically because column statistics are missing (excludes the synthetic test sources).
@@ -55,8 +50,6 @@ constexpr std::string_view rowEstimateSourceTag(RowEstimateSource source)
             return "cache";
         case RowEstimateSource::NoSource:
         case RowEstimateSource::Statistics:
-        /// Labelled like MergeTree: no tag when exact, `no_stats` from `displayName` when imprecise.
-        case RowEstimateSource::DataLakeMetadata:
             return "";
     }
     return "";
@@ -72,13 +65,11 @@ struct RelationEstimateInfo
     std::optional<UInt64> estimated_rows = {};
     RowEstimateSource source = RowEstimateSource::NoSource;
     bool imprecise_estimate = false;
-    bool rows_exact = false;
     /// A relation composed of sub-joins is rendered as the chain only, without its own estimate.
     bool composite = false;
-    UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
 
     /// `name[source~rows]`, e.g. `a[no_stats~1000]`, `b[100]`, `c[hint~?]`.
-    [[nodiscard]] String displayName() const
+    String displayName() const
     {
         if (composite)
             return name;
