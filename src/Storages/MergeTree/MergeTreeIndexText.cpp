@@ -649,10 +649,12 @@ struct PatternScanBudget
 /// them: front coding stores only the suffix of a token after the prefix it shares with the previous one, so long
 /// tokens with long common prefixes take few bytes in the file and many bytes once decoded. So the budget is checked
 /// before the scan with a lower estimate of the decoded bytes, and during the scan, which stops as soon as the decoded
-/// bytes exceed `max_decoded_bytes`, before matching them. The lower estimate is the larger of the compressed bytes of
-/// the blocks, which are the differences of the blocks' offsets in the dictionary file, because each dictionary block
-/// starts a new compressed block, and the length of the first token of each block, kept in the sparse index, times the
-/// dictionary block size. It is not a bound either, since tokens are ordered by their bytes and not by their lengths.
+/// bytes exceed `max_decoded_bytes`, before matching them. The lower estimate is the compressed bytes of the blocks,
+/// which are the differences of the blocks' offsets in the dictionary file, because each dictionary block starts a new
+/// compressed block. The length of the first token of each block, kept in the sparse index, is not used: tokens are
+/// ordered by their bytes and not by their lengths, so a long first token says nothing about the others, and a block
+/// may hold far fewer tokens than the dictionary block size. Rejecting the scan by it would skip cheap scans of small
+/// dictionaries that start with a long token, so it is left to the check during the scan.
 /// The budget is unlimited when the readable rows or a size are unknown.
 PatternScanBudget getPatternScanBudget(
     const DictionarySparseIndex & sparse_index,
@@ -689,7 +691,6 @@ PatternScanBudget getPatternScanBudget(
 
     size_t blocks_to_scan = 0;
     size_t compressed_bytes_to_scan = 0;
-    size_t first_token_bytes_to_scan = 0;
     const size_t dictionary_block_size = typeid_cast<const MergeTreeIndexText &>(state.index).getParams().dictionary_block_size;
     for (const auto & [range_begin, range_end] : block_ranges)
     {
@@ -699,12 +700,8 @@ PatternScanBudget getPatternScanBudget(
         UInt64 end_offset = range_end < sparse_index.size() ? sparse_index.getOffsetInFile(range_end) : dictionary_file_size;
         if (end_offset > begin_offset)
             compressed_bytes_to_scan += end_offset - begin_offset;
-
-        for (size_t block_idx = range_begin; block_idx < range_end; ++block_idx)
-            first_token_bytes_to_scan += sparse_index.getToken(block_idx).size();
     }
 
-    const size_t estimated_bytes_to_scan = std::max(compressed_bytes_to_scan, first_token_bytes_to_scan * dictionary_block_size);
     const size_t tokens_to_scan = blocks_to_scan * dictionary_block_size;
 
     const auto & index_granularity = part_info.getIndexGranularity();
@@ -721,7 +718,7 @@ PatternScanBudget getPatternScanBudget(
     if (tokens_to_scan < MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN)
         max_decoded_bytes = std::max(max_decoded_bytes, static_cast<double>(MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN));
 
-    if (max_decoded_bytes < static_cast<double>(estimated_bytes_to_scan))
+    if (max_decoded_bytes < static_cast<double>(compressed_bytes_to_scan))
         return {.skip = true};
 
     if (max_decoded_bytes >= static_cast<double>(std::numeric_limits<size_t>::max()))

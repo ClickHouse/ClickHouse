@@ -2,9 +2,8 @@
 -- The cost check of the text index pattern dictionary scan estimates the decoded bytes of the tokens, not only their
 -- compressed bytes. With the `array` tokenizer a token is a whole value, and long values with a long common prefix are
 -- front coded into a dictionary of few compressed bytes, which still takes many bytes to decode and match. The primary
--- key keeps a single granule, so the scan is skipped, and the result is the same as without it.
--- The estimate is taken from the first token of each block, so when a block starts with a short token, the scan starts,
--- but stops as soon as the decoded tokens exceed the cost of the readable rows.
+-- key keeps a single granule, so the scan starts, but stops as soon as the decoded tokens exceed the cost of the
+-- readable rows, and the result is the same as without it.
 
 SET use_query_condition_cache = 0;
 SET optimize_move_to_prewhere = 0;
