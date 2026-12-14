@@ -58,9 +58,10 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 ORDER BY event_time_microseconds DESC
 LIMIT 1;
 
--- the second scan passes the bytes that the statement may read
-SELECT '-- two projections share max_bytes_to_read';
+-- the second scan passes the bytes that the statement may read, so the third does not scan
+SELECT '-- the projections share max_bytes_to_read, and a projection after the limit reads nothing';
 CREATE HYPOTHETICAL PROJECTION p_c ON t_limits (SELECT a, b, c ORDER BY c);
+CREATE HYPOTHETICAL PROJECTION p_cb ON t_limits (SELECT a, b, c ORDER BY (c, b));
 SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
 FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
       SETTINGS max_rows_to_read = 0, max_bytes_to_read = 1000000, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
@@ -68,6 +69,7 @@ WHERE match(explain, '^With |^ +(empirical_status|empirical_reason):');
 
 DROP HYPOTHETICAL PROJECTION p_b ON t_limits;
 DROP HYPOTHETICAL PROJECTION p_c ON t_limits;
+DROP HYPOTHETICAL PROJECTION p_cb ON t_limits;
 
 SELECT '-- one candidate plans against the whole limit';
 CREATE HYPOTHETICAL INDEX idx_b ON t_limits (b) TYPE minmax GRANULARITY 1;
@@ -75,6 +77,17 @@ SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
 FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
       SETTINGS max_rows_to_read = 6000, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
 WHERE match(explain, '^With |^ +(status|marks|skip_ratio|empirical_status|sampled_marks):');
+
+SELECT '-- with read_overflow_mode = break, an index after the byte limit reads nothing';
+CREATE HYPOTHETICAL INDEX idx_c ON t_limits (c) TYPE minmax GRANULARITY 1;
+CREATE HYPOTHETICAL INDEX idx_c2 ON t_limits (c) TYPE minmax GRANULARITY 2;
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 0, max_bytes_to_read = 60000, read_overflow_mode = 'break',
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +(empirical_status|empirical_reason):');
+DROP HYPOTHETICAL INDEX idx_c ON t_limits;
+DROP HYPOTHETICAL INDEX idx_c2 ON t_limits;
 
 DROP HYPOTHETICAL INDEX idx_b ON t_limits;
 DROP TABLE t_limits;

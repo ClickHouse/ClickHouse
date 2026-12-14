@@ -21,12 +21,15 @@ empirical_reason: The estimate would read 320 rows, over its share of 200 rows: 
 -- one projection with max_bytes_to_read
 empirical_status: ok
 1
--- two projections share max_bytes_to_read
+-- the projections share max_bytes_to_read, and a projection after the limit reads nothing
 With p_b (normal projection, hypothetical):
 empirical_status: ok
 With p_c (normal projection, hypothetical):
 empirical_status: unsupported
 empirical_reason: The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)
+With p_cb (normal projection, hypothetical):
+empirical_status: unsupported
+empirical_reason: An earlier estimate of the statement went past the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
 -- one candidate plans against the whole limit
 marks: 560
 With idx_b (minmax, hypothetical):
@@ -35,3 +38,12 @@ marks: 56
 skip_ratio: 90.0%
 empirical_status: ok
 sampled_marks: 560 / 2400
+-- with read_overflow_mode = break, an index after the byte limit reads nothing
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+With idx_c (minmax, hypothetical):
+empirical_status: unsupported
+empirical_reason: The scan hit `max_rows_to_read` or `max_bytes_to_read` before finishing, so the partial result is discarded
+With idx_c2 (minmax, hypothetical):
+empirical_status: unsupported
+empirical_reason: An earlier estimate of the statement went past `max_rows_to_read` or `max_bytes_to_read`, so the index is not scanned

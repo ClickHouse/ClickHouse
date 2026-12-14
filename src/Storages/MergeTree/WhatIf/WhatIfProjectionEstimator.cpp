@@ -983,6 +983,15 @@ bool buildScenarios(
     UInt64 & total_rows_read = budget.rows_read;
     UInt64 & total_bytes_read = budget.bytes_read;
 
+    /// an earlier scan of the statement went past a read limit, so read nothing
+    if ((read_limits.max_rows && total_rows_read > read_limits.max_rows)
+        || (read_limits.max_bytes && total_bytes_read > read_limits.max_bytes))
+    {
+        result.empirical_unsupported_reason = "An earlier estimate of the statement went past the read limit of the query "
+            "(max_rows_to_read / max_bytes_to_read), so the projection is not scanned";
+        return false;
+    }
+
     for (auto & scenario : out.scenarios)
         scenario = std::make_shared<HypotheticalProjection>(projection.clone());
 

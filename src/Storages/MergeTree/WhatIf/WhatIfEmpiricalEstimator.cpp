@@ -209,6 +209,14 @@ bool tryEstimateEmpirical(
         result.empirical_unsupported_reason = budget.overShareReason(rows_planned, read_limit, "index windows");
         return false;
     }
+    /// an earlier scan of the statement went past a read limit, so read nothing
+    if (!read_limits.check(
+            total_rows_read, total_bytes_read, "rows or bytes to read", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES))
+    {
+        result.empirical_unsupported_reason = "An earlier estimate of the statement went past `max_rows_to_read` or "
+            "`max_bytes_to_read`, so the index is not scanned";
+        return false;
+    }
     /// the windows out of the sample are unknown, so the caller does not combine this candidate
     if (sampled)
         surviving_marks = nullptr;
