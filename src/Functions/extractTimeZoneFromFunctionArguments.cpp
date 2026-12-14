@@ -158,8 +158,9 @@ FunctionStability getStabilityOfDateTimeFunction(
         if (isInterval(type))
             return FunctionStability::Stable;
 
-        /// With an explicit time zone argument the date is converted with it.
-        if (isDateOrDate32(type) && !uses_time_zone_for_dates && arguments.size() != time_zone_arg_num + 1)
+        /// A calendar function of a date gives the same result in every time zone, even with an explicit time zone
+        /// argument: it is only validated then (as in `toStartOfInterval` and `dateTrunc` that round a date to a date).
+        if (isDateOrDate32(type) && !uses_time_zone_for_dates)
             return FunctionStability::Stable;
     }
 
