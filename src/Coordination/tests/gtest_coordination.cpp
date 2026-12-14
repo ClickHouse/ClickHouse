@@ -2774,6 +2774,11 @@ public:
     }
 
     static size_t responsesQueueSize(const KeeperRequestDispatcher & dispatcher) { return dispatcher.responses_queue.size(); }
+
+    static bool tryPopRequest(KeeperRequestDispatcher & dispatcher, KeeperRequestForSession & request)
+    {
+        return dispatcher.tryPopRequest(request);
+    }
 };
 
 class KeeperRequestDispatcherOldTestAccessor
@@ -2800,6 +2805,11 @@ public:
     static void setServer(KeeperDispatcher & dispatcher, std::unique_ptr<KeeperServer> server)
     {
         dispatcher.server = std::move(server);
+    }
+
+    static void setDispatcher(KeeperDispatcher & keeper_dispatcher, std::unique_ptr<KeeperRequestDispatcher> request_dispatcher)
+    {
+        keeper_dispatcher.dispatcher = std::move(request_dispatcher);
     }
 
     static KeeperServer * server(KeeperDispatcher & dispatcher) { return dispatcher.server.get(); }
@@ -3649,6 +3659,128 @@ TEST(KeeperDispatcher, FullRequestQueueWaiterGivesUpOnShutdown)
     EXPECT_LT(elapsed_ms, operation_timeout_ms / 2);
 
     dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
+}
+
+namespace
+{
+
+/// A `KeeperDispatcher` whose request queue is observable: nothing consumes it, so what a
+/// `KeeperOverDispatcher` submits stays queued until `waitForRequest` pops it.
+struct KeeperOverDispatcherHarness
+{
+    static constexpr int64_t session_id = 4242;
+
+    DispatcherFixture fixture;
+    std::shared_ptr<DB::KeeperDispatcher> keeper_dispatcher = std::make_shared<DB::KeeperDispatcher>();
+    DB::KeeperRequestDispatcher * request_dispatcher = nullptr;
+
+    KeeperOverDispatcherHarness()
+    {
+        DispatcherAccessor::setKeeperContext(*keeper_dispatcher, fixture.keeper_context);
+        fixture.dispatcher.reset();
+        DispatcherAccessor::setServer(*keeper_dispatcher, std::move(fixture.server));
+
+        auto dispatcher = std::make_unique<DB::KeeperRequestDispatcher>(
+            DispatcherAccessor::server(*keeper_dispatcher), DispatcherAccessor::router(*keeper_dispatcher));
+        request_dispatcher = dispatcher.get();
+        DispatcherAccessor::setDispatcher(*keeper_dispatcher, std::move(dispatcher));
+    }
+
+    /// Without a context, the destructor of `KeeperDispatcher` skips the raft shutdown that this
+    /// harness never started.
+    ~KeeperOverDispatcherHarness()
+    {
+        DB::KeeperRequestForSession request;
+        while (RequestDispatcherAccessor::tryPopRequest(*request_dispatcher, request)) {}
+
+        DispatcherAccessor::setKeeperContext(*keeper_dispatcher, nullptr);
+    }
+
+    std::optional<DB::KeeperRequestForSession> waitForRequest(std::chrono::milliseconds timeout)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        DB::KeeperRequestForSession request;
+        while (!RequestDispatcherAccessor::tryPopRequest(*request_dispatcher, request))
+        {
+            if (std::chrono::steady_clock::now() >= deadline)
+                return std::nullopt;
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        return request;
+    }
+
+    /// Answers the `SessionID` request of the client under construction on a helper thread.
+    std::unique_ptr<Coordination::KeeperOverDispatcher> makeClient(Poco::Timespan session_timeout, bool keep_alive)
+    {
+        std::atomic<bool> answered{false};
+        std::thread responder(
+            [&]
+            {
+                auto request = waitForRequest(std::chrono::seconds(10));
+                if (!request)
+                    return;
+
+                auto response = std::dynamic_pointer_cast<Coordination::ZooKeeperSessionIDResponse>(request->request->makeResponse());
+                response->session_id = session_id;
+                DB::KeeperResponseForSession response_for_session;
+                response_for_session.session_id = DB::keeper_internal_get_session_id;
+                response_for_session.response = response;
+                response_for_session.request = request->request;
+                answered = DispatcherAccessor::router(*keeper_dispatcher)(response_for_session);
+            });
+
+        std::unique_ptr<Coordination::KeeperOverDispatcher> client;
+        try
+        {
+            client = std::make_unique<Coordination::KeeperOverDispatcher>(keeper_dispatcher, session_timeout, keep_alive);
+        }
+        catch (...)
+        {
+            responder.join();
+            throw;
+        }
+
+        responder.join();
+        EXPECT_TRUE(answered.load());
+
+        return client;
+    }
+};
+
+}
+
+TEST(KeeperOverDispatcherKeepAlive, IdleSessionSendsHeartbeats)
+{
+    KeeperOverDispatcherHarness harness;
+    auto client = harness.makeClient(Poco::Timespan(1500 * Poco::Timespan::MILLISECONDS), /*keep_alive=*/true);
+    ASSERT_EQ(client->getSessionID(), KeeperOverDispatcherHarness::session_id);
+
+    /// Heartbeats come every third of the session timeout, so four of them span more than one timeout.
+    for (size_t i = 0; i < 4; ++i)
+    {
+        auto request = harness.waitForRequest(std::chrono::seconds(10));
+        ASSERT_TRUE(request.has_value()) << "no heartbeat " << i;
+        EXPECT_EQ(request->request->getOpNum(), Coordination::OpNum::Heartbeat);
+        EXPECT_EQ(request->session_id, KeeperOverDispatcherHarness::session_id);
+    }
+
+    client->stopHeartbeats();
+    client->stopHeartbeats();
+    client.reset();
+}
+
+TEST(KeeperOverDispatcherKeepAlive, DestructionInterruptsHeartbeatWait)
+{
+    KeeperOverDispatcherHarness harness;
+    /// The heartbeat thread waits a third of this, far longer than the test may take.
+    auto client = harness.makeClient(Poco::Timespan(3600 * Poco::Timespan::SECONDS), /*keep_alive=*/true);
+
+    Stopwatch watch;
+    client.reset();
+
+    EXPECT_LT(watch.elapsedMilliseconds(), 30'000u);
 }
 
 #endif
