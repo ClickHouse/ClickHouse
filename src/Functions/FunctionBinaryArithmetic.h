@@ -2672,8 +2672,7 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
         /// `gcd` and `lcm` throw for a zero value of either argument, so a constant argument does not make them safe.
-        constexpr std::string_view name_view = Name::name;
-        if constexpr (name_view == "gcd" || name_view == "lcm")
+        if constexpr (std::string_view(Name::name) == "gcd" || std::string_view(Name::name) == "lcm")
             return true;
 
         if (interval_function_can_throw)
