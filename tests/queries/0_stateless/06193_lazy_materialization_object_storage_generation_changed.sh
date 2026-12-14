@@ -35,7 +35,12 @@ LAZY=(--query_plan_optimize_lazy_materialization=1
 # `_etag` is requested so that the metadata of the main pass is a stat of the object. Without it the
 # size recorded in the Iceberg manifest is used instead (`tryMakeObjectMetadataFromTableRecords`),
 # which describes no generation of the object and is accepted without a probe.
-QUERY="SELECT k, s, _etag != '' FROM ${TABLE} ORDER BY k LIMIT 3"
+# `use_query_cache` is pinned in the query itself, not on the command line: the three reads below are
+# the same query, so with the cache on the first one would answer the other two from the cache and
+# they would never reach the storage pipeline and its failpoint. A SETTINGS clause wins over a value
+# that the environment put into CLICKHOUSE_CLIENT_OPT (as the cache-enabled stress runs do), while a
+# repeated command line option is rejected unless --allow_repeated_settings happens to be set.
+QUERY="SELECT k, s, _etag != '' FROM ${TABLE} ORDER BY k LIMIT 3 SETTINGS use_query_cache = 0"
 
 ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE ${TABLE} (k Int64, s String) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet')"
