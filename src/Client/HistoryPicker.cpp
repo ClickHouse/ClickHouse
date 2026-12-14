@@ -157,7 +157,7 @@ public:
 private:
     int in_fd;
     int out_fd;
-    /// Unbuffered input: bytes typed after the picker closes belong to replxx.
+    /// Unbuffered input: bytes typed after the picker closes belong to the line editor.
     ReadBufferFromFileDescriptor in;
     WriteBufferFromFileDescriptor out;
     const std::vector<std::string> & history;

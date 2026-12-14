@@ -161,7 +161,7 @@ ContextMutablePtr makeContextWithScalar(const Block & shard_num_scalar)
 Block singleColumnShardNum(UInt32 shard_num)
 {
     ColumnPtr column = DataTypeUInt32().createColumnConst(1, shard_num);
-    return Block{{column, std::make_shared<DataTypeUInt32>(), "_shard_num"}};
+    return Block{{column, DB::make_intrusive<DataTypeUInt32>(), "_shard_num"}};
 }
 
 /// The wire values of `ShardScopeKind`, so a kind can be compared without naming the enumerators
