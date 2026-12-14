@@ -56,6 +56,13 @@ void StorageSystemHypotheticalIndexes::fillData(
         if (check_access && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
             continue;
 
+        /// as in `system.tables`, a temporary table is shown by its name in the session, without a database
+        if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        {
+            database_name = entry.table_name.database;
+            table_name = entry.table_name.table;
+        }
+
         size_t col = 0;
         res_columns[col++]->insert(database_name);
         res_columns[col++]->insert(table_name);

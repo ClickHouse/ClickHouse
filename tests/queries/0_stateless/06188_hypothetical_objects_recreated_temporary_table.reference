@@ -1,0 +1,24 @@
+--- INDEX: a live definition shows the name of the temporary table
+1	tmp	idx
+BAD_ARGUMENTS: Hypothetical index 'idx' already exists on tmp
+--- INDEX: drop/recreate: the old definition does not apply to the new table
+0
+(none):
+--- INDEX: drop/recreate/remove: DROP removes the old definition, once
+BAD_ARGUMENTS: Hypothetical index 'idx' does not exist on tmp
+--- INDEX: drop/recreate/create cycles: each CREATE reclaims the definition of the dropped table
+BAD_ARGUMENTS: Hypothetical index 'idx' does not exist on tmp
+--- INDEX: an ordinary table of the same name is a different table
+BAD_ARGUMENTS: Hypothetical index 'idx' does not exist on db.tmp
+--- PROJECTION: a live definition shows the name of the temporary table
+1	tmp	p
+BAD_ARGUMENTS: Hypothetical projection 'p' already exists on tmp
+--- PROJECTION: drop/recreate: the old definition does not apply to the new table
+0
+(none):
+--- PROJECTION: drop/recreate/remove: DROP removes the old definition, once
+BAD_ARGUMENTS: Hypothetical projection 'p' does not exist on tmp
+--- PROJECTION: drop/recreate/create cycles: each CREATE reclaims the definition of the dropped table
+BAD_ARGUMENTS: Hypothetical projection 'p' does not exist on tmp
+--- PROJECTION: an ordinary table of the same name is a different table
+BAD_ARGUMENTS: Hypothetical projection 'p' does not exist on db.tmp

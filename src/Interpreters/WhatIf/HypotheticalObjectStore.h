@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/QualifiedTableName.h>
 #include <Storages/IndicesDescription.h>
 #include <Storages/ProjectionsDescription.h>
 #include <Interpreters/Context_fwd.h>
@@ -52,14 +53,21 @@ struct HypotheticalBinding
 class HypotheticalObjectStore
 {
 public:
-    bool add(const StorageID & table_id, const IndexDescription & index, const HypotheticalBinding & binding, bool if_not_exists);
-    bool remove(const StorageID & table_id, const String & index_name, bool if_exists);
+    bool add(
+        const StorageID & table_id,
+        const QualifiedTableName & table_name,
+        const IndexDescription & index,
+        const HypotheticalBinding & binding,
+        bool if_not_exists);
+    bool remove(const StorageID & table_id, const QualifiedTableName & table_name, const String & index_name, bool if_exists);
 
     void clear();
 
     struct Entry
     {
         StorageID table_id;
+        /// as the session names the table: `table_id` of a temporary table is a generated `_tmp_<uuid>`
+        QualifiedTableName table_name;
         IndexDescription index;
         HypotheticalBinding binding;
         [[nodiscard]] const String & name() const { return index.name; }
@@ -68,14 +76,20 @@ public:
     std::vector<Entry> getAll() const;
 
     bool addProjection(
-        const StorageID & table_id, const ProjectionDescription & projection, const HypotheticalBinding & binding, bool if_not_exists);
-    bool removeProjection(const StorageID & table_id, const String & projection_name, bool if_exists);
+        const StorageID & table_id,
+        const QualifiedTableName & table_name,
+        const ProjectionDescription & projection,
+        const HypotheticalBinding & binding,
+        bool if_not_exists);
+    bool removeProjection(
+        const StorageID & table_id, const QualifiedTableName & table_name, const String & projection_name, bool if_exists);
 
     void clearProjections();
 
     struct ProjectionEntry
     {
         StorageID table_id;
+        QualifiedTableName table_name;
         ProjectionDescription projection;
         HypotheticalBinding binding;
         [[nodiscard]] const String & name() const { return projection.name; }

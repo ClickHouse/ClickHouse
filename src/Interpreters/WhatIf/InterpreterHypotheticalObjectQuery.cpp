@@ -89,6 +89,7 @@ BlockIO createHypotheticalProjection(
     const MergeTreeData & merge_tree,
     const StorageMetadataPtr & metadata,
     const StorageID & table_id,
+    const QualifiedTableName & table_name,
     HypotheticalObjectStore & store,
     const ContextPtr & context)
 {
@@ -115,7 +116,8 @@ BlockIO createHypotheticalProjection(
 
     checkHypotheticalObjectIsAddable(merge_tree, metadata, expanded_projection_decl, context);
 
-    store.addProjection(table_id, projection_desc, HypotheticalBinding::of(projection_desc, *metadata, context), query.if_not_exists);
+    store.addProjection(
+        table_id, table_name, projection_desc, HypotheticalBinding::of(projection_desc, *metadata, context), query.if_not_exists);
     return {};
 }
 
@@ -125,6 +127,7 @@ BlockIO createHypotheticalIndex(
     const MergeTreeData & merge_tree,
     const StorageMetadataPtr & metadata,
     const StorageID & table_id,
+    const QualifiedTableName & table_name,
     HypotheticalObjectStore & store,
     const ContextPtr & context)
 {
@@ -206,7 +209,7 @@ BlockIO createHypotheticalIndex(
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF
     (void)MergeTreeIndexFactory::instance().get(metadata, index_desc, *merge_tree.getSettings());
 
-    store.add(table_id, index_desc, HypotheticalBinding::of(index_desc, *metadata, context), query.if_not_exists);
+    store.add(table_id, table_name, index_desc, HypotheticalBinding::of(index_desc, *metadata, context), query.if_not_exists);
     return {};
 }
 
@@ -249,15 +252,19 @@ BlockIO InterpreterHypotheticalObjectQuery::execute()
     auto table_id = context->resolveStorageID(StorageID(query.getDatabase(), query.getTable()));
     auto table = DatabaseCatalog::instance().getTable(table_id, context);
     auto & store = context->getHypotheticalObjectStore();
+    /// a temporary table is named as in the session, not by its generated `_tmp_<uuid>`
+    const auto table_name = table_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE
+        ? QualifiedTableName{"", query.getTable()}
+        : table_id.getQualifiedName();
 
     /// Dropping only forgets a session entry, so it must not load a lazily loaded table.
     if (query.kind == ASTHypotheticalObjectQuery::Drop)
     {
         auto object_name = query.object_name->as<ASTIdentifier &>().name();
         if (is_projection)
-            store.removeProjection(table_id, object_name, query.if_exists);
+            store.removeProjection(table_id, table_name, object_name, query.if_exists);
         else
-            store.remove(table_id, object_name, query.if_exists);
+            store.remove(table_id, table_name, object_name, query.if_exists);
         return {};
     }
 
@@ -283,8 +290,8 @@ BlockIO InterpreterHypotheticalObjectQuery::execute()
     auto metadata = table->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
 
     if (is_projection)
-        return createHypotheticalProjection(query, *merge_tree, metadata, table_id, store, context);
-    return createHypotheticalIndex(query, *merge_tree, metadata, table_id, store, context);
+        return createHypotheticalProjection(query, *merge_tree, metadata, table_id, table_name, store, context);
+    return createHypotheticalIndex(query, *merge_tree, metadata, table_id, table_name, store, context);
 }
 
 void registerInterpreterHypotheticalObjectQuery(InterpreterFactory & factory);
