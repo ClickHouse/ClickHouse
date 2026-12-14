@@ -33,8 +33,7 @@ set (SRCS
     src/ASCIIEncoding.cpp
     src/AsyncChannel.cpp
     src/AtomicCounter.cpp
-    src/Base64Decoder.cpp
-    src/Base64Encoder.cpp
+    src/Base64.cpp
     src/BinaryReader.cpp
     src/BinaryWriter.cpp
     src/Bugcheck.cpp
