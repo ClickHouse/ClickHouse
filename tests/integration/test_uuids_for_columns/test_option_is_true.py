@@ -477,6 +477,54 @@ def test_materialized_view_modify_query_keeps_uuid(started_cluster):
     assert column_uuid(node_1, "uuid_mv", "y") == uuid_new
 
 
+
+def test_on_cluster_create_with_local_database_of_another_engine(started_cluster):
+    """
+    `CREATE TABLE ... ON CLUSTER` submitted from a host whose same-named database cannot keep UUIDs
+    must still give the workers (which use `Atomic`) one shared identity.
+    """
+    node_1.query("DROP DATABASE IF EXISTS uuid_remote_create ON CLUSTER 'cluster'")
+    node_1.query("CREATE DATABASE uuid_remote_create ON CLUSTER 'cluster' ENGINE = Atomic")
+
+    node_3.query("DROP DATABASE IF EXISTS uuid_remote_create")
+    node_3.query("CREATE DATABASE uuid_remote_create ENGINE = Memory")
+
+    node_3.query(
+        "CREATE TABLE uuid_remote_create.t ON CLUSTER 'cluster' (x UInt8) ENGINE = MergeTree ORDER BY tuple()"
+    )
+
+    uuid_1 = column_uuid(node_1, "t", "x", database="uuid_remote_create")
+    uuid_2 = column_uuid(node_2, "t", "x", database="uuid_remote_create")
+    assert uuid_1 != "00000000-0000-0000-0000-000000000000"
+    assert uuid_1 == uuid_2
+
+
+def test_nested_explicit_uuid_in_create_and_alter(started_cluster):
+    """
+    An explicit `COLUMN_UUID` on a `Nested` declaration maps deterministically onto the flattened columns,
+    so `CREATE` and `ALTER ... ADD COLUMN` produce the same identities for the same input.
+    """
+    explicit_uuid = "11111111-1111-1111-1111-111111111111"
+
+    node_1.query("DROP TABLE IF EXISTS uuid_nested_explicit_create")
+    node_1.query(
+        f"CREATE TABLE uuid_nested_explicit_create (x UInt8, n Nested(a UInt8, b UInt8) COLUMN_UUID '{explicit_uuid}') "
+        "ENGINE = MergeTree ORDER BY tuple()"
+    )
+
+    node_1.query("DROP TABLE IF EXISTS uuid_nested_explicit_alter")
+    node_1.query("CREATE TABLE uuid_nested_explicit_alter (x UInt8) ENGINE = MergeTree ORDER BY tuple()")
+    node_1.query(
+        f"ALTER TABLE uuid_nested_explicit_alter ADD COLUMN n Nested(a UInt8, b UInt8) COLUMN_UUID '{explicit_uuid}'"
+    )
+
+    for name in ("n.a", "n.b"):
+        created = column_uuid(node_1, "uuid_nested_explicit_create", name)
+        altered = column_uuid(node_1, "uuid_nested_explicit_alter", name)
+        assert created != "00000000-0000-0000-0000-000000000000"
+        assert created == altered
+
+
 def test_create_as_table_after_disabling(started_cluster):
     """
     A table created while the feature was enabled still loads after the setting is turned off, and
