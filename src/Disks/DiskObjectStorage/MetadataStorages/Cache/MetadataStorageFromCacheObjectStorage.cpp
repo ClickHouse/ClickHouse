@@ -1,7 +1,5 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/Cache/MetadataStorageFromCacheObjectStorage.h>
 
-#include <algorithm>
-
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
@@ -247,10 +245,11 @@ bool MetadataStorageFromCacheObjectStorage::supportWritingWithAppend() const
 
 IMetadataStorage::BlobsToRemove MetadataStorageFromCacheObjectStorage::getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count)
 {
-    std::lock_guard guard(removed_objects_mutex);
-
-    /// The blob killer asks for the blobs on every round, so this is where a failed bookkeeping is retried.
-    queueBlobsOfRetainedTransactions();
+    {
+        std::lock_guard guard(removed_objects_mutex);
+        /// The blob killer asks for the blobs on every round, so this is where a failed bookkeeping is retried.
+        queueBlobsOfRetainedTransactions();
+    }
 
     BlobsToRemove blobs_to_remove;
     for (const auto & blob : objects_to_remove.takeFirst(max_count))
@@ -261,34 +260,7 @@ IMetadataStorage::BlobsToRemove MetadataStorageFromCacheObjectStorage::getBlobsT
 
 int64_t MetadataStorageFromCacheObjectStorage::recordAsRemoved(const StoredObjects & blobs)
 {
-    std::lock_guard guard(removed_objects_mutex);
     return objects_to_remove.markAsRemoved(blobs);
-}
-
-bool MetadataStorageFromCacheObjectStorage::hasPendingRemovalBlobs(const StoredObjects & blobs) const
-{
-    if (underlying->hasPendingRemovalBlobs(blobs))
-        return true;
-
-    std::lock_guard guard(removed_objects_mutex);
-    if (objects_to_remove.containsAny(blobs))
-        return true;
-
-    /// The blobs of a retained transaction are removed already, but their cache entries are not dropped yet.
-    for (const auto & transaction : transactions_with_unqueued_blobs)
-    {
-        const auto unqueued_blobs = transaction->getSubmittedForRemovalBlobs();
-        for (const auto & blob : blobs)
-            if (std::find(unqueued_blobs.begin(), unqueued_blobs.end(), blob) != unqueued_blobs.end())
-                return true;
-    }
-
-    return false;
-}
-
-bool MetadataStorageFromCacheObjectStorage::hasPendingRemovalBatches(const BatchIds & batch_ids) const
-{
-    return underlying->hasPendingRemovalBatches(batch_ids);
 }
 
 int64_t MetadataStorageFromCacheObjectStorage::getDeadBlobsQueueEstimate()
@@ -306,9 +278,12 @@ bool MetadataStorageFromCacheObjectStorage::hasDeadBlobsQueue() const
     /// The checks below only tell whether new blobs can be queued from now on. The disk may have been
     /// reloaded as read-only after some blobs were already queued, and the queue is kept only in memory,
     /// so as long as it is not empty, it has to be drained, otherwise the stale cache entries would survive.
+    if (objects_to_remove.size() > 0)
+        return true;
+
     {
         std::lock_guard guard(removed_objects_mutex);
-        if (objects_to_remove.size() > 0 || !transactions_with_unqueued_blobs.empty())
+        if (!transactions_with_unqueued_blobs.empty())
             return true;
     }
 
@@ -340,10 +315,7 @@ void MetadataStorageFromCacheObjectStorage::submitForRemoval(const StoredObjects
     if (blobs.empty())
         return;
 
-    {
-        std::lock_guard guard(removed_objects_mutex);
-        objects_to_remove.submitForRemoval(blobs);
-    }
+    objects_to_remove.submitForRemoval(blobs);
 
     /// Called after the blobs are queued, so `hasDeadBlobsQueue` already answers `true` in the woken up round.
     notifyDeadBlobsQueued();
@@ -453,8 +425,8 @@ void MetadataStorageFromCacheObjectStorageTransaction::submitRemovedBlobsAfterCo
     /// reuse the path of a removed blob, and a stale cache entry for that path would return the old bytes.
     /// So if the blobs cannot be queued now, the underlying transaction, which knows them, is retained in the
     /// metadata storage, and the blob killer queues them on its next round. Retaining uses the list node
-    /// allocated before the commit, so it cannot fail. Until the blobs are queued, `hasPendingRemovalBlobs`
-    /// reports them as pending, exactly as it does for queued blobs.
+    /// allocated before the commit, so it cannot fail. Until the blobs are queued, `hasDeadBlobsQueue` keeps
+    /// the blob killer polling.
     ///
     /// The bookkeeping only allocates a few small nodes, so the memory limits of the query and the user must not
     /// make it fail: they are lifted here.
@@ -571,11 +543,6 @@ void MetadataStorageFromCacheObjectStorageTransaction::recordBlobsReplication(co
 StoredObjects MetadataStorageFromCacheObjectStorageTransaction::getSubmittedForRemovalBlobs()
 {
     return underlying->getSubmittedForRemovalBlobs();
-}
-
-BatchIds MetadataStorageFromCacheObjectStorageTransaction::getSubmittedForRemovalBatches()
-{
-    return underlying->getSubmittedForRemovalBatches();
 }
 
 void MetadataStorageFromCacheObjectStorageTransaction::createMetadataFile(const std::string & path, const StoredObjects & objects)

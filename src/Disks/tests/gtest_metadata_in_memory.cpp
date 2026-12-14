@@ -27,6 +27,22 @@
 #include <filesystem>
 
 
+namespace
+{
+
+/// Whether any of `blobs` is in the queue of dead blobs of `metadata`. `getBlobsToRemove` does not take the
+/// blobs out of the queue: they stay there until `recordAsRemoved`.
+bool hasQueuedBlobs(DB::IMetadataStorage & metadata, const DB::StoredObjects & blobs)
+{
+    std::unordered_map<DB::Location, DB::LocationInfo> cluster_registry = {{"main", {true, true, ""}}};
+    DB::ClusterConfigurationPtr cluster = std::make_shared<DB::ClusterConfiguration>("in_memory", std::move(cluster_registry));
+
+    const auto queued = metadata.getBlobsToRemove(cluster, /*max_count=*/ 0);
+    return std::ranges::any_of(blobs, [&](const auto & blob) { return queued.contains(blob); });
+}
+
+}
+
 class MetadataInMemoryTest : public testing::Test
 {
 public:
@@ -399,9 +415,8 @@ TEST_F(MetadataInMemoryTest, TestTruncateMissingFileToZero)
     EXPECT_TRUE(metadata->getStorageObjects("existing_file").empty());
 }
 
-/// `hasPendingRemovalBlobs` must report blobs that were submitted for removal and not yet
-/// reclaimed, so `DiskObjectStorageTransaction::waitBlobRemoval` (`wait_for_blob_removal`)
-/// can actually wait for the removal queue to drain instead of returning immediately.
+/// Blobs submitted for removal must stay in the queue of dead blobs until the blob killer
+/// records them as removed.
 TEST_F(MetadataInMemoryTest, TestPendingRemovalBlobs)
 {
     auto metadata = getMetadataStorage();
@@ -414,7 +429,7 @@ TEST_F(MetadataInMemoryTest, TestPendingRemovalBlobs)
         transaction->createMetadataFile("file", {blob});
         transaction->commit(DB::NoCommitOptions{});
     }
-    EXPECT_FALSE(metadata->hasPendingRemovalBlobs({blob}));
+    EXPECT_FALSE(hasQueuedBlobs(*metadata, {blob}));
 
     {
         auto transaction = metadata->createTransaction();
@@ -423,14 +438,14 @@ TEST_F(MetadataInMemoryTest, TestPendingRemovalBlobs)
         EXPECT_EQ(transaction->getSubmittedForRemovalBlobs().size(), 1);
     }
 
-    EXPECT_TRUE(metadata->hasPendingRemovalBlobs({blob}));
-    EXPECT_TRUE(metadata->hasPendingRemovalBlobs({unrelated_blob, blob}));
-    EXPECT_FALSE(metadata->hasPendingRemovalBlobs({unrelated_blob}));
-    EXPECT_FALSE(metadata->hasPendingRemovalBlobs({}));
+    EXPECT_TRUE(hasQueuedBlobs(*metadata, {blob}));
+    EXPECT_TRUE(hasQueuedBlobs(*metadata, {unrelated_blob, blob}));
+    EXPECT_FALSE(hasQueuedBlobs(*metadata, {unrelated_blob}));
+    EXPECT_FALSE(hasQueuedBlobs(*metadata, {}));
 
-    /// Once the cleaner records the blob as removed, the wait condition clears.
+    /// Once the cleaner records the blob as removed, it leaves the queue.
     EXPECT_EQ(metadata->recordAsRemoved({blob}), 1);
-    EXPECT_FALSE(metadata->hasPendingRemovalBlobs({blob}));
+    EXPECT_FALSE(hasQueuedBlobs(*metadata, {blob}));
 }
 
 /// The cache layer queues the blobs removed by a committed transaction to drop their cache entries. If that
@@ -451,7 +466,7 @@ TEST_F(MetadataInMemoryTest, TestCacheWrapperRetriesFailedPostCommitBookkeeping)
         transaction->createMetadataFile("file", {blob});
         transaction->commit(DB::NoCommitOptions{});
     }
-    EXPECT_FALSE(wrapped->hasPendingRemovalBlobs({blob}));
+    EXPECT_FALSE(hasQueuedBlobs(*wrapped, {blob}));
 
     {
         DB::FailPointInjection::enableFailPoint("cache_metadata_storage_fail_after_commit");
@@ -466,7 +481,7 @@ TEST_F(MetadataInMemoryTest, TestCacheWrapperRetriesFailedPostCommitBookkeeping)
     EXPECT_FALSE(wrapped->existsFile("file"));
     EXPECT_TRUE(wrapped->hasDeadBlobsQueue());
     EXPECT_EQ(wrapped->getDeadBlobsQueueEstimate(), 1);
-    EXPECT_TRUE(wrapped->hasPendingRemovalBlobs({blob}));
+    EXPECT_TRUE(hasQueuedBlobs(*wrapped, {blob}));
 
     /// The next round of the blob killer gets the blob.
     const auto blobs_to_remove = wrapped->getBlobsToRemove(cluster, /*max_count=*/ 0);
@@ -506,7 +521,7 @@ TEST_F(MetadataInMemoryTest, TestKeepSharedDataStillReleasesLastOwnerBlobs)
             /// Even with `should_remove_objects == false`, the last owner's blob is released.
             EXPECT_EQ(transaction->getSubmittedForRemovalBlobs().size(), 1);
         }
-        EXPECT_TRUE(metadata->hasPendingRemovalBlobs({blob}));
+        EXPECT_TRUE(hasQueuedBlobs(*metadata, {blob}));
     }
 
     /// `removeSharedRecursive(path, keep_all_shared_data=true)` maps to `removeRecursive(path, pred)`
@@ -528,7 +543,7 @@ TEST_F(MetadataInMemoryTest, TestKeepSharedDataStillReleasesLastOwnerBlobs)
             transaction->commit(DB::NoCommitOptions{});
             EXPECT_EQ(transaction->getSubmittedForRemovalBlobs().size(), 1);
         }
-        EXPECT_TRUE(metadata->hasPendingRemovalBlobs({blob}));
+        EXPECT_TRUE(hasQueuedBlobs(*metadata, {blob}));
     }
 }
 
@@ -554,7 +569,7 @@ TEST_F(MetadataInMemoryTest, TestHardlinkedBlobReleasedOnlyOnLastUnlink)
         transaction->commit(DB::NoCommitOptions{});
         EXPECT_EQ(transaction->getSubmittedForRemovalBlobs().size(), 0);
     }
-    EXPECT_FALSE(metadata->hasPendingRemovalBlobs({blob}));
+    EXPECT_FALSE(hasQueuedBlobs(*metadata, {blob}));
 
     /// Last unlink releases the blob even with `should_remove_objects == false` (keep_shared_data).
     {
@@ -563,7 +578,7 @@ TEST_F(MetadataInMemoryTest, TestHardlinkedBlobReleasedOnlyOnLastUnlink)
         transaction->commit(DB::NoCommitOptions{});
         EXPECT_EQ(transaction->getSubmittedForRemovalBlobs().size(), 1);
     }
-    EXPECT_TRUE(metadata->hasPendingRemovalBlobs({blob}));
+    EXPECT_TRUE(hasQueuedBlobs(*metadata, {blob}));
 }
 
 /// `FREEZE` of a replicated `borrow_from_cache` table writes `frozen_metadata.txt` through
@@ -930,7 +945,7 @@ TEST_F(MetadataInMemoryTest, TestRollbackOnAllocationFailureRestoresEverything)
         {
             ++failed_commits;
             ASSERT_EQ(dumpState(*metadata, paths), before) << "slack: " << slack;
-            EXPECT_FALSE(metadata->hasPendingRemovalBlobs(
+            EXPECT_FALSE(hasQueuedBlobs(*metadata, 
                 {DB::StoredObject(DB::ObjectStorageKey::createAsAbsolute("k1").serialize(), "d/a", 100)}));
         }
         else

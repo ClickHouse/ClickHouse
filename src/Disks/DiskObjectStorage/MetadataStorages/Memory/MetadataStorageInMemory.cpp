@@ -256,17 +256,6 @@ int64_t MetadataStorageInMemory::recordAsRemoved(const StoredObjects & blobs)
     return recorded_count;
 }
 
-bool MetadataStorageInMemory::hasPendingRemovalBlobs(const StoredObjects & blobs) const
-{
-    std::lock_guard guard(removed_objects_mutex);
-
-    for (const auto & blob : blobs)
-        if (objects_to_remove.contains(blob))
-            return true;
-
-    return false;
-}
-
 int64_t MetadataStorageInMemory::getDeadBlobsQueueEstimate()
 {
     std::lock_guard guard(removed_objects_mutex);

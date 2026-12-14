@@ -6,6 +6,7 @@
 #include <base/defines.h>
 
 #include <list>
+#include <mutex>
 
 namespace DB
 {
@@ -81,8 +82,6 @@ public:
 
     BlobsToRemove getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count) override;
     int64_t recordAsRemoved(const StoredObjects & blobs) override;
-    bool hasPendingRemovalBlobs(const StoredObjects & blobs) const override;
-    bool hasPendingRemovalBatches(const BatchIds & batch_ids) const override;
     int64_t getDeadBlobsQueueEstimate() override;
     bool hasDeadBlobsQueue() const override;
     void setDeadBlobsQueuedCallback(std::function<void()> callback) override;
@@ -103,8 +102,9 @@ private:
     const MetadataStoragePtr underlying;
     const ObjectStoragePtr object_storage;
 
+    InMemoryRemovalQueue objects_to_remove;
+
     mutable std::mutex removed_objects_mutex;
-    InMemoryRemovalQueue objects_to_remove TSA_GUARDED_BY(removed_objects_mutex);
 
     /// Committed transactions whose removed blobs could not be queued in `objects_to_remove` (see
     /// `MetadataStorageFromCacheObjectStorageTransaction::submitRemovedBlobsAfterCommit`). They are kept until
@@ -160,7 +160,6 @@ public:
     ObjectStorageKey generateObjectKeyForPath(const std::string & path) override;
     void recordBlobsReplication(const StoredObject & blob, const Locations & missing_locations) override;
     StoredObjects getSubmittedForRemovalBlobs() override;
-    BatchIds getSubmittedForRemovalBatches() override;
 
     void createMetadataFile(const std::string & path, const StoredObjects & objects) override;
     void addBlobToMetadata(const std::string & path, const StoredObject & object) override;

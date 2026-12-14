@@ -38,10 +38,7 @@ SETTINGS disk = disk(
     object_storage_type = 'borrow_from_cache',
     metadata_type = 'memory',
     cache_name = '${cache_name}',
-    name = '${disk_name}',
-    -- The test config sets \`disk_transaction_wait_for_blob_removal\` to false, and then the blobs (and their
-    -- cache segments) are removed asynchronously after the transaction. Wait for the removal to check the count.
-    wait_for_blob_removal = 1
+    name = '${disk_name}'
 );
 
 -- The borrowed \`MergeTree\` table keeps a few files of its own on the disk, and the \`cache_creator\` table
@@ -49,27 +46,42 @@ SETTINGS disk = disk(
 -- the total count with the baseline: background activity of these tables can remove a segment of the baseline.
 CREATE TABLE baseline ENGINE = Memory AS SELECT key, file_segment_range_begin FROM system.filesystem_cache WHERE cache_name = '${cache_name}';
 
-SELECT 'StripeLog';
-CREATE TEMPORARY TABLE t (k UInt64) ENGINE = StripeLog SETTINGS disk = '${disk_name}';
-INSERT INTO t VALUES (1), (2);
-SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
-DROP TABLE t;
-SELECT count() FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
+"
 
-SELECT 'Set';
-CREATE TEMPORARY TABLE t (k UInt64) ENGINE = Set SETTINGS disk = '${disk_name}';
-INSERT INTO t VALUES (1), (2);
-SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
-DROP TABLE t;
-SELECT count() FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
+# The blobs (and their cache segments) are removed by the blob killer in the background after the transaction.
+# Wait until the segments of the dropped table are gone.
+function count_new_segments()
+{
+    $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline)"
+}
 
-SELECT 'Join';
-CREATE TEMPORARY TABLE t (k UInt64, v String) ENGINE = Join(ANY, LEFT, k) SETTINGS disk = '${disk_name}';
-INSERT INTO t VALUES (1, 'a'), (2, 'b');
-SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
-DROP TABLE t;
-SELECT count() FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
+function wait_for_no_new_segments()
+{
+    local count
+    for _ in {1..600}
+    do
+        count=$(count_new_segments)
+        [ "$count" = 0 ] && break
+        sleep 0.1
+    done
+    echo "$count"
+}
 
+# A temporary table exists only in the session that created it, so each one is created, filled and dropped
+# by a single client invocation.
+for engine in 'StripeLog' 'Set' 'Join(ANY, LEFT, k)'
+do
+    echo "${engine%%(*}"
+    $CLICKHOUSE_CLIENT -q "
+    CREATE TEMPORARY TABLE t (k UInt64, v String) ENGINE = ${engine} SETTINGS disk = '${disk_name}';
+    INSERT INTO t VALUES (1, 'a'), (2, 'b');
+    SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
+    DROP TABLE t;
+    "
+    wait_for_no_new_segments
+done
+
+$CLICKHOUSE_CLIENT -q "
 DROP TABLE baseline;
 DROP TABLE borrowed;
 DROP TABLE cache_creator;
