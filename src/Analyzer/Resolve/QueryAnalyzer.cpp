@@ -52,6 +52,7 @@
 #include <Common/iota.h>
 
 #include <Core/Settings.h>
+#include <Core/Streaming/PaneGrid.h>
 #include <Core/Streaming/StreamColumns.h>
 
 #include <Parsers/ASTSelectQuery.h>
@@ -114,6 +115,7 @@ namespace Setting
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
     extern const SettingsBool analyzer_compatibility_allow_cte_redefinition;
     extern const SettingsBool enable_streaming_queries;
+    extern const SettingsBool group_by_unwrap_nested_tuples;
     extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsBool analyzer_compatibility_multiple_joins_qualify_column_names;
     extern const SettingsBool analyzer_inline_views;
@@ -1100,7 +1102,7 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
     return false;
 }
 
-[[maybe_unused]] static void validateWatermarkSettings(
+static void validateWatermarkSettings(
     const WatermarkSettings & watermark,
     const StorageSnapshotPtr & storage_snapshot,
     IdentifierResolveScope & scope)
@@ -1144,6 +1146,20 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
         || hasFunctionNode(expression_node, "arrayJoin"))
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
             "WATERMARK expression is computed for each row, so it cannot contain aggregate functions, window functions or arrayJoin");
+}
+
+static void validateWindowSettings(
+    const StreamSettings & stream_settings,
+    const StorageSnapshotPtr & storage_snapshot)
+{
+    if (!stream_settings.watermark)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are supported only for a stream with WATERMARK");
+
+    if (!stream_settings.subscribe_for_updates)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are not supported for a BOUNDED stream");
+
+    const auto time_attribute = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, stream_settings.watermark->time_attribute_column);
+    PaneGrid::create(*stream_settings.window, *time_attribute.type);
 }
 
 void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope)
@@ -1196,6 +1212,11 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
                         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
 
                     validateWatermarkSettings(*stream_settings->watermark, storage_snapshot, scope);
+                }
+
+                if (stream_settings->window)
+                {
+                    validateWindowSettings(*stream_settings, storage_snapshot);
                 }
             }
         }
@@ -2272,30 +2293,6 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
     if (nearest_query_scope)
         table_expression_data = &nearest_query_scope->getTableExpressionDataOrThrow(table_expression_node);
 
-    /** Whether the column will be removed by `EXCEPT` or substituted by `REPLACE` in `resolveMatcher`
-      * (an `APPLY` before them uses the column). Such a column does not need to be resolved,
-      * so the expression of an ALIAS column is not analyzed for `SELECT * EXCEPT (alias_column)`.
-      */
-    auto is_column_discarded_by_transformers = [&](const std::string & column_name)
-    {
-        for (const auto & transformer : matcher_node_typed.getColumnTransformers().getNodes())
-        {
-            if (transformer->as<ApplyColumnTransformerNode>())
-                return false;
-            if (auto * except_transformer = transformer->as<ExceptColumnTransformerNode>())
-            {
-                if (except_transformer->isColumnMatching(column_name))
-                    return true;
-            }
-            else if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
-            {
-                if (replace_transformer->findReplacementExpression(column_name))
-                    return true;
-            }
-        }
-        return false;
-    };
-
     QueryTreeNodes matched_column_nodes;
 
     for (const auto & column : matched_columns)
@@ -2304,7 +2301,10 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
         if (!matcher_node_typed.isMatchingColumn(column_name))
             continue;
 
-        if (table_expression_data && !is_column_discarded_by_transformers(column_name))
+        /** A column that `EXCEPT` removes or `REPLACE` substitutes in `resolveMatcher` does not need to be resolved,
+          * so the expression of an ALIAS column is not analyzed for `SELECT * EXCEPT (alias_column)`.
+          */
+        if (table_expression_data && !matcher_node_typed.isColumnDiscardedByTransformers(column_name))
         {
             if (auto column_node = table_expression_data->tryGetColumnNode(column_name))
             {
@@ -5234,25 +5234,45 @@ void QueryAnalyzer::validateSortingKeyType(const DataTypePtr & sorting_key_type,
 namespace
 {
 
-void expandTuplesInList(QueryTreeNodes & key_list)
+void expandTupleKey(const QueryTreeNodePtr & key, bool unwrap_nested, QueryTreeNodes & expanded_keys)
+{
+    const auto * function = key->as<FunctionNode>();
+    /// a `tuple` that the query does not write is folded into a constant when its arguments are constants
+    if (const auto * constant = key->as<ConstantNode>(); constant && constant->hasSourceExpression() && !constant->getSourceExpression()->hasOriginalAST())
+        function = constant->getSourceExpression()->as<FunctionNode>();
+
+    if (function == nullptr || function->getFunctionName() != "tuple")
+    {
+        expanded_keys.push_back(key);
+        return;
+    }
+
+    /// The element of a one-element tuple stays one key, so wrapping a key in `tuple(...)` keeps it whole.
+    const auto & arguments = function->getArguments().getNodes();
+    if (!unwrap_nested || arguments.size() == 1)
+    {
+        expanded_keys.insert(expanded_keys.end(), arguments.begin(), arguments.end());
+        return;
+    }
+
+    for (const auto & argument : arguments)
+        expandTupleKey(argument, unwrap_nested, expanded_keys);
+}
+
+void expandTuplesInList(QueryTreeNodes & key_list, bool unwrap_nested)
 {
     QueryTreeNodes expanded_keys;
     expanded_keys.reserve(key_list.size());
-    for (auto const & key : key_list)
-    {
-        const auto * function = key->as<FunctionNode>();
-        /// a `tuple` that the query does not write is folded into a constant when its arguments are constants
-        if (const auto * constant = key->as<ConstantNode>(); constant && constant->hasSourceExpression() && !constant->getSourceExpression()->hasOriginalAST())
-            function = constant->getSourceExpression()->as<FunctionNode>();
-
-        if (function != nullptr && function->getFunctionName() == "tuple")
-        {
-            std::copy(function->getArguments().begin(), function->getArguments().end(), std::back_inserter(expanded_keys));
-        }
-        else
-            expanded_keys.push_back(key);
-    }
+    for (const auto & key : key_list)
+        expandTupleKey(key, unwrap_nested, expanded_keys);
     key_list = std::move(expanded_keys);
+}
+
+/// With `ROLLUP`, `CUBE` and `GROUPING SETS` a nested tuple stays one key, because there the keys define the subtotals.
+bool unwrapNestedTupleKeys(const QueryNode & query_node, const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::group_by_unwrap_nested_tuples] && !query_node.isGroupByWithRollup()
+        && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets();
 }
 
 bool nodeSupportsConvertToNullable(const QueryTreeNodePtr & node)
@@ -5790,6 +5810,7 @@ void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryT
 void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types)
 {
     QueryTreeNodes nullable_group_by_keys;
+    const bool unwrap_nested = unwrapNestedTupleKeys(query_node_typed, scope.context);
 
     if (query_node_typed.isGroupByWithGroupingSets())
     {
@@ -5802,7 +5823,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
             // Remove redundant calls to `tuple` function. It simplifies checking if expression is an aggregation key.
             // It's required to support queries like: SELECT number FROM numbers(3) GROUP BY (number, number % 2)
             auto & group_by_list = grouping_sets_keys_list_node->as<ListNode &>().getNodes();
-            expandTuplesInList(group_by_list);
+            expandTuplesInList(group_by_list, unwrap_nested);
         }
 
         for (const auto & grouping_set : query_node_typed.getGroupBy().getNodes())
@@ -5827,7 +5848,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
         // Remove redundant calls to `tuple` function. It simplifies checking if expression is an aggregation key.
         // It's required to support queries like: SELECT number FROM numbers(3) GROUP BY (number, number % 2)
         auto & group_by_list = query_node_typed.getGroupBy().getNodes();
-        expandTuplesInList(group_by_list);
+        expandTuplesInList(group_by_list, unwrap_nested);
 
         for (const auto & group_by_elem : query_node_typed.getGroupBy().getNodes())
         {
@@ -8971,7 +8992,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// `GROUP BY` rejects, would be silently accepted. See https://github.com/ClickHouse/ClickHouse/issues/83433.
     if (was_group_by_all)
     {
-        expandTuplesInList(query_node_typed.getGroupBy().getNodes());
+        expandTuplesInList(query_node_typed.getGroupBy().getNodes(), unwrapNestedTupleKeys(query_node_typed, scope.context));
 
         /// Only the acceptance check is optional; the tuple expansion above is not.
         if (scope.context->getSettingsRef()[Setting::validate_group_by_all_key_types])
