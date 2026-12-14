@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/HashTable/Hash.h>
-#include <Common/Exception.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
@@ -88,8 +87,6 @@ struct BloomFilterHash
             return build_hash_column(getNumberTypeHash<UInt128, UInt256>(field));
         if (which.isUInt256())
             return build_hash_column(getNumberTypeHash<UInt256, UInt256>(field));
-        if (which.isUInt512())
-            return build_hash_column(getNumberTypeHash<UInt512, UInt512>(field));
         if (which.isInt8())
             return build_hash_column(getNumberTypeHash<Int64, Int8>(field));
         if (which.isInt16())
@@ -102,8 +99,6 @@ struct BloomFilterHash
             return build_hash_column(getNumberTypeHash<Int128, Int128>(field));
         if (which.isInt256())
             return build_hash_column(getNumberTypeHash<Int256, Int256>(field));
-        if (which.isInt512())
-            return build_hash_column(getNumberTypeHash<Int512, Int512>(field));
         if (which.isEnum8())
             return build_hash_column(getNumberTypeHash<Int64, Int8>(field));
         if (which.isEnum16())
@@ -149,12 +144,12 @@ struct BloomFilterHash
         if (checkAndGetColumn<ColumnNullable>(&array_col.getData()))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected type {} of bloom filter index.", data_type->getName());
 
-        /// Offsets are a prefix sum, so row r's elements are [offsets[static_cast<ssize_t>(r) - 1], offsets[r]).
+        /// Offsets are a prefix sum, so row r's elements are [offsets[r-1], offsets[r]).
         /// offsets[-1] reads as 0 (PaddedPODArray left padding), giving the correct start
         /// for pos == 0.
         const auto & offsets = array_col.getOffsets();
-        limit = offsets[static_cast<ssize_t>(pos + limit) - 1] - offsets[static_cast<ssize_t>(pos) - 1];
-        pos = offsets[static_cast<ssize_t>(pos) - 1];
+        limit = offsets[pos + limit - 1] - offsets[pos - 1];
+        pos = offsets[pos - 1];
 
         if (limit != 0)
             return nullptr;
@@ -250,14 +245,12 @@ struct BloomFilterHash
         else if (which.isUInt64()) getNumberTypeHash<UInt64, is_first>(column, vec, pos);
         else if (which.isUInt128()) getNumberTypeHash<UInt128, is_first>(column, vec, pos);
         else if (which.isUInt256()) getNumberTypeHash<UInt256, is_first>(column, vec, pos);
-        else if (which.isUInt512()) getNumberTypeHash<UInt512, is_first>(column, vec, pos);
         else if (which.isInt8()) getNumberTypeHash<Int8, is_first>(column, vec, pos);
         else if (which.isInt16()) getNumberTypeHash<Int16, is_first>(column, vec, pos);
         else if (which.isInt32()) getNumberTypeHash<Int32, is_first>(column, vec, pos);
         else if (which.isInt64()) getNumberTypeHash<Int64, is_first>(column, vec, pos);
         else if (which.isInt128()) getNumberTypeHash<Int128, is_first>(column, vec, pos);
         else if (which.isInt256()) getNumberTypeHash<Int256, is_first>(column, vec, pos);
-        else if (which.isInt512()) getNumberTypeHash<Int512, is_first>(column, vec, pos);
         else if (which.isEnum8()) getNumberTypeHash<Int8, is_first>(column, vec, pos);
         else if (which.isEnum16()) getNumberTypeHash<Int16, is_first>(column, vec, pos);
         else if (which.isDate()) getNumberTypeHash<UInt16, is_first>(column, vec, pos);
@@ -343,7 +336,7 @@ struct BloomFilterHash
 
             for (size_t index = 0, size = vec.size(); index < size; ++index)
             {
-                ColumnString::Offset current_offset = offsets[static_cast<ssize_t>(index + pos) - 1];
+                ColumnString::Offset current_offset = offsets[index + pos - 1];
                 size_t length = offsets[index + pos] - current_offset;
                 UInt64 city_hash = CityHash_v1_0_2::CityHash64(
                     reinterpret_cast<const char *>(&data[current_offset]), length);

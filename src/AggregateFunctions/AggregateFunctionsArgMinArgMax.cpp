@@ -2,17 +2,13 @@
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/SingleValueData.h>
-#include <AggregateFunctions/SingleValueDataTuple.h>
 #include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
-
-#include <variant>
 
 
 namespace DB
@@ -38,20 +34,14 @@ private:
 
 public:
     ResultType & result() { return result_data; }
-    [[nodiscard]] const ResultType & result() const { return result_data; }
+    const ResultType & result() const { return result_data; }
     ValueType & value() { return value_data; }
-    [[nodiscard]] const ValueType & value() const { return value_data; }
-
-    /// A numeric result has no layout that the states share. An empty type keeps the hundreds of numeric
-    /// instantiations as they were: it takes no space in the function, and `allocatesMemoryInArena` stays a
-    /// constant for them.
-    using ResultLayout = std::monostate;
-    static ResultLayout createResultLayout(const DataTypePtr &) { return {}; }
+    const ValueType & value() const { return value_data; }
 
     AggregateFunctionArgMinMaxData() = default;
-    AggregateFunctionArgMinMaxData(const DataTypePtr &, const ResultLayout &) {}
+    explicit AggregateFunctionArgMinMaxData(const DataTypePtr &) {}
 
-    static bool allocatesMemoryInArena(TypeIndex, const ResultLayout &)
+    static bool allocatesMemoryInArena(TypeIndex)
     {
         return ResultType::allocatesMemoryInArena() || ValueType::allocatesMemoryInArena();
     }
@@ -69,35 +59,24 @@ private:
 
 public:
     SingleValueDataBase & result() { return result_data.get(); }
-    [[nodiscard]] const SingleValueDataBase & result() const { return result_data.get(); }
+    const SingleValueDataBase & result() const { return result_data.get(); }
     ValueType & value() { return value_data; }
-    [[nodiscard]] const ValueType & value() const { return value_data; }
-
-    /// The layout of a `Tuple` result, which `SingleValueDataTuple` keeps, and null for a result type without
-    /// one (see `SingleValueTupleLayout::create`).
-    using ResultLayout = std::unique_ptr<const SingleValueTupleLayout>;
-    static ResultLayout createResultLayout(const DataTypePtr & result_type) { return SingleValueTupleLayout::create(result_type); }
+    const ValueType & value() const { return value_data; }
 
     [[noreturn]] AggregateFunctionArgMinMaxDataGeneric() // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionArgMinMaxData initialized empty");
     }
 
-    /// The caller guarantees that `result_layout` outlives the state.
-    AggregateFunctionArgMinMaxDataGeneric(const DataTypePtr & result_type, const ResultLayout & result_layout) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    explicit AggregateFunctionArgMinMaxDataGeneric(const DataTypePtr & result_type) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         : value_data()
     {
-        if (result_layout)
-            new (&result_data.memory) SingleValueDataTuple(*result_layout);
-        else
-            generateSingleValueFromType(result_type, result_data);
+        generateSingleValueFromType(result_type, result_data);
     }
 
-    static bool allocatesMemoryInArena(TypeIndex result_type_index, const ResultLayout & result_layout)
+    static bool allocatesMemoryInArena(TypeIndex result_type_index)
     {
-        const bool result_allocates
-            = result_layout ? SingleValueDataTuple::allocatesMemoryInArena() : singleValueTypeAllocatesMemoryInArena(result_type_index);
-        return result_allocates || ValueType::allocatesMemoryInArena();
+        return singleValueTypeAllocatesMemoryInArena(result_type_index) || ValueType::allocatesMemoryInArena();
     }
 
     ~AggregateFunctionArgMinMaxDataGeneric() { result().~SingleValueDataBase(); }
@@ -130,7 +109,8 @@ NO_INLINE void validateArgMinMaxValueType(const DataTypePtr & type_val, const St
                 function_name,
                 getNumericVariantSupertypeHint(type.getPtr()));
     };
-    forEachInTypeTree(*type_val, check_not_dynamic_or_variant);
+    check_not_dynamic_or_variant(*type_val);
+    type_val->forEachChild(check_not_dynamic_or_variant);
 }
 
 [[noreturn]] NO_INLINE void throwArgMinMaxInvalidDeserializedState(const String & function_name, bool has_value, bool has_result)
@@ -157,10 +137,6 @@ private:
     const TypeIndex result_type_index;
     const bool return_both;
 
-    /// The layout of the result, which all states share (see `Data::ResultLayout`). It is empty for the
-    /// numeric data.
-    [[no_unique_address]] const typename Data::ResultLayout result_layout;
-
     using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionArgMinMax<Data, isMin>>;
 
 public:
@@ -173,7 +149,6 @@ public:
         , serialization_val(this->argument_types[1]->getDefaultSerialization())
         , result_type_index(WhichDataType(this->argument_types[0]).idx)
         , return_both(return_both_)
-        , result_layout(Data::createResultLayout(this->argument_types[0]))
     {
         validateArgMinMaxValueType(type_val, getName());
     }
@@ -190,7 +165,7 @@ public:
 
     /// Parameters are non-semantic here and never reach the serialized state, so parameterized and
     /// parameterless states share one representation and stay Merge-/CAST-compatible.
-    [[nodiscard]] DataTypePtr getNormalizedStateType() const override
+    DataTypePtr getNormalizedStateType() const override
     {
         DataTypes normalized_argument_types;
         normalized_argument_types.reserve(this->argument_types.size());
@@ -201,10 +176,10 @@ public:
 
     void create(AggregateDataPtr __restrict place) const override /// NOLINT
     {
-        new (place) Data(data_type_res, result_layout);
+        new (place) Data(data_type_res);
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         if (return_both)
         {
@@ -220,16 +195,6 @@ public:
             else
                 return "argMax";
         }
-    }
-
-    /// The row with the extreme value, the second argument, of the rows that a state receives, and the first
-    /// of several rows with that value, because the value replaces the kept one only when it is strictly
-    /// better. The values need a total order, as for `min` and `max`.
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        if (!singleValueTypeIsTotallyOrdered(type_val))
-            return {};
-        return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 1, .largest = !isMin};
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -338,9 +303,9 @@ public:
             throwArgMinMaxInvalidDeserializedState(getName(), this->data(place).value().has(), this->data(place).result().has());
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override
+    bool allocatesMemoryInArena() const override
     {
-        return Data::allocatesMemoryInArena(result_type_index, result_layout);
+        return Data::allocatesMemoryInArena(result_type_index);
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -477,7 +442,6 @@ AggregateFunctionPtr createAggregateFunctionArgMinMax(
         if (which.idx == TypeIndex::TYPE) \
             return AggregateFunctionPtr(new AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxDataGeneric<SingleValueDataFixed<TYPE>>, isMin>(argument_types, parameters, return_both)); /// NOLINT
         FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
-        FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
         if (which.idx == TypeIndex::Date)
@@ -508,11 +472,11 @@ AggregateFunctionPtr createAggregateFunctionArgMinMax(
 void registerAggregateFunctionsArgMinArgMax(AggregateFunctionFactory & factory);
 void registerAggregateFunctionsArgMinArgMax(AggregateFunctionFactory & factory)
 {
-    AggregateFunctionProperties properties = {.returns_default_when_only_null = false, .is_order_dependent = true, .variant_arguments_conversion = VariantArgumentsConversion::AllExceptFirst};
+    AggregateFunctionProperties properties = {.returns_default_when_only_null = false, .is_order_dependent = true};
 
     FunctionDocumentation::Description description_argMin = R"(
 Calculates the `arg` value for a minimum `val` value. If there are multiple rows with equal `val` being the maximum, which of the associated `arg` is returned is not deterministic.
-Both parts the `arg` and the `min` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `min` behave as [aggregate functions](/reference/functions/aggregate-functions), they both [skip `Null`](/reference/functions/aggregate-functions#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
 **See also**
 
@@ -592,7 +556,7 @@ SELECT argMin(a, (b, a)), min(tuple(b, a)) FROM test;
 
     FunctionDocumentation::Description description_argMax = R"(
 Calculates the `arg` value for a maximum `val` value. If there are multiple rows with equal `val` being the maximum, which of the associated `arg` is returned is not deterministic.
-Both parts the `arg` and the `max` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `max` behave as [aggregate functions](/reference/functions/aggregate-functions), they both [skip `Null`](/reference/functions/aggregate-functions#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
 **See also**
 
@@ -676,7 +640,7 @@ SELECT argMax(a, (b,a)) FROM test;
     FunctionDocumentation::Description description_argAndMin = R"(
 Calculates the `arg` and `val` value for a minimum `val` value.
 If there are multiple rows with equal `val` being the minimum, which of the associated `arg` and `val` is returned is not deterministic.
-Both parts the `arg` and the `min` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `min` behave as [aggregate functions](/reference/functions/aggregate-functions), they both [skip `Null`](/reference/functions/aggregate-functions#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
 <Note>
 The only difference with `argMin` is that `argAndMin` returns both argument and value.
@@ -762,7 +726,7 @@ SELECT argAndMin(a, (b, a)), min(tuple(b, a)) FROM test;
     FunctionDocumentation::Description description_argAndMax = R"(
 Calculates the `arg` and `val` value for a maximum `val` value.
 If there are multiple rows with equal `val` being the maximum, which of the associated `arg` and `val` is returned is not deterministic.
-Both parts the `arg` and the `max` behave as [aggregate functions](/reference/functions/aggregate-functions/index), they both [skip `Null`](/reference/functions/aggregate-functions/index#null-processing) during processing and return not `Null` values if not `Null` values are available.
+Both parts the `arg` and the `max` behave as [aggregate functions](/reference/functions/aggregate-functions), they both [skip `Null`](/reference/functions/aggregate-functions#null-processing) during processing and return not `Null` values if not `Null` values are available.
 
 <Note>
 The only difference with `argMax` is that `argAndMax` returns both argument and value.

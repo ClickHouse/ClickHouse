@@ -6,17 +6,6 @@
 namespace DB
 {
 template <typename FieldType, typename TData, bool consecutive_keys_optimization, bool nullable>
-std::string_view AggregationMethodOneNumber<FieldType, TData, consecutive_keys_optimization, nullable>::getKeyFieldData(
-    const AggregationMethodOneNumber::Key & key)
-{
-    static_assert(sizeof(FieldType) <= sizeof(Key));
-    const auto * key_holder = reinterpret_cast<const char *>(&key);
-    if constexpr (sizeof(FieldType) < sizeof(Key) && std::endian::native == std::endian::big)
-        key_holder += sizeof(Key) - sizeof(FieldType);
-    return {key_holder, sizeof(FieldType)};
-}
-
-template <typename FieldType, typename TData, bool consecutive_keys_optimization, bool nullable>
 void AggregationMethodOneNumber<FieldType, TData, consecutive_keys_optimization, nullable>::insertKeyIntoColumns(
     const AggregationMethodOneNumber::Key & key,
     std::vector<IColumn *> & key_columns,
@@ -35,8 +24,12 @@ void AggregationMethodOneNumber<FieldType, TData, consecutive_keys_optimization,
     {
         column = static_cast<ColumnFixedSizeHelper *>(key_columns[0]);
     }
-    const char * field_data = getKeyFieldData(key).data();
-    column->insertRawData<sizeof(FieldType)>(field_data);
+    static_assert(sizeof(FieldType) <= sizeof(Key));
+    const auto * key_holder = reinterpret_cast<const char *>(&key);
+    if constexpr (sizeof(FieldType) < sizeof(Key) && std::endian::native == std::endian::big)
+        column->insertRawData<sizeof(FieldType)>(key_holder + (sizeof(Key) - sizeof(FieldType)));
+    else
+        column->insertRawData<sizeof(FieldType)>(key_holder);
 }
 
 template struct AggregationMethodOneNumber<UInt8, AggregatedDataWithUInt8Key, false>;
@@ -125,14 +118,9 @@ void AggregationMethodSingleLowCardinalityColumn<SingleColumnMethod>::insertKeyI
     auto * col = assert_cast<ColumnLowCardinality *>(key_columns_low_cardinality[0]);
 
     if constexpr (std::is_same_v<Key, std::string_view>)
-    {
         col->insertData(key.data(), key.size());
-    }
     else
-    {
-        const auto data = SingleColumnMethod::getKeyFieldData(key);
-        col->insertData(data.data(), data.size());
-    }
+        col->insertData(reinterpret_cast<const char *>(&key), sizeof(key));
 }
 template struct AggregationMethodSingleLowCardinalityColumn<AggregationMethodOneNumber<UInt8, AggregatedDataWithNullableUInt8Key, false>>;
 template struct AggregationMethodSingleLowCardinalityColumn<AggregationMethodOneNumber<UInt16, AggregatedDataWithNullableUInt16Key, false>>;
@@ -193,45 +181,6 @@ template struct AggregationMethodKeysFixed<AggregatedDataWithKeys128, false, tru
 template struct AggregationMethodKeysFixed<AggregatedDataWithKeys256, false, true>;
 template struct AggregationMethodKeysFixed<AggregatedDataWithKeys128TwoLevel, false, true>;
 template struct AggregationMethodKeysFixed<AggregatedDataWithKeys256TwoLevel, false, true>;
-
-
-template <typename TData>
-void AggregationMethodKeysAndPackedString<TData>::insertKeyIntoColumns(
-    const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings *)
-{
-    /// The caller has already shuffled the columns into the order of the key's bytes (see
-    /// `shuffleKeyColumns`), so the fixed-width values map onto the columns sequentially; the `String` column
-    /// has no value size.
-    const char * fixed_values = reinterpret_cast<const char *>(&key.keys);
-    for (size_t i = 0; i < key_columns.size(); ++i)
-    {
-        if (key_sizes[i] == 0)
-        {
-            /// The column of a `LowCardinality(String)` key is a `ColumnLowCardinality`, which inserts the
-            /// string into its dictionary.
-            const auto str = static_cast<std::string_view>(key.str);
-            key_columns[i]->insertData(str.data(), str.size());
-        }
-        else
-        {
-            key_columns[i]->insertData(fixed_values, key_sizes[i]);
-            fixed_values += key_sizes[i];
-        }
-    }
-}
-
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys32AndPackedString>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys64AndPackedString>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys128AndPackedString>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys32AndPackedStringTwoLevel>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys64AndPackedStringTwoLevel>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys128AndPackedStringTwoLevel>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys32AndPackedStringVoid>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys64AndPackedStringVoid>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys128AndPackedStringVoid>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys32AndPackedStringVoidTwoLevel>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys64AndPackedStringVoidTwoLevel>;
-template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys128AndPackedStringVoidTwoLevel>;
 
 
 template <typename TData, bool nullable, bool prealloc>

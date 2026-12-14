@@ -12,14 +12,9 @@ MutableColumnPtr DataTypeNothing::createColumn() const
     return ColumnNothing::create(0);
 }
 
-void DataTypeNothing::insertDefaultInto(IColumn & column) const
-{
-    column.insertDefault();
-}
-
 bool DataTypeNothing::equals(const IDataType & rhs) const
 {
-    return typeidEquals(typeid(rhs), typeid(*this));
+    return typeid(rhs) == typeid(*this);
 }
 
 SerializationPtr DataTypeNothing::doGetSerialization(const SerializationInfoSettings &) const
