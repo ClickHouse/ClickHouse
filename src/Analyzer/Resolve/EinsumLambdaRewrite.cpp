@@ -1367,11 +1367,13 @@ private:
     }
 
     /// The indices of the elements in the expression, also through the references to aliases visible in `scope`.
-    /// `visited_aliases` protects from the cycles of aliases.
+    /// `visited_aliases` protects from the cycles of aliases. The expressions of the called lambda functions are
+    /// followed at every call, so the visited nodes are charged to `budget`, see `ExpansionBudget`.
     void collectIndices(
         const IQueryTreeNode & node, const AliasScope & scope, std::vector<bool> & used, std::set<const IQueryTreeNode *> & visited_aliases) const
     {
         checkStackSize();
+        budget.visitNode();
 
         if (auto element = getValueNumber(node))
         {
