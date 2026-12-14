@@ -219,9 +219,9 @@ Each resource has two roles. A token requested without `role` gets the read-only
 | Product | Role | Access |
 |---|---|---|
 | ClickHouse | `readonly` (default) | Read-only |
-| ClickHouse | `readwrite` | Reads and writes |
+| ClickHouse | `readwrite` | Reads, writes, and managing users and roles |
 | Postgres | `chpg_jwt_readonly` (default) | Read-only |
-| Postgres | `chpg_jwt_admin` | Admin |
+| Postgres | `chpg_jwt_admin` | Reads, writes, and creating tables and databases |
 
 ### ClickHouse {#token-clickhouse}
 
