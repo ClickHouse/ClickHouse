@@ -372,6 +372,18 @@ static void checkRawRowIdsOrder(std::span<const UInt32> row_ids)
     }
 }
 
+/// Raw and embedded postings store `(weight - 1)` per row id, so a stored `UInt32` maximum would wrap to the impossible weight 0.
+static void restoreRawWeights(std::span<UInt32> weights)
+{
+    for (auto & weight : weights)
+    {
+        if (weight == std::numeric_limits<UInt32>::max())
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted data in text index: raw posting list stores weight {} which does not fit into UInt32", UInt64{weight} + 1);
+        weight += 1;
+    }
+}
+
 /// Small posting lists are stored as raw VarUInt-encoded row ids, followed by
 /// one VarUInt-encoded `(weight - 1)` per row id if the posting list stores weights.
 /// Appends the row ids to `row_ids` and, if `weights` is not null, the exact weight of every row to it.
@@ -411,10 +423,9 @@ static void deserializeRawPostings(
     weights->resize(old_weights_size + cardinality);
 
     for (size_t i = old_weights_size; i < weights->size(); ++i)
-    {
         readVarUInt((*weights)[i], istr);
-        (*weights)[i] += 1;
-    }
+
+    restoreRawWeights({weights->data() + old_weights_size, cardinality});
 }
 
 PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx)
@@ -1795,8 +1806,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
             else if (info.cardinality != 0)
             {
                 readVarUInts(istr, info.cardinality, info.embedded_weights);
-                for (auto & weight : info.embedded_weights)
-                    weight += 1;
+                restoreRawWeights({info.embedded_weights.data(), info.embedded_weights.size()});
             }
         }
     }
