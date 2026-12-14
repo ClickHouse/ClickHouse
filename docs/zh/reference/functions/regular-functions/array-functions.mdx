@@ -3747,16 +3747,16 @@ SELECT arrayReverseFill(x, y, z -> x > y AND x < z, [5, 3, 6, 2], [4, 7, 1, 3], 
 
 引入版本：v1.1.0
 
-按降序对数组元素进行排序。
-如果指定了函数 `f`，则会根据该函数作用于数组元素后得到的结果对给定数组排序，
-然后再将排序后的数组反转。
-如果 `f` 接受多个参数，则会向 `arrayReverseSort` 函数传入多个数组，
-这些数组分别对应 `func` 的参数。
+按降序对array元素进行排序。
+如果指定了函数 `f`，则会根据该函数作用于array元素后得到的结果对给定array排序，
+然后再将排序后的array反转。
+如果 `f` 接受多个参数，则会向 `arrayReverseSort` 函数传入多个array，
+这些array分别对应 `func` 的参数。
 
-如果待排序的数组包含 `-Inf`、`NULL`、`NaN` 或 `Inf`，它们将按以下顺序排序：
+如果待排序的array包含 `-Inf`、`NULL`、`NaN` 或 `Inf`，它们将按以下顺序排序：
 
-1. `-Inf`
-2. `Inf`
+1. `Inf`
+2. `-Inf`
 3. `NaN`
 4. `NULL`
 
@@ -3770,12 +3770,12 @@ arrayReverseSort([f,] arr [, arr1, ... ,arrN])
 
 **参数**
 
-* `f(y1[, y2 ... yN])` — 应用于数组 `x` 元素的 Lambda 函数。 - `arr` — 要排序的数组。[`Array(T)`](/zh/reference/data-types/array) - `arr1, ..., arrN` — 可选。当 `f` 接受多个参数时，表示额外的 N 个数组。
+* `f(y1[, y2 ... yN])` — 应用于array `x` 元素的 Lambda 函数。 - `arr` — 要排序的array。[`Array(T)`](/zh/reference/data-types/array) - `arr1, ..., arrN` — 可选。当 `f` 接受多个参数时，表示额外的 N 个array。
 
 **返回值**
 
-如果未提供 Lambda 函数，则返回按降序排序的数组 `x`；否则，
-返回先按所提供 Lambda 函数的逻辑排序、再反转后的数组。[`Array(T)`](/zh/reference/data-types/array)。
+如果未提供 Lambda 函数，则返回按降序排序的array `x`；否则，
+返回先按所提供 Lambda 函数的逻辑排序、再反转后的array。[`Array(T)`](/zh/reference/data-types/array)。
 
 **示例**
 
