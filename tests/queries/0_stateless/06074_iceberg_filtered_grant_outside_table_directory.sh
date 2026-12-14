@@ -154,7 +154,7 @@ run -q "SELECT s FROM icebergS3(s3_conn, filename = '$DIR/secret/')"
 echo '-- a filtered grant reads its own table, also with a JOIN and through viewIfPermitted'
 as_user -q "SELECT s FROM $(f own)"
 # A JOIN keeps the function from its cluster variant, so the analyzer passes it a copy of the query context.
-as_user -q "SET parallel_replicas_for_cluster_engines = 1; SELECT s FROM $(f own) JOIN (SELECT 'own' AS s) USING s"
+as_user -q "SET parallel_replicas_for_cluster_engines = 1; SELECT s FROM $(f own) AS t JOIN (SELECT 'own' AS s) AS j USING s"
 as_user -q "SELECT s FROM viewIfPermitted(SELECT * FROM system.users ELSE $(f own))"
 echo '-- the manifest list is in another directory'
 as_user -q "SELECT s FROM $(f escape)"
@@ -167,7 +167,7 @@ echo '-- the grant covers only the files directly in the table directory'
 run --user "${user}_top" -q "SELECT s FROM $(f own)"
 run --user "${user}_top" --query_id "06074_top_${CLICKHOUSE_DATABASE}" -q "DESCRIBE $(f own)"
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log; SELECT ProfileEvents['S3ListObjects'] FROM system.query_log
-    WHERE query_id = '06074_top_${CLICKHOUSE_DATABASE}' AND type != 'QueryStart'"
+    WHERE query_id = '06074_top_${CLICKHOUSE_DATABASE}' AND current_database = currentDatabase() AND type != 'QueryStart'"
 # A table without a snapshot has only the metadata file.
 run --user "${user}_top" -q "DESCRIBE $(f empty)"
 echo '-- the grant covers the latest metadata file, but not the version hint or the older metadata file'
