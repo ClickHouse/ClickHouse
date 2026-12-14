@@ -30,6 +30,9 @@
 #   - Linux: the submodule object files are hardlinks (`cp -al`). All other files of the git data are real copies, so
 #     that a fetch in one worktree (`FETCH_HEAD`, reflogs, index) does not change the others. ext4 has no clones, so
 #     the submodule files are checked out.
+#   - The previous version of this skill copied all files of the git data with `cp -al`. `update-submodules` gives the
+#     git data of such a worktree real copies of all files other than objects, and the main git data too, before the
+#     script writes to it.
 #
 # Environment: SUBMODULE_CHECKOUT_WORKERS parallel checkout workers inside one submodule (default: 2 on macOS, where
 # the clones leave little to check out; min(8, CPUs) on Linux); SUBMODULE_JOBS submodules processed at the same time
@@ -172,6 +175,37 @@ heavy_first()
         sort -t "$TAB" -k1,1n -s | cut -f2-
 }
 
+# Replaces each file of submodule git data $1 that has other hardlinks, except the object files, with a copy of its own,
+# and sets UNSHARED to the number of these files. Git writes some files in place (`FETCH_HEAD`, reflogs), so a fetch or
+# a checkout in one checkout would change a shared file in the others. Object files never change, so they stay shared.
+# Each copy is made in a new staging directory in git dir $2, which is on the same file system, and replaces its file
+# with one rename: a temporary file next to refs would look like a ref. `find` runs from inside the git data and
+# prunes exactly ./objects: `-path` tests the whole path, so a pattern like */objects/* also matches an `objects`
+# directory above it.
+unshare_git_data()
+{
+    UNSHARED=$(cd "$1" && find . -path ./objects -prune -o -type f -links +1 -print | wc -l | tr -d ' ') ||
+        die "search for shared files in $1"
+    [ "$UNSHARED" != 0 ] || return 0
+    new_staging "$2"
+    (cd "$1" && find . -path ./objects -prune -o -type f -links +1 -exec sh -c '
+        stage=$1
+        shift
+        for f do cp -p "$f" "$stage/file" && mv -f "$stage/file" "$f" || exit 1; done' sh "$STAGE" {} +) ||
+        die "replacement of the shared files in $1 with own copies"
+}
+
+# Before a git command writes to submodule git data $1 of the main checkout (for submodule $2). Worktrees that the
+# previous version of this skill created share its files: see unshare_kept_stores.
+unshare_main_store()
+{
+    unshare_git_data "$1" "$GD"
+    if [ "$UNSHARED" != 0 ]
+    then
+        note "main git data: $2: $UNSHARED files were shared with other checkouts; replaced them with own copies"
+    fi
+}
+
 # Copies submodule git data $1 to $2, which must not exist, and writes the marker of the first checkout into it. See
 # "Storage sharing" above. The copy is made in a staging directory and renamed to $2 only when it is complete: an
 # interrupted copy must not look like existing git data.
@@ -185,10 +219,7 @@ copy_store()
         cp -Rc "$1" "$stage"
     else
         cp -al "$1" "$stage"
-        # Keep only the object files of this git data shared. `find` from inside it, and prune exactly ./objects:
-        # `-path` tests the whole path, so a pattern like */objects/* also matches an `objects` directory above it.
-        (cd "$stage" && find . -path ./objects -prune -o -type f -links +1 -exec sh -c '
-            for f do cp -p "$f" "$f.unshare" && mv -f "$f.unshare" "$f" || exit 1; done' sh {} +)
+        unshare_git_data "$stage" "$WGD"
     fi
     # A `*.lock` file is the pending write of a git command that runs in the main checkout now: the file it protects is
     # still the old complete version. No process owns the copy of the lock, so every git command in this submodule of
@@ -267,6 +298,7 @@ refresh_main_stores()
         if ! git_store "$store" cat-file -e "$sha^{commit}" 2> /dev/null
         then
             note "main git data: fetching $path $sha from $url"
+            unshare_main_store "$store" "$path"
             fetch_pin "$store" "$url" "$sha"
         fi
     done <<< "$1"
@@ -343,6 +375,8 @@ refresh_main_worktree()
             continue
         fi
         refresh_main_stores "$(printf '%s\t%s\t%s\t%s' "$sha" "$path" "$name" "$url")"
+        # The checkout appends to the reflog of the git data.
+        unshare_main_store "$GD/modules/$name" "$path"
         if git -C "$MAIN/$path" -c advice.detachedHead=false checkout -q --no-overwrite-ignore --detach "$sha"
         then
             moved=$((moved + 1))
@@ -508,17 +542,45 @@ check_destinations()
     [ -z "$bad" ] || die "these submodule directories were not set up by this script; nothing was changed:$bad"
 }
 
+# Gives the kept git data of the gitlink list $1 its own copies of the files that other checkouts share. The previous
+# version of this skill copied all of `.git/modules` of the main checkout with `cp -al`, so every file of the git data
+# of such a worktree is a hardlink of the main git data. Runs before any git command writes to the git data of the
+# worktree or of the main checkout. Local branches, stashes and objects stay.
+unshare_kept_stores()
+{
+    local sha path name url store files=0 stores=0
+    while IFS="$TAB" read -r sha path name url
+    do
+        store=$WGD/modules/$name
+        [ -d "$store" ] || continue
+        unshare_git_data "$store" "$WGD"
+        if [ "$UNSHARED" != 0 ]
+        then
+            files=$((files + UNSHARED))
+            stores=$((stores + 1))
+        fi
+    done <<< "$1"
+    if [ "$stores" != 0 ]
+    then
+        note "submodule git data: $files files of $stores submodules were shared with other checkouts; replaced them" \
+            "with own copies"
+    fi
+}
+
 # Sets up or updates every submodule of WT. Existing submodule git data of the worktree is kept: it can have local
 # branches, stashes and commits that exist nowhere else. Missing git data is copied from the main checkout; only for
 # the submodules of this worktree, because git data of other submodules would keep a core.worktree that points at the
-# main checkout.
+# main checkout. With $1 = 1 (update-submodules --fresh-master), refreshes the main checkout after the checks, and after
+# the kept git data stopped sharing files with it; `create` refreshes it before it adds the worktree.
 sync_submodules()
 {
-    local list sha path name url store copied=0 kept=0
+    local refresh_main=$1 list sha path name url store copied=0 kept=0
     require_main_stores
     list=$(gitlinks "$WT")
     [ -n "$list" ] || die "no submodules recorded in $WT"
     check_destinations "$list"
+    unshare_kept_stores "$list"
+    if [ "$refresh_main" = 1 ]; then refresh_main_worktree; fi
     refresh_main_stores "$list" "$WGD"
     while IFS="$TAB" read -r sha path name url
     do
@@ -589,7 +651,7 @@ cmd_create()
         return 0
     fi
     locate_worktree_git_dir
-    sync_submodules
+    sync_submodules 0
 }
 
 cmd_update_submodules()
@@ -600,8 +662,7 @@ cmd_update_submodules()
     WT=$(cd "$1" && pwd -P)
     [ "$(git -C "$WT" rev-parse --show-toplevel)" = "$WT" ] || die "give the top directory of the worktree"
     locate_worktree_git_dir
-    if [ "$FRESH" = 1 ]; then refresh_main_worktree; fi
-    sync_submodules
+    sync_submodules "$FRESH"
 }
 
 case ${1:-} in
