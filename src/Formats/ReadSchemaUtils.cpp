@@ -705,6 +705,14 @@ SchemaCache::Keys getKeysForSchemaCache(
     return cache_keys;
 }
 
+std::optional<Names> getColumnNamesForNumRowsCache(
+    const String & format, const std::optional<FormatSettings> & format_settings, const Names & column_names, const ContextPtr & context)
+{
+    if (FormatFactory::instance().checkIfFormatNumRowsDependOnColumnNames(format, context, format_settings))
+        return column_names;
+    return std::nullopt;
+}
+
 bool canUseNumRowsFromSchemaCache(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
 {
     if (format_settings)

@@ -1475,7 +1475,8 @@ void StorageURLSource::addNumRowsToCache(const String & uri, size_t num_rows)
         return;
 
     auto cache_key = getKeyForSchemaCache(uri, format, format_settings, getContext());
-    StorageURL::getSchemaCache(getContext()).addNumRows(cache_key, num_rows);
+    StorageURL::getSchemaCache(getContext()).addNumRows(
+        cache_key, num_rows, getColumnNamesForNumRowsCache(format, format_settings, block_for_format.getNames(), getContext()));
 }
 
 std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & uri, std::optional<time_t> last_mod_time)
@@ -1498,7 +1499,8 @@ std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & ur
         return last_mod_time;
     };
 
-    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(cache_key, get_last_mod_time);
+    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(
+        cache_key, get_last_mod_time, getColumnNamesForNumRowsCache(format, format_settings, block_for_format.getNames(), getContext()));
 }
 
 StorageURLSink::StorageURLSink(

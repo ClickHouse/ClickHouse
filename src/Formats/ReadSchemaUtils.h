@@ -132,6 +132,11 @@ std::pair<ColumnsDescription, String> detectFormatAndReadSchema(
 SchemaCache::Key getKeyForSchemaCache(const String & source, const String & format, const std::optional<FormatSettings> & format_settings, const ContextPtr & context);
 SchemaCache::Keys getKeysForSchemaCache(const Strings & sources, const String & format, const std::optional<FormatSettings> & format_settings, const ContextPtr & context);
 
+/// The column names to store with the number of rows of a source read with them (see `SchemaCache::addNumRows`), or
+/// `std::nullopt` for the formats whose number of rows does not depend on them.
+std::optional<Names> getColumnNamesForNumRowsCache(
+    const String & format, const std::optional<FormatSettings> & format_settings, const Names & column_names, const ContextPtr & context);
+
 /// Whether the number of rows of a file can be taken from or stored to the schema cache (`use_cache_for_count_from_files`).
 /// With `input_format_allow_errors_num`/`_ratio` the number of read rows depends on which rows fail to parse with the
 /// requested structure, and the structure is not a part of the cache key.
