@@ -48,6 +48,12 @@ $CLICKHOUSE_CLIENT -q "
     GRANT ALL ON ${other_db}.* TO ${restricted_user}, ${free_user};
     GRANT ALL ON ${renamed_db}.* TO ${restricted_user}, ${free_user};
     GRANT ALL ON ${whole_db}.* TO ${restricted_user}, ${free_user};
+    -- The user owns the tables but not their row policies: a user who is allowed to alter the row policies of a table
+    -- is not held by them, see 06204_rename_by_user_who_may_alter_row_policies.
+    REVOKE CREATE ROW POLICY, ALTER ROW POLICY, DROP ROW POLICY ON ${db}.* FROM ${restricted_user};
+    REVOKE CREATE ROW POLICY, ALTER ROW POLICY, DROP ROW POLICY ON ${other_db}.* FROM ${restricted_user};
+    REVOKE CREATE ROW POLICY, ALTER ROW POLICY, DROP ROW POLICY ON ${renamed_db}.* FROM ${restricted_user};
+    REVOKE CREATE ROW POLICY, ALTER ROW POLICY, DROP ROW POLICY ON ${whole_db}.* FROM ${restricted_user};
 
     CREATE ROW POLICY policy_${db} ON ${db}.restricted, policy_${db} ON ${other_db}.restricted
         USING tenant = 'a' TO ${restricted_user};

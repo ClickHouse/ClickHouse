@@ -1,0 +1,27 @@
+--- a row policy restricts the user, who is not allowed to alter it
+1
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- the grant to alter the row policies of another table
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+for_others
+plain
+restricted
+swap
+--- the grant to alter the row policies of the table
+for_others
+plain
+renamed
+swap
+2
+--- the grant to alter the row policies of the tables of the database
+(ACCESS_DENIED)
+default_renamed
+--- a table whose row policies are for other users
+for_others_renamed
+plain
+restricted
+swap

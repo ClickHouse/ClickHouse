@@ -79,8 +79,11 @@ $CLICKHOUSE_CLIENT -q "INSERT INTO source VALUES (3, 'a'), (4, 'b')"
 refresh_views
 show_tables
 
-echo "--- the user for whom a row policy restricts the rows still does not exchange the table by a query"
+echo "--- a user for whom a row policy restricts the rows still does not exchange the table by a query"
+# The user has what an exchange needs, and is not allowed to alter the row policies of the table.
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE other (id UInt64, tenant String) ENGINE = MergeTree ORDER BY id;
-    EXCHANGE TABLES other AND restricted_for_all;
-" 2>&1 | grep -o -m1 -E "\([A-Z][A-Z_0-9]+\)" | head -n1
+    GRANT SELECT, INSERT, CREATE TABLE, DROP TABLE ON ${db}.other TO ${reader};
+    GRANT SELECT, INSERT, CREATE TABLE, DROP TABLE ON ${db}.restricted_for_all TO ${reader};
+"
+$CLICKHOUSE_CLIENT --user "${reader}" -q "EXCHANGE TABLES other AND restricted_for_all" 2>&1 | grep -o -m1 "because a row policy applies to it"

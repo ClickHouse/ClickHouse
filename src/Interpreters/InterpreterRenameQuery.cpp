@@ -11,6 +11,7 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/AccessControl.h>
 #include <Access/Common/RowPolicyDefs.h>
+#include <Access/ContextAccess.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/RowPolicy.h>
 #include <Common/FailPoint.h>
@@ -48,10 +49,23 @@ namespace
 /// A row policy belongs to the name of a table. A table that gets another name is left without the row policies of
 /// the old name, so a user for whom a row policy restricts the rows of a table would read all of them after renaming
 /// the table. So such a user is not allowed to rename the table.
+///
+/// A user who is allowed to alter the row policies of the table is not held by them: such a user can lift every one
+/// of them, so the rename gives nothing that the user could not take. This is also how a table whose row policies
+/// are for other users is renamed with `throw_on_unmatched_row_policies`, which refuses to tell the filter of a user
+/// that no row policy of the table is for.
 void checkNoRowPolicyForRenamedTables(const ASTRenameQuery & rename, const String & default_database, const ContextPtr & context)
 {
+    const auto access = context->getAccess();
+
     const auto check = [&](const String & database_name, const String & table_name)
     {
+        const bool may_alter_row_policies = table_name == RowPolicyName::ANY_TABLE_MARK
+            ? access->isGranted(AccessType::ALTER_ROW_POLICY, database_name)
+            : access->isGranted(AccessType::ALTER_ROW_POLICY, database_name, table_name);
+        if (may_alter_row_policies)
+            return;
+
         auto row_policy_filter = context->getRowPolicyFilter(database_name, table_name, RowPolicyFilterType::SELECT_FILTER);
         if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
             throw Exception(
