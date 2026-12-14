@@ -3,7 +3,6 @@
 #include <Disks/registerDisks.h>
 #include <Disks/IDiskTransaction.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
-#include <base/clickhouseGetEnv.h>
 
 #include <IO/FileEncryptionCommon.h>
 #include <IO/WriteBufferFromFile.h>
@@ -165,7 +164,7 @@ public:
         getContext().context->setConfig(config.configuration);
 
         String test_log_level = "none";
-        if (const char * test_log_level_env = clickhouseGetEnv("TEST_LOG_LEVEL"))
+        if (const char * test_log_level_env = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
             test_log_level = test_log_level_env;
 
         Poco::AutoPtr<OwnPatternFormatter> pf(new OwnPatternFormatter(/*color_=*/true));

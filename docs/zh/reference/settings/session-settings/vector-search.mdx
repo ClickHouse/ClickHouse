@@ -35,19 +35,6 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 将从向量相似度索引中拉取的最近邻数量乘以此数值。仅在使用其他谓词进行后过滤时，或在设置 `vector_search_with_rescoring = 1` 时生效。有效范围：[1.0, 1000.0]。超出此范围的值会被拒绝。
 
-## vector_search_quantized_codes_with_rescoring {#vector_search_quantized_codes_with_rescoring}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置，用于跳过基于量化编码的向量搜索的重新评分。"}]}]} />
-
-控制 ClickHouse 是否对基于量化编码的向量搜索所找到的行进行重新评分 (参见 `vector_search_use_quantized_codes`) 。
-启用重新评分时，ClickHouse 会基于全精度向量计算候选行的精确距离。
-不启用重新评分时，行将按基于编码计算出的近似距离排序。
-此时不会读取全精度向量，除非查询在其他地方用到了它们。
-在 SELECT 中选取的 `L2Distance` 或 `cosineDistance` 将返回近似距离，且 `vector_search_index_fetch_multiplier` 不再生效。
-`rabitq` 和 `turboquant` 方法无法估算 `L2Distance`，也无法估算 `Array(UInt8)` 列上的 `cosineDistance`：在不进行重新评分时，此类查询会抛出异常。
-
 ## vector_search_use_quantized_codes {#vector_search_use_quantized_codes}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -57,7 +44,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 启用对使用 `Quantized` 压缩的列执行无索引 (暴力扫描) 的两阶段近似向量搜索。启用后，对使用 `Quantized(...)` codec 编码的列执行 `ORDER BY L2Distance|cosineDistance(vec, reference) LIMIT k` 时，将会
 
 1. 扫描并过滤量化后的向量 (此步骤会产生 `k * vector_search_index_fetch_multiplier` 个结果) ，以及
-2. 使用原始全精度向量对找到的向量重新评分 (除非 `vector_search_quantized_codes_with_rescoring = 0`) 。
+2. 使用原始全精度向量对找到的向量重新评分。
 
 ## vector_search_with_rescoring {#vector_search_with_rescoring}
 

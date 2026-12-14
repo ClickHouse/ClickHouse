@@ -11,7 +11,6 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Common/Exception.h>
-#include <base/arithmeticOverflow.h>
 #include <Common/FailPoint.h>
 
 
@@ -196,9 +195,7 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     ContextPtr local_context,
     LoggerPtr log,
     const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id,
-    Int32 table_format_version,
-    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope)
+    Int32 table_snapshot_schema_id)
 {
     auto cacheable_info = getManifestFile(
         object_storage,
@@ -207,23 +204,7 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
         log,
         cache_key.manifest_file_path);
 
-    return getManifestFileEntriesHandle(
-        cacheable_info, persistent_table_components, local_context, cache_key, table_snapshot_schema_id, table_format_version,
-        std::move(legacy_schema_scope));
-}
-
-Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
-    ObjectStoragePtr object_storage,
-    const PersistentTableComponents & persistent_table_components,
-    ContextPtr local_context,
-    LoggerPtr log,
-    const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id,
-    Int32 table_format_version)
-{
-    return getManifestFileEntriesHandle(
-        object_storage, persistent_table_components, local_context, log, cache_key, table_snapshot_schema_id, table_format_version,
-        persistent_table_components.schema_processor->getLegacySchemaScope());
+    return getManifestFileEntriesHandle(cacheable_info, persistent_table_components, local_context, cache_key, table_snapshot_schema_id);
 }
 
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
@@ -231,22 +212,7 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     const PersistentTableComponents & persistent_table_components,
     ContextPtr local_context,
     const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id,
-    Int32 table_format_version)
-{
-    return getManifestFileEntriesHandle(
-        manifest_file, persistent_table_components, local_context, cache_key, table_snapshot_schema_id, table_format_version,
-        persistent_table_components.schema_processor->getLegacySchemaScope());
-}
-
-Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
-    const ManifestFileCacheableInfo & manifest_file,
-    const PersistentTableComponents & persistent_table_components,
-    ContextPtr local_context,
-    const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id,
-    Int32 table_format_version,
-    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope)
+    Int32 table_snapshot_schema_id)
 {
     auto iterator = Iceberg::ManifestFileIterator::create(
         manifest_file.getDeserializer(),
@@ -256,12 +222,9 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
         cache_key.added_sequence_number,
         cache_key.added_snapshot_id,
         cache_key.first_row_id,
-        cache_key.partition_spec_id,
         local_context,
         nullptr,
-        table_snapshot_schema_id,
-        table_format_version,
-        std::move(legacy_schema_scope));
+        table_snapshot_schema_id);
 
     while (iterator->next())
     {
@@ -302,13 +265,6 @@ ManifestFileCacheKeys getManifestList(
         /// still reference v1 manifest lists, and those do not carry the v2-only
         /// `sequence_number`/`content` columns.
         const Int64 manifest_list_format_version = manifest_list_deserializer.getFormatVersionFromManifestFileMetadata();
-
-        /// Iceberg Java before 1.5 names the file counts `added_data_files_count` etc.
-        auto files_count_field = [&](const char * name, const char * old_name)
-        { return manifest_list_deserializer.hasPath(name) ? name : old_name; };
-        const char * added_files_count_field = files_count_field(f_added_files_count, f_added_data_files_count);
-        const char * existing_files_count_field = files_count_field(f_existing_files_count, f_existing_data_files_count);
-        const char * deleted_files_count_field = files_count_field(f_deleted_files_count, f_deleted_data_files_count);
 
         ManifestFileCacheKeys manifest_file_cache_keys;
 
@@ -374,33 +330,13 @@ ManifestFileCacheKeys getManifestList(
             Int32 partition_spec_id = static_cast<Int32>(
                 manifest_list_deserializer.getValueFromRowByName(i, f_partition_spec_id, TypeIndex::Int32).safeGet<Int32>());
             Int64 live_files_count = 0;
-            for (const auto * count_field : {added_files_count_field, existing_files_count_field})
+            for (const auto * count_field : {f_added_files_count, f_existing_files_count})
             {
                 if (!manifest_list_deserializer.hasPath(count_field))
                     continue;
                 auto count = manifest_list_deserializer.getValueFromRowByName(i, count_field);
-                if (count.isNull())
-                    continue;
-                /// The counts are `int` in the specification, but the type is taken from the schema of the file,
-                /// so the values can be arbitrary `long`s and their sum can overflow.
-                if (common::addOverflow(live_files_count, std::max<Int64>(0, count.safeGet<Int64>()), live_files_count))
-                    throw Exception(
-                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                        "Manifest list entry at index {} has too large value of the field '{}'",
-                        i,
-                        count_field);
-            }
-            Int64 entries_count = 0;
-            for (const auto * count_field : {added_files_count_field, existing_files_count_field, deleted_files_count_field})
-            {
-                auto count = manifest_list_deserializer.hasPath(count_field)
-                    ? manifest_list_deserializer.getValueFromRowByName(i, count_field) : Field();
-                if (count.isNull() || count.safeGet<Int64>() < 0
-                    || common::addOverflow(entries_count, count.safeGet<Int64>(), entries_count))
-                {
-                    entries_count = -1;
-                    break;
-                }
+                if (!count.isNull())
+                    live_files_count += std::max<Int64>(0, count.safeGet<Int64>());
             }
 
             std::optional<UInt64> first_row_id;
@@ -413,8 +349,7 @@ ManifestFileCacheKeys getManifestList(
 
             manifest_file_cache_keys.emplace_back(
                 manifest_file_name, manifest_length, added_sequence_number, added_snapshot_id.safeGet<Int64>(), content_type,
-                partition_spec_id, parsePartitionFieldSummaries(manifest_list_deserializer, i), live_files_count, first_row_id,
-                entries_count);
+                partition_spec_id, parsePartitionFieldSummaries(manifest_list_deserializer, i), live_files_count, first_row_id);
 
             insertRowToLogTable(
                 local_context,
@@ -438,30 +373,6 @@ ManifestFileCacheKeys getManifestList(
     else
         manifest_file_cache_keys = create_fn();
     return manifest_file_cache_keys;
-}
-
-ManifestFileCacheKeys getEmbeddedManifests(const Poco::JSON::Object::Ptr & snapshot_object)
-{
-    const Int64 snapshot_id = snapshot_object->getValue<Int64>(f_metadata_snapshot_id);
-    const auto manifests = snapshot_object->getArray(f_manifests);
-    if (!manifests)
-        throw Exception(
-            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Field '{}' of snapshot {} is not an array", f_manifests, snapshot_id);
-
-    ManifestFileCacheKeys result;
-    result.reserve(manifests->size());
-    for (UInt32 i = 0; i < manifests->size(); ++i)
-        result.emplace_back(
-            IcebergPathFromMetadata::deserialize(manifests->getElement<String>(i)),
-            /* manifest_file_byte_size */ 0,
-            /* added_sequence_number */ 0,
-            /* added_snapshot_id */ snapshot_id,
-            ManifestFileContentType::DATA,
-            /* partition_spec_id */ 0,
-            PartitionFieldSummaries{},
-            /* live_files_count */ 0,
-            /* first_row_id */ std::nullopt);
-    return result;
 }
 
 ManifestFilesPrefetcher::Fetch::Fetch(ManifestFilesPrefetcher & owner_, const ManifestFileCacheKey & manifest_, size_t leased_bytes_)
@@ -534,8 +445,7 @@ void ManifestFilesPrefetcher::fill()
             cached = persistent_table_components.metadata_cache->tryGetManifestFile(
                 IcebergMetadataFilesCache::getKey(*persistent_table_components.table_uuid, manifest.manifest_file_path.serialize()));
 
-        const size_t known_bytes = manifest.manifest_file_byte_size;
-        const size_t bytes = cached ? 0 : (known_bytes != 0 ? known_bytes : max_manifest_bytes_in_flight);
+        const size_t bytes = cached ? 0 : manifest.manifest_file_byte_size;
         if (bytes != 0 && leased_bytes != 0 && leased_bytes + bytes > max_manifest_bytes_in_flight)
             break;
 
