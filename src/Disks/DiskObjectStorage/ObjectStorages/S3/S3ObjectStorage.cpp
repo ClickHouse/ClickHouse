@@ -395,6 +395,26 @@ ObjectStorageIteratorPtr S3ObjectStorage::iterate(
     return std::make_shared<S3IteratorAsync>(uri.bucket, path_prefix, client.get(), max_keys, with_tags, start_after, uri.version_id);
 }
 
+size_t S3ObjectStorage::getListObjectsDefaultPageSize() const
+{
+    return s3_settings.get()->request_settings[S3RequestSetting::list_object_keys_size];
+}
+
+size_t S3ObjectStorage::getListedObjectPayloadBytesUpperBound(bool with_tags) const
+{
+    static constexpr size_t max_key_bytes = 1024;
+    /// A quoted 32-character MD5 plus a `-<parts>` suffix is 45 bytes at most; leave room for compatible
+    /// storages with slightly longer ones.
+    static constexpr size_t max_etag_bytes = 128;
+    static constexpr size_t max_tags = 10;
+    static constexpr size_t max_tag_bytes = sizeof(ObjectAttributes::value_type) + 4 * (128 + 256);
+
+    size_t bytes = max_key_bytes + max_etag_bytes;
+    if (with_tags)
+        bytes += max_tags * max_tag_bytes;
+    return bytes;
+}
+
 void S3ObjectStorage::listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const
 {
     auto settings_ptr = s3_settings.get();
@@ -454,6 +474,85 @@ void S3ObjectStorage::listObjects(const std::string & path, RelativePathsWithMet
     } while (outcome.GetResult().GetIsTruncated());
 }
 
+ObjectStorageListResult S3ObjectStorage::listObjectsSingleLevel(
+    const std::string & path_prefix,
+    const std::string & delimiter,
+    size_t max_keys,
+    bool with_tags,
+    const std::string & start_after,
+    const std::string & continuation_token) const
+{
+    auto settings_ptr = s3_settings.get();
+
+    S3::ListObjectsV2Request request;
+    request.SetBucket(uri.bucket);
+    request.SetPrefix(path_prefix);
+    /// A recursive listing is the request without the `delimiter` parameter, the same one `iterate` sends,
+    /// rather than a request with an empty `delimiter`: a bucket policy can depend on the parameter.
+    if (!delimiter.empty())
+        request.SetDelimiter(delimiter);
+    if (max_keys)
+        request.SetMaxKeys(static_cast<int>(max_keys));
+    else
+        request.SetMaxKeys(static_cast<int>(settings_ptr->request_settings[S3RequestSetting::list_object_keys_size]));
+    /// `StartAfter` and `ContinuationToken` are mutually exclusive: the token already encodes the
+    /// resume position, so `StartAfter` is only meaningful on the first request of a listing.
+    if (!continuation_token.empty())
+        request.SetContinuationToken(continuation_token);
+    else if (!start_after.empty())
+        request.SetStartAfter(start_after);
+
+    ProfileEvents::increment(ProfileEvents::S3ListObjects);
+    ProfileEvents::increment(ProfileEvents::DiskS3ListObjects);
+
+    auto outcome = client.get()->ListObjectsV2(request);
+    /// The message of the serial listing (`S3IteratorAsync`): a failure to list a globbed path reads the
+    /// same whichever way the path is listed.
+    if (!outcome.IsSuccess())
+        throw S3Exception(outcome.GetError().GetErrorType(),
+                          "Could not list objects in bucket {} with prefix {}, S3 exception: {}, message: {}",
+                          quoteString(uri.bucket), quoteString(path_prefix),
+                          backQuote(outcome.GetError().GetExceptionName()), quoteString(outcome.GetError().GetMessage()));
+
+    const auto & result = outcome.GetResult();
+
+    /// The same as in `S3IteratorAsync`: the listing describes the current version of each object, but the
+    /// objects are read at the version selected by `?versionId=`, whose size, `ETag` and tags can differ
+    /// (and the size bounds the read). So the metadata is left unset, to be requested with a `HEAD` of the
+    /// selected version where it is needed.
+    const bool reads_explicit_version = !uri.version_id.empty();
+
+    ObjectStorageListResult res;
+    for (const auto & object : result.GetContents())
+    {
+        if (reads_explicit_version)
+        {
+            res.objects.emplace_back(std::make_shared<RelativePathWithMetadata>(String(object.GetKey())));
+            continue;
+        }
+
+        ObjectMetadata metadata{
+            .size_bytes = static_cast<uint64_t>(object.GetSize()),
+            .last_modified = Poco::Timestamp::fromEpochTime(object.GetLastModified().Seconds()),
+            .etag = String(object.GetETag()),
+            .tags = {},
+            .attributes = {},
+        };
+        if (with_tags)
+            metadata.tags = S3::getObjectTags(*client.get(), uri.bucket, object.GetKey());
+        res.objects.emplace_back(std::make_shared<RelativePathWithMetadata>(String(object.GetKey()), std::move(metadata)));
+    }
+
+    for (const auto & common_prefix : result.GetCommonPrefixes())
+        res.common_prefixes.emplace_back(common_prefix.GetPrefix());
+
+    res.is_truncated = result.GetIsTruncated();
+    if (res.is_truncated)
+        res.next_continuation_token = String(result.GetNextContinuationToken());
+
+    return res;
+}
+
 void S3ObjectStorage::removeObjectImpl(const StoredObject & object, bool if_exists)
 {
     auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
@@ -473,7 +572,8 @@ void S3ObjectStorage::removeObjectsImpl(const StoredObjects & objects, bool if_e
 
     Strings successful_keys;
 
-    SCOPE_EXIT({
+    auto collect_results = [&]()
+    {
         if (successful_objects)
         {
             UnorderedSetWithMemoryTracking<std::string_view> successful_keys_set(successful_keys.begin(), successful_keys.end());
@@ -484,32 +584,42 @@ void S3ObjectStorage::removeObjectsImpl(const StoredObjects & objects, bool if_e
                     successful_objects->emplace_back(object);
             }
         }
-    });
+    };
 
-    for (const auto & [bucket, objects_in_bucket] : groupByBucket(objects))
+    try
     {
-        Strings keys = collectRemotePaths(objects_in_bucket);
-
-        auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
-        Strings local_paths_for_blob_storage_log;
-        VectorWithMemoryTracking<size_t> file_sizes_for_blob_storage_log;
-        if (blob_storage_log)
+        for (const auto & [bucket, objects_in_bucket] : groupByBucket(objects))
         {
-            local_paths_for_blob_storage_log.reserve(objects_in_bucket.size());
-            file_sizes_for_blob_storage_log.reserve(objects_in_bucket.size());
-            for (const auto & object : objects_in_bucket)
-            {
-                local_paths_for_blob_storage_log.push_back(object.local_path);
-                file_sizes_for_blob_storage_log.push_back(object.bytes_size);
-            }
-        }
+            Strings keys = collectRemotePaths(objects_in_bucket);
 
-        deleteFilesFromS3(client.get(), bucket, keys, if_exists,
-                          s3_capabilities, settings_ptr->request_settings, settings_ptr->request_settings[S3RequestSetting::objects_chunk_size_to_delete],
-                          blob_storage_log, local_paths_for_blob_storage_log, file_sizes_for_blob_storage_log,
-                          ProfileEvents::DiskS3DeleteObjects,
-                          &successful_keys);
+            auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
+            Strings local_paths_for_blob_storage_log;
+            VectorWithMemoryTracking<size_t> file_sizes_for_blob_storage_log;
+            if (blob_storage_log)
+            {
+                local_paths_for_blob_storage_log.reserve(objects_in_bucket.size());
+                file_sizes_for_blob_storage_log.reserve(objects_in_bucket.size());
+                for (const auto & object : objects_in_bucket)
+                {
+                    local_paths_for_blob_storage_log.push_back(object.local_path);
+                    file_sizes_for_blob_storage_log.push_back(object.bytes_size);
+                }
+            }
+
+            deleteFilesFromS3(client.get(), bucket, keys, if_exists,
+                              s3_capabilities, settings_ptr->request_settings, settings_ptr->request_settings[S3RequestSetting::objects_chunk_size_to_delete],
+                              blob_storage_log, local_paths_for_blob_storage_log, file_sizes_for_blob_storage_log,
+                              ProfileEvents::DiskS3DeleteObjects,
+                              &successful_keys);
+        }
     }
+    catch (...)
+    {
+        collect_results();
+        throw;
+    }
+
+    collect_results();
 }
 
 void S3ObjectStorage::removeObjectIfExists(const StoredObject & object)

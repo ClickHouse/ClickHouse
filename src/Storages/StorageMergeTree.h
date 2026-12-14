@@ -127,6 +127,8 @@ public:
 
     MergeTreeDeduplicationLog * getDeduplicationLog() { return deduplication_log.get(); }
 
+    void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part) override;
+
     void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
 
     /// Called when the deferred fsync of an inserted part failed, see `DeferredPartsSync`. Its data may not be durable,
@@ -169,6 +171,27 @@ private:
 
     std::map<UInt64, MergeTreeMutationEntry> current_mutations_by_version;
 
+    /// A query that waits for a mutation has to tell a finished mutation from a killed one when the entry
+    /// is missing from `current_mutations_by_version`: `clearOldMutations` can remove the entry of a finished
+    /// mutation before the query takes a look at it (if `finished_mutations_to_keep` is zero, the next run
+    /// of the cleanup thread removes it). The two fields below keep what is needed for that.
+    /// They have to be used with `currently_processing_in_background_mutex`.
+    ///
+    /// The greatest version among the finished mutations whose entries were removed by `clearOldMutations`.
+    /// It removes only a prefix of the map consisting of finished mutations, so every mutation that is not
+    /// greater than this version was either finished or removed before that for another reason.
+    UInt64 max_cleared_finished_mutation_version = 0;
+    /// Versions of the mutations whose entries were removed before the mutations were finished: killed
+    /// by `KILL MUTATION` or rolled back. Only the latest ones are kept, see `rememberUnfinishedRemovedMutation`.
+    std::set<UInt64> unfinished_removed_mutation_versions;
+    static constexpr size_t max_remembered_unfinished_removed_mutations = 1000;
+
+    /// Remembers that the entry of the mutation is removed before the mutation is finished.
+    /// The queries waiting for such a mutation are woken up when it happens, so the versions are needed
+    /// for a short time only, and the oldest ones are forgotten to keep the set small.
+    /// Requires `currently_processing_in_background_mutex`.
+    void rememberUnfinishedRemovedMutation(UInt64 version);
+
     /// Unfinished mutations that are required for AlterConversions.
     MutationCounters mutation_counters;
 
@@ -179,6 +202,10 @@ private:
     void removeCommittingBlock(CommittingBlock block);
     std::unique_ptr<PlainCommittingBlockHolder> allocateBlockNumber(CommittingBlock::Op op);
     void waitForCommittingInsertsAndMutations(Int64 max_block_number, size_t timeout_ms) const;
+
+    /// Throws if a mutation with a lower version than the lightweight update with `block_number` clears
+    /// `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) and is not finished.
+    void assertNoUnfinishedClearOfBlockColumns(Int64 block_number, const StorageMetadataPtr & metadata_snapshot) const;
     CommittingBlocksSet getCommittingBlocks() const;
 
     std::atomic<bool> shutdown_called {false};
@@ -204,6 +231,9 @@ private:
     /// Load and initialize deduplication logs. Even if deduplication setting
     /// equals zero creates object with deduplication window equals zero.
     void loadDeduplicationLog();
+
+    /// Remove the block ids of parts whose data is discarded from the deduplication log.
+    void dropDeduplicationLogParts(const DataPartsVector & parts);
 
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
@@ -334,7 +364,7 @@ private:
     size_t clearOldPartsFromFilesystem(bool force = false, bool with_pause_fail_point = false);
 
     // Partition helpers
-    void dropPartNoWaitNoThrow(const String & part_name) override;
+    void dropPartsNoWaitNoThrow(const Strings & part_names) override;
     void dropPart(const String & part_name, bool detach, ContextPtr context) override;
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) override;
     void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context);
@@ -348,12 +378,17 @@ private:
     /// in mutation entries.
     void updateMutationEntriesErrors(FutureMergedMutatedPartPtr result_part, bool is_successful, const String & exception_message, const String & error_code_name);
 
+    /// Add the rows affected by the commands of mutations in a mutated part to the mutation entries.
+    /// Must be called after the part is committed.
+    void addAffectedRowsToMutationEntries(const AffectedRowsByMutationCommandsMap & affected_rows);
+
     /// Return empty optional if mutation was killed. Otherwise return partially
     /// filled mutation status with information about error (latest_fail*) and
     /// is_done. mutation_ids filled with mutations with the same errors,
     /// because we can execute several mutations at once. Order is important for
     /// better readability of exception message. If mutation was killed doesn't
-    /// return any ids.
+    /// return any ids. A finished mutation whose entry was already removed by
+    /// `clearOldMutations` is reported as done.
     std::optional<MergeTreeMutationStatus> getIncompleteMutationsStatus(Int64 mutation_version, std::set<String> * mutation_ids = nullptr,
                                                                         bool from_another_mutation = false) const;
 
