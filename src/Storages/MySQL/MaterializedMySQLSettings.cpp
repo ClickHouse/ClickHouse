@@ -29,11 +29,14 @@ namespace ErrorCodes
         "A comma-separated list of the tables of the MySQL database which are not replicated.", 0) \
     DECLARE(UInt64, materialized_mysql_max_rows_in_buffer, 1048576, \
         "The number of the rows from the binary log which are collected in memory for all the tables of the database " \
-        "before they are written to the tables.", 0) \
+        "before they are written to the tables. A transaction which is larger than this is written to the tables in parts, " \
+        "before it is read to its end, so its prefix can be seen in the tables before the rest of it; an XA transaction is " \
+        "always written as a whole.", 0) \
     DECLARE(UInt64, materialized_mysql_max_bytes_in_buffer, 268435456, \
         "The size of the rows from the binary log which are collected in memory for all the tables of the database " \
         "before they are written to the tables. A transaction which is larger than this is written to the tables in parts, " \
-        "before it is read to its end.", 0) \
+        "before it is read to its end, so its prefix can be seen in the tables before the rest of it; an XA transaction is " \
+        "always written as a whole.", 0) \
     DECLARE(UInt64, materialized_mysql_flush_interval_ms, 1000, \
         "The time for which the rows from the binary log are collected in memory before they are written to the tables.", 0) \
     DECLARE(UInt64, materialized_mysql_server_id, 0, \
