@@ -1598,18 +1598,10 @@ void KafkaHandler::initProducerId(const RequestHeader & header, Reader & request
     else if (producer_id >= 0 && producer_epoch >= 0 && producer_epoch < std::numeric_limits<Int16>::max())
     {
         /// A producer bumps its epoch after an error. The requests of the previous epoch are fenced from now on.
-        if (auto new_epoch = ProducerEpochs::instance().bump(producer_id, producer_epoch))
-        {
-            response.errorCode(ErrorCode::NONE);
-            response.int64(producer_id);
-            response.int16(*new_epoch);
-        }
-        else
-        {
-            response.errorCode(ErrorCode::INVALID_PRODUCER_EPOCH);
-            response.int64(-1);
-            response.int16(-1);
-        }
+        auto result = ProducerEpochs::instance().bump(producer_id, producer_epoch);
+        response.errorCode(result.error);
+        response.int64(result.error == ErrorCode::NONE ? producer_id : -1);
+        response.int16(result.epoch);
     }
     else
     {

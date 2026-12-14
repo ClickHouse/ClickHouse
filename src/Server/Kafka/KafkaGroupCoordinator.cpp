@@ -73,51 +73,71 @@ ProducerEpochs & ProducerEpochs::instance()
     return producer_epochs;
 }
 
-std::optional<Int16> ProducerEpochs::bump(Int64 producer_id, Int16 epoch)
+void ProducerEpochs::expire(Clock::time_point now)
 {
-    std::lock_guard lock(mutex);
-    auto it = epochs.find(producer_id);
-    if (it != epochs.end())
+    while (!order.empty())
     {
-        if (it->second == epoch + 1)
-            return it->second;
-        if (it->second > epoch + 1)
-            return std::nullopt;
-        it->second = static_cast<Int16>(epoch + 1);
-        return it->second;
+        auto it = producers.find(order.front());
+        chassert(it != producers.end());
+        if (now - it->second.last_bump < retention)
+            break;
+        producers.erase(it);
+        order.pop_front();
     }
+}
+
+ProducerEpochs::BumpResult ProducerEpochs::bump(Int64 producer_id, Int16 epoch)
+{
+    const auto now = Clock::now();
+    const auto new_epoch = static_cast<Int16>(epoch + 1);
+
+    std::lock_guard lock(mutex);
+    expire(now);
+
+    auto it = producers.find(producer_id);
+    if (it != producers.end())
+    {
+        Producer & producer = it->second;
+        if (producer.epoch > new_epoch)
+            return {ErrorCode::INVALID_PRODUCER_EPOCH, -1};
+        producer.epoch = new_epoch;
+        producer.last_bump = now;
+        /// Does not allocate.
+        order.splice(order.end(), order, producer.position);
+        return {ErrorCode::NONE, new_epoch};
+    }
+
+    /// All the tracked producers have bumped their epochs recently, so their delayed requests can still arrive:
+    /// forgetting one of them would let such a request insert the records again. The client retries later.
+    if (producers.size() >= max_producers)
+        return {ErrorCode::COORDINATOR_NOT_AVAILABLE, -1};
 
     /// Allocate before inserting, so that an exception does not leave the containers inconsistent.
     order.push_back(producer_id);
     try
     {
-        epochs.emplace(producer_id, static_cast<Int16>(epoch + 1));
+        producers.emplace(producer_id, Producer{new_epoch, now, std::prev(order.end())});
     }
     catch (...)
     {
         order.pop_back();
         throw;
     }
-
-    if (order.size() > max_producers)
-    {
-        epochs.erase(order.front());
-        order.pop_front();
-    }
-    return static_cast<Int16>(epoch + 1);
+    return {ErrorCode::NONE, new_epoch};
 }
 
 void ProducerEpochs::check(Int64 producer_id, Int16 epoch)
 {
     std::lock_guard lock(mutex);
-    auto it = epochs.find(producer_id);
-    if (it == epochs.end())
+    auto it = producers.find(producer_id);
+    if (it == producers.end())
         return;
-    if (epoch < it->second)
+    Producer & producer = it->second;
+    if (epoch < producer.epoch)
         throw Error(ErrorCode::INVALID_PRODUCER_EPOCH, ErrorCodes::BAD_ARGUMENTS,
-            "The epoch {} of the producer {} is fenced by its newer epoch {}", epoch, producer_id, it->second);
+            "The epoch {} of the producer {} is fenced by its newer epoch {}", epoch, producer_id, producer.epoch);
     /// A batch of a newer epoch, e.g. bumped through another server, fences the older ones too.
-    it->second = epoch;
+    producer.epoch = epoch;
 }
 
 const char * GroupCoordinator::stateName(State state)

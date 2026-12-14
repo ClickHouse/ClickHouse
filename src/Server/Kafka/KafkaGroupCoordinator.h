@@ -2,7 +2,7 @@
 
 #include <Server/Kafka/KafkaProtocol.h>
 #include <Server/Kafka/KafkaTopics.h>
-#include <Common/DequeWithMemoryTracking.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <base/defines.h>
 
@@ -212,7 +212,11 @@ private:
   * of the previous epoch and the retry of the same records in the new epoch have different deduplication tokens:
   * the requests of the previous epoch are rejected with `INVALID_PRODUCER_EPOCH` instead.
   * The epochs are kept in memory of this server, so a producer must send its requests to the same server, as for consumer groups.
-  * Only the producers that have bumped their epoch are tracked, and at most `max_producers` of them: the oldest are forgotten.
+  * Only the producers that have bumped their epoch are tracked. A producer is forgotten only when its latest bump is older than
+  * `retention`, which is much longer than a Kafka client waits for a request (`delivery.timeout.ms` is two minutes by default),
+  * so no delayed request of a forgotten epoch can arrive anymore. At most `max_producers` producers are tracked:
+  * when all of them have bumped their epoch within `retention`, a new bump is refused with a retriable error
+  * instead of forgetting a producer whose delayed requests could still arrive.
   */
 class ProducerEpochs
 {
@@ -220,20 +224,41 @@ public:
     static ProducerEpochs & instance();
 
     static constexpr size_t max_producers = 100000;
+    static constexpr std::chrono::seconds retention{1800};
 
-    /// Bumps the epoch of a producer that has the epoch `epoch`. Returns the new epoch,
-    /// or `std::nullopt` if the producer is fenced: another `InitProducerId` has already bumped the epoch past `epoch + 1`.
+    struct BumpResult
+    {
+        ErrorCode error = ErrorCode::NONE;
+        Int16 epoch = -1;
+    };
+
+    /// Bumps the epoch of a producer that has the epoch `epoch` and returns the new epoch.
+    /// Returns `INVALID_PRODUCER_EPOCH` if the producer is fenced: another `InitProducerId` has already bumped the epoch
+    /// past `epoch + 1`, and `COORDINATOR_NOT_AVAILABLE` if `max_producers` producers have bumped their epochs within `retention`.
     /// A retry of the same `InitProducerId` gets the same new epoch.
-    std::optional<Int16> bump(Int64 producer_id, Int16 epoch);
+    BumpResult bump(Int64 producer_id, Int16 epoch);
 
     /// Throws `INVALID_PRODUCER_EPOCH` if the epoch of a batch is older than the current epoch of the producer.
     void check(Int64 producer_id, Int16 epoch);
 
 private:
+    using Clock = std::chrono::steady_clock;
+
+    struct Producer
+    {
+        Int16 epoch = 0;
+        Clock::time_point last_bump;
+        /// The position in `order`.
+        ListWithMemoryTracking<Int64>::iterator position;
+    };
+
+    /// Forgets the producers whose latest bump is older than `retention`.
+    void expire(Clock::time_point now) TSA_REQUIRES(mutex);
+
     std::mutex mutex;
-    UnorderedMapWithMemoryTracking<Int64, Int16> epochs TSA_GUARDED_BY(mutex);
-    /// The producers in the order of their first bump, to forget the oldest.
-    DequeWithMemoryTracking<Int64> order TSA_GUARDED_BY(mutex);
+    UnorderedMapWithMemoryTracking<Int64, Producer> producers TSA_GUARDED_BY(mutex);
+    /// The producers in the order of their latest bump, to forget the expired ones.
+    ListWithMemoryTracking<Int64> order TSA_GUARDED_BY(mutex);
 };
 
 struct CommittedOffset
