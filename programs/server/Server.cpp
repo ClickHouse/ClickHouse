@@ -2873,6 +2873,11 @@ try
 
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
+            /// Right after the replacement, so that they never disagree with the live config if a later step throws.
+            global_context->setServerConnectionConfig(std::move(new_connection_config));
+            if (auto query_metric_log = global_context->getQueryMetricLog())
+                query_metric_log->setCollectIntervalMilliseconds(new_query_metric_log_collect_interval);
+
             ServerSettings new_server_settings;
             new_server_settings.loadSettingsFromConfig(config());
 
@@ -3015,9 +3020,6 @@ try
 
             global_context->setRemoteHostFilter(config());
             global_context->setHTTPHeaderFilter(config());
-            global_context->setServerConnectionConfig(std::move(new_connection_config));
-            if (auto query_metric_log = global_context->getQueryMetricLog())
-                query_metric_log->setCollectIntervalMilliseconds(new_query_metric_log_collect_interval);
 
             global_context->setMaxTableSizeToDrop(new_server_settings[ServerSetting::max_table_size_to_drop]);
             global_context->setMaxPartitionSizeToDrop(new_server_settings[ServerSetting::max_partition_size_to_drop]);
