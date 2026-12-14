@@ -71,8 +71,8 @@ struct AggregationNarrowKeys
     VectorWithMemoryTracking<Key> keys;
     /// The width of the packed key: 8 or 16 bits.
     UInt8 packed_bits = 0;
-    /// The widest packed key that is better than the keys of the method chosen by the types of the keys:
-    /// 8 bits if that method is already a lookup table of 65536 cells for one key.
+    /// The widest packed key: 8 bits if a table of 65536 cells does not fit the bounds of the table of a thread of
+    /// the adaptive aggregation.
     UInt8 max_packed_bits = max_bits;
     /// The bits of the packed key that the keys take: the table holds at most `1 << used_bits` keys.
     UInt8 used_bits = 0;

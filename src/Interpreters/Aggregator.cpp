@@ -1063,11 +1063,11 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         /// which also serve many integer keys. Whether the keys are integers is seen in the first block.
         switch (method_chosen)
         {
-            case AggregatedDataVariants::Type::key16:
-                /// Already a lookup table of 65536 cells with the key as it is. Only the table of 256 cells is better,
-                /// and only for one aggregate function (see `AggregationNarrowKeys::prefer_8_bits`).
-                narrow_keys_possible = params.aggregates_size == 1;
-                break;
+            /// `key16` is not here: it is already a lookup table of 65536 cells with the key as it is, and the cells in use
+            /// for keys in a narrow range are close to each other. Packing the keys into the table of 256 cells adds
+            /// a pass over the keys, and `addBatchLookupTable8` is slower than the main loop of the aggregation for
+            /// the aggregate functions with `add` of a medium size (`group_by_functions_with_medium_add`: `entropy`,
+            /// `groupArraySorted`, `quantileTiming` were 8% to 21% slower).
             case AggregatedDataVariants::Type::keys16:
             case AggregatedDataVariants::Type::key32:
             case AggregatedDataVariants::Type::key64:
@@ -2890,8 +2890,6 @@ bool Aggregator::prepareNarrowKeys(
 
         auto narrow_keys = std::make_unique<AggregationNarrowKeys>();
         narrow_keys->keys.resize(num_keys);
-        if (method_chosen == AggregatedDataVariants::Type::key16)
-            narrow_keys->max_packed_bits = 8;
         narrow_keys->prefer_8_bits = params.aggregates_size == 1;
 
         /// The cells of a lookup table are what `adaptive_aggregator_freeze_threshold_bytes` bounds in a table of
