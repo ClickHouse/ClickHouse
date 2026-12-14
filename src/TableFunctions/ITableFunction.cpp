@@ -340,10 +340,11 @@ String ITableFunction::getAzureURIForAccessCheck(const String & container_url, c
 {
     /// A container URL is requested as a URL: any other character, a dot or an empty segment can change where it points.
     const String prefix = container_url + "/";
-    const size_t scheme_end = prefix.find("://");
+    static constexpr std::string_view scheme_delimiter = "://";
+    const size_t scheme_end = prefix.find(scheme_delimiter);
     if (scheme_end == String::npos)
         return {};
-    const std::string_view path = std::string_view(prefix).substr(scheme_end + 3);
+    const std::string_view path = std::string_view(prefix).substr(scheme_end + scheme_delimiter.size());
     if (!std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
         || hasDotSegment(path) || path.contains("//"))
         return {};

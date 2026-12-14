@@ -195,7 +195,8 @@ public:
     /// `uri` normalized by Poco; an unparsable URI becomes empty.
     static String normalizeURIForAccessCheck(const String & uri);
 
-    /// The subject of an `AZURE` filter: the blob URL without the SAS; empty when it may not be the accessed location.
+    /// The subject of an `AZURE` filter: `container_url`, from which the caller removed the query, and the blob path.
+    /// Empty when it may not be the accessed location, e.g. when `container_url` still has a query.
     static String getAzureURIForAccessCheck(const String & container_url, const String & blob_path);
 
     /// Checks the source grant for `uri`; a location that no filter would see as accessed needs the whole-source grant.
