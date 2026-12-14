@@ -23,10 +23,19 @@ for i in $(seq 0 39); do echo "INSERT INTO t_index_retired_key VALUES ($i, $((10
 $CLICKHOUSE_CLIENT -q "SYSTEM UNLOAD PRIMARY KEY t_index_retired_key"
 
 # The values of `b` are 100..139, so zero can only come from the default value.
-$CLICKHOUSE_CLIENT --max_threads 1 -q "
+QUERY_ID="${CLICKHOUSE_DATABASE}_06169_$RANDOM$RANDOM"
+$CLICKHOUSE_CLIENT --max_threads 1 --query_id "$QUERY_ID" -q "
     SELECT count() >= 40, countIf(b = 0)
     FROM (SELECT b, sleepEachRow(0.04) FROM mergeTreeIndex(currentDatabase(), t_index_retired_key))" &
 PID=$!
+
+# Wait until the query has produced its first rows: then it has captured the parts and the metadata snapshot,
+# so the merges started below cannot reduce the number of parts it reads.
+while [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '$QUERY_ID' AND read_rows > 0") == 0 ]]
+do
+    kill -0 $PID 2>/dev/null || break
+    sleep 0.01
+done
 
 $CLICKHOUSE_CLIENT -q "SYSTEM START MERGES t_index_retired_key"
 $CLICKHOUSE_CLIENT --allow_experimental_modify_sorting_key 1 -q "ALTER TABLE t_index_retired_key MODIFY PRIMARY KEY a, MODIFY ORDER BY (a, c)"
