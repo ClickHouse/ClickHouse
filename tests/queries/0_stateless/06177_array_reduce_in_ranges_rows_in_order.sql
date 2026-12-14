@@ -1,5 +1,6 @@
--- The rows of a range are added one by one in order, so a sum of floats is the same as with `arrayReduce`.
--- A sum over the same rows with `sum` of a column adds them in another order and gives 2.
+-- The rows of a range shorter than the pre-aggregated blocks of 64 rows are added one by one in order, so a sum of
+-- floats is the same as with `arrayReduce`. A sum over the same rows with `sum` of a column adds them in another order
+-- and gives 2.
 WITH arrayFlatten(arrayMap(i -> [1e20, 1., -1e20, 1.], range(8))) AS a
 SELECT arrayReduceInRanges('sum', [(1, 32), (2, 31), (1, 4)], a), arrayReduce('sum', a);
 
