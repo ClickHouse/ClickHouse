@@ -5,12 +5,12 @@ from helpers.cluster import ClickHouseCluster
 cluster = ClickHouseCluster(__file__)
 
 # Every instance gets a copy of the production `config.xml`, which sets the element explicitly, so
-# `node_off` removes it to run at the compatibility default an upgraded deployment has.
+# `node_on` removes it to run at the default an upgraded deployment has, and `node_off` disables it.
 node_on = cluster.add_instance(
-    "node_on", main_configs=["configs/readonly_restricts_set_role.xml"]
+    "node_on", main_configs=["configs/readonly_restricts_set_role_absent.xml"]
 )
 node_off = cluster.add_instance(
-    "node_off", main_configs=["configs/readonly_restricts_set_role_absent.xml"]
+    "node_off", main_configs=["configs/readonly_restricts_set_role_disabled.xml"]
 )
 
 
@@ -65,7 +65,7 @@ def test_set_role_allowed_without_readonly():
     assert answer.strip() == "['other_role']"
 
 
-def test_set_role_allowed_at_default_settings():
+def test_set_role_allowed_when_disabled():
     answer, error = as_probe(node_off, "SET ROLE other_role; SELECT currentRoles()", 1)
     assert error == ""
     assert answer.strip() == "['other_role']"
@@ -93,7 +93,7 @@ def test_set_role_refused_mid_session():
     assert roles == "['ro_role']"
 
 
-def test_set_role_allowed_mid_session_at_default_settings():
+def test_set_role_allowed_mid_session_when_disabled():
     error, roles = in_session(node_off, "allowed_mid_session")
     assert error is None
     assert roles == "['other_role']"
@@ -151,7 +151,7 @@ def test_set_default_role_refused_when_enabled(readonly, statement):
     assert answer.strip() == "['ro_role']"
 
 
-def test_set_default_role_allowed_at_default_settings():
+def test_set_default_role_allowed_when_disabled():
     _, error = node_off.query_and_get_answer_with_error(
         "SET DEFAULT ROLE other_role TO CURRENT_USER",
         user="default_role_probe",
