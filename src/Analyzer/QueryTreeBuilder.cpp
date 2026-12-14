@@ -334,6 +334,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
                 settings_changes.insert(settings_changes.end(), single_change.begin(), single_change.end());
             }
         }
+
+        /// The clause of a query inside the body of a `SQL SECURITY DEFINER` / `NONE` view must not turn parallel replicas back on.
+        if (updated_context->isSQLSecurityOverriddenBody())
+            updated_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
     }
 
     const auto enable_order_by_all = updated_context->getSettingsRef()[Setting::enable_order_by_all];
