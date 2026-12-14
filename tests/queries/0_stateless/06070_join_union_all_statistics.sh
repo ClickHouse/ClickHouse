@@ -34,6 +34,10 @@ $CLICKHOUSE_CLIENT -nq "
     INSERT INTO t_06070_right VALUES (1, 50), (2, 60);
 "
 
+# Parallel replicas are not what this test is about, and they change what it reads: the join step of their plan
+# carries no input labels, so the union is shown as `R<n>` instead of its alias, and every replica runs the join
+# over its own share of the two `MergeTree` tables, so the build and probe row counts of the query need not be
+# `1` and `6`. The query therefore runs without them.
 query="
     SELECT nation, sum(revenue)
     FROM t_06070_customer
@@ -45,17 +49,19 @@ query="
     ) AS union_input ON t_06070_customer.id = union_input.customer
     WHERE nation = 'CHINA'
     GROUP BY nation
-    SETTINGS collect_hash_table_stats_during_joins = 1,
+    SETTINGS enable_parallel_replicas = 0,
+        collect_hash_table_stats_during_joins = 1,
         use_hash_table_stats_for_join_reordering = 1
 "
 
+# The union is the only relation with six rows, so its estimate is matched without its label.
 cold_plan=$($CLICKHOUSE_CLIENT -nq "EXPLAIN PLAN $query")
-if ! grep -Eq 'union_input\[(no_stats~)?6\]' <<< "$cold_plan"; then
+if ! grep -Eq '[A-Za-z0-9_]+\[(no_stats~)?6\]' <<< "$cold_plan"; then
     echo "UNION ALL inputs were not summed"
     echo "$cold_plan"
     exit 1
 fi
-if grep -q 'union_input\[cache~' <<< "$cold_plan"; then
+if grep -Eq '[A-Za-z0-9_]+\[cache~6\]' <<< "$cold_plan"; then
     echo "Cold UNION ALL unexpectedly used runtime cache statistics"
     echo "$cold_plan"
     exit 1
@@ -67,7 +73,7 @@ $CLICKHOUSE_CLIENT -nq "$query" > /dev/null
 $CLICKHOUSE_CLIENT --query_id="$query_id" -nq "$query" > /dev/null
 
 hot_plan=$($CLICKHOUSE_CLIENT -nq "EXPLAIN PLAN $query")
-if ! grep -Eq 'union_input\[((no_stats|cache)~)?6\]' <<< "$hot_plan"; then
+if ! grep -Eq '[A-Za-z0-9_]+\[((no_stats|cache)~)?6\]' <<< "$hot_plan"; then
     echo "Hot UNION ALL changed the expected row estimate"
     echo "$hot_plan"
     exit 1
