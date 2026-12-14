@@ -56,7 +56,7 @@ void FutureConnection::setSocket(Poco::Net::Socket socket, UInt64 protocol_versi
         return;
 
     LOG_TRACE(log, "Setting socket for FutureConnection");
-    promise.set_value(Connection{.socket = std::move(socket), .protocol_version = protocol_version});
+    promise.set_value(Connection{.socket = socket, .protocol_version = protocol_version});
     notifyWaiter();
 }
 

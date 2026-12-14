@@ -42,7 +42,7 @@ do
         ) AS distributed_query_id
         SELECT extract(message, 'operation=([a-z_]+)') AS operation, count() > 0 AS sent, countIf(message NOT LIKE '%formats_version=1&%') AS without_version_1
         FROM system.text_log
-        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR AND message LIKE 'Request URI:%'
+        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND message LIKE 'Request URI:%'
             AND position(message, distributed_query_id) > 0
         GROUP BY operation
         ORDER BY operation

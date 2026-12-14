@@ -48,7 +48,7 @@ SELECT
     count() > 0 AS tasks_ran,
     arrayStringConcat(groupUniqArray(extract(message, 'formats version (\\d+)')), ',') AS used_version
 FROM system.text_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
     AND message LIKE 'Task % reads and writes the exchanged data in formats version %'
     AND query_id IN
     (
