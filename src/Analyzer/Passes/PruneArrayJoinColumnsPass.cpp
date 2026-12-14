@@ -71,7 +71,8 @@ struct ExpressionUsage
 
 struct ArrayJoinUsage
 {
-    ArrayJoinNode * array_join_node = nullptr;
+    /// owned: pruning one node can free a subquery that has other collected nodes
+    std::shared_ptr<ArrayJoinNode> array_join_node;
 
     /// Keyed by the ARRAY JOIN column name.
     std::unordered_map<std::string, ExpressionUsage> expressions;
@@ -128,7 +129,7 @@ public:
             return;
 
         ArrayJoinUsage usage;
-        usage.array_join_node = array_join_node;
+        usage.array_join_node = std::static_pointer_cast<ArrayJoinNode>(node);
 
         for (const auto & join_expr : array_join_node->getJoinExpressions().getNodes())
         {
