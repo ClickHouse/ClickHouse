@@ -7,42 +7,42 @@
       "versionId": "c33c082ec2260c6f4f3b7a67780dabde513078879bf6c10f878a75a00b604e2d",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-14T11:46:22.979Z",
+          "updatedAt": "2026-12-14T11:48:37.223Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ar": {
-          "updatedAt": "2026-12-14T11:46:23.451Z",
+          "updatedAt": "2026-12-14T11:48:37.679Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "zh": {
-          "updatedAt": "2026-12-14T11:46:23.373Z",
+          "updatedAt": "2026-12-14T11:48:37.608Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-14T11:46:23.221Z",
+          "updatedAt": "2026-12-14T11:48:37.465Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ru": {
-          "updatedAt": "2026-12-14T11:46:23.296Z",
+          "updatedAt": "2026-12-14T11:48:37.536Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "fr": {
-          "updatedAt": "2026-12-14T11:46:23.525Z",
+          "updatedAt": "2026-12-14T11:48:37.750Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ja": {
-          "updatedAt": "2026-12-14T11:46:23.056Z",
+          "updatedAt": "2026-12-14T11:48:37.319Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ko": {
-          "updatedAt": "2026-12-14T11:46:23.146Z",
+          "updatedAt": "2026-12-14T11:48:37.392Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         }
@@ -73195,47 +73195,47 @@
     },
     {
       "fileId": "ec81e3f8c71cdd06bd86e81c896bbd2d74012ad7a6150b5f07aa01dd725b9bda",
-      "versionId": "60f2da239286e5172856e045b702490a5a9e3e02db5b250051cf3387644c8160",
+      "versionId": "fdcd0d8fca0d5bd1fd24fedd34a928f28214664d83db526335cbebfc83fdd80a",
       "translations": {
-        "es": {
-          "updatedAt": "2026-09-24T10:24:06.913Z",
-          "fileName": "es/concepts/features/security/external-authenticators/http.mdx",
-          "postProcessHash": "ab14ed771adb6182b278aab812656452c90d23e5e3af2824e6453698d8ccc493"
-        },
         "ja": {
-          "updatedAt": "2026-09-24T10:24:06.913Z",
+          "updatedAt": "2026-12-14T11:48:39.687Z",
           "fileName": "ja/concepts/features/security/external-authenticators/http.mdx",
-          "postProcessHash": "f2f67e5b4aacdcb22c04874cb24ea77334051784e2096c1e58ae5370be775d98"
-        },
-        "ko": {
-          "updatedAt": "2026-09-24T10:24:06.914Z",
-          "fileName": "ko/concepts/features/security/external-authenticators/http.mdx",
-          "postProcessHash": "adb24b2a6d7fa3d013d877b2552efeab6eaad067c60382494c01ace718c3e09b"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-09-24T10:24:06.914Z",
-          "fileName": "pt-BR/concepts/features/security/external-authenticators/http.mdx",
-          "postProcessHash": "806d70f0c279ca2b11a89a11f8b81ec11169bf3a9d900674c4c4c1c70f502b88"
-        },
-        "ru": {
-          "updatedAt": "2026-09-24T10:24:06.914Z",
-          "fileName": "ru/concepts/features/security/external-authenticators/http.mdx",
-          "postProcessHash": "ab45da5ab5b3a4fae54a99a2ed0ac3034423f0342188605319bd5efcf5d68f8a"
+          "postProcessHash": "5d1a542fec5239825c170525b52f7d6918420dd11380bcb76b4fae257cb7d554"
         },
         "zh": {
-          "updatedAt": "2026-09-24T10:24:06.915Z",
+          "updatedAt": "2026-12-14T11:48:39.688Z",
           "fileName": "zh/concepts/features/security/external-authenticators/http.mdx",
-          "postProcessHash": "03a09fc5fa85e5e09c7eb6697e5905a9e96b639374a6169718b3b011b90adabb"
+          "postProcessHash": "77d35e11f166a7b1b56ed4ee9da3f3749ecf47b0298f5eb30d462046041f7da9"
+        },
+        "ru": {
+          "updatedAt": "2026-12-14T11:48:39.688Z",
+          "fileName": "ru/concepts/features/security/external-authenticators/http.mdx",
+          "postProcessHash": "75fe1c6e15235b90b69ae4b6c6bb8f7eb956899f599f43e64c813277ad3b41af"
+        },
+        "es": {
+          "updatedAt": "2026-12-14T11:48:39.688Z",
+          "fileName": "es/concepts/features/security/external-authenticators/http.mdx",
+          "postProcessHash": "c30001a27514c7c258780ef90c48ff6f864c5c4a38f12ffe971e35ad8588e29d"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-14T11:48:39.688Z",
+          "fileName": "pt-BR/concepts/features/security/external-authenticators/http.mdx",
+          "postProcessHash": "fe2acb44a0ab0d18e1bdf09699bc02df81f20805218601e0fcd2680749c99124"
+        },
+        "ko": {
+          "updatedAt": "2026-12-14T11:48:39.688Z",
+          "fileName": "ko/concepts/features/security/external-authenticators/http.mdx",
+          "postProcessHash": "4d0fefa3fb7166f1d26c02d13db929f9560a60cde040e3a98f245867d49d6285"
         },
         "ar": {
-          "updatedAt": "2026-09-24T10:24:06.915Z",
+          "updatedAt": "2026-12-14T11:48:39.689Z",
           "fileName": "ar/concepts/features/security/external-authenticators/http.mdx",
-          "postProcessHash": "3219a9acf3e8298f85964498bf5cc3576c38cf92010c6ef50db1dc371b76999f"
+          "postProcessHash": "35476213b9d3866d9baf6655a59e24350596e2c3f978958f13acdb0f33f8b7a2"
         },
         "fr": {
-          "updatedAt": "2026-09-24T10:24:06.916Z",
+          "updatedAt": "2026-12-14T11:48:39.689Z",
           "fileName": "fr/concepts/features/security/external-authenticators/http.mdx",
-          "postProcessHash": "2a60a1979e5dc96a0001da41dfc7b6bc7e4d47fae2fac89d86bf5bd36b2d1501"
+          "postProcessHash": "b555fb0182deee4c1cd2b52d4b658140e22dbdef3cf7b6237349ba86a383f21a"
         }
       },
       "fileName": "concepts/features/security/external-authenticators/http.mdx"
