@@ -2811,7 +2811,6 @@ namespace
         }
 
     private:
-        /// Removes the rows added to the elements since the tuple had `old_size` rows.
         void popRowsAddedSince(size_t old_size)
         {
             auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
