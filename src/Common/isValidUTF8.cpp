@@ -501,6 +501,20 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
         return !anyNonZero<N>(err);
     };
 
+    /// The first invalid sequence, given that the window at `at` has an error and the bytes before it are valid: the
+    /// sequence with the first error ends at its lane and starts at most 3 bytes before it, after a valid prefix. For
+    /// a block: a single window costs more than the scalar code from its start when the error is near it.
+    auto fail_in_window = [&](size_t at) ALWAYS_INLINE
+    {
+        Window<N> w;
+        loadWindow<N>(data + at, w);
+        U8<N> err;
+        errors<N>(w, err);
+        static constexpr U8<N> indices = Impl::laneIndices<N>(std::make_index_sequence<N>{});
+        const size_t first = at + __builtin_reduce_min(indices | __builtin_bit_cast(U8<N>, err == 0));
+        return findInvalidScalar(data, len, sequenceStart(data, first >= 3 ? first - 3 : 0), len);
+    };
+
     size_t pos = N;
     if constexpr (memory == Memory::Exact)
     {
@@ -563,7 +577,15 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len)
             err |= e;
         }
         if (anyNonZero<N>(err))
-            return fail(pos);
+        {
+#pragma clang loop unroll(full)
+            for (size_t i = 0; i + 1 < unroll; ++i)
+            {
+                if (!window.template operator()<false, false>(pos + i * N))
+                    return fail_in_window(pos + i * N);
+            }
+            return fail_in_window(pos + (unroll - 1) * N);
+        }
     }
     for (; pos + N <= len; pos += N)
     {
