@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/resolveStorages.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromTableStep.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromTableFunctionStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -227,6 +228,8 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         if (read_via_interpreter || !canPushDownRowPolicyFilter(*storage, snapshot->metadata->getColumns(), required_columns))
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Table {} cannot apply the row policy filter of the serialized query plan", storage->getStorageID().getNameForLogs());
+
+        checkFilterInputsMatchTable(row_level_filter->actions, *snapshot, storage->getStorageID());
 
         for (const auto & name : required_columns)
             if (!header->has(name))
