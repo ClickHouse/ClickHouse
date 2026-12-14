@@ -31,9 +31,11 @@ namespace DB
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
+    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool correlated_subqueries_rewrite_to_window_functions;
     extern const SettingsBool enable_shared_storage_snapshot_in_query;
+    extern const SettingsBool make_distributed_plan;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
     extern const SettingsUInt64 max_bytes_to_sort;
@@ -41,6 +43,9 @@ namespace Setting
     extern const SettingsUInt64 max_rows_to_read;
     extern const SettingsUInt64 max_rows_to_read_leaf;
     extern const SettingsUInt64 max_rows_to_sort;
+    extern const SettingsBool optimize_read_in_order;
+    extern const SettingsBool query_plan_enable_optimizations;
+    extern const SettingsBool query_plan_reuse_storage_ordering_for_window_functions;
     extern const SettingsOverflowMode read_overflow_mode;
     extern const SettingsOverflowMode read_overflow_mode_leaf;
 }
@@ -95,6 +100,49 @@ bool settingsAllowRewrite(const Settings & settings)
         && !read_limit_breaks
         && !settings[Setting::apply_mutations_on_fly]
         && settings[Setting::enable_shared_storage_snapshot_in_query];
+}
+
+/// The settings under which the planner turns a window sort into finishing the order the table is read in.
+bool readsInStorageOrder(const Settings & settings)
+{
+    return settings[Setting::query_plan_enable_optimizations]
+        && settings[Setting::optimize_read_in_order]
+        && settings[Setting::query_plan_reuse_storage_ordering_for_window_functions]
+        && !settings[Setting::make_distributed_plan]
+        && !settings[Setting::allow_experimental_parallel_reading_from_replicas];
+}
+
+/// Reorders the partition columns to the sorting key order. False unless the sorting key starts with exactly these
+/// columns, ascending, and the partition key does not read only them (then every table partition is sorted on its own).
+bool orderByStorageOrder(VectorWithMemoryTracking<QueryTreeNodePtr> & partition_columns, const StorageInMemoryMetadata & metadata)
+{
+    const auto & sorting_key = metadata.getSortingKey();
+    if (sorting_key.column_names.size() < partition_columns.size())
+        return false;
+
+    VectorWithMemoryTracking<QueryTreeNodePtr> ordered;
+    for (size_t i = 0; i < partition_columns.size(); ++i)
+    {
+        if (i < sorting_key.reverse_flags.size() && sorting_key.reverse_flags[i])
+            return false;
+
+        auto it = std::ranges::find_if(partition_columns, [&](const QueryTreeNodePtr & column)
+            { return column->as<const ColumnNode &>().getColumnName() == sorting_key.column_names[i]; });
+        if (it == partition_columns.end() || std::ranges::find(ordered, *it) != ordered.end())
+            return false;
+        ordered.push_back(*it);
+    }
+
+    auto is_partition_column = [&](const String & name)
+    {
+        return std::ranges::any_of(ordered, [&](const QueryTreeNodePtr & column) { return column->as<const ColumnNode &>().getColumnName() == name; });
+    };
+    auto partition_key_columns = metadata.getColumnsRequiredForPartitionKey();
+    if (!partition_key_columns.empty() && std::ranges::all_of(partition_key_columns, is_partition_column))
+        return false;
+
+    partition_columns = std::move(ordered);
+    return true;
 }
 
 /// Whether two reads of the table within one query return the same rows with the same values of `used_columns`.
@@ -284,6 +332,10 @@ std::optional<Candidate> tryMatchCandidate(const QueryNode & subquery, const Que
         if (partition_column->as<const ColumnNode &>().getColumnName() == order_column_name)
             return {};
 
+    /// The window must only finish the order the table is read in: sorting the whole table can cost more than today's plan.
+    if (!orderByStorageOrder(candidate.outer_partition_columns, *outer_table->as<const TableNode &>().getStorageSnapshot()->metadata))
+        return {};
+
     if (!readsSameRows(*inner_table_node, used_columns, context))
         return {};
 
@@ -383,7 +435,8 @@ void tryRewrite(QueryTreeNodePtr & query_tree_node)
     const auto & context = query.getContext();
 
     /// Only a query that no other query filters: no filter passes a window, while it reaches the reads of the decorrelated plan.
-    if (context->isViewInnerQuery() || query.isCorrelated() || !settingsAllowRewrite(context->getSettingsRef()))
+    const auto & settings = context->getSettingsRef();
+    if (context->isViewInnerQuery() || query.isCorrelated() || !settingsAllowRewrite(settings) || !readsInStorageOrder(settings))
         return;
 
     const auto & table = query.getJoinTreeNode();

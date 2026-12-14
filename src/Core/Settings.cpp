@@ -8887,6 +8887,8 @@ Compute a correlated scalar subquery that counts or sums the preceding rows of t
 
 The subquery must read the same `MergeTree` table as the enclosing query. Its condition must be equalities on the same columns and one comparison on one more column. The enclosing query must read only that table and must have no other `WHERE` conditions. The rewrite applies to `count()` with `<`, `>`, `<=` or `>=`, and to `sum(column)` with `<=` or `>=`.
 
+It applies only when the sorting key of the table starts with the columns of the equalities, so the window function only sorts the rows of each group, and not with parallel replicas.
+
 Examples:
 
 - `SELECT k, v FROM t AS o WHERE (SELECT count() FROM t AS i WHERE i.k = o.k AND i.v > o.v) < 3` computes the subquery as `count() OVER (PARTITION BY k ORDER BY v DESC GROUPS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)`.
