@@ -79,9 +79,11 @@ private:
 
 bool nestedColumnHasDefaultsAtNulls(const ColumnNullable & nullable_column, const DataTypePtr & output_type)
 {
-    const auto & null_map = nullable_column.getNullMapData();
-    if (memoryIsZero(null_map.data(), 0, null_map.size()))
+    /// A column without a null map has no NULLs.
+    const std::optional<NullMapView> maybe_null_map = nullable_column.tryGetNullMapData();
+    if (!maybe_null_map || memoryIsZero(maybe_null_map->data(), 0, maybe_null_map->size()))
         return true;
+    const NullMapView & null_map = *maybe_null_map;
 
     auto default_column = output_type->createColumn();
     default_column->insertDefault();
@@ -541,7 +543,14 @@ ColumnPtr castColumnOfPresentRows(const ColumnPtr & column, const DataTypePtr & 
     if (!nullable_column || !nullable_from_type || !nullable_to_type)
         return castColumn({column, from_type, name}, to_type);
 
-    const auto & null_map = nullable_column->getNullMapData();
+    /// A column without a null map has no NULLs: cast its nested column and keep it without a null map.
+    const std::optional<NullMapView> maybe_null_map = nullable_column->tryGetNullMapData();
+    if (!maybe_null_map)
+        return ColumnNullable::create(
+            castColumn({nullable_column->getNestedColumnPtr(), nullable_from_type->getNestedType(), name}, nullable_to_type->getNestedType())
+                ->convertToFullColumnIfConst(),
+            ColumnPtr());
+    const NullMapView & null_map = *maybe_null_map;
     IColumn::Filter present_rows(null_map.size());
     for (size_t row = 0; row < null_map.size(); ++row)
         present_rows[row] = !null_map[row];
@@ -550,7 +559,7 @@ ColumnPtr castColumnOfPresentRows(const ColumnPtr & column, const DataTypePtr & 
     auto casted = IColumn::mutate(castColumn(
         {present_values, nullable_from_type->getNestedType(), name}, nullable_to_type->getNestedType())->convertToFullColumnIfConst());
     casted->expand(null_map, /* inverted = */ true);
-    return ColumnNullable::create(std::move(casted), nullable_column->getNullMapColumnPtr());
+    return ColumnNullable::create(std::move(casted), nullable_column->tryGetNullMapColumnPtr());
 }
 
 MutableColumnPtr tryFormTypedValueFastPath(
@@ -1027,14 +1036,16 @@ static MutableColumnPtr tryFormAllNullResidualScalarTypedValue(
     MutableColumnPtr materialized_column;
     if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(typed_value_column.get()))
     {
-        const auto & null_map = nullable_column->getNullMapData();
-        const bool has_nulls = !memoryIsZero(null_map.data(), 0, null_map.size());
+        /// A column without a null map has no NULLs.
+        const std::optional<NullMapView> maybe_null_map = nullable_column->tryGetNullMapData();
+        const bool has_nulls = maybe_null_map && !memoryIsZero(maybe_null_map->data(), 0, maybe_null_map->size());
         if (!has_nulls)
         {
             materialized_column = IColumn::mutate(nullable_column->getNestedColumnPtr());
         }
         else
         {
+            const NullMapView & null_map = *maybe_null_map;
             /// Compact to the non-null rows in order (the `ColumnVariant`/exact builders expect the
             /// materialized column to contain only the present rows).
             IColumn::Filter non_null_filter(num_rows);
