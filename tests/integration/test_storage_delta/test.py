@@ -3792,6 +3792,9 @@ def test_concurrent_queries(started_cluster, partitioned):
         assert "commit conflict at version" in e
 
     s3_objects = list(minio_client.list_objects(bucket, result_file, recursive=True))
+    object_names = {obj.object_name for obj in s3_objects}
+    assert f"{result_file}/_delta_log/00000000000000000010.checkpoint.parquet" in object_names, object_names
+    assert f"{result_file}/_delta_log/_last_checkpoint" in object_names, object_names
     file_names = []
     for obj in s3_objects:
         print(f"File: {obj.object_name}")
