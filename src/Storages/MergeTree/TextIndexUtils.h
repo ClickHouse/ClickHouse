@@ -33,7 +33,7 @@ public:
         MergeTreeWriterSettings writer_settings_,
         CompressionCodecPtr default_codec_,
         String marks_file_extension_,
-        const MergeTreeSettings & storage_settings);
+        MergeTreeSettingsPtr storage_settings_);
 
     String getName() const override { return "BuildTextIndexTransform"; }
 
@@ -61,6 +61,7 @@ private:
     MergeTreeWriterSettings writer_settings;
     CompressionCodecPtr default_codec;
     String marks_file_extension;
+    MergeTreeSettingsPtr storage_settings;
 
     /// Number of rows in blocks processed by the transform.
     size_t num_processed_rows = 0;
@@ -88,7 +89,7 @@ public:
         MergeTreeMutableDataPartPtr new_data_part_,
         size_t num_rows_,
         MergeTreeIndexPtr index_ptr_,
-        std::shared_ptr<MergedPartOffsets> merged_part_offsets_,
+        MergedPartOffsetsPtr merged_part_offsets_,
         const MergeTreeReaderSettings & reader_settings_,
         const MergeTreeWriterSettings & writer_settings_,
         bool need_fsync_);
@@ -116,8 +117,6 @@ private:
     void readDictionaryBlock(size_t source_num);
     /// Throws CORRUPTED_DATA if the sorted row ids do not fit into the rows of the part; no-op without merged part offsets.
     void checkRowIdsInPart(std::span<const UInt32> row_ids, size_t part_index) const;
-    /// Checks and adjusts all row ids in place; no-op without merged part offsets.
-    void adjustPartOffsets(std::span<UInt32> row_ids, size_t part_index) const;
 
     /// One source's posting list metadata for the current token; postings are decoded lazily on flush.
     struct TokenSource
@@ -128,6 +127,10 @@ private:
 
     /// Cursor over the sorted (remapped) row ids of one source, one decoded segment at a time.
     struct PostingsMergeCursor;
+
+    /// Checks and adjusts in place the just decoded row ids of the cursor; no-op without merged part offsets.
+    /// Row ids of the rows dropped by the merge are removed.
+    void adjustPartOffsets(PostingsMergeCursor & cursor);
 
     /// A merge queue that streams the row ids of several postings cursors in the globally sorted order.
     class PostingsMergeQueue;
@@ -146,8 +149,9 @@ private:
     /// Every chunk but the last holds a multiple of IPostingListEncoder::append_granularity row ids, as the posting list encoder requires.
     template <typename Sink> void mergePostings(Sink && sink);
 
-    TokenPostingsInfo flushRawPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality);
-    TokenPostingsInfo flushEncodedPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality);
+    /// Merges the postings of the current token and writes them as raw or encoded postings, depending on the merged cardinality.
+    /// The resulting posting list is empty if the merge drops all rows of the token.
+    TokenPostingsInfo flushPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality);
 
     void flushPostingList();
     void flushDictionaryBlock();
@@ -159,7 +163,7 @@ private:
     MergeTreeIndexTextParams params;
 
     /// If not null, posting list values must be recalculated using merged offsets.
-    std::shared_ptr<MergedPartOffsets> merged_part_offsets;
+    MergedPartOffsetsPtr merged_part_offsets;
     MergeTreeWriterSettings writer_settings;
 
     /// Whether to fsync the produced index files in finalize
@@ -186,6 +190,9 @@ private:
     /// Merges the postings cursors of the current token; drained by every mergePostings call.
     std::unique_ptr<PostingsMergeQueue> postings_queue;
     std::unique_ptr<PositionsMerge> positions_merge;
+
+    /// Number of the current token's row ids that belong to rows dropped by the merge.
+    size_t num_dropped_row_ids = 0;
 
     /// Sparse index accumulated for the task. Flushed only once in the end of the task.
     MutableColumnPtr sparse_index_tokens;
