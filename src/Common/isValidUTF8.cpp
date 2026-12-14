@@ -756,11 +756,18 @@ ALWAYS_INLINE void isValidUTF8RowsImpl(const UInt8 * chars, const UInt64 * offse
         const size_t first_row = row;
         const size_t begin = row_start(row);
         const size_t scan_end = std::min(data_end, std::max(begin + rows_chunk, row_end(row)));
-        const size_t valid_end = begin + findInvalidImpl<N, 2, Memory::Padded>(chars + begin, scan_end - begin);
+        /// A chunk of ASCII is read once. Otherwise the check stops at the first block that is not ASCII.
+        size_t valid_end = scan_end;
+        bool ascii = isASCIIImpl<N, 4, Memory::Padded>(chars + begin, scan_end - begin);
+        if (!ascii)
+        {
+            valid_end = begin + findInvalidImpl<N, 2, Memory::Padded>(chars + begin, scan_end - begin);
+            ascii = isASCIIImpl<N, 4, Memory::Padded>(chars + begin, valid_end - begin);
+        }
         const size_t last = rows_ending_before(row, valid_end);
 
         /// Without continuation bytes every row there starts and ends at a boundary.
-        if (isASCIIImpl<N, 4, Memory::Padded>(chars + begin, valid_end - begin))
+        if (ascii)
         {
             memset(res + row, 1, last - row);
         }
