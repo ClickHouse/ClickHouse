@@ -172,7 +172,7 @@ void StreamingStorageRegistry::shutdown()
 
     for (const auto & storage : shutdown_storages)
     {
-        runner.enqueueAndKeepTrack([&]()
+        runner.enqueueAndKeepTrack([storage]()
         {
             /// The StorageID may remain in `StreamingStorageRegistry::storages` while the table is gone from `DatabaseCatalog`.
             if (auto table = DatabaseCatalog::instance().tryGetTable(storage, Context::getGlobalContextInstance()))

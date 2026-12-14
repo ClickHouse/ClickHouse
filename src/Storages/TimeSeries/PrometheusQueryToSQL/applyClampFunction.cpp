@@ -40,6 +40,10 @@ SQLQueryPiece applyClampFunction(
     bool min_is_const = has_min && (arguments[min_index].store_method == StoreMethod::CONST_SCALAR);
     bool max_is_const = has_max && (arguments[max_index].store_method == StoreMethod::CONST_SCALAR);
 
+    /// An empty vector has no time grid for the conversion to VECTOR_GRID below, and the result is empty for any bounds.
+    if (arguments[0].store_method == StoreMethod::EMPTY)
+        return SQLQueryPiece{function_node, function_node->result_type, StoreMethod::EMPTY};
+
     /// PromQL: clamp() returns an empty vector if max < min. If both bounds are constant we know that already,
     /// otherwise the same check is added to the SQL expression below.
     if (min_is_const && max_is_const && (arguments[max_index].scalar_value < arguments[min_index].scalar_value))
