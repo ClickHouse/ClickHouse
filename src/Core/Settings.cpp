@@ -12167,7 +12167,7 @@ Requirements: the setting `allow_insert_into_iceberg` must also be enabled, the 
 
 Every file must belong to a single partition of the table, which is proven from the Parquet statistics: the `identity`, `truncate`, `year`, `month`, `day`, `hour` and `void` partition transforms are supported, the `bucket` transform is not. The partition source column must be of an integer, date, timestamp or string type: a table partitioned by a `Bool`, `Float32` or `Float64` column is not supported. A file whose statistics cannot prove this is rejected.
 )", EXPERIMENTAL | FEATURE_GATE, \
-        {"26.12", false, false, "New setting to gate the experimental Iceberg command `ALTER TABLE ... EXECUTE add_files`."}) \
+        {"27.1", false, false, "New setting to gate the experimental Iceberg command `ALTER TABLE ... EXECUTE add_files`."}) \
     DECLARE(Bool, write_full_path_in_iceberg_metadata, false, R"(
 Write full paths (including s3://) into iceberg metadata files. Tables created in a `DataLakeCatalog` database always get full paths.
 )", EXPERIMENTAL, \
