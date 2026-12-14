@@ -2363,7 +2363,6 @@ void Reader::preparePrewhere()
             createInternalFunctionTopKFilterResolver(top_k.threshold_tracker), {dag.getInputs().front()}, {});
         dag.getOutputs().push_back(&filter_node);
         add_single_step(dag, filter_node.result_name, /*needs_filter=*/ true, /*step_idx=*/ 0);
-        steps.back().is_top_k_filter = true;
     }
 
     if (row_level_filter)
@@ -5324,6 +5323,18 @@ size_t Reader::approxBytesRead(const RowGroup & row_group, size_t num_rows) cons
         selected_columns_compressed_bytes += size_t(
             getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
     return selected_columns_compressed_bytes * num_rows / std::max(size_t(1), size_t(row_group.meta->num_rows));
+}
+
+size_t Reader::approxBytesReadByFilterSteps(const RowGroup & row_group, size_t num_rows, size_t last_step) const
+{
+    /// `first_step_to_calculate` is the step that reads the column first: 0 for the main step, which never runs here,
+    /// and `SIZE_MAX` for a column that is never read.
+    size_t filter_columns_compressed_bytes = 0;
+    for (const auto & primitive_column : primitive_columns)
+        if (primitive_column.first_step_to_calculate >= 1 && primitive_column.first_step_to_calculate <= last_step)
+            filter_columns_compressed_bytes += size_t(
+                getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
+    return filter_columns_compressed_bytes * num_rows / std::max(size_t(1), size_t(row_group.meta->num_rows));
 }
 
 /// Shrinking reallocates a column, so it is skipped when only a little memory would be freed.

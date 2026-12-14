@@ -179,11 +179,11 @@ private:
     std::atomic<size_t> rows_read_without_chunk {0};
     std::atomic<size_t> bytes_read_without_chunk {0};
 
-    /// For a row subgroup that was read but delivers no chunk, because `PREWHERE` or the row-level filter dropped all
-    /// its rows: its rows count as read all the same. (Not for a row subgroup that TopN dynamic filtering skips at
-    /// delivery: `rows_read` is what shows that TopN skipped the row groups it could, see
-    /// `05317_parquet_top_k_row_group_order`.)
-    void countReadWithoutChunk(const RowGroup & row_group, const RowSubgroup & row_subgroup);
+    /// For a row subgroup that was read but delivers no chunk, because the filter steps up to `last_step` (the TopN
+    /// filter, the row-level filter and `PREWHERE`) dropped all its rows: its rows count as read all the same, with
+    /// the bytes of the columns these steps read. (Not for a row subgroup that TopN dynamic filtering skips at
+    /// delivery.)
+    void countReadWithoutChunk(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t last_step);
 
     void scheduleTask(Task task, bool is_first_in_group, MemoryUsageDiff & diff, VectorWithMemoryTracking<Task> & out_tasks);
     /// The estimated memory of the output of the primitive column `column_idx` in the row subgroup.

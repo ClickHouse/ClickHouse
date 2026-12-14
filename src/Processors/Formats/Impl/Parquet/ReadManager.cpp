@@ -622,18 +622,16 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
         {
             if (row_subgroup.filter.rows_pass == 0)
             {
-                /// `PREWHERE` or the row-level filter dropped all the rows at the previous step, so the row subgroup
-                /// delivers no chunk, but its rows were read. Not if there were no rows to read from the start, or the
-                /// TopN filter dropped them all: then `rows_pass_before_prewhere` is 0.
+                /// A filter step dropped all the rows at the previous step (the last one if this is the main step), so the
+                /// row subgroup delivers no chunk, but its rows were read. Not if there were no rows to read from the
+                /// start: then `rows_pass_before_prewhere` is 0.
                 if (row_subgroup.rows_pass_before_prewhere > 0)
-                    countReadWithoutChunk(row_group, row_subgroup);
+                    countReadWithoutChunk(row_group, row_subgroup, step_idx > 0 ? step_idx - 1 : reader.steps.size());
                 break;
             }
             if (step_idx > 0 && step_idx <= reader.steps.size())
             {
                 reader.applyPrewhere(row_subgroup, row_group, step_idx);
-                if (reader.steps[step_idx - 1].is_top_k_filter)
-                    row_subgroup.rows_pass_before_prewhere = row_subgroup.filter.rows_pass;
 
                 size_t next_step = (step_idx < reader.steps.size()) ? step_idx + 1 : 0;
                 if (next_step > 0)
@@ -1738,10 +1736,12 @@ ReadManager::ReadResult ReadManager::read()
     return {std::move(chunk), std::move(block_missing_values), virtual_bytes_read, virtual_rows_read};
 }
 
-void ReadManager::countReadWithoutChunk(const RowGroup & row_group, const RowSubgroup & row_subgroup)
+void ReadManager::countReadWithoutChunk(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t last_step)
 {
     rows_read_without_chunk.fetch_add(row_subgroup.rows_pass_before_prewhere, std::memory_order_relaxed);
-    bytes_read_without_chunk.fetch_add(reader.approxBytesRead(row_group, row_subgroup.filter.rows_total), std::memory_order_relaxed);
+    /// Only the columns of the filter steps: the other columns of the row subgroup are never read.
+    bytes_read_without_chunk.fetch_add(
+        reader.approxBytesReadByFilterSteps(row_group, row_subgroup.filter.rows_total, last_step), std::memory_order_relaxed);
 }
 
 }
