@@ -574,7 +574,7 @@ int SecureSocketImpl::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
 {
 	if ((mode & (SocketImpl::SELECT_READ | SocketImpl::SELECT_WRITE)) == 0)
 		throw InvalidArgumentException("waitForSendOrReceive needs SELECT_READ, SELECT_WRITE or both");
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	NonBlockingFilterBIO& filter = nonBlockingFilter();
 
 	const bool wantReceive = (mode & SocketImpl::SELECT_READ) != 0;
@@ -619,7 +619,7 @@ int SecureSocketImpl::sendNow(const void* buffer, int length)
 {
 	if (length <= 0)
 		throw InvalidArgumentException("sendNow needs a positive length");
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	NonBlockingFilterBIO& filter = nonBlockingFilter();
 	if (holdsSendError())
 		return -1;
@@ -677,7 +677,7 @@ int SecureSocketImpl::receiveNow(void* buffer, int length)
 {
 	if (length <= 0)
 		throw InvalidArgumentException("receiveNow needs a positive length");
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	NonBlockingFilterBIO& filter = nonBlockingFilter();
 
 	/// Outside the OpenSSL call, and counted in plaintext, as `receiveBytes` does.
@@ -737,7 +737,7 @@ Poco::UInt64 SecureSocketImpl::bytesSentNow() const
 
 void SecureSocketImpl::throwHeldSendError()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	_pSocket->throwHeldSendError();
 }
 
@@ -1057,7 +1057,7 @@ void SecureSocketImpl::setPeerHostName(const std::string& peerHostName)
 
 std::string SecureSocketImpl::getServerNameIndication() const
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (!_pSSL)
 		return {};
 

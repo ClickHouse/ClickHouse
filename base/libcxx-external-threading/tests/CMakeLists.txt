@@ -6,7 +6,9 @@ list(REMOVE_ITEM LIBCXX_THREAD_TESTS
     # The allocator constructor of std::packaged_task is removed since C++17.
     futures/futures.task/futures.task.members/ctor_func_alloc.pass.cpp
     # musl pthread_join does not detect a self-join and hangs.
-    thread.jthread/join.deadlock.pass.cpp)
+    thread.jthread/join.deadlock.pass.cpp
+    # Requires the fr_FR.UTF-8 locale.
+    thread.threads/thread.thread.class/thread.thread.id/stream.pass.cpp)
 
 if (SANITIZE)
     # Replaces operator new and operator delete, which the sanitizer runtimes define too.
@@ -36,6 +38,7 @@ set(LIBCXX_THREAD_TESTS_FAILING_IN_FIBERS
 add_library(libcxx_thread_tests_silk_thread_impl OBJECT silk_thread_impl.cpp "${ClickHouse_SOURCE_DIR}/contrib/silk/src/util/logger.cpp")
 target_compile_options(libcxx_thread_tests_silk_thread_impl PRIVATE -Wno-reserved-identifier)
 target_link_libraries(libcxx_thread_tests_silk_thread_impl PRIVATE ch_contrib::silk_fibers)
+target_include_directories(libcxx_thread_tests_silk_thread_impl PRIVATE "${ClickHouse_SOURCE_DIR}/base")
 
 add_custom_target(libcxx_external_threading_tests)
 

@@ -29,7 +29,7 @@ def main():
                 command=f"cmake -S {repo_path} -B {build_dir} -G Ninja"
                 f" -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP}"
                 " -DCOMPILER_CACHE=disabled -DENABLE_LIBRARIES=0 -DENABLE_TESTS=0 -DENABLE_UTILS=0"
-                " -DENABLE_THINLTO=0 -DENABLE_RUST=0 -DENABLE_LIBURING=1 -DENABLE_SILK=1"
+                " -DENABLE_THINLTO=0 -DENABLE_RUST=0 -DENABLE_LIBURING=1 -DENABLE_SILK=1 -DENABLE_EMBEDDED_CA_CERTIFICATES=0"
                 f" -DENABLE_LIBCXX_EXTERNAL_THREADING_TESTS=1 -DSANITIZE={sanitizer}",
             )
         )
