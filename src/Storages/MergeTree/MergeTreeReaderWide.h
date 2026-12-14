@@ -113,7 +113,7 @@ private:
     private:
         mutable std::mutex mutex;
         std::map<String, std::unique_ptr<MergeTreeReaderStream>> streams;
-        std::unordered_map<String, bool> prefetched;
+        UnorderedMapWithMemoryTracking<String, bool> prefetched TSA_GUARDED_BY(mutex);
         UnorderedMapWithMemoryTracking<String, RangesRead> ranges_read TSA_GUARDED_BY(mutex);
         /// The elements of `ranges_read`, whose addresses don't change, in a vector to be registered as is.
         VectorWithMemoryTracking<RangesRead *> ranges_read_list TSA_GUARDED_BY(mutex);
