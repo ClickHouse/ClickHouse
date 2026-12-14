@@ -59,21 +59,18 @@ wait_for_connect_start()
 
     # A visible process row does not mean a connect has begun: the row is inserted before the
     # interpreter that triggers analysis is constructed, so a cancellation can land ahead of the
-    # pool. The pool logs one line per attempt from inside the attempt itself, past the check
-    # that rejects an already cancelled query, so that line is the proof the connect started.
+    # pool. A thread of the query in Transport::connectTCP, connectSocket or wait is inside a TCP
+    # connection attempt, past the check that rejects an already cancelled query (Transport::close
+    # also runs in the cleanup after a failed attempt, so it is not matched). system.stack_trace
+    # reads live threads, so no log flush is needed; a capture can miss a thread, so it is retried.
     if [ "${wait_connect}" = "1" ]; then
         local connecting=0
         for _ in {1..200}; do
-            ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS text_log"
-            # system.text_log is MergeTree backed, so the randomized parallel replicas settings
-            # apply to reads of it. Pin them off per query rather than tagging the whole test.
-            # This marker is logged at DEBUG, so the arms need the CI logger level (trace); a
-            # coarser level makes them loud fixture failures rather than silent passes.
-            if [ "$(${CLICKHOUSE_CLIENT} -q "SELECT count() > 0 FROM system.text_log
-                    WHERE event_date >= yesterday() AND event_time >= now() - 600
-                      AND query_id = '${query_id}' AND logger_name = 'mysqlxx::Pool'
-                      AND message LIKE 'Connecting to%'
-                    SETTINGS enable_parallel_replicas = 0")" = "1" ]; then
+            if [ "$(${CLICKHOUSE_CLIENT} -q "SELECT count() > 0 FROM system.stack_trace
+                    WHERE thread_id IN (SELECT arrayJoin(thread_ids) FROM system.processes WHERE query_id = '${query_id}')
+                      AND query_id = '${query_id}'
+                      AND arrayExists(x -> match(demangle(addressToSymbol(x)), '^mysqlxx::Transport::(connectTCP|connectSocket|wait)[(]'), trace)
+                    SETTINGS allow_introspection_functions = 1")" = "1" ]; then
                 connecting=1
                 break
             fi
@@ -88,9 +85,8 @@ wait_for_connect_start()
 }
 
 # Run a query in the background and cancel it once it is really inside the MySQL connect.
-# Echoes the milliseconds from KILL QUERY to the client exit; the error text is left in
-# ${CLICKHOUSE_TMP}/${name}.err. The wait for the connect is not timed: it flushes text_log, which
-# can take tens of seconds on a loaded server.
+# Echoes the milliseconds from KILL QUERY to the client exit, so the wait for the connect is not
+# timed; the error text is left in ${CLICKHOUSE_TMP}/${name}.err.
 # With wait_connect = 1 the cancellation is held back until the pool has entered a connection
 # attempt, which every arm that cancels a connect must ask for.
 # Propagates the wait_for_connect_start return codes.
