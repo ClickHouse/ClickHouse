@@ -60,7 +60,11 @@ private:
     /// `inside_apply` tells whether `ast` is in the expression of an `APPLY` transformer. Returns whether a call was replaced.
     /// With `keep_root`, `ast` itself is not replaced, only the calls below it.
     static bool visitImpl(
-        ASTPtr & ast, ContextPtr context_, const LambdaNames & lambda_names, bool inside_apply, ExpandedASTBudget & budget,
+        ASTPtr & ast,
+        ContextPtr context_,
+        const LambdaNames & lambda_names,
+        bool inside_apply,
+        ExpandedASTBudget & budget,
         bool keep_root = false);
 
     /// `outer_scope` is the scope of the place of the call, if the call is in the body of another SQL function.
