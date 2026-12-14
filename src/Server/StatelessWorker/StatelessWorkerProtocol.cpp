@@ -23,19 +23,11 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
-    extern const int LOGICAL_ERROR;
 }
 
 namespace
 {
 
-/// Every writer and reader of a reply is given the initiator's formats version, so a version this build does not know fails here.
-void checkInitiatorFormatsVersion(UInt64 formats_version)
-{
-    if (formats_version == 0 || formats_version > DBMS_DISTRIBUTED_PLAN_FORMATS_VERSION)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A stateless worker reply in formats version {}, this server knows versions 1 to {}",
-            formats_version, DBMS_DISTRIBUTED_PLAN_FORMATS_VERSION);
-}
 
 constexpr std::string_view COLLECTOR_LOGS = "logs";
 
@@ -98,7 +90,8 @@ String TaskCollectors::toString() const
 
 void DistributedQueryTaskStatus::write(WriteBuffer & out, UInt64 formats_version) const
 {
-    checkInitiatorFormatsVersion(formats_version);
+    /// Throws `BAD_ARGUMENTS` for a version this server does not know.
+    getDistributedPlanFormats(formats_version);
     writeStringBinary(status, out);
     writeStringBinary(error_message, out);
     progress.write(out, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
@@ -110,7 +103,7 @@ void DistributedQueryTaskStatus::write(WriteBuffer & out, UInt64 formats_version
 
 void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 formats_version)
 {
-    checkInitiatorFormatsVersion(formats_version);
+    getDistributedPlanFormats(formats_version);
     readStringBinary(status, in);
     readStringBinary(error_message, in);
     progress.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
