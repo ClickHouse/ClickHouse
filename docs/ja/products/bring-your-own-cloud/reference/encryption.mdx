@@ -1,0 +1,64 @@
+---
+title: 'データ暗号化 (BYOC)'
+sidebarTitle: 'データ暗号化'
+keywords: ['BYOC', 'encryption', 'TDE', 'transparent data encryption', 'CMEK', 'customer-managed encryption keys', 'KMS']
+description: 'BYOC における保存時データの暗号化の仕組みと、ご自身のクラウドアカウント内のキーを使用して透過的データ暗号化 (TDE) および顧客管理暗号キー (CMEK) を利用する方法'
+doc_type: 'reference'
+---
+
+BYOC では、保存時のデータを 2 つのレベルで暗号化します。ストレージレベルの暗号化は常に有効です。さらに透過的データ暗号化 (TDE) により、その上にデータベースレベルの暗号化が加わります。TDE のキーは、ご自身のキー (CMEK) に置き換えることもできます。キーと暗号化されたデータは、いずれもご自身のクラウドアカウント内に保持されます。
+
+## ストレージレベルの暗号化 {#storage-encryption}
+
+テーブルデータとバックアップを格納するバケットは、クラウドプロバイダーが管理する AES-256 キーにより保存時に暗号化されます。具体的には、AWS では S3 のサーバー側暗号化、GCP では Google のデフォルト暗号化、Azure では Azure Storage のサービス側暗号化が適用されます。ユーザー側での設定は不要です。
+
+## 透過的データ暗号化 (TDE) {#tde}
+
+TDE は AWS、GCP、Azure で利用できます。TDE を使用する各サービスには、それぞれ固有のデータ暗号化キー (DEK) があります。ClickHouse は、テーブルデータをストレージに書き込む前に、`AES_256_CTR` を使用して DEK で暗号化します ([パフォーマンス](/ja/products/cloud/guides/security/cmek#performance)を参照) 。DEK はラップされた形式でのみ保存され、お客様のクラウドアカウント内のキー暗号化キー (KEK) によって暗号化されます。ClickHouseサーバーは起動時に DEK をアンラップし、メモリ上にのみ保持します。
+
+BYOC インフラストラクチャで TDE を有効にすると、ClickHouse はお客様のアカウント内に、デフォルトの KEK と、それを使用できるアイデンティティ (TDE デリゲート) を作成します。
+
+|           | AWS                                      | GCP                                                  | Azure                                          |
+| --------- | ---------------------------------------- | ---------------------------------------------------- | ---------------------------------------------- |
+| デフォルト KEK | KMS キー                                   | Cloud KMS キーリング `<infra>-tde` 内のキー `tde-default-kek` | Key Vault `<infra>-tde` 内のキー `tde-default-kek` |
+| TDE デリゲート | IAM role `<infra>-<region>-tde-delegate` | service account `<infra>-tde-delegate`               | マネージドID `<infra>-tde-delegate`                 |
+
+ClickHouseサーバーおよび ClickHouse 管理サービスは、必ず TDE デリゲートを介して KEK を使用します。KEK 自体がお客様のキー管理サービスの外に出ることはありません。
+
+TDE は、テーブルデータと、そのデータから作成されたバックアップを暗号化します。テーブル定義などのデータベースメタデータや、ClickHouse Keeper のステートは TDE の対象外です。
+
+### TDE を有効化する {#enable-tde}
+
+1. **BYOC インフラストラクチャで TDE を有効にします。** ClickHouse サポートにお問い合わせください。オンボーディング用のスタックには TDE のアクセス許可が含まれている必要があります。Terraform モジュールでは `include_tde_permissions` を、AWS CloudFormation テンプレートでは `IncludeTDEPermissions` を設定してください。インフラストラクチャのオンボーディングがすでに完了している場合は、先にこの設定を適用してスタックを更新してください。その後、ClickHouse がデフォルトの KEK と TDE デリゲートを作成します。
+2. **TDE を有効にしてサービスを作成します。** ClickHouse Cloud コンソールでサービスを作成する際に **Enterprise features** を開き、**Enable 透過的データ暗号化 (TDE)** をオンにします。クラウド API を使用する場合は、サービス作成時に `hasTransparentDataEncryption` を `true` に設定します。
+
+AWS で TDE を使用するには、ClickHouse 26.8 以降が必要です。
+
+TDE を有効にできるのはサービスの作成時のみで、後から無効にすることはできません。既存のサービスのデータを暗号化するには、TDE を有効にした新しいサービスを作成し、そこにデータをコピーしてください。
+
+## 顧客管理の暗号キー (CMEK) {#cmek}
+
+新しい TDE サービスでは、そのインフラストラクチャのデフォルトの KEK が使用されます。独自のキーを使用する場合は、次の手順を実行します。
+
+1. BYOC インフラストラクチャの AWS アカウント、GCPプロジェクト、または Azure テナントで **キーを作成します**。GCP では、キーのバージョンではなくキー自体を使用してください。Azure では、RSA キーを使用してください。
+2. **TDE デリゲートにキーへのアクセス権を付与します:**
+   * AWS: プリンシパル `arn:aws:iam::<account-id>:role/<infra>-<region>-tde-delegate` に対してアクション `kms:Encrypt`、`kms:Decrypt`、`kms:ReEncrypt*`、`kms:DescribeKey` を許可するキーポリシーステートメントを追加します。
+   * GCP: キーに対して、`<infra>-tde-delegate@<project-id>.iam.gserviceaccount.com` にロール **Cloud KMS CryptoKey Encrypter/Decrypter** と **Cloud KMS Viewer** を付与します。
+   * Azure: キーに対して、マネージドID `<infra>-tde-delegate` にロール **Key Vault Crypto User** を割り当てます。
+3. **サービスにキーを設定します。** コンソールでサービスの **設定** を開きます。**透過的データ暗号化** セクションで、キーの ARN (AWS)、キーのリソースパス (GCP)、またはキー名、Key Vault URI、テナント ID (Azure) を入力して保存します。AWS と GCP では、クラウド API で `transparentDataEncryptionKeyId` を設定することもできます。
+
+キーを適用するため、サービスが再起動されます。変更時には、現在のキーで DEK のラップを解除し、新しいキーで再度ラップします。データ自体は再暗号化されません。
+
+キーをローテーションするには、新しいキーでこれらの手順を繰り返します。このサービスのバックアップから復元されたサービスは復元時のキーを引き続き使用するため、それらのサービスのキーも変更してください。以前のキーは、どのサービスでも使用されなくなり、すべてのサービスが新しいキーで再起動された後に削除してください。
+
+<Warning>
+  キーを完全に削除すると、サービスのデータとそのバックアップは復旧できなくなります。各キー管理サービスでは、削除されたキーは一定の待機期間中であれば復旧できます。待機期間とキーの復旧方法については、[KMS キーポーラー](/ja/products/cloud/guides/security/cmek#kms-key-poller) を参照してください。
+</Warning>
+
+## キーへのアクセスチェック {#key-access-checks}
+
+ClickHouse は 10 分ごとに、TDE デリゲートが引き続きキーを使用できるかどうかを確認します。キーが無効化または削除された場合や、デリゲートのキーへのアクセス権が取り消された場合、ClickHouse はサービスを停止します。この場合でも、サービスとそのデータは保持されます。サービスを再開するには、キーへのアクセス権を回復してから、サービスを再起動してください。
+
+## バックアップと復元 {#backup-and-restore}
+
+TDE サービスのバックアップは暗号化された状態で保持されます。バックアップを復元すると、ソースサービスの現在のキーを使用する TDE サービスが作成されます。キーは復元後に[変更](#cmek)できます。

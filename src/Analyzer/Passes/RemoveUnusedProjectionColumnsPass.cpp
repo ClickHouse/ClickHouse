@@ -251,7 +251,7 @@ void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, 
                     && !(query_node->getContext()->getSettingsRef()[Setting::analyzer_compatibility_join_using_top_level_identifier]
                          && hasJoinUsing(query_node->getJoinTreeNode())))
                 {
-                    NameAndTypePair projection_column{query_node->getProjectionColumns().front().name, std::make_shared<DataTypeUInt8>()};
+                    NameAndTypePair projection_column{query_node->getProjectionColumns().front().name, make_intrusive<DataTypeUInt8>()};
                     query_node->removeUnusedProjectionColumns({0});
                     query_node->getProjection().getNodes().front() = std::make_shared<ConstantNode>(UInt64(0), projection_column.type);
                     query_node->resolveProjectionColumns({std::move(projection_column)});
