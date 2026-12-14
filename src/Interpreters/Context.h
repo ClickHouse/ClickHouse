@@ -4,6 +4,7 @@
 #include <Common/CopyPolicy.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Access/QueryPrivilegesInfo.h>
+#include <Access/Common/SQLSecurityDefs.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
@@ -714,6 +715,11 @@ protected:
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
     bool is_sql_security_overridden_body = false;
+    /// The value of `sql_security_view_isolation` that decides how the body of a `SQL SECURITY DEFINER` / `NONE` view is read:
+    /// the one of its definer (or of the profile of a `NONE` view). It is kept apart from the settings on purpose: the settings
+    /// of the body take the invoker's `compatibility`, which would change the value, and they are sent to other servers,
+    /// which may not know every value.
+    std::optional<SQLSecurityViewIsolation> sql_security_view_isolation_of_body;
     /// Which join statistics EXPLAIN ANALYZE needs. It is a context field rather than a setting on
     /// purpose: only Interpreter may turn it on, but it must reach every join of the
     /// query, including joins in nested plans, which EXPLAIN also prints.
@@ -1026,6 +1032,8 @@ public:
     [[noreturn]]
 #endif
     void setTemporaryStorageInDistributedCache(size_t max_size);
+    /// Spilling to disk throws `NOT_IMPLEMENTED` with `reason`, for a process that has no temporary storage.
+    void setTemporaryStorageDisabled(const String & reason);
 
     /// The object storage for the temporary files of distributed queries, one for all queries. `creator` makes it
     /// on the first call and on the first call after a reset.
@@ -1156,10 +1164,9 @@ public:
     void setMutationWorkload(const String & value);
     bool getThrowOnUnknownWorkload() const;
     void setThrowOnUnknownWorkload(bool value);
-    bool getCPUSlotPreemption() const;
     UInt64 getCPUSlotQuantum() const;
     UInt64 getCPUSlotPreemptionTimeout() const;
-    void setCPUSlotPreemption(bool cpu_slot_preemption, UInt64 cpu_slot_quantum_ns, UInt64 cpu_slot_preemption_timeout_ms);
+    void setCPUSlotPreemption(UInt64 cpu_slot_quantum_ns, UInt64 cpu_slot_preemption_timeout_ms);
     bool getCPUSlotParking() const;
     void setCPUSlotParking(bool value);
     UInt64 getConcurrentThreadsSoftLimitNum() const;
@@ -1404,7 +1411,8 @@ public:
     void setCurrentDatabase(const String & name);
     /// Set current_database without validating that database exists.
     /// Use during bootstrap/restore scenarios where database may not be loaded yet.
-    void setCurrentDatabaseUnchecked(const String & name);
+    /// With `allow_empty`, an empty name leaves the context without a current database.
+    void setCurrentDatabaseUnchecked(const String & name, bool allow_empty = false);
     /// Set current_database for global context. We don't validate that database
     /// exists because it should be set before databases loading.
     void setCurrentDatabaseNameInGlobalContext(const String & name);
@@ -1701,6 +1709,7 @@ public:
     {
         return is_background_operation;
     }
+    void setBackgroundOperation() { is_background_operation = true; }
     ContextMutablePtr getBackgroundContext() const;
 
     ContextMutablePtr getBufferContext() const;
@@ -2218,6 +2227,8 @@ public:
 
     bool isSQLSecurityOverriddenBody() const { return is_sql_security_overridden_body; }
     void setSQLSecurityOverriddenBody(bool value) { is_sql_security_overridden_body = value; }
+    std::optional<SQLSecurityViewIsolation> getSQLSecurityViewIsolationOfBody() const { return sql_security_view_isolation_of_body; }
+    void setSQLSecurityViewIsolationOfBody(SQLSecurityViewIsolation value) { sql_security_view_isolation_of_body = value; }
     /// Turns off in the body of a `SQL SECURITY DEFINER` / `NONE` view the parallel replicas modes that would hand its reads
     /// to other replicas. Called once the settings of the body are applied, and again after each `SETTINGS` clause inside it.
     void restrictParallelReplicasInSQLSecurityOverriddenBody();
@@ -2407,6 +2418,8 @@ public:
     /// variant over `cluster_for_parallel_replicas`, which ships the query text to the replicas.
     bool canReplaceClusterEngineWithClusterVariant() const;
     bool canUseParallelReplicasOnInitiator() const;
+    /// Whether the initiator would use parallel replicas if the query were not inside a transaction.
+    bool canUseParallelReplicasOnInitiatorIgnoringTransaction() const;
     bool canUseParallelReplicasOnFollower() const;
     bool canUseParallelReplicasCustomKey() const;
     bool canUseParallelReplicasCustomKeyForCluster(const Cluster & cluster) const;
@@ -2458,7 +2471,8 @@ private:
     /// `ignore_automatic_parallel_replicas` is for cluster engines (`s3`, `url`, a table of a data lake catalog, ...):
     /// `automatic_parallel_replicas_mode` only decides for `MergeTree` reads, so they use parallel replicas whenever
     /// they are enabled. It is also set for a follower, which reads the way the initiator decided.
-    bool canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas) const;
+    bool canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas, bool ignore_transaction = false) const;
+    bool canUseParallelReplicasOnInitiatorImpl(bool ignore_transaction) const;
 
     std::shared_ptr<const SettingsConstraintsAndProfileIDs> getSettingsConstraintsAndCurrentProfilesWithLock() const;
 
