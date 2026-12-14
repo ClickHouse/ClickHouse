@@ -1623,6 +1623,18 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                 {
                     const auto nested_destination = removeLowCardinality(expected_type);
                     const auto nested_serialization = nested_destination->getDefaultSerialization();
+                    const String lower_format_name = Poco::toLower(format_name);
+                    const bool format_reads_escaped_fields
+                        = ((lower_format_name.starts_with("tabseparated") || lower_format_name.starts_with("tsv"))
+                           && !lower_format_name.starts_with("tabseparatedraw") && !lower_format_name.starts_with("tsvraw"))
+                        || (lower_format_name.starts_with("customseparated")
+                            && format_settings.custom.escaping_rule == FormatSettings::EscapingRule::Escaped)
+                        || (lower_format_name == "regexp" && format_settings.regexp.escaping_rule == FormatSettings::EscapingRule::Escaped)
+                        /// The escaping rules of `Template` are given per field in the template itself.
+                        || lower_format_name.starts_with("template");
+                    const WhichDataType which_nested(removeNullable(nested_destination));
+                    const char nested_opening = which_nested.isArray() ? '[' : (which_nested.isMap() ? '{' : '(');
+                    const char nested_closing = which_nested.isArray() ? ']' : (which_nested.isMap() ? '}' : ')');
                     return sampled_string_values_satisfy(
                                *evidence.column_index,
                                evidence.path,
@@ -1632,7 +1644,22 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                                        return true;
                                    auto column = nested_destination->createColumn();
                                    ReadBufferFromString buffer(text);
-                                   return nested_serialization->tryDeserializeWholeText(*column, buffer, format_settings);
+                                   if (nested_serialization->tryDeserializeWholeText(*column, buffer, format_settings))
+                                       return true;
+                                   /// The formats with the `Escaped` rule sample a field through the
+                                   /// `String` deserializer, which has already unescaped it, while
+                                   /// `deserializeTextEscaped` of the nested destination parses the
+                                   /// original escaped bytes: `['\\']` is a valid `Array(String)` field
+                                   /// there, but its unescaped form `['\']` is not a valid whole text.
+                                   /// The unescaping cannot be reverted exactly (both `\'` and `'` become
+                                   /// `'`), so there a value that has the shape of the destination counts
+                                   /// as valid.
+                                   if (!format_reads_escaped_fields)
+                                       return false;
+                                   std::string_view shape = text;
+                                   trimLeft(shape);
+                                   trimRight(shape);
+                                   return shape.size() >= 2 && shape.front() == nested_opening && shape.back() == nested_closing;
                                })
                         .value_or(true);
                 }
