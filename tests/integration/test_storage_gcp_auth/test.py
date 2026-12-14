@@ -131,3 +131,45 @@ def test_gcp_auth(started_cluster):
         )
 
     assert "AUTHENTICATION_FAILED" in ei.value.stderr
+
+
+def test_gcp_auth_stored_table_with_forbidden_authorization(started_cluster):
+    # The `gcp_oauth` client of a stored table adds `Authorization` to every request, so it obeys a reloaded `http_forbid_headers`.
+    node = started_cluster.instances["node"]
+    resolver_id = started_cluster.get_container_id("resolver")
+    forbid_config = "/etc/clickhouse-server/config.d/forbid_authorization.xml"
+
+    def reset_num_requests():
+        for port in [80, 22234]:
+            started_cluster.exec_in_container(resolver_id, ["curl", "-s", f"http://localhost:{port}/reset"], nothrow=True)
+
+    def get_num_requests():
+        return int(started_cluster.exec_in_container(resolver_id, ["curl", "-s", "http://localhost/counter"], nothrow=True))
+
+    node.query("DROP TABLE IF EXISTS s3_table_forbidden_authorization")
+    node.query(
+        "CREATE TABLE s3_table_forbidden_authorization (line String) "
+        "ENGINE = S3(gcs_conn, filename='test.txt', format='LineAsString')"
+    )
+    try:
+        reset_num_requests()
+        assert node.query("SELECT * FROM s3_table_forbidden_authorization") == "OK\n"
+        assert get_num_requests() > 0
+
+        node.replace_config(
+            forbid_config,
+            "<clickhouse><http_forbid_headers><header>Authorization</header></http_forbid_headers></clickhouse>",
+        )
+        node.query("SYSTEM RELOAD CONFIG")
+        try:
+            reset_num_requests()
+            error = node.query_and_get_error("SELECT * FROM s3_table_forbidden_authorization")
+            assert 'HTTP header "Authorization" is forbidden' in error, error
+            assert get_num_requests() == 0
+        finally:
+            node.exec_in_container(["rm", "-f", forbid_config])
+            node.query("SYSTEM RELOAD CONFIG")
+
+        assert node.query("SELECT * FROM s3_table_forbidden_authorization") == "OK\n"
+    finally:
+        node.query("DROP TABLE IF EXISTS s3_table_forbidden_authorization")
