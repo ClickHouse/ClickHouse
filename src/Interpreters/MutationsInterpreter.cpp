@@ -80,6 +80,8 @@
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Common/logger_useful.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
@@ -1148,7 +1150,7 @@ NameSet MutationsInterpreter::getColumnsReadByDefault(
 {
     NameSet result;
     NameSet visited(column_names.begin(), column_names.end());
-    std::vector<String> to_visit(column_names.begin(), column_names.end());
+    VectorWithMemoryTracking<String> to_visit(column_names.begin(), column_names.end());
     while (!to_visit.empty())
     {
         String name = std::move(to_visit.back());
@@ -2313,9 +2315,9 @@ void MutationsInterpreter::prepare(bool dry_run)
 
             /// A name -> the columns whose default expression reads it directly, for the expressions that
             /// getColumnsReadByDefault looks into for `unstored_defaults`.
-            std::unordered_map<String, Names> readers;
+            UnorderedMapWithMemoryTracking<String, Names> readers;
             NameSet analysed;
-            std::vector<String> to_visit(unstored_defaults.begin(), unstored_defaults.end());
+            VectorWithMemoryTracking<String> to_visit(unstored_defaults.begin(), unstored_defaults.end());
             while (!to_visit.empty())
             {
                 String name = std::move(to_visit.back());
@@ -2333,7 +2335,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             /// Adds to `marked` every column whose getColumnsReadByDefault result contains `name`.
             auto mark_readers = [&](const String & name, NameSet & marked)
             {
-                std::vector<const String *> to_mark{&name};
+                VectorWithMemoryTracking<const String *> to_mark{&name};
                 while (!to_mark.empty())
                 {
                     auto it = readers.find(*to_mark.back());
@@ -2715,7 +2717,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
                 /// The part reader reads the subcolumns a default reads from the part; here they always come from the header's
                 /// parent column, which an earlier stage may have rewritten.
-                std::unordered_map<String, DataTypePtr> input_types;
+                UnorderedMapWithMemoryTracking<String, DataTypePtr> input_types;
                 for (const auto & column : input_columns)
                     input_types.emplace(column.name, column.type);
                 auto in_header = [&](const String & name) { return input_types.contains(name); };

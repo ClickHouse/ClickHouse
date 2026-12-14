@@ -947,7 +947,7 @@ static void splitAndModifyMutationCommands(
 
     /// MATERIALIZE COLUMN also keeps what an earlier command of this mutation wrote into an ordinary column:
     /// a MATERIALIZE COLUMN of it, or an UPDATE of it with no later command that may change what its DEFAULT reads.
-    std::unordered_map<String, NameSet> updated_ordinary_columns; /// -> columns its DEFAULT reads
+    UnorderedMapWithMemoryTracking<String, NameSet> updated_ordinary_columns; /// -> columns its DEFAULT reads
     NameSet materialized_ordinary_columns;
     NameSet stored_by_command; /// columns the part does not store that an earlier UPDATE or MATERIALIZE COLUMN wrote
     const bool has_materialize_column = std::ranges::any_of(
