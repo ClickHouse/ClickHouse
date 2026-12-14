@@ -537,7 +537,23 @@ CREATE TABLE app_events
 ENGINE = RemoteSecure(app_remote, table = 'events');
 ```
 
-The same collection can be shared with the [`Remote` and `RemoteSecure` database engines](/reference/engines/database-engines/remote) as `ENGINE = RemoteSecure(app_remote)`, because `table` lives in the table engine definition rather than in the collection (the database engine's collection parser rejects table-specific keys such as `table` and `sharding_key`).
+To spread the table across shards and replicas, put the topology in the collection's `host` (or `addresses_expr`) using the same patterns as the [`remote`](/reference/functions/table-functions/remote#globs-in-addresses) table function: `,`, `{a,b,c}` and `{N..M}` add **shards** (servers holding different data, read in parallel), while `{a|b}` lists the **replicas** of a shard (interchangeable copies). The `sharding_key` that distributes inserted rows is passed in the engine definition, not stored in the collection.
+
+```sql
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
+```
+
+The `host` above describes two shards (`shard-01`, `shard-02`) of two replicas each (`-a`, `-b`): `{01,02}` expands into shards and `{a|b}` into the replicas of each shard.
+
+Either collection can be shared with the [`Remote` and `RemoteSecure` database engines](/reference/engines/database-engines/remote) as `ENGINE = RemoteSecure(app_remote)`, because `table` and `sharding_key` live in the table engine definition rather than in the collection (the database engine's collection parser rejects those table-specific keys).
 
 ### Example of using named collections with a dictionary with source ClickHouse {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

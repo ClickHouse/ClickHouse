@@ -50,7 +50,7 @@ The following table engines are also supported and used as written. The supporte
 - Null
 - Buffer
 - Memory
-- [`RemoteSecure`](/reference/engines/table-engines/special/remote) (persistent access to a table on another ClickHouse server over TLS)
+- [`RemoteSecure`](/reference/engines/table-engines/special/remote) — a persistent table over one or more remote ClickHouse services or clusters with shards, over a secure connection
 - `IcebergS3` and `IcebergAzure`
 - Deltalake
 - Hudi
@@ -74,7 +74,7 @@ When creating a dictionary that reads from a ClickHouse table, include a dedicat
 
 ### Federated queries {#federated-queries}
 We support federated ClickHouse queries for cross-cluster communication in the cloud, and for communication with external self-managed ClickHouse clusters. ClickHouse Cloud currently supports federated queries using the following integration engines:
-- [`RemoteSecure`](/reference/engines/table-engines/special/remote) table engine (ClickHouse-to-ClickHouse over a secure native endpoint)
+- [`RemoteSecure`](/reference/engines/table-engines/special/remote) table engine, for querying remote ClickHouse services or clusters with shards
 - `IcebergS3` and `IcebergAzure`
 - `PaimonS3` and `PaimonAzure` (experimental; contact Support for availability)
 - Deltalake
@@ -85,8 +85,6 @@ We support federated ClickHouse queries for cross-cluster communication in the c
 - RabbitMQ
 - PostgreSQL
 - S3
-
-ClickHouse Cloud supports the `RemoteSecure` table engine but does not support the `Distributed` table engine. For an application that repeatedly queries a remote ClickHouse table, create a persistent table with `ENGINE = RemoteSecure` and store the connection credentials in a [named collection](/concepts/features/configuration/server-config/named-collections). To query a whole remote database on demand, use the [`Remote` and `RemoteSecure`](/reference/engines/database-engines/remote) database engines. SQL-created named collections are in private preview in ClickHouse Cloud (see [Named collections](#named-collections) below); the plaintext `Remote` variant cannot reach a ClickHouse Cloud service, which exposes only a secure native endpoint.
 
 Federated queries with some external database and table engines, such as SQLite, ODBC, JDBC, Redis, HDFS and Hive aren't yet supported.
 

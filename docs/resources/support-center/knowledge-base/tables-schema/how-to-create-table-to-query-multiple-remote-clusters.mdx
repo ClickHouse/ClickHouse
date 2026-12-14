@@ -166,6 +166,55 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 6 rows in set. Elapsed: 0.275 sec. 
 ```
 
+## Referencing shards and replicas {#referencing-shards-and-replicas}
+
+The examples above point each table at a single host. A `RemoteSecure` table can also span shards and replicas, using the same address patterns as the [`remote`](/reference/functions/table-functions/remote#globs-in-addresses) table function:
+
+- `,`, `{a,b,c}` and `{N..M}` add **shards** — servers that hold different data and are read in parallel;
+- `{a|b}` (values separated by `|`) lists the **replicas** of one shard — interchangeable copies tried in turn.
+
+Multiple brace groups form the direct product, so `shard-{01,02}-{a|b}.clickhouse.example.com` is two shards of two replicas each.
+
+This is the same topology you would otherwise declare for a [`Distributed`](/reference/engines/table-engines/special/distributed) table in the `<remote_servers>` section of the server configuration. The two are equivalent — a cluster defined in configuration versus the same layout written into a named collection:
+
+```xml
+<!-- Distributed: two shards of two replicas, in the server configuration file -->
+<remote_servers>
+    <events>
+        <shard>
+            <replica><host>shard-01-a.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+            <replica><host>shard-01-b.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+        </shard>
+        <shard>
+            <replica><host>shard-02-a.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+            <replica><host>shard-02-b.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+        </shard>
+    </events>
+</remote_servers>
+```
+
+```sql
+-- RemoteSecure: the same two shards of two replicas, in a named collection
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+
+CREATE TABLE db1.events_remote
+(
+    id UInt32,
+    timestamp_column DateTime,
+    string_column String
+)
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(id));
+```
+
+With the `Distributed` table you reference the cluster by name (`Distributed(events, db1, events, cityHash64(id))`); with `RemoteSecure` the identical shard-and-replica layout lives in the address expression of the named collection, so no server-configuration change is needed.
+
 For more info:  
+- [Remote and RemoteSecure table engines](/reference/engines/table-engines/special/remote)
 - [Remote table function](/reference/functions/table-functions/remote)
+- [Named collections](/concepts/features/configuration/server-config/named-collections)
 - [Merge table engine](/reference/engines/table-engines/special/merge)
