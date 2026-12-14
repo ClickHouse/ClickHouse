@@ -258,9 +258,10 @@ class ElOraculoDeTablas:
         " AND NOT (startsWith(last_exception, 'Code: 999.') AND "
         "match(last_exception, 'Coordination error: (Connection loss|Session expired|Operation timeout)'))"
     )
-    # Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart
+    # Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
+    # A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     UNEXPECTED_PART_ERROR = (
-        f"exception != '' AND error != 710 AND error NOT IN {DATA_CONVERSION_ERRORS} "
+        f"exception != '' AND error NOT IN (236, 710) AND error NOT IN {DATA_CONVERSION_ERRORS} "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
         "AND NOT (error = 900 AND exception LIKE '%no server is available%') "
         "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
