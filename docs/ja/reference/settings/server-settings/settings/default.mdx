@@ -12,15 +12,11 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 
 これらの設定は ClickHouse サーバー を設定するもので、ClickHouse のソースコードから自動生成されています。
 
-<div id="default_database">
-  ## default_database
-</div>
+## default_database {#default_database}
 
 <SettingsInfoBlock type="String" default_value="default" changeable_without_restart="いいえ" />デフォルトのデータベース名。
 
-<div id="default_password_type">
-  ## default_password_type
-</div>
+## default_password_type {#default_password_type}
 
 `CREATE USER u IDENTIFIED BY 'p'` のようなクエリで自動的に設定されるパスワードの種類を指定します。
 
@@ -40,9 +36,7 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 <default_password_type>sha256_password</default_password_type>
 ```
 
-<div id="default_profile">
-  ## default_profile
-</div>
+## default_profile {#default_profile}
 
 デフォルトの設定プロファイルです。設定プロファイルは、`user_config` 設定で指定したファイルにあります。
 
@@ -54,9 +48,7 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 <default_profile>default</default_profile>
 ```
 
-<div id="default_session_timeout">
-  ## default_session_timeout
-</div>
+## default_session_timeout {#default_session_timeout}
 
 デフォルトのセッションタイムアウト。単位はSeconds。
 
@@ -66,15 +58,13 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 <default_session_timeout>60</default_session_timeout>
 ```
 
-<div id="default_session_user">
-  ## default_session_user
-</div>
+## default_session_user {#default_session_user}
 
 <SettingsInfoBlock type="String" default_value="default" changeable_without_restart="No" />
 
 クライアントがユーザー名を指定せずに接続した場合に認証で使用されるユーザー名です。該当するのは、`user` パラメータおよび `X-ClickHouse-User` ヘッダーがない HTTP リクエスト、ユーザー名が空のネイティブプロトコル `Hello` パケット、ユーザー名が空の MySQL または PostgreSQL ハンドシェイク、`user_name` がない gRPC クエリ、`authorization` ヘッダーがない Arrow Flight 呼び出し (またはユーザー名が空の Basic 認証情報を含む呼び出し) 、あるいは `user` フィールドが省略されているか空である [ウェブターミナル](/ja/concepts/features/interfaces/web-terminal) の WebSocket `auth` メッセージです。
 
-空のユーザー名は認証前にこの値に解決されるため、接続には置き換え後のユーザーの認証が引き続き適用されます。パスワード、ネットワーク、その他のアクセスチェックは通常どおり適用されます。空のユーザー名は設定されたユーザー名の単なるエイリアスであり、これを受け入れても、同じユーザー名を明示的に指定した場合にすでに得られる以上のアクセスが付与されることはありません。この設定が導入される前のバージョンでは、空のユーザー名を `default` にフォールバックする仕組みは、通常の HTTP クエリパラメータ経路、gRPC クエリ、Arrow Flight 呼び出し、およびウェブターミナルにのみ存在し、ネイティブ、MySQL、PostgreSQL プロトコルでは空のユーザー名は拒否されていました。現在はすべてで受け入れられます。この設定が導入される前は、ユーザー名が空の HTTP Basic 認証、および `X-ClickHouse-Key` を含み `X-ClickHouse-User` を含まないリクエストでも、空のユーザー名は拒否されていました。
+空のユーザー名は認証前にこの値に解決されるため、接続には置き換え後のユーザーの認証が引き続き適用されます。パスワード、ネットワーク、その他のアクセスチェックは通常どおり適用されます。空のユーザー名は設定されたユーザー名の単なるエイリアスであり、これを受け入れても、同じユーザー名を明示的に指定した場合にすでに得られる以上のアクセスが付与されることはありません。このユーザー (または `protocols` セクション内のエンドポイントの `default_session_user`) にパスワードがなく、任意のホストからの接続を受け入れる状態 (同梱の `users.xml` の `default` など) である限り、リッスンポートに到達できる人は誰でも秘密情報なしでそのアクセス権を得られます。ループバック以外のアドレスでユーザーを認証するサーバー (Prometheus メトリクスのみを公開するリスナーは対象外) は、このようなユーザーを、同じ状況にあるユーザー `default` と併せて [`system.warnings`](/ja/reference/system-tables/warnings) に報告します。`TRUNCATE TABLE system.warnings` を実行すると、リッスンアドレスまたは報告対象のユーザーが変わるまでこの警告は非表示になります。この設定が導入される前のバージョンでは、空のユーザー名を `default` にフォールバックする仕組みは、通常の HTTP クエリパラメータ経路、gRPC クエリ、Arrow Flight 呼び出し、およびウェブターミナルにのみ存在し、ネイティブ、MySQL、PostgreSQL プロトコルでは空のユーザー名は拒否されていました。現在はすべてで受け入れられます。この設定が導入される前は、ユーザー名が空の HTTP Basic 認証、および `X-ClickHouse-Key` を含み `X-ClickHouse-User` を含まないリクエストでも、空のユーザー名は拒否されていました。
 
 空文字列に設定した場合、ユーザー名なしの接続は拒否されます。固定ユーザーを持つ HTTP ハンドラー (`http_handlers` ルールの `handler` 内の `user` キー、または `prometheus.handlers` ルールの `handler` 内の `user` キー) は、設定されたユーザーとして認証されるため、影響を受けません。
 

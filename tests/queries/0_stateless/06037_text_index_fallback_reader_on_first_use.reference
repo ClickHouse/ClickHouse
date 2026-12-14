@@ -1,0 +1,29 @@
+phrase, served by the index
+512	1046528
+512	1046528
+phrase, evaluated on the column because it is not selective enough
+512	1046528
+387	984528
+387	984528
+phrase, evaluated on the column without a posting list codec
+512	1046528
+LIKE, served by the index
+2731	5591040
+2731	5591040
+LIKE, evaluated on the column after the dictionary scan is cut short
+2731	5591040
+phrase and LIKE in one reader
+2902	5941248
+2902	5941248
+2902	5941248
+2902	5941248
+Which queries took the fallback
+06037_both_index	0	0
+06037_both_like_overflow	0	1
+06037_both_phrase_selectivity	1	0
+06037_like_index	0	0
+06037_like_overflow	0	1
+06037_phrase_index	0	0
+06037_phrase_no_codec	1	0
+06037_phrase_selectivity	1	0
+06037_phrase_selectivity_range	1	0
