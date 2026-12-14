@@ -1073,7 +1073,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
                 checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
 
                 String token(block_tokens.getDataAt(matched_indices[i]));
-                postings_to_read +=!(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
+                postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
                 analyzer->addTokenInfo(token, infos[i]);
             }
 
