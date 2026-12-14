@@ -15,7 +15,6 @@
 
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/SettingsChanges.h>
-#include <Common/Scheduler/IResourceManager.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/WakeupFd.h>
@@ -47,6 +46,9 @@ struct StreamSourceAddress
     UInt16 port = 0;
 };
 
+/// Index of a worker in `TaskToHostMap::getWorkerAddresses`.
+using WorkerIndex = size_t;
+
 class TaskToHostMap : public boost::noncopyable
 {
 public:
@@ -55,7 +57,9 @@ public:
     ~TaskToHostMap();
 
     [[nodiscard]] const VectorWithMemoryTracking<WorkerAddress> & getWorkerAddresses() const { return worker_addresses; }
-    [[nodiscard]] const UnorderedMapWithMemoryTracking<String, WorkerAddress> & getTaskHosts() const { return task_hosts; }
+    /// Task id -> index of its worker in `getWorkerAddresses`.
+    [[nodiscard]] const UnorderedMapWithMemoryTracking<String, WorkerIndex> & getTaskWorkerIndices() const { return task_worker_indices; }
+    [[nodiscard]] WorkerIndex getTaskWorkerIndex(const String & task_id) const { return task_worker_indices.at(task_id); }
     [[nodiscard]] const UnorderedMapWithMemoryTracking<String, StreamSourceAddress> & getExchangeStreamSourceHosts() const { return exchange_stream_source_hosts; }
 
 private:
@@ -63,12 +67,16 @@ private:
     void assignHostsForTasks(const DistributedQueryPlan & distributed_query_plan);
 
     VectorWithMemoryTracking<WorkerAddress> worker_addresses;
-    UnorderedMapWithMemoryTracking<String, WorkerAddress> task_hosts;
+    UnorderedMapWithMemoryTracking<String, WorkerIndex> task_worker_indices;
     UnorderedMapWithMemoryTracking<String, StreamSourceAddress> exchange_stream_source_hosts;
     StatelessWorkerAllocationPtr worker_allocation;  /// Keeps the allocated workers alive for the query lifetime
 };
 
 using TaskToHostMapPtr = std::shared_ptr<const TaskToHostMap>;
+
+/// The id of a task on its worker: unique across queries, since the plan's task ids (`stage_N_M`, `main`) are not.
+String makeUniqueTaskId(const UUID & unique_query_id, const String & task_id);
+String makeUniqueTaskId(const String & unique_query_id, const String & task_id);
 
 struct DistributedQueryPlan;
 
@@ -92,8 +100,9 @@ public:
     DistributedQueryCancellation();
 
     /// Least first. A consequence is caused by another failure: a cancellation, or an exchange peer
-    /// that went away. An unclassified failure has no code of its own: a task the worker does not
-    /// know, or an HTTP error from a worker endpoint. A root cause is any other error.
+    /// that went away. An unclassified failure has no code of its own: a query the worker does not
+    /// know any more, a failed status without a code, or an HTTP error from a worker endpoint. A root
+    /// cause is any other error.
     enum class FailureRank
     {
         Consequence,
@@ -174,6 +183,8 @@ protected:
 
     virtual void startStage(const String & stage_name, const DistributedQueryStage & stage) = 0;
     virtual bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) = 0;
+    /// Hands the tasks that `startStage` only queued to the senders; called before a wait for a stage and at the end of `start`.
+    virtual void dispatchQueuedTasks() {}
 
     [[nodiscard]] virtual bool waitsForFilterOnlyStages() const { return false; }
 
@@ -210,28 +221,45 @@ struct ExchangeStreamSources
     UnorderedMapWithMemoryTracking<String, StreamSourceAddress> stream_hosts;
 };
 
+using SerializedQueryPlanPtr = std::shared_ptr<const String>;
+
 /// Contains all info to send a task to remote worker
 struct DistributedQueryTaskDescription
 {
     String initial_query_id;
     DistributedQueryTask task;
-    String serialized_query_plan;
+    /// Shared by the tasks of a stage, so the stage's plan is kept once.
+    SerializedQueryPlanPtr serialized_query_plan;
     ExchangeDescriptions exchanges;
     ExchangeStreamSources exchange_stream_sources;
     /// The initiator's changed settings, applied on the worker so query limits and execution-affecting
     /// settings (e.g. max_memory_usage) are honored remotely.
     SettingsChanges settings_changes;
-    /// Id of the initiator's `QuerySchedulingGroup`. The tasks of all distributed plans of one query
-    /// carry the same id, so a server schedules all its tasks of the query as one query. Not a part of
-    /// the serialized task: it is sent as the `sched_id` parameter of the start request, which a worker
-    /// that does not know it ignores. Empty in a task from an initiator that does not send it.
-    String sched_id;
-    /// The workload and scheduling settings of the initiator's query, sent with `sched_id` as
-    /// parameters of the start request. A server that has no group of the query creates it under them
-    /// rather than under the settings of the task, which may come from a part with its own `SETTINGS`.
-    String sched_workload;
-    ClassifierSettings sched_settings;
-    /// Wire-format version of the task. A worker that knows only an older version rejects it.
+    /// Wire-format version of the batch the task was sent in.
+    UInt64 serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
+};
+
+/// The tasks of one query sent to one worker in one `start_tasks` request. Each stage's plan is written once,
+/// before that stage's tasks.
+struct DistributedQueryTaskBatch
+{
+    struct Task
+    {
+        DistributedQueryTask task;
+        ExchangeStreamSources exchange_stream_sources;
+    };
+
+    struct Stage
+    {
+        String name;
+        SerializedQueryPlanPtr serialized_query_plan;
+        VectorWithMemoryTracking<Task> tasks;
+    };
+
+    String initial_query_id;
+    ExchangeDescriptions exchanges;
+    SettingsChanges settings_changes;
+    VectorWithMemoryTracking<Stage> stages;
     UInt64 serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
 };
 

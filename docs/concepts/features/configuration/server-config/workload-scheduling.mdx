@@ -239,7 +239,7 @@ SELECT ... SETTINGS workload = 'all', weight_lowering_cpu_seconds = 10, weight_l
 
 The tasks of a distributed query plan (`make_distributed_plan = 1`) that run on one server, including the tasks a server runs as a stateless worker, are scheduled as one query together with the query: they share the query's `workload`, `weight`, `workload_priority` and attained service, so splitting a query into more tasks does not give it a larger share of a resource. A query with several distributed subqueries has several distributed plans, and the tasks of all of them are scheduled as the same query.
 
-On a server that runs tasks of a query but not the query itself, the tasks of the query are scheduled as one query while at least one of them runs there. If all of them finish and more tasks of the query come later, for example from a later stage of its plan, they are scheduled as a new query, with no attained service.
+On a stateless worker, the tasks of a query are scheduled as one query while the query is open there: from the time the server that runs the query sends its first tasks to the worker until it finishes the query or stops renewing it.
 
 ## Threads vs. CPUs {#threads_vs_cpus}
 
