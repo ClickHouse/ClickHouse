@@ -10,6 +10,7 @@
 #include <Parsers/Access/ParserUserNameWithHost.h>
 #include <Parsers/Access/ParserPublicSSHKey.h>
 #include <Parsers/Access/parseAccessRightsElements.h>
+#include <Parsers/Access/parseUserName.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -19,13 +20,13 @@
 #include <Parsers/ParserDatabaseOrNone.h>
 #include <Parsers/ParserStringAndSubstitution.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
+#include <Parsers/StatementFactory.h>
+#include <Parsers/registerStatements.h>
 
 #include <base/range.h>
 #include <base/insertAtEnd.h>
 
 #include "config.h"
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -122,18 +123,18 @@ bool parseAuthenticationGrants(IParserBase::Pos & pos, Expected & expected, Acce
 
 namespace
 {
-    bool parseRenameTo(IParserBase::Pos & pos, Expected & expected, boost::intrusive_ptr<ASTUserNameWithHost> & new_name)
+    bool parseRenameTo(IParserBase::Pos & pos, Expected & expected, std::optional<String> & new_name)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
             if (!ParserKeyword{Keyword::RENAME_TO}.ignore(pos, expected))
                 return false;
 
-            ASTPtr new_name_ast;
-            if (!ParserUserNameWithHost(/*allow_query_parameter=*/true).parse(pos, new_name_ast, expected))
+            String maybe_new_name;
+            if (!parseUserName(pos, expected, maybe_new_name, /*allow_query_parameter=*/true))
                 return false;
 
-            new_name = boost::static_pointer_cast<ASTUserNameWithHost>(new_name_ast);
+            new_name.emplace(std::move(maybe_new_name));
             return true;
         });
     }
@@ -341,7 +342,7 @@ namespace
     bool parseIdentifiedWith(
         IParserBase::Pos & pos,
         Expected & expected,
-        VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods,
+        std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods,
         bool should_parse_no_password)
     {
         return IParserBase::wrapParseImpl(pos, [&]
@@ -384,7 +385,7 @@ namespace
         });
     }
 
-    bool parseIdentifiedOrNotIdentified(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods)
+    bool parseIdentifiedOrNotIdentified(IParserBase::Pos & pos, Expected & expected, std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -600,7 +601,7 @@ namespace
         });
     }
 
-    bool parseAddIdentifiedWith(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & auth_data)
+    bool parseAddIdentifiedWith(IParserBase::Pos & pos, Expected & expected, std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & auth_data)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -662,11 +663,11 @@ bool ParserCreateUserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
 
     auto pos_after_parsing_names = pos;
 
-    boost::intrusive_ptr<ASTUserNameWithHost> new_name;
+    std::optional<String> new_name;
     std::optional<AllowedClientHosts> hosts;
     std::optional<AllowedClientHosts> add_hosts;
     std::optional<AllowedClientHosts> remove_hosts;
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> auth_data;
+    std::vector<boost::intrusive_ptr<ASTAuthenticationData>> auth_data;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
     boost::intrusive_ptr<ASTRolesOrUsersSet> default_roles;
     boost::intrusive_ptr<ASTSettingsProfileElements> settings;
@@ -852,12 +853,6 @@ bool ParserCreateUserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     query->add_identified_with = parsed_add_identified_with;
     query->replace_authentication_methods = parsed_identified_with;
 
-    if (query->names && query->names->hasQueryParameters())
-        query->children.push_back(query->names);
-
-    if (query->new_name && query->new_name->usernameWasQueryParameter())
-        query->children.push_back(query->new_name);
-
     for (const auto & authentication_method : query->authentication_methods)
     {
         query->children.push_back(authentication_method);
@@ -868,12 +863,14 @@ bool ParserCreateUserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
 
     return true;
 }
+}
 
-MapWithMemoryTracking<String, Documentation> ParserCreateUserQuery::getDocumentation() const
+namespace DB
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
 
-    documentation["CREATE USER"] =
+void registerStatementUser(StatementFactory & factory)
+{
+    factory.registerStatement("CREATE USER",
     {
         .description = R"DOCS_MD(
 Creates [user accounts](/concepts/features/security/access-rights#user-account-management).
@@ -1099,8 +1096,6 @@ Allows you to limit the access rights available to a session authenticated with 
 
 When a user logs in with such an authentication method, the access rights of the session are the intersection of the user's access rights (including the rights from granted roles) with the privileges listed in the clause. The clause never adds any access rights: if a listed privilege is not granted to the user, the session does not have it. Sessions authenticated with such a method also cannot grant privileges (the `GRANT OPTION` never survives the intersection) or administer roles. Administering roles includes not only creating, altering, dropping, granting and revoking roles, but also changing which roles are activated by default for a user (`SET DEFAULT ROLE` and `ALTER USER ... DEFAULT ROLE`), which is rejected as well.
 
-A session authenticated with such a method does not get the implicit `SELECT` on [`system.user_query_log`](/reference/system-tables/user_query_log), which shows the queries made with all authentication methods of the user: it can read the table only if the user is granted it explicitly and the clause lists it, for example `GRANTS (SELECT ON db.table, SELECT ON system.user_query_log)`. The same applies to the other `system` tables, except the few that every user can read when `access_control_improvements.select_from_system_db_requires_grant` is enabled: such a session gets the implicit `SELECT` on them even if the setting is disabled.
-
 `EXECUTE AS` switches the principal of the session, so a statement running under impersonation is limited by the intersection of the **target** user's access rights with the listed privileges, rather than by the rights of the user who logged in. The limit itself is never shed, and impersonating requires `IMPERSONATE ON target` to be both granted to the user and listed in the clause, so a limited credential can never reach further than the same user's unlimited credential.
 
 This provides a convenient way to create tokens for applications: an additional credential with an expiration date and a limited set of privileges, which is tied to the user - it is displayed in `system.query_log` and `system.processes` as the user, it stops working if the user is deleted, and it loses access rights when the user loses them.
@@ -1203,9 +1198,9 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
 )",
         .parent = "CREATE",
         .related = {"ALTER USER", "CREATE ROLE", "GRANT", "DROP", "SHOW"},
-    };
+    });
 
-    documentation["ALTER USER"] =
+    factory.registerStatement("ALTER USER",
     {
         .description = R"DOCS_MD(
 Changes ClickHouse user accounts.
@@ -1336,15 +1331,6 @@ Examples:
 - `ALTER USER name1 VALID UNTIL '2025-01-01' IDENTIFIED WITH plaintext_password BY 'password_1', bcrypt_password BY 'password_2'` — the user-level deadline applies to both methods.
 - `ALTER USER name1 IDENTIFIED WITH plaintext_password BY 'no_expiration', bcrypt_password BY 'expiration_set' VALID UNTIL '2025-01-01'` — the deadline applies only to the `bcrypt_password` method; `plaintext_password` never expires.
 
-Expired authentication methods are removed automatically: every `ALTER USER` on a user drops the methods whose deadline has already passed - whether or not the statement itself mentions authentication - while the others, including the ones that never expire, are kept. An expired method can never accept a credential again, so keeping it would only occupy a slot in `max_authentication_methods_per_user`. This is what makes rotating short-lived credentials work: `ALTER USER ... ADD IDENTIFIED WITH ... VALID UNTIL ...` can be issued indefinitely without the dead credentials piling up against that limit, and without arranging a window in which only one credential is still valid so that `IDENTIFIED WITH` or `RESET AUTHENTICATION METHODS TO NEW` would not drop a credential still in use.
-
-Two things are deliberately left alone:
-
-- A method that the same statement adds. Writing an already expired credential (`VALID UNTIL` a past date, or `VALID FOR` a negative interval) stays possible.
-- A user whose every method is expired. Such a user keeps them and simply cannot authenticate, which is the state it is already in; the alternative would be a user with no authentication method at all, which is read back as `no_password` and would turn a lapsed credential into an unauthenticated one. Give it a new credential with `ALTER USER ... IDENTIFIED WITH ...` (or `ADD IDENTIFIED WITH ...`, which drops the expired ones in the same statement).
-
-Since the user-level clause is applied before the expired methods are dropped, extending the deadline of a user whose credentials have already lapsed keeps working, and only the methods that are still expired afterwards are removed.
-
 ## VALID FOR Clause {#valid-for-clause}
 
 The `VALID FOR` clause is a convenience shorthand for `VALID UNTIL`. Instead of an absolute date and time it accepts an [interval](/reference/data-types/special-data-types/interval), and the expiration deadline is computed as the current time plus that interval at the moment the query is executed. The result is stored in the `VALID UNTIL` form, so `SHOW CREATE USER` always displays the resolved absolute deadline. It follows the same placement rules as `VALID UNTIL`: before `IDENTIFIED` (or with no authentication method) it is a user-level deadline that applies to every method, while after an authentication method it applies to that method only. The deadline is stored and enforced with second precision, so sub-second intervals (`NANOSECOND`, `MICROSECOND`, `MILLISECOND`) are rejected; the smallest accepted unit is `SECOND`. A negative interval is accepted as a way to mark the credentials as already expired; if the resulting deadline falls before `1970-01-01 00:00:01 UTC`, it is canonicalized to that smallest expired instant, which is what `SHOW CREATE USER` then reports — rendered in the server or session time zone, as described for [`VALID UNTIL`](#valid-until-clause).
@@ -1387,9 +1373,7 @@ ALTER USER [IF EXISTS] name1 [RENAME TO new_name |, name2 [,...]]
 )",
         .parent = "ALTER",
         .related = {"CREATE USER", "ALTER", "GRANT", "SHOW"},
-    };
-
-    return documentation;
+    });
 }
 
 }

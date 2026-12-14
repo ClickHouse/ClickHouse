@@ -1,5 +1,5 @@
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
-#include <Functions/UserDefined/FunctionProperties.h>
+#include <Functions/FunctionFactory.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Parsers/ASTFunction.h>
@@ -46,19 +46,15 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
     }
     else
     {
-        /// User-defined functions are not registered in `FunctionFactory`, so they have to be resolved
-        /// through their own factories, the same way `ActionsVisitor` and `TreeOptimizer` do. Otherwise
-        /// a non-deterministic `EXECUTABLE` or `WASM` UDF looks like an unknown function here and is
-        /// treated as deterministic, so a predicate over it may be pushed into a subquery and the
-        /// function evaluated twice per row.
-        ///
+        const auto & function = FunctionFactory::instance().tryGet(ast_function.name, data.getContext());
+
         /// Skip lambda, tuple and other special functions
-        if (const auto properties = tryGetFunctionProperties(ast_function.name, data.getContext()))
+        if (function)
         {
-            if (properties->is_stateful)
+            if (function->isStateful())
                 data.is_stateful_function = true;
 
-            if (!properties->is_deterministic_in_scope_of_query)
+            if (!function->isDeterministicInScopeOfQuery())
                 data.is_deterministic_function = false;
         }
     }
@@ -101,12 +97,9 @@ bool hasNonRewritableFunction(const ASTPtr & node, ContextPtr context)
         ExpressionInfoVisitor(expression_info).visit(select_expression);
 
         /// `untuple` expands at execution build time: its output names are not referenceable here.
-        /// A predicate over the result of a non-deterministic function must not be pushed down either:
-        /// the pushed copy refers to the function again and may see a different value than the outer one.
         if (expression_info.is_stateful_function
             || expression_info.is_window_function
-            || expression_info.is_untuple
-            || !expression_info.is_deterministic_function)
+            || expression_info.is_untuple)
         {
             // If an outer query has a WHERE on window function, we can't move
             // it into the subquery, because window functions are not allowed in

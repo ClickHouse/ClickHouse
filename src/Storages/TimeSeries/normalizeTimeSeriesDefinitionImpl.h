@@ -4,15 +4,13 @@
 #include <Parsers/ASTViewTargets.h>
 #include <Storages/ColumnsDescription.h>
 
-#include <functional>
-#include <map>
 #include <boost/smart_ptr/intrusive_ptr.hpp>
+#include <map>
 
 
 namespace DB
 {
 class ASTCreateQuery;
-class IAST;
 struct Settings;
 
 /// The parameters of the normalization of a TimeSeries table definition (see `normalizeTimeSeriesDefinitionImpl`).
@@ -20,25 +18,20 @@ struct Settings;
 /// (on ATTACH) doesn't use it, so the corresponding fields can be left empty then.
 struct NormalizeTimeSeriesDefinitionParams
 {
-    /// How the table is loaded: `CREATE`, `SECONDARY_CREATE` or `RESTORE` for a new table, an `ATTACH` level for an existing one.
+    /// How the table is loaded: `CREATE` or `SECONDARY_CREATE` for a new table, `ATTACH` or stricter for an existing one.
     LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE;
 
     /// Whether the table is restored from a backup: such a table is an existing one whatever `mode` is.
     bool is_restore_from_backup = false;
 
     /// Whether the query creates a new table. It's false on ATTACH and when restoring from a backup.
-    /// A full-definition ATTACH is accepted only without inner tables, so it is normalized as a new table.
-    [[nodiscard]] bool isNewTable() const { return (isFreshDefinition(mode) || !expectsExistingState(mode)) && !is_restore_from_backup; }
+    bool isNewTable() const { return (mode <= LoadingStrictnessLevel::SECONDARY_CREATE) && !is_restore_from_backup; }
 
     /// The CREATE query of the table from the clause `AS <other_table>`, as it is stored (not normalized).
     /// Required for a new table with that clause.
     boost::intrusive_ptr<const ASTCreateQuery> as_create_query;
 
-    /// Called with each inner columns and inner engine definition and each expression setting copied from `as_create_query`.
-    std::function<void(const IAST &)> check_copied_definition;
-
-    /// The columns of every external target table of the query, by the kind of the target
-    /// (a table of version 9 or earlier could have external target tables, see TimeSeriesVersion.h).
+    /// The columns of every external target table of the query, by the kind of the target.
     /// Required for a new table.
     std::map<ViewTarget::Kind, ColumnsDescription> external_target_columns;
 
