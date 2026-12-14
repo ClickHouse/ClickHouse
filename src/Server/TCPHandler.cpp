@@ -1275,9 +1275,11 @@ void TCPHandler::runImpl()
                 sendLogs(*query_state);
                 sendEndOfStream(*query_state);
 
-                /// A detached query or an early-finished `input` (for example at `LIMIT`) leaves client `Data` packets unread.
+                /// A detached query or an early-finished `input` (for example at `LIMIT`) leaves client `Data` packets unread,
+                /// and so does a query that stops reading its formatted data before the end (`FormattedData` packets).
                 if (!query_state->read_all_data
-                    && (query_state->run_query_in_background || query_state->need_receive_data_for_input))
+                    && (query_state->run_query_in_background || query_state->need_receive_data_for_input
+                        || query_state->isReceivingFormattedInput()))
                 {
                     /// This is an early flush specifically for the paths that drain the input.
                     /// `skipData` can block while waiting for the trailing client `Data` packet,

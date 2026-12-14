@@ -335,6 +335,23 @@ def main():
     sendFormattedData(s, b"")
     query(s, "SELECT count() FROM {} WHERE x IN (8, 9) FORMAT CSV".format(table))
 
+    print("--- an INSERT that finishes before reading all the data: the server discards the rest, and the connection is reused")
+    text = "INSERT INTO {} SELECT * FROM input('x UInt64, s String') LIMIT 1 FORMAT CSV".format(table)
+    print(text)
+    sendQuery(s, text, settings={
+        "input_format_parallel_parsing": "0",
+        "input_format_csv_detect_header": "0",
+        "max_insert_block_size": "1",
+        "min_insert_block_size_rows": "0",
+    })
+    receiveResponse(s, until=("FormattedDataRequest",))
+    # More rows than the query reads, so that it finishes without reading the next packets.
+    sendFormattedData(s, b"".join(b"%d,r\n" % x for x in range(100, 110)))
+    receiveResponse(s)
+    sendFormattedData(s, b"110,r\n")
+    sendFormattedData(s, b"")
+    query(s, "SELECT count() FROM {} WHERE x >= 100 FORMAT CSV".format(table))
+
     print("--- the errors that keep the connection")
     query(s, "SELECT 1 FORMAT CSV", stage=1)
     query(s, "SELECT 1 FORMAT NoSuchFormat")

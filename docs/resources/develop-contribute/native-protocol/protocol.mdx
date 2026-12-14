@@ -476,7 +476,8 @@ sequenceDiagram
 3. The client answers the request with zero or more non-empty [`FormattedData`](#formatteddata) (15) packets with the data, followed by one empty `FormattedData` packet that ends the data. A client without data (all the data is inlined in the query) sends only the empty packet. The boundaries of the packets mean nothing: they need not align with rows or values.
 4. While the client sends the data, the server sends `Progress`, `Log` and `ProfileEvents` packets without waiting for the client to read them. The client must read the packets that have arrived between sending its parts of the data; a client that only writes may deadlock with the server once the socket buffers are full.
 5. If the query fails while the client sends the data, the server sends the `Exception` at once and then reads and discards the client's remaining `FormattedData` packets up to the empty one, so the connection stays usable. A client that sees the `Exception` stops sending the data and sends the empty `FormattedData` packet, or closes the connection. A `Cancel` instead of the rest of the data cancels the query, as in the [INSERT phase](#insert-phase).
-6. The server finishes with `EndOfStream` or `Exception`, as for any query.
+6. A query can also finish before it has read all the data, e.g. `INSERT ... SELECT ... FROM input(...) LIMIT 1`. The server then sends `EndOfStream` and reads and discards the client's remaining `FormattedData` packets up to the empty one, so the connection stays usable. A client that sees `EndOfStream` before it has sent all the data stops sending it and sends the empty `FormattedData` packet.
+7. Otherwise the server finishes with `EndOfStream` or `Exception` after the empty `FormattedData` packet, as for any query.
 
 A `FormattedData` packet from the client before the `FormattedDataRequest` or after the empty one, and a `Data` packet between them, is a [protocol violation](#protocol-violations).
 

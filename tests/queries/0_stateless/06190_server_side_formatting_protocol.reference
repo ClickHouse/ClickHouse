@@ -45,6 +45,14 @@ SELECT count() FROM t_formatted WHERE x IN (8, 9) FORMAT CSV
   ResultFormat CSV (text/csv; charset=UTF-8; header=absent)
   data: 0\n
   EndOfStream
+--- an INSERT that finishes before reading all the data: the server discards the rest, and the connection is reused
+INSERT INTO t_formatted SELECT * FROM input('x UInt64, s String') LIMIT 1 FORMAT CSV
+  FormattedDataRequest
+  EndOfStream
+SELECT count() FROM t_formatted WHERE x >= 100 FORMAT CSV
+  ResultFormat CSV (text/csv; charset=UTF-8; header=absent)
+  data: 1\n
+  EndOfStream
 --- the errors that keep the connection
 SELECT 1 FORMAT CSV
   error 36

@@ -1231,8 +1231,11 @@ void ClientBase::onFormattedDataRequest(ASTPtr parsed_query)
                 /// The server sends logs, progress and profile events while it reads the data, and they must be read.
                 receiveLogsAndProfileEvents(parsed_query);
 
-                /// The query has failed: its data is not needed. The exception is received after the end of the data.
-                if (auto packet_type = connection->checkPacket(0); packet_type && *packet_type == Protocol::Server::Exception)
+                /// The query has failed, or has finished before reading all the data (e.g. `input` with `LIMIT`): the rest of the
+                /// data is not needed. The server discards what is already sent up to the end of the data, so the end is sent
+                /// anyway, and the `Exception` or `EndOfStream` is received after it.
+                if (auto packet_type = connection->checkPacket(0);
+                    packet_type && (*packet_type == Protocol::Server::Exception || *packet_type == Protocol::Server::EndOfStream))
                     break;
             }
         }

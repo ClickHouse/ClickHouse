@@ -35,3 +35,5 @@ stdin is ignored
 CANNOT_DECOMPRESS
 42
 0
+--- an INSERT that finishes before reading all the data keeps the session
+1

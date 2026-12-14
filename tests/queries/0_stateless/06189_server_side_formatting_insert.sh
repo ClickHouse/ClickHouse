@@ -74,4 +74,14 @@ $CLIENT --ignore-error \
     --query "SELECT count() FROM t_recovery" < "$BAD_GZ" 2>&1 | grep -o "CANNOT_DECOMPRESS\|^[0-9]*$" | uniq
 rm -f "$BAD_GZ"
 
+echo "--- an INSERT that finishes before reading all the data keeps the session"
+# `LIMIT` stops reading the data: the server discards the rest of it, and the temporary table is still there.
+printf '1\n2\n3\n' | $CLIENT \
+    --query "CREATE TEMPORARY TABLE t_limit (x UInt64) ENGINE = Memory" \
+    --query "INSERT INTO t_limit SELECT * FROM input('x UInt64') LIMIT 1
+             SETTINGS input_format_parallel_parsing = 0, input_format_csv_detect_header = 0,
+                      max_insert_block_size = 1, min_insert_block_size_rows = 0
+             FORMAT CSV" \
+    --query "SELECT count() FROM t_limit"
+
 $CLICKHOUSE_CLIENT --query "DROP TABLE t"
