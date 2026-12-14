@@ -34,7 +34,7 @@ client -q "
     CREATE TABLE ${db}.ts_target_src ENGINE = TimeSeries
         METRIC FAMILIES ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV');
     CREATE TABLE ${db}.ts_tags_src ENGINE = TimeSeries
-        SETTINGS tags_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(bucket), \'0123456789abcdef\'))';
+        SETTINGS tags_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(toUnixTimestamp(bucket)), \'0123456789abcdef\'))';
     CREATE TABLE ${db}.key_src (s String, e String DEFAULT encrypt('aes-128-ecb', s, '0123456789abcdef')) ENGINE = MergeTree ORDER BY s;
     CREATE TABLE ${db}.alias_target (s String, e String DEFAULT encrypt('aes-128-ecb', s, '0123456789abcdef')) ENGINE = MergeTree ORDER BY s;
     CREATE TABLE ${db}.alias_src ENGINE = Alias('alias_target');
