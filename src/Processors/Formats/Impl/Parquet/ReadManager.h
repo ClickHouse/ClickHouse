@@ -4,6 +4,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/SharedMutex.h>
 
+#include <queue>
+
 namespace DB::Parquet
 {
 
