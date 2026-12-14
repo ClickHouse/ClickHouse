@@ -92,10 +92,11 @@ start_paused_hook
 kill -0 "$hook_pid" 2>/dev/null && echo "paused"
 
 # A slow reader starts using the temporary table after the check, so that a hook which detached it has to wait for
-# the reader, while the `CREATE` renames the table.
+# the reader, while the `CREATE` renames the table. It reads for 30 seconds, to outlast the steps until the rename
+# on a slow server, and is killed after them.
 # `sleepEachRow` is inside the aggregate, so that the query is not answered from the column statistics without reading the table.
 # The rows can be read in one block, so allow sleeping for all of them in one block.
-$CLICKHOUSE_CLIENT --query_id "$READER_QUERY_ID" -q "SELECT sum(x + sleepEachRow(0.5)) FROM \`$tmp_table\` SETTINGS max_block_size = 1, max_threads = 1, function_sleep_max_microseconds_per_block = 30000000" >/dev/null 2>&1 &
+$CLICKHOUSE_CLIENT --query_id "$READER_QUERY_ID" -q "SELECT sum(x + sleepEachRow(3)) FROM \`$tmp_table\` SETTINGS max_block_size = 1, max_threads = 1, function_sleep_max_microseconds_per_block = 60000000" >/dev/null 2>&1 &
 reader_pid=$!
 
 for _ in {1..600}
@@ -120,7 +121,7 @@ $CLICKHOUSE_CLIENT -q "EXISTS TABLE t"
 $CLICKHOUSE_CLIENT -q "SYSTEM NOTIFY FAILPOINT $CTAS_FP"
 wait "$ctas_pid"
 
-$CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '$READER_QUERY_ID' SYNC" >/dev/null
+$CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '$READER_QUERY_ID' SYNC SETTINGS kill_throw_if_noop = false" >/dev/null
 wait $reader_pid
 wait "$hook_pid"
 
