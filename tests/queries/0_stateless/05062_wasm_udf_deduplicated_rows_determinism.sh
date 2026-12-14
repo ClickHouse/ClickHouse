@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-msan
+# Random settings limits: index_granularity=(8192, 8192); index_granularity_bytes=(10485760, 10485760)
+# A deterministic function is deduplicated within a block only: the default of a sparse column and each
+# `LowCardinality` dictionary value are computed once per block. Each table must be read in one block, so
+# in one granule: with small granules it can be read in many blocks, each of which computes the random
+# result again.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -29,7 +29,6 @@
 #include <Common/logger_useful.h>
 #include <Common/noexcept_scope.h>
 #include <Common/setThreadName.h>
-#include <Common/MemorySpillScheduler.h>
 
 #if defined(OS_LINUX)
 #   include <sys/time.h>
@@ -67,7 +66,6 @@ namespace Setting
     extern const SettingsString metrics_perf_events_list;
     extern const SettingsUInt64 query_profiler_cpu_time_period_ns;
     extern const SettingsUInt64 query_profiler_real_time_period_ns;
-    extern const SettingsBool enable_adaptive_memory_spill_scheduler;
     extern const SettingsBool jemalloc_enable_profiler;
     extern const SettingsBool jemalloc_collect_profile_samples_in_trace_log;
     extern const SettingsInt32 os_threads_nice_value_query;
@@ -113,7 +111,6 @@ ThreadGroup::ThreadGroup(ContextPtr query_context_, Int32 os_threads_nice_value_
     , global_context(query_context_->getGlobalContext())
     , fatal_error_callback(fatal_error_callback_)
     , os_threads_nice_value(os_threads_nice_value_)
-    , memory_spill_scheduler(std::make_shared<MemorySpillScheduler>(query_context_->getSettingsRef()[Setting::enable_adaptive_memory_spill_scheduler]))
 {
     shared_data.query_is_canceled_predicate = [this] () -> bool {
             if (auto context_locked = query_context.lock())
@@ -137,7 +134,6 @@ ThreadGroup::ThreadGroup(const ContextWeakPtr & global_context_)
     , global_context(global_context_)
     , with_query_context(false)
     , os_threads_nice_value(0)
-    , memory_spill_scheduler(std::make_shared<MemorySpillScheduler>())
     , memory_tracker(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor*/ false)
 {
 }
@@ -151,7 +147,6 @@ ThreadGroup::ThreadGroup(ThreadGroupPtr parent_thread_group, bool charge_memory_
     , with_query_context(parent->with_query_context)
     , fatal_error_callback(parent->fatal_error_callback)
     , os_threads_nice_value(parent->os_threads_nice_value)
-    , memory_spill_scheduler(parent->memory_spill_scheduler)
     , performance_counters(VariableContext::Process, &parent->performance_counters)
     , memory_tracker(
           charge_memory_to_parent ? &parent->memory_tracker : &total_memory_tracker,
@@ -170,7 +165,6 @@ ThreadGroup::ThreadGroup(ContextPtr query_context_, ThreadGroupPtr parent_thread
     , global_context(query_context_->getGlobalContext())
     , fatal_error_callback(parent->fatal_error_callback)
     , os_threads_nice_value(parent->os_threads_nice_value)
-    , memory_spill_scheduler(parent->memory_spill_scheduler)
     , performance_counters(VariableContext::Process, &parent->performance_counters)
     , memory_tracker(&parent->memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor*/ false)
 {
@@ -355,6 +349,28 @@ void ThreadStatus::attachQueryForLog(const String & query_)
     thread_group->attachQueryForLog(local_data.query_for_logs, local_data.normalized_query_hash);
 }
 
+void ThreadGroup::attachQuerySecrets(std::shared_ptr<const Strings> secrets)
+{
+    std::lock_guard lock(mutex);
+    shared_data.query_secrets = std::move(secrets);
+}
+
+void ThreadStatus::attachQuerySecrets(const Strings & secrets)
+{
+    if (secrets.empty())
+        return;
+
+    /// A nested query adds to the values of the query it runs in, which its messages are part of.
+    auto all_secrets = std::make_shared<Strings>();
+    if (local_data.query_secrets)
+        *all_secrets = *local_data.query_secrets;
+    all_secrets->insert(all_secrets->end(), secrets.begin(), secrets.end());
+    local_data.query_secrets = all_secrets;
+
+    if (thread_group)
+        thread_group->attachQuerySecrets(std::move(all_secrets));
+}
+
 void ThreadGroup::attachInternalProfileEventsQueue(const InternalProfileEventsQueuePtr & profile_queue)
 {
     std::lock_guard lock(mutex);
@@ -375,6 +391,13 @@ void CurrentThread::attachInternalProfileEventsQueue(const InternalProfileEvents
     if (unlikely(!current_thread))
         return;
     current_thread->attachInternalProfileEventsQueue(queue);
+}
+
+void CurrentThread::attachQuerySecrets(const Strings & secrets)
+{
+    if (unlikely(!current_thread))
+        return;
+    current_thread->attachQuerySecrets(secrets);
 }
 
 void CurrentThread::attachQueryForLog(const String & query_)
@@ -409,8 +432,10 @@ void ThreadStatus::applyQuerySettings()
 
     DB::Exception::enable_job_stack_trace = settings[Setting::enable_job_stack_trace];
 
+#if !defined(OS_WINDOWS)
     if (boundToOSThread())
         initQueryProfiler();
+#endif
 
     untracked_memory_limit = settings[Setting::max_untracked_memory];
     if (settings[Setting::memory_profiler_step] && settings[Setting::memory_profiler_step] < static_cast<UInt64>(untracked_memory_limit))
@@ -516,8 +541,10 @@ void ThreadStatus::detachFromGroup()
 
     if (boundToOSThread())
     {
+#if !defined(OS_WINDOWS)
         if (thread_group->with_query_context)
             finalizeQueryProfiler();
+#endif
         finalizePerformanceCounters();
     }
 
@@ -770,6 +797,8 @@ void ThreadStatus::initGlobalProfiler([[maybe_unused]] UInt64 global_profiler_re
 #endif
 }
 
+#if !defined(OS_WINDOWS)
+
 void ThreadStatus::initQueryProfiler()
 {
 #if defined(QUERY_PROFILER_SUPPORTED)
@@ -817,6 +846,8 @@ void ThreadStatus::finalizeQueryProfiler()
     query_profiler_real.reset();
     query_profiler_cpu.reset();
 }
+
+#endif
 
 void ThreadStatus::logToQueryThreadLog(QueryThreadLog & thread_log, const String & current_database)
 {
