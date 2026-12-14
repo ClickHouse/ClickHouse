@@ -6,6 +6,7 @@
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/QueryLog.h>
 #include <Access/Common/AccessRightsElement.h>
@@ -16,6 +17,7 @@
 #include <Access/RowPolicy.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
@@ -46,6 +48,30 @@ namespace FailPoints
 namespace
 {
 
+/// The inner tables of a materialized view or of a `TimeSeries` table, where it keeps its rows.
+VectorWithMemoryTracking<StorageID> getInnerTables(const IStorage & table, const ContextPtr & context)
+{
+    VectorWithMemoryTracking<StorageID> inner_tables;
+
+    if (const auto * view = table.as<StorageMaterializedView>())
+    {
+        if (view->hasInnerTable())
+            inner_tables.push_back(view->getTargetTableId());
+    }
+    else if (const auto * time_series = table.as<StorageTimeSeries>())
+    {
+        for (auto target_kind : StorageTimeSeries::getTargetKinds())
+        {
+            if (!time_series->isInnerTable(target_kind))
+                continue;
+            if (auto inner_table_id = time_series->tryGetTargetTableID(target_kind, context))
+                inner_tables.push_back(std::move(inner_table_id));
+        }
+    }
+
+    return inner_tables;
+}
+
 /// A row policy belongs to the name of a table. A table that gets another name is left without the row policies of
 /// the old name, so a user for whom a row policy restricts the rows of a table would read all of them after renaming
 /// the table. So such a user is not allowed to rename the table.
@@ -54,8 +80,19 @@ namespace
 /// of them, so the rename gives nothing that the user could not take. This is also how a table whose row policies
 /// are for other users is renamed with `throw_on_unmatched_row_policies`, which refuses to tell the filter of a user
 /// that no row policy of the table is for.
+///
+/// The inner tables of a materialized view and of a `TimeSeries` table are renamed along with it, by the server itself,
+/// if their names are made of its name and not of its UUID: if the table has no UUID (a database without UUIDs),
+/// or if it moves to another database (see `StorageMaterializedView::renameInMemory`,
+/// `StorageTimeSeries::renameInMemory`). The row policies of the inner tables stay with the old names too,
+/// so they are checked along with the table.
 void checkNoRowPolicyForRenamedTables(const ASTRenameQuery & rename, const String & default_database, const ContextPtr & context)
 {
+    /// Row policies are for the rows of tables. `RENAME DICTIONARY` and `EXCHANGE DICTIONARIES` rename only
+    /// dictionaries: for a table they are refused, see `DatabaseAtomic::renameTable` and `DatabaseOnDisk::renameTable`.
+    if (rename.dictionary)
+        return;
+
     const auto access = context->getAccess();
 
     const auto check = [&](const String & database_name, const String & table_name)
@@ -77,6 +114,43 @@ void checkNoRowPolicyForRenamedTables(const ASTRenameQuery & rename, const Strin
                     : fmt::format("table {}.{}", backQuoteIfNeed(database_name), backQuoteIfNeed(table_name)));
     };
 
+    const auto check_with_inner_tables = [&](const String & database_name, const String & table_name, bool stays_in_database)
+    {
+        check(database_name, table_name);
+
+        const auto database = DatabaseCatalog::instance().tryGetDatabase(database_name);
+
+        /// A database of another system has no inner tables, and looking for a table there is a request to that system.
+        if (database && database->isExternal())
+            return;
+
+        const auto table = database ? database->tryGetTable(table_name, context) : nullptr;
+        if (!table)
+        {
+            /// The initiator of an `ON CLUSTER` query may have no such table (and a query for this server fails then).
+            /// It cannot tell what the table is and which inner tables it has, so every row policy of the database
+            /// for a table with the name of an inner table counts.
+            const auto & access_control = context->getAccessControl();
+            for (const auto & id : access_control.findAll<RowPolicy>())
+            {
+                auto policy = access_control.tryRead<RowPolicy>(id);
+                if (!policy || policy->getDatabase() != database_name)
+                    continue;
+                const String & policy_table_name = policy->getTableName();
+                if (policy_table_name.starts_with(".inner.") || policy_table_name.starts_with(".inner_id."))
+                    check(database_name, policy_table_name);
+            }
+            return;
+        }
+
+        /// The names of the inner tables are made of the UUID of the table, which it keeps.
+        if (stays_in_database && table->getStorageID().hasUUID())
+            return;
+
+        for (const auto & inner_table_id : getInnerTables(*table, context))
+            check(inner_table_id.database_name, inner_table_id.table_name);
+    };
+
     for (const auto & elem : rename.getElements())
     {
         if (rename.database)
@@ -94,10 +168,14 @@ void checkNoRowPolicyForRenamedTables(const ASTRenameQuery & rename, const Strin
             continue;
         }
 
-        check(elem.from.database ? elem.from.getDatabase() : default_database, elem.from.getTable());
+        const String from_database_name = elem.from.database ? elem.from.getDatabase() : default_database;
+        const String to_database_name = elem.to.database ? elem.to.getDatabase() : default_database;
+        const bool stays_in_database = from_database_name == to_database_name;
+
+        check_with_inner_tables(from_database_name, elem.from.getTable(), stays_in_database);
         /// The two tables get the names of each other.
         if (rename.exchange)
-            check(elem.to.database ? elem.to.getDatabase() : default_database, elem.to.getTable());
+            check_with_inner_tables(to_database_name, elem.to.getTable(), stays_in_database);
     }
 }
 
