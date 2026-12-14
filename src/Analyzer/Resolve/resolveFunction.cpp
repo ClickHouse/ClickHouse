@@ -26,6 +26,7 @@
 #include <Common/StringUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/HiddenSecret.h>
+#include <Common/checkStackSize.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 
 #include <Core/Settings.h>
@@ -346,6 +347,8 @@ bool isComparisonOfEarlyShortCircuitScalar(const FunctionNode & function)
 
 bool hasUnsafeEarlyShortCircuitScalarUsage(const QueryTreeNodePtr & node, bool placeholder_is_allowed = false)
 {
+    checkStackSize();
+
     if (isEarlyShortCircuitScalarPlaceholder(node))
         return !placeholder_is_allowed;
 
@@ -363,6 +366,8 @@ bool hasUnsafeEarlyShortCircuitScalarUsage(const QueryTreeNodePtr & node, bool p
 
 bool hasFunctionNotSuitableForEarlyShortCircuit(const QueryTreeNodePtr & node, bool is_root = true)
 {
+    checkStackSize();
+
     if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
         return hasFunctionNotSuitableForEarlyShortCircuit(constant->getSourceExpression(), is_root);
 
@@ -599,6 +604,8 @@ bool isSafeCountScalarSubqueryForEarlyShortCircuit(
 
 bool containsQueryOrUnion(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     const auto type = node->getNodeType();
     if (type == QueryTreeNodeType::QUERY || type == QueryTreeNodeType::UNION)
         return true;
@@ -612,6 +619,8 @@ bool containsQueryOrUnion(const QueryTreeNodePtr & node)
 
 bool containsCountFunction(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "count")
         return true;
 
@@ -695,6 +704,8 @@ bool hasScopeDependentNodesForEarlyShortCircuit(
     const QueryTreeNodePtr & node,
     const IdentifierResolveScope & scope)
 {
+    checkStackSize();
+
     const auto node_type = node->getNodeType();
     if (node_type == QueryTreeNodeType::QUERY)
         return !isSafeCountScalarSubqueryForEarlyShortCircuit(node->as<QueryNode &>(), scope);
@@ -1475,6 +1486,13 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
     }
+
+    /// A lambda with the name of an aggregate function is not an aggregate function: its arguments are not calculated
+    /// before the aggregation, so with `group_by_use_nulls` the GROUP BY keys inside them are Nullable, as everywhere else.
+    if (lambda_expression_untyped
+        && !scope.expressions_in_resolve_process_stack.empty()
+        && scope.expressions_in_resolve_process_stack.getTop() == node)
+        scope.expressions_in_resolve_process_stack.setTopIsNotAggregateOrGroupingFunction();
 
     /** Early short-circuit optimization for ordinary builtin AND/OR functions. Perform this
       * only after checking scoped lambdas and registered UDFs, so a builtin cannot bypass a
@@ -2455,6 +2473,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         true /*allow_lambda_expression*/,
         allow_table_expressions /*allow_table_expression*/,
         allow_niladic_functions);
+
+    /// The arguments are calculated before the aggregation, so no GROUP BY key inside them is Nullable yet,
+    /// including the parts of the arguments that were resolved somewhere else, like the arguments of a lambda.
+    if (!lambda_expression_untyped && ExpressionsStack::isAggregateOrGroupingFunction(*function_node_ptr))
+    {
+        for (auto & argument : function_node_ptr->getArguments().getNodes())
+            restoreNullableGroupByKeysInAggregateFunctionArgument(argument, scope);
+    }
 
     /// Mask arguments if needed
     if (!canDisplaySecrets(scope.context))

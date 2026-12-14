@@ -11,6 +11,7 @@
 
 #include <Columns/IColumn_fwd.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <unordered_map>
@@ -26,6 +27,7 @@ class TableNode;
 using TableNodePtr = std::shared_ptr<TableNode>;
 
 class JoinNode;
+class QueryNode;
 struct Settings;
 
 struct IdentifierResolveScope;
@@ -79,6 +81,11 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node);
 /// A correlated subquery must be evaluated exactly once, so optimizations that clone or
 /// distribute an expression must not do so when the expression contains one.
 bool containsCorrelatedSubquery(const QueryTreeNodePtr & node);
+
+/// Returns the nodes of the clauses of the query other than FROM, PREWHERE and WHERE, not descending into subqueries, and
+/// copies PREWHERE or WHERE when it shares a node with them, so that a rewrite of the filter does not change the other clauses.
+/// With `keep_subqueries`, the copy shares the subqueries of the filter with the original.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries);
 
 /* Checks, if column source is not registered in scopes that appear
  * before nearest query scope.
@@ -306,6 +313,22 @@ void removeExpressionsThatDoNotDependOnTableIdentifiers(
     const QueryTreeNodePtr & replacement_table_expression,
     const ContextPtr & context);
 
+
+/// Recursively clears aliases from `node` and all of its descendants, stopping at
+/// nested-scope boundaries (`QUERY`, `UNION`, `LAMBDA`).
+///
+/// Background: during identifier resolution, when an identifier resolves to an alias
+/// (e.g. `cond` in `PREWHERE cond` resolves to the projection alias `cond`), the alias
+/// body is deep-cloned and the clone replaces the identifier. Only the clone's root is
+/// registered for later alias removal; the clone's descendants — which carry the
+/// original inner aliases (clone preserves aliases) — are not. A plain non-recursive
+/// `removeAlias` on each registered node therefore leaks inner aliases when the alias
+/// body itself contains alias-bearing nodes.
+///
+/// This walk catches those inner aliases. Nested subqueries / lambdas live in separate
+/// scopes that are responsible for their own alias cleanup, so the walk stops at their
+/// boundary.
+void removeAliasesRecursive(QueryTreeNodePtr & node);
 
 /// With `date_time_as_numbers`, a `DateTime` leaf becomes its raw Unix timestamp instead of local date-time
 /// text; valid only where the literal's declared type is re-applied to it.

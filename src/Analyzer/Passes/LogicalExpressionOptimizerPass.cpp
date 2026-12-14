@@ -1803,6 +1803,7 @@ class LogicalExpressionOptimizerVisitor : public InDepthQueryTreeVisitorWithCont
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<LogicalExpressionOptimizerVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
 
     enum class Mode : uint8_t
     {
@@ -1997,7 +1998,8 @@ public:
         if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN)
         {
             auto * function_node = node->as<FunctionNode>();
-            if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain])
+            if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
+                && !chainReadsGroupByKey(*function_node, node))
                 tryOptimizeAndCompareChain(node);
         }
     }
@@ -2007,6 +2009,10 @@ public:
         auto * function_node = node->as<FunctionNode>();
 
         if (!function_node)
+            return;
+
+        /// also skips the redundant equals rewrite: (k = 1) and x must not become k and x
+        if (chainReadsGroupByKey(*function_node, node))
             return;
 
         if (function_node->getFunctionName() == "or")
@@ -2065,6 +2071,16 @@ public:
     }
 
 private:
+    /// and/or rewrites flatten nested and/or, so look into those too
+    [[nodiscard]] bool chainReadsGroupByKey(const FunctionNode & function, const QueryTreeNodePtr & node) const
+    {
+        return readsGroupByKey(node) || std::ranges::any_of(function.getArguments().getNodes(), [&](const auto & argument)
+        {
+            const auto * nested = argument->template as<FunctionNode>();
+            return nested && nested->getFunctionName() == function.getFunctionName() && chainReadsGroupByKey(*nested, argument);
+        });
+    }
+
     /** Optimize AND chains by analyzing comparison conditions on the same expression.
       * This method performs two things in a single pass:
       *

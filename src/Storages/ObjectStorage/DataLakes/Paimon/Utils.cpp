@@ -125,7 +125,7 @@ static String formatTimestampAsPartitionName(const Paimon::Timestamp & timestamp
     const Int64 nano_of_second = milli_of_second * 1'000'000 + timestamp.nano_of_millisecond;
 
     WriteBufferFromOwnString wb;
-    static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+    const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
     writeDateTimeText<'-', ':', 'T'>(static_cast<time_t>(whole_seconds), wb, utc_time_zone);
     String res = wb.str();
 

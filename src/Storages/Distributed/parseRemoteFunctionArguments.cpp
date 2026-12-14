@@ -2,6 +2,7 @@
 
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/StorageDistributed.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
@@ -94,7 +95,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     const auto * second_arg_function = args.size() >= 2 ? args[1]->as<ASTFunction>() : nullptr;
     const bool throw_unknown_collection = second_arg_function && second_arg_function->name == "equals";
     if (!is_cluster_function)
-        named_collection = tryGetNamedCollectionWithOverrides(args, context, throw_unknown_collection, &complex_args, dependent_table_id);
+        named_collection = tryGetNamedCollectionWithOverrides(args, context, remoteSecretArguments(), throw_unknown_collection, &complex_args, dependent_table_id);
 
     if (named_collection)
     {

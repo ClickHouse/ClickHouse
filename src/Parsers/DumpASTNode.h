@@ -131,13 +131,15 @@ private:
     void printNode() const
     {
         (*ostr) << "    " << getNodeId(ast) << "[label=\"";
-        (*ostr) << getASTId();
+        writeGraphvizEscapedString(getASTId(), *ostr);
 
         String alias = ast.tryGetAlias();
         if (!alias.empty())
-            (*ostr) << " ("
-                    << "alias"
-                    << " " << alias << ")";
+        {
+            (*ostr) << " (alias ";
+            writeGraphvizEscapedString(alias, *ostr);
+            (*ostr) << ")";
+        }
 
         if (!ast.children.empty())
             (*ostr) << " (children"

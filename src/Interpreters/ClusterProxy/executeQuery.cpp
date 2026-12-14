@@ -122,6 +122,7 @@ namespace Setting
     extern const SettingsBool async_query_sending_for_remote;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsBool parallel_replicas_support_projection;
+    extern const SettingsUInt64 distributed_group_by_top_k;
 }
 
 namespace DistributedSetting
@@ -172,6 +173,15 @@ void stripDatabaseSetting(Settings & settings)
 
 void stripInitiatorOnlySettings(Settings & settings)
 {
+    /// Not propagated to the next layer of distribution: it applies only to the servers the initiator queries directly,
+    /// which have the initiator's sort above them. The initiator sets it for those reads (`enableGroupByTopK`) after
+    /// this strip.
+    if (settings[Setting::distributed_group_by_top_k].changed || settings[Setting::distributed_group_by_top_k] != 0)
+    {
+        settings[Setting::distributed_group_by_top_k] = 0;
+        settings[Setting::distributed_group_by_top_k].changed = false;
+    }
+
     /// All of the settings below are interpreted only at the initiator: they either shape the
     /// final query (`select`, `order`, `sort`, `filter`, `limit`, `offset`, `page`,
     /// `additional_result_filter`) or shape how the result is serialised to the user
@@ -318,6 +328,7 @@ constexpr std::string_view initiator_only_setting_names[] = {
     "http_allow_filters_as_unrecognized_url_parameters", "implicit_table_at_top_level",
     "async_insert_select_as_async_insert",
     "database",
+    "distributed_group_by_top_k",
 };
 
 bool isInitiatorOnlySettingName(std::string_view name)
@@ -460,6 +471,16 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     if (context->canUseTaskBasedParallelReplicas() && cluster.replicasAsShards())
         new_settings[Setting::allow_experimental_parallel_reading_from_replicas] = 0;
 
+    /// The body of a `SQL SECURITY DEFINER` / `NONE` view must not hand its reads to the replicas of a shard,
+    /// in any parallel replicas mode: a replica cannot run them with the privileges of the view definer.
+    /// With the setting cleared, `ReadFromRemote` does not fan the shard query out with `canUseOffsetParallelReplicas` either.
+    /// A `sampling_key` follower is the exception: it must keep the setting, so that the shard reads only the slice
+    /// that `parallel_replicas_count` / `parallel_replica_offset` assign to it, otherwise the result is multiplied
+    /// by the number of replicas. Its new fan-out is prevented by `disableOffsetParallelReplicas` below instead.
+    const bool keep_sampling_key_slice = context->isSQLSecurityOverriddenBody() && context->isSamplingKeyParallelReplicasFollower();
+    if (context->isSQLSecurityOverriddenBody() && !keep_sampling_key_slice)
+        new_settings[Setting::allow_experimental_parallel_reading_from_replicas] = 0;
+
     /// Parallel replicas are not disabled here for a cluster whose every shard has one replica:
     /// `new_settings` is what the shard receives, and its own table may be a `Distributed` table over a
     /// cluster that can use them. Whether this hop uses them is decided per shard below, and a shard
@@ -489,7 +510,7 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     new_context->setSettings(new_settings);
     new_context->setClientInfo(new_client_info);
 
-    if (context->canUseParallelReplicasCustomKeyForCluster(cluster))
+    if (context->canUseParallelReplicasCustomKeyForCluster(cluster) || keep_sampling_key_slice)
         new_context->disableOffsetParallelReplicas();
 
     return new_context;

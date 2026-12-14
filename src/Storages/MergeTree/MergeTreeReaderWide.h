@@ -3,11 +3,13 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 
 #include <Core/NamesAndTypes.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/StreamWithSizeHint.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -55,6 +57,9 @@ public:
     /// size hints of a stream reported several times are summed).
     std::unordered_map<String, std::vector<StreamWithSizeHint>> getAllColumnsSubstreams();
 
+    void registerReadRanges() override;
+    void setReadRangesRegistry(ReadRangesRegistryPtr registry) override;
+
 private:
     /// Prefixes or data of a single column can be deserialized in parallel from different streams, so
     /// these containers are mutated concurrently and all of the reader's synchronization lives here.
@@ -74,16 +79,35 @@ private:
         void release(const String & stream_name);
         /// Valid only while no task runs: a running task can `release` streams.
         std::vector<MergeTreeReaderStream *> getAll() const;
+        void forEach(const std::function<void(const String & stream_name, MergeTreeReaderStream & stream)> & callback) const;
 
         bool isPrefetched(const String & stream_name) const;
         void markPrefetched(const String & stream_name);
         void unmarkPrefetched(const String & stream_name);
         void clearPrefetched();
 
+        /// Read by stream since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`. Like the
+        /// streams, only the map is guarded: the ranges of a stream are appended to by its buffer, on the task that owns
+        /// the stream, and registered once the tasks are joined. A released stream leaves its ranges to be registered.
+        using RangesRead = ReadRangesRegistry::FileRanges;
+        /// Gives the streams, and those created later, a sink for the ranges they read from the files of the part whose
+        /// path has the hash `part_hash`.
+        void attachRangesSinks(UInt64 part_hash);
+        /// The ranges of all the streams, those with nothing read too. Valid only while no task runs, like `getAll`.
+        std::span<RangesRead * const> getRangesRead() const;
+
     private:
         mutable std::mutex mutex;
         std::map<String, std::unique_ptr<MergeTreeReaderStream>> streams;
         std::unordered_set<String> prefetched;
+        UnorderedMapWithMemoryTracking<String, RangesRead> ranges_read TSA_GUARDED_BY(mutex);
+        /// The elements of `ranges_read`, whose addresses don't change, in a vector to be registered as is.
+        VectorWithMemoryTracking<RangesRead *> ranges_read_list TSA_GUARDED_BY(mutex);
+        /// The hash of the path of the part, once the sinks are attached.
+        std::optional<UInt64> ranges_part_hash TSA_GUARDED_BY(mutex);
+
+        /// The sink of the stream `stream_name`, made with the key of its file if there is none yet.
+        CompressedBlockRanges * getRangesSink(const String & stream_name) TSA_REQUIRES(mutex);
     };
 
     FileStreams streams;

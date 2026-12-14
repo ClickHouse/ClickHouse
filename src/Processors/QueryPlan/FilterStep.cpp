@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
 
 #include <limits>
@@ -316,7 +317,7 @@ static ActionsAndName splitSingleAndFilter(ActionsDAG & dag, const ActionsDAG::N
 /// Can the atom be evaluated before the atoms that precede it in the AND chain? It is evaluated on more rows then,
 /// so it must be cheap (no functions that are worth to execute lazily) and all its functions must be unable to throw,
 /// be stateless, have no observable side effects and be deterministic in the scope of the query. See setting `short_circuit_function_evaluation_reorder_arguments`.
-static bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * atom)
+bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * atom)
 {
     return allReachableNodes({atom}, [](const ActionsDAG::Node * node)
     {
@@ -328,7 +329,7 @@ static bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * atom)
             DataTypesWithConstInfo arguments;
             arguments.reserve(node->children.size());
             for (const auto * child : node->children)
-                arguments.push_back({child->result_type, child->column != nullptr});
+                arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
 
             const auto & function = *node->function_base;
             if (function.isStateful()
@@ -665,7 +666,7 @@ void FilterStep::serialize(Serialization & ctx) const
     /// shipped fragment). What the predicate computes says the same thing build-independently, and
     /// unlike an output index it does not move when the two builds order their outputs differently.
     if (ctx.for_cache_key)
-        writeIntBinary(actions_dag.getOutputIdentity(filter_column_name, ctx.input_header), ctx.out);
+        writeIntBinary(actions_dag.getOutputIdentity(filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching), ctx.out);
     else
         writeStringBinary(filter_column_name, ctx.out);
 

@@ -53,6 +53,7 @@ public:
     ObjectStorageType getType() const override { return type; }
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return engine_name; }
+    SecretArgumentsSpec getSecretArgumentsSpec() const override;
 
     bool supportsPartialPathPrefix() const override { return false; }
 
@@ -94,6 +95,10 @@ private:
     Path path;
     Paths paths;
 };
+
+/// The `SecretArgumentsSpec` of the `HDFS` table engines and table functions.
+SecretArgumentsSpec hdfsSecretArguments();
+
 }
 
 #endif
