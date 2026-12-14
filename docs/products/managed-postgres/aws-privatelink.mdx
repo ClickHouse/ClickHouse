@@ -180,7 +180,7 @@ Open the AWS console and go to **VPC** → **Endpoints** → **Create endpoint**
 1. Select a security group that allows inbound traffic on ports `5432` and `6432`.
 1. Click **Create endpoint**.
 
-After the VPC endpoint is created, make a note of the **Endpoint ID**, for example `vpce-0123456789abcdef0`. You'll need it in the [next step](#add-endpoint-id-to-allow-list).
+After the VPC endpoint is created, make a note of the **Endpoint ID**, for example `vpce-0123456789abcdef0`. You'll need it in the [next step](#add-endpoint-id-to-allow-list). The endpoint shows **Pending acceptance** until you add its ID to the allow list, so you don't need to wait for it to become **Available**.
 
 #### Option 2: AWS CLI {#option-2-aws-cli}
 
