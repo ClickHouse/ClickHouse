@@ -492,8 +492,8 @@ void RemoteTaskTracker::mergeQueryConditionCacheEntries(const RunningTaskInfo & 
         ++merged;
     }
 
-    LOG_TRACE(logger, "Merged {} of {} query condition cache entries from task {}",
-        merged, task_status.query_condition_cache_entries.size(), task.task_id);
+    LOG_TRACE(logger, "Merged {} of {} query condition cache entries ({} bytes) from task {}",
+        merged, task_status.query_condition_cache_entries.size(), task_status.query_condition_cache_payload_bytes, task.task_id);
 }
 
 bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)

@@ -66,6 +66,8 @@ struct DistributedQueryTaskStatus
     /// Skippable marks of a finished task, to merge into the coordinator's query condition cache.
     /// Set only on the `Finished` status when the coordinator asked for them; empty otherwise.
     std::vector<QueryConditionCacheDelta::Entry> query_condition_cache_entries;
+    /// Size of the received payload carrying them, for logging. Not written.
+    size_t query_condition_cache_payload_bytes = 0;
 
     /// Writes the fixed part (status, error, progress, error code), a payload for each part that is set, and the end tag.
     void write(WriteBuffer & out) const;

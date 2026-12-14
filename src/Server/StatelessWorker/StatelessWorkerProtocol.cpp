@@ -127,7 +127,10 @@ void DistributedQueryTaskStatus::readPayload(UInt64 tag, ReadBuffer & payload)
     if (tag == TASK_STATUS_PAYLOAD_LOGS)
         logs = readTaskLogsPayload(payload);
     else if (tag == TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE)
+    {
         query_condition_cache_entries = readQueryConditionCachePayload(payload);
+        query_condition_cache_payload_bytes = payload.count();
+    }
 }
 
 void DistributedQueryTaskStatus::forEachTaskStatusPayload(ReadBuffer & in)

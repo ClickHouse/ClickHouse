@@ -204,6 +204,8 @@ TEST(TaskStatusSerialization, QueryConditionCachePayloadRoundTrip)
     EXPECT_EQ(entry.unmatched_marks, expected.unmatched_marks);
     EXPECT_EQ(entry.marks_count, expected.marks_count);
     EXPECT_EQ(entry.has_final_mark, expected.has_final_mark);
+    /// Entry count 1, UUID 16, part name 10, hash 7, condition 14, marks count 1, flag 1, range count 1, ranges 4.
+    EXPECT_EQ(out.query_condition_cache_payload_bytes, 55u);
 }
 
 /// The coordinator writes the entries into its cache, which indexes their marks without bounds checks.
