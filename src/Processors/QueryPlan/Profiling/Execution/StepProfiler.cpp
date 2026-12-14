@@ -27,8 +27,9 @@ StepWallClocks collectWallClocksForPlanSteps(const PlanAnalysisSnapshot & plan_s
 
 }
 
-StepProfiler::StepProfiler(const PlanWalk & walk, bool collect_work_intervals_)
+StepProfiler::StepProfiler(const PlanWalk & walk, bool collect_work_intervals_, bool time_stages_)
     : collect_work_intervals(collect_work_intervals_)
+    , time_stages(time_stages_)
     , plan_snapshot(PlanAnalysisSnapshot::capture(walk))
     , clocks(collectWallClocksForPlanSteps(plan_snapshot))
 {

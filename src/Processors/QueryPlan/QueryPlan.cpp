@@ -334,7 +334,8 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
             if (walk.plan)
             {
                 log_capture->capturePlanStructure(walk);
-                last_pipeline->setStepProfiler(std::make_shared<StepProfiler>(walk, log_capture->getCollected().work_intervals));
+                const auto & collected = log_capture->getCollected();
+                last_pipeline->setStepProfiler(std::make_shared<StepProfiler>(walk, collected.work_intervals, collected.stage_time));
             }
         }
         catch (...)

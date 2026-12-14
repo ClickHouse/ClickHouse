@@ -32,6 +32,7 @@ extern const SettingsBool log_queries;
 extern const SettingsBool log_query_plans;
 extern const SettingsBool log_query_plans_join_matches;
 extern const SettingsBool log_query_plans_time;
+extern const SettingsBool log_query_plans_stage_time;
 extern const SettingsFloat log_query_plans_probability;
 extern const SettingsBool make_distributed_plan;
 }
@@ -149,7 +150,8 @@ CollectedStatistics QueryPlanLogCapture::collectedStatisticsFromSettings(const S
 {
     return {
         .work_intervals = settings[Setting::log_query_plans_time],
-        .join_matches = settings[Setting::log_query_plans_join_matches]};
+        .join_matches = settings[Setting::log_query_plans_join_matches],
+        .stage_time = settings[Setting::log_query_plans_stage_time]};
 }
 
 void QueryPlanLogCapture::declineCapture(const ContextPtr & context, const char * reason)

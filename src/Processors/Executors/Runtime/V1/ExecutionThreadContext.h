@@ -64,6 +64,8 @@ public:
     const bool profile_processors;
     const bool trace_processors;
     const bool collect_work_intervals;
+    /// Whether each processor call updates the wall clock of its stage for the step profiler.
+    const bool time_stages;
 
     void wait(std::atomic_bool & finished);
     void wakeUp();

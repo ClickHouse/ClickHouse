@@ -49,6 +49,7 @@ ExecutionThreadContext::ExecutionThreadContext(size_t thread_number_, bool profi
     , profile_processors(profile_processors_)
     , trace_processors(trace_processors_)
     , collect_work_intervals(step_profiler && step_profiler->needCollectWorkIntervals())
+    , time_stages(step_profiler && step_profiler->needTimeStages())
 {
     if (collect_work_intervals)
         work_intervals.reserve(1024ul);
@@ -204,7 +205,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     const auto * step = processor->getQueryPlanStep();
 
     StepWallClock * clock = nullptr;
-    if (step_profiler && step)
+    if (time_stages && step)
     {
         auto & cached_clock = processor->query_plan_step_wall_clock_ptr;
         if (!cached_clock)

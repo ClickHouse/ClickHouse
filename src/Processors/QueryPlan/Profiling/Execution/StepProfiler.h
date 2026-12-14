@@ -39,7 +39,7 @@ using ProcessorsElapsedTimes = UnorderedMapWithMemoryTracking<PlanStepGroup, Pro
 class StepProfiler
 {
 public:
-    StepProfiler(const PlanWalk & walk, bool collect_work_intervals_);
+    StepProfiler(const PlanWalk & walk, bool collect_work_intervals_, bool time_stages_ = true);
 
     [[nodiscard]] StepWallClock * findClockForStep(UInt64 step_id, size_t group) const;
 
@@ -55,6 +55,8 @@ public:
     [[nodiscard]] UInt64 getExecutionStartNs() const { return execution_start_ns.load(std::memory_order_acquire); }
 
     [[nodiscard]] bool needCollectWorkIntervals() const;
+    /// Whether the executor updates the wall clock of a stage, `findClockForStep`, on every processor call.
+    [[nodiscard]] bool needTimeStages() const { return time_stages; }
     void addWorkIntervals(WorkIntervals intervals);
     WorkIntervalsPerThread extractWorkIntervals(UInt64 rebase_origin_ns);
 
@@ -63,6 +65,7 @@ public:
 
 private:
     const bool collect_work_intervals;
+    const bool time_stages;
 
     /// Declared before `clocks`: the clocks are keyed by the stages the analyzers report.
     const PlanAnalysisSnapshot plan_snapshot;
