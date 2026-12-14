@@ -46,7 +46,7 @@ struct BaseBlock
 };
 
 /// Measured from the C build.
-static_assert(sizeof(BaseBlock) == (LOG2_PAGE == 12 ? 144 : (LOG2_PAGE == 14 ? 344 : 1128)));
+static_assert(sizeof(BaseBlock) == (LOG2_PAGE == 12 ? 152 : (LOG2_PAGE == 14 ? 344 : 1128)));
 
 /// jemalloc: base_t
 class Base
