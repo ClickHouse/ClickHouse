@@ -53,9 +53,12 @@ namespace ErrorCodes
   * and the per-bucket states are irreversible once accumulated.
   *
   * State layout: `width` nested states (each padded to the nested alignment), followed by `width`
-  * occupancy flags. A bucket is occupied when at least one row was routed to it. Unoccupied buckets
-  * are rendered blank and do not take part in scaling: an empty nested state does not necessarily
-  * produce zero (e.g. `groupBitAnd` returns all ones), so its result cannot be used.
+  * occupancy flags. A bucket is occupied when at least one row passing the conditions of the nested `-If`s
+  * was routed to it. Unoccupied buckets are rendered blank and do not take part in scaling: an empty nested
+  * state does not necessarily produce zero (e.g. `groupBitAnd` returns all ones), so its result cannot be used.
+  * A bucket that received only rows rejected by the nested `-If`s is touched but not occupied: its nested state
+  * may still be nonempty (the key of a `-ArgMin` between `-Sparkbar` and the `-If`), so it is merged and serialized,
+  * but not rendered. The flag values are `BUCKET_EMPTY`, `BUCKET_OCCUPIED` and `BUCKET_TOUCHED`.
   */
 template <typename Key>
 class AggregateFunctionSparkbar final
@@ -64,6 +67,12 @@ class AggregateFunctionSparkbar final
 private:
     static constexpr size_t BAR_LEVELS = 8;
     static constexpr size_t MAX_WIDTH  = 1024;
+
+    /// The values of the occupancy flags. `BUCKET_OCCUPIED` is 1 for compatibility with the states written
+    /// before `BUCKET_TOUCHED` was introduced.
+    static constexpr UInt8 BUCKET_EMPTY = 0;
+    static constexpr UInt8 BUCKET_OCCUPIED = 1;
+    static constexpr UInt8 BUCKET_TOUCHED = 2;
 
     AggregateFunctionPtr nested_function;
 
@@ -79,6 +88,11 @@ private:
     /// The key column is `Nullable` when the factory did not wrap this function into the `Null`
     /// combinator (nested functions with `is_window_function` set). Rows with a `NULL` key are skipped.
     bool key_is_nullable;
+
+    /// Whether the condition of one of the nested `-If`s is a bare `NULL` (`Nullable(Nothing)`): it rejects every row,
+    /// the same way as `AggregateFunctionIf` processes it, and its column is not a `ColumnUInt8`.
+    /// Declared before `nested_condition_positions`, whose initializer sets it.
+    bool nested_condition_only_null = false;
 
     /// The positions among the arguments of this function of the conditions of the nested `-If`s, found through
     /// the combinators that pass a prefix of their arguments to their nested functions (`groupBitAndIfSparkbar`,
@@ -206,6 +220,17 @@ private:
         return reinterpret_cast<const UInt8 *>(place + width * size_of_data);
     }
 
+    /// Marks the bucket that a row was routed to as occupied if the row passes the conditions of the nested `-If`s,
+    /// and as touched otherwise (unless it is already occupied).
+    void markBucket(AggregateDataPtr __restrict place, size_t pos, bool passes) const
+    {
+        UInt8 & flag = occupancy(place)[pos];
+        if (passes)
+            flag = BUCKET_OCCUPIED;
+        else if (flag == BUCKET_EMPTY)
+            flag = BUCKET_TOUCHED;
+    }
+
     /// The key column without `Nullable` and its null map (nullptr if the key is not `Nullable`).
     std::pair<const IColumn *, const UInt8 *> unwrapKeyColumn(const IColumn * key_column) const
     {
@@ -220,9 +245,11 @@ private:
     }
 
     /// The positions of the conditions of the nested `-If`s, see `nested_condition_positions`.
-    static VectorWithMemoryTracking<size_t> findNestedConditionPositions(const IAggregateFunction & nested)
+    /// Sets `only_null` if one of these conditions is a bare `NULL`.
+    static VectorWithMemoryTracking<size_t> findNestedConditionPositions(const IAggregateFunction & nested, bool & only_null)
     {
         VectorWithMemoryTracking<size_t> positions;
+        only_null = false;
         for (const IAggregateFunction * function = &nested; function;)
         {
             const auto num_passed_arguments = function->getNumberOfArgumentsPassedToNestedFunction();
@@ -231,7 +258,13 @@ private:
             /// The condition is the last argument of `-If`. Every function in the chain receives a prefix of
             /// the arguments of the nested function of `-Sparkbar`, which are its own arguments after the key.
             if (typeid_cast<const AggregateFunctionIf *>(function))
-                positions.push_back(*num_passed_arguments + 1);
+            {
+                /// The same check as in the constructor of `AggregateFunctionIf`.
+                if (function->getArgumentTypes().back()->onlyNull())
+                    only_null = true;
+                else
+                    positions.push_back(*num_passed_arguments + 1);
+            }
             /// The nested function is owned by `function`, so the pointer stays valid.
             function = function->getNestedFunction().get();
         }
@@ -241,6 +274,8 @@ private:
     /// Whether the row passes the conditions of all nested `-If`s.
     bool passesNestedConditions(const IColumn ** columns, size_t row_num) const
     {
+        if (nested_condition_only_null)
+            return false;
         for (size_t pos : nested_condition_positions)
             if (!assert_cast<const ColumnUInt8 &>(*columns[pos]).getData()[row_num])
                 return false;
@@ -327,8 +362,7 @@ private:
             if (!place)
                 return nullptr;
 
-            if (passesNestedConditions(columns, row))
-                occupancy(place)[pos] = 1;
+            markBucket(place, pos, passesNestedConditions(columns, row));
             return place + pos * size_of_data;
         };
 
@@ -372,7 +406,7 @@ public:
         , end_x{end_x_}
         , key_multiplier{key_multiplier_}
         , key_is_nullable{arguments[0]->isNullable()}
-        , nested_condition_positions{findNestedConditionPositions(*nested_function)}
+        , nested_condition_positions{findNestedConditionPositions(*nested_function, nested_condition_only_null)}
         , align_of_data{nested_function->alignOfData()}
         , size_of_data{(nested_function->sizeOfData() + align_of_data - 1) / align_of_data * align_of_data}
     {
@@ -457,8 +491,7 @@ public:
 
         /// First argument (columns[0]) is the x-axis key; the rest go to the nested function.
         nested_function->add(place + pos * size_of_data, columns + 1, row_num, arena);
-        if (passesNestedConditions(columns, row_num))
-            occupancy(place)[pos] = 1;
+        markBucket(place, pos, passesNestedConditions(columns, row_num));
     }
 
     void addBatch(
@@ -514,20 +547,24 @@ public:
         const UInt8 * rhs_occupancy = occupancy(rhs);
         for (size_t i = 0; i < width; ++i)
         {
-            if (!rhs_occupancy[i])
+            /// A touched bucket is merged too: its nested state may be nonempty (see the description of the state layout).
+            if (rhs_occupancy[i] == BUCKET_EMPTY)
                 continue;
             nested_function->merge(place + i * size_of_data, rhs + i * size_of_data, arena);
-            place_occupancy[i] = 1;
+            if (rhs_occupancy[i] == BUCKET_OCCUPIED)
+                place_occupancy[i] = BUCKET_OCCUPIED;
+            else if (place_occupancy[i] == BUCKET_EMPTY)
+                place_occupancy[i] = BUCKET_TOUCHED;
         }
     }
 
-    /// The occupancy flags are written first, followed by the nested states of the occupied buckets only.
+    /// The occupancy flags are written first, followed by the nested states of the occupied and touched buckets only.
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> version) const override
     {
         const UInt8 * place_occupancy = occupancy(place);
         buf.write(reinterpret_cast<const char *>(place_occupancy), width);
         for (size_t i = 0; i < width; ++i)
-            if (place_occupancy[i])
+            if (place_occupancy[i] != BUCKET_EMPTY)
                 nested_function->serialize(place + i * size_of_data, buf, version);
     }
 
@@ -537,11 +574,11 @@ public:
         buf.readStrict(reinterpret_cast<char *>(place_occupancy), width);
         for (size_t i = 0; i < width; ++i)
         {
-            if (place_occupancy[i] > 1)
+            if (place_occupancy[i] > BUCKET_TOUCHED)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Incorrect occupancy flag {} of bucket {} in the state of aggregate function {}",
                     static_cast<UInt32>(place_occupancy[i]), i, getName());
-            if (place_occupancy[i])
+            if (place_occupancy[i] != BUCKET_EMPTY)
                 nested_function->deserialize(place + i * size_of_data, buf, version, arena);
         }
     }
@@ -559,7 +596,7 @@ public:
         const UInt8 * place_occupancy = occupancy(place);
         PaddedPODArray<UInt8> skip(width);
         for (size_t i = 0; i < width; ++i)
-            skip[i] = !place_occupancy[i];
+            skip[i] = place_occupancy[i] != BUCKET_OCCUPIED;
 
         const IColumn * data_col = result_col.get();
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(data_col))
