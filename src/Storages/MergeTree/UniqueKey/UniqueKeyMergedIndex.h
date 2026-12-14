@@ -25,8 +25,7 @@ using MergeTreeDataPartsVector = std::vector<MergeTreeDataPartPtr>;
 class UniqueKeyMergeRowMap
 {
 public:
-    /// Requires `merged_part_offsets` to map the rows. Throws LIMIT_EXCEEDED if the merged part has more rows
-    /// than the dense index's UInt32 row numbers address.
+    /// Throws LIMIT_EXCEEDED if the merged part has more rows than the dense index's UInt32 row numbers address.
     UniqueKeyMergeRowMap(
         const MergeTreeDataPartsVector & sources,
         const DeleteBitmapSnapshot & read_snapshot,

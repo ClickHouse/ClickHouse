@@ -39,8 +39,6 @@ UniqueKeyMergeRowMap::UniqueKeyMergeRowMap(
     : sources(sources_)
     , merged_part_offsets(merged_part_offsets_)
 {
-    if (!merged_part_offsets.isMappingEnabled())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "UNIQUE KEY merge: the merge did not map its source rows to the merged part");
     chassert(merged_part_offsets.isFinalized());
 
     source_bitmaps.reserve(sources.size());

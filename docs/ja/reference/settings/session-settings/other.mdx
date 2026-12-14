@@ -1060,7 +1060,7 @@ INTERSECTクエリのデフォルトモードを設定します。設定可能�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "`arrayJoin` 関数と併用される非決定論的関数およびブロック依存の関数は、`ARRAY JOIN` 句の場合と同様に評価されるようになりました。"}]}]} />
 
-`arrayJoin` 関数と併用される非決定論的関数およびブロック依存の関数の評価方法を制御します。デフォルトでは、`ARRAY JOIN` 句の場合と同様に、`rand()` は出力行ごとに異なる値を返し、`runningDifference` や `neighbor` は展開後のブロックを参照します。有効にすると旧バージョンと同じ動作になります。
+`arrayJoin` 関数と併用される非決定論的関数およびブロック依存の関数の評価方法を制御します。デフォルトでは、`ARRAY JOIN` 句の場合と同様に、`rand()` は出力行ごとに異なる値を返し、`runningDifference` や `neighbor` は展開後のブロックを参照します。有効にすると旧バージョンと同じ動作になります。この場合、`arrayJoin` 関数は `query_plan_lower_array_join_function = 0` の場合と同様に、`ARRAY JOIN` ステップとして実行計画に組み込まれません。
 
 ## legacy_column_name_of_tuple_literal {#legacy_column_name_of_tuple_literal}
 
@@ -1442,6 +1442,21 @@ Pulsar からの読み取りを再試行するまでの待機時間です。
 0 - 読み取り専用に関する制限はありません。1 - 閲覧リクエストのみ許可され、明示的に許可された設定の変更も可能です。2 - 閲覧リクエストのみ許可され、&#39;readonly&#39; 設定を除く設定の変更も可能です。
 
 `readonly = 1` の状態で `readonly` 自体を変更可能にしないでください。変更可能にすると、同じ制約で `0` も禁止していない限り、session で `SET readonly = 0` を実行してこの設定を解除できてしまいます。詳しくは[設定に対する制約](/ja/concepts/features/configuration/settings/constraints-on-settings#readonly-changeable-in-readonly)を参照してください。
+
+## reattach_tables_before_query_execution_probability {#reattach_tables_before_query_execution_probability}
+
+<SettingsInfoBlock type="Float" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "テスト専用の新しい設定。"}]}]} />
+
+テスト用の設定です。各クエリの実行前に、この確率で現在のデータベース内の各テーブルを `DETACH` してから再度 `ATTACH` します。クエリがどのテーブルを使用するか、またクエリの種類は問いません。
+
+再アタッチの対象は、`system` データベースを除く `Atomic` および `Ordinary` データベースのテーブルのみです。データをメモリ内にのみ保持するテーブル (`Memory`、`Buffer`、および `persistent = 0` の `Set` と `Join`) 、Dictionary、アクションロックが設定されたテーブル (例: `SYSTEM STOP MERGES` の実行後) 、他のクエリや DDL で使用中のテーブル、およびユーザー自身では `DETACH` と `ATTACH` を実行できないテーブルはスキップされます。アクションロックが設定された materialized view や別名のテーブルもスキップされます。トランザクション内では再アタッチは一切行われません。影響を受けるのは初期クエリのみで、内部クエリやセカンダリクエリは対象外です。
+
+設定可能な値:
+
+* 0 — 無効。
+* [0..1] の範囲の正の floating-point 数値。
 
 ## recursive_cte_max_steps_in_type_inference {#recursive_cte_max_steps_in_type_inference}
 
