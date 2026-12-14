@@ -12,6 +12,7 @@
 #include <Core/Names.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Interpreters/Context_fwd.h>
 
 #include "config.h"
@@ -31,7 +32,6 @@ using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
 class FunctionNode;
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class ColumnConst;
 using ColumnConstPtr = COW<IColumn>::immutable_ptr<ColumnConst>;

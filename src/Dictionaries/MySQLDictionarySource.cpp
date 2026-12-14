@@ -252,7 +252,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
 #endif
     };
 
-    factory.registerSource("mysql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "ssl_key_passphrase"}}, Documentation{
+    factory.registerSource("mysql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "ssl_key_passphrase"}, .destination_keys = {"host", "port"}}, Documentation{
         .description = R"DOCS_MD(
 # MySQL dictionary source
 
@@ -540,7 +540,7 @@ std::string MySQLDictionarySource::doInvalidateQuery(const std::string & request
 
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
-    invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
+    invalidate_sample_block.insert(ColumnWithTypeAndName(column, make_intrusive<DataTypeString>(), "Sample Block"));
 
     QueryPipeline pipeline(std::make_unique<MySQLSource>(pool->get(), request, invalidate_sample_block, settings));
     return readInvalidateQuery(pipeline);

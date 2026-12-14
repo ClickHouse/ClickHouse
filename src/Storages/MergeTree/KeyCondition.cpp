@@ -1,5 +1,4 @@
 #include <Storages/MergeTree/KeyCondition.h>
-#include <Analyzer/Utils.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/BoolMask.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -1516,7 +1515,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// `indexHint` returns 1 for every row, so an inverted hint is 0 for every row. Index
                 /// analysis re-reads a hint's arguments from the `FunctionIndexHint` object, not from the
                 /// cloned children, so an inverted hint node would contribute its condition un-inverted.
-                auto uint8_type = std::make_shared<DataTypeUInt8>();
+                auto uint8_type = make_intrusive<DataTypeUInt8>();
                 res = &inverted_dag.addColumn(uint8_type->createColumnConst(0, 0), uint8_type, "false");
                 handled_inversion = true;
             }
@@ -1725,7 +1724,7 @@ Block KeyCondition::getBlockWithConstants(
 {
     Block result
     {
-            { DataTypeUInt8().createColumnConstWithDefaultValue(1), std::make_shared<DataTypeUInt8>(), "_dummy" }
+            { DataTypeUInt8().createColumnConstWithDefaultValue(1), make_intrusive<DataTypeUInt8>(), "_dummy" }
     };
 
     if (syntax_analyzer_result)
@@ -2273,11 +2272,13 @@ static bool applyFunctionChainToColumn(
         /// plain `ColumnNullable`.
         result_column = result_column->convertToFullColumnIfConst();
         const auto & result_column_nullable = assert_cast<const ColumnNullable &>(*result_column);
-        const auto & null_map_data = result_column_nullable.getNullMapData();
-        for (char8_t i : null_map_data)
+        if (auto null_map_data = result_column_nullable.tryGetNullMapData())
         {
-            if (i != 0)
-                return false;
+            for (char8_t i : *null_map_data)
+            {
+                if (i != 0)
+                    return false;
+            }
         }
         result_column = result_column_nullable.getNestedColumnPtr();
         result_type = removeNullable(in_argument_type);
@@ -2407,11 +2408,13 @@ static bool applyFunctionChainToColumn(
         if (result_column->isNullable())
         {
             const auto & result_column_nullable = assert_cast<const ColumnNullable &>(*result_column);
-            const auto & null_map_data = result_column_nullable.getNullMapData();
-            for (char8_t i : null_map_data)
+            if (auto null_map_data = result_column_nullable.tryGetNullMapData())
             {
-                if (i != 0)
-                    return false;
+                for (char8_t i : *null_map_data)
+                {
+                    if (i != 0)
+                        return false;
+                }
             }
             result_column = result_column_nullable.getNestedColumnPtr();
             result_type = removeNullable(result_type);
@@ -2447,7 +2450,7 @@ bool KeyCondition::isFunctionReallyMonotonic(const IFunctionBase & func, const I
             type = nullable_type->getNestedType().get();
 
         /// toDateTime(date) may overflow, breaking monotonicity.
-        if (isDateOrDate32(type))
+        if (isDateOrDate32(*type))
             return false;
     }
 
@@ -2516,8 +2519,8 @@ static bool tryNormalizeTextConstantForZonelessDateTimeInput(
 
     constant.column = ColumnTuple::create(element_columns);
     constant.type = constant_tuple->hasExplicitNames()
-        ? std::make_shared<DataTypeTuple>(element_types, constant_tuple->getElementNames())
-        : std::make_shared<DataTypeTuple>(element_types);
+        ? make_intrusive<DataTypeTuple>(element_types, constant_tuple->getElementNames())
+        : make_intrusive<DataTypeTuple>(element_types);
     return true;
 }
 
@@ -2793,7 +2796,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
             /// The chain casts the constant to the argument type of its first function.
             const auto transform_input_type = getArgumentTypeOfMonotonicFunction(*chain.functions_chain.front());
             if (fixedStringConstantLosesPadding(value, is_fixed_string, transform_input_type)
-                || floatValuesMissKeyValues(constant.column, constant.type, transform_input_type, std::make_shared<DataTypeFloat64>())
+                || floatValuesMissKeyValues(constant.column, constant.type, transform_input_type, make_intrusive<DataTypeFloat64>())
                 || !tryNormalizeTextConstantForZonelessDateTimeInput(transform_input_type, normalized_constant))
                 continue;
             makeStrictBoundInclusive(func_name, transform_input_type, normalized_constant);
@@ -2992,9 +2995,10 @@ static bool finalizeTransformedColumn(ColumnPtr & column, DataTypePtr & type)
     if (column->isNullable())
     {
         const auto & n = assert_cast<const ColumnNullable &>(*column);
-        for (char8_t b : n.getNullMapData())
-            if (b)
-                return false;
+        if (auto null_map = n.tryGetNullMapData())
+            for (char8_t b : *null_map)
+                if (b)
+                    return false;
         column = n.getNestedColumnPtr();
         type = removeNullable(type);
     }
@@ -3197,9 +3201,10 @@ static bool castColumnWithoutNulls(
     const auto & n = assert_cast<const ColumnNullable &>(*probe_column);
 
     /// If we have any NULLs after cast, that means cast could not be applied accurately for all values
-    for (char8_t b : n.getNullMapData())
-        if (b)
-            return false;
+    if (auto null_map = n.tryGetNullMapData())
+        for (char8_t b : *null_map)
+            if (b)
+                return false;
 
     /// Every value fits, so ask the reverse cast whether anything was lost on the way. The probe above
     /// is the forward cast, so it is read back instead of being computed again - as its nested column,
@@ -3608,7 +3613,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     {
         /// The DAG casts the constant to its input type.
         if (fixedStringConstantLosesPadding(value, is_fixed_string, candidate.dag.input_type)
-            || floatValuesMissKeyValues(constant.column, constant.type, candidate.dag.input_type, std::make_shared<DataTypeFloat64>()))
+            || floatValuesMissKeyValues(constant.column, constant.type, candidate.dag.input_type, make_intrusive<DataTypeFloat64>()))
             continue;
 
         auto normalized_constant = constant;
@@ -3851,7 +3856,7 @@ static bool fixedStringElementsMatchOneString(const ColumnPtr & set_column)
     std::optional<NullMapView> null_map;
     if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(column))
     {
-        null_map = nullable_column->getNullMapData();
+        null_map = nullable_column->tryGetNullMapData();
         column = &nullable_column->getNestedColumn();
     }
 
@@ -4028,6 +4033,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// or a NULL row of a subquery set. Stays nullptr when the set element type is not Nullable.
         /// `Nothing` is another representation of an all-NULL literal array and is handled below.
         std::optional<NullMapView> source_null_map;
+        bool source_is_nullable = false;
         const bool source_is_nothing = WhichDataType(*set_element_type).isNothing();
 
         if (isNullableOrLowCardinalityNullable(set_element_type))
@@ -4044,7 +4050,8 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             if (!source_nullable_column)
                 return false;
 
-            source_null_map = source_nullable_column->getNullMapData();
+            source_null_map = source_nullable_column->tryGetNullMapData();
+            source_is_nullable = true;
             set_column = source_nullable_column->getNestedColumnPtr();
         }
 
@@ -4055,14 +4062,14 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         if (!cast_nullable_column)
             return false;
 
-        NullMapView cast_failure_null_map = cast_nullable_column->getNullMapData();
-        size_t set_size = cast_failure_null_map.size();
+        std::optional<NullMapView> cast_failure_null_map = cast_nullable_column->tryGetNullMapData();
+        size_t set_size = cast_nullable_column->size();
 
         /// `Set::execute` casts the key into the set's type, so an element the cast above leaves NULL matches no key
         /// only if a conversion between the two types exists: without one, every element is NULL.
         bool cast_failed = false;
         for (size_t i = 0; i < set_size && !cast_failed; ++i)
-            cast_failed = cast_failure_null_map[i] && !(source_null_map && (*source_null_map)[i]);
+            cast_failed = cast_failure_null_map && (*cast_failure_null_map)[i] && !(source_null_map && (*source_null_map)[i]);
         if (cast_failed && !source_is_nothing && !castConversionExists(set_element_type, key_column_type))
             return false;
 
@@ -4073,7 +4080,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         for (size_t i = 0; i < set_size; ++i)
         {
             const bool null_in_source = source_null_map && (*source_null_map)[i];
-            if ((!key_is_nullable && null_in_source) || (cast_failure_null_map[i] && !source_is_nothing))
+            if ((!key_is_nullable && null_in_source) || (cast_failure_null_map && (*cast_failure_null_map)[i] && !source_is_nothing))
                 filter[i] = 0;
         }
 
@@ -4090,10 +4097,15 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
                 removeNullable(key_column_type), &filter))
             out_is_exact = false;
 
-        if (key_is_nullable && (source_null_map || source_is_nothing))
+        if (key_is_nullable && (source_is_nullable || source_is_nothing))
         {
-            auto null_map = ColumnUInt8::create();
-            null_map->getData().assign(cast_failure_null_map.begin(), cast_failure_null_map.end());
+            MutableColumnPtr null_map;
+            if (cast_failure_null_map)
+            {
+                auto cast_failure_null_map_copy = ColumnUInt8::create();
+                cast_failure_null_map_copy->getData().assign(cast_failure_null_map->begin(), cast_failure_null_map->end());
+                null_map = std::move(cast_failure_null_map_copy);
+            }
             auto nullable_set_column = ColumnNullable::create(cast_nullable_column->getNestedColumn().cloneResized(set_size), std::move(null_map));
             if (source_null_map)
                 nullable_set_column->applyNullMap(*source_null_map);
@@ -4175,6 +4187,9 @@ bool KeyCondition::setElementsContainNaN(const Columns & set_columns, const SetA
 ///     set index considers two NaNs equal while `has` does not);
 ///   - an `Enum` next to a native integer: `has` compares enums numerically (see
 ///     `00674_has_array_enum`) and the cast accepts the codes of declared values;
+///   - `DateTime` next to `DateTime64`, `Date` next to `Date32`: `has` compares them by value, an element the cast
+///     changes relaxes the atom, and the cast rejects only elements that no `DateTime` or `Date` value equals. Two
+///     `DateTime64` scales and `Time`/`Time64` are declined: their columns can hold values the cast rejects;
 ///   - `Nothing` on the element side: an all-NULL element never equals a non-NULL key value under
 ///     `has`, and the accurate-or-null cast likewise keeps it NULL, dropping it from the set;
 ///   - `Tuple` / `Array` / `Map` pairs are compared element-wise (`Tuple`s additionally have to
@@ -4242,6 +4257,10 @@ static bool areTypesCompatibleForHasSetIndex(
             return true;
 
         if ((isEnum(set_type) && key_is_native_integer) || (set_is_native_integer && isEnum(key_type)))
+            return true;
+
+        if ((isDateTime(set_type) && isDateTime64(key_type)) || (isDateTime64(set_type) && isDateTime(key_type))
+            || (isDateOrDate32(set_type) && isDateOrDate32(key_type)))
             return true;
     }
 
@@ -4401,7 +4420,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryPrepareSetAtom(
             if (atom_set_columns.size() > 1 && tuple_size == atom_set_types.size())
             {
                 atom_set_columns = {ColumnTuple::create(atom_set_columns)};
-                atom_set_types = {std::make_shared<DataTypeTuple>(atom_set_types)};
+                atom_set_types = {make_intrusive<DataTypeTuple>(atom_set_types)};
             }
         }
     }
@@ -4601,12 +4620,12 @@ static DataTypePtr narrowVariantToOccupiedAlternatives(
     /// they are either dropped by the accurate-or-null conversion or match the NULL of a `Nullable`
     /// key.
     if (occupied_types.empty())
-        return std::make_shared<DataTypeNothing>();
+        return make_intrusive<DataTypeNothing>();
 
     if (occupied_types.size() == 1)
         return occupied_types.front();
 
-    return std::make_shared<DataTypeVariant>(occupied_types);
+    return make_intrusive<DataTypeVariant>(occupied_types);
 }
 
 /// With `optimize_rewrite_has_to_in = 1`, the analyzer rewrites eligible `has(const_array, x)` calls
@@ -4786,9 +4805,9 @@ public:
 
                 DataTypePtr type_with_time_zone;
                 if (typeid_cast<const DataTypeDateTime *>(type_ptr))
-                    type_with_time_zone = std::make_shared<DataTypeDateTime>(time_zone);
+                    type_with_time_zone = make_intrusive<DataTypeDateTime>(time_zone);
                 else if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type_ptr))
-                    type_with_time_zone = std::make_shared<DataTypeDateTime64>(dt64->getScale(), time_zone);
+                    type_with_time_zone = make_intrusive<DataTypeDateTime64>(dt64->getScale(), time_zone);
                 else
                     return {}; /// In case we will have other types with time zone
 
@@ -5378,12 +5397,12 @@ static bool tryRewriteFloatLiteralForIntKeyComparison(
         if (is_unsigned)
         {
             const_value = static_cast<UInt64>(value);
-            const_type = std::make_shared<DataTypeUInt64>();
+            const_type = make_intrusive<DataTypeUInt64>();
         }
         else
         {
             const_value = static_cast<Int64>(value);
-            const_type = std::make_shared<DataTypeInt64>();
+            const_type = make_intrusive<DataTypeInt64>();
         }
     };
 
@@ -5646,7 +5665,7 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     chassert(group.atoms.empty());
 
     const auto * node_dag = node.getDAGNode();
-    if (node_dag && node_dag->result_type->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
+    if (node_dag && node_dag->result_type->equals(DataTypeNullable(make_intrusive<DataTypeNothing>())))
     {
         /// If the inferred result type is Nullable(Nothing) at the query analysis stage,
         /// we don't analyze this node further as its condition will always be false.
@@ -5669,7 +5688,7 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
         extractAtomsFromFunction(node, info, group);
 
         if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
-            && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
+            && node.toFunctionNode().getFunctionBase()->isBooleanValued())
             extractBareColumnAtoms(node, info, group);
     }
     else
@@ -5774,7 +5793,7 @@ void KeyCondition::extractAtomsFromFunction(const RPNBuilderTreeNode & node, con
         const auto * arg_dag_node = func.getArgumentAt(0).getDAGNode();
         if (arg_dag_node && isString(removeNullable(removeLowCardinality(arg_dag_node->result_type))))
         {
-            const auto string_type = std::make_shared<DataTypeString>();
+            const auto string_type = make_intrusive<DataTypeString>();
             const ColumnWithTypeAndName empty_string{string_type->createColumnConst(1, Field(String())), string_type, {}};
             extractComparisonAtomsForKeyArgument(
                 func.getArgumentAt(0),
@@ -6601,7 +6620,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 if (!key_expr_type_not_null->equals(*common_type))
                 {
                     auto common_type_maybe_nullable = (key_expr_type_is_nullable && !common_type->isNullable())
-                        ? DataTypePtr(std::make_shared<DataTypeNullable>(common_type))
+                        ? DataTypePtr(make_intrusive<DataTypeNullable>(common_type))
                         : common_type;
 
                     /// Declared against the type this cast is actually given, not the stripped
@@ -6711,7 +6730,7 @@ void KeyCondition::extractBareColumnAtoms(const RPNBuilderTreeNode & node, const
 
     /// `notEquals` is in `no_relaxed_atom_functions`, so the relaxed monotonic constant
     /// transform must stay disabled, same as for the explicit predicate.
-    const auto zero_type = std::make_shared<DataTypeUInt8>();
+    const auto zero_type = make_intrusive<DataTypeUInt8>();
     const ColumnWithTypeAndName zero{zero_type->createColumnConst(1, Field(UInt64(0))), zero_type, {}};
     extractComparisonAtomsForKeyArgument(
         node,

@@ -87,15 +87,28 @@ SELECT * FROM prices ORDER BY total;
 效果与直接写在查询中相同。例如，数据中的子查询
 只能读取该用户有权读取的表。
 
-流式表引擎 ([Kafka](/zh/reference/engines/table-engines/integrations/kafka)、
-[RabbitMQ](/zh/reference/engines/table-engines/integrations/rabbitmq)、
-[NATS](/zh/reference/engines/table-engines/integrations/nats)、
-[S3Queue](/zh/reference/engines/table-engines/integrations/s3queue)、
-[FileLog](/zh/reference/engines/table-engines/special/filelog) 等) 在向物化视图供给数据时会自行消费
-数据，此时并没有可套用其访问权限的用户。[字典](/zh/reference/statements/create/dictionary)的数据源
-(文件、HTTP 服务器的响应、命令的输出) 同样如此。无论设置如何，此类数据中的表达式
-都不会被解释：只接受字面量，
-非字面量的值会导致解析错误。
+服务器读取数据时，只有当某个用户的访问权限适用于其中的表达式时，
+才会解释这些表达式。如果没有任何用户的访问权限适用，则无论设置如何，
+都只接受字面量，此时非字面量的值会导致解析错误。
+
+例如，以下情况读取的数据不适用任何用户的访问权限：
+
+* 流式表引擎 ([Kafka](/zh/reference/engines/table-engines/integrations/kafka)、
+  [RabbitMQ](/zh/reference/engines/table-engines/integrations/rabbitmq)、
+  [NATS](/zh/reference/engines/table-engines/integrations/nats)、
+  [S3Queue](/zh/reference/engines/table-engines/integrations/s3queue)、
+  [FileLog](/zh/reference/engines/table-engines/special/filelog) 等) 向物化视图
+  供给数据时；
+* [字典](/zh/reference/statements/create/dictionary)的数据源 (文件、
+  HTTP 服务器的响应、命令的输出) ；
+* 变更；
+* 未以其发起服务器的身份运行的分布式 DDL 查询 (参见服务器设置
+  `distributed_ddl_use_initial_user_and_roles`) ；
+* 未指定用户的启动脚本；
+* 使用 `SQL SECURITY NONE` 的视图或其他对象。
+
+`clickhouse-client` 和 `clickhouse-local` 会自行解释其所解析数据中的表达式，
+例如内联 `INSERT ... VALUES` 中的表达式。
 
 ### 查询数据 {#selecting-data}
 
