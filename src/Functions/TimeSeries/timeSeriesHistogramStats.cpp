@@ -17,6 +17,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -222,6 +223,120 @@ Float64 TimeSeriesHistogramQuantileTraits::calculate(
 }
 
 
+/// The fraction of the observations of a native histogram between `numeric_arguments[0]` and `numeric_arguments[1]`, as PromQL's
+/// `histogram_fraction` computes it.
+struct TimeSeriesHistogramFractionTraits
+{
+    static constexpr auto name = "timeSeriesHistogramFraction";
+    static constexpr std::array<std::string_view, 2> numeric_argument_names = {"lower", "upper"};
+
+    static Float64 calculate(
+        const TimeSeriesHistogramPayloadColumnsView & histograms, size_t row, std::span<const Float64> numeric_arguments);
+};
+
+/// The share of the observations of `bucket` below `value`, which is inside the bucket. `linear` chooses the interpolation.
+Float64 shareOfBucketBelow(const TimeSeriesHistogramBucket & bucket, Float64 value, bool linear)
+{
+    if (linear)
+    {
+        /// Nothing is interpolated in a bucket without a lower bound: all its observations count as below `value`.
+        if (bucket.lower == -std::numeric_limits<Float64>::infinity())
+            return 1;
+        return (value - bucket.lower) / (bucket.upper - bucket.lower);
+    }
+
+    /// The exponential bounds are equidistant on a logarithmic scale. `log2` can differ from Prometheus's in the last bit, and so can
+    /// the result.
+    const Float64 log_lower = std::log2(std::abs(bucket.lower));
+    const Float64 log_upper = std::log2(std::abs(bucket.upper));
+    const Float64 log_value = std::log2(std::abs(value));
+    if (value > 0)
+        return (log_value - log_lower) / (log_upper - log_lower);
+    return 1 - ((log_value - log_upper) / (log_lower - log_upper));
+}
+
+Float64 TimeSeriesHistogramFractionTraits::calculate(
+    const TimeSeriesHistogramPayloadColumnsView & histograms, size_t row, std::span<const Float64> numeric_arguments)
+{
+    namespace Buckets = TimeSeriesHistogramBuckets;
+    static constexpr Float64 infinity = std::numeric_limits<Float64>::infinity();
+    static constexpr Float64 not_a_number = std::numeric_limits<Float64>::quiet_NaN();
+
+    const Float64 lower = numeric_arguments[0];
+    const Float64 upper = numeric_arguments[1];
+
+    const Float64 total_count = histograms.countAt(row);
+    if ((total_count == 0) || std::isnan(lower) || std::isnan(upper))
+        return not_a_number;
+    if (lower >= upper)
+        return 0;
+
+    const bool custom = Buckets::isCustomBuckets(histograms.schema.getData()[row]);
+    const Buckets::BucketsView buckets{histograms, row};
+    const size_t num_buckets = buckets.size();
+
+    /// The number of the observations below `lower` and below `upper`, each known once the walk reaches the bucket where its value is.
+    std::optional<Float64> lower_rank;
+    std::optional<Float64> upper_rank;
+
+    Float64 rank = 0;
+    for (size_t position = 0; (position != num_buckets) && !(lower_rank && upper_rank); ++position)
+    {
+        TimeSeriesHistogramBucket bucket = buckets.bucketAt(position);
+        bool linear = custom;
+
+        if (custom)
+        {
+            /// The first custom bucket has no lower bound; its observations are taken as positive if its upper bound is.
+            if ((bucket.lower == -infinity) && (bucket.upper > 0))
+                bucket.lower = 0;
+        }
+        else if ((bucket.lower <= 0) && (bucket.upper >= 0))
+        {
+            linear = true;
+            /// The zero bucket of a histogram with the buckets of one side only holds observations of that side.
+            if ((buckets.numNegativeBuckets() == 0) && (buckets.numPositiveBuckets() > 0))
+                bucket.lower = 0;
+            else if ((buckets.numPositiveBuckets() == 0) && (buckets.numNegativeBuckets() > 0))
+                bucket.upper = 0;
+        }
+
+        const auto rank_of = [&](Float64 value) -> std::optional<Float64>
+        {
+            if (bucket.lower >= value)
+                return rank;
+            if (bucket.upper > value)
+                return rank + bucket.count * shareOfBucketBelow(bucket, value, linear);
+            return std::nullopt;
+        };
+
+        if (!lower_rank)
+            lower_rank = rank_of(lower);
+        if (!upper_rank)
+            upper_rank = rank_of(upper);
+
+        rank += bucket.count;
+    }
+
+    /// A NaN observation, which makes the sum NaN, is counted but is in no bucket, so only the buckets tell the number of the
+    /// observations a value can be compared with.
+    Float64 count = total_count;
+    if (std::isnan(histograms.sum.getData()[row]))
+    {
+        count = 0;
+        for (size_t position = 0; position != num_buckets; ++position)
+            count += buckets.countAt(position);
+    }
+
+    /// A value above all the buckets has all the observations below it. A rank can exceed the count: the sum of the counts of the
+    /// buckets can differ from the total count by rounding.
+    const Float64 below_lower = lower_rank ? std::min(*lower_rank, count) : count;
+    const Float64 below_upper = upper_rank ? std::min(*upper_rank, count) : count;
+
+    return (below_upper - below_lower) / total_count;
+}
+
+
 /// The argument `histograms` of the documentation of every function, and its type as the examples cast to it.
 constexpr std::string_view GRID_ARGUMENT_DESCRIPTION = "A histogram grid: `Array(Nullable(Tuple(is_float Bool, counter_reset_hint Enum8('unknown' = 0, 'reset' = 1, 'not_reset' = 2, 'gauge' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64))))`, as returned by `timeSeriesLastToGrid(samples, histograms)`.";
 constexpr std::string_view GRID_TYPE_IN_EXAMPLE = "'Array(Nullable(Tuple(is_float Bool, counter_reset_hint Enum8(''unknown'' = 0, ''reset'' = 1, ''not_reset'' = 2, ''gauge'' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64))))'";
@@ -273,12 +388,62 @@ SELECT timeSeriesHistogramQuantile(0.5, CAST(
     return {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 }
 
+FunctionDocumentation makeFractionDocumentation()
+{
+    FunctionDocumentation::Description description = R"(
+Returns the fraction of the observations between `lower` and `upper` for every element of a histogram grid: the result of the aggregate
+function `timeSeriesLastToGrid(samples, histograms)` (its element `histograms`), an array with one element per grid point, NULL or a
+tuple with the payload of a native histogram as the `histograms` column of a `TimeSeries` table stores it, without the timestamp. The
+result is an array of the same size: NULL for a grid point without a histogram, otherwise the fraction as the PromQL function
+`histogram_fraction` computes it for a native histogram, equal to Prometheus's result up to the last digit: the observations are taken
+as spread within a bucket so that a value inside a bucket splits it exponentially in an exponential bucket, and linearly in a custom
+bucket and in the zero bucket. The result is `nan` for a `lower` or an `upper` of `nan` and for a histogram without observations,
+otherwise 0 if `lower` is not less than `upper`. Use `-inf` as `lower` for the fraction of the observations below `upper`, and `inf` as
+`upper` for the fraction of the observations above `lower`.
+
+The function implements the PromQL function `histogram_fraction` over native histograms.
+
+<Note>
+This function is in private preview, enable it by setting `enable_time_series_table = 1`.
+</Note>
+    )";
+    FunctionDocumentation::Syntax syntax = "timeSeriesHistogramFraction(lower, upper, histograms)";
+    FunctionDocumentation::Arguments arguments = {
+        {"lower", "The lower bound of the observations.", {"(U)Int*", "Float*", "Decimal*"}},
+        {"upper", "The upper bound of the observations.", {"(U)Int*", "Float*", "Decimal*"}},
+        {"histograms", String{GRID_ARGUMENT_DESCRIPTION}, {"Array(Nullable(Tuple(...)))"}},
+    };
+    FunctionDocumentation::ReturnedValue returned_value
+        = {"Returns the fraction per grid point, NULL where no histogram is present.", {"Array(Nullable(Float64))"}};
+    FunctionDocumentation::Examples examples = {
+    {
+        "Usage example",
+        fmt::format(R"(
+SELECT timeSeriesHistogramFraction(1, 2, CAST(
+    [(false, 'unknown', 0, 0., 5., 4, 0, 0., 0., [(0, 1), (1, 2), (2, 1)], [], [], [], []),
+     NULL,
+     (false, 'unknown', -53, 0., 5., 4, 0, 0., 0., [(0, 1), (1, 2), (2, 1)], [], [], [], [5., 10.])],
+    {})) AS result
+        )", GRID_TYPE_IN_EXAMPLE),
+        R"(
+┌─result──────────┐
+│ [0.5,NULL,0.05] │
+└─────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::TimeSeries;
+    return {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
+}
+
 }
 
 
 REGISTER_FUNCTION(TimeSeriesHistogramStats)
 {
     factory.registerFunction<FunctionTimeSeriesHistogramStat<TimeSeriesHistogramQuantileTraits>>(makeQuantileDocumentation());
+    factory.registerFunction<FunctionTimeSeriesHistogramStat<TimeSeriesHistogramFractionTraits>>(makeFractionDocumentation());
 }
 
 }

@@ -25,6 +25,7 @@ void registerAggregateFunctionTimeseriesDoubleExponentialSmoothingToGrid(Aggrega
 void registerAggregateFunctionTimeseriesIntegralToGrid(AggregateFunctionFactory & factory);
 void registerAggregateFunctionTimeSeriesGridSum(AggregateFunctionFactory & factory);
 void registerAggregateFunctionTimeSeriesGridCount(AggregateFunctionFactory & factory);
+void registerAggregateFunctionTimeSeriesClassicHistogramFraction(AggregateFunctionFactory & factory);
 
 void registerAggregateFunctionTimeseries(AggregateFunctionFactory & factory);
 void registerAggregateFunctionTimeseries(AggregateFunctionFactory & factory)
@@ -50,6 +51,7 @@ void registerAggregateFunctionTimeseries(AggregateFunctionFactory & factory)
     registerAggregateFunctionTimeseriesIntegralToGrid(factory);
     registerAggregateFunctionTimeSeriesGridSum(factory);
     registerAggregateFunctionTimeSeriesGridCount(factory);
+    registerAggregateFunctionTimeSeriesClassicHistogramFraction(factory);
 }
 
 }

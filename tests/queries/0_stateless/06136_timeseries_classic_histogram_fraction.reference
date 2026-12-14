@@ -1,0 +1,47 @@
+-- the fractions of every histogram for its bounds
+01_positive	-inf	inf	1
+01_positive	0	0.2	0.5833333333333334
+01_positive	0.05	0.15	0.2916666666666667
+01_positive	0.2	1	0.3333333333333333
+01_positive	0.5	2	0.20833333333333334
+01_positive	1	inf	0.08333333333333333
+01_positive	-1	0.05	0.20833333333333334
+01_positive	2	1	0
+01_positive	1	1	0
+01_positive	nan	1	nan
+01_positive	0	nan	nan
+02_negative_bound	-inf	-0.15	0.5000000000000001
+02_negative_bound	-1	-0.15	0.1666666666666667
+02_negative_bound	-0.3	0.1	0.3333333333333333
+02_negative_bound	0	0.3	0
+02_negative_bound	0.3	inf	0.3333333333333333
+03_first_bound_zero	-1	0.5	0.125
+03_first_bound_zero	0	1	0.25
+04_no_inf_bucket	0	1	nan
+05_only_inf_bucket	0	1	0
+05_only_inf_bucket	-inf	inf	1
+06_no_observations	0	1	nan
+06_no_observations	1	0	nan
+07_not_monotonic	0	2	0.3
+07_not_monotonic	0	1.5	0.4
+07_not_monotonic	1	inf	0.5
+08_rank_above_count	0	1	1
+08_rank_above_count	0.5	2	0.2
+09_equal_bounds	0	1	0.5
+09_equal_bounds	0.5	1.5	0.25
+10_float_counts	0.25	1.7	0.39183673469387753
+10_float_counts	1	3	0.336734693877551
+-- no buckets
+nan
+-- other types of the arguments and of the parameters
+0.2894736842105263	0.2894736842105263	0.42105263157894735
+-- a bound of NaN is ignored, the bounds 0 and -0 are one bound
+0.1
+-- states: merged, and sent by two shards with the same buckets, which doubles every count
+0.2916666666666667
+0.2916666666666667
+-- NULL values are skipped, a histogram of them only is NULL
+0.2916666666666667	Nullable(Float64)
+\N
+[0.2916666666666667,NULL]	Array(Nullable(Float64))
+-- errors

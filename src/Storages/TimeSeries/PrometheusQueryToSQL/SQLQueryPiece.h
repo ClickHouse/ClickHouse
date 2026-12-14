@@ -55,8 +55,8 @@ enum class StoreMethod
     /// as they are (see finalizeSQL.cpp).
     /// Produced by an instant selector, by a range function with the histogram form (`rate` and others, see
     /// isFunctionOverRangeWithHistograms) and by `sum` and `avg`, when the consumers handle histograms (see
-    /// selectorRequestsHistograms); consumed by `histogram_count`, `histogram_sum` and `histogram_avg`, by `histogram_quantile`, by
-    /// the aggregation operators and by finalizeSQL() at the root.
+    /// selectorRequestsHistograms); consumed by `histogram_count`, `histogram_sum` and `histogram_avg`, by `histogram_quantile` and
+    /// `histogram_fraction`, by the aggregation operators and by finalizeSQL() at the root.
     /// Can be used with ResultType::INSTANT_VECTOR, and with RANGE_VECTOR at the root.
     VECTOR_GRID_WITH_HISTOGRAMS,
 

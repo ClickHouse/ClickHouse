@@ -1,0 +1,51 @@
+-- the fractions of native histograms, the metric name dropped
+{'case':'custom'}	0.1
+{'case':'negative'}	0.5833333
+{'case':'positive'}	0.5833333
+-- an infinite bound: the fraction of the observations below or above a value
+{'case':'positive'}	0.33333334
+{'case':'positive'}	0.6666667
+-- 0 if the lower bound is not less than the upper one, NaN for a NaN bound
+{'case':'positive'}	0
+{'case':'positive'}	nan
+-- custom buckets are split as the classic histogram they come from, up to rounding
+{'start':'negative'}	0
+{'start':'positive'}	0.5833333
+{'start':'negative'}	0
+{'start':'positive'}	0.5833333
+{'start':'negative'}	0.16666667
+{'start':'positive'}	0.7083333
+{'start':'negative'}	0.16666667
+{'start':'positive'}	0.7083333
+{'start':'negative'}	0.33333334
+{'start':'positive'}	0.29166666
+{'start':'negative'}	0.33333334
+{'start':'positive'}	0.29166666
+-- the classic histograms of an expression without native histograms
+{'start':'negative'}	0
+{'start':'positive'}	0.5833333
+-- a classic and a native histogram with the same tags: each alone has a fraction, together nothing
+{'host':'a'}	0.33333334
+{'host':'a'}	0.75
+-- only the steps with both kinds give nothing: the classic fraction at 100 and 200, nothing at 300, the native one at 400
+{}	[('1970-01-01 00:01:40.000',0.5),('1970-01-01 00:03:20.000',0.5),('1970-01-01 00:06:40.000',0.25)]
+-- a series with an `le` tag and both kinds is a bucket of the classic histogram at 100 and a native histogram at 110
+{'job':'w'}	[('1970-01-01 00:01:40.000',0.5),('1970-01-01 00:01:50.000',0)]
+{'job':'w','le':'0.5'}	[('1970-01-01 00:01:50.000',0.5849625)]
+-- a native histogram with an `le` tag keeps it and is not a bucket of the classic histogram without `le`
+{}	0
+{'le':'0.5'}	0.75
+-- float samples without an `le` tag that is a number are skipped
+-- over the histograms computed by rate and increase
+{'job':'api'}	0.4
+{'job':'api'}	[('1970-01-01 00:02:10.000',0.4),('1970-01-01 00:02:20.000',0.4),('1970-01-01 00:02:30.000',0.4)]
+-- offset and @ modifiers
+{'case':'positive'}	0.5833333
+{'case':'positive'}	0.5833333
+-- a stale marker is absence
+{}	0.75
+-- series with the same tags without the metric name
+-- under an aggregation: the fraction of the sum of the native histograms, and of the classic buckets summed by le
+{}	0.5833333
+{}	0.5833333
+-- the bounds must be constant, which `time()` is not in a range query

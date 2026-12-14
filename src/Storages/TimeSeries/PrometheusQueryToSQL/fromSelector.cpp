@@ -76,6 +76,9 @@ namespace
             /// So does `histogram_quantile`, whose first argument is the level, a scalar.
             if (isHistogramQuantile(function_name))
                 return (function->getArguments().size() == 2) && (function->getArguments()[1] == expression);
+            /// And `histogram_fraction`, whose first two arguments are the bounds, scalars.
+            if (isHistogramFraction(function_name))
+                return (function->getArguments().size() == 3) && (function->getArguments()[2] == expression);
             /// A range function with the histogram form passes the histograms it computes on to its own consumers.
             return isFunctionOverRangeWithHistograms(function_name) && consumersHandleHistograms(consumer, context);
         }

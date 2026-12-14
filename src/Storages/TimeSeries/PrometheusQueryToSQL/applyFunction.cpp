@@ -89,6 +89,9 @@ SQLQueryPiece applyFunction(
     if (isHistogramQuantile(function_name))
         return applyHistogramQuantile(function_node, std::move(arguments), context);
 
+    if (isHistogramFraction(function_name))
+        return applyHistogramFraction(function_node, std::move(arguments), context);
+
     if (isFunctionDoubleExponentialSmoothing(function_name))
         return applyFunctionDoubleExponentialSmoothing(function_node, std::move(arguments), context);
 

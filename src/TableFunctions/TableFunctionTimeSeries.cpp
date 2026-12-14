@@ -343,11 +343,13 @@ Instant selectors, range selectors, label matchers (`=`, `!=`, `=~`, `!~`), offs
 | DateTime | `day_of_week`, `day_of_month`, `days_in_month`, `day_of_year`, `minute`, `hour`, `month`, `year` |
 | Label | `label_replace`, `label_join` |
 | Type | `scalar`, `vector` |
-| Histogram | `histogram_quantile` |
+| Histogram | `histogram_quantile`, `histogram_fraction` |
 | Sort | `sort`, `sort_desc`, `sort_by_label`, `sort_by_label_desc` |
 | Other | `time`, `step`, `range`, `start`, `end`, `pi`, `absent`, `timestamp` |
 
 **Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Over native histograms it interpolates as Prometheus does, exponentially within exponential buckets and linearly within custom buckets and the zero bucket, for the native histograms of a selector given to it directly or of `rate`, `increase`, `delta`, `irate`, `idelta` or `last_over_time` over a range selector given to it directly; a classic and a native histogram with the same labels at one step give no result for that step. Under any other function or operator, for example `sum`, the native histogram samples are ignored. The `phi` (quantile level) argument must be a constant scalar. Expressions that vary per step, such as `histogram_quantile(time() / 1000, ...)`, are rejected with a `NOT_IMPLEMENTED` exception.
+
+**Note**: `histogram_fraction` evaluates the same classic and native histograms as `histogram_quantile` and interpolates as Prometheus does: linearly within classic buckets, custom buckets and the zero bucket, exponentially within exponential buckets; a classic and a native histogram with the same labels at one step give no result for that step. The `lower` and `upper` arguments must be constant scalars.
 
 **Note**: In a range query, or inside a subquery, `quantile_over_time`, `double_exponential_smoothing` and `integral` do not accept a calculated scalar argument (the quantile level, the smoothing factor, the trend factor or the strategy, for example `time() / 1000` as the quantile level) together with a fixed `@` modifier on the range vector, even if its value is the same at every step. Only a literal can be used there. Such a query is rejected with a `NOT_IMPLEMENTED` exception.
 
@@ -435,11 +437,13 @@ Instant selectors, range selectors, label matchers (`=`, `!=`, `=~`, `!~`), offs
 | DateTime | `day_of_week`, `day_of_month`, `days_in_month`, `day_of_year`, `minute`, `hour`, `month`, `year` |
 | Label | `label_replace`, `label_join` |
 | Type | `scalar`, `vector` |
-| Histogram | `histogram_quantile` |
+| Histogram | `histogram_quantile`, `histogram_fraction` |
 | Sort | `sort`, `sort_desc`, `sort_by_label`, `sort_by_label_desc` |
 | Other | `time`, `step`, `range`, `pi`, `absent`, `timestamp` |
 
 **Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Over native histograms it interpolates as Prometheus does, exponentially within exponential buckets and linearly within custom buckets and the zero bucket, for the native histograms of a selector given to it directly or of `rate`, `increase`, `delta`, `irate`, `idelta` or `last_over_time` over a range selector given to it directly; a classic and a native histogram with the same labels at one step give no result for that step. Under any other function or operator, for example `sum`, the native histogram samples are ignored. The `phi` (quantile level) argument must be a constant scalar. Expressions that vary per step, such as `histogram_quantile(time() / 1000, ...)`, are rejected with a `NOT_IMPLEMENTED` exception.
+
+**Note**: `histogram_fraction` evaluates the same classic and native histograms as `histogram_quantile` and interpolates as Prometheus does: linearly within classic buckets, custom buckets and the zero bucket, exponentially within exponential buckets; a classic and a native histogram with the same labels at one step give no result for that step. The `lower` and `upper` arguments must be constant scalars.
 
 **Note**: In a range query, or inside a subquery, `quantile_over_time`, `double_exponential_smoothing` and `integral` do not accept a calculated scalar argument (the quantile level, the smoothing factor, the trend factor or the strategy, for example `time() / 1000` as the quantile level) together with a fixed `@` modifier on the range vector, even if its value is the same at every step. Only a literal can be used there. Such a query is rejected with a `NOT_IMPLEMENTED` exception.
 

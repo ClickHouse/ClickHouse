@@ -72,6 +72,7 @@ struct TimeSeriesColumnNames
     static constexpr const char * Values = "values";
     static constexpr const char * ValuesAndHistograms = "values_and_histograms";
     static constexpr const char * NativeQuantiles = "native_quantiles";
+    static constexpr const char * NativeFractions = "native_fractions";
     static constexpr const char * ClassicValues = "classic_values";
     static constexpr const char * NativeValues = "native_values";
     static constexpr const char * GroupAndValues = "group_and_values";

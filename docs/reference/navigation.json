@@ -688,6 +688,7 @@
                 "reference/functions/aggregate-functions/timeSeriesAvgToGrid",
                 "reference/functions/aggregate-functions/timeSeriesBottomKMasks",
                 "reference/functions/aggregate-functions/timeSeriesChangesToGrid",
+                "reference/functions/aggregate-functions/timeSeriesClassicHistogramFraction",
                 "reference/functions/aggregate-functions/timeSeriesCountToGrid",
                 "reference/functions/aggregate-functions/timeSeriesDeltaToGrid",
                 "reference/functions/aggregate-functions/timeSeriesDerivToGrid",
