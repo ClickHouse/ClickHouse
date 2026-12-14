@@ -54,7 +54,7 @@ $CLICKHOUSE_CLIENT "${settings[@]}" -q "
     INSERT INTO ${database}.victim_keeper_map VALUES ('k', 'hidden');
 
     CREATE USER ${user} IDENTIFIED WITH no_password;
-    GRANT CREATE TABLE, DROP TABLE, SELECT ON ${database}.copy_replicated TO ${user};
+    GRANT CREATE TABLE, DROP TABLE, SELECT, ALTER FETCH PARTITION ON ${database}.copy_replicated TO ${user};
     GRANT CREATE TABLE, DROP TABLE, SELECT ON ${database}.copy_keeper_map TO ${user};
     GRANT TABLE ENGINE ON ReplicatedMergeTree TO ${user};
     GRANT TABLE ENGINE ON KeeperMap TO ${user};
@@ -71,6 +71,13 @@ run_as_user "CREATE TABLE ${database}.copy_replicated (id UInt64, secret String)
 run_as_user "CREATE TABLE ${database}.copy_keeper_map (key String, secret String)
     ENGINE = KeeperMap('${keeper_map_path}/copy') PRIMARY KEY key"
 count_tables_of_user
+
+# `FETCH PARTITION` is not a query for the log of the database: the replica that has got it runs it by itself,
+# as the user. The path of the victim has the name of the shard of the database in the place of the macro.
+echo "--- a fetch from the path of another table into a table of the user"
+run_as_user "ALTER TABLE ${database}.copy_replicated FETCH PARTITION tuple() FROM '${tables_path}/victim/s1'"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.detached_parts WHERE database = '${database}' AND table = 'copy_replicated'"
+
 run_as_user "DROP TABLE ${database}.copy_replicated SYNC"
 run_as_user "DROP TABLE ${database}.copy_keeper_map SYNC"
 
