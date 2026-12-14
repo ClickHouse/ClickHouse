@@ -64,8 +64,9 @@ writes `/work/results/<run>.jsonl`.
 
 | Script | Purpose |
 |---|---|
+| `setup.sh <builder image tag>`, `checkout.sh <ref> <sha>`, `data.sh` | one-time setup of a machine: packages and the builder image, a shallow checkout with submodules into `/work/ch`, the ClickBench Parquet files into `/work/data` |
 | `build.sh <name> [cmake arguments]` | configure and build a variant inside the `clickhouse/binary-builder` image |
-| `bench.py --run <run> --variants a,b --tests seq,hot,qps,qpsh,load` | the tests; variants (a binary and an environment) are in `variants.d/*.json`; the order of the variants is rotated between the rounds; `--clean-logs` drops the system log tables before every test, otherwise the startup time grows with every restart and the cold runs of later variants are slower |
+| `bench.py --run <run> --variants a,b --tests seq,hot,qps,qpsh,load` | the tests; variants (a binary and an environment) are in `variants.json` and `variants.d/*.json`; the order of the variants is rotated between the rounds; `--clean-logs` drops the system log tables before every test, otherwise the startup time grows with every restart and the cold runs of later variants are slower |
 | `report.py --run <run>` | sums, geometric means of ratios, QPS, CPU time, page faults, RSS |
 | `idle.py <variant> <label>` | memory of an idle server after a load; `KHUGE_FAST=1` makes khugepaged scan the process continuously, `KHUGE_MAX_PTES_NONE=0` sets its threshold for the time of the test |
 | `profq.py`, `aview.py`, `acmp.py` | a system-wide profile of the QPS test with hardware counters, and a comparison of two profiles by symbol |

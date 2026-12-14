@@ -1,0 +1,9 @@
+{
+  "jemalloc": {"bin": "jemalloc"},
+  "jecpp": {"bin": "jecpp"},
+  "mimalloc": {"bin": "mimalloc"},
+  "tcmalloc": {"bin": "tcmalloc"},
+  "snmalloc": {"bin": "snmalloc"},
+  "rpmalloc": {"bin": "rpmalloc"},
+  "musl": {"bin": "musl"}
+}

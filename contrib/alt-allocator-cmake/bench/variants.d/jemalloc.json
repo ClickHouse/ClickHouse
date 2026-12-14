@@ -196,5 +196,26 @@
  },
  "jcauto": {
   "bin": "jcauto"
+ },
+ "jcauto_off": {
+  "bin": "jcauto",
+  "env": {
+   "MALLOC_CONF": "thp:default"
+  }
+ },
+ "jctuned_off": {
+  "bin": "jctuned",
+  "env": {
+   "MALLOC_CONF": "thp:default,dirty_decay_ms:5000"
+  }
+ },
+ "jecpp2": {
+  "bin": "jecpp2"
+ },
+ "jecpp_pad": {
+  "bin": "jecpp_pad"
+ },
+ "jcauto_end": {
+  "bin": "jcauto_end"
  }
 }

@@ -126,5 +126,13 @@
    "TCM_PROFILE_SAMPLING_INTERVAL": "0",
    "TCM_PRINT_STATS": "1"
   }
+ },
+ "tc_big11_nonuma": {
+  "bin": "tcmalloc_big11",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "0",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  }
  }
 }
