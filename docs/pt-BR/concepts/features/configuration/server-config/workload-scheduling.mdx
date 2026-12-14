@@ -120,7 +120,7 @@ Para personalizar a carga de trabalho, as seguintes configurações podem ser us
 * `max_burst_cpu_seconds` - o número máximo de segundos de CPU que pode ser consumido pela carga de trabalho sem ficar com taxa limitada devido a `max_cpus`.
 * `scheduler` - (somente compartilhado no tempo) o algoritmo de escalonamento usado entre as consultas desta carga de trabalho: `fifo` (padrão, primeiro a chegar, primeiro a ser atendido), `fair` (enfileiramento justo ponderado), `las` (menor serviço obtido) ou `priority` (ordem estrita pela configuração `workload_priority` da consulta). Consulte [Escalonamento com reconhecimento de consultas](#query_aware_scheduling).
 * `max_memory` - o limite para o total de memória reservada para esta carga de trabalho.
-* `max_memory_before_spill` - o limite flexível de memória acima do qual as consultas da carga de trabalho devem fazer spill da memória recuperável para o disco, antes que o limite rígido `max_memory` force a evicção. Experimental; consulte [Spill de memória recuperável](#spilling-reclaimable-memory).
+* `max_memory_before_spill` - o limite flexível de memória acima do qual as consultas da carga de trabalho devem fazer spill da memória recuperável para o disco, antes que o limite rígido `max_memory` force a evicção. Beta; consulte [Spill de memória recuperável](#spilling-reclaimable-memory).
 * `max_memory_to_spill_ratio` - o mesmo limite flexível que `max_memory_before_spill`, mas normalizado em relação ao `max_memory` desta carga de trabalho. Quando ambos são definidos, prevalece o menor limiar resultante.
 
 Todos os limites especificados por meio das configurações de carga de trabalho são independentes para cada recurso. Por exemplo, uma carga de trabalho com `max_bytes_per_second = '10Mi'` terá um limite de largura de banda de 10 MB/s para cada recurso de leitura e gravação, de forma independente. Se for necessário um limite comum para leitura e gravação, considere usar o mesmo recurso para os acessos READ e WRITE.
@@ -276,7 +276,7 @@ Aqui, limitamos o número total de threads de todas as consultas a 2x o número 
 ## Reservas de memória {#memory-reservations}
 
 <Note>
-  O escalonamento de reserva de memória é experimental. Ele só entra em vigor quando existe um recurso `MEMORY RESERVATION`, e sua sintaxe SQL e seu comportamento podem mudar em lançamentos futuros. Ainda não há suporte para merges e mutações, e a remoção de uma consulta em execução ocorre em regime de melhor esforço: ela entra em vigor no próximo ponto de sincronização de memória da consulta, e não instantaneamente.
+  O escalonamento de reservas de memória está em [beta](/pt-BR/reference/settings/beta-and-experimental-features#beta-features). Ele só entra em vigor quando existe um recurso `MEMORY RESERVATION`, e sua sintaxe SQL e seu comportamento podem mudar em lançamentos futuros. Ainda não há suporte para mesclagens e mutações, e a remoção de uma consulta em execução ocorre em regime de melhor esforço: ela entra em vigor no próximo ponto de sincronização de memória da consulta, e não instantaneamente.
 </Note>
 
 Para habilitar reservas de memória para cargas de trabalho, crie um recurso MEMORY RESERVATION e defina pelo menos um limite para o total de memória reservada usando configurações de carga de trabalho:
@@ -286,7 +286,7 @@ CREATE RESOURCE memory (MEMORY RESERVATION)
 CREATE WORKLOAD all SETTINGS max_memory = '2Gi'
 ```
 
-O ClickHouse rastreia as alocações de memória de todas as consultas e atividades em segundo plano. O número de bytes alocados é agregado por toda a hierarquia de agendamento até a raiz. Cada consulta tem uma alocação associada na carga de trabalho folha à qual pertence. Se uma consulta tiver a configuração `reserve_memory` maior que zero, a alocação será criada em estado pendente. A alocação pendente reserva a quantidade de memória solicitada na hierarquia de cargas de trabalho. Se não houver memória suficiente disponível, a alocação permanecerá pendente até que memória suficiente seja liberada ou outras alocações sejam removidas (interrompidas). Quando a alocação é admitida, ela passa para o estado de execução. Uma alocação em execução pode aumentar ou diminuir de tamanho dinamicamente, de acordo com o consumo de memória da consulta. O ciclo de vida da alocação pode ser representado pelo seguinte diagrama de estados:
+O ClickHouse rastreia as alocações de memória de todas as consultas e atividades em segundo plano. O número de bytes alocados é agregado por toda a hierarquia de escalonamento até a raiz. Cada consulta tem uma alocação associada na carga de trabalho folha à qual pertence. Se uma consulta tiver a configuração `reserve_memory` maior que zero, a alocação será criada em estado pendente. A alocação pendente reserva a quantidade de memória solicitada na hierarquia de cargas de trabalho. Se não houver memória suficiente disponível, a alocação permanecerá pendente até que memória suficiente seja liberada ou outras alocações sejam removidas (interrompidas). Quando a alocação é admitida, ela passa para o estado de execução. Uma alocação em execução pode aumentar ou diminuir de tamanho dinamicamente, de acordo com o consumo de memória da consulta. O ciclo de vida da alocação pode ser representado pelo seguinte diagrama de estados:
 
 ```mermaid
 stateDiagram-v2
@@ -328,7 +328,7 @@ Toda carga de trabalho com um limite `max_memory` garante que a memória total a
 
 A configuração de carga de trabalho `max_waiting_queries` limita o número de alocações pendentes da carga de trabalho. Quando o limite é atingido, o servidor retorna o erro `SERVER_OVERLOADED`. Observe que `max_waiting_queries` não é herdado por cargas de trabalho filhas e só faz sentido para cargas de trabalho folha.
 
-O scheduling de reserva de memória ainda não é compatível com mesclagens e mutações.
+O escalonamento de reservas de memória ainda não é compatível com mesclagens e mutações.
 
 Apenas consultas com a configuração `reserve_memory` maior que zero estão sujeitas a bloqueio enquanto aguardam a reserva de memória. No entanto, consultas com `reserve_memory` igual a zero também são contabilizadas no consumo de memória da respectiva carga de trabalho e podem ser removidas, se necessário, para liberar memória para outras alocações pendentes ou em crescimento. Consultas sem a marcação adequada de carga de trabalho não estão sujeitas ao agendamento da reserva de memória e não podem ser removidas pelo scheduler.
 
@@ -352,7 +352,7 @@ Se houver pressão de memória, as alocações da carga de trabalho de teste ser
 
 Observe que a carga de trabalho do sistema tem precedência 0 (padrão), que é superior à das cargas de trabalho de produção, staging e teste, mas elas não são cargas de trabalho irmãs. O ancestral comum mais próximo é a carga de trabalho all, cujos dois filhos têm a mesma precedência. Portanto, a carga de trabalho do sistema pendente não pode desalojar nenhuma delas, e vice-versa. Isso garante que as atividades do sistema não possam ser facilmente desalojadas.
 
-### Spill de memória recuperável {#spilling-reclaimable-memory}
+### Descarregamento de memória recuperável em disco {#spilling-reclaimable-memory}
 
 Além do limite rígido `max_memory`, uma carga de trabalho pode definir um limite de memória *flexível* mais baixo, que aciona o spill da memória recuperável para o disco antes que o limite rígido force uma evicção. Memória recuperável é a parte da alocação de uma consulta que seus operadores conseguem serializar em disco e recarregar sob demanda (por exemplo, sequências ordenadas de uma ordenação externa ou estados de agregação intermediários), ao contrário da memória não recuperável, que precisa permanecer na RAM.
 
@@ -371,7 +371,7 @@ Quando a memória alocada na subárvore de uma carga de trabalho excede seu limi
 Ultrapassar o limite flexível não bloqueia nem remove consultas por si só: os operadores selecionados realizam o spill durante a execução. Configure uma lacuna entre os limites flexível e rígido para deixar margem de capacidade para o spill. Se nada na carga de trabalho for recuperável, nenhum spill é solicitado e o limite rígido `max_memory` continua sendo a única salvaguarda. Defina o limite flexível em uma carga de trabalho que englobe todas as cargas de trabalho que você deseja controlar. Um limite na carga de trabalho raiz `all` só é global em uma hierarquia com uma única raiz; raízes irmãs ficam fora do seu escopo. Cargas de trabalho aninhadas podem definir seus próprios limites flexíveis.
 
 :::note
-O spill de memória recuperável é experimental e se baseia no escalonamento de reservas de memória (que também é experimental). Os operadores compatíveis incluem ordenação externa, agregação, hash joins com suporte a spill, `DISTINCT` e `LIMIT BY` externos e conjuntos `IN` de subconsultas. Esses conjuntos podem fazer spill tanto durante a construção quanto durante o uso, mesmo quando os limiares de conjuntos externos por consulta estão desabilitados. A quantidade de memória que pode ser recuperada depende da fase de execução atual de cada operador. Estimativas de memória recuperável abaixo da configuração de consulta `min_bytes_to_spill` são ignoradas. Quando nenhuma memória recuperável é informada, o limite flexível não tem efeito e o comportamento é idêntico ao de usar apenas o limite rígido `max_memory`.
+O spill de memória recuperável está em Beta e se baseia no escalonamento de reservas de memória. Os operadores compatíveis incluem ordenação externa, agregação, hash joins com suporte a spill, `DISTINCT` e `LIMIT BY` externos e conjuntos `IN` de subconsultas. Esses conjuntos podem fazer spill tanto durante a construção quanto durante o uso, mesmo quando os limiares de conjuntos externos por consulta estão desabilitados. A quantidade de memória que pode ser recuperada depende da fase de execução atual de cada operador. Estimativas de memória recuperável abaixo da configuração de consulta `min_bytes_to_spill` são ignoradas. Quando nenhuma memória recuperável é informada, o limite flexível não tem efeito e o comportamento é idêntico ao de usar apenas o limite rígido `max_memory`.
 :::
 
 ## Agendamento de slots de consulta {#query_scheduling}

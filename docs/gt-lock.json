@@ -7,42 +7,42 @@
       "versionId": "c33c082ec2260c6f4f3b7a67780dabde513078879bf6c10f878a75a00b604e2d",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-14T13:00:32.400Z",
+          "updatedAt": "2026-12-14T13:04:18.296Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ar": {
-          "updatedAt": "2026-12-14T13:00:33.054Z",
+          "updatedAt": "2026-12-14T13:04:18.943Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "zh": {
-          "updatedAt": "2026-12-14T13:00:32.949Z",
+          "updatedAt": "2026-12-14T13:04:18.839Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-14T13:00:32.736Z",
+          "updatedAt": "2026-12-14T13:04:18.630Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ru": {
-          "updatedAt": "2026-12-14T13:00:32.845Z",
+          "updatedAt": "2026-12-14T13:04:18.735Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "fr": {
-          "updatedAt": "2026-12-14T13:00:33.158Z",
+          "updatedAt": "2026-12-14T13:04:19.046Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ja": {
-          "updatedAt": "2026-12-14T13:00:32.520Z",
+          "updatedAt": "2026-12-14T13:04:18.407Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         },
         "ko": {
-          "updatedAt": "2026-12-14T13:00:32.629Z",
+          "updatedAt": "2026-12-14T13:04:18.522Z",
           "fileName": "docs.json",
           "postProcessHash": "8701b99b1679ef78f5a3f396fed5afbf67720989d007e84ed4035bdb3a450621"
         }
@@ -71294,47 +71294,47 @@
     },
     {
       "fileId": "969e0f9553959710975c69eaf4a3f200b31677aa81405eecf50acde9d374ee98",
-      "versionId": "b8cdefe0bf3420e108ed8560ef356daabe0ecf51a1d799716f6dc63cb3a3cde2",
+      "versionId": "2ee3bb63cc5e064c2ac2a178cde68975f03a86b3290f28857680bdda2c0026c6",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-12-13T08:42:37.107Z",
-          "fileName": "ja/concepts/features/configuration/server-config/workload-scheduling.mdx",
-          "postProcessHash": "0e2ae965d655c41486285a2bc36bf1489f9509dc7698725b3202cdc6fba097c0"
-        },
-        "ru": {
-          "updatedAt": "2026-12-13T08:42:37.108Z",
-          "fileName": "ru/concepts/features/configuration/server-config/workload-scheduling.mdx",
-          "postProcessHash": "4ae44e30621b375c6e1071d20aab718958f4e612343bd8bda63b9204a230b7b1"
+        "pt-BR": {
+          "updatedAt": "2026-12-14T13:04:21.300Z",
+          "fileName": "pt-BR/concepts/features/configuration/server-config/workload-scheduling.mdx",
+          "postProcessHash": "44c19be19b34813d116510de3283f2c848d8bbde631fe4ed7b9fafdb9359d8be"
         },
         "zh": {
-          "updatedAt": "2026-12-13T08:42:37.108Z",
+          "updatedAt": "2026-12-14T13:04:21.301Z",
           "fileName": "zh/concepts/features/configuration/server-config/workload-scheduling.mdx",
-          "postProcessHash": "8c91d90da858289541731e5982f01d4d0e0c9ca821be39b212be2f49bca986c9"
+          "postProcessHash": "b8681f8904a57ee176fc1fcdbde28376b2f98f3d2bd62155f62da5984398b33c"
         },
-        "ko": {
-          "updatedAt": "2026-12-13T08:42:37.109Z",
-          "fileName": "ko/concepts/features/configuration/server-config/workload-scheduling.mdx",
-          "postProcessHash": "ddfc0592516f1c81394fc1690a6dd0af88adf16e302df235c85f422cbb0b45dd"
+        "ja": {
+          "updatedAt": "2026-12-14T13:04:21.301Z",
+          "fileName": "ja/concepts/features/configuration/server-config/workload-scheduling.mdx",
+          "postProcessHash": "5715cfdd4431ef65d8a98977d540cd09b2272979500301e4e57b36c925b00529"
         },
-        "pt-BR": {
-          "updatedAt": "2026-12-13T08:42:37.109Z",
-          "fileName": "pt-BR/concepts/features/configuration/server-config/workload-scheduling.mdx",
-          "postProcessHash": "362e9de6663b2ad21a7850bc3469eaf0f33b1cd876dee386a35001065703ef10"
-        },
-        "es": {
-          "updatedAt": "2026-12-13T08:42:37.110Z",
-          "fileName": "es/concepts/features/configuration/server-config/workload-scheduling.mdx",
-          "postProcessHash": "9bbb664386c00fa7496fa18d787e4ac9a26bd1394443a907e93f8105a48f3e82"
+        "ru": {
+          "updatedAt": "2026-12-14T13:04:21.302Z",
+          "fileName": "ru/concepts/features/configuration/server-config/workload-scheduling.mdx",
+          "postProcessHash": "377624e14c15e6b234764d31e67c90907e437596766e867b4f7303a18c2d4c15"
         },
         "fr": {
-          "updatedAt": "2026-12-13T08:42:37.110Z",
+          "updatedAt": "2026-12-14T13:04:21.303Z",
           "fileName": "fr/concepts/features/configuration/server-config/workload-scheduling.mdx",
-          "postProcessHash": "f00de34f6a908fd6e7836e2210d8d47b391692119abdac3ae5ca5624fc3275c3"
+          "postProcessHash": "b6495714ad528dca68a50bfd1eb52a73bfdaed9ac999197c204ed7680727cd57"
+        },
+        "es": {
+          "updatedAt": "2026-12-14T13:04:21.303Z",
+          "fileName": "es/concepts/features/configuration/server-config/workload-scheduling.mdx",
+          "postProcessHash": "82855515dd907078925c0194fb2792f0ac99ffa45e0b211f805eec7bd7289cec"
+        },
+        "ko": {
+          "updatedAt": "2026-12-14T13:04:21.304Z",
+          "fileName": "ko/concepts/features/configuration/server-config/workload-scheduling.mdx",
+          "postProcessHash": "6330a1cf50909fc5ad9da6289c175edf896e217f888ebd505f0476ecf4471897"
         },
         "ar": {
-          "updatedAt": "2026-12-13T08:42:37.111Z",
+          "updatedAt": "2026-12-14T13:04:21.304Z",
           "fileName": "ar/concepts/features/configuration/server-config/workload-scheduling.mdx",
-          "postProcessHash": "596b48d268eac7af7507c784291b510f212dbb25c3e45b93bc341c907d46b349"
+          "postProcessHash": "6779a7a0a667cbf19508f8e14ad924db32d42af0713cbd855acd5240289fadd8"
         }
       },
       "fileName": "concepts/features/configuration/server-config/workload-scheduling.mdx"

@@ -120,12 +120,12 @@ Para personalizar el workload, se pueden usar las siguientes opciones de configu
 * `max_burst_cpu_seconds` - el número máximo de segundos de CPU que el workload puede consumir sin que se limite su tasa debido a `max_cpus`.
 * `scheduler` - (solo de tiempo compartido) el algoritmo de planificación que se aplica entre las consultas de este workload: `fifo` (predeterminado, por orden de llegada), `fair` (encolamiento equitativo ponderado), `las` (menor servicio recibido) o `priority` (orden estricto según la configuración `workload_priority` de la consulta). Consulta [planificación con reconocimiento de consultas](#query_aware_scheduling).
 * `max_memory` - el límite de la memoria total reservada para este workload.
-* `max_memory_before_spill` - el límite flexible de memoria a partir del cual se pide a las consultas del workload que vuelquen a disco la memoria recuperable, antes de que el límite estricto `max_memory` fuerce el desalojo. Experimental, consulta [Volcado a disco de la memoria recuperable](#spilling-reclaimable-memory).
+* `max_memory_before_spill` - el límite flexible de memoria a partir del cual se pide a las consultas del workload que vuelquen a disco la memoria recuperable, antes de que el límite estricto `max_memory` fuerce el desalojo. Beta, consulta [Volcado a disco de la memoria recuperable](#spilling-reclaimable-memory).
 * `max_memory_to_spill_ratio` - el mismo límite flexible que `max_memory_before_spill`, pero normalizado según el `max_memory` de este workload. Si ambos están configurados, prevalece el umbral resultante más bajo.
 
-Todos los límites especificados mediante los parámetros de configuración de la carga de trabajo son independientes para cada recurso. Por ejemplo, un workload con `max_bytes_per_second = '10Mi'` tendrá un límite de ancho de banda de 10 MB/s para cada recurso de lectura y escritura de forma independiente. Si necesitas un límite común para la lectura y la escritura, considera usar el mismo recurso para el acceso READ y WRITE.
+Todos los límites especificados mediante la configuración de la carga de trabajo son independientes para cada recurso. Por ejemplo, un workload con `max_bytes_per_second = '10Mi'` tendrá un límite de ancho de banda de 10 MB/s para cada recurso de lectura y escritura de forma independiente. Si necesitas un límite común para la lectura y la escritura, considera usar el mismo recurso para el acceso READ y WRITE.
 
-No es posible especificar jerarquías de workloads distintas para recursos diferentes. Sin embargo, sí se puede especificar un valor del parámetro de configuración de la carga de trabajo diferente para un recurso concreto:
+No es posible especificar jerarquías de workloads distintas para recursos diferentes. Sin embargo, sí se puede especificar un valor de configuración de la carga de trabajo diferente para un recurso concreto:
 
 ```sql
 CREATE OR REPLACE WORKLOAD all SETTINGS max_io_requests = 100, max_bytes_per_second = '1Mi' FOR network_read, max_bytes_per_second = '2Mi' FOR network_write
@@ -134,7 +134,7 @@ CREATE OR REPLACE WORKLOAD all SETTINGS max_io_requests = 100, max_bytes_per_sec
 Ten en cuenta también que un workload o un recurso no se puede eliminar si otro workload hace referencia a él. Para actualizar la definición de un workload, usa la consulta `CREATE OR REPLACE WORKLOAD`.
 
 <Note>
-  Los parámetros de configuración de la carga de trabajo se traducen en el conjunto correspondiente de nodos de planificación. Para obtener detalles de más bajo nivel, consulta la descripción de los [tipos y opciones](#hierarchy) de los nodos de planificación.
+  La configuración de la carga de trabajo se traduce en el conjunto correspondiente de nodos de planificación. Para obtener detalles de más bajo nivel, consulta la descripción de los [tipos y opciones](#hierarchy) de los nodos de planificación.
 </Note>
 
 ## Marcado de carga de trabajo {#workload-markup}
@@ -276,17 +276,17 @@ Aquí limitamos el número total de threads para todas las consultas a 2 veces e
 ## Reservas de memoria {#memory-reservations}
 
 <Note>
-  La planificación de las reservas de memoria es experimental. Solo tiene efecto cuando existe un recurso `MEMORY RESERVATION`, y su sintaxis SQL y su comportamiento pueden cambiar en futuras versiones. Aún no es compatible con fusiones ni mutaciones, y la expulsión de una consulta en ejecución se aplica por mejor esfuerzo: surte efecto en el siguiente punto de sincronización de memoria de la consulta, no de forma instantánea.
+  La planificación de las reservas de memoria está en [beta](/es/reference/settings/beta-and-experimental-features#beta-features). Solo tiene efecto cuando existe un recurso `MEMORY RESERVATION`, y su sintaxis SQL y su comportamiento pueden cambiar en futuras versiones. Aún no es compatible con fusiones ni mutaciones, y el desalojo de una consulta en ejecución se aplica por mejor esfuerzo: surte efecto en el siguiente punto de sincronización de memoria de la consulta, no de forma instantánea.
 </Note>
 
-Para habilitar las reservas de memoria para las cargas de trabajo, cree un recurso MEMORY RESERVATION y establezca al menos un límite para la memoria total reservada mediante la configuración de la carga de trabajo:
+Para habilitar las reservas de memoria para los workloads, cree un recurso MEMORY RESERVATION y establezca al menos un límite para la memoria total reservada mediante la configuración del workload:
 
 ```sql
 CREATE RESOURCE memory (MEMORY RESERVATION)
 CREATE WORKLOAD all SETTINGS max_memory = '2Gi'
 ```
 
-ClickHouse realiza un seguimiento de las asignaciones de memoria de todas las consultas y actividades en segundo plano. La cantidad de bytes asignados se agrega a través de la jerarquía de planificación hasta la raíz. Cada consulta tiene una asignación asociada en la carga de trabajo de hoja al que pertenece. Si una consulta tiene la configuración `reserve_memory` mayor que cero, la asignación se crea en estado pendiente. Una asignación pendiente reserva la cantidad de memoria solicitada en la jerarquía de cargas de trabajo. Si no hay suficiente memoria disponible, la asignación permanece pendiente hasta que se libere suficiente memoria o se expulsen (terminen) otras asignaciones. Cuando una asignación es admitida, pasa a estar en ejecución. Una asignación en ejecución puede aumentar o disminuir su tamaño dinámicamente según el consumo de memoria de la consulta. El ciclo de vida de una asignación puede representarse con el siguiente diagrama de estados:
+ClickHouse realiza un seguimiento de las asignaciones de memoria de todas las consultas y actividades en segundo plano. La cantidad de bytes asignados se agrega a través de la jerarquía de planificación hasta la raíz. Cada consulta tiene una asignación asociada en el workload de hoja al que pertenece. Si una consulta tiene la configuración `reserve_memory` mayor que cero, la asignación se crea en estado pendiente. Una asignación pendiente reserva la cantidad de memoria solicitada en la jerarquía de workloads. Si no hay suficiente memoria disponible, la asignación permanece pendiente hasta que se libere suficiente memoria o se desalojen (terminen) otras asignaciones. Cuando una asignación es admitida, pasa a estar en ejecución. Una asignación en ejecución puede aumentar o disminuir su tamaño dinámicamente según el consumo de memoria de la consulta. El ciclo de vida de una asignación puede representarse con el siguiente diagrama de estados:
 
 ```mermaid
 stateDiagram-v2
@@ -311,22 +311,22 @@ stateDiagram-v2
     Running --> Released: finish
 ```
 
-Las asignaciones pendientes de una carga de trabajo hoja se admiten según el orden FIFO. Cuando varias cargas de trabajo tienen asignaciones pendientes, se admiten según la configuración de precedencia y pesos. Las cargas de trabajo con mayor precedencia se atienden primero. Las cargas de trabajo hermanas con la misma precedencia comparten la memoria según los pesos de forma equitativa max-min, lo que significa que la carga de trabajo con menor uso de memoria normalizado (uso actual más el incremento solicitado, dividido por el peso) se atiende primero. La lógica inversa se aplica durante el desalojo. Cuando es necesario liberar memoria, las cargas de trabajo con menor precedencia y mayor uso de memoria normalizado se desalojan primero.
+Las asignaciones pendientes de un workload hoja se admiten según el orden FIFO. Cuando varios workloads tienen asignaciones pendientes, se admiten según la configuración de precedencia y pesos. Los workloads con mayor precedencia se atienden primero. Los workloads hermanos con la misma precedencia comparten la memoria según los pesos de forma equitativa max-min, lo que significa que el workload con menor uso de memoria normalizado (uso actual más el incremento solicitado, dividido por el peso) se atiende primero. La lógica inversa se aplica durante el desalojo. Cuando es necesario liberar memoria, los workloads con menor precedencia y mayor uso de memoria normalizado se desalojan primero.
 
-Tenga en cuenta que los recursos compartidos en el tiempo usan prioridad, mientras que los recursos compartidos en el espacio usan precedencia. Son configuraciones independientes y pueden establecerse con valores distintos. Una prioridad más alta implica apropiación preferente no destructiva (retraso o limitación), mientras que una precedencia más alta puede implicar desalojo destructivo (se detiene con un error). Una carga de trabajo podría tener alta prioridad para la planificación de CPU, pero la misma precedencia para la reserva de memoria, para evitar desalojar otras cargas de trabajo y perder trabajo que estas ya habían realizado.
+Tenga en cuenta que los recursos de tiempo compartido usan prioridad, mientras que los recursos de espacio compartido usan precedencia. Son configuraciones independientes y pueden establecerse con valores distintos. Una prioridad más alta implica preempción no destructiva (retraso o limitación), mientras que una precedencia más alta puede implicar desalojo destructivo (se detiene con un error). Un workload podría tener alta prioridad para la planificación de CPU, pero la misma precedencia para la reserva de memoria, para evitar desalojar otros workloads y perder trabajo que estos ya habían realizado.
 
-Toda carga de trabajo con un límite `max_memory` garantiza que la memoria total asignada en su subárbol no supere ese límite. Si una asignación pendiente o en aumento supera el límite, se inicia el procedimiento de desalojo para liberar memoria. El procedimiento de desalojo selecciona una víctima que se va a terminar. La carga de trabajo ancestro común más bajo del killer y la víctima evita el desalojo en las siguientes situaciones:
+Todo workload con un límite `max_memory` garantiza que la memoria total asignada en su subárbol no supere ese límite. Si una asignación pendiente o en aumento supera el límite, se inicia el procedimiento de desalojo para liberar memoria. El procedimiento de desalojo selecciona una víctima que se va a terminar. El workload ancestro común más bajo del killer y la víctima evita el desalojo en las siguientes situaciones:
 
-* Una asignación pendiente no puede desalojar asignaciones en ejecución dentro de la misma carga de trabajo. (Las cargas de trabajo killer y víctima coinciden).
-* Una asignación pendiente de menor precedencia nunca termina una carga de trabajo de mayor precedencia.
+* Una asignación pendiente no puede desalojar asignaciones en ejecución dentro del mismo workload. (Los workloads killer y víctima coinciden).
+* Una asignación pendiente de menor precedencia nunca termina un workload de mayor precedencia.
 * Una asignación pendiente no puede terminar una asignación de la misma precedencia. Tenga en cuenta que las asignaciones en ejecución con la misma precedencia pueden desalojarse entre sí según el uso de memoria normalizado.
   Si se impide el desalojo o no se libera suficiente memoria, la nueva asignación se bloquea hasta que se libere suficiente memoria. Estas reglas permiten el encolado de consultas excesivas en función de la presión de memoria y proporcionan una forma práctica de evitar errores MEMORY&#95;LIMIT&#95;EXCEEDED.
 
 <Note>
-  Los límites de la carga de trabajo son independientes de otras formas de limitar el consumo de memoria, como la configuración de la consulta [max&#95;memory&#95;usage](/es/reference/settings/session-settings/max-memory-usage#max_memory_usage). Pueden usarse conjuntamente para lograr un mejor control del consumo de memoria. Es posible establecer límites de memoria independientes por usuario (no por carga de trabajo). Esto es menos flexible y no proporciona funciones como la reserva de memoria y el encolado de consultas pendientes. Consulte [sobreasignación de memoria](/es/concepts/features/configuration/settings/memory-overcommit)
+  Los límites del workload son independientes de otras formas de limitar el consumo de memoria, como el ajuste de consulta [max&#95;memory&#95;usage](/es/reference/settings/session-settings/max-memory-usage#max_memory_usage). Pueden usarse conjuntamente para lograr un mejor control del consumo de memoria. Es posible establecer límites de memoria independientes por usuario (no por workload). Esto es menos flexible y no proporciona funciones como la reserva de memoria y el encolado de consultas pendientes. Consulte [sobreasignación de memoria](/es/concepts/features/configuration/settings/memory-overcommit)
 </Note>
 
-La configuración de carga de trabajo `max_waiting_queries` limita el número de asignaciones pendientes para la carga de trabajo. Cuando se alcanza el límite, el servidor devuelve un error `SERVER_OVERLOADED`. Tenga en cuenta que `max_waiting_queries` no se hereda en las cargas de trabajo hijas y solo tiene sentido para las cargas de trabajo hoja.
+La configuración de workload `max_waiting_queries` limita el número de asignaciones pendientes para el workload. Cuando se alcanza el límite, el servidor devuelve un error `SERVER_OVERLOADED`. Tenga en cuenta que `max_waiting_queries` no se hereda en los workloads hijos y solo tiene sentido para los workloads hoja.
 
 La planificación de la reserva de memoria todavía no es compatible con las fusiones ni las mutaciones.
 
@@ -356,7 +356,7 @@ Tenga en cuenta que la carga de trabajo del sistema tiene precedencia 0 (default
 
 Además del límite estricto `max_memory`, un workload puede definir un límite de memoria *flexible* más bajo que activa el volcado a disco de la memoria recuperable antes de que el límite estricto obligue a un desalojo. La memoria recuperable es la parte de la asignación de una consulta que sus operadores pueden serializar en disco y recargar bajo demanda (por ejemplo, las secuencias ordenadas de una ordenación externa o los estados de agregación intermedios), a diferencia de la memoria no recuperable, que debe permanecer en RAM.
 
-El límite flexible se configura mediante dos configuraciones de la carga de trabajo; si se definen ambas, se aplica el menor de los umbrales resultantes:
+El límite flexible se configura mediante dos parámetros de configuración de la carga de trabajo; si se definen ambos, se aplica el menor de los umbrales resultantes:
 
 ```sql
 CREATE RESOURCE memory (MEMORY RESERVATION)
@@ -371,7 +371,7 @@ Cuando la memoria asignada en el subárbol de un workload supera su límite flex
 Superar el límite flexible no bloquea ni desaloja consultas por sí mismo: son determinados operadores los que realizan el volcado a disco durante la ejecución. Configure un hueco entre los límites flexible y estricto para dejar holgura al volcado a disco. Si nada dentro del workload es recuperable, no se solicita ningún volcado a disco y el límite estricto `max_memory` sigue siendo la única salvaguarda. Establezca el límite flexible en un workload que contenga todos los workloads que desee controlar. Un límite en el workload raíz `all` solo es global en una jerarquía con una única raíz; las raíces hermanas quedan fuera de su alcance. Los workloads anidados pueden definir sus propios límites flexibles.
 
 :::note
-El volcado a disco de memoria recuperable es experimental y se basa en la planificación de reservas de memoria (que también es experimental). Entre los operadores compatibles se incluyen la ordenación externa, la agregación, las uniones hash con volcado a disco, `DISTINCT` y `LIMIT BY` externos y los conjuntos `IN` de subconsultas. Estos conjuntos pueden volcarse a disco tanto durante su construcción como durante su uso, incluso cuando los umbrales de conjuntos externos por consulta están deshabilitados. La cantidad de memoria que se puede recuperar depende de la fase de ejecución en la que se encuentre cada operador. Se ignoran las estimaciones de memoria recuperable inferiores al ajuste de consulta `min_bytes_to_spill`. Cuando no se notifica memoria recuperable, el límite flexible no tiene efecto y el comportamiento es idéntico al de usar únicamente el límite estricto `max_memory`.
+El volcado a disco de memoria recuperable está en Beta y se basa en la planificación de reservas de memoria. Entre los operadores compatibles se incluyen la ordenación externa, la agregación, las uniones hash con volcado a disco, `DISTINCT` y `LIMIT BY` externos y los conjuntos `IN` de subconsultas. Estos conjuntos pueden volcarse a disco tanto durante su construcción como durante su uso, incluso cuando los umbrales de conjuntos externos por consulta están deshabilitados. La cantidad de memoria que se puede recuperar depende de la fase de ejecución en la que se encuentre cada operador. Se ignoran las estimaciones de memoria recuperable inferiores al ajuste de consulta `min_bytes_to_spill`. Cuando no se notifica memoria recuperable, el límite flexible no tiene efecto y el comportamiento es idéntico al de usar únicamente el límite estricto `max_memory`.
 :::
 
 ## Planificación de slots de consulta {#query_scheduling}
