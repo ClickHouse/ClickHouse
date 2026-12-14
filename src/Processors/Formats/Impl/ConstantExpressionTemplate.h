@@ -107,7 +107,7 @@ private:
     NO_SANITIZE_UNSIGNED_OVERFLOW
     bool parseLiteralAndAssertType(
         ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * type, size_t column_idx, const Settings & settings,
-        bool match_fresh_deduction);
+        bool match_fresh_deduction, TokenIterator & lexed);
 
     TemplateStructurePtr structure;
     MutableColumns columns;

@@ -648,7 +648,7 @@ bool ConstantExpressionTemplate::tryParseExpression(
         const DataTypePtr & type = structure->literals.getByPosition(cur_column).type;
         if (format_settings.values.accurate_types_of_literals && !structure->special_parser[cur_column].useDefaultParser())
         {
-            if (!parseLiteralAndAssertType(istr, token_iterator, type.get(), cur_column, settings, match_fresh_deduction))
+            if (!parseLiteralAndAssertType(istr, token_iterator, type.get(), cur_column, settings, match_fresh_deduction, lexed))
                 return false;
         }
         else
@@ -669,7 +669,7 @@ bool ConstantExpressionTemplate::tryParseExpression(
 NO_SANITIZE_UNSIGNED_OVERFLOW
 bool ConstantExpressionTemplate::parseLiteralAndAssertType(
     ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * complex_type, size_t column_idx, const Settings & settings,
-    bool match_fresh_deduction)
+    bool match_fresh_deduction, TokenIterator & lexed)
 {
     using Type = Field::Types::Which;
 
@@ -806,10 +806,9 @@ bool ConstantExpressionTemplate::parseLiteralAndAssertType(
         /// `ParserNumber` reads one token after the sign.
         if (match_fresh_deduction)
         {
-            TokenIterator number_token = token_iterator;
-            while (number_token.isValid() && number_token->begin < number_begin)
-                ++number_token;
-            if (number_token->end != istr.position())
+            while (lexed.isValid() && lexed->begin < number_begin)
+                ++lexed;
+            if (lexed->end != istr.position())
                 return false;
         }
     }
