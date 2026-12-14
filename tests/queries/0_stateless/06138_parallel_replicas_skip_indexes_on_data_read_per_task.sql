@@ -94,12 +94,16 @@ SETTINGS use_indexes_refiner_in_read_pools = 0, query_plan_direct_read_from_text
 SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
 
--- Per task, every mark is evaluated once, by the task that reads it; per part, no task evaluates any. The replicas log
--- their own queries. The table with the text index has the same marks.
+-- Per task, every mark is evaluated once, by the task that reads it. Per part, no task evaluates any, and every replica
+-- that reads a part evaluates all its marks, so at least the marks of the table are evaluated. The replicas log their own
+-- queries. The table with the text index has the same marks.
 WITH (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active) AS marks
 SELECT
     i.log_comment,
-    i.log_comment = '06138_parts' OR sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks,
+    multiIf(
+        i.log_comment = '06138_parts',
+            countIf(NOT q.is_initial_query) > 0 AND sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) >= marks,
+        sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks']) = marks),
     sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarksPerTask']) = if(i.log_comment = '06138_parts', 0, marks)
 FROM system.query_log AS q
 INNER JOIN
