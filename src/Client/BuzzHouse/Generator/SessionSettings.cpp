@@ -1097,9 +1097,6 @@ std::unordered_map<String, CHSetting> serverSettings = {
          false)},
     {"distributed_push_down_limit", trueOrFalseSetting},
     {"do_not_merge_across_partitions_select_final", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_from_env", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_from_zk", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_include", trueOrFalseSettingNoOracle},
     {"empty_result_for_aggregation_by_constant_keys_on_empty_set", trueOrFalseSettingNoOracle},
     {"enable_blob_storage_log", trueOrFalseSettingNoOracle},
     {"enable_blob_storage_log_for_read_operations", trueOrFalseSettingNoOracle},
@@ -1962,6 +1959,16 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          },
          {},
          false)},
+    {"output_format_vortex_compression",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"'default'", "'compact'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"output_format_vortex_parallel_encoding", trueOrFalseSetting},
     {"output_format_vortex_string_as_string", trueOrFalseSettingNoOracle},
     {"output_format_write_statistics", trueOrFalseSettingNoOracle},
     {"page_cache_inject_eviction", trueOrFalseSettingNoOracle},
@@ -2159,7 +2166,6 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"send_progress_in_http_headers", trueOrFalseSettingNoOracle},
     {"send_table_structure_on_insert_with_inline_data", trueOrFalseSettingNoOracle},
     {"serialize_query_plan", trueOrFalseSetting},
-    {"serialize_string_in_memory_with_zero_byte", trueOrFalseSettingNoOracle},
     {"session_query_ids_history_size", CHSetting(rowsRange, {}, false)},
     {"shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms",
      CHSetting(

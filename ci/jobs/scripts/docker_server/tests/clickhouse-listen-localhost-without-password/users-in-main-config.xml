@@ -1,0 +1,10 @@
+<clickhouse>
+  <!-- The users are read from the main configuration: the user that the entrypoint writes is merged into it. -->
+  <user_directories remove="remove"/>
+  <profiles>
+    <default/>
+  </profiles>
+  <quotas>
+    <default/>
+  </quotas>
+</clickhouse>

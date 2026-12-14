@@ -17,6 +17,7 @@
 #include <Common/noexcept_scope.h>
 #include <Common/StringUtils.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/FailPoint.h>
 #include <Common/formatReadable.h>
 #include <Storages/MutationCommands.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -36,9 +37,15 @@ namespace ProfileEvents
 namespace DB
 {
 
+namespace FailPoints
+{
+    extern const char replicated_queue_pause_before_selecting_entry[];
+}
+
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_remote_fs_zero_copy_replication;
+    extern const MergeTreeSettingsBool count_affected_rows_in_mutations;
     extern const MergeTreeSettingsUInt64 max_bytes_to_merge_at_max_space_in_pool;
     extern const MergeTreeSettingsUInt64 max_number_of_merges_with_ttl_in_pool;
     extern const MergeTreeSettingsUInt64 replicated_max_mutations_in_one_entry;
@@ -2232,7 +2239,15 @@ ReplicatedMergeTreeQueue::SelectedEntryPtr ReplicatedMergeTreeQueue::selectEntry
 
     const bool merges_delayed_after_startup = data.areMergesDelayedAfterStartup();
 
+    FailPointInjection::pauseFailPoint(FailPoints::replicated_queue_pause_before_selecting_entry);
+
     std::unique_lock lock(state_mutex);
+
+    /// The caller has checked that the queue is not stopped, but it can be stopped after that (`SYSTEM STOP REPLICATION QUEUES`),
+    /// for example, while the committing blocks are being requested from Keeper above. The check is repeated under the lock
+    /// of the queue, so an entry that gets into the queue after the queue was stopped is not selected.
+    if (actions_blocker.isCancelled())
+        return {};
 
     for (auto it = queue.begin(); it != queue.end(); ++it)
     {
@@ -2709,6 +2724,7 @@ MutationCommands ReplicatedMergeTreeQueue::getMutationCommands(
     else
         ++end;
 
+    const bool count_affected_rows = (*storage.getSettings())[MergeTreeSetting::count_affected_rows_in_mutations];
     MutationCommands commands;
     for (auto it = begin; it != end; ++it)
     {
@@ -2718,19 +2734,43 @@ MutationCommands ReplicatedMergeTreeQueue::getMutationCommands(
         mutation_ids.push_back(it->second->entry->znode_name);
         const auto & entry = *it->second->entry;
 
+        /// The number of the znode identifies the mutation: unlike the block number, it is the same in all partitions.
+        /// The identifiers are assigned before filtering, so they refer to the positions of the commands in the entry.
+        const UInt64 mutation_znode_number = parse<UInt64>(entry.znode_name);
+        MutationCommands commands_from_entry;
+        commands_from_entry.reserve(entry.commands.size());
+        for (size_t command_index = 0; command_index < entry.commands.size(); ++command_index)
+        {
+            auto & command = commands_from_entry.emplace_back(entry.commands[command_index]);
+            if (count_affected_rows)
+                command.command_identifier = MutationCommandIdentifier{mutation_znode_number, command_index};
+        }
+
         /// A part at the ALTER's metadata version already has its column names, so replaying its renames and
         /// drops would move or drop another column when a name is reused (RENAME a TO b, RENAME c TO a).
         if (entry.alter_version != -1 && entry.alter_version <= part->getMetadataVersion()
             && !part->old_part_with_no_metadata_version_on_disk)
-        {
-            auto commands_from_entry = getCommandsWithoutAppliedRenames(entry.commands);
-            commands.insert(commands.end(), commands_from_entry.begin(), commands_from_entry.end());
-        }
-        else
-            commands.insert(commands.end(), entry.commands.begin(), entry.commands.end());
+            commands_from_entry = getCommandsWithoutAppliedRenames(commands_from_entry);
+
+        commands.insert(commands.end(), commands_from_entry.begin(), commands_from_entry.end());
     }
 
     return commands;
+}
+
+void ReplicatedMergeTreeQueue::addAffectedRowsToMutations(const AffectedRowsByMutationCommandsMap & affected_rows)
+{
+    if (affected_rows.empty())
+        return;
+
+    std::lock_guard lock(state_mutex);
+    for (const auto & [command_identifier, rows] : affected_rows)
+    {
+        /// A mutation killed while the part was mutated is already removed from `mutations_by_znode`, its rows are skipped.
+        const String znode_name = zkutil::getSequentialNodeName("", command_identifier.mutation_number);
+        if (auto it = mutations_by_znode.find(znode_name); it != mutations_by_znode.end())
+            addAffectedRowsToMutation(it->second.affected_rows_by_command, command_identifier.command_index, rows, znode_name, log);
+    }
 }
 
 
@@ -3052,8 +3092,9 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
             }
         }
 
-        for (const MutationCommand & command : entry.commands)
+        for (size_t command_index = 0; command_index < entry.commands.size(); ++command_index)
         {
+            const MutationCommand & command = entry.commands[command_index];
             result.push_back(MergeTreeMutationStatus
             {
                 entry.znode_name,
@@ -3069,6 +3110,8 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
                 status.latest_fail_time,
                 status.latest_fail_reason,
                 status.latest_fail_error_code_name,
+                /* is_killed = */ false,
+                status.affected_rows_by_command[command_index],
             });
         }
     }
