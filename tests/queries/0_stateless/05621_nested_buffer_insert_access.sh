@@ -106,6 +106,7 @@ DROP DATABASE IF EXISTS ${home_db};
 CREATE DATABASE ${home_db} ENGINE = Atomic;
 CREATE TABLE ${victim_db}.home_dst (s String) ENGINE = MergeTree ORDER BY s;
 CREATE TABLE ${home_db}.alias_dst (s String) ENGINE = MergeTree ORDER BY s;
+SET allow_experimental_alias_table_engine = 1;
 CREATE TABLE ${db}.home_alias ENGINE = Alias('${home_db}', 'alias_dst');
 CREATE TABLE ${db}.home_buf (s String) ENGINE = Buffer(${victim_db}, home_dst, 1, 3600, 7200, 1000000, 2000000, 100000000, 200000000);
 CREATE TABLE ${db}.home_alias_buf (s String) ENGINE = Buffer(${db}, home_alias, 1, 3600, 7200, 1000000, 2000000, 100000000, 200000000);

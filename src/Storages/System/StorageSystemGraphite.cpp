@@ -1,16 +1,9 @@
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
-#include <Core/ColumnsWithTypeAndName.h>
-#include <DataTypes/DataTypeString.h>
-#include <Core/NamesAndTypes.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/System/StorageSystemGraphite.h>
-#include <Databases/IDatabase.h>
 
 
 namespace DB
@@ -20,20 +13,20 @@ ColumnsDescription StorageSystemGraphite::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"config_name",     make_intrusive<DataTypeString>(), "graphite_rollup parameter name."},
-        {"rule_type",       make_intrusive<DataTypeString>(),
+        {"config_name",     std::make_shared<DataTypeString>(), "graphite_rollup parameter name."},
+        {"rule_type",       std::make_shared<DataTypeString>(),
             "The rule type. Possible values: RuleTypeAll = 0 - default, with regex, compatible with old scheme; "
             "RuleTypePlain = 1 - plain metrics, with regex, compatible with old scheme; "
             "RuleTypeTagged = 2 - tagged metrics, with regex, compatible with old scheme; "
-            "RuleTypeTagList = 3 - tagged metrics, with regex (converted to RuleTypeTagged from string like 'retention=10min ; env=(staging|prod)')"},
-        {"regexp",          make_intrusive<DataTypeString>(), "A pattern for the metric name."},
-        {"function",        make_intrusive<DataTypeString>(), "The name of the aggregating function."},
-        {"age",             make_intrusive<DataTypeUInt64>(), "The minimum age of the data in seconds."},
-        {"precision",       make_intrusive<DataTypeUInt64>(), "How precisely to define the age of the data in seconds."},
-        {"priority",        make_intrusive<DataTypeUInt16>(), "Pattern priority."},
-        {"is_default",      make_intrusive<DataTypeUInt8>(), "Whether the pattern is the default."},
-        {"Tables.database", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Array of names of database tables that use the `config_name` parameter."},
-        {"Tables.table",    make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Array of table names that use the `config_name` parameter."},
+            "RuleTypeTagList = 3 - tagged metrics, with regex (converted to  RuleTypeTagged from string like 'retention=10min ; env=(staging|prod)')"},
+        {"regexp",          std::make_shared<DataTypeString>(), "A pattern for the metric name."},
+        {"function",        std::make_shared<DataTypeString>(), "The name of the aggregating function."},
+        {"age",             std::make_shared<DataTypeUInt64>(), "The minimum age of the data in seconds."},
+        {"precision",       std::make_shared<DataTypeUInt64>(), "How precisely to define the age of the data in seconds."},
+        {"priority",        std::make_shared<DataTypeUInt16>(), "Pattern priority."},
+        {"is_default",      std::make_shared<DataTypeUInt8>(), "Whether the pattern is the default."},
+        {"Tables.database", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Array of names of database tables that use the `config_name` parameter."},
+        {"Tables.table",    std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Array of table names that use the `config_name` parameter."},
     };
 }
 
@@ -150,6 +143,3 @@ void StorageSystemGraphite::fillData(MutableColumns & res_columns, ContextPtr co
 }
 
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemGraphite) }
