@@ -86,17 +86,17 @@ echo "--- a table with the name that a replica of another host has is one more r
 $CLICKHOUSE_CLIENT -q "RENAME TABLE victim TO renamed"
 run_as_user "CREATE TABLE victim (id UInt64, secret String) ENGINE = ReplicatedMergeTree('${path}/victim', 'r4_{replica}') ORDER BY id"
 
-# A replica of another host is a replica whose address in Keeper has the name of the table of that host.
-# On one server such a replica can only be created with another name, so its address is rewritten.
+# A replica of another host is a replica whose node in Keeper has the name of the table of that host.
+# On one server such a replica can only be created with another name, so the name in its node is rewritten.
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE replica_of_another_host (id UInt64, secret String)
     ENGINE = ReplicatedMergeTree('${path}/victim', 'r3_{replica}') ORDER BY id"
 replica_node=$($CLICKHOUSE_CLIENT -q "SELECT '${path}/victim/replicas/r3_' || getMacro('replica')")
-address=$($CLICKHOUSE_CLIENT -q "
+name_in_keeper=$($CLICKHOUSE_CLIENT -q "
     SELECT replaceOne(value, 'table: replica_of_another_host', 'table: victim') FROM system.zookeeper
-    WHERE path = '${replica_node}' AND name = 'host' FORMAT TSVRaw")
-# The shell has removed the line feed at the end of the address.
-$CLICKHOUSE_KEEPER_CLIENT -q "set '${replica_node}/host' '${address}\n'"
+    WHERE path = '${replica_node}' AND name = 'table_name' FORMAT TSVRaw")
+# The shell has removed the line feed at the end of the name.
+$CLICKHOUSE_KEEPER_CLIENT -q "set '${replica_node}/table_name' '${name_in_keeper}\n'"
 run_as_user "CREATE TABLE victim (id UInt64, secret String) ENGINE = ReplicatedMergeTree('${path}/victim', 'r4_{replica}') ORDER BY id"
 $CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA victim"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM victim"

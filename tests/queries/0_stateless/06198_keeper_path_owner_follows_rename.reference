@@ -37,6 +37,14 @@ new_map
 new_replicated
 copy_map
 copy_replicated
+--- a replica of a version that does not keep the name in a node of its own is known by the name in its address
+swap_replicated
+(ACCESS_DENIED)
+--- until this version activates the replica
+new_map
+new_replicated
+copy_map
+copy_replicated
 --- the path of an object of another kind that a version without the names has created
 it is the path of an object of another kind
 (BAD_ARGUMENTS)

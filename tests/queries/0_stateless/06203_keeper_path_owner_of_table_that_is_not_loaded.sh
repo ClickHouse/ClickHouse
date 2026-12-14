@@ -56,7 +56,7 @@ function show_names_in_keeper()
         SELECT replaceOne(extract(value, 'database: ([^\n]+)'), currentDatabase(), 'default'), extract(value, 'table: ([^\n]+)')
         FROM system.zookeeper WHERE path = '/test_keeper_map$1/metadata/tables';
         SELECT replaceOne(extract(value, 'database: ([^\n]+)'), currentDatabase(), 'default'), extract(value, 'table: ([^\n]+)')
-        FROM system.zookeeper WHERE path = '$2/replicas/r1_' || getMacro('replica') AND name = 'host';
+        FROM system.zookeeper WHERE path = '$2/replicas/r1_' || getMacro('replica') AND name = 'table_name';
     "
 }
 

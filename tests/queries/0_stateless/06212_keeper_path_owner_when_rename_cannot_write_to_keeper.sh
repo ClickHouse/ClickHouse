@@ -66,8 +66,8 @@ function name_of_map_in_keeper()
 function name_of_replica_in_keeper()
 {
     $CLICKHOUSE_CLIENT -q "
-        SELECT if(value LIKE '%\ntable: \n%', 'no name', extract(value, 'table: ([^\n]+)'))
-        FROM system.zookeeper WHERE path = '${path}/replicas/r1_' || getMacro('replica') AND name = 'host'"
+        SELECT if(value = '', 'no name', extract(value, 'table: ([^\n]+)'))
+        FROM system.zookeeper WHERE path = '${path}/replicas/r1_' || getMacro('replica') AND name = 'table_name'"
 }
 
 # The names of the tables that use the paths, as the tables have written them.

@@ -6,7 +6,7 @@
 # and the test is about these paths.
 # no-shared-merge-tree: the test is about the path of a `ReplicatedMergeTree` table in Keeper.
 
-# The tables that use a path in Keeper keep their names there: a replica of a replicated table in its `host` node,
+# The tables that use a path in Keeper keep their names there: a replica of a replicated table in its node `table_name`,
 # and a `KeeperMap` table in the node that it registers itself with. The `ALTER` grant on one of these names lets a user
 # define a table with this path. So the names have to be the ones that the tables have now: after `RENAME TABLE`,
 # `EXCHANGE TABLES` and `RENAME DATABASE` the grant on the name that a table had before is not a grant on this table.
@@ -56,7 +56,7 @@ function show_names_in_keeper()
 {
     $CLICKHOUSE_CLIENT -q "
         SELECT extract(value, 'table: ([^\n]+)') FROM system.zookeeper WHERE path = '/test_keeper_map$1/metadata/tables';
-        SELECT extract(value, 'table: ([^\n]+)') FROM system.zookeeper WHERE path = '$2/replicas/r1_' || getMacro('replica') AND name = 'host';
+        SELECT extract(value, 'table: ([^\n]+)') FROM system.zookeeper WHERE path = '$2/replicas/r1_' || getMacro('replica') AND name = 'table_name';
     "
 }
 
@@ -129,6 +129,24 @@ $CLICKHOUSE_CLIENT -q "
     ATTACH TABLE new_map;
     SELECT count() FROM new_map;
 "
+show_names_in_keeper "${map_path}/swap" "${path}/swap"
+define_tables_with_paths "${map_path}/swap" "${path}/swap"
+
+echo "--- a replica of a version that does not keep the name in a node of its own is known by the name in its address"
+# The address has the name that the table had when the replica was activated, and the table has been renamed since then:
+# the user has the grant on the name that the table has now.
+replica_node=$($CLICKHOUSE_CLIENT -q "SELECT '${path}/swap/replicas/r1_' || getMacro('replica')")
+$CLICKHOUSE_KEEPER_CLIENT -q "rm '${replica_node}/table_name'"
+$CLICKHOUSE_CLIENT -q "SELECT extract(value, 'table: ([^\n]+)') FROM system.zookeeper WHERE path = '${replica_node}' AND name = 'host'"
+run_as_user "CREATE TABLE copy_replicated (key String, secret String) ENGINE = ReplicatedMergeTree('${path}/swap', 'r2_{replica}') ORDER BY key"
+
+echo "--- until this version activates the replica"
+$CLICKHOUSE_CLIENT -q "SYSTEM RESTART REPLICA new_replicated"
+for _ in $(seq 1 600)
+do
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper WHERE path = '${replica_node}' AND name = 'table_name'")" == "1" ] && break
+    sleep 0.1
+done
 show_names_in_keeper "${map_path}/swap" "${path}/swap"
 define_tables_with_paths "${map_path}/swap" "${path}/swap"
 

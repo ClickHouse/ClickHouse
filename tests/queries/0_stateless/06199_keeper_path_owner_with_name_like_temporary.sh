@@ -50,7 +50,7 @@ function show_names_in_keeper()
 {
     $CLICKHOUSE_CLIENT -q "
         SELECT extract(value, 'table: ([^\n]+)') FROM system.zookeeper WHERE path = '/test_keeper_map${map_path}/$1/metadata/tables';
-        SELECT extract(value, 'table: ([^\n]+)') FROM system.zookeeper WHERE path = '${path}/$2/replicas/r1_' || getMacro('replica') AND name = 'host';
+        SELECT extract(value, 'table: ([^\n]+)') FROM system.zookeeper WHERE path = '${path}/$2/replicas/r1_' || getMacro('replica') AND name = 'table_name';
     "
 }
 
@@ -91,7 +91,7 @@ $CLICKHOUSE_CLIENT -q "
 
     CREATE OR REPLACE TABLE filled_replicated (name String) ENGINE = ReplicatedMergeTree('${path}/filled_replicated', 'r1_{replica}') ORDER BY name
     AS SELECT extract(value, 'table: ([^\n]+)') FROM system.zookeeper
-    WHERE path = '${path}/filled_replicated/replicas/r1_' || getMacro('replica') AND name = 'host';
+    WHERE path = '${path}/filled_replicated/replicas/r1_' || getMacro('replica') AND name = 'table_name';
 
     SELECT name FROM filled_map;
     SELECT name FROM filled_replicated;

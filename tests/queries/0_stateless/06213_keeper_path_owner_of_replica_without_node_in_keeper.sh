@@ -7,9 +7,9 @@
 
 # A table that uses a path in Keeper keeps its name there, and the `ALTER` grant on this name lets a user define a table
 # with this path. The replicas of a replicated table keep the name in their own nodes, and the table that creates the path
-# also writes its name to the root node of the path. This record is not updated, so it is the name of the table only while
-# a replica has not written its address yet. A table whose replica has no node in Keeper anymore has no name there,
-# whatever the record tells: the table could be renamed since it has created the path, and it has no node to tell it with.
+# also writes its name to the root node of the path. This record is not updated, so it is not a name to check.
+# A table whose replica has no node in Keeper anymore has no name there, whatever the record tells:
+# the table could be renamed since it has created the path, and it has no node to tell it with.
 # The path of a table without a name requires the grant on everything.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

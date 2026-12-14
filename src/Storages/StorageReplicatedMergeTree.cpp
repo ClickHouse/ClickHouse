@@ -1157,6 +1157,7 @@ bool StorageReplicatedMergeTree::createTableIfNotExistsAttempt(
 {
     auto zookeeper = getZooKeeper();
     const String owner_table_name = keeper_path_claim.table_name.empty() ? getStorageID().table_name : keeper_path_claim.table_name;
+    const String name_for_keeper = formatKeeperPathOwner(KeeperPathKind::ReplicatedTable, getStorageID().database_name, owner_table_name);
 
     for (size_t i = 0; i < 1000; ++i)
     {
@@ -1220,10 +1221,7 @@ bool StorageReplicatedMergeTree::createTableIfNotExistsAttempt(
             zookeeper->createAncestors(zookeeper_path);
 
         /// The root node keeps the name of the table that creates the path. See `KeeperPathOwner.h`.
-        ops.emplace_back(zkutil::makeCreateRequest(
-            zookeeper_path,
-            formatKeeperPathOwner(KeeperPathKind::ReplicatedTable, getStorageID().database_name, owner_table_name),
-            zkutil::CreateMode::Persistent));
+        ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path, name_for_keeper, zkutil::CreateMode::Persistent));
 
         ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path + "/metadata", metadata_str,
             zkutil::CreateMode::Persistent));
@@ -1299,6 +1297,9 @@ bool StorageReplicatedMergeTree::createTableIfNotExistsAttempt(
         ops.emplace_back(zkutil::makeCreateRequest(replica_path + "/creator_info", toString(getStorageID().uuid) + "|" + toString(ServerUUID::get()),
             zkutil::CreateMode::Persistent));
 
+        /// The replica keeps the name that the users know the table by in a node of its own. See `KeeperPathOwner.h`.
+        ops.emplace_back(zkutil::makeCreateRequest(getNameNodePath(replica_path), name_for_keeper, zkutil::CreateMode::Persistent));
+
         FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_creating_object);
 
         Coordination::Responses responses;
@@ -1351,6 +1352,13 @@ void StorageReplicatedMergeTree::createReplicaAttempt(const StorageMetadataPtr &
     const String local_columns = metadata_snapshot->getColumns().toString(true);
     const String local_metadata_version = toString(metadata_snapshot->getMetadataVersion());
     const String creator_info = toString(getStorageID().uuid) + "|" + toString(ServerUUID::get());
+
+    /// The replica keeps the name that the users know the table by in a node of its own. See `KeeperPathOwner.h`.
+    String name_for_keeper;
+    {
+        std::lock_guard lock(name_in_keeper_mutex);
+        name_for_keeper = getNameForKeeper();
+    }
 
     /// It is possible for the replica to fail after creating ZK nodes without saving local metadata.
     /// Because of that we need to check whether the replica exists and is newly created.
@@ -1510,6 +1518,8 @@ void StorageReplicatedMergeTree::createReplicaAttempt(const StorageMetadataPtr &
 
         /// Check version of /replicas to see if there are any replicas created at the same moment of time.
         ops.emplace_back(zkutil::makeSetRequest(zookeeper_path + "/replicas", "last added replica: " + replica_name, replicas_stat.version));
+
+        ops.emplace_back(zkutil::makeCreateRequest(getNameNodePath(replica_path), name_for_keeper, zkutil::CreateMode::Persistent));
 
         Coordination::Responses responses;
         code = zookeeper->tryMulti(ops, responses);
@@ -8188,9 +8198,73 @@ void StorageReplicatedMergeTree::rename(const String & new_path_to_table_data, c
 
     MergeTreeData::rename(new_path_to_table_data, new_table_id);
 
+    /// Update table name in zookeeper
+    if (!is_readonly)
+    {
+        /// We don't do it for readonly tables, because it will be updated on next table startup.
+        /// It is also Ok to skip ZK error for the same reason.
+        try
+        {
+            auto zookeeper = getZooKeeper();
+            zookeeper->set(zkutil::joinZooKeeperPath(replica_path, "host"), getReplicatedMergeTreeAddress().toString());
+        }
+        catch (Coordination::Exception & e)
+        {
+            LOG_WARNING(log, "Cannot update the value of 'host' node (replica address) in ZooKeeper: {}", e.displayText());
+        }
+    }
+
     names_in_keeper.publish();
 
     /// TODO: You can update names of loggers.
+}
+
+String StorageReplicatedMergeTree::getNameNodePath(const String & replica_path_)
+{
+    return zkutil::joinZooKeeperPath(replica_path_, "table_name");
+}
+
+String StorageReplicatedMergeTree::getNameForKeeper() const
+{
+    /// A table that is being renamed has no name in Keeper, see `withdrawNameInKeeper`.
+    if (is_name_withdrawn)
+        return {};
+
+    const auto table_id = getStorageID();
+    return formatKeeperPathOwner(
+        KeeperPathKind::ReplicatedTable,
+        table_id.database_name,
+        published_table_name.empty() ? table_id.table_name : published_table_name);
+}
+
+void StorageReplicatedMergeTree::writeNameToKeeper(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    const String name_path = getNameNodePath(replica_path);
+    const String name = getNameForKeeper();
+
+    /// Until the name is written.
+    name_in_keeper_is_outdated = true;
+
+    auto code = zookeeper->trySet(name_path, name);
+    if (code == Coordination::Error::ZNONODE)
+    {
+        /// A replica that a version that does not keep the name in a node of its own has created.
+        /// A replica that is being dropped has no node `host` anymore (see `dropReplica`), and it must not get a new node:
+        /// the removal of the replica would leave it behind.
+        Coordination::Requests ops;
+        ops.emplace_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(replica_path, "host"), -1));
+        ops.emplace_back(zkutil::makeCreateRequest(name_path, name, zkutil::CreateMode::Persistent));
+        Coordination::Responses responses;
+        code = zookeeper->tryMulti(ops, responses);
+
+        /// A replica that has lost its nodes in Keeper, or is being dropped, has nowhere to write the name to.
+        if (code == Coordination::Error::ZNONODE)
+            code = Coordination::Error::ZOK;
+    }
+    if (code != Coordination::Error::ZOK)
+        throw Coordination::Exception::fromPath(code, name_path);
+
+    name_in_keeper_is_outdated = false;
 }
 
 void StorageReplicatedMergeTree::withdrawNameInKeeper()
@@ -8202,31 +8276,25 @@ void StorageReplicatedMergeTree::withdrawNameInKeeper()
     if (!getContext()->hasZooKeeper() && !getContext()->hasAuxiliaryZooKeeper(zookeeper_info.zookeeper_name))
         return;
 
-    /// The replica writes its address when it is activated in a session of Keeper as well,
+    /// The replica writes its name when it is activated in a session of Keeper as well,
     /// see `ReplicatedMergeTreeRestartingThread::activateReplica`.
-    std::lock_guard lock(host_node_mutex);
+    std::lock_guard lock(name_in_keeper_mutex);
 
-    /// From now on the address is written without the name, by whoever writes it.
+    /// From now on the node is written without the name, by whoever writes it.
     is_name_withdrawn = true;
 
     try
     {
         /// The session of the replica can be expired, and the replica gets the next one only when it is activated again.
-        /// The address can be written with any session.
-        auto zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_info.zookeeper_name);
-
-        /// A replica that has lost its nodes in Keeper has no name there.
-        const String host_path = zkutil::joinZooKeeperPath(replica_path, "host");
-        auto code = zookeeper->trySet(host_path, getReplicatedMergeTreeAddress().toString());
-        if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
-            throw Coordination::Exception::fromPath(code, host_path);
+        /// The name can be written with any session.
+        writeNameToKeeper(getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_info.zookeeper_name));
     }
     catch (...)
     {
         /// The table is not going to be renamed. A request that has failed could reach Keeper,
-        /// so the address is written once more, with the name.
+        /// so the name is written once more.
         is_name_withdrawn = false;
-        host_node_is_outdated = true;
+        name_in_keeper_is_outdated = true;
         throw;
     }
 }
@@ -8235,33 +8303,41 @@ void StorageReplicatedMergeTree::updateNameInKeeper(bool is_renamed)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::updateNameInKeeper");
 
-    /// The replica writes its address when it is activated in a session of Keeper as well. The last write has to be
+    /// The replica writes its name when it is activated in a session of Keeper as well. The last write has to be
     /// the one with the last name, see `ReplicatedMergeTreeRestartingThread::activateReplica`.
-    std::lock_guard lock(host_node_mutex);
+    std::lock_guard lock(name_in_keeper_mutex);
 
     /// The table has been renamed, so the users know it by the name that it has.
     if (is_renamed)
         published_table_name.clear();
 
     is_name_withdrawn = false;
-    writeHostNode();
+    tryWriteNameToKeeper();
 }
 
-void StorageReplicatedMergeTree::repeatWriteOfHostNode()
+void StorageReplicatedMergeTree::writeNameToKeeperOnActivation()
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::repeatWriteOfHostNode");
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::writeNameToKeeperOnActivation");
 
-    std::lock_guard lock(host_node_mutex);
-    if (host_node_is_outdated)
-        writeHostNode();
+    std::lock_guard lock(name_in_keeper_mutex);
+    tryWriteNameToKeeper();
 }
 
-void StorageReplicatedMergeTree::writeHostNode()
+void StorageReplicatedMergeTree::repeatWriteOfNameToKeeper()
 {
-    /// Until the address is written. The activation of the replica writes it as well.
-    host_node_is_outdated = true;
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::repeatWriteOfNameToKeeper");
 
-    /// Without a session there is nothing to write to: the address is written when the replica is activated in the next one.
+    std::lock_guard lock(name_in_keeper_mutex);
+    if (name_in_keeper_is_outdated)
+        tryWriteNameToKeeper();
+}
+
+void StorageReplicatedMergeTree::tryWriteNameToKeeper()
+{
+    /// Until the name is written. The activation of the replica writes it as well.
+    name_in_keeper_is_outdated = true;
+
+    /// Without a session there is nothing to write to: the name is written when the replica is activated in the next one.
     auto zookeeper = tryGetZooKeeper();
     if (!zookeeper || zookeeper->expired())
         return;
@@ -8274,16 +8350,11 @@ void StorageReplicatedMergeTree::writeHostNode()
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before the name of the table is written to Keeper");
         });
 
-        /// A replica that has lost its nodes in Keeper has nowhere to write the address.
-        auto code = zookeeper->trySet(zkutil::joinZooKeeperPath(replica_path, "host"), getReplicatedMergeTreeAddress().toString());
-        if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
-            throw Coordination::Exception::fromPath(code, zkutil::joinZooKeeperPath(replica_path, "host"));
-
-        host_node_is_outdated = false;
+        writeNameToKeeper(zookeeper);
     }
     catch (...)
     {
-        LOG_WARNING(log, "Cannot update the value of 'host' node (replica address) in ZooKeeper: {}", getCurrentExceptionMessage(false));
+        LOG_WARNING(log, "Cannot write the name of the table to Keeper: {}", getCurrentExceptionMessage(false));
     }
 }
 
@@ -11155,12 +11226,8 @@ ReplicatedMergeTreeAddress StorageReplicatedMergeTree::getReplicatedMergeTreeAdd
     res.host = host_port.first;
     res.replication_port = host_port.second;
     res.queries_port = getContext()->getTCPPort();
-    /// A table that is being renamed has no name in Keeper, see `withdrawNameInKeeper`.
-    if (!is_name_withdrawn)
-    {
-        res.database = table_id.database_name;
-        res.table = published_table_name.empty() ? table_id.table_name : published_table_name;
-    }
+    res.database = table_id.database_name;
+    res.table = table_id.table_name;
     res.scheme = getContext()->getInterserverScheme();
     return res;
 }

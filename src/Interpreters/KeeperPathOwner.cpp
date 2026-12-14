@@ -134,13 +134,10 @@ struct KeeperPathState
     /// The name that a `Replicated` database keeps in its path.
     String database_name;
     /// The names that the tables that use the path keep in their own nodes: the replicas of a replicated table
-    /// in their `host` nodes, and the `KeeperMap` tables in the nodes that they register themselves with.
+    /// in their nodes `table_name`, and the `KeeperMap` tables in the nodes that they register themselves with.
+    /// A table that is being renamed, or is renamed and has not written the name that it has yet, has no name there,
+    /// see `NamesOfRenamedTablesInKeeper`.
     VectorWithMemoryTracking<QualifiedTableName> user_table_names;
-    /// A replica has not written its address yet: it does it when it is activated for the first time.
-    bool has_replica_without_address = false;
-    /// A replica has taken its name out of its address: its table is being renamed, or it is renamed and has not written
-    /// the name that it has yet, see `NamesOfRenamedTablesInKeeper`.
-    bool has_replica_without_name = false;
 };
 
 /// Whether the value of a node tells that the node is the root of the path of an object.
@@ -324,30 +321,46 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
         Strings replicas;
         zookeeper->tryGetChildren(replicas_path, replicas);
 
-        std::vector<String> host_paths;
-        host_paths.reserve(replicas.size());
+        /// The address of every replica and the node with the name of its table, by one request.
+        std::vector<String> node_paths;
+        node_paths.reserve(replicas.size() * 2);
         for (const auto & replica : replicas)
-            host_paths.push_back(zkutil::joinZooKeeperPath(replicas_path, replica, "host"));
-
-        /// A replica writes its address when it starts, so the node of a replica that has not started yet is empty.
-        auto hosts = zookeeper->tryGet(host_paths);
-        for (size_t i = 0; i < host_paths.size(); ++i)
         {
-            const auto & host = hosts[i];
-            throwIfNeitherReadNorAbsent(host.error, host_paths[i]);
+            const String replica_path = zkutil::joinZooKeeperPath(replicas_path, replica);
+            node_paths.push_back(zkutil::joinZooKeeperPath(replica_path, "host"));
+            node_paths.push_back(StorageReplicatedMergeTree::getNameNodePath(replica_path));
+        }
+
+        auto nodes = zookeeper->tryGet(node_paths);
+        for (size_t i = 0; i < replicas.size(); ++i)
+        {
+            const auto & host = nodes[i * 2];
+            const auto & name = nodes[i * 2 + 1];
+            throwIfNeitherReadNorAbsent(host.error, node_paths[i * 2]);
+            throwIfNeitherReadNorAbsent(name.error, node_paths[i * 2 + 1]);
+
+            /// A replica removes its address first when it is dropped, so what is left of it is not a table.
             if (host.error != Coordination::Error::ZOK)
                 continue;
 
-            if (host.data.empty())
+            if (name.error == Coordination::Error::ZOK)
             {
-                state.has_replica_without_address = true;
+                /// The node is created along with the replica, and the table keeps it current.
+                /// A table that is being renamed has no name in it.
+                const auto table_name = tryParseOwner(name.data);
+                if (table_name && table_name->kind == KeeperPathKind::ReplicatedTable)
+                    state.user_table_names.push_back(table_name->name);
                 continue;
             }
 
+            /// A replica of a version that does not keep the name in a node of its own. Its address has the name
+            /// of the table, as it was when the replica was activated the last time. The address of a replica
+            /// that has not been activated yet is empty.
+            if (host.data.empty())
+                continue;
+
             ReplicatedMergeTreeAddress address(host.data);
-            if (address.table.empty())
-                state.has_replica_without_name = true;
-            else
+            if (!address.table.empty())
                 state.user_table_names.push_back(QualifiedTableName{.database = address.database, .table = address.table});
         }
     }
@@ -490,16 +503,12 @@ bool findOwnersOfKeeperPath(
             }
 
             /// The replicas tell the names of their tables themselves, and these are the names that the users
-            /// know the tables by now. A replica writes its name only when it is activated. Until a replica has done it,
-            /// the record in the root node tells the name of the table that has created the path.
-            /// The record is a name only then, because it is not updated, and the table could be renamed since it has
-            /// created the path. So it is not the name of a table whose replica has taken its name out of Keeper:
-            /// such a table has no name there until the replica writes the one that the table has. And it is not the name
-            /// of a table whose replicas have no nodes in Keeper anymore: nothing tells what the name of such a table is now.
-            if (!state.user_table_names.empty())
-                owners.insert(owners.end(), state.user_table_names.begin(), state.user_table_names.end());
-            else if (recorded_owner && state.has_replica_without_address && !state.has_replica_without_name)
-                owners.push_back(recorded_owner->name);
+            /// know the tables by now: every replica has the name from the request that creates it, and keeps it current.
+            /// So the record in the root node is not a name to check: it is not updated, and the table that has created
+            /// the path could be renamed or dropped since then. A table whose replica has taken its name out of Keeper
+            /// has no name there until the replica writes the one that the table has, and nothing tells the name
+            /// of a table whose replicas have no nodes in Keeper anymore.
+            owners.insert(owners.end(), state.user_table_names.begin(), state.user_table_names.end());
             break;
         }
         case KeeperPathKind::KeeperMapTable:
