@@ -136,14 +136,14 @@ The key's role must include the **View and Manage ClickStack API** permission fo
 IP allowlists for specific addresses aren't supported for ClickStack MCP API keys. Set the key's IP access to **Allow access from anywhere** (`0.0.0.0/0`).
 </Warning>
 
-To create the key with [`clickhousectl`](/concepts/features/interfaces/cli) instead, find a role ID, then create the key with access from anywhere. `clickhousectl` needs an existing API key with permission to create keys:
+To create the key with [`clickhousectl`](/concepts/features/interfaces/cli) instead, find a role ID, then create the key with access from anywhere. `clickhousectl` needs an API key with permission to create keys (either an existing key or a scoped key from `clickhousectl cloud access request --purpose "Create ClickStack MCP API key"`):
 
 ```bash
-clickhousectl cloud org role list
-clickhousectl cloud key create --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
+clickhousectl cloud org role list --org <org_id_or_name>
+clickhousectl cloud key create --org <org_id_or_name> --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
 ```
 
-The command prints the new key ID and secret once, so store them in your secret manager. Without `--ip-allow`, the key's IP allowlist is empty and denies all access.
+If you have already pinned an organization for the project with `clickhousectl cloud use --org <org_id_or_name>`, you can omit `--org`. The command prints the new key ID and secret once, so store them in your secret manager. Without `--ip-allow`, the key's IP allowlist is empty and denies all access.
 
 </Step>
 <Step title="Enable the generic Query API endpoint" id="api-key-query-endpoint">

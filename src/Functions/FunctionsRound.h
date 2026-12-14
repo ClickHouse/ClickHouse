@@ -976,7 +976,7 @@ public:
             in_column = castColumn(arguments[0], return_type);
 
         if (!array_type->equals(*return_type))
-            array_column = castColumn(arguments[1], std::make_shared<DataTypeArray>(return_type));
+            array_column = castColumn(arguments[1], make_intrusive<DataTypeArray>(return_type));
 
         const auto * in = in_column.get();
         auto boundaries = typeid_cast<const ColumnConst &>(*array_column).getValue<Array>();

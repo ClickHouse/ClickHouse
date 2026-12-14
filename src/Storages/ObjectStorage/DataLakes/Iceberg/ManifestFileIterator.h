@@ -115,6 +115,8 @@ public:
     /// own format version is newer is refused.
     /// `legacy_schema_scope_` is the one of the same metadata.json, see `IcebergSchemaProcessor::LegacySchemaScope`.
     /// Without it, a manifest that names no schema is not read with the legacy `schema`.
+    /// `name_mapping_` is `schema.name-mapping.default` of the same metadata.json, nullptr when absent: with `filter_dag_`,
+    /// data files are not skipped by the statistics and the partition values of the fields that the mapping does not bind.
     static std::shared_ptr<ManifestFileIterator> create(
         std::shared_ptr<AvroForIcebergDeserializer> manifest_file_deserializer,
         const IcebergPathFromMetadata & path_to_manifest_file,
@@ -129,6 +131,7 @@ public:
         Int32 table_snapshot_schema_id_,
         Int32 table_format_version_,
         IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_ = nullptr,
+        IcebergNameMappingPtr name_mapping_ = nullptr,
         std::shared_ptr<SharedManifestFilesPruners> shared_pruners_ = nullptr);
 
     ManifestFileEntriesHandle getFilesWithoutDeletedHandle() const;
@@ -176,6 +179,7 @@ private:
         size_t total_rows,
         std::shared_ptr<const ActionsDAG> filter_dag,
         Int32 table_snapshot_schema_id,
+        IcebergNameMappingPtr name_mapping,
         std::shared_ptr<SharedManifestFilesPruners> shared_pruners);
 
     ProcessedManifestFileEntryPtr processRow(size_t row_index);
@@ -222,6 +226,7 @@ private:
     /// Filtering (partition and min-max index pruning)
     const std::shared_ptr<const ActionsDAG> filter_dag;
     IcebergSchemaProcessor * const schema_processor_ptr;
+    const IcebergNameMappingPtr name_mapping;
     const std::shared_ptr<SharedManifestFilesPruners> shared_pruners;
 
     /// Cache of pruner pointers by schema_id to avoid recreation on each row.
