@@ -729,7 +729,6 @@ void StorageMaterializedView::readImpl(
             else
                 target_row_policy->addFilterTransform(query_plan, context);
 
-            /// Drop the columns read only for the policy.
             if (target_column_names.size() != column_names.size())
             {
                 NameSet requested(column_names.begin(), column_names.end());
