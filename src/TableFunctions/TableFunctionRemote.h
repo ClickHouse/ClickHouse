@@ -31,12 +31,19 @@ public:
 
     void checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const override;
 
+    /// Checks that the user of `context` may execute `target_function`: a table function that is the target of a table
+    /// defined with the `remote` table function or with the `Remote` table engine, when the table has a local shard.
+    /// Throws if not.
+    static void checkAccessToTargetFunction(const ASTPtr & target_function, const ContextPtr & context);
+
 private:
 
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
     const char * getStorageEngineName() const override { return "Distributed"; }
 
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    bool hasLocalShard() const;
 
     std::string name;
     bool is_cluster_function;

@@ -9,7 +9,9 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
+#include <Common/typeid_cast.h>
 
 #include <algorithm>
 
@@ -80,18 +82,17 @@ void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context
     if (arguments_from_stored_definition)
         return;
 
-    chassert(cluster);
-    const auto & shards = cluster->getShardsInfo();
-    if (std::ranges::none_of(shards, [](const auto & shard) { return shard.isLocal(); }))
+    if (!hasLocalShard())
         return;
 
     if (remote_table_function_ptr)
     {
         /// With a table function as the target, `remote_table_id` names nothing. The function is analyzed as the user,
-        /// which checks the access of the user to what the function reads, also when the columns of the table are given.
+        /// also when the columns of the table are given, and executed as the user: see `checkAccessToTargetFunction`.
         try
         {
             getStructureOfRemoteTable(*cluster, remote_table_id, context, remote_table_function_ptr);
+            checkAccessToTargetFunction(remote_table_function_ptr, context);
         }
         catch (const Exception & e)
         {
@@ -113,6 +114,29 @@ void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context
 
     context->checkAccess(AccessType::SELECT, remote_table_id);
     context->checkAccess(AccessType::INSERT, remote_table_id);
+}
+
+bool TableFunctionRemote::hasLocalShard() const
+{
+    chassert(cluster);
+    return std::ranges::any_of(cluster->getShardsInfo(), [](const auto & shard) { return shard.isLocal(); });
+}
+
+void TableFunctionRemote::checkAccessToTargetFunction(const ASTPtr & target_function, const ContextPtr & context)
+{
+    checkStackSize();
+
+    /// A query to the table executes the function on the local shard with the credentials of the table, so the user
+    /// has to be allowed to execute it. The structure of the function does not tell that: e.g. the structure of `loop`
+    /// or of another `remote` over a table requires only SHOW COLUMNS of the table, while a query requires SELECT.
+    /// So the function is executed here as the user, as a query of the user to it would do.
+    auto function = TableFunctionFactory::instance().get(target_function, context);
+    function->execute(target_function, context, function->getName());
+
+    /// `remote` does not execute a table function that is its target: the local shard does. So it is checked in its turn.
+    if (const auto * nested = typeid_cast<const TableFunctionRemote *>(function.get());
+        nested && nested->remote_table_function_ptr && nested->hasLocalShard())
+        checkAccessToTargetFunction(nested->remote_table_function_ptr, context);
 }
 
 StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const

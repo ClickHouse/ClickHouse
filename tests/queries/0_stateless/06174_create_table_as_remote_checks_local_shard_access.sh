@@ -67,6 +67,16 @@ as_user "CREATE TABLE leak_5 (s String) AS remote('127.0.0.1', merge('${secret_d
 as_user "CREATE TABLE leak_6 (s String) AS remote('127.0.0.1', view(SELECT * FROM ${secret_database}.t))"
 as_user "CREATE TABLE leak_7 AS remote('127.0.0.1', view(SELECT * FROM ${secret_database}.t))"
 
+echo "--- a table function as the target is executed as the user: its structure can require less than a query to it"
+# The structure of `remote`, `cluster` and `loop` over a table requires only SHOW COLUMNS of the table.
+$CLICKHOUSE_CLIENT -q "GRANT SHOW COLUMNS ON ${secret_database}.t TO ${user}"
+as_user "CREATE TABLE leak_8 (s String) AS remote('127.0.0.1', remote('127.0.0.1', ${secret_database}.t))"
+as_user "CREATE TABLE leak_9 AS remote('127.0.0.1', remote('127.0.0.1', ${secret_database}.t))"
+as_user "CREATE TABLE leak_10 (s String) AS remote('127.0.0.1', remote('127.0.0.1', remote('127.0.0.1', ${secret_database}.t)))"
+as_user "CREATE TABLE leak_11 (s String) AS remote('127.0.0.1', cluster('test_shard_localhost', ${secret_database}.t))"
+as_user "CREATE TABLE leak_12 (s String) AS remote('127.0.0.1', loop(${secret_database}.t))"
+as_user "CREATE TABLE leak_13 (s String) AS remote('127.0.0.1', loop(remote('127.0.0.1', ${secret_database}.t)))"
+
 echo "--- nothing was created"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'leak%'"
 
@@ -78,6 +88,12 @@ as_user "SELECT * FROM remote_own SETTINGS prefer_localhost_replica = 0"
 echo "--- a table function over what the user may read"
 as_user "CREATE TABLE remote_function (s String) AS remote('127.0.0.1', view(SELECT * FROM ${CLICKHOUSE_DATABASE}.own))"
 as_user "SELECT * FROM remote_function"
+
+echo "--- a table over a table function cannot be written to, so reading what a nested function reads is enough"
+as_user "CREATE TABLE remote_nested (s String) AS remote('127.0.0.1', remote('127.0.0.1', remote('127.0.0.1', ${CLICKHOUSE_DATABASE}.own)))"
+as_user "SELECT * FROM remote_nested"
+as_user "CREATE TABLE remote_nested_readable (s String) AS remote('127.0.0.1', remote('127.0.0.1', ${secret_database}.readable))"
+as_user "SELECT count() FROM remote_nested_readable"
 
 echo "--- the definition keeps the target that was checked: an expression is not evaluated again by whoever loads the table"
 as_user "CREATE TABLE remote_expression (s String) AS remote('127.0.0.1', if(currentUser() = '${user}', '${CLICKHOUSE_DATABASE}', '${secret_database}'), 'own')"
