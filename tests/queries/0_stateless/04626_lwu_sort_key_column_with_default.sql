@@ -2,6 +2,8 @@
 -- (added by `ALTER ADD COLUMN` + `MODIFY ORDER BY`, then given a default by `MODIFY COLUMN`)
 -- is left as a null placeholder by `fillMissingColumns`. Reads must evaluate the default
 -- before `MergeOnKey` key comparisons in `readPatches`, otherwise the read crashes.
+-- Disable force_primary_key_reverse_order: `ALTER TABLE ... MODIFY ORDER BY` cannot express `DESC`, so it would change the direction of a forced descending key
+SET force_primary_key_reverse_order = 0;
 
 SET enable_lightweight_update = 1;
 SET apply_patch_parts = 1;
@@ -25,5 +27,7 @@ SELECT countIf(v = 'bar'), countIf(v = 'foo') FROM t_lwu_key_column_default SETT
 SELECT count() FROM t_lwu_key_column_default WHERE v = 'bar' SETTINGS max_block_size = 256;
 SELECT count() FROM t_lwu_key_column_default PREWHERE v = 'foo';
 SELECT sum(b = a + 100) FROM t_lwu_key_column_default;
+-- `b` is requested again on the read step after PREWHERE, where it is still a null placeholder.
+SELECT sum(b = a + 100), countIf(v = 'bar') FROM t_lwu_key_column_default PREWHERE a >= 50;
 
 DROP TABLE t_lwu_key_column_default SYNC;

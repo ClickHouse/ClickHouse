@@ -1,25 +1,33 @@
-#include <Processors/QueryPlan/Optimizations/Cascades/StatisticsDerivation.h>
-#include <Processors/QueryPlan/Optimizations/Cascades/OptimizerDefaults.h>
-#include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
+#include <Columns/ColumnConst.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
+#include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/CubeStep.h>
+#include <Processors/QueryPlan/DistinctStep.h>
+#include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Processors/QueryPlan/IntersectOrExceptStep.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
-#include <Processors/QueryPlan/Optimizations/joinOrder.h>
-#include <Processors/QueryPlan/AggregatingStep.h>
-#include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/IQueryPlanStep.h>
-#include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/OptimizerDefaults.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/StatisticsDerivation.h>
+#include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/RollupStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
-#include <Processors/QueryPlan/LimitStep.h>
-#include <Storages/Statistics/ConditionSelectivityEstimator.h>
-#include <Columns/ColumnConst.h>
+#include <Processors/QueryPlan/UnionStep.h>
 #include <Storages/IStorage.h>
-#include <Interpreters/Context.h>
-#include <Core/Settings.h>
-#include <Common/logger_useful.h>
-#include <Common/Exception.h>
+#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <base/types.h>
+#include <Common/Exception.h>
+#include <Common/logger_useful.h>
 
 namespace DB
 {
@@ -32,6 +40,50 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool allow_statistics_optimize;
+}
+
+/// The equivalences between the columns that `keeps` accepts.
+template <typename Predicate>
+static EquivalenceClasses<String> keepEquivalencesBetween(const EquivalenceClasses<String> & equivalences, Predicate && keeps)
+{
+    EquivalenceClasses<String> result;
+    UnorderedSetWithMemoryTracking<const void *> visited_classes;
+    for (const auto & [member, class_ptr] : equivalences.getMemberToClassMap())
+    {
+        if (!class_ptr || !visited_classes.insert(class_ptr.get()).second)
+            continue;
+        Names kept;
+        for (const auto & class_member : *class_ptr)
+            if (keeps(class_member))
+                kept.push_back(class_member);
+        /// A class with fewer than two kept members says nothing.
+        for (size_t i = 1; i < kept.size(); ++i)
+            result.add(kept[0], kept[i]);
+    }
+    return result;
+}
+
+/// A step that has no estimate of its own gets the rows of its first input, and the statistics of the columns
+/// that it passes with the same name and type. A column that the step adds or changes has no statistics.
+static ExpressionStatistics deriveStatisticsOfPassedColumns(const IQueryPlanStep & step, const ExpressionStatistics & input_statistics)
+{
+    ExpressionStatistics result = input_statistics;
+    if (!step.hasOutputHeader() || step.getInputHeaders().empty())
+        return result;
+
+    const Block & input_header = *step.getInputHeaders().front();
+    const Block & output_header = *step.getOutputHeader();
+    auto passes_unchanged = [&](const String & column_name)
+    {
+        const auto * input_column = input_header.findByName(column_name);
+        const auto * output_column = output_header.findByName(column_name);
+        return input_column && output_column && input_column->type->equals(*output_column->type);
+    };
+
+    std::erase_if(result.column_statistics, [&](const auto & column) { return !passes_unchanged(column.first); });
+    result.equivalences = keepEquivalencesBetween(input_statistics.equivalences, passes_unchanged);
+    result.estimated_bytes_per_row = estimateOutputRowWidth(output_header, result.column_statistics, input_statistics.estimated_bytes_per_row);
+    return result;
 }
 
 void StatisticsDerivation::deriveStatistics(GroupId group_id)
@@ -95,10 +147,83 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
     {
         group->statistics = deriveLimitStatistics(*limit_step, input_statistics(0));
     }
+    else if (const auto * distinct_step = typeid_cast<const DistinctStep *>(plan_step))
+    {
+        /// A preliminary `DISTINCT` gets the rows of a full one, as if over one stream. Over several nodes it
+        /// can emit each value once per node; its physical expression records that (see `CostEstimator`),
+        /// and the exchange above it is priced on those rows. The final `DISTINCT` over it keeps those rows:
+        /// its input is already distinct, and without that a key without an NDV would take the default
+        /// reduction twice. A `DISTINCT` that skips deduplication passes its input through as well.
+        if (distinct_step->isDeduplicationSkipped()
+            || isOverPreliminaryDistinct(*distinct_step, *memo.getGroup(expression->inputs.at(0).group_id)))
+            group->statistics = input_statistics(0);
+        else
+            group->statistics = deriveDistinctStatistics(*distinct_step, input_statistics(0));
+    }
+    else if (const auto * intersect_or_except_step = typeid_cast<const IntersectOrExceptStep *>(plan_step))
+    {
+        /// The output reuses the first input's header and so its column statistics. Only
+        /// `INTERSECT ALL` is bounded by the smallest input; the `DISTINCT` variants keep every
+        /// matching duplicate of the first input at this step (a separate `Distinct` above
+        /// deduplicates), and `EXCEPT` keeps at most the first input.
+        ExpressionStatistics result = input_statistics(0);
+        const auto op = intersect_or_except_step->getOperator();
+        if (op == IntersectOrExceptStep::Operator::INTERSECT_ALL
+            || op == IntersectOrExceptStep::Operator::INTERSECT_DISTINCT)
+        {
+            /// Every output row also matches a row of each other input, so a column's NDV is
+            /// bounded by every input's NDV at the same position. Without this the `Distinct`
+            /// above would estimate from the first input's NDVs alone.
+            const auto & input_headers = intersect_or_except_step->getInputHeaders();
+            for (size_t input_index = 1; input_index < expression->inputs.size(); ++input_index)
+            {
+                const auto & other = input_statistics(input_index);
+                if (op == IntersectOrExceptStep::Operator::INTERSECT_ALL)
+                {
+                    result.estimated_row_count = std::min(result.estimated_row_count, other.estimated_row_count);
+                    result.max_row_count = std::min(result.max_row_count, other.max_row_count);
+                }
+                /// The distinct output rows cannot exceed any input, with or without NDVs.
+                result.estimated_distinct_bound = std::min(
+                    {result.estimated_distinct_bound, other.estimated_row_count, other.estimated_distinct_bound});
+                for (size_t position = 0; position < input_headers.at(0)->columns(); ++position)
+                {
+                    auto output_column = result.column_statistics.find(input_headers.at(0)->getByPosition(position).name);
+                    if (output_column == result.column_statistics.end())
+                        continue;
+                    auto other_column = other.column_statistics.find(input_headers.at(input_index)->getByPosition(position).name);
+                    if (other_column == other.column_statistics.end())
+                        continue;
+                    output_column->second.num_distinct_values
+                        = std::min(output_column->second.num_distinct_values, other_column->second.num_distinct_values);
+                }
+            }
+            /// Without the clamp a row-count reduction could leave a column NDV above the row count.
+            for (auto & [column_name, column_stats] : result.column_statistics)
+                column_stats.num_distinct_values = std::min(column_stats.num_distinct_values,
+                    QueryPlanOptimizations::toUInt64Saturating(std::max(result.estimated_row_count, 1.0)));
+        }
+        result.min_row_count = 0;
+        group->statistics = std::move(result);
+    }
+    else if (const auto * rollup_step = typeid_cast<const RollupStep *>(plan_step))
+    {
+        group->statistics = deriveRollupStatistics(*rollup_step, input_statistics(0));
+    }
+    else if (const auto * cube_step = typeid_cast<const CubeStep *>(plan_step))
+    {
+        group->statistics = deriveCubeStatistics(*cube_step, input_statistics(0));
+    }
+    else if (const auto * union_step = typeid_cast<const UnionStep *>(plan_step))
+    {
+        VectorWithMemoryTracking<const ExpressionStatistics *> inputs_statistics;
+        for (size_t input_index = 0; input_index < expression->inputs.size(); ++input_index)
+            inputs_statistics.push_back(&input_statistics(input_index));
+        group->statistics = deriveUnionStatistics(*union_step, inputs_statistics);
+    }
     else if (!expression->inputs.empty())
     {
-        /// By default take statistics from the first input
-        group->statistics = input_statistics(0);
+        group->statistics = deriveStatisticsOfPassedColumns(*plan_step, input_statistics(0));
     }
     else
     {
@@ -197,13 +322,16 @@ ExpressionStatistics StatisticsDerivation::deriveJoinStatistics(
     /// Columns already used in a predicate on each join side. A predicate that
     /// reuses a column is redundant (implied by transitivity from a child join)
     /// and should not contribute to selectivity.
-    std::unordered_set<String> left_bound_columns;
-    std::unordered_set<String> right_bound_columns;
+    UnorderedSetWithMemoryTracking<String> left_bound_columns;
+    UnorderedSetWithMemoryTracking<String> right_bound_columns;
 
     /// Equality key pairs, for the output column equivalences.
-    std::vector<std::pair<String, String>> equi_pairs;
+    VectorWithMemoryTracking<std::pair<String, String>> equi_pairs;
+    const auto & join_operator = join_step.getJoinOperator();
+    const UInt64 left_row_count = QueryPlanOptimizations::toUInt64Saturating(left_statistics.estimated_row_count);
+    const UInt64 right_row_count = QueryPlanOptimizations::toUInt64Saturating(right_statistics.estimated_row_count);
 
-    for (const auto & predicate_expression : join_step.getJoinOperator().expression)
+    for (const auto & predicate_expression : join_operator.expression)
     {
         const auto & predicate = predicate_expression.asBinaryPredicate();
         auto left_column_actions = get<1>(predicate);
@@ -231,17 +359,10 @@ ExpressionStatistics StatisticsDerivation::deriveJoinStatistics(
 
         UInt64 left_number_of_distinct_values = 1;
         UInt64 right_number_of_distinct_values = 1;
-        UInt64 min_number_of_distinct_values = UInt64(std::min(left_statistics.estimated_row_count, right_statistics.estimated_row_count));
         if (left_column_statistics != left_statistics.column_statistics.end())
-        {
             left_number_of_distinct_values = left_column_statistics->second.num_distinct_values;
-            min_number_of_distinct_values = std::min(min_number_of_distinct_values, left_number_of_distinct_values);
-        }
         if (right_column_statistics != right_statistics.column_statistics.end())
-        {
             right_number_of_distinct_values = right_column_statistics->second.num_distinct_values;
-            min_number_of_distinct_values = std::min(min_number_of_distinct_values, right_number_of_distinct_values);
-        }
 
         /// Estimate `JOIN` equality predicate selectivity as 1 / max(NDV(A), NDV(B)) based on assumption that distinct values have equal probabilities.
         /// An empty relation or a supplied hint can carry NDV = 0; clamp to 1, otherwise the division
@@ -249,9 +370,23 @@ ExpressionStatistics StatisticsDerivation::deriveJoinStatistics(
         UInt64 max_number_of_distinct_values = std::max<UInt64>({left_number_of_distinct_values, right_number_of_distinct_values, 1});
         Float64 predicate_selectivity = 1.0 / Float64(max_number_of_distinct_values);
 
-        /// NDV for join predicate columns can decrease if the other column has smaller NDV
-        statistics.column_statistics[left_column].num_distinct_values = min_number_of_distinct_values;
-        statistics.column_statistics[right_column].num_distinct_values = min_number_of_distinct_values;
+        /// An input's key NDV is bounded by its own row count. The shared update then narrows only
+        /// sides whose rows can be filtered by this join.
+        statistics.column_statistics[left_column].num_distinct_values = std::min(
+            left_column_statistics != left_statistics.column_statistics.end()
+                ? left_column_statistics->second.num_distinct_values
+                : left_row_count,
+            left_row_count);
+        statistics.column_statistics[right_column].num_distinct_values = std::min(
+            right_column_statistics != right_statistics.column_statistics.end()
+                ? right_column_statistics->second.num_distinct_values
+                : right_row_count,
+            right_row_count);
+        QueryPlanOptimizations::updateJoinKeyDistinctCounts(
+            statistics.column_statistics.at(left_column),
+            statistics.column_statistics.at(right_column),
+            join_operator.kind,
+            join_operator.strictness);
 
         /// Predicate reuses a column already seen on one side - redundant for selectivity.
         if (left_already_bound || right_already_bound)
@@ -285,7 +420,6 @@ ExpressionStatistics StatisticsDerivation::deriveJoinStatistics(
     /// Constrain the inner-product estimate to the join semantics (outer joins keep the preserved side,
     /// semi/anti/any bound it). Applied after the join-order hint so a hint cannot exceed a semantic
     /// upper bound (e.g. a semi join above its preserved-side row count).
-    const auto & join_operator = join_step.getJoinOperator();
     statistics.estimated_row_count = clampJoinRowCount(join_operator.kind, join_operator.strictness,
         statistics.estimated_row_count, left_statistics.estimated_row_count, right_statistics.estimated_row_count);
     statistics.max_row_count = clampJoinMaxRowCount(join_operator.kind, join_operator.strictness,
@@ -308,7 +442,7 @@ ExpressionStatistics StatisticsDerivation::deriveJoinStatistics(
 
     for (auto & column_statistics : statistics.column_statistics)
         if (Float64(column_statistics.second.num_distinct_values) > statistics.estimated_row_count)
-            column_statistics.second.num_distinct_values = UInt64(statistics.estimated_row_count);
+            column_statistics.second.num_distinct_values = QueryPlanOptimizations::toUInt64Saturating(statistics.estimated_row_count);
 
     if (statistics.estimated_row_count < 0.01)
     {
@@ -362,7 +496,7 @@ ExpressionStatistics StatisticsDerivation::deriveReadStatistics(const ReadFromMe
             /// The profile carries no byte sizes; leaving the default 1 byte per row would make wide
             /// tables look nearly free to move over the network.
             fillReadColumnWidths(statistics, read_step, table_name);
-            statistics.estimated_bytes_per_row = estimateReadBytesPerRow(read_step, statistics);
+            statistics.estimated_bytes_per_row = estimateRowWidth(*read_step.getOutputHeader(), statistics.column_statistics);
             fillPhysicalReadBytes(statistics, physical_selected_rows);
 
             LOG_TEST(log, "Estimate statistics for table {}: {}", table_name, statistics.dump());
@@ -382,7 +516,7 @@ ExpressionStatistics StatisticsDerivation::deriveReadStatistics(const ReadFromMe
         statistics.estimated_row_count = std::min<Float64>(statistics.estimated_row_count, Float64(*cardinality_hint));
 
     fillReadColumnWidths(statistics, read_step, table_name);
-    statistics.estimated_bytes_per_row = estimateReadBytesPerRow(read_step, statistics);
+    statistics.estimated_bytes_per_row = estimateRowWidth(*read_step.getOutputHeader(), statistics.column_statistics);
     fillPhysicalReadBytes(statistics, physical_selected_rows);
 
     return statistics;
@@ -407,17 +541,12 @@ void StatisticsDerivation::fillReadColumnWidths(ExpressionStatistics & statistic
     }
 }
 
-namespace QueryPlanOptimizations
-{
-void remapColumnStats(std::unordered_map<String, ColumnStats> & mapped, const ActionsDAG & actions);
-}
-
 /// Output names that carry an input column through unchanged: `INPUT`/`ALIAS` chains only.
 /// Value equality between renamed columns survives; a computed expression changes the values,
 /// so it must not keep an equivalence.
-static std::unordered_map<String, Names> identityOutputNames(const ActionsDAG & actions)
+static UnorderedMapWithMemoryTracking<String, Names> identityOutputNames(const ActionsDAG & actions)
 {
-    std::unordered_map<String, Names> input_to_outputs;
+    UnorderedMapWithMemoryTracking<String, Names> input_to_outputs;
     for (const auto * output : actions.getOutputs())
     {
         const auto * node = output;
@@ -434,7 +563,7 @@ static EquivalenceClasses<String> remapEquivalences(
 {
     auto input_to_outputs = identityOutputNames(actions);
     EquivalenceClasses<String> result;
-    std::unordered_set<const void *> visited_classes;
+    UnorderedSetWithMemoryTracking<const void *> visited_classes;
     for (const auto & [member, class_ptr] : equivalences.getMemberToClassMap())
     {
         if (!class_ptr || !visited_classes.insert(class_ptr.get()).second)
@@ -556,8 +685,12 @@ Float64 estimatePredicateSelectivity(const ActionsDAG::Node * node, const Expres
 ExpressionStatistics StatisticsDerivation::deriveFilterStatistics(const FilterStep & filter_step, const ExpressionStatistics & input_statistics)
 {
     ExpressionStatistics result_statistics = input_statistics;
-    QueryPlanOptimizations::remapColumnStats(result_statistics.column_statistics, filter_step.getExpression());
+    remapColumnStatsOfStep(
+        result_statistics.column_statistics, filter_step.getExpression(), *filter_step.getOutputHeader());
     result_statistics.equivalences = remapEquivalences(input_statistics.equivalences, filter_step.getExpression());
+    /// The filter can drop and add columns, as an expression can.
+    result_statistics.estimated_bytes_per_row = estimateOutputRowWidth(
+        *filter_step.getOutputHeader(), result_statistics.column_statistics, input_statistics.estimated_bytes_per_row);
 
     const ActionsDAG::Node * filter_node = nullptr;
     for (const auto & dag_node : filter_step.getExpression().getNodes())
@@ -577,7 +710,7 @@ ExpressionStatistics StatisticsDerivation::deriveFilterStatistics(const FilterSt
         /// A column cannot have more distinct values than there are rows.
         for (auto & [column_name, column_stats] : result_statistics.column_statistics)
             if (Float64(column_stats.num_distinct_values) > result_statistics.estimated_row_count)
-                column_stats.num_distinct_values = UInt64(result_statistics.estimated_row_count);
+                column_stats.num_distinct_values = QueryPlanOptimizations::toUInt64Saturating(result_statistics.estimated_row_count);
         LOG_TEST(getLogger("StatisticsDerivation"), "Filter '{}' selectivity: {}", filter_step.getFilterColumnName(), selectivity);
     }
 
@@ -587,44 +720,126 @@ ExpressionStatistics StatisticsDerivation::deriveFilterStatistics(const FilterSt
 ExpressionStatistics StatisticsDerivation::deriveExpressionStatistics(const ExpressionStep & expression_step, const ExpressionStatistics & input_statistics)
 {
     ExpressionStatistics result_statistics = input_statistics;
-    QueryPlanOptimizations::remapColumnStats(result_statistics.column_statistics, expression_step.getExpression());
+    remapColumnStatsOfStep(
+        result_statistics.column_statistics, expression_step.getExpression(), *expression_step.getOutputHeader());
     result_statistics.equivalences = remapEquivalences(input_statistics.equivalences, expression_step.getExpression());
-    /// Keep the input row width: most projections pass columns through, and the input width may carry
-    /// storage-derived or hinted byte sizes that a header-based type-default estimate would discard.
-    /// TODO: recompute only for added/dropped columns (needs per-column widths); an arrayJoin also
-    /// grows the row count (preserves_number_of_rows is false), which we do not estimate yet.
+    /// The expression can drop and add columns, so the row width is that of its output columns. A column that
+    /// passes through keeps the value size that the column statistics hold; a computed column gets the size of
+    /// its type. If a type does not give the size, the row keeps at least the width of the input row.
+    /// TODO: an arrayJoin also grows the row count (preserves_number_of_rows is false), which we do not estimate yet.
+    result_statistics.estimated_bytes_per_row = estimateOutputRowWidth(
+        *expression_step.getOutputHeader(), result_statistics.column_statistics, input_statistics.estimated_bytes_per_row);
     return result_statistics;
+}
+
+/// Fraction of the input rows assumed distinct for a key column without statistics.
+static constexpr Float64 DEFAULT_DISTINCT_VALUES_RATIO = 0.1;
+
+/// NDV of a group key in the input; without stats, fall back to `DEFAULT_DISTINCT_VALUES_RATIO`.
+/// A read records NDV 0 for a column without statistics; taken as known, it would estimate a single
+/// group for any input and make a merge of all groups on one node look free.
+static Float64 keyDistinctValues(const String & column, const ExpressionStatistics & input_statistics)
+{
+    auto column_stats = input_statistics.column_statistics.find(column);
+    if (column_stats != input_statistics.column_statistics.end() && column_stats->second.num_distinct_values > 0)
+        return std::min(Float64(column_stats->second.num_distinct_values), input_statistics.max_row_count);
+    return DEFAULT_DISTINCT_VALUES_RATIO * input_statistics.estimated_row_count;
+}
+
+/// The estimated count of distinct value combinations of columns whose largest single-column NDV is
+/// `largest_ndv`; 0 for no columns, which is one combination.
+static Float64 estimateGroupCountFromLargestNDV(Float64 largest_ndv, const ExpressionStatistics & input_statistics)
+{
+    return std::min(std::max(largest_ndv, 1.0), input_statistics.estimated_row_count);
+}
+
+/// Estimated and maximum count of distinct value combinations of the given columns: the
+/// estimate takes the largest single-column NDV, the maximum takes the product. This is the
+/// output row count of an aggregation on the columns and of a `DISTINCT` over them.
+static std::pair<Float64, Float64> estimateGroupCount(const Names & columns, const ExpressionStatistics & input_statistics)
+{
+    Float64 largest_ndv = 0;
+    Float64 ndv_product = 1;
+    for (const auto & column : columns)
+    {
+        Float64 ndv = keyDistinctValues(column, input_statistics);
+        largest_ndv = std::max(largest_ndv, ndv);
+        ndv_product *= ndv;
+    }
+    return {estimateGroupCountFromLargestNDV(largest_ndv, input_statistics),
+            std::min(ndv_product, input_statistics.max_row_count)};
+}
+
+/// The estimated and the maximum row count of a step that emits one set of groups for each of several sets of
+/// keys: `GROUPING SETS`, and `ROLLUP` and `CUBE` as its special forms.
+struct GroupSetsRowCounts
+{
+    Float64 estimated = 0;
+    Float64 maximum = 0;
+
+    /// Adds `set_count` sets of groups by keys whose largest NDV is `largest_ndv`. A set of groups has at most
+    /// the rows of the input.
+    void addSetsWithKeys(Float64 set_count, Float64 largest_ndv, const ExpressionStatistics & input_statistics)
+    {
+        estimated += set_count * estimateGroupCountFromLargestNDV(largest_ndv, input_statistics);
+        maximum += set_count * input_statistics.max_row_count;
+    }
+
+    /// Adds the set of groups without keys, which is one row.
+    void addSetWithoutKeys(const ExpressionStatistics & input_statistics)
+    {
+        estimated += estimateGroupCountFromLargestNDV(0, input_statistics);
+        maximum += 1;
+    }
+};
+
+/// A key of a step that emits several sets of groups holds a default value or NULL in the rows of a set without
+/// the key. That is one more value of the key, which need not occur in the input.
+static void addValueOfSetsWithoutKey(ColumnStats & key_statistics)
+{
+    if (key_statistics.num_distinct_values > 0 && key_statistics.num_distinct_values < std::numeric_limits<UInt64>::max())
+        ++key_statistics.num_distinct_values;
+    key_statistics.addTransformation(Unmodeled);
+    QueryPlanOptimizations::keepOnlyEnclosingValueRange(key_statistics);
 }
 
 ExpressionStatistics StatisticsDerivation::deriveAggregatingStatistics(const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics)
 {
     const auto & aggregator_params = aggregating_step.getAggregatorParameters();
-    Float64 max_key_number_of_distinct_values = 1;
-    Float64 max_total_number_of_distinct_values = 1;
     ExpressionStatistics aggregation_statistics;
     for (const auto & key : aggregator_params.keys)
-    {
-        /// Without stats for the key, assume its NDV is 10% of the input rows.
-        Float64 key_number_of_distinct_values = 0.1 * input_statistics.estimated_row_count;
+        aggregation_statistics.column_statistics[key].num_distinct_values
+            = QueryPlanOptimizations::toUInt64Saturating(keyDistinctValues(key, input_statistics));
 
-        auto key_stats = input_statistics.column_statistics.find(key);
-        if (key_stats != input_statistics.column_statistics.end())
-        {
-            key_number_of_distinct_values = Float64(key_stats->second.num_distinct_values);
-            key_number_of_distinct_values = std::min(key_number_of_distinct_values, input_statistics.max_row_count);
-        }
-
-        aggregation_statistics.column_statistics[key].num_distinct_values = UInt64(key_number_of_distinct_values);
-
-        max_key_number_of_distinct_values = std::max(max_key_number_of_distinct_values, key_number_of_distinct_values);
-        max_total_number_of_distinct_values *= key_number_of_distinct_values;
-    }
-
+    UnorderedSetWithMemoryTracking<String> keys_missing_in_a_set;
     aggregation_statistics.min_row_count = 0;
-    /// Estimate cardinality of aggregation as max NDV across individual aggregation keys
-    aggregation_statistics.estimated_row_count = std::min(max_key_number_of_distinct_values, input_statistics.estimated_row_count);
-    /// Maximum number of rows is the product of all aggregation key NDVs
-    aggregation_statistics.max_row_count = std::min(max_total_number_of_distinct_values, input_statistics.max_row_count);
+    if (aggregating_step.isGroupingSets())
+    {
+        GroupSetsRowCounts row_counts;
+        for (const auto & grouping_set : aggregating_step.getGroupingSetsParamsList())
+        {
+            if (grouping_set.used_keys.empty())
+            {
+                row_counts.addSetWithoutKeys(input_statistics);
+            }
+            else
+            {
+                Float64 largest_ndv = 0;
+                for (const auto & key : grouping_set.used_keys)
+                    largest_ndv = std::max(largest_ndv, keyDistinctValues(key, input_statistics));
+                row_counts.addSetsWithKeys(1, largest_ndv, input_statistics);
+            }
+            for (const auto & key : grouping_set.missing_keys)
+                keys_missing_in_a_set.insert(key);
+        }
+        aggregation_statistics.estimated_row_count = row_counts.estimated;
+        aggregation_statistics.max_row_count = row_counts.maximum;
+    }
+    else
+    {
+        std::tie(aggregation_statistics.estimated_row_count, aggregation_statistics.max_row_count)
+            = estimateGroupCount(aggregator_params.keys, input_statistics);
+    }
     /// Group-by keys pass through with their input value sizes.
     for (auto & [column_name, column_stats] : aggregation_statistics.column_statistics)
     {
@@ -632,26 +847,149 @@ ExpressionStatistics StatisticsDerivation::deriveAggregatingStatistics(const Agg
         if (input_column_statistics != input_statistics.column_statistics.end())
             column_stats.avg_bytes = input_column_statistics->second.avg_bytes;
     }
+    for (const auto & key : keys_missing_in_a_set)
+        addValueOfSetsWithoutKey(aggregation_statistics.column_statistics[key]);
     /// Aggregation changes the schema (group-by keys + aggregate states), recompute from output
     /// header with the keys' known value sizes.
     aggregation_statistics.estimated_bytes_per_row = estimateRowWidth(*aggregating_step.getOutputHeader(), aggregation_statistics.column_statistics);
 
     /// Group keys pass through with their values, so their equivalences survive; the column
-    /// statistics at this point hold exactly the group keys.
-    std::unordered_set<const void *> visited_classes;
-    for (const auto & [member, class_ptr] : input_statistics.equivalences.getMemberToClassMap())
+    /// statistics at this point hold exactly the group keys. In the rows of a grouping set without a key the
+    /// key holds a default value or NULL, so two keys are then not equal on every row.
+    if (!aggregating_step.isGroupingSets())
     {
-        if (!class_ptr || !visited_classes.insert(class_ptr.get()).second)
-            continue;
-        Names kept;
-        for (const auto & class_member : *class_ptr)
-            if (aggregation_statistics.column_statistics.contains(class_member))
-                kept.push_back(class_member);
-        for (size_t i = 1; i < kept.size(); ++i)
-            aggregation_statistics.equivalences.add(kept[0], kept[i]);
+        aggregation_statistics.equivalences = keepEquivalencesBetween(input_statistics.equivalences,
+            [&](const String & column_name) { return aggregation_statistics.column_statistics.contains(column_name); });
     }
 
     return aggregation_statistics;
+}
+
+/// The statistics of the rows that `ROLLUP` or `CUBE` makes from the groups of an aggregation by `keys`.
+static ExpressionStatistics makeGroupSetsStatistics(
+    const Names & keys, const Block & output_header, const GroupSetsRowCounts & row_counts, const ExpressionStatistics & input_statistics)
+{
+    ExpressionStatistics statistics;
+    statistics.min_row_count = 0;
+    statistics.estimated_row_count = row_counts.estimated;
+    statistics.max_row_count = row_counts.maximum;
+    /// A key keeps its size, and its values with one more for the sets without it. The aggregate columns hold
+    /// final values, so they get the size of their type.
+    for (const auto & key : keys)
+    {
+        auto input_key_statistics = input_statistics.column_statistics.find(key);
+        if (input_key_statistics == input_statistics.column_statistics.end())
+            continue;
+        auto & key_statistics = statistics.column_statistics[key];
+        key_statistics = input_key_statistics->second;
+        addValueOfSetsWithoutKey(key_statistics);
+    }
+    statistics.estimated_bytes_per_row
+        = estimateOutputRowWidth(output_header, statistics.column_statistics, input_statistics.estimated_bytes_per_row);
+    return statistics;
+}
+
+ExpressionStatistics StatisticsDerivation::deriveRollupStatistics(const RollupStep & rollup_step, const ExpressionStatistics & input_statistics)
+{
+    /// One set of groups for each prefix of the keys, the prefix without keys included.
+    const auto & keys = rollup_step.getParams().keys;
+    GroupSetsRowCounts row_counts;
+    row_counts.addSetWithoutKeys(input_statistics);
+    Float64 largest_ndv = 0;
+    for (const auto & key : keys)
+    {
+        largest_ndv = std::max(largest_ndv, keyDistinctValues(key, input_statistics));
+        row_counts.addSetsWithKeys(1, largest_ndv, input_statistics);
+    }
+    return makeGroupSetsStatistics(keys, *rollup_step.getOutputHeader(), row_counts, input_statistics);
+}
+
+ExpressionStatistics StatisticsDerivation::deriveCubeStatistics(const CubeStep & cube_step, const ExpressionStatistics & input_statistics)
+{
+    /// One set of groups for each subset of the keys. `CUBE` can have tens of keys, so this does not list the
+    /// subsets: the key with the i-th smallest NDV is the key with the largest NDV in 2^i subsets.
+    const auto & keys = cube_step.getParams().keys;
+    VectorWithMemoryTracking<Float64> distinct_values;
+    distinct_values.reserve(keys.size());
+    for (const auto & key : keys)
+        distinct_values.push_back(keyDistinctValues(key, input_statistics));
+    std::sort(distinct_values.begin(), distinct_values.end());
+
+    GroupSetsRowCounts row_counts;
+    row_counts.addSetWithoutKeys(input_statistics);
+    Float64 subsets_with_this_largest_key = 1;
+    for (Float64 largest_ndv : distinct_values)
+    {
+        row_counts.addSetsWithKeys(subsets_with_this_largest_key, largest_ndv, input_statistics);
+        subsets_with_this_largest_key *= 2;
+    }
+    return makeGroupSetsStatistics(keys, *cube_step.getOutputHeader(), row_counts, input_statistics);
+}
+
+ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
+    const UnionStep & union_step, const VectorWithMemoryTracking<const ExpressionStatistics *> & inputs_statistics)
+{
+    ExpressionStatistics statistics;
+    statistics.max_row_count = 0;
+    statistics.estimated_distinct_bound = 0;
+    for (const auto * input_statistics : inputs_statistics)
+    {
+        statistics.estimated_row_count += input_statistics->estimated_row_count;
+        statistics.min_row_count += input_statistics->min_row_count;
+        statistics.max_row_count += input_statistics->max_row_count;
+        statistics.estimated_distinct_bound
+            += std::min(input_statistics->estimated_distinct_bound, input_statistics->estimated_row_count);
+    }
+
+    /// The inputs have the same columns; a column of the output gets its statistics from the columns at its
+    /// position. The equalities between columns are not kept: an input can lack an equality of another input.
+    const auto & input_headers = union_step.getInputHeaders();
+    const Block & output_header = *union_step.getOutputHeader();
+    for (size_t position = 0; position < output_header.columns(); ++position)
+    {
+        /// The inputs can have the same values or different ones, so the sum is the upper limit of the distinct
+        /// count. An input without a distinct count for the column adds its rows, which is the upper limit of
+        /// its distinct values. If no input has a distinct count, the output has none.
+        Float64 distinct_values = 0;
+        bool has_distinct_count = false;
+        Float64 bytes = 0;
+        for (size_t input_index = 0; input_index < inputs_statistics.size(); ++input_index)
+        {
+            const auto & input_statistics = *inputs_statistics[input_index];
+            /// An input without rows adds no values.
+            if (input_statistics.estimated_row_count <= 0)
+                continue;
+            const auto & input_column = input_headers.at(input_index)->getByPosition(position);
+            auto input_column_statistics = input_statistics.column_statistics.find(input_column.name);
+            const bool has_statistics = input_column_statistics != input_statistics.column_statistics.end();
+
+            if (has_statistics && input_column_statistics->second.num_distinct_values > 0)
+            {
+                has_distinct_count = true;
+                distinct_values += Float64(input_column_statistics->second.num_distinct_values);
+            }
+            else
+            {
+                distinct_values += input_statistics.estimated_row_count;
+            }
+
+            const Float64 value_bytes = has_statistics && input_column_statistics->second.avg_bytes > 0
+                ? input_column_statistics->second.avg_bytes
+                : estimateColumnWidthFromType(*input_column.type);
+            bytes += input_statistics.estimated_row_count * value_bytes;
+        }
+
+        if (statistics.estimated_row_count <= 0)
+            continue;
+        auto & column_statistics = statistics.column_statistics[output_header.getByPosition(position).name];
+        column_statistics.avg_bytes = bytes / statistics.estimated_row_count;
+        if (has_distinct_count)
+            column_statistics.num_distinct_values
+                = QueryPlanOptimizations::toUInt64Saturating(std::min(distinct_values, statistics.estimated_row_count));
+    }
+
+    statistics.estimated_bytes_per_row = estimateRowWidth(output_header, statistics.column_statistics);
+    return statistics;
 }
 
 static void trimStatisticsByLimit(ExpressionStatistics & statistics, UInt64 limit)
@@ -660,7 +998,7 @@ static void trimStatisticsByLimit(ExpressionStatistics & statistics, UInt64 limi
     statistics.max_row_count = std::min(statistics.max_row_count, Float64(limit));
     for (auto & column_statistics : statistics.column_statistics)
         if (Float64(column_statistics.second.num_distinct_values) > statistics.estimated_row_count)
-            column_statistics.second.num_distinct_values = UInt64(statistics.estimated_row_count);
+            column_statistics.second.num_distinct_values = QueryPlanOptimizations::toUInt64Saturating(statistics.estimated_row_count);
 }
 
 ExpressionStatistics StatisticsDerivation::deriveSortingStatistics(const SortingStep & sorting_step, const ExpressionStatistics & input_statistics)
@@ -685,14 +1023,29 @@ ExpressionStatistics StatisticsDerivation::deriveLimitStatistics(const LimitStep
     return result_statistics;
 }
 
-Float64 StatisticsDerivation::estimateReadBytesPerRow(const ReadFromMergeTree & read_step, const ExpressionStatistics & statistics)
+bool StatisticsDerivation::isOverPreliminaryDistinct(const DistinctStep & distinct_step, const Group & input_group)
 {
-    /// Priority: table-level hint > per-column widths (hinted or storage-derived) > type-based estimate
-    auto avg_row_bytes_hint = statistics_lookup.getAvgRowBytes(read_step.getStorageID().getTableName());
-    if (avg_row_bytes_hint)
-        return *avg_row_bytes_hint;
+    if (distinct_step.isPreliminary() || input_group.logical_expressions.empty())
+        return false;
+    const auto * input_step = typeid_cast<const DistinctStep *>(input_group.logical_expressions.front()->getQueryPlanStep());
+    return input_step && input_step->isPreliminary() && input_step->getColumnNames() == distinct_step.getColumnNames();
+}
 
-    return estimateRowWidth(*read_step.getOutputHeader(), statistics.column_statistics);
+ExpressionStatistics StatisticsDerivation::deriveDistinctStatistics(const DistinctStep & distinct_step, const ExpressionStatistics & input_statistics)
+{
+    /// One output row per distinct value combination.
+    ExpressionStatistics result = input_statistics;
+    std::tie(result.estimated_row_count, result.max_row_count)
+        = estimateGroupCount(distinct_step.getColumnNames(), input_statistics);
+    result.estimated_row_count = std::min(result.estimated_row_count, input_statistics.estimated_distinct_bound);
+    result.min_row_count = input_statistics.min_row_count > 0 ? 1 : 0;
+    /// Every output row is distinct.
+    result.estimated_distinct_bound = result.estimated_row_count;
+    /// Without the clamp the row-count reduction could leave a column NDV above the row count.
+    for (auto & [column_name, column_stats] : result.column_statistics)
+        column_stats.num_distinct_values = std::min(column_stats.num_distinct_values,
+            QueryPlanOptimizations::toUInt64Saturating(std::max(result.estimated_row_count, 1.0)));
+    return result;
 }
 
 }

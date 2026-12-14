@@ -1,12 +1,12 @@
 <clickhouse>
     <kafka>
         <auto_offset_reset>earliest</auto_offset_reset>
-        <!-- Debugging of possible issues, like:
+        <!-- With librdkafka, the `debug` property was for debugging of possible issues, like:
              - https://github.com/edenhill/librdkafka/issues/2077
              - https://github.com/edenhill/librdkafka/issues/1778
              - #5615
 
-             XXX: for now this messages will appears in stderr.
+             The Kafka engine accepts the property and does not use it.
         -->
 				<security_protocol>SASL_PLAINTEXT</security_protocol>
 				<sasl_mechanism>GSSAPI</sasl_mechanism>
@@ -19,7 +19,7 @@
             <name>consumer_hang</name>
             <!-- default: 3000 -->
             <heartbeat_interval_ms>300</heartbeat_interval_ms>
-            <!-- default: 10000 -->
+            <!-- default: 45000 -->
             <session_timeout_ms>6000</session_timeout_ms>
         </kafka_topic>
     </kafka>

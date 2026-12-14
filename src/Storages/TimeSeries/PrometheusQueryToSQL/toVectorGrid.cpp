@@ -1,6 +1,5 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
 
-#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -21,6 +20,8 @@ namespace DB::PrometheusQueryToSQL
 
 SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & context)
 {
+    chassert(!(query_piece.metric_name_dropped && query_piece.single_metric_name));
+
     if (query_piece.type != ResultType::INSTANT_VECTOR)
     {
         /// toVectorGrid() can only be called for an instant vector.
@@ -33,22 +34,12 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
     {
         case StoreMethod::EMPTY:
         {
-            /// SELECT * FROM null('group UInt64, values Array(Nullable(scalar_data_type))')
-            SelectQueryBuilder builder;
-            builder.select_list.push_back(make_intrusive<ASTAsterisk>());
-
-            String structure = fmt::format("{} UInt64, {} Array(Nullable({}))",
-                ColumnNames::Group,
-                ColumnNames::Values,
-                context.scalar_data_type->getName());
-
-            builder.from_table_function = makeASTFunction("null", make_intrusive<ASTLiteral>(std::move(structure)));
-
-            query_piece.select_query = builder.getSelectQuery();
-            query_piece.store_method = StoreMethod::VECTOR_GRID;
-            query_piece.metric_name_dropped = true;
-
-            return std::move(query_piece);
+            /// An empty piece has no time grid of its own, and the range of its node can differ from the grid its consumer
+            /// works on: for the root of a step-invariant subtree it's the first step only. So the callers handle an empty
+            /// piece before converting.
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "toVectorGrid: Cannot convert expression {} to {} because it's empty and has no time grid",
+                            getPromQLText(query_piece, context), StoreMethod::VECTOR_GRID);
         }
 
         case StoreMethod::CONST_SCALAR:
@@ -61,11 +52,11 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
             /// SELECT CAST(0, 'UInt64') AS group, arrayResize([], <count_of_time_steps>, value) AS values FROM <subquery>
             SelectQueryBuilder builder;
 
-            builder.select_list.push_back(makeASTFunction("CAST", make_intrusive<ASTLiteral>(0u), make_intrusive<ASTLiteral>("UInt64")));
+            builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
             builder.select_list.back()->setAlias(ColumnNames::Group);
 
             ASTPtr value = (query_piece.store_method == StoreMethod::CONST_SCALAR)
-                ? timeSeriesScalarToAST(query_piece.scalar_value, context.scalar_data_type)
+                ? timeSeriesScalarToAST(query_piece.scalar_value)
                 : make_intrusive<ASTIdentifier>(ColumnNames::Value);
 
             builder.select_list.push_back(makeASTFunction(
@@ -85,7 +76,9 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
             query_piece.select_query = builder.getSelectQuery();
             query_piece.store_method = StoreMethod::VECTOR_GRID;
             query_piece.scalar_value = {};
+            chassert(!query_piece.single_metric_name);
             query_piece.metric_name_dropped = true;
+            query_piece.single_metric_name = false;
 
             return std::move(query_piece);
         }
@@ -96,7 +89,7 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
             /// FROM <scalar_grid>
             SelectQueryBuilder builder;
 
-            builder.select_list.push_back(makeASTFunction("CAST", make_intrusive<ASTLiteral>(0u), make_intrusive<ASTLiteral>("UInt64")));
+            builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
             builder.select_list.back()->setAlias(ColumnNames::Group);
 
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
@@ -106,7 +99,9 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
 
             query_piece.select_query = builder.getSelectQuery();
             query_piece.store_method = StoreMethod::VECTOR_GRID;
+            chassert(!query_piece.single_metric_name);
             query_piece.metric_name_dropped = true;
+            query_piece.single_metric_name = false;
 
             return std::move(query_piece);
         }
@@ -117,7 +112,8 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
         }
 
         case StoreMethod::CONST_STRING:
-        case StoreMethod::RAW_DATA:
+        case StoreMethod::SAMPLES:
+        case StoreMethod::TIMESTAMP_AND_VALUE:
         {
             /// toVectorGrid() can only be called with store method CONST_SCALAR or SCALAR_GRID or VECTOR_GRID.
             throw Exception(ErrorCodes::LOGICAL_ERROR,

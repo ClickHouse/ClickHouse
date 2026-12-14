@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <cmath>
 #include <cfloat>
+#include <Common/NaNUtils.h>
 
 namespace DB
 {
@@ -43,7 +44,7 @@ public:
         }
     }
 
-    String getName() const override { return Data::name; }
+    [[nodiscard]] String getName() const override { return Data::name; }
 
     static DataTypePtr createResultType(bool need_confidence_interval_)
     {
@@ -51,10 +52,10 @@ public:
         {
             DataTypes types
             {
-                std::make_shared<DataTypeNumber<Float64>>(),
-                std::make_shared<DataTypeNumber<Float64>>(),
-                std::make_shared<DataTypeNumber<Float64>>(),
-                std::make_shared<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
             };
 
             Strings names
@@ -65,12 +66,12 @@ public:
                 "confidence_interval_high",
             };
 
-            return std::make_shared<DataTypeTuple>(std::move(types), std::move(names));
+            return make_intrusive<DataTypeTuple>(std::move(types), std::move(names));
         }
 
         DataTypes types{
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
         };
 
         Strings names{
@@ -78,10 +79,10 @@ public:
             "p_value",
         };
 
-        return std::make_shared<DataTypeTuple>(std::move(types), std::move(names));
+        return make_intrusive<DataTypeTuple>(std::move(types), std::move(names));
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -135,7 +136,9 @@ public:
         }
 
         auto [t_statistic, p_value] = data.getResult();
-        p_value = std::min(1.0, std::max(0.0, p_value));
+        /// A NaN p-value is kept, as `std::max` would turn it into zero.
+        if (!isNaN(p_value))
+            p_value = std::min(1.0, std::max(0.0, p_value));
 
         auto & column_stat = assert_cast<ColumnVector<Float64> &>(column_tuple.getColumn(0));
         auto & column_value = assert_cast<ColumnVector<Float64> &>(column_tuple.getColumn(1));

@@ -160,11 +160,15 @@ Lack of proactive alerting integration with enterprise incident management syste
 ```yaml
 scrape_configs:
   - job_name: "clickhouse"
-    static_configs:
-      - targets: ["https://api.clickhouse.cloud/v1/organizations/<org_id>/prometheus"]
+    http_sd_configs:
+      - url: https://api.clickhouse.cloud/v1/organizations/<org_id>/prometheus/discovery
+        basic_auth:
+          username: <KEY_ID>
+          password: <KEY_SECRET>
     basic_auth:
       username: <KEY_ID>
       password: <KEY_SECRET>
+    honor_labels: true
 ```
 
 For comprehensive setup including detailed Prometheus/Grafana configuration and advanced alerting, see the [ClickHouse Cloud Observability Guide](/guides/use-cases/observability/cloud-monitoring#prometheus).
@@ -187,7 +191,10 @@ Test backup restoration at least quarterly for critical production services. Org
 
 Document your recovery time objectives (RTO) and recovery point objectives (RPO) to validate that your current backup configuration meets business requirements. Establish regular testing schedules for backup restoration and maintain updated recovery documentation.
 
-**Cross-region backup storage**: Organizations with geographic disaster recovery requirements can configure ClickHouse Cloud to export backups to customer-owned storage buckets in alternate regions. This provides protection against regional outages but requires manual restoration procedures. Contact ClickHouse support to implement cross-region backup exports. Future platform releases will provide automated multi-region replication capabilities.
+**Cross-region backup storage**: Organizations with geographic disaster recovery requirements can configure ClickHouse Cloud to export backups to customer-owned storage buckets in alternate regions. This provides protection against regional outages but requires manual restoration procedures. Contact ClickHouse support to implement cross-region backup exports. For eligible AWS services that need lower RTO and RPO, [cross-region replication](/products/cloud/features/infrastructure/cross-region-replication) is in private preview and synchronously replicates service data to a second region with manual failover.
+
+### Designate security contacts {#designate-security-contacts}
+Under your organization settings, designate up to three users or email aliases as your organization's security contacts. ClickHouse will contact these users and aliases about security matters affecting your organization. New contacts become active 24 hours after they are added.
 
 ### Production support integration {#production-support}
 

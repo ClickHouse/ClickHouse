@@ -4,6 +4,17 @@
 -- Verifies join order and distributed execution strategies for all TPC-H queries
 -- using SF100 cardinalities injected via `_internal_join_table_stat_hints`.
 
+-- Pin aggregation pushdown off so the asserted plans are stable; the pushdown-enabled
+-- twin of this test is `tpch_join_order_plans_aggregation_pushdown`.
+SET cascades_aggregation_pushdown = 0;
+
+-- Pin the implicit min-max indices off so that the injected SF100 hints stay the only source of
+-- cardinality estimates. The `NO_SUCH_DATA_PART` failure of the Q20 distributed plan that originally
+-- required this pin is fixed by https://github.com/ClickHouse/ClickHouse/pull/115514 and Q20 passes
+-- unpinned now, but the tables here hold one row each, so the implicit min-max indices give the
+-- optimizer real (single-row) column bounds that compete with the hints and change the chosen join
+-- strategies for Q02 and Q16.
+
 DROP TABLE IF EXISTS region;
 DROP TABLE IF EXISTS nation;
 DROP TABLE IF EXISTS part;
@@ -18,44 +29,44 @@ DROP TABLE IF EXISTS lineitem;
 CREATE TABLE region (
     r_regionkey Int32, r_name String, r_comment String
 ) ENGINE = MergeTree() ORDER BY r_regionkey
-  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240;
+  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240, add_minmax_index_for_numeric_columns = 0;
 
 CREATE TABLE nation (
     n_nationkey Int32, n_name String, n_regionkey Int32, n_comment String
 ) ENGINE = MergeTree() ORDER BY n_nationkey
-  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240;
+  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240, add_minmax_index_for_numeric_columns = 0;
 
 CREATE TABLE part (
     p_partkey Int32, p_name String, p_mfgr String, p_brand String,
     p_type String, p_size Int32, p_container String,
     p_retailprice Decimal(15,2), p_comment String
 ) ENGINE = MergeTree() ORDER BY p_partkey
-  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240;
+  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240, add_minmax_index_for_numeric_columns = 0;
 
 CREATE TABLE supplier (
     s_suppkey Int32, s_name String, s_address String, s_nationkey Int32,
     s_phone String, s_acctbal Decimal(15,2), s_comment String
 ) ENGINE = MergeTree() ORDER BY s_suppkey
-  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240;
+  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240, add_minmax_index_for_numeric_columns = 0;
 
 CREATE TABLE partsupp (
     ps_partkey Int32, ps_suppkey Int32, ps_availqty Int32,
     ps_supplycost Decimal(15,2), ps_comment String
 ) ENGINE = MergeTree() ORDER BY (ps_partkey, ps_suppkey)
-  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240;
+  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240, add_minmax_index_for_numeric_columns = 0;
 
 CREATE TABLE customer (
     c_custkey Int32, c_name String, c_address String, c_nationkey Int32,
     c_phone String, c_acctbal Decimal(15,2), c_mktsegment String, c_comment String
 ) ENGINE = MergeTree() ORDER BY c_custkey
-  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240;
+  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240, add_minmax_index_for_numeric_columns = 0;
 
 CREATE TABLE orders (
     o_orderkey Int32, o_custkey Int32, o_orderstatus String,
     o_totalprice Decimal(15,2), o_orderdate Date, o_orderpriority String,
     o_clerk String, o_shippriority Int32, o_comment String
 ) ENGINE = MergeTree() ORDER BY o_orderkey
-  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240;
+  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240, add_minmax_index_for_numeric_columns = 0;
 
 CREATE TABLE lineitem (
     l_orderkey Int32, l_partkey Int32, l_suppkey Int32, l_linenumber Int32,
@@ -64,7 +75,7 @@ CREATE TABLE lineitem (
     l_shipdate Date, l_commitdate Date, l_receiptdate Date,
     l_shipinstruct String, l_shipmode String, l_comment String
 ) ENGINE = MergeTree() ORDER BY (l_orderkey, l_linenumber)
-  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240;
+  SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 10737418240, add_minmax_index_for_numeric_columns = 0;
 
 -- One sentinel row per table prevents 0-row short-circuit optimizations.
 INSERT INTO region    VALUES (1, 'A', '');
@@ -77,7 +88,6 @@ INSERT INTO orders    VALUES (1, 1, 'O', 1.0, '1994-01-01', '1-URGENT', 'C1', 0,
 INSERT INTO lineitem  VALUES (1, 1, 1, 1, 1.0, 1.0, 0.0, 0.0, 'N', 'O', '1994-02-01', '1994-01-15', '1994-02-05', 'DELIVER IN PERSON', 'SHIP', '');
 
 SET explain_query_plan_default = 'legacy';
-SET allow_experimental_analyzer = 1;
 SET enable_join_runtime_filters = 0;
 SET use_join_disjunctions_push_down = 1;
 SET query_plan_optimize_join_order_limit = 10;
@@ -85,12 +95,14 @@ SET allow_statistic_optimize = 1;
 SET query_plan_optimize_join_order_algorithm = 'dpsize,greedy';
 SET make_distributed_plan = 1;
 SET enable_parallel_replicas = 0;
-SET automatic_parallel_replicas_mode = 0;
 SET distributed_plan_execute_locally = 1;
 SET enable_cascades_optimizer = 1;
 -- The test profile installed in CI sets a non-zero max_rows_to_group_by, which keeps
 -- aggregations local.  Pin it to 0 so distributed two-phase aggregation is exercised.
 SET max_rows_to_group_by = 0;
+-- It also sets `max_rows_in_distinct` and `max_bytes_in_distinct`, which keep a `DISTINCT` on one node.
+SET max_rows_in_distinct = 0;
+SET max_bytes_in_distinct = 0;
 -- `IN (subquery)` runs as a set built on the initiator (the default): the set values ship with
 -- the worker tasks and filter at the reads. `rewrite_in_to_join` stays off; the explicit
 -- rewrite is covered by 04653 and by the per-query variants below.
@@ -100,7 +112,7 @@ SET rewrite_in_to_join = 0;
 -- node, so the asserted shape would depend on the fake data instead of the hints.
 SET use_index_for_in_with_subqueries = 0;
 SET correlated_subqueries_use_in_memory_buffer = 0;
-SET allow_experimental_correlated_subqueries = 1;
+SET allow_correlated_subqueries = 1;
 -- The CI test profile sets non-zero max_rows_in_join/max_bytes_in_join, which alters the
 -- correlated-subquery join order. Pin to 0 so the asserted plan is stable.
 SET max_rows_in_join = 0;
@@ -114,7 +126,6 @@ SET query_plan_convert_any_join_to_semi_or_anti_join = 1;
 SET query_plan_merge_filter_into_join_condition = 1;
 SET query_plan_merge_filters = 1;
 SET query_plan_remove_unused_columns = 1;
-SET query_plan_optimize_prewhere = 1;
 SET optimize_move_to_prewhere = 1;
 SET optimize_extract_common_expressions = 1;
 SET optimize_syntax_fuse_functions = 1;
@@ -338,7 +349,8 @@ HAVING sum(ps_supplycost * ps_availqty) > (
     SELECT sum(ps_supplycost * ps_availqty) * 0.0001
     FROM partsupp, supplier, nation
     WHERE ps_suppkey = s_suppkey AND s_nationkey = n_nationkey AND n_name = 'GERMANY')
-ORDER BY value DESC;
+ORDER BY value DESC
+SETTINGS distributed_plan_fallback_to_local_execution = 0;
 
 -- Q12: Shipping modes and order priority (orders, lineitem)
 -- Filter: l_shipmode IN ('MAIL','SHIP') AND date/commit/ship filters -> ~4.77M lineitem rows.
@@ -402,7 +414,8 @@ EXPLAIN
 SELECT s_suppkey, s_name, s_address, s_phone, total_revenue
 FROM supplier, revenue0
 WHERE s_suppkey = supplier_no AND total_revenue = (SELECT max(total_revenue) FROM revenue0)
-ORDER BY s_suppkey;
+ORDER BY s_suppkey
+SETTINGS distributed_plan_fallback_to_local_execution = 0;
 DROP VIEW revenue0;
 
 -- Q16: Parts/supplier relationship (partsupp, part + NOT IN subquery on supplier)
@@ -421,7 +434,8 @@ FROM partsupp, part
 WHERE p_partkey = ps_partkey AND p_brand <> 'Brand#45'
     AND p_type NOT LIKE 'MEDIUM POLISHED%' AND p_size IN (49, 14, 23, 45, 19, 3, 36, 9)
     AND ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment LIKE '%Customer%Complaints%')
-GROUP BY p_brand, p_type, p_size ORDER BY supplier_cnt DESC, p_brand, p_type, p_size;
+GROUP BY p_brand, p_type, p_size ORDER BY supplier_cnt DESC, p_brand, p_type, p_size
+SETTINGS distributed_plan_fallback_to_local_execution = 0;
 
 -- The same query with the explicit `IN` -> `JOIN` rewrite.
 SELECT '-- Q16 rewrite_in_to_join';
@@ -461,7 +475,8 @@ FROM customer, orders, lineitem
 WHERE o_orderkey IN (SELECT l_orderkey FROM lineitem GROUP BY l_orderkey HAVING sum(l_quantity) > 300)
     AND c_custkey = o_custkey AND o_orderkey = l_orderkey
 GROUP BY c_name, c_custkey, o_orderkey, o_orderdate, o_totalprice
-ORDER BY o_totalprice DESC, o_orderdate LIMIT 100;
+ORDER BY o_totalprice DESC, o_orderdate LIMIT 100
+SETTINGS distributed_plan_fallback_to_local_execution = 0;
 
 -- The same query with the explicit `IN` -> `JOIN` rewrite: the semi join can reorder with the
 -- other joins, at the price of a second full `lineitem` aggregation on the probe side.
@@ -521,7 +536,8 @@ WHERE s_suppkey IN (
             WHERE l_partkey = ps_partkey AND l_suppkey = ps_suppkey
                 AND l_shipdate >= '1994-01-01' AND l_shipdate < '1995-01-01'))
     AND s_nationkey = n_nationkey AND n_name = 'CANADA'
-ORDER BY s_name;
+ORDER BY s_name
+SETTINGS distributed_plan_fallback_to_local_execution = 0;
 
 -- The same query with the explicit `IN` -> `JOIN` rewrite.
 SELECT '-- Q20 rewrite_in_to_join';
@@ -576,7 +592,8 @@ FROM (SELECT substring(c_phone, 1, 2) AS cntrycode, c_acctbal
             WHERE c_acctbal > 0 AND substring(c_phone, 1, 2) IN ('13','31','23','29','30','18','17'))
         AND NOT EXISTS (SELECT * FROM orders WHERE o_custkey = c_custkey)
     ) AS custsale
-GROUP BY cntrycode ORDER BY cntrycode;
+GROUP BY cntrycode ORDER BY cntrycode
+SETTINGS distributed_plan_fallback_to_local_execution = 0;
 
 DROP TABLE lineitem;
 DROP TABLE orders;

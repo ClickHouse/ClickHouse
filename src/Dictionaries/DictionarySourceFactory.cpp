@@ -20,13 +20,15 @@ namespace ErrorCodes
 
 namespace
 {
+    /// Holds one row per column, an attribute's row being its `null_value` default. A port header
+    /// must have no rows, so a source publishing this block as its header has to strip them first.
     Block createSampleBlock(const DictionaryStructure & dict_struct)
     {
         Block block;
 
         if (dict_struct.id)
         {
-            block.insert(ColumnWithTypeAndName{ColumnUInt64::create(1, 0), std::make_shared<DataTypeUInt64>(), dict_struct.id->name});
+            block.insert(ColumnWithTypeAndName{ColumnUInt64::create(1, 0), make_intrusive<DataTypeUInt64>(), dict_struct.id->name});
         }
         else if (dict_struct.key)
         {
@@ -43,7 +45,7 @@ namespace
         {
             for (const auto & attribute : {dict_struct.range_min, dict_struct.range_max})
             {
-                const auto & type = std::make_shared<DataTypeNullable>(attribute->type);
+                const auto & type = make_intrusive<DataTypeNullable>(attribute->type);
                 auto column = type->createColumn();
                 column->insertDefault();
 
@@ -69,12 +71,14 @@ DictionarySourceFactory::DictionarySourceFactory() : log(getLogger("DictionarySo
 {
 }
 
-void DictionarySourceFactory::registerSource(const std::string & source_type, Creator create_source, Documentation documentation)
+void DictionarySourceFactory::registerSource(
+    const std::string & source_type, Creator create_source, SecretArgumentsSpec secret_arguments, Documentation documentation)
 {
     if (!registered_sources.emplace(source_type, std::move(create_source)).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "DictionarySourceFactory: the source name '{}' is not unique", source_type);
 
     source_documentations.emplace(source_type, std::move(documentation));
+    source_secret_arguments.emplace(source_type, std::move(secret_arguments));
 }
 
 Documentation DictionarySourceFactory::getDocumentation(const std::string & source_type) const
@@ -82,6 +86,14 @@ Documentation DictionarySourceFactory::getDocumentation(const std::string & sour
     if (auto it = source_documentations.find(source_type); it != source_documentations.end())
         return it->second;
     return {};
+}
+
+const SecretArgumentsSpec & DictionarySourceFactory::getSecretArgumentsSpec(const std::string & source_type) const
+{
+    const auto it = source_secret_arguments.find(source_type);
+    if (it == source_secret_arguments.end())
+        throw Exception(ErrorCodes::UNKNOWN_ELEMENT_IN_CONFIG, "Unknown dictionary source type: {}", source_type);
+    return it->second;
 }
 
 std::vector<String> DictionarySourceFactory::getAllRegisteredNames() const // STYLE_CHECK_ALLOW_STD_CONTAINERS

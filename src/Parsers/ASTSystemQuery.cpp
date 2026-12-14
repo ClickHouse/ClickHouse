@@ -13,6 +13,8 @@
 #include <Interpreters/InstrumentationManager.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -26,11 +28,11 @@ namespace ErrorCodes
 
 namespace
 {
-    std::vector<std::string> getTypeIndexToTypeName()
+    VectorWithMemoryTracking<std::string> getTypeIndexToTypeName()
     {
         constexpr std::size_t types_size = magic_enum::enum_count<ASTSystemQuery::Type>();
 
-        std::vector<std::string> type_index_to_type_name;
+        VectorWithMemoryTracking<std::string> type_index_to_type_name;
         type_index_to_type_name.resize(types_size);
 
         auto entries = magic_enum::enum_entries<ASTSystemQuery::Type>();
@@ -50,7 +52,7 @@ const char * ASTSystemQuery::typeToString(Type type)
     /** During parsing if SystemQuery is not parsed properly it is added to Expected variants as description check IParser.h.
       * Description string must be statically allocated.
       */
-    static std::vector<std::string> type_index_to_type_name = getTypeIndexToTypeName();
+    static VectorWithMemoryTracking<std::string> type_index_to_type_name = getTypeIndexToTypeName();
     const auto & type_name = type_index_to_type_name[static_cast<UInt64>(type)];
     return type_name.data();
 }
@@ -164,7 +166,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
     print_keyword("SYSTEM") << " ";
     print_keyword(typeToString(type));
 
-    std::unordered_set<Type> queries_with_on_cluster_at_end = {
+    UnorderedSetWithMemoryTracking<Type> queries_with_on_cluster_at_end = {
         Type::CLEAR_FILESYSTEM_CACHE,
         Type::CLEAR_DISTRIBUTED_CACHE,
         Type::SYNC_FILESYSTEM_CACHE,
@@ -230,6 +232,20 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             ostr << " PATH " << quoteString(queue_path);
             break;
         }
+        case Type::RESET_FILELOG:
+        {
+            ostr << ' ';
+            print_database_table();
+            if (filelog_file)
+            {
+                ostr << " FILE " << quoteString(*filelog_file);
+                if (filelog_offset)
+                    ostr << " OFFSET " << *filelog_offset;
+                else if (filelog_to_end)
+                    ostr << " TO END";
+            }
+            break;
+        }
         case Type::RESTART_REPLICA:
         case Type::RESTORE_REPLICA:
         case Type::SYNC_REPLICA:
@@ -238,6 +254,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::FLUSH_DISTRIBUTED:
         case Type::PREWARM_MARK_CACHE:
         case Type::PREWARM_PRIMARY_INDEX_CACHE:
+        case Type::CLEAR_TIME_SERIES_CACHES:
         {
             if (table)
             {
@@ -278,7 +295,6 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         }
         case Type::RELOAD_DICTIONARY:
         case Type::UNLOAD_DICTIONARY:
-        case Type::RELOAD_MODEL:
         case Type::RELOAD_FUNCTION:
         case Type::RESTART_DISK:
         case Type::WAIT_BLOBS_CLEANUP:
@@ -288,11 +304,6 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             {
                 ostr << ' ';
                 print_database_table();
-            }
-            else if (!target_model.empty())
-            {
-                ostr << ' ';
-                print_identifier(target_model);
             }
             else if (!target_function.empty())
             {
@@ -389,6 +400,15 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             {
                 print_keyword(" TAG ");
                 ostr << quoteString(*query_result_cache_tag);
+            }
+            break;
+        }
+        case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
+        {
+            if (table)
+            {
+                print_keyword(" FOR TABLE ");
+                print_database_table();
             }
             break;
         }
@@ -556,6 +576,42 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             break;
         }
 
+        case Type::DROP_AMBER_NODE:
+        {
+            if (if_exists)
+                print_keyword(" IF EXISTS");
+            ostr << ' ' << quoteString(amber_params->node_name);
+            break;
+        }
+
+        case Type::ALLOCATE_AMBER_VOLUME:
+        {
+            ostr << ' ';
+            print_keyword("IN CLUSTER");
+            ostr << ' ' << amber_params->cluster_id;
+            break;
+        }
+
+        case Type::CREATE_AMBER_VOLUME:
+        {
+            ostr << ' ' << amber_params->volume_id << ' ';
+            print_keyword("IN CLUSTER");
+            ostr << ' ' << amber_params->cluster_id << ' ';
+            print_keyword("SHARDS");
+            ostr << ' ' << amber_params->shard_count << ' ';
+            print_keyword("SEGMENTS");
+            ostr << ' ' << amber_params->segment_count;
+            break;
+        }
+
+        case Type::DROP_AMBER_VOLUME:
+        {
+            ostr << ' ' << amber_params->volume_id << ' ';
+            print_keyword("FROM CLUSTER");
+            ostr << ' ' << amber_params->cluster_id;
+            break;
+        }
+
 #if USE_XRAY
         case Type::INSTRUMENT_ADD:
         {
@@ -617,13 +673,15 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::CLEAR_CONNECTIONS_CACHE:
         case Type::CLEAR_MMAP_CACHE:
         case Type::CLEAR_QUERY_CONDITION_CACHE:
+        case Type::CLEAR_AI_CALL_RESULT_CACHE:
         case Type::CLEAR_ENCRYPTION_HEADERS_CACHE:
         case Type::CLEAR_MARK_CACHE:
         case Type::CLEAR_PRIMARY_INDEX_CACHE:
+        case Type::CLEAR_STATISTICS_CACHE:
         case Type::CLEAR_INDEX_MARK_CACHE:
+        case Type::CLEAR_COLUMNS_CACHE:
         case Type::CLEAR_UNCOMPRESSED_CACHE:
         case Type::CLEAR_INDEX_UNCOMPRESSED_CACHE:
-        case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
         case Type::CLEAR_TEXT_INDEX_TOKENS_CACHE:
         case Type::CLEAR_TEXT_INDEX_HEADER_CACHE:
         case Type::CLEAR_TEXT_INDEX_POSTINGS_CACHE:
@@ -648,7 +706,6 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::RELOAD_DICTIONARIES:
         case Type::UNLOAD_DICTIONARIES:
         case Type::RELOAD_EMBEDDED_DICTIONARIES:
-        case Type::RELOAD_MODELS:
         case Type::RELOAD_FUNCTIONS:
         case Type::RELOAD_CONFIG:
         case Type::RELOAD_USERS:
@@ -669,6 +726,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::RECONNECT_ZOOKEEPER:
         case Type::FREE_MEMORY:
         case Type::RESET_DDL_WORKER:
+        case Type::DISABLE_ALL_FAILPOINTS:
             break;
         case Type::SYNC_FILESYSTEM_CACHE:
         {
@@ -692,14 +750,12 @@ void ASTSystemQuery::writeJSON(WriteBuffer & out) const
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "JSON serialization is not supported for SYSTEM INSTRUMENT queries");
 #endif
     JSONObjectWriter w(out, "SystemQuery");
-    w.writeString("query_type", std::string(magic_enum::enum_name(type)));
+    w.writeString("query_type", magic_enum::enum_name(type));
     w.writeChild("database", database);
     w.writeChild("table", table);
     if (if_exists)
         w.writeBool("if_exists", true);
     w.writeChild("query_settings", query_settings);
-    if (!target_model.empty())
-        w.writeString("target_model", target_model);
     if (!target_function.empty())
         w.writeString("target_function", target_function);
     if (!replica.empty())
@@ -726,6 +782,19 @@ void ASTSystemQuery::writeJSON(WriteBuffer & out) const
         w.writeUInt("seconds", seconds);
     if (untracked_memory_size != 0)
         w.writeUInt("untracked_memory_size", untracked_memory_size);
+    if (amber_params)
+    {
+        if (!amber_params->node_name.empty())
+            w.writeString("amber_node_name", amber_params->node_name);
+        if (amber_params->cluster_id != 0)
+            w.writeUInt("amber_cluster_id", amber_params->cluster_id);
+        if (amber_params->volume_id != 0)
+            w.writeUInt("amber_volume_id", amber_params->volume_id);
+        if (amber_params->shard_count != 0)
+            w.writeUInt("amber_shard_count", amber_params->shard_count);
+        if (amber_params->segment_count != 0)
+            w.writeUInt("amber_segment_count", amber_params->segment_count);
+    }
     if (query_result_cache_tag.has_value())
         w.writeString("query_result_cache_tag", *query_result_cache_tag);
     if (!filesystem_cache_name.empty())
@@ -748,16 +817,22 @@ void ASTSystemQuery::writeJSON(WriteBuffer & out) const
         w.writeString("schema_cache_format", schema_cache_format);
     if (!queue_path.empty())
         w.writeString("queue_path", queue_path);
+    if (filelog_file)
+        w.writeString("filelog_file", *filelog_file);
+    if (filelog_offset)
+        w.writeUInt("filelog_offset", *filelog_offset);
+    if (filelog_to_end)
+        w.writeBool("filelog_to_end", true);
     if (!fail_point_name.empty())
         w.writeString("fail_point_name", fail_point_name);
     if (fail_point_action != FailPointAction::UNSPECIFIED)
-        w.writeString("fail_point_action", std::string(magic_enum::enum_name(fail_point_action)));
+        w.writeString("fail_point_action", magic_enum::enum_name(fail_point_action));
     if (!delta_kernel_tracing_level.empty())
         w.writeString("delta_kernel_tracing_level", delta_kernel_tracing_level);
     if (!coverage_test_name.empty())
         w.writeString("coverage_test_name", coverage_test_name);
     if (sync_replica_mode != SyncReplicaMode::DEFAULT)
-        w.writeString("sync_replica_mode", std::string(magic_enum::enum_name(sync_replica_mode)));
+        w.writeString("sync_replica_mode", magic_enum::enum_name(sync_replica_mode));
     if (!src_replicas.empty())
     {
         w.writeKey("src_replicas");
@@ -837,7 +912,8 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'query_type' field in `SystemQuery` during AST JSON deserialization");
     String query_type_str = r.getString("query_type");
     auto query_type_opt = magic_enum::enum_cast<Type>(query_type_str);
-    if (!query_type_opt)
+    /// `UNKNOWN` and `END` bound the enumeration instead of naming a SYSTEM command; no parse produces them.
+    if (!query_type_opt || *query_type_opt == Type::UNKNOWN || *query_type_opt == Type::END)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown SYSTEM query_type: '{}'", query_type_str);
     type = *query_type_opt;
 #if USE_XRAY
@@ -853,12 +929,11 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     if (table)
         children.push_back(table);
     if_exists = r.getBool("if_exists");
-    /// `query_settings` is parser-produced as an `ASTSetQuery`; `InterpreterSystemQuery` reads it as
+    /// `query_settings` is parser-produced as an `ASTSetQuery`; `SYSTEM FLUSH DISTRIBUTED` reads it as
     /// `query.query_settings->as<ASTSetQuery>()->changes`, so reject any other node type here.
     query_settings = r.readChildOfType<ASTSetQuery>("query_settings");
     if (query_settings)
         children.push_back(query_settings);
-    target_model = r.getString("target_model");
     target_function = r.getString("target_function");
     replica = r.getString("replica");
     shard = r.getString("shard");
@@ -867,7 +942,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     replica_zk_path = r.getString("replica_zk_path");
     /// For `SYSTEM DROP REPLICA ... FROM ZKPATH` the parser derives `zk_name` and `replica_zk_path`
     /// from `full_replica_zk_path`; they are a single invariant, not three independent inputs.
-    /// `formatImpl` prints `full_replica_zk_path`, while `InterpreterSystemQuery::dropReplica` /
+    /// `formatImpl` prints `full_replica_zk_path`, while `DropReplicaCommands::dropReplica` /
     /// `dropDatabaseReplica` operate on `replica_zk_path`/`zk_name`. Restoring them independently
     /// would let `clickhouse_json` display one ZooKeeper path and execute against another, so
     /// reject payloads where the derived fields disagree with (or appear without)
@@ -886,7 +961,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     is_drop_whole_replica = r.getBool("is_drop_whole_replica");
     /// The parser sets `is_drop_whole_replica` only for `SYSTEM DROP [DATABASE] REPLICA 'r'` with no
     /// `FROM DATABASE`/`FROM TABLE`/`FROM ZKPATH` target (the replica name itself and `FROM SHARD`
-    /// are still allowed). `InterpreterSystemQuery::dropReplica`/`dropDatabaseReplica` check
+    /// are still allowed). `DropReplicaCommands::dropReplica`/`dropDatabaseReplica` check
     /// `is_drop_whole_replica` before the scoped ZooKeeper-path branch, so a `clickhouse_json`
     /// payload combining it with a target would execute the whole-replica drop while `formatImpl`
     /// prints the scoped form. Reject the parser-impossible combination.
@@ -901,6 +976,17 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     disk = r.getString("disk");
     seconds = r.getUInt("seconds");
     untracked_memory_size = r.getUInt("untracked_memory_size");
+    if (type == Type::DROP_AMBER_NODE || type == Type::ALLOCATE_AMBER_VOLUME || type == Type::CREATE_AMBER_VOLUME
+        || type == Type::DROP_AMBER_VOLUME)
+    {
+        AmberParams params;
+        params.node_name = r.getString("amber_node_name");
+        params.cluster_id = r.getUInt("amber_cluster_id");
+        params.volume_id = r.getUInt("amber_volume_id");
+        params.shard_count = r.getUInt("amber_shard_count");
+        params.segment_count = r.getUInt("amber_segment_count");
+        amber_params = std::make_shared<const AmberParams>(std::move(params));
+    }
     if (r.has("query_result_cache_tag"))
         query_result_cache_tag = r.getString("query_result_cache_tag");
     filesystem_cache_name = r.getString("filesystem_cache_name");
@@ -935,6 +1021,11 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     schema_cache_storage = r.getString("schema_cache_storage");
     schema_cache_format = r.getString("schema_cache_format");
     queue_path = r.getString("queue_path");
+    if (r.has("filelog_file"))
+        filelog_file = r.getString("filelog_file");
+    if (r.has("filelog_offset"))
+        filelog_offset = r.getUInt("filelog_offset");
+    filelog_to_end = r.getBool("filelog_to_end");
     fail_point_name = r.getString("fail_point_name");
     if (r.has("fail_point_action"))
     {
@@ -987,6 +1078,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "`SYSTEM SCHEDULE_MERGE` requires 'scheduled_merge_parts' during AST JSON deserialization");
             break;
         case Type::FLUSH_OBJECT_STORAGE_QUEUE:
+        case Type::RESET_FILELOG:
         case Type::REFRESH_VIEW:
         case Type::START_VIEW:
         case Type::START_REPLICATED_VIEW:
@@ -996,6 +1088,12 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
         case Type::CANCEL_VIEW:
         case Type::WAIT_VIEW:
         case Type::TEST_VIEW:
+        case Type::STOP:
+        case Type::START:
+        case Type::PAUSE:
+        case Type::CANCEL:
+        case Type::REFRESH:
+        case Type::CLEAR_TIME_SERIES_CACHES:
             if (!table)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "`SYSTEM {}` requires 'table' during AST JSON deserialization", typeToString(type));
             break;
@@ -1027,7 +1125,8 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "'server_type' is missing 'type' during AST JSON deserialization");
         String srv_type_str = srv_reader.getString("type");
         auto srv_type_opt = magic_enum::enum_cast<ServerType::Type>(srv_type_str);
-        if (!srv_type_opt)
+        /// `ServerType::Type::END` bounds the enumeration instead of naming a port; no parse produces it.
+        if (!srv_type_opt || *srv_type_opt == ServerType::Type::END)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown SYSTEM server_type.type: '{}'", srv_type_str);
         server_type.type = *srv_type_opt;
         server_type.custom_name = srv_reader.getString("custom_name");
@@ -1048,7 +1147,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
                         "'server_type.exclude_types[{}]' must be a string during AST JSON deserialization", i);
                 String v = arr->getElement<std::string>(i);
                 auto opt = magic_enum::enum_cast<ServerType::Type>(v);
-                if (!opt)
+                if (!opt || *opt == ServerType::Type::END)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown SYSTEM server_type.exclude_types[{}]: '{}'", i, v);
                 server_type.exclude_types.insert(*opt);
             }

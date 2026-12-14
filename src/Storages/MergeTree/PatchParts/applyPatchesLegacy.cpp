@@ -8,7 +8,6 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
-#include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <absl/container/flat_hash_map.h>
 #include <shared_mutex>
@@ -27,6 +26,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int INCORRECT_DATA;
 }
 
 namespace
@@ -48,17 +48,17 @@ public:
 private:
     void build();
 
-    ALWAYS_INLINE UInt64 getResultRowIndex(UInt64 patch_idx, UInt64 row_idx) const
+    [[nodiscard]] ALWAYS_INLINE UInt64 getResultRowIndex(UInt64 patch_idx, UInt64 row_idx) const
     {
         return patches[patch_idx]->result_row_indices[row_idx];
     }
 
-    ALWAYS_INLINE UInt64 getPatchRowIndex(UInt64 patch_idx, UInt64 row_idx) const
+    [[nodiscard]] ALWAYS_INLINE UInt64 getPatchRowIndex(UInt64 patch_idx, UInt64 row_idx) const
     {
         return patches[patch_idx]->patch_row_indices[row_idx];
     }
 
-    ALWAYS_INLINE UInt64 getPatchBlockIndex(UInt64 patch_idx, UInt64 row_idx) const
+    [[nodiscard]] ALWAYS_INLINE UInt64 getPatchBlockIndex(UInt64 patch_idx, UInt64 row_idx) const
     {
         return patches[patch_idx]->getNumSources() == 1 ? 0 : patches[patch_idx]->patch_block_indices[row_idx];
     }
@@ -96,7 +96,8 @@ void CombinedPatchBuilder::build()
 
     std::vector<UInt64> heap;
     std::vector<UInt64> cursors(patches.size());
-    std::vector<const IColumn::Versions *> versions(all_patch_blocks.size());
+    std::vector<PaddedSpan<const UInt64>> versions;
+    versions.reserve(all_patch_blocks.size());
 
     for (size_t i = 0; i < patches.size(); ++i)
     {
@@ -104,8 +105,8 @@ void CombinedPatchBuilder::build()
             heap.push_back(i);
     }
 
-    for (size_t i = 0; i < all_patch_blocks.size(); ++i)
-        versions[i] = &getColumnUInt64Data(all_patch_blocks[i], PartDataVersionColumn::name);
+    for (const Block & patch_block : all_patch_blocks)
+        versions.push_back(getColumnUInt64Data(patch_block, PartDataVersionColumn::name));
 
     enum class RowOp
     {
@@ -142,8 +143,8 @@ void CombinedPatchBuilder::build()
         UInt64 current_patch_row = getPatchRowIndex(patch_idx, row_idx);
         UInt64 current_flattened_block = flattened_block_indices[patch_idx][current_patch_block];
 
-        UInt64 last_version = (*versions[last_flattened_block])[last_patch_row];
-        UInt64 current_version = (*versions[current_flattened_block])[current_patch_row];
+        UInt64 last_version = versions[last_flattened_block][last_patch_row];
+        UInt64 current_version = versions[current_flattened_block][current_patch_row];
 
         return current_version > last_version ? RowOp::Update : RowOp::Skip;
     };
@@ -224,7 +225,7 @@ IColumn::Patch CombinedPatchBuilder::createPatchForColumn(
         IColumn::Patch::Source source =
         {
             .column = *source_col,
-            .versions = getColumnUInt64Data(patch_block, PartDataVersionColumn::name),
+            .versions = getColumnUInt64Data(std::as_const(patch_block), PartDataVersionColumn::name),
         };
 
         sources.push_back(std::move(source));
@@ -262,21 +263,6 @@ bool canApplyPatchesRaw(const PatchesIndices & patches)
     return true;
 }
 
-/// Identifies a set of updated columns in the map of patches to apply.
-UInt128 getNamesHash(const Names & names)
-{
-    SipHash hash;
-    hash.update(names.size());
-
-    for (const auto & name : names)
-    {
-        hash.update(name.size());
-        hash.update(name.data(), name.size());
-    }
-
-    return hash.get128();
-}
-
 PatchIndicesPtr applyPatchMerge(const Block & result_block, const Block & patch_block, const PatchPartInfoForReader & patch)
 {
     if (patch.source_parts.size() != 1)
@@ -294,11 +280,11 @@ PatchIndicesPtr applyPatchMerge(const Block & result_block, const Block & patch_
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::BuildPatchesMergeMicroseconds);
 
     const auto & patch_name_column = assert_cast<const ColumnLowCardinality &>(*patch_block.getByName("_part").column);
-    const auto & patch_offset_data = getColumnUInt64Data(patch_block, "_part_offset");
-    const auto & result_offset_data = getColumnUInt64Data(result_block, "_part_offset");
+    const auto & patch_offset_data = getColumnUInt64Data(std::as_const(patch_block), "_part_offset");
+    const auto & result_offset_data = getColumnUInt64Data(std::as_const(result_block), "_part_offset");
 
     UInt64 first_result_offset = result_offset_data[0];
-    UInt64 last_result_offset = result_offset_data[num_rows - 1];
+    UInt64 last_result_offset = result_offset_data[static_cast<ssize_t>(num_rows) - 1];
 
     auto [patch_begin, patch_end] = getPartNameOffsetRange(
         patch_name_column,
@@ -306,6 +292,19 @@ PatchIndicesPtr applyPatchMerge(const Block & result_block, const Block & patch_
         patch.source_parts.front(),
         first_result_offset,
         last_result_offset);
+
+    /// Patch parts are sorted by (_part, _part_offset) and a row of the source part is updated
+    /// at most once per patch part, so _part_offset must be strictly increasing. updateFrom relies
+    /// on strictly increasing destination indices: a duplicate or a descending value makes it
+    /// copy a range of negative length. _part_offset is read back from the patch part on disk,
+    /// so check it for both ways of matching the rows below.
+    for (size_t patch_row = patch_begin + 1; patch_row < patch_end; ++patch_row)
+    {
+        if (patch_offset_data[patch_row] <= patch_offset_data[patch_row - 1])
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Invalid value {} of _part_offset in patch part, expected a value greater than the previous one ({})",
+                patch_offset_data[patch_row], patch_offset_data[patch_row - 1]);
+    }
 
     size_t size_to_reserve = std::min(static_cast<size_t>(patch_end - patch_begin), num_rows);
 
@@ -317,8 +316,15 @@ PatchIndicesPtr applyPatchMerge(const Block & result_block, const Block & patch_
     {
         for (size_t patch_row = patch_begin; patch_row < patch_end; ++patch_row)
         {
-            chassert(patch_offset_data[patch_row] >= first_result_offset);
-            size_t result_row = patch_offset_data[patch_row] - first_result_offset;
+            /// _part_offset is read back from the patch part on disk and cannot be trusted:
+            /// an out-of-range value underflows below and yields an out-of-bounds destination index.
+            UInt64 patch_offset = patch_offset_data[patch_row];
+            if (patch_offset < first_result_offset || patch_offset > last_result_offset)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Invalid value {} of _part_offset in patch part, expected a value in range [{}, {}]",
+                    patch_offset, first_result_offset, last_result_offset);
+
+            size_t result_row = patch_offset - first_result_offset;
 
             patch_indices->patch_row_indices.push_back(patch_row);
             patch_indices->result_row_indices.push_back(result_row);
@@ -482,7 +488,9 @@ void applyPatchesIndicesCombined(
             continue;
 
         auto & result_versions = addDataVersionForColumn(versions_block, result_column.name, result_block.rows(), source_data_version);
-        result_column.column = removeSpecialRepresentations(result_column.column);
+        /// A patch writes distinct values into distinct rows, so a Const column must be materialized:
+        /// neither `updateInplaceFrom` nor `updateFrom` can write into a `ColumnConst`.
+        result_column.column = removeSpecialRepresentations(result_column.column->convertToFullColumnIfConst());
 
         /// Local storage so cast results are released after each column update.
         Columns converted_columns;
@@ -509,8 +517,8 @@ void applyPatchesToBlockLegacy(
     const std::vector<PatchReadResultToApply> & patch_read_results,
     UInt64 source_data_version)
 {
-    /// Combine patches that update the same set of columns, keyed by the hash of the set.
-    std::unordered_map<UInt128, PatchesIndices, UInt128TrivialHash> patches_indices;
+    /// Combine patches that update the same set of columns.
+    std::unordered_map<Names, PatchesIndices, NamesHash> patches_indices;
 
     for (const auto & [patch, read_result, updated_columns] : patch_read_results)
     {
@@ -524,22 +532,20 @@ void applyPatchesToBlockLegacy(
 
                 if (!patch_indices->empty())
                 {
-                    auto columns_hash = getNamesHash(updated_columns);
-                    patches_indices[columns_hash].push_back(std::move(patch_indices));
+                    patches_indices[updated_columns].push_back(std::move(patch_indices));
                 }
                 break;
             }
             case PatchMode::Join:
             {
                 const auto & patch_data = typeid_cast<const PatchJoinReadResult &>(*read_result);
-                auto columns_hash = getNamesHash(updated_columns);
 
                 for (const auto & entry : patch_data.entries)
                 {
                     auto patch_indices = applyPatchJoin(result_block, *entry);
 
                     if (!patch_indices->empty())
-                        patches_indices[columns_hash].push_back(std::move(patch_indices));
+                        patches_indices[updated_columns].push_back(std::move(patch_indices));
                 }
                 break;
             }
@@ -551,10 +557,11 @@ void applyPatchesToBlockLegacy(
         }
     }
 
-    for (const auto & [_, patches] : patches_indices)
+    for (const auto & [updated_columns, patches] : patches_indices)
     {
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ApplyPatchesMicroseconds);
-        auto updated_header = getUpdatedHeader(patches);
+        NameSet updated_columns_set(updated_columns.begin(), updated_columns.end());
+        auto updated_header = getUpdatedHeader(patches, &updated_columns_set);
 
         if (canApplyPatchesRaw(patches))
             applyPatchesIndices(result_block, versions_block, patches, updated_header, source_data_version);

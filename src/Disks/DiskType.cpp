@@ -1,6 +1,9 @@
 #include <Disks/DiskType.h>
-#include <Poco/String.h>
+#include <Disks/DiskObjectStorage/DiskObjectStorage.h>
+
 #include <Common/Exception.h>
+
+#include <Poco/String.h>
 
 namespace DB
 {
@@ -65,6 +68,8 @@ String DataSourceDescription::name() const
             {
                 case ObjectStorageType::S3:
                     return "s3";
+                case ObjectStorageType::GCS:
+                    return "gcs";
                 case ObjectStorageType::HDFS:
                     return "hdfs";
                 case ObjectStorageType::Azure:
@@ -86,6 +91,15 @@ String DataSourceDescription::toString() const
 {
     return fmt::format("{} (description = '{}', is_encrypted = {}, is_cached = {}, zookeeper_name = '{}')",
                        name(), description, is_encrypted, is_cached, zookeeper_name);
+}
+
+bool isDiskObjectStorage(std::shared_ptr<const IDisk> disk)
+{
+    while (auto delegate_disk = disk->getDelegateDiskIfExists())
+        disk = delegate_disk;
+
+    return std::dynamic_pointer_cast<const DiskObjectStorage>(disk) != nullptr;
+
 }
 
 }
