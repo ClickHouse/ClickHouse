@@ -39,11 +39,17 @@ struct NodeRefCache
     /// Pre-size the map to hold num_nodes entries, so a bulk load doesn't rehash.
     void reserve(size_t num_nodes) { map.reserve(num_nodes); }
 
+    /// Number of times an insert via `getOrInsertEntry` grew (rehashed) the map. A bulk load that
+    /// first calls `reserve` for the whole snapshot must not rehash while appending, so this stays 0;
+    /// a missing reserve makes it grow. `reserve` itself does not count (it bypasses this path).
+    [[nodiscard]] size_t resizeCount() const { return resizes; }
+
     bool tryGet(NodePathHash path_hash, NodeRef & out_node, const Entry ** out_entry = nullptr) const;
 
 private:
     /// Doesn't contain removed nodes.
     NodeHashMap<Entry> map;
+    size_t resizes = 0;
 };
 
 }
