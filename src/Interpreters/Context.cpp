@@ -8334,11 +8334,9 @@ std::shared_ptr<Cluster> Context::getCluster(const std::string & cluster_name) c
 std::shared_ptr<Cluster> Context::getClusterExpandingMacros(std::string & cluster_name, bool treat_local_port_as_remote) const
 {
     String expanded_name = getMacros()->expand(cluster_name);
-    auto res = tryGetCluster(expanded_name);
+    auto res = tryGetCluster(expanded_name, treat_local_port_as_remote);
     if (!res)
         throw Exception(ErrorCodes::CLUSTER_DOESNT_EXIST, "Requested cluster '{}' not found", cluster_name);
-    if (treat_local_port_as_remote)
-        res = getCluster(expanded_name, treat_local_port_as_remote);
     cluster_name = std::move(expanded_name);
     return res;
 }
@@ -8346,8 +8344,16 @@ std::shared_ptr<Cluster> Context::getClusterExpandingMacros(std::string & cluste
 
 std::shared_ptr<Cluster> Context::getCluster(const std::string & cluster_name, bool treat_local_port_as_remote) const
 {
+    if (auto res = tryGetCluster(cluster_name, treat_local_port_as_remote))
+        return res;
+    throw Exception(ErrorCodes::CLUSTER_DOESNT_EXIST, "Requested cluster '{}' not found", cluster_name);
+}
+
+
+std::shared_ptr<Cluster> Context::tryGetCluster(const std::string & cluster_name, bool treat_local_port_as_remote) const
+{
     if (!treat_local_port_as_remote)
-        return getCluster(cluster_name);
+        return tryGetCluster(cluster_name);
 
     /// Follow the resolution order of `tryGetCluster`, so that every cluster name accepted by the
     /// plain overload (which validates the name at `CREATE DATABASE` time for the `Remote` and
@@ -8374,10 +8380,7 @@ std::shared_ptr<Cluster> Context::getCluster(const std::string & cluster_name, b
         }
     }
 
-    if (auto res = tryGetReplicatedDatabaseCluster(cluster_name))
-        return res;
-
-    throw Exception(ErrorCodes::CLUSTER_DOESNT_EXIST, "Requested cluster '{}' not found", cluster_name);
+    return tryGetReplicatedDatabaseCluster(cluster_name);
 }
 
 

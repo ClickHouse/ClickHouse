@@ -22,6 +22,19 @@ namespace ErrorCodes
     extern const int NO_ELEMENTS_IN_CONFIG;
 }
 
+namespace
+{
+
+/// From the first level of expansion on, the string is the value of a macro, which the user who wrote the expanded string may
+/// not be able to read. So the errors there do not tell anything about the value.
+[[noreturn]] void throwCannotExpandValueOfMacro(int error_code)
+{
+    throw Exception(error_code, "Cannot expand the value of a macro: it is too deep, has unbalanced {{ and }}, "
+        "or has a macro that is unknown or not supported here");
+}
+
+}
+
 Macros::Macros(const Poco::Util::AbstractConfiguration & config, const String & root_key, Poco::Logger * log)
 {
     Poco::Util::AbstractConfiguration::Keys keys;
@@ -63,9 +76,8 @@ String Macros::expand(const String & s,
     if (info.level && s.size() > 65536)
         throw Exception(ErrorCodes::SYNTAX_ERROR, "Too long string while expanding macros");
 
-    /// From the first level on, `s` contains the values of macros, which the user who wrote the string may not be able to read.
     if (info.level >= 10)
-        throw Exception(ErrorCodes::SYNTAX_ERROR, "Too deep recursion while expanding macros");
+        throwCannotExpandValueOfMacro(ErrorCodes::SYNTAX_ERROR);
 
     /// If config file contains explicit special macro, then we do not expand it in this mode.
     if (!enable_special_macros && info.expand_special_macros_only)
@@ -91,7 +103,7 @@ String Macros::expand(const String & s,
         if (end == String::npos)
         {
             if (info.level)
-                throw Exception(ErrorCodes::SYNTAX_ERROR, "Unbalanced {{ and }} in the value of a macro");
+                throwCannotExpandValueOfMacro(ErrorCodes::SYNTAX_ERROR);
             throw Exception(ErrorCodes::SYNTAX_ERROR, "Unbalanced {{ and }} in string with macros: '{}'", s);
         }
 
@@ -116,6 +128,11 @@ String Macros::expand(const String & s,
         }
         else if (macro_name == "uuid" && !info.expand_special_macros_only)
         {
+            /// For ON CLUSTER queries we don't want to require all macros definitions in initiator's config.
+            /// However, initiator must check that for cross-replication cluster zookeeper_path does not contain {uuid} macro.
+            /// It becomes impossible to check if {uuid} is contained inside some unknown macro.
+            if (info.level)
+                throwCannotExpandValueOfMacro(info.table_id.uuid == UUIDHelpers::Nil ? ErrorCodes::BAD_ARGUMENTS : ErrorCodes::SYNTAX_ERROR);
             if (info.table_id.uuid == UUIDHelpers::Nil)
             {
                 if (info.expand_for_database)
@@ -124,17 +141,14 @@ String Macros::expand(const String & s,
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Macro 'uuid' in engine arguments is only supported when the UUID is explicitly specified, "
                     "used within an ON CLUSTER query, or when using the Replicated database engine");
             }
-            /// For ON CLUSTER queries we don't want to require all macros definitions in initiator's config.
-            /// However, initiator must check that for cross-replication cluster zookeeper_path does not contain {uuid} macro.
-            /// It becomes impossible to check if {uuid} is contained inside some unknown macro.
-            if (info.level)
-                throw Exception(ErrorCodes::SYNTAX_ERROR, "Macro 'uuid' should not be inside another macro");
             res += toString(info.table_id.uuid);
             info.expanded_uuid = true;
         }
         else if (macro_name == "server_uuid" && !info.expand_special_macros_only)
         {
             auto uuid = ServerUUID::get();
+            if (UUIDHelpers::Nil == uuid && info.level)
+                throwCannotExpandValueOfMacro(ErrorCodes::BAD_ARGUMENTS);
             if (UUIDHelpers::Nil == uuid)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Macro {{server_uuid}} expanded to zero, which means the UUID is not initialized (most likely it's not a server application)");
@@ -161,8 +175,7 @@ String Macros::expand(const String & s,
             info.has_unknown = true;
         }
         else if (info.level)
-            throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "Unknown macro in config while processing substitutions "
-                            "in the value of a macro, or macro is not supported here");
+            throwCannotExpandValueOfMacro(ErrorCodes::NO_ELEMENTS_IN_CONFIG);
         else
             throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "No macro '{}' in config while processing substitutions in "
                             "'{}' at '{}' or macro is not supported here", macro_name, s, toString(begin));

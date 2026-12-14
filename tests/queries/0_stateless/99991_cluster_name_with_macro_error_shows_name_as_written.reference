@@ -1,7 +1,5 @@
 Requested cluster '{test}' not found
 Requested cluster '{test}' not found
 Requested cluster '{test}' not found
-Unknown macro in config while processing substitutions in the value of a macro, or macro is not supported here
-Unknown macro in config while processing substitutions in the value of a macro, or macro is not supported here
-0
-ACCESS_DENIED
+Cannot expand the value of a macro: it is too deep, has unbalanced { and }, or has a macro that is unknown or not supported here
+Cannot expand the value of a macro: it is too deep, has unbalanced { and }, or has a macro that is unknown or not supported here
