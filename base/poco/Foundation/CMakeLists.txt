@@ -33,8 +33,7 @@ set (SRCS
     src/ASCIIEncoding.cpp
     src/AsyncChannel.cpp
     src/AtomicCounter.cpp
-    src/Base64Decoder.cpp
-    src/Base64Encoder.cpp
+    src/Base64.cpp
     src/BinaryReader.cpp
     src/BinaryWriter.cpp
     src/Bugcheck.cpp
@@ -62,7 +61,6 @@ set (SRCS
     src/File.cpp
     src/FileChannel.cpp
     src/FileStream.cpp
-    src/FileStreamFactory.cpp
     src/Format.cpp
     src/Formatter.cpp
     src/FormattingChannel.cpp
@@ -107,7 +105,6 @@ set (SRCS
     src/SplitterChannel.cpp
     src/Stopwatch.cpp
     src/StreamChannel.cpp
-    src/StreamConverter.cpp
     src/StreamCopier.cpp
     src/String.cpp
     src/StringTokenizer.cpp
@@ -124,8 +121,6 @@ set (SRCS
     src/Unicode.cpp
     src/UnicodeConverter.cpp
     src/URI.cpp
-    src/URIStreamFactory.cpp
-    src/URIStreamOpener.cpp
     src/UTF16Encoding.cpp
     src/UTF32Encoding.cpp
     src/UTF8Encoding.cpp
