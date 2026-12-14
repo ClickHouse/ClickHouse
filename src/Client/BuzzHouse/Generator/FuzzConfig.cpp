@@ -1486,12 +1486,12 @@ void FuzzConfig::validateClickHouseHealth()
     /// is built by the merges, which fail on every retry when its expression divides by a value of the part,
     /// e.g. `modulo(365, c1)` over a row with `c1 = 0`
     static const String data_conversion_errors = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676)";
-    /// The same errors in a replicated mutation, which records them in its queue entry too. The code is only in the text.
+    /// The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     /// `FAULT_INJECTED` comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` with `fault injected`
     /// from `memory_tracker_fault_probability`, which the task retries
     static const String unexpected_queue_error = "\"last_exception\" != '' AND NOT startsWith(\"last_exception\", 'Code: 710.') AND "
                                                  "NOT (startsWith(\"last_exception\", 'Code: 241.') AND \"last_exception\" LIKE '%fault injected%') AND "
-                                                 "NOT (\"type\" = 'MUTATE_PART' AND "
+                                                 "NOT (\"type\" IN ('MUTATE_PART', 'MERGE_PARTS') AND "
                                                  "toUInt32OrZero(extract(\"last_exception\", '^Code: ([0-9]+)[.]')) IN "
         + data_conversion_errors + ") "
         /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on

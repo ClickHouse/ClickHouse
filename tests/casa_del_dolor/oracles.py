@@ -244,12 +244,12 @@ class ElOraculoDeTablas:
     DATA_CONVERSION_ERRORS = (
         "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676)"
     )
-    # The same errors in a replicated mutation, which records them in its queue entry too. The code is only in the text.
+    # The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     # `FAULT_INJECTED` (710) comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` (241) with
     # `fault injected` from `memory_tracker_fault_probability`, which the task retries
     UNEXPECTED_QUEUE_ERROR = (
         "last_exception != '' AND NOT startsWith(last_exception, 'Code: 710.') AND "
-        "NOT (startsWith(last_exception, 'Code: 241.') AND last_exception LIKE '%fault injected%') AND NOT (type = 'MUTATE_PART' AND "
+        "NOT (startsWith(last_exception, 'Code: 241.') AND last_exception LIKE '%fault injected%') AND NOT (type IN ('MUTATE_PART', 'MERGE_PARTS') AND "
         f"toUInt32OrZero(extract(last_exception, '^Code: ([0-9]+)[.]')) IN {DATA_CONVERSION_ERRORS})"
         # A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         # fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
