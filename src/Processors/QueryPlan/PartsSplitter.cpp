@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <list>
+#include <optional>
 #include <ranges>
 
 #include <boost/functional/hash.hpp>
@@ -1262,10 +1263,104 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     return result;
 }
 
+namespace
+{
+
+/// Builds a direct endpoint-comparison range `(lower, upper]` for forward scans whose layer borders
+/// constrain a single ascending physical leading primary-key column present directly in `header`.
+/// Returns `std::nullopt` for reverse scans, descending leading keys, multi-column borders,
+/// computed/aliased key expressions, or types whose `IColumn::compareAt` order is not guaranteed
+/// equivalent to the SQL AST filter.
+std::optional<FilterSortedStreamByRange::KeyRange> tryBuildSingleKeyRange(
+    const Block & header,
+    const KeyDescription & primary_key,
+    const Values * lower,
+    const Values * upper,
+    bool in_reverse_order)
+{
+    if (in_reverse_order || (!lower && !upper))
+        return std::nullopt;
+
+    if ((lower && lower->size() != 1) || (upper && upper->size() != 1))
+        return std::nullopt;
+
+    if (!primary_key.reverse_flags.empty() && primary_key.reverse_flags.front())
+        return std::nullopt;
+
+    if (primary_key.column_names.empty() || primary_key.data_types.empty() || !primary_key.expression)
+        return std::nullopt;
+
+    if (!primary_key.expression_list_ast || primary_key.expression_list_ast->children.empty())
+        return std::nullopt;
+
+    const auto & key_name = primary_key.column_names.front();
+    const auto & key_type = primary_key.data_types.front();
+    if (!key_type || !FilterSortedStreamByRange::isSupportedKeyType(*key_type))
+        return std::nullopt;
+
+    const auto * key_ident = typeid_cast<const ASTIdentifier *>(primary_key.expression_list_ast->children.front().get());
+    if (!key_ident || key_ident->name() != key_name || !key_ident->tryGetAlias().empty())
+        return std::nullopt;
+
+    const auto * output_node = primary_key.expression->getActionsDAG().tryFindInOutputs(key_name);
+    if (!output_node
+        || output_node->type != ActionsDAG::ActionType::INPUT
+        || output_node->result_name != key_name
+        || !output_node->result_type
+        || !output_node->result_type->equals(*key_type))
+        return std::nullopt;
+
+    std::optional<size_t> column_pos;
+    for (size_t i = 0; i < header.columns(); ++i)
+    {
+        const auto & col = header.getByPosition(i);
+        if (col.name != key_name)
+            continue;
+        if (column_pos.has_value() || !col.type || !col.type->equals(*key_type))
+            return std::nullopt;
+        column_pos = i;
+    }
+
+    if (!column_pos.has_value())
+        return std::nullopt;
+
+    auto make_bound_column = [&](const Field & value) -> ColumnPtr
+    {
+        auto col = key_type->createColumn();
+        if (!col->tryInsert(value) || col->size() != 1)
+            return nullptr;
+        return std::move(col);
+    };
+
+    FilterSortedStreamByRange::KeyRange range;
+    range.column_pos = *column_pos;
+    if (lower)
+    {
+        range.lower = make_bound_column(lower->front());
+        if (!range.lower)
+            return std::nullopt;
+    }
+    if (upper)
+    {
+        range.upper = make_bound_column(upper->front());
+        if (!range.upper)
+            return std::nullopt;
+    }
+    return range;
+}
+
+}
+
 /// Applies a FilterSortedStreamByRange built from a per-layer border predicate AST. No-op when the AST
 /// is null (the open first/last interval) or when the pipe is empty. `pipe`'s streams must be sorted by
 /// the primary key.
-static void applyRangeFilterFromAST(Pipe & pipe, ASTPtr & filter_function, const String & description, const KeyDescription & primary_key, ContextPtr context)
+static void applyRangeFilterFromAST(
+    Pipe & pipe,
+    ASTPtr & filter_function,
+    const String & description,
+    const KeyDescription & primary_key,
+    ContextPtr context,
+    std::optional<FilterSortedStreamByRange::KeyRange> key_range = std::nullopt)
 {
     /// An empty pipe has no header at all, and there is nothing to filter in it anyway. Skipping it here
     /// is safe: the only step getters that can return an empty pipe are the merging-pipe getters (the
@@ -1312,9 +1407,12 @@ static void applyRangeFilterFromAST(Pipe & pipe, ASTPtr & filter_function, const
     actions.removeUnusedActions();
     ExpressionActionsPtr expression_actions = std::make_shared<ExpressionActions>(std::move(actions));
     pipe.addSimpleTransform(
-        [&](const SharedHeader & header)
+        [&](const SharedHeader & header, Pipe::StreamType stream_type)
         {
-            auto step = std::make_shared<FilterSortedStreamByRange>(header, expression_actions, filter_function->getColumnName(), true);
+            const bool on_totals = stream_type == Pipe::StreamType::Totals;
+            auto stream_key_range = stream_type == Pipe::StreamType::Main ? key_range : std::nullopt;
+            auto step = std::make_shared<FilterSortedStreamByRange>(
+                header, expression_actions, filter_function->getColumnName(), true, on_totals, std::move(stream_key_range));
             step->setDescription(description);
             return step;
         });
@@ -1346,7 +1444,12 @@ Pipes readByLayers(
                                                   "filter values in ({}, {}]",
                                                   i ? ::toString(borders[i - 1]) : "-inf",
                                                   i < borders.size() ? ::toString(borders[i]) : "+inf");
-        applyRangeFilterFromAST(merging_pipes[i], filters[i], description, primary_key, context);
+        const Values * lower = i > 0 ? &borders[i - 1] : nullptr;
+        const Values * upper = i < borders.size() ? &borders[i] : nullptr;
+        auto key_range = merging_pipes[i].empty()
+            ? std::nullopt
+            : tryBuildSingleKeyRange(merging_pipes[i].getHeader(), primary_key, lower, upper, in_reverse_order);
+        applyRangeFilterFromAST(merging_pipes[i], filters[i], description, primary_key, context, std::move(key_range));
     }
 
     return merging_pipes;
@@ -1361,7 +1464,12 @@ void addLayerRangeFilterToPipe(
     ContextPtr context)
 {
     auto filters = buildFilters(primary_key, borders, in_reverse_order);
-    applyRangeFilterFromAST(pipe, filters.at(layer_index), "filter distributed FINAL layer", primary_key, context);
+    const Values * lower = layer_index > 0 ? &borders.at(layer_index - 1) : nullptr;
+    const Values * upper = layer_index < borders.size() ? &borders.at(layer_index) : nullptr;
+    auto key_range = pipe.empty()
+        ? std::nullopt
+        : tryBuildSingleKeyRange(pipe.getHeader(), primary_key, lower, upper, in_reverse_order);
+    applyRangeFilterFromAST(pipe, filters.at(layer_index), "filter distributed FINAL layer", primary_key, context, std::move(key_range));
 }
 
 RangesInDataParts findPKRangesForFinalAfterSkipIndex(
