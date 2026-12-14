@@ -515,8 +515,8 @@ private:
     QueryStatusPtr query_status;
 };
 
-/// The rows of a slice of a part counted by one source for a phrase of several tokens: about 64 chunks of phrase results.
-constexpr size_t phrase_slice_rows = 64 * TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
+/// The slices of the parts per stream for a phrase of several tokens, so that the streams finish together.
+constexpr size_t phrase_slices_per_stream = 2;
 
 SharedHeader makeCountHeader(const String & count_column_name)
 {
@@ -548,6 +548,8 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
 
     /// A phrase of several tokens is matched chunk by chunk, so the parts are split into slices of whole chunks
     /// claimed by all streams, and a large part is counted in parallel. Otherwise each part is one slice.
+    /// A slice analyzes the index of its part again and reads the postings and positions of its rows in one forward pass
+    /// per token, so the slices are as large as an even load of the streams allows.
     const bool split_parts = resolved->query->getSearchMode() == TextSearchMode::Phrase && resolved->query->getPhraseTokens().size() > 1;
     const size_t max_streams = std::max<size_t>(1, num_streams);
     constexpr size_t chunk_rows = TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
@@ -556,6 +558,8 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
     size_t rows_of_all_parts = 0;
     for (const auto & part : state->parts)
         rows_of_all_parts += part.data_part->rows_count;
+
+    const size_t max_slice_rows = std::max(chunk_rows, divide_round_up(rows_of_all_parts, max_streams * phrase_slices_per_stream));
 
     for (size_t part_idx = 0; part_idx < state->parts.size(); ++part_idx)
     {
@@ -566,12 +570,11 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
             continue;
         }
 
-        /// A part gets a multiple of its share of the streams in slices of about equal size, so the streams finish together.
+        /// A part is split into slices of about equal size, of at most `max_slice_rows` rows.
         size_t slice_rows = part_rows;
         if (split_parts)
         {
-            const size_t part_streams = std::max<size_t>(1, max_streams * part_rows / rows_of_all_parts);
-            const size_t num_slices = std::max<size_t>(1, divide_round_up(part_rows, phrase_slice_rows) / part_streams) * part_streams;
+            const size_t num_slices = divide_round_up(part_rows, max_slice_rows);
             slice_rows = divide_round_up(divide_round_up(part_rows, num_slices), chunk_rows) * chunk_rows;
         }
         for (size_t begin = 0; begin < part_rows; begin += slice_rows)
