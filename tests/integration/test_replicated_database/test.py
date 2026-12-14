@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from helpers.client import QueryTimeoutExceedException
 from helpers.cluster import ClickHouseCluster
 from helpers.network import PartitionManager
 from helpers.test_tools import TSV, assert_eq_with_retry, assert_logs_contain
@@ -2778,11 +2779,24 @@ def test_detach_database_drains_in_flight_ddl(started_cluster):
         detach_thread.start()
         # `fp_detach` sits after the per-table detach loop. Reaching it means the loop already ran while
         # the CREATE was parked; timing out means the DETACH is still waiting for that entry to finish,
-        # which is the intended behaviour. Both outcomes fall through to the assertion below.
+        # which is the intended behaviour. Both outcomes fall through to the assertions below.
         try:
             main_node.query(f"SYSTEM WAIT FAILPOINT {fp_detach} PAUSE", timeout=30)
-        except Exception:  # noqa: BLE001 - a timeout here is the expected fixed-server path
+        except QueryTimeoutExceedException:
             pass
+
+        # Replication must already be stopped while the DETACH waits, so that no new entry can start
+        # executing once the wait is over.
+        active = int(
+            main_node.query(
+                f"SELECT count() FROM system.zookeeper "
+                f"WHERE path = '/test/{db}/replicas/shard1|replica1' AND name = 'active'"
+            )
+        )
+        assert active == 0, (
+            f"DETACH DATABASE waited for the in-flight replicated CREATE TABLE before stopping the "
+            f"replication of {db}"
+        )
 
         attached = int(
             main_node.query(
