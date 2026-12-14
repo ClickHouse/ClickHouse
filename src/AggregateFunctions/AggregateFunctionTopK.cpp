@@ -14,13 +14,19 @@
 #include <DataTypes/DataTypeTuple.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnString.h>
 
+#include <Common/CacheLine.h>
+#include <Common/PODArray.h>
 #include <Common/SpaceSaving.h>
 #include <Common/assert_cast.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/KeyHolderHelpers.h>
 #include <base/arithmeticOverflow.h>
+
+#include <algorithm>
 
 
 namespace DB
@@ -42,6 +48,122 @@ namespace
 {
 
 inline constexpr UInt64 TOP_K_MAX_SIZE = 0xFFFFFF;
+
+using TopKWeightBuffer = PODArrayWithStackMemory<UInt64, 512>;
+
+/// Convert native weights once per batch. Otherwise each weight type duplicates the
+/// aggregation loops for every key type. The common `UInt64` case needs no copy.
+const UInt64 * getTopKWeights(const IColumn * weights, size_t begin, size_t end, TopKWeightBuffer & buffer)
+{
+    if (!weights)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The weight column is missing for `topKWeighted`");
+    if (begin == end)
+        return nullptr;
+    if (const auto * column = typeid_cast<const ColumnUInt64 *>(weights))
+        return column->getData().data() + begin;
+
+    auto convert = [&]<typename T>()
+    {
+        const auto * column = typeid_cast<const ColumnVector<T> *>(weights);
+        if (!column)
+            return false;
+        buffer.resize(end - begin);
+        const auto * data = column->getData().data();
+        std::transform(data + begin, data + end, buffer.data(), [](T value) { return static_cast<UInt64>(value); });
+        return true;
+    };
+    if (convert.template operator()<Int64>()
+        || convert.template operator()<UInt32>() || convert.template operator()<Int32>()
+        || convert.template operator()<UInt16>() || convert.template operator()<Int16>()
+        || convert.template operator()<UInt8>() || convert.template operator()<Int8>())
+        return buffer.data();
+    return nullptr;
+}
+
+template <bool weighted, typename Skip, typename F>
+void withTopKWeights(const IColumn ** columns, size_t begin, size_t end, Skip skip, F && run)
+{
+    if constexpr (!weighted)
+        run([](size_t) -> UInt64 { return 1; });
+    else
+    {
+        TopKWeightBuffer buffer;
+        const auto * weights = columns[1];
+        const auto * data = getTopKWeights(weights, begin, end, buffer);
+        if (!data && begin != end)
+        {
+            /// Only accepted rows can trigger range checks in `getUInt`.
+            buffer.resize(end - begin);
+            for (size_t i = begin; i < end; ++i)
+                if (!skip(i))
+                    buffer[i - begin] = weights->getUInt(i);
+            data = buffer.data();
+        }
+        run([data, begin](size_t i) { return data[i - begin]; });
+    }
+}
+
+/// Numeric aggregates initialize empty batches. Generic aggregates wait for the first accepted row.
+/// This distinction affects the serialized bytes of empty states.
+template <bool weighted, bool padded = false, typename Set, typename GetKey>
+void addTopKRange(
+    Set & set, size_t begin, size_t end, const IColumn ** columns, const UInt8 * null_map,
+    ssize_t if_argument_pos, size_t reserved, GetKey get_key)
+{
+    const UInt8 * flags = if_argument_pos >= 0
+        ? assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data()
+        : nullptr;
+
+    auto skip = [null_map, flags](size_t i) { return (null_map && null_map[i]) || (flags && !flags[i]); };
+    if constexpr (std::is_same_v<decltype(get_key(begin)), std::string_view>)
+    {
+        while (begin < end && skip(begin))
+            ++begin;
+        if (begin == end)
+            return;
+    }
+    if (unlikely(set.capacity() != reserved))
+        set.resize(reserved);
+
+    withTopKWeights<weighted>(columns, begin, end, skip, [&](auto get_weight)
+    {
+        if (null_map || flags)
+            set.template insertBatch<padded>(begin, end, get_key, get_weight, skip);
+        else
+            set.template insertBatch<padded>(begin, end, get_key, get_weight, [](size_t) { return false; });
+    });
+}
+
+/// Prefetch the state first, then the storage it points to. Adaptive aggregation can leave holes in `places`.
+template <typename State, bool weighted, bool nullable_places, typename GetKey>
+void addTopKBatch(
+    size_t begin, size_t end, AggregateDataPtr * places, size_t offset, const IColumn ** columns, size_t reserved, GetKey get_key)
+{
+    /// Use the same two prefetch distances as `argMin` and `argMax`.
+    constexpr size_t lookahead = 16;
+    auto state = [&](size_t i) { return reinterpret_cast<State *>(places[i] + offset); };
+    auto skip = [places](size_t i) { return nullable_places && !places[i]; };
+    withTopKWeights<weighted>(columns, begin, end, skip, [&](auto get_weight)
+    {
+        for (size_t i = begin; i < end; ++i)
+        {
+            if (i + 2 * lookahead < end && (!nullable_places || places[i + 2 * lookahead]))
+            {
+                const auto * next = reinterpret_cast<const char *>(state(i + 2 * lookahead));
+                for (size_t line = 0; line < sizeof(State); line += CH_CACHE_LINE_SIZE)
+                    prefetchAddress(next + line);
+            }
+            if (i + lookahead < end && (!nullable_places || places[i + lookahead]))
+                state(i + lookahead)->value.prefetch();
+            if (skip(i))
+                continue;
+            auto & set = state(i)->value;
+            if (unlikely(set.capacity() != reserved))
+                set.resize(reserved);
+            set.insertRow(get_key(i), get_weight(i));
+        }
+    });
+}
 
 template <typename T>
 struct AggregateFunctionTopKData
@@ -136,82 +258,46 @@ public:
             set.resize(reserved);
     }
 
-    void addBatchSinglePlace(
-        size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** columns, Arena *, ssize_t if_argument_pos)
-        const override
+    template <bool nullable_places>
+    void addBatchImpl(
+        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        const IColumn ** columns, Arena * arena, ssize_t if_argument_pos) const
     {
-        auto & set = this->data(place).value;
-        ensureCapacity(set);
-
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
-
         if (if_argument_pos >= 0)
-        {
-            const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
-            for (size_t i = row_begin; i < row_end; ++i)
-            {
-                if (flags[i])
-                {
-                    if constexpr (is_weighted)
-                        set.insert(data[i], columns[1]->getUInt(i));
-                    else
-                        set.insert(data[i]);
-                }
-            }
-        }
-        else
-        {
-            for (size_t i = row_begin; i < row_end; ++i)
-            {
-                if constexpr (is_weighted)
-                    set.insert(data[i], columns[1]->getUInt(i));
-                else
-                    set.insert(data[i]);
-            }
-        }
+            return Base::addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+        const auto * keys = assert_cast<const ColumnVector<T> &>(*columns[0]).getData().data();
+        addTopKBatch<State, is_weighted, nullable_places>(row_begin, row_end, places, place_offset, columns, reserved,
+            [keys](size_t i) { return keys[i]; });
+    }
+
+    void addBatch(
+        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        const IColumn ** columns, Arena * arena, ssize_t if_argument_pos) const override
+    {
+        addBatchImpl<true>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatchWithNonNullPlaces(
+        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        const IColumn ** columns, Arena * arena, ssize_t if_argument_pos) const override
+    {
+        addBatchImpl<false>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatchSinglePlace(
+        size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** columns,
+        Arena * arena, ssize_t if_argument_pos) const override
+    {
+        addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, nullptr, arena, if_argument_pos);
     }
 
     void addBatchSinglePlaceNotNull(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr __restrict place,
-        const IColumn ** columns,
-        const UInt8 * null_map,
-        Arena *,
-        ssize_t if_argument_pos) const override
+        size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** columns,
+        const UInt8 * null_map, Arena *, ssize_t if_argument_pos) const override
     {
-        auto & set = this->data(place).value;
-        ensureCapacity(set);
-
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
-
-        if (if_argument_pos >= 0)
-        {
-            const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
-            for (size_t i = row_begin; i < row_end; ++i)
-            {
-                if (!null_map[i] && flags[i])
-                {
-                    if constexpr (is_weighted)
-                        set.insert(data[i], columns[1]->getUInt(i));
-                    else
-                        set.insert(data[i]);
-                }
-            }
-        }
-        else
-        {
-            for (size_t i = row_begin; i < row_end; ++i)
-            {
-                if (!null_map[i])
-                {
-                    if constexpr (is_weighted)
-                        set.insert(data[i], columns[1]->getUInt(i));
-                    else
-                        set.insert(data[i]);
-                }
-            }
-        }
+        const auto * keys = assert_cast<const ColumnVector<T> &>(*columns[0]).getData().data();
+        addTopKRange<is_weighted>(this->data(place).value, row_begin, row_end, columns, null_map, if_argument_pos, reserved,
+            [keys](size_t i) { return keys[i]; });
     }
 
     void addManyDefaults(AggregateDataPtr __restrict place, const IColumn ** columns, size_t length, Arena * /*arena*/) const override
@@ -264,46 +350,26 @@ public:
         ColumnArray::Offsets & offsets_to = arr_to.getOffsets();
 
         const typename State::Set & set = this->data(place).value;
-        auto result_vec = set.topK(threshold);
-        size_t size = result_vec.size();
-
-        offsets_to.push_back(offsets_to.back() + size);
-
-        IColumn & data_to = arr_to.getData();
-
+        auto & data_to = arr_to.getData();
         if (include_counts)
         {
-            auto & column_tuple = assert_cast<ColumnTuple &>(data_to);
-
-            auto & column_key = assert_cast<ColumnVector<T> &>(column_tuple.getColumn(0)).getData();
-            auto & column_count = assert_cast<ColumnVector<UInt64> &>(column_tuple.getColumn(1)).getData();
-            auto & column_error = assert_cast<ColumnVector<UInt64> &>(column_tuple.getColumn(2)).getData();
-            size_t old_size = column_key.size();
-            column_key.resize(old_size + size);
-            column_count.resize(old_size + size);
-            column_error.resize(old_size + size);
-
-            size_t i = 0;
-            for (auto it = result_vec.begin(); it != result_vec.end(); ++it, ++i)
+            auto & tuple = assert_cast<ColumnTuple &>(data_to);
+            auto & keys = assert_cast<ColumnVector<T> &>(tuple.getColumn(0)).getData();
+            auto & counts = assert_cast<ColumnUInt64 &>(tuple.getColumn(1)).getData();
+            auto & errors = assert_cast<ColumnUInt64 &>(tuple.getColumn(2)).getData();
+            set.forEachTopK(threshold, [&](const auto & counter)
             {
-                column_key[old_size + i] = it->key;
-                column_count[old_size + i] = it->count;
-                column_error[old_size + i] = it->error;
-            }
-
+                keys.push_back(counter.key);
+                counts.push_back(counter.count);
+                errors.push_back(counter.error);
+            });
         }
         else
         {
-
-            auto & column_key = assert_cast<ColumnVector<T> &>(data_to).getData();
-            size_t old_size = column_key.size();
-            column_key.resize(old_size + size);
-            size_t i = 0;
-            for (auto it = result_vec.begin(); it != result_vec.end(); ++it, ++i)
-            {
-                column_key[old_size + i] = it->key;
-            }
+            auto & keys = assert_cast<ColumnVector<T> &>(data_to).getData();
+            set.forEachTopK(threshold, [&](const auto & counter) { keys.push_back(counter.key); });
         }
+        offsets_to.push_back(data_to.size());
     }
 };
 
@@ -324,6 +390,7 @@ class AggregateFunctionTopKGeneric final
     : public IAggregateFunctionDataHelper<AggregateFunctionTopKGenericData, AggregateFunctionTopKGeneric<is_plain_column, is_weighted>>
 {
 private:
+    using Base = IAggregateFunctionDataHelper<AggregateFunctionTopKGenericData, AggregateFunctionTopKGeneric<is_plain_column, is_weighted>>;
     using State = AggregateFunctionTopKGenericData;
 
     UInt64 threshold;
@@ -334,7 +401,7 @@ private:
 public:
     AggregateFunctionTopKGeneric(
         UInt64 threshold_, UInt64 reserved_, bool include_counts_, bool is_approx_top_k_, const DataTypes & argument_types_, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionTopKGenericData, AggregateFunctionTopKGeneric<is_plain_column, is_weighted>>(argument_types_, params, createResultType(argument_types_, include_counts_))
+        : Base(argument_types_, params, createResultType(argument_types_, include_counts_))
         , threshold(threshold_), reserved(reserved_), include_counts(include_counts_), is_approx_top_k(is_approx_top_k_) {}
 
     [[nodiscard]] String getName() const override
@@ -379,7 +446,7 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override
     {
-        return true;
+        return !is_plain_column;
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
@@ -411,11 +478,78 @@ public:
             auto settings = IColumn::SerializationSettings::createForAggregationState();
             auto str_serialized = columns[0]->serializeValueIntoArena(row_num, *arena, begin, &settings);
             if constexpr (is_weighted)
-                set.insert(str_serialized, columns[1]->getUInt(row_num));
+                set.insertRow(str_serialized, columns[1]->getUInt(row_num));
             else
-                set.insert(str_serialized);
+                set.insertRow(str_serialized, 1);
             arena->rollback(str_serialized.size());
         }
+    }
+
+    template <bool nullable_places>
+    void addBatchImpl(
+        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        const IColumn ** columns, Arena * arena, ssize_t if_argument_pos) const
+    {
+        if constexpr (is_plain_column)
+        {
+            if (if_argument_pos < 0)
+            {
+                if (const auto * keys = typeid_cast<const ColumnString *>(columns[0]))
+                    return addTopKBatch<State, is_weighted, nullable_places>(row_begin, row_end, places, place_offset, columns, reserved,
+                        [keys](size_t i) { return keys->getDataAt(i); });
+            }
+        }
+        Base::addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatch(
+        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        const IColumn ** columns, Arena * arena, ssize_t if_argument_pos) const override
+    {
+        addBatchImpl<true>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatchWithNonNullPlaces(
+        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        const IColumn ** columns, Arena * arena, ssize_t if_argument_pos) const override
+    {
+        addBatchImpl<false>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatchSinglePlace(
+        size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** columns,
+        Arena * arena, ssize_t if_argument_pos) const override
+    {
+        addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, nullptr, arena, if_argument_pos);
+    }
+
+    void addBatchSinglePlaceNotNull(
+        size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** columns,
+        const UInt8 * null_map, Arena * arena, ssize_t if_argument_pos) const override
+    {
+        if constexpr (is_plain_column)
+        {
+            const auto add_range = [&]<typename Column>(const Column * keys)
+            {
+                /// Both string columns store their bytes in a `PaddedPODArray`.
+                constexpr bool padded = std::is_same_v<Column, ColumnString> || std::is_same_v<Column, ColumnFixedString>;
+                return addTopKRange<is_weighted, padded>(
+                    this->data(place).value, row_begin, row_end, columns, null_map, if_argument_pos, reserved,
+                    [keys](size_t i) { return keys->getDataAt(i); });
+            };
+
+            if (const auto * keys = typeid_cast<const ColumnString *>(columns[0]))
+                return add_range(keys);
+            if (const auto * keys = typeid_cast<const ColumnFixedString *>(columns[0]))
+                return add_range(keys);
+            /// Arrays of fixed-width elements expose stable views into the nested column.
+            if (const auto * keys = typeid_cast<const ColumnArray *>(columns[0]))
+                return add_range(keys);
+        }
+        if (null_map)
+            Base::addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
+        else
+            Base::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
@@ -435,32 +569,29 @@ public:
         ColumnArray::Offsets & offsets_to = arr_to.getOffsets();
 
         const typename State::Set & set = this->data(place).value;
-        auto result_vec = set.topK(threshold);
-        size_t size = result_vec.size();
-        offsets_to.push_back(offsets_to.back() + size);
-
         IColumn & data_to = arr_to.getData();
-
         if (include_counts)
         {
-            auto & column_tuple = assert_cast<ColumnTuple &>(data_to);
-            IColumn & column_key = column_tuple.getColumn(0);
-            IColumn & column_count = column_tuple.getColumn(1);
-            IColumn & column_error = column_tuple.getColumn(2);
-            for (auto &elem : result_vec)
+            auto & tuple = assert_cast<ColumnTuple &>(data_to);
+            auto & keys = tuple.getColumn(0);
+            auto & counts = assert_cast<ColumnUInt64 &>(tuple.getColumn(1)).getData();
+            auto & errors = assert_cast<ColumnUInt64 &>(tuple.getColumn(2)).getData();
+            set.forEachTopK(threshold, [&](const auto & counter)
             {
-                column_count.insert(elem.count);
-                column_error.insert(elem.error);
-                deserializeAndInsert<is_plain_column>(elem.key, column_key);
-            }
+                deserializeAndInsert<is_plain_column>(counter.key, keys);
+                counts.push_back(counter.count);
+                errors.push_back(counter.error);
+            });
+        }
+        else if (auto * strings = typeid_cast<ColumnString *>(&data_to); is_plain_column && strings)
+        {
+            set.forEachTopK(threshold, [&](const auto & counter) { strings->insertData(counter.key.data(), counter.key.size()); });
         }
         else
         {
-            for (auto & elem : result_vec)
-            {
-                deserializeAndInsert<is_plain_column>(elem.key, data_to);
-            }
+            set.forEachTopK(threshold, [&](const auto & counter) { deserializeAndInsert<is_plain_column>(counter.key, data_to); });
         }
+        offsets_to.push_back(data_to.size());
     }
 };
 
