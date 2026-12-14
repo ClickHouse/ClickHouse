@@ -109,13 +109,7 @@ SQLQueryPiece applyFunctionIntegral(
     res.end_time = node_range.end_time;
     res.step = node_range.step;
 
-    /// A range vector made from a scalar has no metric name to drop.
-    if (from_scalar)
-        res.metric_name_dropped = true;
-    else
-        res = dropMetricName(std::move(res), context);
-
-    return res;
+    return dropMetricName(std::move(res), context);
 }
 
 }

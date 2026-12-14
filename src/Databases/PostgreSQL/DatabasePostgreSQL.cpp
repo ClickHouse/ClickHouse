@@ -734,7 +734,7 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
             configuration = StoragePostgreSQL::processNamedCollectionResult(
                 *named_collection, &postgresql_settings, args.context,
                 globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table=*/ false);
-            use_table_cache = named_collection->getOrDefault<UInt64>("use_table_cache", 0);
+            use_table_cache = named_collection->getOrDefault<bool>("use_table_cache", false);
         }
         else
         {

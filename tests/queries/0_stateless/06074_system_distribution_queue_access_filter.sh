@@ -50,6 +50,7 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO dist_denied SELECT * FROM numbers(2) SETTINGS prefer_localhost_replica = 0, distributed_foreground_insert = 0;
     INSERT INTO ${vis}.dist_by_database SELECT * FROM numbers(2) SETTINGS prefer_localhost_replica = 0, distributed_foreground_insert = 0;
 
+    SET enable_database_overlay = 1;
     CREATE DATABASE ${ext} ENGINE = Overlay(currentDatabase());
 
     CREATE USER ${user} IDENTIFIED WITH no_password;

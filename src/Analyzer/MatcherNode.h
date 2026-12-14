@@ -130,11 +130,6 @@ public:
     /// Returns true if `EXCEPT` removes the column or `REPLACE` substitutes it (an `APPLY` before them uses the column)
     [[nodiscard]] bool isColumnDiscardedByTransformers(const std::string & column_name) const;
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::MATCHER;
-    }
-
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
 protected:
