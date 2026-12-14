@@ -69,9 +69,12 @@ struct TextBlock
     }
 
     /// The vectors are not compared with `==`: it is an error of the AltiVec dialect of some targets.
+    /// The pattern is not made by a conversion of the character to a vector: it is a warning for `char8_t`.
     [[nodiscard]] ALWAYS_INLINE UInt64 equal(char c) const
     {
-        return ~__builtin_bit_cast(UInt64, __builtin_convertvector(bytes ^ static_cast<UInt8>(c), Bits));
+        Bytes pattern;
+        memset(&pattern, c, sizeof(pattern));
+        return ~__builtin_bit_cast(UInt64, __builtin_convertvector(bytes ^ pattern, Bits));
     }
 };
 
