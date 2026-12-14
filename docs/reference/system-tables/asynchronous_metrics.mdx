@@ -249,9 +249,17 @@ Sum of the resident set size (VmRSS) over all live processes of executable and e
 
 Number of live processes spawned for executable and executable_pool user-defined functions, including their descendant processes.
 
+### FilesystemCacheActiveBytes {#filesystemcacheactivebytes}
+
+Unique bytes of the `cache` virtual filesystem served from the cache in the last full efficiency window (`efficiency_window_sec`), rounded up to 64 KiB granules. Only bytes served from the cache count; a read that fills the cache does not. A hit counts the bytes that the cache fills into the read buffer (one buffer, `prefetch_buffer_size` by default, cut at the end of the read), not the bytes that the query decompresses. A read counts when the reader releases the file segment, so a read at the end of a window can count in the next one. The window is frozen at most one asynchronous metrics update after it ends. Active, passive and idle bytes add up to the cache size without temporary data and without the downloads in progress.
+
 ### FilesystemCacheBytes {#filesystemcachebytes}
 
 Total bytes in the `cache` virtual filesystem. This cache is hold on disk.
+
+### FilesystemCacheBytesBySegmentSize {#filesystemcachebytesbysegmentsize}
+
+Bytes in the `cache` virtual filesystem by the size of the file segment range. The key is the inclusive upper bound of the size bucket in bytes, or `inf`. Temporary data is not counted. A download counts when the downloader releases the file segment.
 
 ### FilesystemCacheCapacity {#filesystemcachecapacity}
 
@@ -260,6 +268,30 @@ Total capacity in the `cache` virtual filesystem. This cache is hold on disk.
 ### FilesystemCacheFiles {#filesystemcachefiles}
 
 Total number of cached file segments in the `cache` virtual filesystem. This cache is hold on disk.
+
+### FilesystemCacheFileSegmentsBySize {#filesystemcachefilesegmentsbysize}
+
+The number of file segments in the `cache` virtual filesystem by the size of their range. The key is the inclusive upper bound of the size bucket in bytes, or `inf`. Temporary data is not counted. A download counts when the downloader releases the file segment.
+
+### FilesystemCacheIdleBytes {#filesystemcacheidlebytes}
+
+Bytes of the `cache` virtual filesystem in file segments with no cache hit in the last full efficiency window. Temporary data is not counted.
+
+### FilesystemCacheLargeSegmentsActiveBytes {#filesystemcachelargesegmentsactivebytes}
+
+The part of `FilesystemCacheActiveBytes` in large file segments: the ones with a range larger than `boundary_alignment`.
+
+### FilesystemCacheLargeSegmentsIdleBytes {#filesystemcachelargesegmentsidlebytes}
+
+The part of `FilesystemCacheIdleBytes` in large file segments: the ones with a range larger than `boundary_alignment`.
+
+### FilesystemCacheLargeSegmentsPassiveBytes {#filesystemcachelargesegmentspassivebytes}
+
+The part of `FilesystemCachePassiveBytes` in large file segments: the ones with a range larger than `boundary_alignment`.
+
+### FilesystemCachePassiveBytes {#filesystemcachepassivebytes}
+
+Bytes of the `cache` virtual filesystem not served from the cache in the last full efficiency window, in file segments with at least one cache hit in it. Cache efficiency is active / (active + passive).
 
 ### FilesystemLogsPathAvailableBytes {#filesystemlogspathavailablebytes}
 
