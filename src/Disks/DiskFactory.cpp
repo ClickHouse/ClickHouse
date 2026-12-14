@@ -6,6 +6,7 @@
 #include <Interpreters/Context.h>
 
 #include <fmt/ranges.h>
+#include <Poco/Util/XMLConfiguration.h>
 
 namespace DB
 {
@@ -172,7 +173,7 @@ void DiskFactory::applyNewSettings(
             ProxyConfigurationResolverProvider::getFromOldSettingsFormat(ProxyConfiguration::Protocol::HTTP, parent_prefix, *probe_config);
 
             for (const auto & key : probe_config->getUnusedKeys(section_prefix))
-                unknown_keys.push_back(ConfigurationWithUsageTracking::unescapeDots(section) + "." + key);
+                unknown_keys.push_back(Poco::Util::XMLConfiguration::unescapeKey(section) + "." + key);
         }
 
         checkForUnknownKeys(unknown_keys, name, disk_type, context);

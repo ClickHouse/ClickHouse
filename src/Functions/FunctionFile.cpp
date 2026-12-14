@@ -1,7 +1,9 @@
+#include <base/pathToString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/IColumn.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
 #include <Access/Common/AccessFlags.h>
 #include <DataTypes/DataTypeString.h>
@@ -35,14 +37,24 @@ public:
     static constexpr auto name = "file";
     static FunctionPtr create(ContextPtr context)
     {
-        if (context && context->getApplicationType() != Context::ApplicationType::LOCAL)
-            context->checkAccess(AccessType::READ, toStringSource(AccessTypeObjects::Source::FILE));
+        return std::make_shared<FunctionFile>(context);
+    }
 
-        return std::make_shared<FunctionFile>();
+    explicit FunctionFile(const ContextPtr & context)
+    {
+        if (context && context->getApplicationType() != Context::ApplicationType::LOCAL)
+            access_check.emplace(context);
     }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] String getName() const override { return name; }
+
+    void checkAccessOnBuild() const override
+    {
+        if (access_check)
+            access_check->check(AccessType::READ, toStringSource(AccessTypeObjects::Source::FILE));
+    }
+
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
@@ -55,7 +67,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
@@ -104,8 +116,8 @@ public:
         res_offsets.resize(input_rows_count);
 
         const auto & context = Context::getGlobalContextInstance();
-        fs::path user_files_absolute_path = fs::canonical(fs::path(context->getUserFilesPath()));
-        std::string user_files_absolute_path_string = user_files_absolute_path.string();
+        fs::path user_files_absolute_path = fs::canonical(pathFromString(context->getUserFilesPath()));
+        std::string user_files_absolute_path_string = pathToGenericString(user_files_absolute_path);
 
         // If run in Local mode, no need for path checking.
         bool need_check = context->getApplicationType() != Context::ApplicationType::LOCAL;
@@ -113,7 +125,7 @@ public:
         for (size_t row = 0; row < input_rows_count; ++row)
         {
             std::string_view filename = column_src->getDataAt(row);
-            fs::path file_path(filename.data(), filename.data() + filename.size());
+            fs::path file_path = pathFromString(filename);
 
             if (file_path.is_relative())
                 file_path = user_files_absolute_path / file_path;
@@ -124,10 +136,10 @@ public:
 
             try
             {
-                if (need_check && !fileOrSymlinkPathStartsWith(file_path.string(), user_files_absolute_path_string))
-                    throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "File is not inside {}", user_files_absolute_path.string());
+                if (need_check && !fileOrSymlinkPathStartsWith(pathToGenericString(file_path), user_files_absolute_path_string))
+                    throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "File is not inside {}", pathToGenericString(user_files_absolute_path));
 
-                ReadBufferFromFile in(file_path);
+                ReadBufferFromFile in(pathToGenericString(file_path));
                 auto out = WriteBufferFromVector<ColumnString::Chars>(res_chars, AppendModeTag{});
                 copyData(in, out);
             }
@@ -150,6 +162,10 @@ public:
 
         return result;
     }
+
+private:
+    /// Not set for `clickhouse-local` and for the creation without a context.
+    std::optional<FunctionAccessCheck> access_check;
 };
 
 
