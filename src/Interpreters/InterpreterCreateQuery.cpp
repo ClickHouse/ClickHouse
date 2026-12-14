@@ -1159,6 +1159,27 @@ std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySour
     return {};
 }
 
+AccessRightsElements InterpreterCreateQuery::getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null)
+{
+    AccessRightsElements access;
+    if (!create.dictionary)
+        return access;
+    const auto file = toStringSource(AccessTypeObjects::Source::FILE);
+    if (!source_replaced_to_null && create.dictionary->source)
+    {
+        const String source = Poco::toLower(create.dictionary->source->name);
+        if (source == "file" || source == "yamlregexptree")
+            access.emplace_back(AccessType::READ, file);
+    }
+    if (create.dictionary->layout)
+    {
+        const String layout = Poco::toLower(create.dictionary->layout->layout_type);
+        if (layout == "ssd_cache" || layout == "complex_key_ssd_cache")
+            access.emplace_back(AccessType::WRITE, file);
+    }
+    return access;
+}
+
 /// `CREATE TABLE t AS s3(...)` creates the same permanent table as `CREATE TABLE t ENGINE = S3(...)`, so it needs the
 /// same `TABLE ENGINE ON S3` grant. Only unfiltered `READ ON S3` and `WRITE ON S3` imply that grant, because writes
 /// to a table are not checked against the source grants: a key renamed by `s3_create_new_file_on_insert`, or an
@@ -4808,6 +4829,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     /// rest of the definition is built with this context, which checks its collections.
     if (auto collection_name = getNamedCollectionOfDictionarySource(create); collection_name && !collection_name->empty())
         required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
+    /// So are the grants on the files that it reads and writes.
+    required_access.append_range(getFileAccessOfDictionary(create));
     if (!create.cluster.empty() && DiskFromAST::usesCustomDisk(query_ptr, getContext()))
         required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 
