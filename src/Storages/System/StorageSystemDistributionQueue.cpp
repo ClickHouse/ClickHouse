@@ -23,25 +23,25 @@ ColumnsDescription StorageSystemDistributionQueue::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        { "database",              std::make_shared<DataTypeString>(), "Name of the database."},
-        { "table",                 std::make_shared<DataTypeString>(), "Name of the table."},
-        { "data_path",             std::make_shared<DataTypeString>(), "Path to the folder with local files."},
-        { "is_blocked",            std::make_shared<DataTypeUInt8>(), "Flag indicates whether sending local files to the server is blocked."},
-        { "error_count",           std::make_shared<DataTypeUInt64>(), "Number of errors."},
-        { "data_files",            std::make_shared<DataTypeUInt64>(), "Number of local files in a folder."},
-        { "data_compressed_bytes", std::make_shared<DataTypeUInt64>(), "Size of compressed data in local files, in bytes."},
-        { "broken_data_files",            std::make_shared<DataTypeUInt64>(), "Number of files that has been marked as broken (due to an error)."},
-        { "broken_data_compressed_bytes", std::make_shared<DataTypeUInt64>(), "Size of compressed data in broken files, in bytes."},
-        { "last_exception",        std::make_shared<DataTypeString>(), "Text message about the last error that occurred (if any)."},
-        { "last_exception_time",        std::make_shared<DataTypeDateTime>(), "Time when last exception occurred."},
+        { "database",              make_intrusive<DataTypeString>(), "Name of the database."},
+        { "table",                 make_intrusive<DataTypeString>(), "Name of the table."},
+        { "data_path",             make_intrusive<DataTypeString>(), "Path to the folder with local files."},
+        { "is_blocked",            make_intrusive<DataTypeUInt8>(), "Flag indicates whether sending local files to the server is blocked."},
+        { "error_count",           make_intrusive<DataTypeUInt64>(), "Number of errors."},
+        { "data_files",            make_intrusive<DataTypeUInt64>(), "Number of local files in a folder."},
+        { "data_compressed_bytes", make_intrusive<DataTypeUInt64>(), "Size of compressed data in local files, in bytes."},
+        { "broken_data_files",            make_intrusive<DataTypeUInt64>(), "Number of files that has been marked as broken (due to an error)."},
+        { "broken_data_compressed_bytes", make_intrusive<DataTypeUInt64>(), "Size of compressed data in broken files, in bytes."},
+        { "last_exception",        make_intrusive<DataTypeString>(), "Text message about the last error that occurred (if any)."},
+        { "last_exception_time",        make_intrusive<DataTypeDateTime>(), "Time when last exception occurred."},
     };
 }
 
 Block StorageSystemDistributionQueue::getFilterSampleBlock() const
 {
     return {
-        { {}, std::make_shared<DataTypeString>(), "database" },
-        { {}, std::make_shared<DataTypeString>(), "table" },
+        { {}, make_intrusive<DataTypeString>(), "database" },
+        { {}, make_intrusive<DataTypeString>(), "table" },
     };
 }
 
@@ -102,8 +102,8 @@ void StorageSystemDistributionQueue::fillData(MutableColumns & res_columns, Cont
     {
         Block filtered_block
         {
-            { col_database_to_filter, std::make_shared<DataTypeString>(), "database" },
-            { col_table_to_filter, std::make_shared<DataTypeString>(), "table" },
+            { col_database_to_filter, make_intrusive<DataTypeString>(), "database" },
+            { col_table_to_filter, make_intrusive<DataTypeString>(), "table" },
         };
 
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context);
