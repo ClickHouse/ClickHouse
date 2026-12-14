@@ -275,6 +275,28 @@ INSERT INTO t_null_named_tuple_order VALUES (
 SELECT a[1], a[2].x, a[2].y FROM t_null_named_tuple_order;
 DROP TABLE t_null_named_tuple_order;
 
+-- A NULL tuple carried by a `Variant` cannot be merged with its neighbours without converting them to `Dynamic`, so
+-- the source type of the composite is kept, and the `Dynamic` neighbour keeps its source type.
+DROP TABLE IF EXISTS t_null_variant_tuple_dynamic;
+CREATE TABLE t_null_variant_tuple_dynamic (a Array(Tuple(d Dynamic)), m Map(String, Tuple(d Dynamic))) ENGINE = Memory;
+INSERT INTO t_null_variant_tuple_dynamic VALUES (
+    [CAST(NULL AS Variant(String, Tuple(Nullable(DateTime64(3, 'UTC'))))),
+     CAST(tuple(toNullable(toDateTime64('2020-01-03', 3, 'UTC'))) AS Variant(String, Tuple(Nullable(DateTime64(3, 'UTC')))))],
+    map('a', CAST(NULL AS Variant(String, Tuple(Nullable(DateTime64(3, 'UTC'))))),
+        'b', CAST(tuple(toNullable(toDateTime64('2020-01-03', 3, 'UTC'))) AS Variant(String, Tuple(Nullable(DateTime64(3, 'UTC')))))));
+SELECT dynamicType(a[2].d), a[2].d, dynamicType(m['b'].d), m['b'].d FROM t_null_variant_tuple_dynamic;
+DROP TABLE t_null_variant_tuple_dynamic;
+
+-- The default of a replaced NULL named tuple is laid out by position, like the conversion afterwards, so the members
+-- with differently ordered names in the source do not get each other's defaults.
+DROP TABLE IF EXISTS t_null_named_tuple_reordered;
+CREATE TABLE t_null_named_tuple_reordered (a Array(Tuple(x Int64, y Enum8('neg' = -1, 'zero' = 0))), b Array(Tuple(x UInt64, y String))) ENGINE = Memory;
+INSERT INTO t_null_named_tuple_reordered VALUES (
+    [CAST(NULL AS Nullable(Tuple(y Enum8('neg' = -1, 'zero' = 0), x Int64)))],
+    [CAST(NULL AS Nullable(Tuple(y String, x UInt64)))]);
+SELECT a[1].x, a[1].y, b[1].x, b[1].y FROM t_null_named_tuple_reordered;
+DROP TABLE t_null_named_tuple_reordered;
+
 -- A `Bool` element holding another byte than 0 or 1 is normalized, also when another element needs a conversion.
 SET input_format_null_as_default = 0;
 DROP TABLE IF EXISTS t_bool_normalized;

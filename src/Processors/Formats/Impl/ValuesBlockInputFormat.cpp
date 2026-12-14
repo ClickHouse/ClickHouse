@@ -415,13 +415,20 @@ namespace
     /// The `Nullable` and `LowCardinality` wrappers are looked through: a replaced element has the bare target type,
     /// while the others can have a `Nullable(Tuple(...))` source type, and their common parts must still be kept.
     /// The merged type is `Nullable` when one of the sides is, because such an element can still be NULL.
+    /// Returns nullptr when a differing part has a target type with a dynamic structure (`Dynamic`, `JSON`): converting
+    /// the elements to it would lose their source types (a `DateTime64` stored into `Dynamic` would become a `Decimal`),
+    /// so the caller must keep the source type of the composite instead.
     DataTypePtr mergeElementHints(const DataTypePtr & lhs, const DataTypePtr & rhs, const DataTypePtr & target)
     {
+        if (!lhs || !rhs)
+            return nullptr;
         if (lhs == rhs || lhs->equals(*rhs))
             return lhs;
 
         const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
         DataTypePtr merged = mergeElementHintsImpl(remove_wrappers(lhs), remove_wrappers(rhs), remove_wrappers(target));
+        if (!merged)
+            return nullptr;
         if (isNullableOrLowCardinalityNullable(lhs) || isNullableOrLowCardinalityNullable(rhs) || isNullableOrLowCardinalityNullable(target))
             merged = makeNullableSafe(merged);
         return merged;
@@ -443,7 +450,11 @@ namespace
                 DataTypes merged;
                 merged.reserve(target_elements.size());
                 for (size_t i = 0; i < target_elements.size(); ++i)
+                {
                     merged.push_back(mergeElementHints(lhs_tuple->getElements()[i], rhs_tuple->getElements()[i], target_elements[i]));
+                    if (!merged.back())
+                        return nullptr;
+                }
                 return lhs_tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(merged, lhs_tuple->getElementNames())
                                                      : make_intrusive<DataTypeTuple>(merged);
             }
@@ -453,19 +464,25 @@ namespace
             const auto * lhs_array = typeid_cast<const DataTypeArray *>(lhs.get());
             const auto * rhs_array = typeid_cast<const DataTypeArray *>(rhs.get());
             if (lhs_array && rhs_array)
-                return make_intrusive<DataTypeArray>(
-                    mergeElementHints(lhs_array->getNestedType(), rhs_array->getNestedType(), target_array->getNestedType()));
+            {
+                auto nested = mergeElementHints(lhs_array->getNestedType(), rhs_array->getNestedType(), target_array->getNestedType());
+                return nested ? make_intrusive<DataTypeArray>(nested) : nullptr;
+            }
         }
         else if (const auto * target_map = typeid_cast<const DataTypeMap *>(target.get()))
         {
             const auto * lhs_map = typeid_cast<const DataTypeMap *>(lhs.get());
             const auto * rhs_map = typeid_cast<const DataTypeMap *>(rhs.get());
             if (lhs_map && rhs_map)
-                return make_intrusive<DataTypeMap>(
-                    mergeElementHints(lhs_map->getKeyType(), rhs_map->getKeyType(), target_map->getKeyType()),
-                    mergeElementHints(lhs_map->getValueType(), rhs_map->getValueType(), target_map->getValueType()));
+            {
+                auto key = mergeElementHints(lhs_map->getKeyType(), rhs_map->getKeyType(), target_map->getKeyType());
+                auto mapped = mergeElementHints(lhs_map->getValueType(), rhs_map->getValueType(), target_map->getValueType());
+                return key && mapped ? make_intrusive<DataTypeMap>(key, mapped) : nullptr;
+            }
         }
 
+        if (target->hasDynamicStructure())
+            return nullptr;
         return target;
     }
 
@@ -474,8 +491,7 @@ namespace
     /// (`Dynamic`, `Variant`, `Nullable`) and the empty arrays and maps are values of any type, so they get their
     /// source type as the hint: otherwise merging the hints with the other elements of an `Array` or a `Map` would
     /// make the other elements lose their source type, and a `DateTime64` stored into `Dynamic` would become a
-    /// `Decimal`. The elements of a named tuple are ordered like in the source, where they are matched by name
-    /// later (in `castColumn`), so that a positional merge with the other elements does not swap the members.
+    /// `Decimal`. The elements of a tuple are matched by position, like `convertFieldToType` does afterwards.
     /// Only the other non-NULL scalars of the default get the target type: the `Time` default is not a value of
     /// the source `DateTime('Asia/Tokyo')`.
     DataTypePtr replaceNullWithDefaultInSourceLayout(Field & value, const DataTypePtr & target, const DataTypePtr & source)
@@ -502,34 +518,12 @@ namespace
             const size_t size = target_elements.size();
             const auto & source_elements = source_tuple->getElements();
 
-            /// The source position of each target element: by name when both tuples have the same names, otherwise
-            /// by position.
-            VectorWithMemoryTracking<size_t> source_positions(size);
-            for (size_t i = 0; i < size; ++i)
-                source_positions[i] = i;
-            if (target_tuple->hasExplicitNames() && source_tuple->hasExplicitNames())
-            {
-                bool all_found = true;
-                for (size_t i = 0; i < size && all_found; ++i)
-                {
-                    auto position = source_tuple->tryGetPositionByName(target_tuple->getElementNames()[i]);
-                    if (position)
-                        source_positions[i] = *position;
-                    else
-                        all_found = false;
-                }
-                if (!all_found)
-                    for (size_t i = 0; i < size; ++i)
-                        source_positions[i] = i;
-            }
-
+            /// The elements are matched by position, not by name, like in `convertFieldToType`, which converts the
+            /// value afterwards.
             Tuple result(size);
             DataTypes hints(size);
             for (size_t i = 0; i < size; ++i)
-            {
-                const size_t j = source_positions[i];
-                hints[j] = replaceNullWithDefaultInSourceLayout(result[j], target_elements[i], source_elements[j]);
-            }
+                hints[i] = replaceNullWithDefaultInSourceLayout(result[i], target_elements[i], source_elements[i]);
             value = std::move(result);
             return source_tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(hints, source_tuple->getElementNames())
                                                     : make_intrusive<DataTypeTuple>(hints);
@@ -612,6 +606,12 @@ namespace
         DataTypes merged(hints.begin(), hints.begin() + num_slots);
         for (size_t i = num_slots; i < elements.size(); ++i)
             merged[i % num_slots] = mergeElementHints(merged[i % num_slots], hints[i], elements[i].type);
+
+        /// The elements cannot be converted to a common type without losing their source types (see
+        /// `mergeElementHints`): keep the source type of the composite, so that the other elements keep their types.
+        for (const auto & merged_type : merged)
+            if (!merged_type)
+                return source_type;
 
         bool have_unconvertible_element = false;
         for (size_t i = 0; i < elements.size(); ++i)
