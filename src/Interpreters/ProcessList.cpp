@@ -642,16 +642,30 @@ void QueryStatus::releaseMemoryReservation()
     MemoryReservationPtr delete_memory_reservation;
     {
         std::lock_guard lock(memory_reservation_mutex);
-        if (keep_memory_reservation_until_destroyed)
+        if (keep_memory_reservation)
+        {
+            memory_reservation_release_pending = true;
             return;
+        }
         delete_memory_reservation = std::move(memory_reservation);
     }
 }
 
-void QueryStatus::keepMemoryReservationUntilDestroyed()
+void QueryStatus::keepMemoryReservation()
 {
     std::lock_guard lock(memory_reservation_mutex);
-    keep_memory_reservation_until_destroyed = true;
+    keep_memory_reservation = true;
+}
+
+void QueryStatus::stopKeepingMemoryReservation()
+{
+    MemoryReservationPtr delete_memory_reservation;
+    {
+        std::lock_guard lock(memory_reservation_mutex);
+        keep_memory_reservation = false;
+        if (memory_reservation_release_pending)
+            delete_memory_reservation = std::move(memory_reservation);
+    }
 }
 
 QueryStatus::~QueryStatus()

@@ -92,21 +92,28 @@ function final_status()
 
 # ON CLUSTER: the query of the local host runs the operation, and evaluates the subquery after its request has ended.
 # It keeps its reservation, and the initiator, which only waits for the hosts, does not keep its own.
-# $1: the statement, $2: the operation id, $3: the status while it runs
+# $1: the statement, $2: a failpoint that holds the operation of the local host after its subquery, $3: the operation id,
+# $4: the status while it runs. The initiator does not reach the failpoint while that operation runs.
 function check_internal()
 {
-    $CLICKHOUSE_CLIENT --workload "$workload" -q "$1 SETTINGS id = '$2' ASYNC FORMAT Null"
+    $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $2"
+    $CLICKHOUSE_CLIENT --workload "$workload" -q "$1 SETTINGS id = '$3' ASYNC FORMAT Null"
+    $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $2 PAUSE"
+    allocations
+    $CLICKHOUSE_CLIENT -q "SYSTEM NOTIFY FAILPOINT $2"
+    final_status "$3" "$4"
     for _ in {1..600}
     do
-        [ "$($CLICKHOUSE_CLIENT -q "SELECT ProfileEvents['SleepFunctionCalls'] > 0 FROM system.processes WHERE position(query, 'internal = true') > 0 AND position(query, '$2') > 0 AND query_id != queryID()")" = "1" ] && break
+        [ "$(allocations)" = "0" ] && break
         sleep 0.1
     done
     allocations
-    final_status "$2" "$3"
 }
 
-check_internal "BACKUP TABLE t $partition ON CLUSTER test_shard_localhost TO Null" "${CLICKHOUSE_TEST_UNIQUE_NAME}_backup_internal" CREATING_BACKUP
-check_internal "RESTORE TABLE t AS t_restored_internal $partition ON CLUSTER test_shard_localhost FROM $backup_dest" "${CLICKHOUSE_TEST_UNIQUE_NAME}_restore_internal" RESTORING
+check_internal "BACKUP TABLE t $partition ON CLUSTER test_shard_localhost TO Null" backups_pause_before_publishing_progress \
+    "${CLICKHOUSE_TEST_UNIQUE_NAME}_backup_internal" CREATING_BACKUP
+check_internal "RESTORE TABLE t AS t_restored_internal $partition ON CLUSTER test_shard_localhost FROM $backup_dest" \
+    restore_pause_before_publishing_final_progress "${CLICKHOUSE_TEST_UNIQUE_NAME}_restore_internal" RESTORING
 
 # The initiator must not keep its reservation even when the workload fits only one: the query of its own host needs it.
 $CLICKHOUSE_CLIENT -q "CREATE WORKLOAD ${workload}_on_cluster IN $workload SETTINGS max_memory = '128Mi'"
