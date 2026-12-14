@@ -58,7 +58,7 @@ LazyReadReplacingFinalSource::LazyReadReplacingFinalSource(
     const MergeTreeData & data_,
     ContextPtr query_context_,
     LazyFinalSharedStatePtr shared_state_)
-    : IProcessor({}, {Block({ColumnWithTypeAndName{std::make_shared<DataTypeUInt64>(), "__global_row_index"}})})
+    : IProcessor({}, {Block({ColumnWithTypeAndName{make_intrusive<DataTypeUInt64>(), "__global_row_index"}})})
     , metadata_snapshot(std::move(metadata_snapshot_))
     , data(data_)
     , query_context(std::move(query_context_))
@@ -109,7 +109,7 @@ static void calculateGlobalOffset(ActionsDAG & dag, ReadFromMergeTree & reading_
     const auto part_offset_columns = reading_step.addStartingPartOffsetAndPartOffset();
     const bool added_part_starting_offset = part_offset_columns.added_part_starting_offset;
     const bool added_part_offset = part_offset_columns.added_part_offset;
-    DataTypePtr uint64_type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr uint64_type = make_intrusive<DataTypeUInt64>();
     const auto * part_starting_offset_in = &dag.addInput("_part_starting_offset", uint64_type);
     const auto * part_offset_in = &dag.addInput("_part_offset", uint64_type);
 
@@ -178,7 +178,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
                 auto to_int64 = FunctionFactory::instance().get("toInt64", nullptr);
                 auto reinterpret_func = FunctionFactory::instance().get("reinterpretAsUInt64", nullptr);
                 auto bitxor_func = FunctionFactory::instance().get("bitXor", nullptr);
-                auto sign_bit_type = std::make_shared<DataTypeUInt64>();
+                auto sign_bit_type = make_intrusive<DataTypeUInt64>();
                 auto sign_bit_column = sign_bit_type->createColumnConst(0, Field(UInt64(1) << 63));
                 const auto * sign_bit_node = &dag.addColumn(std::move(sign_bit_column), std::move(sign_bit_type), "__sign_bit");
                 const auto * version_int64 = &dag.addFunction(to_int64, {version_node}, {});
@@ -188,7 +188,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
 
             const auto * version_128 = &dag.addFunction(to_uint128, {version_node}, {});
             const auto * row_index_128 = &dag.addFunction(to_uint128, {row_index_node}, {});
-            auto shift_type = std::make_shared<DataTypeUInt8>();
+            auto shift_type = make_intrusive<DataTypeUInt8>();
             auto shift_column = shift_type->createColumnConst(0, Field(UInt8(64)));
             const auto * shift_amount = &dag.addColumn(std::move(shift_column), std::move(shift_type), "__shift_64");
             const auto * shifted = &dag.addFunction(bit_shift_left, {version_128, shift_amount}, {});
@@ -211,7 +211,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
         const auto & header = plan.getCurrentHeader();
         AggregateFunctionProperties properties;
         AggregateDescriptions aggregates;
-        auto uint64_type = std::make_shared<DataTypeUInt64>();
+        auto uint64_type = make_intrusive<DataTypeUInt64>();
 
         String argmax_row_index_name;
         String argmax_is_deleted_name;

@@ -87,6 +87,9 @@ MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(M
     NameSet checksums_to_remove;
     writer->fillChecksums(checksums, checksums_to_remove);
 
+    for (const auto & [index_name, stats] : writer->getSkipIndexWriteStats())
+        new_part->addSkipIndexWriteStats(index_name, stats);
+
     for (const auto & filename : checksums_to_remove)
         all_checksums.files.erase(filename);
 

@@ -322,7 +322,7 @@ void ReadFromBigQueryStorage::initializePipeline(QueryPipelineBuilder & pipeline
         const auto & column = header.getByPosition(i);
         selected_fields.push_back(fields[i].name);
         read_columns.emplace_back(bigQueryArrowReadType(fields[i], column.type), column.name);
-        if (bigQueryFieldNeedsArrowConversion(fields[i]))
+        if (bigQueryFieldNeedsArrowConversion(fields[i], column.type))
             state->columns_to_convert.push_back(i);
     }
     state->read_header = std::make_shared<const Block>(std::move(read_columns));

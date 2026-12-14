@@ -242,7 +242,7 @@ void getBlockSortPermutationImpl(
 
 }
 
-bool isIdentityPermutation(const IColumn::Permutation & permutation, size_t limit)
+bool isIdentityPermutation(IColumn::PermutationView permutation, size_t limit)
 {
     static_assert(sizeof(permutation[0]) == sizeof(UInt64), "Invalid permutation value size");
 
@@ -315,7 +315,7 @@ bool isAlreadySortedImpl(size_t rows, Comparator compare)
 
 #ifndef NDEBUG
 template <typename Comparator>
-void checkSortedWithPermutationImpl(size_t rows, Comparator compare, UInt64 limit, const IColumn::Permutation & permutation)
+void checkSortedWithPermutationImpl(size_t rows, Comparator compare, UInt64 limit, IColumn::PermutationView permutation)
 {
     if (limit && limit < rows)
         rows = limit;
@@ -333,7 +333,7 @@ void checkSortedWithPermutationImpl(size_t rows, Comparator compare, UInt64 limi
     }
 }
 
-void checkSortedWithPermutation(const Block & block, const SortDescription & description, UInt64 limit, const IColumn::Permutation & permutation)
+void checkSortedWithPermutation(const Block & block, const SortDescription & description, UInt64 limit, IColumn::PermutationView permutation)
 {
     if (block.empty())
         return;

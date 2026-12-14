@@ -9,6 +9,7 @@
 #include <Storages/MergeTree/MergeTreeIndexGranularityInfo.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/ColumnsSubstreams.h>
+#include <Storages/MergeTree/DataSkippingIndexStats.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Formats/MarkInCompressedFile.h>
@@ -67,6 +68,9 @@ public:
     virtual void fillChecksums(MergeTreeDataPartChecksums & checksums, NameSet & checksums_to_remove) = 0;
 
     virtual void finish(bool sync) = 0;
+
+    /// The rows and the time of the data skipping indexes that this writer calculated, by the name of the index.
+    [[nodiscard]] virtual DataSkippingIndexWriteStatsByName getSkipIndexWriteStats() const { return {}; }
     virtual void cancel() noexcept = 0;
 
     [[nodiscard]] virtual size_t getNumberOfOpenStreams() const = 0;

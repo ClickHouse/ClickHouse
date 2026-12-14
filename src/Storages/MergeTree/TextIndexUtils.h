@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Storages/MergeTree/DataSkippingIndexStats.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeProjectionsIndexesTask.h>
@@ -46,6 +47,8 @@ public:
     /// Returns all segments created by this transform for the given index and part.
     std::vector<TextIndexSegment> getSegments(const String & index_name, size_t part_idx) const;
     const std::vector<MergeTreeIndexPtr> & getIndexes() const { return indexes; }
+    /// The rows, the time and the temporary bytes of each index that this transform built, by the name of the index.
+    DataSkippingIndexWriteStatsByName getWriteStats() const;
     bool hasIndex(const String & index_name) const { return index_position_by_name.contains(index_name); }
 
 private:
@@ -69,6 +72,8 @@ private:
     std::vector<size_t> segment_numbers;
     /// Estimated memory retained by each index builder.
     std::vector<size_t> estimated_allocated_bytes;
+    /// For each index.
+    std::vector<DataSkippingIndexWriteStats> write_stats;
     size_t max_processed_tokens;
     size_t max_allocated_bytes;
 };
@@ -89,13 +94,14 @@ public:
         MergeTreeMutableDataPartPtr new_data_part_,
         size_t num_rows_,
         MergeTreeIndexPtr index_ptr_,
-        std::shared_ptr<MergedPartOffsets> merged_part_offsets_,
+        MergedPartOffsetsPtr merged_part_offsets_,
         const MergeTreeReaderSettings & reader_settings_,
         const MergeTreeWriterSettings & writer_settings_,
         bool need_fsync_);
 
     ~MergeTextIndexesTask() noexcept override;
 
+    /// Adds the time of the merge to the index stats of the new part when the merge is done.
     bool executeStep() override;
     void cancel() noexcept override;
 
@@ -103,6 +109,7 @@ public:
     void addToChecksums(MergeTreeDataPartChecksums & checksums) override;
 
 private:
+    bool executeStepImpl();
     void finalize();
     void cancelImpl() noexcept;
     [[nodiscard]] Block getHeader() const;
@@ -117,8 +124,6 @@ private:
     void readDictionaryBlock(size_t source_num);
     /// Throws CORRUPTED_DATA if the sorted row ids do not fit into the rows of the part; no-op without merged part offsets.
     void checkRowIdsInPart(std::span<const UInt32> row_ids, size_t part_index) const;
-    /// Checks and adjusts all row ids in place; no-op without merged part offsets.
-    void adjustPartOffsets(std::span<UInt32> row_ids, size_t part_index) const;
 
     /// One source's posting list metadata for the current token; postings are decoded lazily on flush.
     struct TokenSource
@@ -129,6 +134,10 @@ private:
 
     /// Cursor over the sorted (remapped) row ids of one source, one decoded segment at a time.
     struct PostingsMergeCursor;
+
+    /// Checks and adjusts in place the just decoded row ids of the cursor; no-op without merged part offsets.
+    /// Row ids of the rows dropped by the merge are removed.
+    void adjustPartOffsets(PostingsMergeCursor & cursor);
 
     /// A merge queue that streams the row ids of several postings cursors in the globally sorted order.
     class PostingsMergeQueue;
@@ -147,8 +156,9 @@ private:
     /// Every chunk but the last holds a multiple of IPostingListEncoder::append_granularity row ids, as the posting list encoder requires.
     template <typename Sink> void mergePostings(Sink && sink);
 
-    TokenPostingsInfo flushRawPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality);
-    TokenPostingsInfo flushEncodedPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality);
+    /// Merges the postings of the current token and writes them as raw or encoded postings, depending on the merged cardinality.
+    /// The resulting posting list is empty if the merge drops all rows of the token.
+    TokenPostingsInfo flushPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality);
 
     void flushPostingList();
     void flushDictionaryBlock();
@@ -160,13 +170,15 @@ private:
     MergeTreeIndexTextParams params;
 
     /// If not null, posting list values must be recalculated using merged offsets.
-    std::shared_ptr<MergedPartOffsets> merged_part_offsets;
+    MergedPartOffsetsPtr merged_part_offsets;
     MergeTreeWriterSettings writer_settings;
 
     /// Whether to fsync the produced index files in finalize
     bool need_fsync;
 
     size_t step_time_ms;
+    /// The time of all steps of the merge.
+    UInt64 elapsed_us = 0;
 
     std::vector<MergeTreeIndexInputStreams> input_streams;
     std::vector<std::unique_ptr<MergeTreeIndexReaderStream>> input_streams_holders;
@@ -187,6 +199,9 @@ private:
     /// Merges the postings cursors of the current token; drained by every mergePostings call.
     std::unique_ptr<PostingsMergeQueue> postings_queue;
     std::unique_ptr<PositionsMerge> positions_merge;
+
+    /// Number of the current token's row ids that belong to rows dropped by the merge.
+    size_t num_dropped_row_ids = 0;
 
     /// Sparse index accumulated for the task. Flushed only once in the end of the task.
     MutableColumnPtr sparse_index_tokens;

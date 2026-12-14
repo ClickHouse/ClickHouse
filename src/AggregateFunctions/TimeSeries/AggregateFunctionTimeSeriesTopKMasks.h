@@ -110,9 +110,9 @@ public:
 
     static DataTypePtr createResultType(const DataTypePtr & key_type)
     {
-        DataTypes element_types{key_type, std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt8>())};
+        DataTypes element_types{key_type, make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt8>())};
         Names element_names{"key", "steps_mask"};
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(std::move(element_types), std::move(element_names)));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(std::move(element_types), std::move(element_names)));
     }
 
     explicit AggregateFunctionTimeSeriesTopKMasks(const DataTypes & argument_types_)
@@ -134,10 +134,10 @@ public:
         const size_t num_steps = values_offsets[row_num] - values_begin;
 
         const IColumn * values_nested = &values_column.getData();
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(values_nested))
         {
-            null_map = &nullable->getNullMapData();
+            null_map = nullable->getNullMapData();
             values_nested = &nullable->getNestedColumn();
         }
         [[maybe_unused]] const auto & values_data = assert_cast<const ColumnVector<ValueType> &>(*values_nested).getData();

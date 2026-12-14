@@ -43,7 +43,7 @@ constexpr UInt64 pre_combine_arg_min_max_version
 QueryPlanSerializationSettings serializeAggregatingStep(
     bool enable_adaptive_aggregator, UInt64 version, bool disable_thaw = false, bool combine_arg_min_max = false)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     Block header({ColumnWithTypeAndName(type->createColumn(), type, "k")});
 
     Aggregator::Params params(

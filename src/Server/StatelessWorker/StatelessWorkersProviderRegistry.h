@@ -44,20 +44,29 @@ public:
     /// `default_cluster_name`, or empty when it has none.
     static String getClusterDisplayName(const Poco::Util::AbstractConfiguration & config, const String & cluster_name);
 
+    /// The alias of a cluster, for `system.stateless_workers`. `cluster_name` is empty for the default
+    /// cluster. Returns an empty string when the cluster has no alias, or when its alias selects a
+    /// different cluster that also carries it.
+    static String getClusterAlias(const Poco::Util::AbstractConfiguration & config, const String & cluster_name);
+
     /// On a config reload, retire providers whose cluster was removed or reconfigured (queries holding
     /// them drain on them) and refresh the others in place. Never throws: a cluster whose new
     /// configuration cannot be applied is retired, and the error surfaces to the next query that selects it.
     /// A retired provider that queries still hold re-reads its credentials only from sources the new
     /// configuration shares across clusters, never from its cluster's new definition, so a cluster
-    /// redefined under the same name cannot redirect it or hand it credentials.
+    /// redefined under the same name cannot redirect it or hand it credentials. Also logs the names
+    /// and aliases that several clusters carry.
     void reloadConfig(const Poco::Util::AbstractConfiguration & config);
 
     /// Shut down and drop every provider, retired ones included (process teardown).
     void shutdown();
 
     /// The registry key of the cluster a `distributed_plan_worker_cluster` value selects: empty for the
-    /// default cluster (an empty value or `default_cluster_name`), the name otherwise. Throws for an
-    /// unknown cluster, one without exactly one worker source, or an empty value without a default.
+    /// default cluster (an empty value or `default_cluster_name`), the name otherwise. A value that names
+    /// no cluster is looked up among the aliases. When several clusters carry the name or the alias,
+    /// the first wins: the default cluster, then the clusters in configuration order. A block without
+    /// a worker source is skipped. Throws for an unknown cluster, one without exactly one worker
+    /// source, or an empty value without a default.
     static String canonicalizeClusterName(const Poco::Util::AbstractConfiguration & config, const String & worker_cluster);
 
     /// The configuration subtree of a canonical cluster key: the flat `stateless_worker_client` block

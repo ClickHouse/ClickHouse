@@ -31,7 +31,7 @@ static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nulla
 }
 
 static void correctNullabilityInplace(
-    ColumnWithTypeAndName & column, bool nullable, const IColumn::Filter & negative_null_map)
+    ColumnWithTypeAndName & column, bool nullable, IColumn::FilterView negative_null_map)
 {
     if (nullable)
     {
@@ -78,7 +78,7 @@ static ColumnWithTypeAndName copyLeftKeyColumnToRight(
     return right_column;
 }
 
-static void replicateColumnLazily(ColumnPtr & column, const IColumn::Offsets & offsets, ColumnPtr & indexes, bool force_lazy_replication)
+static void replicateColumnLazily(ColumnPtr & column, IColumn::OffsetsView offsets, ColumnPtr & indexes, bool force_lazy_replication)
 {
     if ((force_lazy_replication && !column->isConst()) || isLazyReplicationUseful(column))
     {
@@ -95,7 +95,7 @@ static void replicateColumnLazily(ColumnPtr & column, const IColumn::Offsets & o
 static void appendRightColumns(
     Block & block,
     MutableColumns columns,
-    const IColumn::Offsets & offsets,
+    IColumn::OffsetsView offsets,
     const IColumn::Filter & filter,
     const NamesAndTypes & type_name,
     const HashJoinResult::Properties & properties)
@@ -232,7 +232,7 @@ static MutableColumns copyEmptyColumns(const MutableColumns & columns)
 }
 
 NO_SANITIZE_UNSIGNED_OVERFLOW
-static void applyShiftAndLimitToOffsets(const IColumn::Offsets & offsets, IColumn::Offsets & out_offsets, UInt64 shift, UInt64 limit)
+static void applyShiftAndLimitToOffsets(IColumn::OffsetsView offsets, IColumn::Offsets & out_offsets, UInt64 shift, UInt64 limit)
 {
     out_offsets.clear();
     out_offsets.resize_fill(offsets.size(), 0);
@@ -338,7 +338,7 @@ Block HashJoinResult::generateBlock(
 
 static size_t numLeftRowsForNextBlock(
     size_t next_row,
-    const IColumn::Offsets & offsets,
+    IColumn::OffsetsView offsets,
     size_t max_joined_block_rows,
     size_t max_joined_block_bytes,
     size_t avg_bytes_per_row)

@@ -52,7 +52,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -76,8 +76,8 @@ public:
         const size_t num_exprs = arguments.size() - 1;
         const size_t num_args = 2 * num_exprs - 1;
 
-        VectorWithMemoryTracking<const ColumnString::Chars *> data(num_args);
-        VectorWithMemoryTracking<const ColumnString::Offsets *> offsets(num_args);
+        VectorWithMemoryTracking<std::optional<ColumnString::CharsView>> data(num_args);
+        VectorWithMemoryTracking<std::optional<ColumnString::OffsetsView>> offsets(num_args);
         VectorWithMemoryTracking<size_t> fixed_string_sizes(num_args);
         VectorWithMemoryTracking<std::optional<String>> constant_strings(num_args);
         VectorWithMemoryTracking<ColumnString::MutablePtr> converted_col_ptrs(num_args);
@@ -96,15 +96,15 @@ public:
                 chassert(col->size() == input_rows_count);
 
                 has_column_string = true;
-                data[2 * i] = &col->getChars();
-                offsets[2 * i] = &col->getOffsets();
+                data[2 * i] = col->getChars();
+                offsets[2 * i] = col->getOffsets();
             }
             else if (const ColumnFixedString * fixed_col = checkAndGetColumn<ColumnFixedString>(column.get()))
             {
                 chassert(fixed_col->size() == input_rows_count);
 
                 has_column_fixed_string = true;
-                data[2 * i] = &fixed_col->getChars();
+                data[2 * i] = fixed_col->getChars();
                 fixed_string_sizes[2 * i] = fixed_col->getN();
             }
             else if (const ColumnConst * const_col = checkAndGetColumnConstStringOrFixedString(column.get()))
@@ -146,8 +146,8 @@ public:
 
                 /// Same as the normal `ColumnString` branch
                 has_column_string = true;
-                data[2 * i] = &converted_col_ptrs[i]->getChars();
-                offsets[2 * i] = &converted_col_ptrs[i]->getOffsets();
+                data[2 * i] = converted_col_ptrs[i]->getChars();
+                offsets[2 * i] = converted_col_ptrs[i]->getOffsets();
             }
         }
 

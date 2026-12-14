@@ -249,7 +249,8 @@ DictionaryPtr createCacheDictionaryLayout(
     {
         auto storage_configuration = parseSSDCacheStorageConfiguration(config, full_name, layout_type, dictionary_layout_prefix, dict_lifetime);
         auto user_files_path = global_context->getUserFilesPath();
-        if (created_from_ddl && !pathStartsWith(storage_configuration.file_path, user_files_path))
+        if (created_from_ddl && global_context->getApplicationType() != Context::ApplicationType::LOCAL
+            && !pathStartsWith(storage_configuration.file_path, user_files_path))
             throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside {}", storage_configuration.file_path, user_files_path);
 
         storage = std::make_shared<SSDCacheDictionaryStorage<dictionary_key_type>>(storage_configuration);
@@ -272,6 +273,7 @@ DictionaryPtr createCacheDictionaryLayout(
         std::move(source_ptr),
         std::move(storage),
         update_queue_configuration,
+        global_context->getCacheDictionaryUpdateThreadPool(),
         configuration);
 
     return dictionary;
@@ -326,6 +328,8 @@ So a cache dictionary is meant to be used through the dictionary functions. If y
 
 If keys are not found in dictionary, then update cache task is created and added into update queue. Update queue properties can be controlled with settings `max_update_queue_size`, `update_queue_push_timeout_milliseconds`, `query_wait_timeout_milliseconds`, `max_threads_for_updates`.
 
+The setting `max_threads_for_updates` limits how many updates of one dictionary run at the same time. The update threads of all cache dictionaries come from one pool, and the server setting `max_cache_dictionary_update_thread_pool_size` limits their total number. A dictionary uses a thread only while it has keys to request from the source. When all threads of the pool are busy and the dictionary has no running update, a lookup that needs keys from the source fails with `CANNOT_SCHEDULE_TASK` after `update_queue_push_timeout_milliseconds`. This includes a lookup that reads expired keys.
+
 For cache dictionaries, the expiration [lifetime](/reference/statements/create/dictionary/lifetime) of data in the cache can be set. If more time than `lifetime` has passed since loading the data in a cell, the cell's value is not used and key becomes expired. The key is re-requested the next time it needs to be used. This behaviour can be configured with setting `allow_read_expired_keys`.
 
 This is the least effective of all the ways to store dictionaries. The speed of the cache depends strongly on correct settings and the usage scenario. A cache type dictionary performs well only when the hit rates are high enough (recommended 99% and higher). You can view the average hit rate in the [system.dictionaries](/reference/system-tables/dictionaries) table.
@@ -361,7 +365,7 @@ LAYOUT(CACHE(SIZE_IN_CELLS 1000000000))
         <update_queue_push_timeout_milliseconds>10</update_queue_push_timeout_milliseconds>
         <!-- Max wait timeout in milliseconds for update task to complete. -->
         <query_wait_timeout_milliseconds>60000</query_wait_timeout_milliseconds>
-        <!-- Max threads for cache dictionary update. -->
+        <!-- Max number of updates of this dictionary that run at the same time. -->
         <max_threads_for_updates>4</max_threads_for_updates>
     </cache>
 </layout>
