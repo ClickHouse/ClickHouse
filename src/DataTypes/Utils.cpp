@@ -340,7 +340,7 @@ DataTypePtr narrowDataTypeImpl(const DataTypePtr & full_type, const String & pat
             if (all_same)
                 return full_type;
         }
-        return std::make_shared<DataTypeTuple>(std::move(new_elements), std::move(new_names));
+        return make_intrusive<DataTypeTuple>(std::move(new_elements), std::move(new_names));
     }
 
     if (const auto * array = typeid_cast<const DataTypeArray *>(full_type.get()))
@@ -350,7 +350,7 @@ DataTypePtr narrowDataTypeImpl(const DataTypePtr & full_type, const String & pat
             return nullptr;
         if (narrowed_nested.get() == array->getNestedType().get())
             return full_type;
-        return std::make_shared<DataTypeArray>(std::move(narrowed_nested));
+        return make_intrusive<DataTypeArray>(std::move(narrowed_nested));
     }
 
     if (const auto * nullable = typeid_cast<const DataTypeNullable *>(full_type.get()))
@@ -360,7 +360,7 @@ DataTypePtr narrowDataTypeImpl(const DataTypePtr & full_type, const String & pat
             return nullptr;
         if (narrowed_nested.get() == nullable->getNestedType().get())
             return full_type;
-        return std::make_shared<DataTypeNullable>(std::move(narrowed_nested));
+        return make_intrusive<DataTypeNullable>(std::move(narrowed_nested));
     }
 
     if (const auto * map = typeid_cast<const DataTypeMap *>(full_type.get()))
@@ -370,7 +370,7 @@ DataTypePtr narrowDataTypeImpl(const DataTypePtr & full_type, const String & pat
             return nullptr;
         if (narrowed_value.get() == map->getValueType().get())
             return full_type;
-        return std::make_shared<DataTypeMap>(map->getKeyType(), std::move(narrowed_value));
+        return make_intrusive<DataTypeMap>(map->getKeyType(), std::move(narrowed_value));
     }
 
     /// Scalar leaf type that is not in the expired set: keep as-is.
