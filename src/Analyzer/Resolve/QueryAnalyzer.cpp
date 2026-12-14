@@ -268,6 +268,40 @@ bool isCTEWorthMaterializingAutomatically(const QueryTreeNodePtr & cte_node)
     return false;
 }
 
+/// Whether the resolved subquery of a CTE still aggregates. `isCTEWorthMaterializingAutomatically` looks at the names
+/// of the functions before resolution, but a name can refer to something else, e.g. to a lambda named `sum`
+/// in `WITH (x -> x) AS sum`, so the subquery can turn out to be a projection that streams its result.
+bool isResolvedCTESubqueryAggregating(const QueryTreeNodePtr & subquery)
+{
+    if (const auto * union_node = subquery->as<UnionNode>())
+    {
+        const auto & queries = union_node->getQueries().getNodes();
+        return !queries.empty() && std::ranges::all_of(queries, isResolvedCTESubqueryAggregating);
+    }
+
+    const auto * query_node = subquery->as<QueryNode>();
+    if (!query_node)
+        return false;
+
+    if (query_node->hasGroupBy())
+        return true;
+
+    bool has_aggregate_function = false;
+    auto find_aggregate_function = [&](const QueryTreeNodePtr & node)
+    {
+        if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->isAggregationCall())
+            has_aggregate_function = true;
+    };
+
+    traverseQueryTree(query_node->getProjectionNode(), ExceptSubqueries{}, find_aggregate_function);
+    if (query_node->hasHaving())
+        traverseQueryTree(query_node->getHaving(), ExceptSubqueries{}, find_aggregate_function);
+    if (query_node->hasQualify())
+        traverseQueryTree(query_node->getQualify(), ExceptSubqueries{}, find_aggregate_function);
+
+    return has_aggregate_function;
+}
+
 /// The changed settings of the context of a reference to a materialized CTE. Equal resolved subqueries can have
 /// different results in contexts with different settings, as the tree of a subquery does not include the settings
 /// inherited from its context (e.g. `additional_table_filters` is applied while planning).
@@ -320,6 +354,9 @@ bool bindMaterializedCTEReference(TableNode & table_node, const IdentifierResolv
             table_node.detachMaterializedCTE();
 
         if (isMaterializedCTESubqueryCorrelated(subquery))
+            return false;
+
+        if (!isResolvedCTESubqueryAggregating(subquery))
             return false;
 
         /// The temporary table does not keep the totals row, and the totals of a nested query are propagated
