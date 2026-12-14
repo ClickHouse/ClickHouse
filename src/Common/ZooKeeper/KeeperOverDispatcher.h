@@ -5,11 +5,16 @@
 #if USE_NURAFT
 
 #include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include <Poco/Timespan.h>
 
+#include <Common/ThreadPool_fwd.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Coordination/KeeperDispatcher.h>
@@ -20,10 +25,17 @@ namespace Coordination
 class KeeperOverDispatcher final : public IKeeper
 {
 public:
+    /// With `keep_alive_`, a background thread sends a heartbeat every third of the session
+    /// timeout, so the session survives periods without requests.
     explicit KeeperOverDispatcher(
         const std::shared_ptr<KeeperDispatcher> & keeper_dispatcher_,
-        const Poco::Timespan & session_timeout_);
+        const Poco::Timespan & session_timeout_,
+        bool keep_alive_ = false);
     ~KeeperOverDispatcher() override;
+
+    /// Stops and joins the heartbeat thread, if any. The owner must call it before the global
+    /// thread pool shuts down when it outlives that.
+    void stopHeartbeats();
 
     bool isExpired() const override { return callback_state->expired; }
     silk::FiberEvent & getExpiredEvent() override;
@@ -44,6 +56,53 @@ public:
     /// (the in-process path would otherwise leave it ZOK) before forwarding to the user
     /// callback.
     static ResponseCallback promotingMultiCallback(MultiCallback callback);
+
+    struct CallbackState
+    {
+        std::atomic<bool> expired{false};
+        /// Progress tracker: microseconds since `steady_clock` epoch of the last received data.
+        std::atomic<Int64> last_received_timestamp_us{0};
+        std::mutex callbacks_mutex;
+        std::unordered_map<XID, ResponseCallback> callbacks;
+        /// The requests of `callbacks`, to build their responses when the session closes.
+        std::unordered_map<XID, ZooKeeperRequestPtr> requests;
+        /// One-shot watches by path, as in the network client: data watches (`exists`, `get`)
+        /// and child watches (`list`). Guarded by `callbacks_mutex`.
+        std::unordered_map<String, std::vector<WatchCallbackPtrOrEventPtr>> watches;
+        std::unordered_map<String, std::vector<WatchCallbackPtrOrEventPtr>> list_watches;
+        /// Set by `expireWatches`; a watch added afterwards fires as expired at once.
+        /// Guarded by `callbacks_mutex`.
+        bool watches_closed = false;
+
+        /// Registers `watch` for `path`; a watch already registered there is not added again.
+        /// After `expireWatches`, fires `watch` with a session-expired event instead.
+        void addWatch(const String & path, WatchCallbackPtrOrEventPtr watch, bool is_list);
+        /// Fires the watches a watch response is for, and drops them.
+        void triggerWatches(const WatchResponse & response);
+        /// Fires every watch with a session-expired event, and drops them.
+        void expireWatches();
+        /// Marks the session expired and answers every pending request with `ZSESSIONEXPIRED`:
+        /// the dispatcher drops the requests of a closed session without a response.
+        void failPending();
+    };
+
+    /// Registers `callback` under the request's xid, then runs `submit`. When `submit` returns
+    /// false or throws, the request was not queued, so the callback is removed again before
+    /// the error propagates. After `failPending`, nothing is submitted and `callback` gets a
+    /// `ZSESSIONEXPIRED` response at once.
+    static void submitRequest(CallbackState & state, const ZooKeeperRequestPtr & request, ResponseCallback callback, const std::function<bool()> & submit);
+
+    /// Build the callback a watched read installs. It holds `state` weakly, since `state`
+    /// stores it until the response arrives. It registers `watch` in `state` only when
+    /// Keeper installed one, i.e. for a successful read, or for `exists` of a missing node
+    /// when `watch_missing_node`, then forwards to `callback`.
+    static ResponseCallback watchingCallback(
+        std::shared_ptr<CallbackState> state,
+        String path,
+        WatchCallbackPtrOrEventPtr watch,
+        bool is_list,
+        bool watch_missing_node,
+        ResponseCallback callback);
 
     void create(
         const String & path,
@@ -137,14 +196,6 @@ private:
     /// has run and finishSession has been called. This prevents a use-after-free
     /// race between setResponse (which invokes callbacks outside its mutex) and
     /// finishSession (which may destroy this object).
-    struct CallbackState
-    {
-        std::atomic<bool> expired{false};
-        /// Progress tracker: microseconds since `steady_clock` epoch of the last received data.
-        std::atomic<Int64> last_received_timestamp_us{0};
-        std::mutex callbacks_mutex;
-        std::unordered_map<XID, ResponseCallback> callbacks;
-    };
 
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher;
     Poco::Timespan session_timeout;
@@ -154,6 +205,15 @@ private:
     /// Intentionally lock-free (not protected by callbacks_mutex) to avoid contention
     /// on xid allocation. Uniqueness is guaranteed by std::atomic increment.
     std::atomic<XID> next_xid{1};
+
+    void heartbeatThread();
+
+    /// Serializes `stopHeartbeats`, so a second caller returns only once the thread is joined.
+    std::mutex stop_heartbeats_mutex;
+    std::mutex heartbeat_mutex;
+    std::condition_variable heartbeat_cv;
+    bool heartbeat_stop = false;
+    std::unique_ptr<ThreadFromGlobalPool> heartbeat_thread;
 };
 
 }

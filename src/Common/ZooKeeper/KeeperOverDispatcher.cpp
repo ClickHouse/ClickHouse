@@ -5,11 +5,14 @@
 #if USE_NURAFT
 
 #include <Common/Exception.h>
+#include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/KeeperOverDispatcher.h>
 #include <Common/ZooKeeper/KeeperSpans.h>
 #include <Coordination/KeeperContext.h>
+
+#include <algorithm>
 
 namespace DB::ErrorCodes
 {
@@ -21,9 +24,156 @@ namespace DB::ErrorCodes
 namespace Coordination
 {
 
+namespace
+{
+
+ZooKeeperResponsePtr sessionExpiredResponse(const ZooKeeperRequest & request)
+{
+    auto response = request.makeResponse();
+    response->xid = request.xid;
+    response->error = Error::ZSESSIONEXPIRED;
+    return response;
+}
+
+WatchResponse sessionExpiredWatchResponse()
+{
+    WatchResponse response;
+    response.type = SESSION;
+    response.state = EXPIRED_SESSION;
+    response.error = Error::ZSESSIONEXPIRED;
+    return response;
+}
+
+}
+
+void KeeperOverDispatcher::CallbackState::addWatch(const String & path, WatchCallbackPtrOrEventPtr watch, bool is_list)
+{
+    {
+        std::lock_guard lock(callbacks_mutex);
+        if (!watches_closed)
+        {
+            auto & path_watches = is_list ? list_watches[path] : watches[path];
+            if (std::find(path_watches.begin(), path_watches.end(), watch) == path_watches.end())
+                path_watches.push_back(std::move(watch));
+            return;
+        }
+    }
+    /// The session closed while this read was in flight: nothing would fire the watch later.
+    watch.invoke(sessionExpiredWatchResponse());
+}
+
+void KeeperOverDispatcher::CallbackState::failPending()
+{
+    std::unordered_map<XID, ResponseCallback> pending_callbacks;
+    std::unordered_map<XID, ZooKeeperRequestPtr> pending_requests;
+    {
+        std::lock_guard lock(callbacks_mutex);
+        expired = true;
+        pending_callbacks.swap(callbacks);
+        pending_requests.swap(requests);
+    }
+    for (auto & [xid, callback] : pending_callbacks)
+    {
+        auto it = pending_requests.find(xid);
+        if (it == pending_requests.end() || !callback)
+            continue;
+
+        try
+        {
+            callback(sessionExpiredResponse(*it->second));
+        }
+        catch (...)
+        {
+            tryLogCurrentException("KeeperOverDispatcher", "Exception in a callback of a request of an expired session");
+        }
+    }
+}
+
+void KeeperOverDispatcher::CallbackState::triggerWatches(const WatchResponse & response)
+{
+    std::vector<WatchCallbackPtrOrEventPtr> fired;
+    {
+        std::lock_guard lock(callbacks_mutex);
+        auto take = [&](auto & container)
+        {
+            auto it = container.find(response.path);
+            if (it == container.end())
+                return;
+            fired.insert(fired.end(), it->second.begin(), it->second.end());
+            container.erase(it);
+        };
+        switch (response.type)
+        {
+            case Event::CREATED:
+            case Event::CHANGED:
+                take(watches);
+                break;
+            case Event::DELETED:
+                take(watches);
+                take(list_watches);
+                break;
+            case Event::CHILD:
+                take(list_watches);
+                break;
+            default:
+                break;
+        }
+    }
+    for (const auto & watch : fired)
+        watch.invoke(response);
+}
+
+void KeeperOverDispatcher::CallbackState::expireWatches()
+{
+    std::vector<WatchCallbackPtrOrEventPtr> fired;
+    {
+        std::lock_guard lock(callbacks_mutex);
+        watches_closed = true;
+        for (auto * container : {&watches, &list_watches})
+        {
+            for (auto & [_, path_watches] : *container)
+                fired.insert(fired.end(), path_watches.begin(), path_watches.end());
+            container->clear();
+        }
+    }
+    const auto response = sessionExpiredWatchResponse();
+    for (const auto & watch : fired)
+    {
+        try
+        {
+            watch.invoke(response);
+        }
+        catch (...)
+        {
+            tryLogCurrentException("KeeperOverDispatcher", "Exception in a watch callback of an expired session");
+        }
+    }
+}
+
+KeeperOverDispatcher::ResponseCallback KeeperOverDispatcher::watchingCallback(
+    std::shared_ptr<CallbackState> state_,
+    String path_,
+    WatchCallbackPtrOrEventPtr watch_,
+    bool is_list,
+    bool watch_missing_node,
+    ResponseCallback callback_)
+{
+    /// Weak: the callback is stored in `state` until its response arrives, which may be never.
+    return [weak_state = std::weak_ptr<CallbackState>(state_), path = std::move(path_), watch = std::move(watch_), is_list,
+            watch_missing_node, callback = std::move(callback_)](const ZooKeeperResponsePtr & response)
+    {
+        /// The response is delivered before any event of the watch it installed.
+        if (response->error == Error::ZOK || (watch_missing_node && response->error == Error::ZNONODE))
+            if (auto state = weak_state.lock())
+                state->addWatch(path, watch, is_list);
+        callback(response);
+    };
+}
+
 KeeperOverDispatcher::KeeperOverDispatcher(
     const std::shared_ptr<KeeperDispatcher> & keeper_dispatcher_,
-    const Poco::Timespan & session_timeout_)
+    const Poco::Timespan & session_timeout_,
+    bool keep_alive_)
     : keeper_dispatcher(keeper_dispatcher_)
     , session_timeout(session_timeout_)
     , session_id(keeper_dispatcher_->getSessionID(session_timeout_.totalMilliseconds()))
@@ -39,7 +189,15 @@ KeeperOverDispatcher::KeeperOverDispatcher(
     {
         if (dynamic_cast<const ZooKeeperCloseResponse *>(response.get()))
         {
-            state->expired = true;
+            state->failPending();
+            state->expireWatches();
+            return false;
+        }
+
+        if (response->xid == WATCH_XID)
+        {
+            if (const auto * watch_response = dynamic_cast<const ZooKeeperWatchResponse *>(response.get()))
+                state->triggerWatches(*watch_response);
             return false;
         }
 
@@ -57,6 +215,7 @@ KeeperOverDispatcher::KeeperOverDispatcher(
             {
                 callback = std::move(it->second);
                 state->callbacks.erase(it);
+                state->requests.erase(response->xid);
             }
         }
 
@@ -72,16 +231,60 @@ KeeperOverDispatcher::KeeperOverDispatcher(
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count(),
         std::memory_order_relaxed);
+
+    if (keep_alive_)
+        heartbeat_thread = std::make_unique<ThreadFromGlobalPool>([this] { heartbeatThread(); });
+}
+
+void KeeperOverDispatcher::heartbeatThread()
+{
+    const auto interval = std::chrono::milliseconds(std::max<Int64>(1, session_timeout.totalMilliseconds() / 3));
+    std::unique_lock lock(heartbeat_mutex);
+    while (!heartbeat_cv.wait_for(lock, interval, [this] { return heartbeat_stop; }))
+    {
+        /// A shut down dispatcher may drop the session without a close response, which `expired` would miss.
+        if (callback_state->expired || keeper_dispatcher->getKeeperContext()->isShutdownCalled())
+            return;
+        lock.unlock();
+        try
+        {
+            pushRequest(std::make_shared<ZooKeeperHeartbeatRequest>(), [](const ZooKeeperResponsePtr &) {});
+        }
+        catch (...)
+        {
+            tryLogCurrentException("KeeperOverDispatcher", "Failed to send a session heartbeat");
+        }
+        lock.lock();
+    }
+}
+
+void KeeperOverDispatcher::stopHeartbeats()
+{
+    std::lock_guard stop_lock(stop_heartbeats_mutex);
+    if (!heartbeat_thread)
+        return;
+
+    {
+        std::lock_guard lock(heartbeat_mutex);
+        heartbeat_stop = true;
+    }
+    heartbeat_cv.notify_all();
+    heartbeat_thread->join();
+    heartbeat_thread.reset();
 }
 
 KeeperOverDispatcher::~KeeperOverDispatcher()
 {
+    stopHeartbeats();
     keeper_dispatcher->finishSession(session_id);
+    callback_state->failPending();
+    callback_state->expireWatches();
 }
 
 void KeeperOverDispatcher::finalize(const String & /* reason */)
 {
-    callback_state->expired = true;
+    callback_state->failPending();
+    callback_state->expireWatches();
 }
 
 silk::FiberEvent & KeeperOverDispatcher::getExpiredEvent()
@@ -94,17 +297,52 @@ bool KeeperOverDispatcher::isFeatureEnabled(DB::KeeperFeatureFlag feature_flag) 
     return keeper_dispatcher->getKeeperContext()->getFeatureFlags().isEnabled(feature_flag);
 }
 
+void KeeperOverDispatcher::submitRequest(CallbackState & state, const ZooKeeperRequestPtr & request, ResponseCallback callback, const std::function<bool()> & submit)
+{
+    const XID xid = request->xid;
+    {
+        std::unique_lock lock(state.callbacks_mutex);
+        /// Checked under the lock `failPending` takes: a request is either answered by it or
+        /// sees the session expired here.
+        if (state.expired)
+        {
+            lock.unlock();
+            callback(sessionExpiredResponse(*request));
+            return;
+        }
+        state.callbacks[xid] = std::move(callback);
+        state.requests[xid] = request;
+    }
+
+    /// A request that was not queued gets no response, so nothing else would retire its callback.
+    auto retire = [&]
+    {
+        std::lock_guard lock(state.callbacks_mutex);
+        state.callbacks.erase(xid);
+        state.requests.erase(xid);
+    };
+    bool submitted = false;
+    try
+    {
+        submitted = submit();
+    }
+    catch (...)
+    {
+        retire();
+        throw;
+    }
+    if (!submitted)
+    {
+        retire();
+        throw DB::Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Session was disconnected");
+    }
+}
+
 void KeeperOverDispatcher::pushRequest(ZooKeeperRequestPtr request, ResponseCallback callback)
 {
     request->xid = next_xid++;
-
-    {
-        std::lock_guard lock(callback_state->callbacks_mutex);
-        callback_state->callbacks[request->xid] = std::move(callback);
-    }
-
-    if (!keeper_dispatcher->putRequest(request, session_id, false))
-        throw DB::Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Session was disconnected");
+    submitRequest(*callback_state, request, std::move(callback),
+        [&] { return keeper_dispatcher->putRequest(request, session_id, false); });
 }
 
 void KeeperOverDispatcher::create(
@@ -163,16 +401,19 @@ void KeeperOverDispatcher::exists(
     ExistsCallback callback,
     WatchCallbackPtrOrEventPtr watch)
 {
-    if (watch)
-        throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "Watch is not implemented");
-
     const auto request = std::make_shared<ZooKeeperExistsRequest>();
     request->path = path;
-
-    pushRequest(request, [callback](const ZooKeeperResponsePtr & response)
+    ResponseCallback on_response = [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const ExistsResponse &>(*response));
-    });
+    };
+    if (watch)
+    {
+        request->has_watch = true;
+        on_response = watchingCallback(callback_state, path, std::move(watch), /*is_list=*/false, /*watch_missing_node=*/true, std::move(on_response));
+    }
+
+    pushRequest(request, std::move(on_response));
 }
 
 void KeeperOverDispatcher::get(
@@ -180,16 +421,19 @@ void KeeperOverDispatcher::get(
     GetCallback callback,
     WatchCallbackPtrOrEventPtr watch)
 {
-    if (watch)
-        throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "Watch is not implemented");
-
     const auto request = std::make_shared<ZooKeeperGetRequest>();
     request->path = path;
-
-    pushRequest(request, [callback](const ZooKeeperResponsePtr & response)
+    ResponseCallback on_response = [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const GetResponse &>(*response));
-    });
+    };
+    if (watch)
+    {
+        request->has_watch = true;
+        on_response = watchingCallback(callback_state, path, std::move(watch), /*is_list=*/false, /*watch_missing_node=*/false, std::move(on_response));
+    }
+
+    pushRequest(request, std::move(on_response));
 }
 
 void KeeperOverDispatcher::listRecursive(
@@ -197,19 +441,9 @@ void KeeperOverDispatcher::listRecursive(
     uint32_t get_children_recursive_nodes_limit,
     ListRecursiveCallback callback)
 {
-
     const auto request = std::make_shared<ZooKeeperListRecursiveRequest>();
     request->path = path;
     request->children_nodes_limit = get_children_recursive_nodes_limit;
-    request->xid = next_xid++;
-
-    {
-        std::lock_guard lock(callback_state->callbacks_mutex);
-        callback_state->callbacks[request->xid] = [callback](const ZooKeeperResponsePtr & response)
-        {
-            callback(dynamic_cast<const ListRecursiveResponse &>(*response));
-        };
-    }
 
     pushRequest(request, [callback](const ZooKeeperResponsePtr & response)
     {
@@ -224,8 +458,8 @@ void KeeperOverDispatcher::listWithOptions(
     WatchCallbackPtrOrEventPtr watch)
 {
     options.validate();
-    if (watch)
-        throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "Watch is not implemented");
+    if (options.recursive && watch)
+        throw Coordination::Exception::fromMessage(Error::ZBADARGUMENTS, "ListWithOptions does not support recursive watches");
     if (!isFeatureEnabled(DB::KeeperFeatureFlag::LIST_WITH_OPTIONS))
         throw Coordination::Exception::fromMessage(Error::ZBADARGUMENTS, "ListWithOptions is not supported by this Keeper cluster");
 
@@ -234,10 +468,17 @@ void KeeperOverDispatcher::listWithOptions(
     request->addRootPath({});
     request->options_version = requiredListOptionsVersion(options);
     request->options = options;
-    pushRequest(request, [callback](const ZooKeeperResponsePtr & response)
+    ResponseCallback on_response = [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const ListWithOptionsResponse &>(*response));
-    });
+    };
+    if (watch)
+    {
+        request->has_watch = true;
+        on_response = watchingCallback(callback_state, path, std::move(watch), /*is_list=*/true, /*watch_missing_node=*/false, std::move(on_response));
+    }
+
+    pushRequest(request, std::move(on_response));
 }
 
 void KeeperOverDispatcher::set(
@@ -265,19 +506,23 @@ void KeeperOverDispatcher::list(
     bool with_stat,
     bool with_data)
 {
-    if (watch)
-        throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "Watch is not implemented");
     if (with_stat || with_data)
         throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "with_stat and with_data are not implemented");
 
     const auto request = std::make_shared<ZooKeeperListRequest>();
     request->path = path;
     request->list_request_type = list_request_type;
-
-    pushRequest(request, [callback](const ZooKeeperResponsePtr & response)
+    ResponseCallback on_response = [callback](const ZooKeeperResponsePtr & response)
     {
         callback(dynamic_cast<const ListResponse &>(*response));
-    });
+    };
+    if (watch)
+    {
+        request->has_watch = true;
+        on_response = watchingCallback(callback_state, path, std::move(watch), /*is_list=*/true, /*watch_missing_node=*/false, std::move(on_response));
+    }
+
+    pushRequest(request, std::move(on_response));
 }
 
 void KeeperOverDispatcher::check(
