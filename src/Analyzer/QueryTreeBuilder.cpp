@@ -69,8 +69,11 @@ namespace Setting
     extern const SettingsBool enable_order_by_all;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsString implicit_table_at_top_level;
+    extern const SettingsUInt64 max_bytes_in_distinct;
     extern const SettingsUInt64 max_bytes_to_sort;
     extern const SettingsUInt64 max_query_size;
+    extern const SettingsUInt64 max_rows_in_distinct;
+    extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsUInt64 max_rows_to_sort;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
@@ -137,14 +140,15 @@ public:
 private:
 
     /// Whether the context the query tree is built in, or the context of any query in it (with its `SETTINGS`),
-    /// has a limit on sorting or is the context of the query of a view, see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
-    mutable bool any_query_has_limits_on_sorting = false;
+    /// has a limit that is checked for every stream (see `hasLimitsPerStream`) or is the context of the query of a view,
+    /// see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
+    mutable bool any_query_has_limits_per_stream = false;
 
     /// The table functions that replaced chains of `UNION` of constants in the query tree that is built.
     mutable VectorWithMemoryTracking<std::shared_ptr<TableFunctionNode>> union_of_constants_nodes;
 
-    /// Notes the limits on sorting of a context that a query is built in or with.
-    void noteLimitsOnSorting(const ContextPtr & context) const;
+    /// Notes the limits that are checked for every stream in a context that a query is built in or with.
+    void noteLimitsPerStream(const ContextPtr & context) const;
 
     struct CommonTableExpressionData
     {
@@ -220,28 +224,31 @@ QueryTreeNodePtr QueryTreeBuilder::buildQueryTreeNode(ASTPtr query_, ContextPtr 
     return query_tree_node;
 }
 
-bool hasLimitsOnSorting(const ContextPtr & context)
+/// The limits that are checked for every stream of data on its own: the limits on sorting, on the number of keys of
+/// `GROUP BY` (every stream is aggregated in a hash table of its own) and on the size of the set of `DISTINCT`.
+bool hasLimitsPerStream(const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
-    return settings[Setting::max_rows_to_sort] || settings[Setting::max_bytes_to_sort];
+    return settings[Setting::max_rows_to_sort] || settings[Setting::max_bytes_to_sort] || settings[Setting::max_rows_to_group_by]
+        || settings[Setting::max_rows_in_distinct] || settings[Setting::max_bytes_in_distinct];
 }
 
-void QueryTreeBuilder::noteLimitsOnSorting(const ContextPtr & context) const
+void QueryTreeBuilder::noteLimitsPerStream(const ContextPtr & context) const
 {
     /// The query of a view is built by a builder of its own, when the view is read (see `StorageView::read`), in the
     /// context that reads it. The queries around the one that reads the view are not seen from there, and any of them
-    /// can have a limit on sorting that the context does not (it can be reset by the `SETTINGS` of a query between them).
+    /// can have such a limit that the context does not (it can be reset by the `SETTINGS` of a query between them).
     /// So the chains in the query of a view are read as if a limit was there.
-    any_query_has_limits_on_sorting = any_query_has_limits_on_sorting || hasLimitsOnSorting(context) || context->isViewInnerQuery();
+    any_query_has_limits_per_stream = any_query_has_limits_per_stream || hasLimitsPerStream(context) || context->isViewInnerQuery();
 }
 
 void QueryTreeBuilder::finishUnionsOfConstants() const
 {
-    /// A limit on sorting of a query applies to the rows of a chain if the query reads them, directly or through
-    /// other queries, and the chain may be read far from where it is written: a common table expression is built
-    /// where it is defined, and every query that refers to it reads a copy of it. A limit anywhere in the query
-    /// is enough for every chain of it to be read as its queries were.
-    if (any_query_has_limits_on_sorting)
+    /// A limit of a query that is checked for every stream applies to the rows of a chain if the query reads them,
+    /// directly or through other queries, and the chain may be read far from where it is written: a common table
+    /// expression is built where it is defined, and every query that refers to it reads a copy of it. A limit anywhere
+    /// in the query is enough for every chain of it to be read as its queries were.
+    if (any_query_has_limits_per_stream)
         for (const auto & node : union_of_constants_nodes)
             node->setUnionOfConstantsReadRowPerStream();
     union_of_constants_nodes.clear();
@@ -356,7 +363,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     auto & select_with_union_query_typed = select_with_union_query->as<ASTSelectWithUnionQuery &>();
     auto & select_lists = select_with_union_query_typed.list_of_selects->as<ASTExpressionList &>();
 
-    noteLimitsOnSorting(context);
+    noteLimitsPerStream(context);
 
     if (select_lists.children.size() == 1)
         return buildSelectOrUnionExpression(select_lists.children[0], is_subquery, cte_data, aliases, context);
@@ -395,9 +402,9 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     if (!cte_data.is_recursive && (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT))
         values = tryBuildValuesFromUnionOfConstants(select_with_union_query_typed.list_of_selects, updated_context);
 
-    /// A limit on sorting of any query that reads the rows of the chain applies to them, and it is checked for every stream
+    /// A limit of any query that reads the rows of the chain applies to them, and some limits are checked for every stream
     /// on its own: whether to read a row per stream is decided once the whole query is built, see `finishUnionsOfConstants`.
-    noteLimitsOnSorting(updated_context);
+    noteLimitsPerStream(updated_context);
     if (values)
         union_of_constants_nodes.push_back(std::static_pointer_cast<TableFunctionNode>(values->table_function));
 
@@ -489,7 +496,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     /// context every operand is built from and persist it on the `UnionNode` so that it survives
     /// cloning and query-tree comparison (the last operand's `QueryNode` keeps the clause for the
     /// AST round-trip, so `UnionNode::toASTImpl` must not write it back).
-    noteLimitsOnSorting(context);
+    noteLimitsPerStream(context);
 
     auto updated_context = Context::createCopy(context);
     SettingsChanges settings_changes;
@@ -501,7 +508,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
         if (auto * set_query = trailing_settings->as<ASTSetQuery>())
             applyQueryLevelSettings(*set_query, updated_context, settings_changes, default_settings, query_parameters);
     }
-    noteLimitsOnSorting(updated_context);
+    noteLimitsPerStream(updated_context);
 
     auto union_node = std::make_shared<UnionNode>(
         std::move(updated_context),
@@ -536,7 +543,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     const ContextPtr & context) const
 {
     const auto & select_query_typed = select_query->as<ASTSelectQuery &>();
-    noteLimitsOnSorting(context);
+    noteLimitsPerStream(context);
 
     auto updated_context = Context::createCopy(context);
     if (select_query_typed.is_view_inner_query)
@@ -549,7 +556,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     if (select_settings)
         applyQueryLevelSettings(
             select_settings->as<ASTSetQuery &>(), updated_context, settings_changes, default_settings, query_parameters);
-    noteLimitsOnSorting(updated_context);
+    noteLimitsPerStream(updated_context);
 
     const auto enable_order_by_all = updated_context->getSettingsRef()[Setting::enable_order_by_all];
     const auto allow_experimental_shuffle_query = updated_context->getSettingsRef()[Setting::allow_experimental_shuffle_query];

@@ -182,7 +182,7 @@ public:
     [[nodiscard]] bool isUnionOfConstants() const { return union_of_constants != nullptr; }
 
     /** The rows of the chain are read in a stream each, as its queries were (see `StorageValues::read`). It is so if any query
-      * of the query tree the chain is built in, or the context the tree is built in, has a limit on sorting: such a limit
+      * of the query tree the chain is built in, or the context the tree is built in, has a limit on sorting, on `GROUP BY` or on `DISTINCT`: such a limit
       * is checked for every stream on its own, after what the queries that read the chain do with its rows (an expression
       * can make a row larger, and `ARRAY JOIN` can make several rows of it), so with fewer streams it could be exceeded
       * where it was not before. Any query, not only those around the chain, because the chain can be read far from where

@@ -262,3 +262,11 @@ UnionOfConstants × 5 0 → 1
 3
 16	136
 64
+-- So are the limits on GROUP BY and DISTINCT: every stream is aggregated in a hash table of its own
+1	1
+2	1
+3	1
+12
+1	1
+2	1
+3	1

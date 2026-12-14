@@ -2306,7 +2306,7 @@ A chain is replaced only if the values of every column have a common type that i
 
 The rows of a replaced chain are treated as the constants of queries with no `FROM`, not as the data of a table function: the limits on reading, such as `max_rows_to_read`, do not apply to them, every row counts as one row of one byte in the progress of reading, and a query that consists only of such a chain is exempt from quotas.
 
-The limits `max_rows_to_sort` and `max_bytes_to_sort` are checked for every stream of data, and every query of a chain is a stream of its own. So if any query that the chain belongs to has one of these limits, and always in the query of a view, the replaced chain is read one row per stream, so that the limits apply to it as they do to the queries of the chain.
+The limits `max_rows_to_sort`, `max_bytes_to_sort`, `max_rows_to_group_by`, `max_rows_in_distinct` and `max_bytes_in_distinct` are checked for every stream of data, and every query of a chain is a stream of its own. So if any query that the chain belongs to has one of these limits, and always in the query of a view, the replaced chain is read one row per stream, so that the limits apply to it as they do to the queries of the chain.
 
 The chain remains a `UNION` for everything that distinguishes a `UNION` from a single query, and a query that is sent to another server contains the chain itself, which that server replaces according to its own settings. The replacement is visible in the output of `EXPLAIN QUERY TREE` and `EXPLAIN PLAN`.
 

@@ -208,3 +208,7 @@ CREATE VIEW v_union_values_sort AS SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SE
 SELECT count(), sum(x) FROM (SELECT x FROM (SELECT x FROM v_union_values_sort SETTINGS max_rows_to_sort = 0) ORDER BY x) SETTINGS max_threads = 1, max_rows_to_sort = 8, optimize_min_union_of_constants_chain_length = 16;
 SELECT count() FROM (SELECT x, arrayJoin(range(4)) AS y FROM (SELECT x FROM v_union_values_sort SETTINGS max_rows_to_sort = 0) ORDER BY x, y SETTINGS max_rows_to_sort = 6) SETTINGS max_threads = 1, max_rows_to_sort = 0, max_bytes_to_sort = 0;
 DROP VIEW v_union_values_sort;
+SELECT '-- So are the limits on GROUP BY and DISTINCT: every stream is aggregated in a hash table of its own';
+SELECT x, count() FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) GROUP BY x ORDER BY x SETTINGS max_rows_to_group_by = 2, max_threads = 1, max_rows_to_sort = 0, max_bytes_to_sort = 0, max_rows_in_distinct = 0, max_bytes_in_distinct = 0;
+SELECT count() FROM (SELECT x, y FROM (SELECT 'a' AS x UNION ALL SELECT 'b' UNION ALL SELECT 'c') ARRAY JOIN range(4) AS y GROUP BY x, y) SETTINGS max_rows_to_group_by = 9, max_threads = 1, max_rows_to_sort = 0, max_bytes_to_sort = 0, max_rows_in_distinct = 0, max_bytes_in_distinct = 0;
+WITH t AS (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) SELECT x, count() FROM (SELECT x FROM t SETTINGS max_rows_to_group_by = 0) GROUP BY x ORDER BY x SETTINGS max_rows_to_group_by = 2, max_threads = 1, max_rows_to_sort = 0, max_bytes_to_sort = 0, max_rows_in_distinct = 0, max_bytes_in_distinct = 0;
