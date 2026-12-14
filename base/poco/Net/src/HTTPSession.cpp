@@ -226,98 +226,7 @@ int HTTPSession::write(const char* buffer, std::streamsize length)
 }
 
 
-int HTTPSession::sendNow(const char* buffer, std::streamsize length)
-{
-	try
-	{
-		return _socket.impl()->sendNow(buffer, (int) length);
-	}
-	catch (Poco::Exception& exc)
-	{
-		setException(exc);
-		throw;
-	}
-}
-
-
-HTTPSession::SendNowScope::SendNowScope(HTTPSession& session, int bytes):
-	_session(session),
-	_hooks(session._sendDataHooks)
-{
-	if (!_hooks)
-		return;
-	try
-	{
-		_hooks->atStart(bytes);
-	}
-	catch (...)
-	{
-		/// As `write` does: the hooks recover from a failed `atStart` in `atFail`.
-		_hooks->atFail();
-		throw;
-	}
-}
-
-
-HTTPSession::SendNowScope::~SendNowScope()
-{
-	if (_hooks && !_finished)
-		_hooks->atFail();
-}
-
-
-int HTTPSession::SendNowScope::sendNow(const char* buffer, std::streamsize length)
-{
-	const int result = _session.sendNow(buffer, length);
-	if (result > 0)
-		_sent += result;
-	return result;
-}
-
-
-void HTTPSession::SendNowScope::finish()
-{
-	_finished = true;
-	if (_hooks)
-		_hooks->atFinish(_sent);
-}
-
-
-int HTTPSession::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
-{
-	try
-	{
-		return _socket.impl()->waitForSendOrReceive(timeout, mode);
-	}
-	catch (Poco::Exception& exc)
-	{
-		setException(exc);
-		throw;
-	}
-}
-
-
-Poco::UInt64 HTTPSession::bytesSentNow() const
-{
-	return _socket.impl()->bytesSentNow();
-}
-
-
-void HTTPSession::throwHeldSendError()
-{
-	try
-	{
-		_socket.impl()->throwHeldSendError();
-	}
-	catch (Poco::Exception& exc)
-	{
-		setException(exc);
-		throw;
-	}
-}
-
-
-int HTTPSession::prepareBufferSpace()
+int HTTPSession::fillBuffer()
 {
 	if (!_pBuffer)
 	{
@@ -331,13 +240,7 @@ int HTTPSession::prepareBufferSpace()
 		_pCurrent = _pBuffer.get();
 		_pEnd = _pCurrent + unread;
 	}
-	return HTTP_DEFAULT_BUFFER_SIZE - unread;
-}
-
-
-int HTTPSession::fillBuffer()
-{
-	const int space = prepareBufferSpace();
+	const int space = HTTP_DEFAULT_BUFFER_SIZE - unread;
 	if (space == 0)
 		return 0;
 	try
@@ -364,29 +267,6 @@ int HTTPSession::fillBuffer()
 	{
 		if (_receiveDataHooks)
 			_receiveDataHooks->atFail();
-		setException(exc);
-		throw;
-	}
-}
-
-
-int HTTPSession::fillBufferNow()
-{
-	const int space = prepareBufferSpace();
-	if (space == 0)
-		return 0;
-	try
-	{
-		const int result = _socket.impl()->receiveNow(_pEnd, space);
-		if (result <= 0)
-			return result;
-		if (_receiveDataHooks)
-			_receiveDataHooks->atUnrequested(result);
-		_pEnd += result;
-		return result;
-	}
-	catch (Poco::Exception& exc)
-	{
 		setException(exc);
 		throw;
 	}

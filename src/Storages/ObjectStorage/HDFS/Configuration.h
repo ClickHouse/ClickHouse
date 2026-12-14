@@ -53,7 +53,6 @@ public:
     [[nodiscard]] ObjectStorageType getType() const override { return type; }
     [[nodiscard]] std::string getTypeName() const override { return type_name; }
     [[nodiscard]] std::string getEngineName() const override { return engine_name; }
-    [[nodiscard]] SecretArgumentsSpec getSecretArgumentsSpec() const override;
 
     [[nodiscard]] bool supportsPartialPathPrefix() const override { return false; }
 
@@ -100,10 +99,6 @@ private:
     Paths paths TSA_GUARDED_BY(paths_mutex);
     bool read_only = false;
 };
-
-/// The `SecretArgumentsSpec` of the `HDFS` table engines and table functions.
-SecretArgumentsSpec hdfsSecretArguments();
-
 }
 
 #endif

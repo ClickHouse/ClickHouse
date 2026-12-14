@@ -29,36 +29,36 @@ ColumnsDescription MetricLogElement::getColumnsDescription()
 {
     ColumnsDescription result;
 
-    result.add({"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname of the server executing the query."});
-    result.add({"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."});
-    result.add({"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."});
-    result.add({"event_date", make_intrusive<DataTypeDate>(), "Event date."});
-    result.add({"event_time", make_intrusive<DataTypeDateTime>(), "Event time."});
-    result.add({"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Event time with microseconds resolution."});
+    result.add({"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Hostname of the server executing the query."});
+    result.add({"clickhouse_version", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Version of the ClickHouse server that produced the row."});
+    result.add({"system_processor", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."});
+    result.add({"event_date", std::make_shared<DataTypeDate>(), "Event date."});
+    result.add({"event_time", std::make_shared<DataTypeDateTime>(), "Event time."});
+    result.add({"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Event time with microseconds resolution."});
 
     for (size_t i = 0, end = ProfileEvents::end(); i < end; ++i)
     {
         auto name = fmt::format("ProfileEvent_{}", ProfileEvents::getName(ProfileEvents::Event(i)));
         std::string_view comment = ProfileEvents::getDocumentation(ProfileEvents::Event(i));
-        result.add({std::move(name), make_intrusive<DataTypeUInt64>(), std::string(comment)});
+        result.add({std::move(name), std::make_shared<DataTypeUInt64>(), std::string(comment)});
     }
 
     for (size_t i = 0, end = CurrentMetrics::end(); i < end; ++i)
     {
         auto name = fmt::format("CurrentMetric_{}", CurrentMetrics::getName(CurrentMetrics::Metric(i)));
         std::string_view comment = CurrentMetrics::getDocumentation(CurrentMetrics::Metric(i));
-        result.add({std::move(name), make_intrusive<DataTypeInt64>(), std::string(comment)});
+        result.add({std::move(name), std::make_shared<DataTypeInt64>(), std::string(comment)});
     }
 
-    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
-    auto labels_map_type = make_intrusive<DataTypeMap>(low_cardinality_string, low_cardinality_string);
-    auto histogram_map_type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeUInt64>());
+    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto labels_map_type = std::make_shared<DataTypeMap>(low_cardinality_string, low_cardinality_string);
+    auto histogram_map_type = std::make_shared<DataTypeMap>(std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeUInt64>());
 
-    result.add({"histograms.metric", make_intrusive<DataTypeArray>(low_cardinality_string), "Names of histogram families snapshotted in this row."});
-    result.add({"histograms.labels", make_intrusive<DataTypeArray>(labels_map_type), "Per-entry label maps."});
-    result.add({"histograms.histogram", make_intrusive<DataTypeArray>(histogram_map_type), "Per-entry cumulative bucket counts keyed by upper bound; +Inf is the final entry and equals count."});
-    result.add({"histograms.count", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Per-entry total observation counts."});
-    result.add({"histograms.sum", make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>()), "Per-entry sums of observed values."});
+    result.add({"histograms.metric", std::make_shared<DataTypeArray>(low_cardinality_string), "Names of histogram families snapshotted in this row."});
+    result.add({"histograms.labels", std::make_shared<DataTypeArray>(labels_map_type), "Per-entry label maps."});
+    result.add({"histograms.histogram", std::make_shared<DataTypeArray>(histogram_map_type), "Per-entry cumulative bucket counts keyed by upper bound; +Inf is the final entry and equals count."});
+    result.add({"histograms.count", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Per-entry total observation counts."});
+    result.add({"histograms.sum", std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>()), "Per-entry sums of observed values."});
 
     return result;
 }

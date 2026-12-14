@@ -1,6 +1,5 @@
 #include <Common/EnvironmentChecks.h>
 #include <Common/IO.h>
-#include <base/clickhouseGetEnv.h>
 
 #include "config.h"
 
@@ -475,17 +474,10 @@ void checkHarmfulEnvironment(char ** argv)
     bool require_reexec = false;
     for (const auto * var : harmful_env_variables)
     {
-        if (const char * value = clickhouseGetEnv(var); value && value[0])
+        if (const char * value = getenv(var); value && value[0]) // NOLINT(concurrency-mt-unsafe)
         {
             /// NOTE: setenv() is used over unsetenv() since unsetenv() marked as harmful
-#if defined(OS_WINDOWS)
-            /// `_putenv_s` with an empty value is the Windows spelling; like `setenv` with an
-            /// empty string it leaves the variable defined but empty, which is what this wants -
-            /// `unsetenv` is deliberately not used, see the note above.
-            if (_putenv_s(var, ""))
-#else
             if (setenv(var, "", true)) // NOLINT(concurrency-mt-unsafe) // this is safe if not called concurrently
-#endif
                 printErrorAndExit("Cannot override {} environment variable", var);
             require_reexec = true;
         }

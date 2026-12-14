@@ -131,16 +131,6 @@ bool columnSourceHasFinal(const QueryTreeNodePtr & column_source)
     return false;
 }
 
-/// FINAL blocks the rewrite unless the engine reports it safe (see supportsSubcolumnOptimizationWithFinal);
-/// an unknown storage is treated as unsafe.
-bool columnSourceFinalBlocksOptimization(const QueryTreeNodePtr & column_source)
-{
-    if (!columnSourceHasFinal(column_source))
-        return false;
-    auto storage = getStorageForColumnSource(column_source);
-    return !storage || !storage->supportsSubcolumnOptimizationWithFinal();
-}
-
 /// Keyed on the source NODE, not the StorageID: every `file()`/`s3()`/`url()` resolves to
 /// `_table_function.<name>`, so two such sources in one query would otherwise share a key.
 struct ColumnInSource
@@ -259,6 +249,41 @@ bool sourceHasColumnCaseInsensitive(const QueryTreeNodePtr & column_source, cons
     return false;
 }
 
+/// Two substreams are the same step only if they are the same kind AND name the same element: `type`
+/// alone cannot tell ``TupleElement(j)`` from ``TupleElement(`j.m`)``, nor one JSON path from another.
+bool isSameSubstream(const ISerialization::Substream & lhs, const ISerialization::Substream & rhs)
+{
+    return lhs.type == rhs.type && lhs.name_of_substream == rhs.name_of_substream
+        && lhs.variant_element_name == rhs.variant_element_name
+        && lhs.object_path_name == rhs.object_path_name && lhs.bucket == rhs.bucket;
+}
+
+/// A rewrite descends into the column it started from, so that column's substream path must be a proper
+/// prefix of the rewritten subcolumn's: inside ``Tuple(`j.m` Map(..), j JSON(m Map(..)))`` the element and
+/// the JSON path both answer to `c.j.m` and only the paths differ. A non-subcolumn sits at the root.
+bool subcolumnDescendsFromColumn(
+    const StorageSnapshotPtr & storage_snapshot,
+    const String & source_column_name,
+    const NameAndTypePair & target,
+    const ISerialization::SubstreamPath & target_path)
+{
+    auto source = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), source_column_name);
+    if (!source || source->getNameInStorage() != target.getNameInStorage())
+        return false;
+
+    ISerialization::SubstreamPath source_path;
+    if (source->isSubcolumn())
+    {
+        auto source_info = source->getTypeInStorage()->tryGetSubcolumnInfo(source->getSubcolumnName());
+        if (!source_info)
+            return false;
+        source_path = source_info->substreams_path;
+    }
+
+    return target_path.size() > source_path.size()
+        && std::equal(source_path.begin(), source_path.end(), target_path.begin(), isSameSubstream);
+}
+
 using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPath &)>;
 
 /// A rewrite means one specific subcolumn of the column - its array sizes, its null map, its Map
@@ -287,8 +312,18 @@ bool canOptimizeToExpectedSubcolumn(
     if (!storage_snapshot)
         return false;
 
-    const auto path = tryGetPathOfSubcolumnOfColumn(storage_snapshot, ctx.column.name, subcolumn_name, expected_type);
-    return path && is_expected_subcolumn(*path);
+    auto resolved = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), subcolumn_name);
+    if (!resolved || !resolved->isSubcolumn())
+        return false;
+
+    if (!resolved->type->equals(*expected_type))
+        return false;
+
+    auto info = resolved->getTypeInStorage()->tryGetSubcolumnInfo(resolved->getSubcolumnName());
+    if (!info || !is_expected_subcolumn(info->substreams_path))
+        return false;
+
+    return subcolumnDescendsFromColumn(storage_snapshot, ctx.column.name, *resolved, info->substreams_path);
 }
 
 /// The type of the `size` subcolumn of a String or Nullable(String) column.
@@ -296,7 +331,7 @@ bool canOptimizeToExpectedSubcolumn(
 /// which is the same as the result of `length`, `empty` and `notEmpty` for these rows.
 DataTypePtr getStringSizesSubcolumnType(const ColumnContext & ctx)
 {
-    DataTypePtr type = make_intrusive<DataTypeUInt64>();
+    DataTypePtr type = std::make_shared<DataTypeUInt64>();
     if (ctx.column.type->isNullable())
         return makeNullable(type);
     return type;
@@ -340,7 +375,7 @@ void optimizeFunctionLength(QueryTreeNodePtr & node, FunctionNode &, ColumnConte
     /// Replace `length(argument)` with `argument.size0`.
     /// `argument` may be Array or Map.
 
-    NameAndTypePair column{ctx.column.name + ".size0", make_intrusive<DataTypeUInt64>()};
+    NameAndTypePair column{ctx.column.name + ".size0", std::make_shared<DataTypeUInt64>()};
     if (sourceHasColumn(ctx.column_source, column.name)
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationArray::isArraySizesSubcolumn, column.type))
         return;
@@ -355,7 +390,7 @@ void optimizeFunctionEmpty(QueryTreeNodePtr &, FunctionNode & function_node, Col
     /// Replace `notEmpty(argument)` with `notEquals(argument.size0, 0)` if not positive.
     /// `argument` may be Array or Map.
 
-    NameAndTypePair column{ctx.column.name + ".size0", make_intrusive<DataTypeUInt64>()};
+    NameAndTypePair column{ctx.column.name + ".size0", std::make_shared<DataTypeUInt64>()};
     if (sourceHasColumn(ctx.column_source, column.name)
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationArray::isArraySizesSubcolumn, column.type))
         return;
@@ -407,7 +442,7 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
     /// Serialize the key to its text representation to construct the subcolumn name,
     /// e.g. the string key "foo" becomes the subcolumn suffix "key_foo".
     WriteBufferFromOwnString buf;
-    key_type->getDefaultSerialization()->serializeText(*tmp_key_column, 0, buf, getDefaultFormatSettings());
+    key_type->getDefaultSerialization()->serializeText(*tmp_key_column, 0, buf, FormatSettings());
     String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + buf.str();
 
     /// The resulting subcolumn has the map's value type, e.g. `m.key_foo : V` for `Map(K, V)`.
@@ -586,7 +621,7 @@ void optimizeElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function
 void optimizeDistinctJSONPaths(QueryTreeNodePtr & node, FunctionNode &, ColumnContext & ctx)
 {
     /// Replace distinctJSONPaths(json) to arraySort(groupUniqArrayArray(json.__special_subcolumn_name_for_distinct_paths_calculation))
-    NameAndTypePair column{ctx.column.name + "." + DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION, make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())};
+    NameAndTypePair column{ctx.column.name + "." + DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION, std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())};
 
     if (sourceHasColumn(ctx.column_source, column.name)
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationObjectDistinctPaths::isDistinctPathsSubcolumn, column.type))
@@ -610,7 +645,7 @@ bool optimizeMapFunctionToKeys(FunctionNode & function_node, ColumnContext & ctx
 
     /// No case-insensitive check here: a format reader that binds names up to case is asked for the whole map `m` and `m.keys` is
     /// extracted from it (see filterTupleColumnsToRead), so a top-level `M.keys` cannot shadow it. Other storages are case-sensitive.
-    NameAndTypePair column{ctx.column.name + ".keys", make_intrusive<DataTypeArray>(data_type_map.getKeyType())};
+    NameAndTypePair column{ctx.column.name + ".keys", std::make_shared<DataTypeArray>(data_type_map.getKeyType())};
     if (sourceHasColumn(ctx.column_source, column.name)
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationMap::isKeysSubcolumn, column.type))
         return false;
@@ -688,7 +723,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         || WhichDataType(pattern_type).isNullable())
         return;
 
-    auto subcolumn_type = make_intrusive<DataTypeArray>(map_element_type);
+    auto subcolumn_type = std::make_shared<DataTypeArray>(map_element_type);
 
     NameAndTypePair subcolumn{ctx.column.name + (map_element == 0 ? ".keys" : ".values"), subcolumn_type};
     /// Case-sensitive check only, for the same reason as in optimizeMapFunctionToKeys.
@@ -712,7 +747,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     like_function->getArguments().getNodes() = {std::move(lambda_element), function_arguments_nodes[1]};
     resolveOrdinaryFunctionNodeByName(*like_function, "like", ctx.context);
 
-    auto lambda_type = make_intrusive<DataTypeFunction>(DataTypes{map_element_type}, like_function->getResultType());
+    auto lambda_type = std::make_shared<DataTypeFunction>(DataTypes{map_element_type}, like_function->getResultType());
     auto lambda = std::make_shared<LambdaNode>(std::move(lambda_arguments), std::move(like_function), true, std::move(lambda_type));
 
     auto array_exists = std::make_shared<FunctionNode>("arrayExists");
@@ -757,7 +792,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         {
             /// Replace `mapKeys(map_argument)` with `map_argument.keys`
             const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
-            auto key_type = make_intrusive<DataTypeArray>(data_type_map.getKeyType());
+            auto key_type = std::make_shared<DataTypeArray>(data_type_map.getKeyType());
 
             NameAndTypePair column{ctx.column.name + ".keys", key_type};
             if (sourceHasColumn(ctx.column_source, column.name)
@@ -772,7 +807,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         {
             /// Replace `mapValues(map_argument)` with `map_argument.values`
             const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
-            auto value_type = make_intrusive<DataTypeArray>(data_type_map.getValueType());
+            auto value_type = std::make_shared<DataTypeArray>(data_type_map.getValueType());
 
             NameAndTypePair column{ctx.column.name + ".values", value_type};
             if (sourceHasColumn(ctx.column_source, column.name)
@@ -798,7 +833,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
             const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
 
             /// Case-sensitive check only, for the same reason as in optimizeMapFunctionToKeys.
-            NameAndTypePair column{ctx.column.name + ".values", make_intrusive<DataTypeArray>(data_type_map.getValueType())};
+            NameAndTypePair column{ctx.column.name + ".values", std::make_shared<DataTypeArray>(data_type_map.getValueType())};
             if (sourceHasColumn(ctx.column_source, column.name)
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationMap::isValuesSubcolumn, column.type))
                 return;
@@ -821,7 +856,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         [](QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx)
         {
             /// Replace `count(nullable_argument)` with `sum(not(nullable_argument.null))`
-            NameAndTypePair column{ctx.column.name + ".null", make_intrusive<DataTypeUInt8>()};
+            NameAndTypePair column{ctx.column.name + ".null", std::make_shared<DataTypeUInt8>()};
             if (sourceHasColumn(ctx.column_source, column.name)
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationNullable::isNullMapSubcolumn, column.type))
                 return;
@@ -846,7 +881,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
             /// Replace `isNull(nullable_argument)` with `nullable_argument.null != 0`. The subcolumn
             /// cannot stand in for the function on its own, because a null map byte only has to be
             /// non-zero to mean NULL while `isNull` returns 0 or 1.
-            NameAndTypePair column{ctx.column.name + ".null", make_intrusive<DataTypeUInt8>()};
+            NameAndTypePair column{ctx.column.name + ".null", std::make_shared<DataTypeUInt8>()};
             if (sourceHasColumn(ctx.column_source, column.name)
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationNullable::isNullMapSubcolumn, column.type))
                 return;
@@ -864,7 +899,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         [](QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx)
         {
             /// Replace `isNotNull(nullable_argument)` with `not(nullable_argument.null)`
-            NameAndTypePair column{ctx.column.name + ".null", make_intrusive<DataTypeUInt8>()};
+            NameAndTypePair column{ctx.column.name + ".null", std::make_shared<DataTypeUInt8>()};
             if (sourceHasColumn(ctx.column_source, column.name)
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationNullable::isNullMapSubcolumn, column.type))
                 return;
@@ -993,7 +1028,7 @@ std::optional<String> tryGetJSONPathElement(const QueryTreeNodePtr & node, bool 
 /// intermediate_functions contains the chain from outermost to innermost,
 /// e.g. [inner_tupleElement_1, ..., inner_tupleElement_M, arrayElement].
 void optimizeJSONArrayElement(
-    QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx,
+    QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx,
     std::vector<FunctionNode *> & intermediate_functions)
 {
     if (intermediate_functions.empty())
@@ -1082,23 +1117,21 @@ void optimizeJSONArrayElement(
         || !subcolumnDescendsFromColumn(storage_snapshot, ctx.column.name, *new_column, new_column_info->substreams_path))
         return;
 
+    /// Remember the original result type before rewriting.
+    /// For example, json.a[1].b may have type Dynamic(max_types=8) while
+    /// arrayElement(col.:`Array(JSON)`.b, N) yields Dynamic(max_types=0).
     auto original_result_type = function_node.getResultType();
 
-    auto array_element_node = std::make_shared<FunctionNode>("arrayElement");
-    array_element_node->markAsOperator(function_node.isOperator());
-    array_element_node->getArguments().getNodes() = {std::make_shared<ColumnNode>(*new_column, column_source), std::move(array_index_node)};
-    resolveOrdinaryFunctionNodeByName(*array_element_node, "arrayElement", ctx.context);
+    /// Rewrite: replace the whole tupleElement chain with arrayElement(new_column, N).
+    auto new_column_node = std::make_shared<ColumnNode>(*new_column, column_source);
 
-    /// Cast back to the original type if it changed, e.g. Dynamic(max_types=16) -> Dynamic. The node can be shared by
-    /// several references, so it is replaced in place, the cast included.
-    QueryTreeNodePtr rewritten_node = array_element_node;
-    if (!original_result_type->equals(*array_element_node->getResultType()))
-        rewritten_node = buildCastFunction(array_element_node, original_result_type, ctx.context);
+    auto & args = function_node.getArguments().getNodes();
+    args = {std::move(new_column_node), std::move(array_index_node)};
+    resolveOrdinaryFunctionNodeByName(function_node, "arrayElement", ctx.context);
 
-    auto & rewritten_function = rewritten_node->as<FunctionNode &>();
-    function_node.getArguments().getNodes() = std::move(rewritten_function.getArguments().getNodes());
-    function_node.markAsOperator(rewritten_function.isOperator());
-    function_node.resolveAsFunction(rewritten_function.getFunctionOrThrow());
+    /// Cast back to the original type if it changed, e.g. Dynamic(max_types=N) -> Dynamic(max_types=0).
+    if (!original_result_type->equals(*function_node.getResultType()))
+        node = buildCastFunction(node, original_result_type, ctx.context);
 }
 
 /// Optimizes:
@@ -1207,7 +1240,7 @@ bool canOptimizeDistinctJSONPaths(
     const QueryTreeNodePtr & column_source,
     const ContextPtr & context)
 {
-    if (!function_node.isAggregationCall())
+    if (!function_node.isAggregateFunction())
         return false;
 
     const auto & query = query_node->as<const QueryNode &>();
@@ -1696,7 +1729,7 @@ private:
     {
         /// For queries with FINAL converting function to subcolumn may alter
         /// special merging algorithms and produce wrong result of query.
-        if (columnSourceFinalBlocksOptimization(column_source))
+        if (columnSourceHasFinal(column_source))
             return;
 
         const auto & column = first_argument_column_node.getColumn();
@@ -1734,7 +1767,7 @@ private:
         const FunctionNode & function_node, const ColumnNode & first_argument_column_node,
         const QueryTreeNodePtr & column_source, std::vector<FunctionNode *> & intermediates)
     {
-        if (columnSourceFinalBlocksOptimization(column_source))
+        if (columnSourceHasFinal(column_source))
             return;
 
         const auto & column = first_argument_column_node.getColumn();

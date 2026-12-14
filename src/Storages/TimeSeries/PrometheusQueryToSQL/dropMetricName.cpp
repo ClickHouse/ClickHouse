@@ -19,8 +19,6 @@ namespace DB::PrometheusQueryToSQL
 
 SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & context)
 {
-    chassert(!(query_piece.metric_name_dropped && query_piece.single_metric_name));
-
     if (query_piece.metric_name_dropped)
         return std::move(query_piece);
 
@@ -33,9 +31,7 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
         case StoreMethod::SCALAR_GRID:
         {
             /// No metric name.
-            chassert(!query_piece.single_metric_name);
             query_piece.metric_name_dropped = true;
-            query_piece.single_metric_name = false;
             return std::move(query_piece);
         }
 
@@ -58,9 +54,6 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
             /// {tag1='value1', tag2='value2'}              value_c           value_d
             ///
             /// That's why we need the function timeSeriesThrowDuplicateSeriesIf() to detect such cases and throw an exception.
-            ///
-            /// If `query_piece.single_metric_name` is set, all series share the same `__name__` tag, so each `new_group`
-            /// comes from one series and step 1 is a projection without GROUP BY and HAVING.
 
             /// Step 1:
             /// SELECT timeSeriesRemoveTag(group, '__name__') AS new_group,
@@ -68,40 +61,25 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
             /// FROM <vector_grid>
             /// GROUP BY new_group
             /// HAVING timeSeriesThrowDuplicateSeriesIf(arrayExists(c -> c > 1, countForEach(<vector_grid>.values)), new_group) = 0
-            ///
-            /// or, if `query_piece.single_metric_name` is set:
-            /// SELECT timeSeriesRemoveTag(group, '__name__') AS new_group, values
-            /// FROM <vector_grid>
             ASTPtr metric_name_removing_query;
             {
                 SelectQueryBuilder builder;
-                const bool need_duplicate_check = !query_piece.single_metric_name;
 
                 builder.select_list.push_back(makeASTFunction(
                     "timeSeriesRemoveTag", make_intrusive<ASTIdentifier>(ColumnNames::Group), make_intrusive<ASTLiteral>(kMetricName)));
                 builder.select_list.back()->setAlias(ColumnNames::NewGroup);
 
-                if (need_duplicate_check)
-                {
-                    builder.select_list.push_back(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
-                    builder.select_list.back()->setAlias(ColumnNames::Values);
-                }
-                else
-                {
-                    builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
-                }
+                builder.select_list.push_back(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
+                builder.select_list.back()->setAlias(ColumnNames::Values);
 
                 context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(query_piece.select_query), SQLSubqueryType::TABLE});
                 builder.from_table = context.subqueries.back().name;
 
-                if (need_duplicate_check)
-                {
-                    builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
+                builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
 
-                    builder.having = makeNoDuplicateSeriesPerStepCheck(
-                        make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Values}),
-                        make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-                }
+                builder.having = makeNoDuplicateSeriesPerStepCheck(
+                    make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Values}),
+                    make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
 
                 metric_name_removing_query = builder.getSelectQuery();
             }
@@ -126,7 +104,6 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
 
             query_piece.select_query = std::move(column_renaming_query);
             query_piece.metric_name_dropped = true;
-            query_piece.single_metric_name = false;
 
             return std::move(query_piece);
         }
