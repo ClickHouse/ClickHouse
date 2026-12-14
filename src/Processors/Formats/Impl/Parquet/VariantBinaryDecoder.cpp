@@ -280,10 +280,12 @@ void checkVariantCollectionPayloadSize(UInt64 previous_offset, const UInt8 * val
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid {} payload size", what);
 }
 
-/// Byte ranges of the children of a `VARIANT` object within its values section. Object field offsets
+/// Byte ranges of the children of a `VARIANT` object or array within its values section. Object field offsets
 /// follow field-name order while the values may be stored in any physical order, so offsets need not
-/// start at zero or increase. The last offset is the total size of the values section, and each child
-/// extends up to the next greater offset. Children must not share a start position.
+/// start at zero or increase. Other writers lay out array elements in any order as well (see the
+/// `iceberg_v3_spark_variant` fixture of `05623_iceberg_impala_v3_variant`), so arrays are read the same way.
+/// The last offset is the total size of the values section, and each child extends up to the next greater
+/// offset. Children must not share a start position.
 struct VariantObjectChildRanges
 {
     VectorWithMemoryTracking<std::pair<UInt64, UInt64>> ranges;
@@ -1048,33 +1050,24 @@ DecodedVariantValue decodeValueImpl(const VariantMetadata & metadata, const UInt
             ptr += field_offsets_bytes;
 
             const UInt8 * values = ptr;
-            const UInt8 * offsets_ptr = field_offsets;
-            UInt64 previous_offset = readVariantLittleEndianVariable(offsets_ptr, field_offsets + field_offsets_bytes, field_offset_size, "`VARIANT` array offset");
-
-            if (previous_offset != 0 || previous_offset > static_cast<UInt64>(end - values))
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid array child offset");
+            auto child_ranges = readVariantObjectChildRanges(
+                field_offsets, field_offsets_bytes, field_offset_size, num_elements, static_cast<UInt64>(end - values));
 
             VectorWithMemoryTracking<VariantValue> array;
             array.reserve(static_cast<size_t>(num_elements));
             VectorWithMemoryTracking<DecodedVariantValue> elements;
             elements.reserve(static_cast<size_t>(num_elements));
-            for (UInt64 i = 0; i < num_elements; ++i)
+            for (const auto & [child_begin, child_end] : child_ranges.ranges)
             {
-                UInt64 next_offset = readVariantLittleEndianVariable(offsets_ptr, field_offsets + field_offsets_bytes, field_offset_size, "`VARIANT` array offset");
-                if (next_offset < previous_offset || next_offset > static_cast<UInt64>(end - values))
+                const UInt8 * child_ptr = values + child_begin;
+                auto child = decodeValueImpl(metadata, child_ptr, values + child_end, format_settings, depth + 1);
+                if (child_ptr != values + child_end)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid array child size");
-
-                const UInt8 * child_ptr = values + previous_offset;
-                auto child = decodeValueImpl(metadata, child_ptr, values + next_offset, format_settings, depth + 1);
                 array.emplace_back(child.value);
                 elements.push_back(std::move(child));
-                if (child_ptr != values + next_offset)
-                    throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid array child size");
-
-                previous_offset = next_offset;
             }
 
-            ptr = values + previous_offset;
+            ptr = values + child_ranges.total_size;
             return {.value = makeArrayValue(std::move(array), tryBuildExactArrayType(elements))};
         }
     }
@@ -1296,6 +1289,27 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
     /// object keys, which differs from the order of the flattened escaped paths (`a-` < `a.z`).
     VectorWithMemoryTracking<std::pair<String, MutableColumnPtr>> shared_data_entries;
 
+    /// Inserts the value of a `Dynamic` column at `row` into the dynamic path `path`, or into shared data.
+    auto insert_dynamic_value = [&](const String & path, ColumnPtr dynamic_value_column, size_t row)
+    {
+        const auto & dynamic_value = assert_cast<const ColumnDynamic &>(*dynamic_value_column);
+        if (auto dynamic_it = object_column.getDynamicPathsPtrs().find(path); dynamic_it != object_column.getDynamicPathsPtrs().end())
+        {
+            dynamic_it->second->insertFrom(dynamic_value, row);
+            return;
+        }
+
+        if (auto * new_dynamic_path = object_column.tryToAddNewDynamicPath(path))
+        {
+            new_dynamic_path->insertFrom(dynamic_value, row);
+            return;
+        }
+
+        auto single_value = dynamic_value.cloneEmpty();
+        single_value->insertFrom(dynamic_value, row);
+        shared_data_entries.emplace_back(path, std::move(single_value));
+    };
+
     std::function<void(const VariantValue &, const String &, size_t, bool)> append_paths;
     append_paths = [&](const VariantValue & current_value, const String & current_path, size_t current_depth, bool is_root)
     {
@@ -1309,7 +1323,7 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
             /// A declared path takes the whole value, even an object, like in `JSON` parsing.
             if (auto typed_it = typed_paths.find(current_path); typed_it != typed_paths.end())
             {
-                auto value_column = materializeVariantValueColumnImpl(current_value, typed_it->second, format_settings, current_depth + 1);
+                auto value_column = materializeVariantValueColumnImpl(current_value, typed_it->second, format_settings, current_depth);
                 object_column.getTypedPaths().at(current_path)->insertFrom(*value_column, 0);
                 return;
             }
@@ -1329,21 +1343,52 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
             return;
         }
 
-        auto dynamic_value_column = materializeVariantValueColumnImpl(current_value, object_type.getDynamicType(), format_settings, current_depth + 1);
-        const auto & dynamic_value = assert_cast<const ColumnDynamic &>(*dynamic_value_column);
-        if (auto dynamic_it = object_column.getDynamicPathsPtrs().find(current_path); dynamic_it != object_column.getDynamicPathsPtrs().end())
+        /// A shredded object is reconstructed as a `JSON` value. Its paths are paths of this object under
+        /// `current_path`, not a `JSON` value stored in one path, otherwise `j.a.b` of `{"a":{"b":1}}` is not found.
+        if (current_value.isExactValue() && current_value.exact_column && current_value.exact_type
+            && !current_value.exact_string_view.has_value())
         {
-            dynamic_it->second->insertFrom(dynamic_value, 0);
-            return;
+            if (const auto * nested_object_type = typeid_cast<const DataTypeObject *>(current_value.exact_type.get()))
+            {
+                const auto & nested_object = assert_cast<const ColumnObject &>(*current_value.exact_column);
+                const auto & nested_typed_paths = nested_object_type->getTypedPaths();
+                const DataTypePtr nested_dynamic_type = nested_object_type->getDynamicType();
+                for (ColumnObject::SortedPathsIterator it(
+                         nested_object, current_value.exact_row_num, format_settings.json.type_json_skip_null_typed_paths);
+                     !it.end();
+                     it.next())
+                {
+                    const auto info = it.getCurrentPathInfo();
+                    String child_path = is_root ? String(info.path) : current_path + "." + String(info.path);
+                    if (info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
+                    {
+                        append_paths(
+                            makeExactValue(info.column, nested_typed_paths.at(String(info.path)), info.row),
+                            child_path,
+                            current_depth + 1,
+                            false);
+                        continue;
+                    }
+
+                    /// The value of a dynamic path or of shared data is a `Dynamic` value.
+                    checkVariantReadDepth(format_settings, current_depth + 1);
+                    if (!paths_to_skip.empty() && paths_to_skip.shouldSkip(child_path))
+                        continue;
+                    if (auto typed_it = typed_paths.find(child_path); typed_it != typed_paths.end())
+                    {
+                        auto single_value = info.column->cut(info.row, 1);
+                        auto casted = castColumn({std::move(single_value), nested_dynamic_type, "__parquet_variant_value"}, typed_it->second);
+                        object_column.getTypedPaths().at(child_path)->insertFrom(*casted->convertToFullColumnIfConst(), 0);
+                        continue;
+                    }
+                    insert_dynamic_value(child_path, info.column, info.row);
+                }
+                return;
+            }
         }
 
-        if (auto * new_dynamic_path = object_column.tryToAddNewDynamicPath(current_path))
-        {
-            new_dynamic_path->insertFrom(dynamic_value, 0);
-            return;
-        }
-
-        shared_data_entries.emplace_back(current_path, std::move(dynamic_value_column));
+        auto dynamic_value_column = materializeVariantValueColumnImpl(current_value, object_type.getDynamicType(), format_settings, current_depth);
+        insert_dynamic_value(current_path, std::move(dynamic_value_column), 0);
     };
 
     append_paths(value, String {}, depth, true);
@@ -1463,6 +1508,42 @@ std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToLossl
     return std::nullopt;
 }
 
+/// The elements of an array read back have the types of their primitives as well (e.g. a `UInt8` is read as
+/// `Int16`), so an array does not match the arm it was written from by name. When the `Variant` carrier has
+/// exactly one array arm, put the array into it if the elements hold their values exactly: the cast is accurate
+/// (it throws for a value out of the range of the element type), and the array cast back must be equal to it.
+std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToLosslessVariantArrayArm(
+    const DataTypeVariant & variant_type, const DataTypePtr & source_type, const ColumnPtr & source_column)
+{
+    if (!isArray(source_type))
+        return std::nullopt;
+
+    std::optional<ColumnVariant::Discriminator> array_arm;
+    const auto & variants = variant_type.getVariants();
+    for (size_t discr = 0; discr < variants.size(); ++discr)
+    {
+        if (!isArray(variants[discr]))
+            continue;
+        if (array_arm)
+            return std::nullopt;
+        array_arm = static_cast<ColumnVariant::Discriminator>(discr);
+    }
+    if (!array_arm)
+        return std::nullopt;
+
+    const DataTypePtr & arm_type = variants[*array_arm];
+    ColumnPtr arm_column = castColumnAccurate({source_column, source_type, "__parquet_variant_value"}, arm_type)->convertToFullColumnIfConst();
+    ColumnPtr round_trip = castColumn({arm_column, arm_type, "__parquet_variant_value"}, source_type)->convertToFullColumnIfConst();
+    if (round_trip->compareAt(0, 0, *source_column, 1) != 0)
+        return std::nullopt;
+
+    return std::make_pair(*array_arm, arm_column);
+}
+
+/// `depth` counts the containers around the value, like the writer and `decodeValueImpl` do: an element of an
+/// array or of a tuple, and every key of an object, is one level deeper. Wrapper types (`Nullable`,
+/// `LowCardinality`, `Dynamic`, `Variant`) do not add a level, so a value that is written under `max_parser_depth`
+/// can be read back under the same limit.
 void insertVariantValueIntoTypedColumn(
     IColumn & column,
     const DataTypePtr & type,
@@ -1481,14 +1562,14 @@ void insertVariantValueIntoTypedColumn(
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
     {
         auto & nullable_column = assert_cast<ColumnNullable &>(column);
-        insertVariantValueIntoTypedColumn(nullable_column.getNestedColumn(), nullable_type->getNestedType(), value, format_settings, depth + 1);
+        insertVariantValueIntoTypedColumn(nullable_column.getNestedColumn(), nullable_type->getNestedType(), value, format_settings, depth);
         nullable_column.getNullMapData().push_back(UInt8(0));
         return;
     }
 
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
     {
-        auto materialized = materializeVariantValueColumnImpl(value, low_cardinality_type->getDictionaryType(), format_settings, depth + 1);
+        auto materialized = materializeVariantValueColumnImpl(value, low_cardinality_type->getDictionaryType(), format_settings, depth);
         auto casted = castColumn({std::move(materialized), low_cardinality_type->getDictionaryType(), "__parquet_variant_exact_value"}, type);
         column.insertFrom(*casted->convertToFullColumnIfConst(), 0);
         return;
@@ -1511,15 +1592,15 @@ void insertVariantValueIntoTypedColumn(
             return;
         }
 
-        auto source_type = value.exact_type ? value.exact_type : inferVariantMaterializationType(value, format_settings, depth + 1);
-        auto source_column = materializeVariantValueColumnImpl(value, source_type, format_settings, depth + 1);
+        auto source_type = value.exact_type ? value.exact_type : inferVariantMaterializationType(value, format_settings, depth);
+        auto source_column = materializeVariantValueColumnImpl(value, source_type, format_settings, depth);
         dynamic_column.insertTypedValueFrom(*source_column, source_type, 0);
         return;
     }
 
     if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get()))
     {
-        auto source_type = value.exact_type ? value.exact_type : inferVariantMaterializationType(value, format_settings, depth + 1);
+        auto source_type = value.exact_type ? value.exact_type : inferVariantMaterializationType(value, format_settings, depth);
         if (auto discr = variant_type->tryGetVariantDiscriminator(source_type->getName()))
         {
             auto & variant_column = assert_cast<ColumnVariant &>(column);
@@ -1536,12 +1617,12 @@ void insertVariantValueIntoTypedColumn(
                 return;
             }
 
-            auto source_column = materializeVariantValueColumnImpl(value, source_type, format_settings, depth + 1);
+            auto source_column = materializeVariantValueColumnImpl(value, source_type, format_settings, depth);
             variant_column.insertIntoVariantFrom(*discr, *source_column, 0);
             return;
         }
 
-        ColumnPtr source_column = materializeVariantValueColumnImpl(value, source_type, format_settings, depth + 1);
+        ColumnPtr source_column = materializeVariantValueColumnImpl(value, source_type, format_settings, depth);
         if (auto integer_arm = tryCastToIntegerVariantArm(*variant_type, source_type, source_column))
         {
             assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(integer_arm->first, *integer_arm->second, 0);
@@ -1551,6 +1632,12 @@ void insertVariantValueIntoTypedColumn(
         if (auto lossless_arm = tryCastToLosslessVariantArm(*variant_type, source_type, source_column))
         {
             assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(lossless_arm->first, *lossless_arm->second, 0);
+            return;
+        }
+
+        if (auto array_arm = tryCastToLosslessVariantArrayArm(*variant_type, source_type, source_column))
+        {
+            assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(array_arm->first, *array_arm->second, 0);
             return;
         }
 
@@ -1606,7 +1693,7 @@ void insertVariantValueIntoTypedColumn(
     if (const auto * object_type = typeid_cast<const DataTypeObject *>(type.get()))
     {
         /// A `VARIANT` value is not necessarily an object (e.g. a top-level array or scalar requested as `JSON`).
-        if (!tryInsertObjectLikeValueIntoTypedColumn(column, *object_type, value, format_settings, depth + 1))
+        if (!tryInsertObjectLikeValueIntoTypedColumn(column, *object_type, value, format_settings, depth))
         {
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
@@ -1904,7 +1991,7 @@ DecodedVariantValue decodeValue(const VariantMetadata & metadata, std::string_vi
     const auto * end = begin + value_blob.size();
 
     const UInt8 * consumed = begin;
-    auto value = decodeValueImpl(metadata, consumed, end, format_settings, 1);
+    auto value = decodeValueImpl(metadata, consumed, end, format_settings, /* depth */ 0);
     if (consumed != end)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: trailing bytes in `value` blob");
 
@@ -2061,30 +2148,22 @@ static bool tryDecodeValueByPathGeneric(
             ptr += field_offsets_bytes;
 
             const UInt8 * values = ptr;
-            const UInt8 * offsets_ptr = field_offsets;
-            UInt64 previous_offset = readVariantLittleEndianVariable(offsets_ptr, field_offsets + field_offsets_bytes, field_offset_size, "`VARIANT` array offset");
-
-            if (previous_offset != 0 || previous_offset > static_cast<UInt64>(end - values))
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid array child offset");
+            auto child_ranges = readVariantObjectChildRanges(
+                field_offsets, field_offsets_bytes, field_offset_size, num_elements, static_cast<UInt64>(end - values));
 
             VectorWithMemoryTracking<VariantValue> projected_elements;
             projected_elements.reserve(static_cast<size_t>(num_elements));
-            for (UInt64 i = 0; i < num_elements; ++i)
+            for (const auto & [child_offset_begin, child_offset_end] : child_ranges.ranges)
             {
-                UInt64 next_offset = readVariantLittleEndianVariable(offsets_ptr, field_offsets + field_offsets_bytes, field_offset_size, "`VARIANT` array offset");
-                if (next_offset < previous_offset || next_offset > static_cast<UInt64>(end - values))
-                    throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid array child size");
-
-                const UInt8 * child_begin = values + previous_offset;
-                const UInt8 * child_end = values + next_offset;
+                const UInt8 * child_begin = values + child_offset_begin;
+                const UInt8 * child_end = values + child_offset_end;
 
                 VariantValue child_result;
                 bool decoded = tryDecodeValueByPathGeneric<Matcher, PathType, false>(metadata, child_begin, child_end, path, child_result, format_settings, depth + 1, step_idx, nullptr);
                 projected_elements.emplace_back(decoded ? std::move(child_result) : VariantValue {});
-                previous_offset = next_offset;
             }
 
-            checkVariantCollectionPayloadSize(previous_offset, values, end, "`array`");
+            checkVariantCollectionPayloadSize(child_ranges.total_size, values, end, "`array`");
 
             DataTypePtr exact_array_type = tryBuildExactArrayType(projected_elements);
             result = makeArrayValue(std::move(projected_elements), std::move(exact_array_type));
@@ -2303,7 +2382,7 @@ void fillVariantValueJSON(const VariantValue & value, String & out, const Format
     out.clear();
     WriteBufferFromString buffer(out);
     /// The keys of decoded objects are literal keys, not `JSON` paths: `{"a.b":1}` stays as is.
-    writeVariantValueAsJSON(value, buffer, format_settings, 1);
+    writeVariantValueAsJSON(value, buffer, format_settings, /* depth */ 0);
     buffer.finalize();
 }
 
@@ -2315,7 +2394,7 @@ MutableColumnPtr materializeExactValueColumn(const VariantValue & value, const F
     if (value.isExactValue())
         return materializeSingleExactValueColumn(value);
 
-    return materializeVariantValueColumnImpl(value, value.exact_type, format_settings, 1);
+    return materializeVariantValueColumnImpl(value, value.exact_type, format_settings, /* depth */ 0);
 }
 
 void insertValueIntoOutput(
@@ -2324,7 +2403,7 @@ void insertValueIntoOutput(
     const VariantValue & value,
     const FormatSettings & format_settings)
 {
-    insertVariantValueIntoTypedColumn(output_column, output_type, value, format_settings, 1);
+    insertVariantValueIntoTypedColumn(output_column, output_type, value, format_settings, /* depth */ 0);
 }
 
 }

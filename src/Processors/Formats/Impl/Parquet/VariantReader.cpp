@@ -1289,7 +1289,7 @@ static MutableColumnPtr tryFormDirectSubcolumnExactFastPaths(
 
         if (shared_metadata && !shared_root_field_ids.empty())
         {
-            collectObjectFieldSlicesByResolvedIds(metadata, *value_blob, shared_root_field_ids, shared_root_field_slices, format_settings, 1);
+            collectObjectFieldSlicesByResolvedIds(metadata, *value_blob, shared_root_field_ids, shared_root_field_slices, format_settings, /* depth */ 0);
 
             for (auto & group : nested_root_slice_batch_groups)
             {
