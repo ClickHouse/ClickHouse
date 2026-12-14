@@ -74,9 +74,10 @@ SELECT h FROM t_h3_bloom WHERE tupleElement(h3ToGeo(h), 1) = 80.00712511716989 S
 SELECT v FROM t_h3_geo WHERE geoToH3(lat, lon, 5) = geoToH3(80.0, 10.0, 5);
 SELECT h FROM t_h3_lambda WHERE arrayMap(x -> tupleElement(h3ToGeo(x), 1), [h]) > [50.] SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
 -- The two counts below only mean anything while in-order reading is enabled: with it off both are 0,
--- whatever the guard does, so the setting is pinned rather than taken from the session.
+-- whatever the guard does, so the setting is pinned rather than taken from the session. The read is
+-- reversed when `force_primary_key_reverse_order` is randomized on, so both read types count.
 -- The coordinates are rounded: their last digits depend on the H3 library version and the platform.
-SELECT count() FROM (EXPLAIN SELECT tupleElement(h3ToGeo(h), 1) AS k FROM t_h3_pk ORDER BY k SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%Read type: InOrder%';
+SELECT count() FROM (EXPLAIN SELECT tupleElement(h3ToGeo(h), 1) AS k FROM t_h3_pk ORDER BY k SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%Read type: InOrder%' OR explain LIKE '%Read type: InReverseOrder%';
 SELECT round(tupleElement(h3ToGeo(h), 1) AS k, 6) FROM t_h3_pk ORDER BY k;
 -- The implicit minmax_count projection answers min/max of the first key column and the partition values
 -- from what the parts store, so it may serve only a session that agrees with the baseline.
@@ -101,7 +102,7 @@ SELECT h FROM t_h3_set WHERE tupleElement(h3ToGeo(h), 1) > 50 SETTINGS force_dat
 SELECT h FROM t_h3_bloom WHERE tupleElement(h3ToGeo(h), 1) = 69.99002414925245 SETTINGS use_query_condition_cache = 0;
 SELECT h FROM t_h3_bloom WHERE tupleElement(h3ToGeo(h), 1) = 69.99002414925245 SETTINGS force_data_skipping_indices = 'i_lat'; -- { serverError INDEX_NOT_USED }
 SELECT h FROM t_h3_lambda WHERE arrayMap(x -> tupleElement(h3ToGeo(x), 1), [h]) > [50.];
-SELECT count() FROM (EXPLAIN SELECT tupleElement(h3ToGeo(h), 1) AS k FROM t_h3_pk ORDER BY k SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%Read type: InOrder%';
+SELECT count() FROM (EXPLAIN SELECT tupleElement(h3ToGeo(h), 1) AS k FROM t_h3_pk ORDER BY k SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%Read type: InOrder%' OR explain LIKE '%Read type: InReverseOrder%';
 SELECT round(tupleElement(h3ToGeo(h), 1) AS k, 6) FROM t_h3_pk ORDER BY k;
 SELECT count() FROM (EXPLAIN SELECT min(tupleElement(h3ToGeo(h), 1)) FROM t_h3_pk SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
 SELECT round(min(tupleElement(h3ToGeo(h), 1)), 6), round(max(tupleElement(h3ToGeo(h), 1)), 6) FROM t_h3_pk SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
