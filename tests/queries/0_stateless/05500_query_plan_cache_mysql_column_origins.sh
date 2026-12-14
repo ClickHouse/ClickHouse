@@ -35,8 +35,21 @@ print_origins "SET allow_experimental_query_plan_cache = 1; SET enable_query_pla
 echo "--- hit"
 print_origins "SET allow_experimental_query_plan_cache = 1; SET enable_query_plan_cache = 1; ${QUERY} SETTINGS log_comment = '05500_hit'"
 
+# The MySQL handler can write the `QueryFinish` entry after the client has already received the result
+# and exited, so a single `SYSTEM FLUSH LOGS` can run before the entry of the last query is queued.
+# Wait until both entries are visible.
+for _ in {1..600}
+do
+    count=$(${CLICKHOUSE_CLIENT} --query "
+        SYSTEM FLUSH LOGS query_log;
+        SELECT count() FROM system.query_log
+        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05500_miss', '05500_hit')
+    ")
+    [ "$count" -ge 2 ] && break
+    sleep 0.1
+done
+
 ${CLICKHOUSE_CLIENT} --query "
-    SYSTEM FLUSH LOGS query_log;
     SELECT log_comment, ProfileEvents['QueryPlanCacheHits'] FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05500_miss', '05500_hit')
     ORDER BY event_time_microseconds;
