@@ -13,15 +13,15 @@ MISTER_USER="test_01238_http_${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} --format Null -q "CREATE USER $MISTER_USER"
 
 # This is needed to keep at least one running query for user for the time of test.
-# (1k http queries takes ~1 second, let's run for 5x more to avoid flaps)
+# (100 http queries take well under 5 seconds)
 ${CLICKHOUSE_CLIENT} --user ${MISTER_USER} --function_sleep_max_microseconds_per_block 5000000 --format Null <<<'SELECT sleepEachRow(1) FROM numbers(5)' &
 
-# ignore "yes: standard output: Broken pipe"
-yes 'SELECT 1' 2>/dev/null | {
-    head -n1000
-} | {
-    xargs -I{} ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${MISTER_USER}&http_wait_end_of_query=1&max_memory_usage_for_user=$((1<<30))" -d '{}'
-} | grep -x -c 1
+# One curl process sends all the queries, each one a separate HTTP request.
+for i in {1..100}; do
+    [ "$i" -gt 1 ] && echo 'next'
+    echo "url = \"${CLICKHOUSE_URL}&user=${MISTER_USER}&http_wait_end_of_query=1&max_memory_usage_for_user=$((1<<26))\""
+    echo 'data = "SELECT 1"'
+done | ${CLICKHOUSE_CURL} -sS --config - | grep -x -c 1
 
 wait
 
