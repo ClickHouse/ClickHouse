@@ -150,6 +150,7 @@ protected:
     /// The total number of replicas the table has, discovered at insert time in `checkQuorumPrecondition`.
     /// Only the majority-quorum calculation in `getQuorumSize` needs it; it is 0 until then.
     size_t total_replicas_count = 0;
+    bool quorum_precondition_checked = false;
     size_t quorum_timeout_ms;
     size_t max_parts_per_block;
 
