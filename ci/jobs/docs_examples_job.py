@@ -124,7 +124,10 @@ def write_html_report(outcomes, stale, info):
             f.write(
                 f"<b style='color: red;'>{len(unexpected)} example(s) unexpectedly not ok.</b>\n"
                 "Fix the example in the source file below, or, if it cannot pass, add it to"
-                " tests/docs_examples/known_failures.txt with the reason.\n\n"
+                " tests/docs_examples/known_failures.txt with the reason.\n"
+                "Where the response differs, first decide which side is wrong: if the actual response is not what"
+                " the example is meant to show,\nfix the query (or the function), and do not copy the actual"
+                " response into the documentation.\n\n"
             )
         for outcome in unexpected:
             f.write(f"<b style='color: red;'>{html.escape(outcome['id'])}</b>  [{outcome['status']}]  {html.escape(outcome['source'])}\n")

@@ -26,7 +26,7 @@ set profile "profile_$env(CLICKHOUSE_DATABASE)"
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 expect_after {
     # Do not ignore eof from expect
     -i $any_spawn_id eof { exp_continue }
