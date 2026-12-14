@@ -479,14 +479,47 @@ void optimizePrewhere(
         return;
 
     PrewhereInfoPtr prewhere_info = std::make_shared<PrewhereInfo>();
+    bool fully_moved_to_prewhere = optimize_result.fully_moved_to_prewhere;
+    ActionsDAG remaining_expr;
+    if (is_final)
+    {
+        /// the merge sums or copies every column it gets, so prewhere computes only the conditions
+        const ActionsDAG::NodeRawConstPtrs conditions(optimize_result.prewhere_nodes_list.begin(), optimize_result.prewhere_nodes_list.end());
+        ColumnsWithTypeAndName condition_inputs;
+        for (const auto & column : ActionsDAG::cloneSubDAG(conditions, false).getRequiredColumns())
+            condition_inputs.emplace_back(nullptr, column.type, column.name);
 
-    auto remaining_expr = splitAndFillPrewhereInfo(
-        prewhere_info,
-        optimize_result.fully_moved_to_prewhere && filter_step->removesFilterColumn(),
-        std::move(filter_step->getExpression()),
-        filter_step->getFilterColumnName(),
-        optimize_result.prewhere_nodes,
-        optimize_result.prewhere_nodes_list);
+        const auto & filter_column_name = filter_step->getFilterColumnName();
+        const bool removes_filter = filter_step->removesFilterColumn();
+        auto pushed = filter_step->getExpression().splitActionsForFilterPushDown(
+            filter_column_name, removes_filter, conditions, condition_inputs);
+        if (!pushed)
+            return;
+
+        prewhere_info->need_filter = true;
+        prewhere_info->prewhere_column_name = pushed->dag.getOutputs()[pushed->filter_pos]->result_name;
+        prewhere_info->remove_prewhere_column = pushed->remove_filter;
+        prewhere_info->prewhere_actions = std::move(pushed->dag);
+
+        remaining_expr = std::move(filter_step->getExpression());
+        fully_moved_to_prewhere = pushed->is_filter_const_after_push_down || !remaining_expr.tryFindInOutputs(filter_column_name);
+
+        /// the steps above have a kept filter column as a full one, and the conditions left can be constants
+        if (!fully_moved_to_prewhere && !removes_filter
+            && !isColumnConst(*filter_step->getOutputHeader()->getByName(filter_column_name).column)
+            && isColumnConst(*remaining_expr.updateHeader(*filter_step->getInputHeaders().front()).getByName(filter_column_name).column))
+            remaining_expr.addOrReplaceInOutputs(remaining_expr.materializeNode(remaining_expr.findInOutputs(filter_column_name), false));
+    }
+    else
+    {
+        remaining_expr = splitAndFillPrewhereInfo(
+            prewhere_info,
+            fully_moved_to_prewhere && filter_step->removesFilterColumn(),
+            std::move(filter_step->getExpression()),
+            filter_step->getFilterColumnName(),
+            optimize_result.prewhere_nodes,
+            optimize_result.prewhere_nodes_list);
+    }
 
     if (existing_prewhere_info)
     {
@@ -535,7 +568,7 @@ void optimizePrewhere(
     source_step_with_filter->updatePrewhereInfo(prewhere_info);
 
     QueryPlanStepPtr new_step;
-    if (!optimize_result.fully_moved_to_prewhere)
+    if (!fully_moved_to_prewhere)
     {
         auto new_filter_step = std::make_unique<FilterStep>(
             source_step_with_filter->getOutputHeader(),
