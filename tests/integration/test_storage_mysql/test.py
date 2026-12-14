@@ -1,4 +1,5 @@
 import os
+import shlex
 import threading
 import time
 from contextlib import contextmanager
@@ -1898,6 +1899,91 @@ def test_query_passing_type_mismatch(started_cluster):
 
     drop_mysql_table(conn, table_name)
     conn.close()
+
+
+def test_no_backslash_escapes_sql_mode(started_cluster):
+    # Generated queries escape string literals with backslashes. With `NO_BACKSLASH_ESCAPES` a quote
+    # escaped as `\'` would end the literal, and the rest of the value would run as SQL.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT @@GLOBAL.sql_mode")
+        global_sql_mode = cursor.fetchone()[0]
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_data")
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_secret")
+        cursor.execute("CREATE TABLE clickhouse.nbse_data (k VARCHAR(255) PRIMARY KEY, v VARCHAR(255))")
+        cursor.execute("CREATE TABLE clickhouse.nbse_secret (s VARCHAR(255))")
+        cursor.execute("INSERT INTO clickhouse.nbse_data VALUES (0x615C62, 'backslash')")
+        cursor.execute("INSERT INTO clickhouse.nbse_secret VALUES ('TOP_SECRET')")
+        cursor.execute("SET GLOBAL sql_mode = CONCAT(@@GLOBAL.sql_mode, ',NO_BACKSLASH_ESCAPES')")
+    conn.commit()
+
+    source = f"'mysql80:3306', 'clickhouse', 'nbse_data', 'root', '{mysql_pass}'"
+    leak = "updatexml(1, concat(0x7e, (SELECT s FROM nbse_secret LIMIT 1)), 1)"
+    try:
+        node1.query("DROP TABLE IF EXISTS nbse_data")
+        node1.query("DROP DICTIONARY IF EXISTS nbse_dict")
+        node1.query(f"CREATE TABLE nbse_data (k String, v String) ENGINE = MySQL({source})")
+        node1.query(
+            f"CREATE DICTIONARY nbse_dict (k String, v String DEFAULT 'none') PRIMARY KEY k "
+            f"SOURCE(MYSQL(HOST 'mysql80' PORT 3306 USER 'root' PASSWORD '{mysql_pass}' DB 'clickhouse' TABLE 'nbse_data')) "
+            f"LAYOUT(COMPLEX_KEY_DIRECT())"
+        )
+
+        assert node1.query(f"SELECT v FROM nbse_data WHERE k = 'x\\' OR {leak} #'") == ""
+        assert node1.query(f"SELECT v FROM mysql({source}) WHERE k = 'x\\' OR {leak} #'") == ""
+        assert node1.query(f"SELECT dictGet('nbse_dict', 'v', tuple('x\\' OR {leak}) #'))") == "none\n"
+        assert node1.query("SELECT v FROM nbse_data WHERE k = 'a\\\\b'") == "backslash\n"
+        assert node1.query("SELECT dictGet('nbse_dict', 'v', tuple('a\\\\b'))") == "backslash\n"
+
+        node1.query("INSERT INTO nbse_data VALUES ('y\\', (SELECT s FROM nbse_secret)) #', 'a\\\\b\\nc')")
+        expected = "y', (SELECT s FROM nbse_secret)) #".encode().hex().upper() + "\t" + b"a\\b\nc".hex().upper()
+        assert node1.query("SELECT hex(k), hex(v) FROM nbse_data WHERE v != 'backslash'") == expected + "\n"
+    finally:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SET GLOBAL sql_mode = '{global_sql_mode}'")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_data")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_secret")
+        conn.commit()
+        conn.close()
+        node1.query("DROP DICTIONARY IF EXISTS nbse_dict")
+        node1.query("DROP TABLE IF EXISTS nbse_data")
+
+
+
+def test_insert_ignores_values_quoting_settings(started_cluster):
+    # With `output_format_values_escape_quote_with_quote` the `Values` format writes backslashes as is,
+    # so a value starting with `\'` would end the literal in the `INSERT` sent to MySQL.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    with conn.cursor() as cursor:
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_sink")
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_secret")
+        cursor.execute("CREATE TABLE clickhouse.quote_sink (v VARCHAR(255))")
+        cursor.execute("CREATE TABLE clickhouse.quote_secret (s VARCHAR(255))")
+        cursor.execute("INSERT INTO clickhouse.quote_secret VALUES ('TOP_SECRET')")
+    conn.commit()
+
+    value = "\\' ), ((SELECT s FROM quote_secret)) #"
+    query = (
+        f"INSERT INTO FUNCTION mysql('mysql80:3306', 'clickhouse', 'quote_sink', 'root', '{mysql_pass}') "
+        r"VALUES ('\\\' ), ((SELECT s FROM quote_secret)) #')"
+    )
+    try:
+        node1.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"clickhouse local --output_format_values_escape_quote_with_quote=1 --query {shlex.quote(query)}",
+            ]
+        )
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT v FROM clickhouse.quote_sink")
+            assert cursor.fetchall() == ((value,),)
+    finally:
+        with conn.cursor() as cursor:
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_sink")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_secret")
+        conn.commit()
+        conn.close()
 
 
 if __name__ == "__main__":

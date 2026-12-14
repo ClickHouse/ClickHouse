@@ -5,9 +5,11 @@
 #include <Columns/ColumnNullable.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/SortCursor.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -18,6 +20,8 @@
 #include <Processors/Transforms/WindowTransform.h>
 #include <base/arithmeticOverflow.h>
 #include <Common/Arena.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -64,7 +68,9 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
@@ -240,6 +246,158 @@ static int compareValuesWithOffsetNullable(const IColumn * _compared_column,
         nest_reference_column.get(), reference_row, _offset, offset_is_preceding);
 }
 
+// The same for a calendar INTERVAL, whose offset counts months of a Date or Date32 key.
+// The frame search moves the bounds only forward, so the shifted key must not decrease as the key grows.
+// addMonths keeps this, as it saturates the day of month.
+template <typename ColumnType>
+static int compareValuesWithCalendarOffset(const IColumn * _compared_column,
+    size_t compared_row, const IColumn * _reference_column,
+    size_t reference_row,
+    const Field & _offset,
+    bool offset_is_preceding,
+    const DateLUTImpl & time_zone)
+{
+    using ValueType = typename ColumnType::ValueType;
+    static_assert(std::is_same_v<ValueType, UInt16> || std::is_same_v<ValueType, Int32>);
+
+    const ValueType compared_value = assert_cast<const ColumnType &>(*_compared_column).getData()[compared_row];
+    const ValueType reference_value = assert_cast<const ColumnType &>(*_reference_column).getData()[reference_row];
+    const Int64 delta = static_cast<Int64>(_offset.safeGet<UInt64>()) * (offset_is_preceding ? -1 : 1);
+
+    /// A shifted key may leave the range of the key type, so a Date key is shifted as an ExtendedDayNum too:
+    /// the DayNum overload of addMonths saturates below 1970-01-01 and wraps above 2149-06-06.
+    const ExtendedDayNum reference_day(reference_value);
+
+    /// The ExtendedDayNum overload saturates in turn a month outside the representable calendar to its first or
+    /// last day, which a Date32 key can equal. Such a bound is below or above every key.
+    const UInt32 reference_yyyymm = time_zone.toNumYYYYMM(reference_day);
+    const Int64 shifted_month_index = static_cast<Int64>(reference_yyyymm / 100) * 12 + reference_yyyymm % 100 - 1 + delta;
+    if (shifted_month_index < static_cast<Int64>(DATE_LUT_MIN_REPRESENTABLE_YEAR) * 12)
+        return 1;
+    if (shifted_month_index > static_cast<Int64>(DATE_LUT_MAX_REPRESENTABLE_YEAR) * 12 + 11)
+        return -1;
+
+    const Int64 shifted_reference = time_zone.addMonths(reference_day, delta);
+    const Int64 compared = compared_value;
+    return compared < shifted_reference ? -1 : compared == shifted_reference ? 0 : 1;
+}
+
+// The same over a Nullable column, which orders NULL like compareValuesWithOffsetNullable.
+template <typename NestedColumnType>
+static int compareValuesWithCalendarOffsetNullable(const IColumn * _compared_column,
+    size_t compared_row, const IColumn * _reference_column,
+    size_t reference_row,
+    const Field & _offset,
+    bool offset_is_preceding,
+    const DateLUTImpl & time_zone)
+{
+    const auto & compared_column = assert_cast<const ColumnNullable &>(*_compared_column);
+    const auto & reference_column = assert_cast<const ColumnNullable &>(*_reference_column);
+
+    const bool compared_is_null = compared_column.isNullAt(compared_row);
+    const bool reference_is_null = reference_column.isNullAt(reference_row);
+    if (compared_is_null || reference_is_null)
+        return compared_is_null == reference_is_null ? 0 : (compared_is_null ? -1 : 1);
+
+    return compareValuesWithCalendarOffset<NestedColumnType>(&compared_column.getNestedColumn(), compared_row,
+        &reference_column.getNestedColumn(), reference_row, _offset, offset_is_preceding, time_zone);
+}
+
+template <auto compare>
+static WindowTransform::RangeOffsetComparator bindTimeZone(const DateLUTImpl & time_zone)
+{
+    return [&time_zone](const IColumn * compared_column, size_t compared_row,
+        const IColumn * reference_column, size_t reference_row,
+        const Field & offset, bool offset_is_preceding)
+    {
+        return compare(compared_column, compared_row, reference_column, reference_row, offset, offset_is_preceding, time_zone);
+    };
+}
+
+// The comparator of a calendar INTERVAL offset, whose key was already checked to be a Date or Date32.
+static WindowTransform::RangeOffsetComparator chooseCalendarOffsetComparator(const IColumn & column, const DateLUTImpl & time_zone)
+{
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+    {
+        if (typeid_cast<const ColumnVector<UInt16> *>(&nullable->getNestedColumn()))
+            return bindTimeZone<compareValuesWithCalendarOffsetNullable<ColumnVector<UInt16>>>(time_zone);
+        if (typeid_cast<const ColumnVector<Int32> *>(&nullable->getNestedColumn()))
+            return bindTimeZone<compareValuesWithCalendarOffsetNullable<ColumnVector<Int32>>>(time_zone);
+    }
+    else if (typeid_cast<const ColumnVector<UInt16> *>(&column))
+        return bindTimeZone<compareValuesWithCalendarOffset<ColumnVector<UInt16>>>(time_zone);
+    else if (typeid_cast<const ColumnVector<Int32> *>(&column))
+        return bindTimeZone<compareValuesWithCalendarOffset<ColumnVector<Int32>>>(time_zone);
+
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Calendar interval offset is not supported for ORDER BY column {}", column.getName());
+}
+
+/// Converts an INTERVAL offset into the units of the ORDER BY key: days for Date/Date32, seconds for DateTime.
+/// MONTH/QUARTER/YEAR have no fixed length: they set `is_calendar` and are converted to months, for Date keys only,
+/// see compareValuesWithCalendarOffset.
+/// DAY/WEEK on a DateTime key are converted to seconds, which is exact only in a fixed-offset time zone. Elsewhere
+/// `ts - INTERVAL 1 DAY` is 23 or 25 hours across a DST switch, and it is not monotone in `ts` around the switch:
+/// in Europe/Berlin, 2024-10-27 02:30 CEST minus a day is 2024-10-26 02:30, but the later 2024-10-27 02:00 CET
+/// minus a day is 2024-10-26 02:00. The frame search moves the bounds only forward, so such offsets are rejected.
+static Field convertIntervalOffset(const Field & offset, IntervalKind kind, const DataTypePtr & key_type, const DateLUTImpl & time_zone, bool & is_calendar)
+{
+    WhichDataType which(key_type);
+    if (!which.isDate() && !which.isDate32() && !which.isDateTime())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Interval window frame offset requires a Date, Date32 or DateTime ORDER BY column, got {}",
+            key_type->getName());
+
+    const Int64 count = offset.safeGet<Int64>();
+    if (count < 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Window frame offset must be nonnegative, INTERVAL {} {} given", count, kind.toKeyword());
+
+    is_calendar = false;
+    UInt64 units_per_interval = 0;
+    switch (kind.kind)
+    {
+        case IntervalKind::Kind::Month:
+        case IntervalKind::Kind::Quarter:
+        case IntervalKind::Kind::Year:
+            if (which.isDateTime())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Interval window frame offset INTERVAL {} {} is not supported for a DateTime ORDER BY column, use a Date key instead",
+                    count, kind.toKeyword());
+            is_calendar = true;
+            units_per_interval = kind.kind == IntervalKind::Kind::Month ? 1 : kind.kind == IntervalKind::Kind::Quarter ? 3 : 12;
+            break;
+        case IntervalKind::Kind::Day:
+        case IntervalKind::Kind::Week:
+            if (!which.isDateTime())
+                units_per_interval = kind.kind == IntervalKind::Kind::Day ? 1 : 7;
+            else if (time_zone.hasFixedOffset())
+                units_per_interval = kind.toAvgSeconds();
+            else
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Interval window frame offset INTERVAL {} {} is not supported for a DateTime ORDER BY column in time zone '{}', "
+                    "where a day is not always 24 hours. Use an offset in hours, a Date key, or a DateTime key in a fixed-offset "
+                    "time zone such as UTC",
+                    count, kind.toKeyword(), time_zone.getTimeZone());
+            break;
+        default:
+            if (!which.isDateTime())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Interval window frame offset INTERVAL {} {} is finer than the resolution of the {} ORDER BY column",
+                    count, kind.toKeyword(), key_type->getName());
+            if (kind.kind < IntervalKind::Kind::Second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Interval window frame offset INTERVAL {} {} is finer than the resolution of the DateTime ORDER BY column",
+                    count, kind.toKeyword());
+            units_per_interval = kind.toAvgSeconds();
+    }
+
+    UInt64 result = 0;
+    if (common::mulOverflow(static_cast<UInt64>(count), units_per_interval, result))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Window frame offset INTERVAL {} {} is too large", count, kind.toKeyword());
+    return Field(result);
+}
+
 // Helper macros to dispatch on type of the ORDER BY column
 #define APPLY_FOR_ONE_TYPE(FUNCTION, TYPE) \
 else if (typeid_cast<const TYPE *>(column)) \
@@ -375,7 +533,33 @@ WindowTransform::WindowTransform(SharedHeader input_header_,
         chassert(order_by_indices.size() == 1);
         const auto & entry = input_header.getByPosition(order_by_indices[0]);
         const IColumn * column = entry.column.get();
+        RangeOffsetComparator compare_values_with_offset;
         APPLY_FOR_TYPES(compareValuesWithOffset)
+
+        const DataTypePtr key_type = removeNullable(entry.type);
+        /// The time zone of a DateTime key decides whether a day is always 24 hours. Month arithmetic on a Date key
+        /// does not depend on the time zone.
+        const DateLUTImpl & time_zone = WhichDataType(key_type).isDateTime()
+            ? assert_cast<const DataTypeDateTime &>(*key_type).getTimeZone()
+            : DateLUT::instance();
+
+        /// Converts an INTERVAL offset to the units of the ORDER BY key and chooses the comparator of its frame bound.
+        auto prepare_interval_offset = [&](Field & offset, IntervalKind kind) -> RangeOffsetComparator
+        {
+            bool is_calendar = false;
+            offset = convertIntervalOffset(offset, kind, key_type, time_zone, is_calendar);
+            if (is_calendar)
+                return chooseCalendarOffsetComparator(*column, time_zone);
+
+            /// The arithmetic comparator casts the offset to the value type of the key, so an offset that
+            /// does not fit is rejected.
+            offset = convertFieldToTypeOrThrow(offset, *entry.type, nullptr, {}, /*convert_inexact_floats=*/true);
+            /// In this release `convertFieldToTypeOrThrow` does not range-check a `DateTime`.
+            if (WhichDataType(key_type).isDateTime() && offset.safeGet<UInt64>() > std::numeric_limits<UInt32>::max())
+                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+                    "Window frame offset {} does not fit the {} ORDER BY column", offset, key_type->getName());
+            return compare_values_with_offset;
+        };
 
         // Convert the offsets to the ORDER BY column type. We can't just check
         // that the type matches, because e.g. the int literals are always
@@ -383,29 +567,49 @@ WindowTransform::WindowTransform(SharedHeader input_header_,
         if (window_description.frame.begin_type
             == WindowFrame::BoundaryType::Offset)
         {
-            window_description.frame.begin_offset = convertFieldToTypeOrThrow(
-                window_description.frame.begin_offset,
-                *entry.type, nullptr, {}, /*convert_inexact_floats=*/true);
-
-            if (accurateLess(window_description.frame.begin_offset, Field(0)))
+            if (window_description.frame.begin_offset_interval_kind)
             {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Window frame start offset must be nonnegative, {} given",
-                    window_description.frame.begin_offset);
+                compare_values_with_begin_offset = prepare_interval_offset(
+                    window_description.frame.begin_offset, *window_description.frame.begin_offset_interval_kind);
+            }
+            else
+            {
+                window_description.frame.begin_offset = convertFieldToTypeOrThrow(
+                    window_description.frame.begin_offset,
+                    *entry.type, nullptr, {}, /*convert_inexact_floats=*/true);
+
+                if (accurateLess(window_description.frame.begin_offset, Field(0)))
+                {
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Window frame start offset must be nonnegative, {} given",
+                        window_description.frame.begin_offset);
+                }
+
+                compare_values_with_begin_offset = compare_values_with_offset;
             }
         }
         if (window_description.frame.end_type
             == WindowFrame::BoundaryType::Offset)
         {
-            window_description.frame.end_offset = convertFieldToTypeOrThrow(
-                window_description.frame.end_offset,
-                *entry.type, nullptr, {}, /*convert_inexact_floats=*/true);
-
-            if (accurateLess(window_description.frame.end_offset, Field(0)))
+            if (window_description.frame.end_offset_interval_kind)
             {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Window frame start offset must be nonnegative, {} given",
-                    window_description.frame.end_offset);
+                compare_values_with_end_offset = prepare_interval_offset(
+                    window_description.frame.end_offset, *window_description.frame.end_offset_interval_kind);
+            }
+            else
+            {
+                window_description.frame.end_offset = convertFieldToTypeOrThrow(
+                    window_description.frame.end_offset,
+                    *entry.type, nullptr, {}, /*convert_inexact_floats=*/true);
+
+                if (accurateLess(window_description.frame.end_offset, Field(0)))
+                {
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Window frame start offset must be nonnegative, {} given",
+                        window_description.frame.end_offset);
+                }
+
+                compare_values_with_end_offset = compare_values_with_offset;
             }
         }
     }
@@ -707,7 +911,7 @@ void WindowTransform::advanceFrameStartRangeOffset()
         // while [frames_start] < [current_row] with offset.
         const auto * compared_column
             = inputAt(frame_start)[order_by_indices[0]].get();
-        if (compare_values_with_offset(compared_column, frame_start.row,
+        if (compare_values_with_begin_offset(compared_column, frame_start.row,
             reference_column, current_row.row,
             window_description.frame.begin_offset,
             preceding)
@@ -1000,7 +1204,7 @@ void WindowTransform::advanceFrameEndRangeOffset()
         // [frame_end] <= [current_row] with offset.
         const auto * compared_column
             = inputAt(frame_end)[order_by_indices[0]].get();
-        if (compare_values_with_offset(compared_column, frame_end.row,
+        if (compare_values_with_end_offset(compared_column, frame_end.row,
             reference_column, current_row.row,
             window_description.frame.end_offset,
             preceding)

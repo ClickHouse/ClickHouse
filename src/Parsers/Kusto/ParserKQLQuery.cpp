@@ -26,6 +26,7 @@
 #include <Parsers/Kusto/ParserKQLSummarize.h>
 #include <Parsers/Kusto/ParserKQLTable.h>
 #include <Parsers/Kusto/Utilities.h>
+#include <Common/checkStackSize.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
 
@@ -548,6 +549,9 @@ static bool preprocessUnionJoin(IParser::Pos & pos, ASTPtr & node, Expected & ex
 
 bool ParserKQLQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
+    /// Nested subqueries, joins and unions recurse here, and the parser depth alone does not bound the stack.
+    checkStackSize();
+
     /// First, check if the query contains union or join operators at top level.
     /// If so, preprocess them by rewriting into SQL subqueries.
     if (preprocessUnionJoin(pos, node, expected))

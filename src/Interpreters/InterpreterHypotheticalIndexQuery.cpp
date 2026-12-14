@@ -48,6 +48,14 @@ BlockIO InterpreterHypotheticalIndexQuery::execute()
         return {};
     }
 
+    /// Indexes need `SELECT` on their columns, which is checked once the index is built. Before that, the table lookup
+    /// and the checks of its engine would reveal the existence and the engine of a table the user cannot see, both
+    /// when creating and when dropping, so require the table to be visible first (any grant on it implies this).
+    context->checkAccess(AccessType::SHOW_TABLES, context->resolveDatabase(query.getDatabase()), query.getTable());
+    /// the build of the index resolves its expression over the whole table, so its errors can name any column
+    if (query.kind == ASTHypotheticalIndexQuery::Create)
+        context->checkAccess(AccessType::SHOW_COLUMNS, context->resolveDatabase(query.getDatabase()), query.getTable());
+
     auto table_id = context->resolveStorageID(StorageID(query.getDatabase(), query.getTable()));
     auto table = DatabaseCatalog::instance().getTable(table_id, context);
     auto & store = context->getHypotheticalObjectStore();
@@ -55,8 +63,6 @@ BlockIO InterpreterHypotheticalIndexQuery::execute()
     /// Dropping only forgets a session entry, so it must not load a lazily loaded table.
     if (query.kind == ASTHypotheticalIndexQuery::Drop)
     {
-        /// No access check. a session-local drop leaks nothing (unlike CREATE), and every entry
-        /// in the session store already passed that check at creation
         auto index_name = query.index_name->as<ASTIdentifier &>().name();
         store.remove(table_id, index_name, query.if_exists);
         return {};
@@ -108,12 +114,7 @@ BlockIO InterpreterHypotheticalIndexQuery::execute()
     if (index_desc.expression)
         context->checkAccess(AccessType::SELECT, table_id, index_desc.expression->getRequiredColumns());
 
-    /// validate() must run before get(): index creators assume their arguments were already
-    /// validated and read them unguarded (e.g. set/bloom_filter index.arguments->children[0]),
-    /// so calling get() on an unvalidated user AST can dereference absent arguments.
-    MergeTreeIndexFactory::instance().validate(index_desc, /* attach = */ false, *merge_tree->getSettings());
-
-    /// fail closed, a newly registered index type is rejected until someone checks it
+    /// fail closed before the validation, which analyzes the arguments: a new index type is rejected until someone checks it
     static constexpr std::string_view supported_types[]
         {"bloom_filter", "minmax", "ngrambf_v1", "set", "sparse_grams", "tokenbf_v1"};
     if (!std::ranges::contains(supported_types, index_desc.type))
@@ -122,6 +123,11 @@ BlockIO InterpreterHypotheticalIndexQuery::execute()
             "Hypothetical indexes of type '{}' are not supported. Supported types: {}",
             index_desc.type,
             fmt::join(supported_types, ", "));
+
+    /// validate() must run before get(): index creators assume their arguments were already
+    /// validated and read them unguarded (e.g. set/bloom_filter index.arguments->children[0]),
+    /// so calling get() on an unvalidated user AST can dereference absent arguments.
+    MergeTreeIndexFactory::instance().validate(index_desc, /* attach = */ false, *merge_tree->getSettings());
 
     /// some argument checks live in the creator, not the validator (tokenizer bounds for
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF
