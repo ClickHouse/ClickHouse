@@ -1647,6 +1647,10 @@ public:
             return std::make_unique<UnderlyingIntegerModel<ColumnUInt256, UInt256>>(seed);
         if (which.isInt256())
             return std::make_unique<UnderlyingIntegerModel<ColumnInt256, Int256>>(seed);
+        if (which.isUInt512())
+            return std::make_unique<UnderlyingIntegerModel<ColumnUInt512, UInt512>>(seed);
+        if (which.isInt512())
+            return std::make_unique<UnderlyingIntegerModel<ColumnInt512, Int512>>(seed);
 
         if (isInteger(data_type))
         {
@@ -1681,6 +1685,8 @@ public:
             return getDecimalModel<Decimal128>(data_type, seed);
         if (which.isDecimal256())
             return getDecimalModel<Decimal256>(data_type, seed);
+        if (which.isDecimal512())
+            return getDecimalModel<Decimal512>(data_type, seed);
 
         if (typeid_cast<const DataTypeDate *>(&data_type) || typeid_cast<const DataTypeDate32 *>(&data_type))
             return std::make_unique<IdentityModel>();

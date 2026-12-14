@@ -24,6 +24,7 @@ from ci.praktika.result import Result
 from ci.praktika.secret import Secret
 from ci.praktika.utils import Shell, Utils
 from ci.jobs.scripts.buildx import (
+    APT_MIRROR_REGION,
     build_rotating_apt_mirrors,
     buildx_timeout,
     with_timeout,
@@ -445,6 +446,8 @@ def main():
             f" ./ci/tools/changelog.py -v --debug-helpers"
             f' --gh-user-or-token "$GH_TOKEN"'
             f" --jobs=5"
+            # An entry of an AI agent says who merged the pull request, which takes a token that can read the private membership of the organization. Whether the robot token can is not known here, and a release must not fail over a citation: without it these entries are written as before, and changelog.py logs an error.
+            f" --allow-missing-merged-by"
             f" --reuse-entries-from={changelog_on_master}"
             f" --output=./docs/changelogs/{release_info.release_tag}.md {release_info.release_tag}",
             f"git add ./docs/changelogs/{release_info.release_tag}.md",
@@ -472,9 +475,8 @@ def main():
                 "docs/changelogs/" + shlex.quote(release_info.release_tag) + ".md",
                 "SECURITY.md",
                 "docker/keeper/Dockerfile",
-                "docker/keeper/Dockerfile.distroless",
+                "docker/keeper/Dockerfile.scratch",
                 "docker/server/Dockerfile.alpine",
-                "docker/server/Dockerfile.distroless",
                 "docker/server/Dockerfile.scratch",
                 "docker/server/Dockerfile.ubuntu",
             ]
@@ -585,8 +587,10 @@ def main():
                 version_major = ".".join(parts[:2])
 
                 # Older release tags may not ship every Dockerfile (e.g.
-                # distroless and scratch were added later); skip variants whose
+                # the scratch ones were added later); skip variants whose
                 # Dockerfile is absent at this tag, matching the legacy workflow.
+                # The `-distroless` images, which the older tags still have a
+                # Dockerfile for, are not published anymore.
                 present_configs = []
                 for variant, dockerfile, context in build_configs:
                     if os.path.isfile(dockerfile):
@@ -622,16 +626,10 @@ def main():
                     # on failure, print just its tail so the real error survives.
                     image_slug = image.replace("/", "_")
                     build_log = f"/tmp/docker_build_{image_slug}_{variant}.log"
-                    # The distroless image is a multi-stage Dockerfile; build the
-                    # production target explicitly so the published image is the
-                    # minimal runtime stage, not an earlier build stage.
-                    target_arg = (
-                        " --target=production" if variant == "distroless" else ""
-                    )
                     log_files.append(build_log)
                     result = build_rotating_apt_mirrors(
                         f"{image}:{label_version}",
-                        "us-east-1",
+                        APT_MIRROR_REGION,
                         # A mirror that keeps trickling bytes is not bounded by apt's
                         # inactivity timeout, so bound each build to half of what is left,
                         # which keeps room for the build against the next mirror. The
@@ -645,7 +643,6 @@ def main():
                             # version whose scan exceeds the runner's memory.
                             f" --attest=type=sbom,generator=docker/buildkit-syft-scanner:1.11"
                             f" --output=type=registry"
-                            f"{target_arg}"
                             f" --label=com.clickhouse.build.version={label_version}"
                             f" {' '.join(tags)}"
                             f" --build-arg=VERSION={version_string}"
@@ -723,11 +720,6 @@ def main():
                         "docker/server/Dockerfile.alpine",
                         "docker/server",
                     ),
-                    (
-                        "distroless",
-                        "docker/server/Dockerfile.distroless",
-                        "docker/server",
-                    ),
                 ],
             ),
             workdir=REPO_PATH,
@@ -750,8 +742,8 @@ def main():
                         "docker/keeper",
                     ),
                     (
-                        "distroless",
-                        "docker/keeper/Dockerfile.distroless",
+                        "scratch",
+                        "docker/keeper/Dockerfile.scratch",
                         "docker/keeper",
                     ),
                 ],

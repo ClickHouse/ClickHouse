@@ -334,7 +334,6 @@ Some libraries require co-bumping dependencies. `contrib/CMakeLists.txt` documen
 
 - `arrow` requires: `snappy`, `thrift`, `double-conversion`, `xsimd` (and regenerates its flatbuffers bindings)
 - `avro` requires: `snappy`
-- `librdkafka` requires: `libgsasl`
 - `libhdfs3` requires: `google-protobuf`, `krb5`, `isa-l`
 - `hive-metastore` requires: `thrift`, `avro`, `arrow`, `libhdfs3`
 - `rocksdb` requires: `jemalloc`, `snappy`, `zlib`, `lz4`, `zstd`, `liburing`

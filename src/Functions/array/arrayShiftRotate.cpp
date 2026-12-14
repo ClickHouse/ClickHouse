@@ -137,7 +137,7 @@ public:
 
             if (arguments[0]->onlyNull() || arguments[1]->onlyNull()
                 || (arguments.size() == 3 && arguments[2]->onlyNull()))
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
         }
 
         const DataTypePtr & first_arg = arguments[0];
@@ -166,7 +166,7 @@ public:
                 getName(),
                 elem_type->getName());
 
-        return std::make_shared<DataTypeArray>(elem_type);
+        return make_intrusive<DataTypeArray>(elem_type);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -260,7 +260,7 @@ struct ArrayRotateImpl
         size_t batch_size = array.getData().size();
 
         IColumn::Permutation permutation(batch_size);
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::OffsetsView offsets = array.getOffsets();
 
         IColumn::Offset current_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -309,7 +309,7 @@ struct ArrayShiftImpl
     static ColumnPtr
     execute(const ColumnArray & array, ColumnPtr shift_column, ColumnPtr default_column, size_t input_column_rows)
     {
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::OffsetsView offsets = array.getOffsets();
         const IColumn & array_data = array.getData();
         const size_t data_size = array_data.size();
 
