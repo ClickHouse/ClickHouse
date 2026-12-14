@@ -56,6 +56,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
+    extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -1087,10 +1088,11 @@ struct SampledPart
 };
 
 /// scenario 0 has every part in its likeliest layout, the next scenarios have every part in one layout each
-/// a part has at most three layouts for each part format, both formats, and the layout of `MATERIALIZE PROJECTION`
+/// a part has at most three layouts for each part format, all three formats (`Wide`, `Compact` and `Parquet`),
+/// and the layout of `MATERIALIZE PROJECTION`
 struct Scenarios
 {
-    std::array<HypotheticalProjectionPtr, 1 + 3 * 2 + 1> scenarios;
+    std::array<HypotheticalProjectionPtr, 1 + 3 * 3 + 1> scenarios;
     bool layouts_differ = false;
     /// the most layouts of a part
     size_t layouts = 1;
@@ -1203,7 +1205,13 @@ bool buildScenarios(
         /// without a filter every layout reads all its marks, so the layouts bound the marks of a granule size between them
         if (part_data.marks_between_layouts != 0 && read_step->getFilterActionsDAG())
             out.marks_between_layouts[part->name] = part_data.marks_between_layouts;
-        chassert(parts.size() < out.scenarios.size());
+        if (parts.size() >= out.scenarios.size())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "The hypothetical projection part of part {} has {} layouts, more than the {} scenarios of EXPLAIN WHATIF",
+                part->name,
+                parts.size(),
+                out.scenarios.size() - 1);
         out.layouts = std::max(out.layouts, parts.size());
         /// a part with one layout uses it in every scenario
         for (size_t layout = 0; layout + 1 < out.scenarios.size(); ++layout)
