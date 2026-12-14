@@ -16,6 +16,7 @@
 #include <Formats/FormatSettings.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
+#include <Formats/NativeWriterTypeCache.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 
@@ -129,6 +130,41 @@ TEST(NativeAutomaticLowCardinality, RoundTripThroughOlderRevision)
     EXPECT_FALSE(read_column.lowCardinality());
     for (size_t i = 0; i < num_rows; ++i)
         ASSERT_EQ(String(read_column.getDataAt(i)), "val_" + std::to_string(i % 4)) << "row " << i;
+}
+
+TEST(NativeAutomaticLowCardinality, CachedWriterThroughOlderRevision)
+{
+    /// The streaming exchange of distributed plans writes with a type cache at a revision pinned below
+    /// `DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION`: the cached path must materialize too.
+    static constexpr UInt64 old_revision = DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION;
+    static_assert(old_revision < DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION);
+    static constexpr size_t num_rows = 1000;
+
+    Block block;
+    block.insert(makeAutomaticallyEncodedColumn(num_rows));
+
+    auto serialize = [](const Block & to_write, NativeWriterTypeCache * type_cache)
+    {
+        String result;
+        WriteBufferFromString out(result);
+        NativeWriter writer(
+            out, old_revision, std::make_shared<const Block>(to_write.cloneEmpty()), std::nullopt, false, nullptr, 0, type_cache);
+        writer.write(to_write);
+        writer.flush();
+        return result;
+    };
+
+    const String uncached = serialize(block, nullptr);
+    NativeWriterTypeCache type_cache;
+    /// Twice: the second block is written with the type already in the cache.
+    EXPECT_EQ(serialize(block, &type_cache), uncached);
+    EXPECT_EQ(serialize(block, &type_cache), uncached);
+
+    ReadBufferFromString in(uncached);
+    NativeReader reader(in, old_revision);
+    auto read_block = reader.read();
+    ASSERT_EQ(read_block.rows(), num_rows);
+    EXPECT_FALSE(read_block.getByName("s").column->lowCardinality());
 }
 
 TEST(NativeAutomaticLowCardinality, RoundTripThroughCurrentRevision)

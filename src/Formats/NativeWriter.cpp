@@ -33,7 +33,9 @@ namespace ErrorCodes
 
 
 /// The newest revision check that writes through a type cache skip: those of `getSerializationAndColumn` and of the
-/// `DateTime` time zone. A new check there goes into this list.
+/// `DateTime` time zone. A new check there goes into this list, unless the cached path of `write` applies it itself
+/// (as for `DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION`, which is newer than the revision the
+/// streaming exchange of distributed plans pins its cached writer to).
 static constexpr UInt64 min_revision_with_type_cache = std::max<UInt64>({
     DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE,
     DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION,
@@ -313,6 +315,11 @@ size_t NativeWriter::write(const Block & block)
             SerializationInfoPtr info;
             if (cached_type)
             {
+                /// A type cache is allowed below this revision (the streaming exchange pins its writer to
+                /// `DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION`), so the `LOW_CARDINALITY` kind is downgraded here
+                /// as in `getSerializationAndColumn`.
+                if (client_revision < DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION)
+                    column.column = recursiveRemoveNonNativeLowCardinality(column.column);
                 info = column.type->getSerializationInfo(*column.column, getSerializationInfoSettings(client_revision));
                 serialization = getCachedSerialization(*cached_type, *info);
             }
