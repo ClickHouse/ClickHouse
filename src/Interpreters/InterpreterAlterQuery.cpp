@@ -112,6 +112,7 @@ namespace
 
 /// Analyze the new query of `MODIFY QUERY` with the user's context, as `CREATE MATERIALIZED VIEW` does, before the handoff:
 /// the hosts of `ON CLUSTER` and the replicas of a `Replicated` database analyze it without the user.
+/// Cannot use `checkDefinitionFunctionsAccess` here, it does not check tables read or resolve aliases.
 void checkModifyQueryAccess(const ASTSelectWithUnionQuery & select, const StoragePtr & view, const ContextPtr & context)
 {
     auto select_context = Context::createCopy(context);
