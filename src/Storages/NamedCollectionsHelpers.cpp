@@ -245,6 +245,44 @@ namespace
         }
         return result;
     }
+
+    /// Whether a key named `expression` is below `prefix`.
+    bool hasExpression(const Poco::Util::AbstractConfiguration & config, const std::string & prefix)
+    {
+        Poco::Util::AbstractConfiguration::Keys keys;
+        config.keys(prefix, keys);
+        return std::ranges::any_of(
+            keys, [&](const std::string & key) { return key == "expression" || hasExpression(config, prefix + "." + key); });
+    }
+
+    /// Whether the dictionary adds SQL to the queries of its source over `collection`, see `SecretArgumentsSpec::data_keys`.
+    /// `config_prefix` is the source configuration "<dict_root>.source.<type>".
+    bool addsSQLToSource(
+        const Poco::Util::AbstractConfiguration & config,
+        const std::string & config_prefix,
+        const NamedCollection & collection,
+        const SecretArgumentsSpec & spec)
+    {
+        for (const auto * key : {"where", "query", "invalidate_query", "update_field"})
+        {
+            if (config.has(config_prefix + "." + key))
+                return true;
+        }
+
+        if (spec.applies_dictionary_settings)
+        {
+            /// The settings of the dictionary are in "<dict_root>.source.settings". Only the loader reads `dictionary_lazy_load`.
+            Poco::Util::AbstractConfiguration::Keys settings;
+            config.keys(config_prefix.substr(0, config_prefix.rfind('.')) + ".settings", settings);
+            if (std::ranges::any_of(settings, [](const std::string & setting) { return setting != "dictionary_lazy_load"; }))
+                return true;
+        }
+
+        /// A stored `query` is sent instead of the expressions.
+        if (!collection.getOrDefault<String>("query", "").empty())
+            return false;
+        return hasExpression(config, config_prefix.substr(0, config_prefix.find('.')) + ".structure");
+    }
 }
 
 std::optional<std::string> getNamedCollectionName(const ASTs & asts)
@@ -310,6 +348,12 @@ void checkNamedCollectionOverridesInDictionarySource(
                 checkNamedCollectionOverride(*collection, replica_key, context, spec);
         }
     }
+
+    /// SQL that the dictionary adds to its source is sent with the stored credentials, so it can read more than the stored keys choose.
+    const bool stores_data_key = std::ranges::any_of(spec.data_keys, [&](const String & key)
+        { return collection->has(key) && !collection->isOverridable(key, /* default_value= */ false); });
+    if (stores_data_key && addsSQLToSource(config, config_prefix, *collection, spec))
+        context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection_name);
 }
 
 void validateNamedCollectionOverrides(
