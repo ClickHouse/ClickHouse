@@ -94,6 +94,10 @@ endif ()
 add_library(cxx ${SRCS})
 set_target_properties(cxx PROPERTIES FOLDER "contrib/libcxx-cmake")
 
+# `std::filesystem::temp_directory_path`: `TMPDIR` (and `TMP`, `TEMP`, `TEMPDIR`), which our code relies on,
+# for example, for the temporary directory of `clickhouse-local`. It is the only place of this file that reads the environment.
+clickhouse_allow_getenv("${LIBCXX_SOURCE_DIR}/src/filesystem/operations.cpp")
+
 set(LIBC_NAMESPACE "__llvm_libc")
 
 target_include_directories(cxx SYSTEM BEFORE PRIVATE $<BUILD_INTERFACE:${LIBCXX_SOURCE_DIR}/src>)

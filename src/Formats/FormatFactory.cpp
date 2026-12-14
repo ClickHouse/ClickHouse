@@ -408,6 +408,8 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.arrow.output_max_record_batch_bytes = settings[Setting::output_format_arrow_max_record_batch_size_bytes];
     format_settings.orc.allow_missing_columns = settings[Setting::input_format_orc_allow_missing_columns];
     format_settings.orc.row_batch_size = settings[Setting::input_format_orc_row_batch_size];
+    format_settings.pcap.max_block_size = settings[Setting::input_format_pcap_max_block_size];
+    format_settings.pcap.prefer_block_bytes = settings[Setting::input_format_pcap_prefer_block_bytes];
     format_settings.orc.skip_columns_with_unsupported_types_in_schema_inference = settings[Setting::input_format_orc_skip_columns_with_unsupported_types_in_schema_inference];
     format_settings.orc.dictionary_as_low_cardinality = settings[Setting::input_format_orc_dictionary_as_low_cardinality];
     format_settings.orc.case_insensitive_column_matching = settings[Setting::input_format_orc_case_insensitive_column_matching];
@@ -423,6 +425,13 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.vortex.preserve_order = settings[Setting::input_format_vortex_preserve_order];
     format_settings.vortex.max_block_size = settings[Setting::input_format_vortex_max_block_size];
     format_settings.vortex.output_string_as_string = settings[Setting::output_format_vortex_string_as_string];
+    format_settings.vortex.output_compression = settings[Setting::output_format_vortex_compression];
+    format_settings.vortex.parallel_encoding = settings[Setting::output_format_vortex_parallel_encoding];
+    for (const auto & entry : settings[Setting::output_format_vortex_compression_by_column].value)
+    {
+        const auto & pair = entry.safeGet<Tuple>();
+        format_settings.vortex.output_compression_by_column.emplace_back(pair[0].safeGet<String>(), pair[1].safeGet<String>());
+    }
     format_settings.defaults_for_omitted_fields = settings[Setting::input_format_defaults_for_omitted_fields];
     format_settings.capn_proto.enum_comparing_mode = settings[Setting::format_capn_proto_enum_comparising_mode];
     format_settings.capn_proto.skip_fields_with_unsupported_types_in_schema_inference = settings[Setting::input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference];
@@ -492,6 +501,19 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.image.time_multiplier_seconds = settings[Setting::output_format_image_time_multiplier_seconds];
     format_settings.image.time_divisor_seconds = settings[Setting::output_format_image_time_divisor_seconds];
     format_settings.image.streaming_animation = settings[Setting::output_format_image_streaming_animation];
+    format_settings.chart.type = settings[Setting::chart_type];
+    format_settings.chart.output = settings[Setting::chart_output];
+    format_settings.chart.x = settings[Setting::chart_x];
+    format_settings.chart.y = settings[Setting::chart_y];
+    format_settings.chart.series = settings[Setting::chart_series];
+    format_settings.chart.value = settings[Setting::chart_value];
+    format_settings.chart.title = settings[Setting::chart_title];
+    format_settings.chart.text_width = settings[Setting::chart_text_width];
+    format_settings.chart.text_height = settings[Setting::chart_text_height];
+    format_settings.chart.image_width = settings[Setting::chart_image_width];
+    format_settings.chart.image_height = settings[Setting::chart_image_height];
+    format_settings.chart.grid_size = settings[Setting::chart_grid_size];
+    format_settings.chart.max_rows = settings[Setting::chart_max_rows];
     format_settings.client_protocol_version = context->getClientProtocolVersion();
     format_settings.allow_special_bool_values_inside_variant = settings[Setting::allow_special_bool_values_inside_variant];
     format_settings.max_block_size_bytes = settings[Setting::input_format_max_block_size_bytes];
@@ -1309,14 +1331,6 @@ void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
     target = false;
 }
 
-void FormatFactory::markOutputFormatSanitizesDataForTerminal(const String & name)
-{
-    auto & target = getOrCreateCreators(name).sanitizes_data_for_terminal;
-    if (target)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as sanitizing the data for a terminal", name);
-    target = true;
-}
-
 void FormatFactory::markOutputFormatMayProduceRawBytes(const String & name)
 {
     auto & target = getOrCreateCreators(name).may_produce_raw_bytes;
@@ -1435,12 +1449,6 @@ bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
 {
     const auto & target = getCreators(name);
     return target.is_tty_friendly;
-}
-
-bool FormatFactory::checkIfOutputFormatSanitizesDataForTerminal(const String & name) const
-{
-    const auto & target = getCreators(name);
-    return target.sanitizes_data_for_terminal;
 }
 
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const
