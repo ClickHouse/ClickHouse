@@ -5140,13 +5140,13 @@ Used in workload scheduling. The minimum amount of RAM reserved to be used for r
 If not enough memory is available to the workload, a query is prevented from starting and waits in pending state until the reservation can be fulfilled.
 A value of `0` means no reservation.
 This setting takes effect only if MEMORY RESERVATION resource is created.
-)", EXPERIMENTAL, \
+)", BETA, \
         {"26.7", 0, 0, "New setting to reserve memory for specific workload before starting a query."}) \
     DECLARE(UInt64, min_bytes_to_spill, 64_MiB, R"(
 Used in workload scheduling.
 The minimum amount of bytes to spill.
 This setting takes effect only if MEMORY RESERVATION resource is created.
-)", EXPERIMENTAL, \
+)", BETA, \
         {"26.10", 0, 64_MiB, "New setting for dynamic spilling via workloads."}) \
     DECLARE(UInt64, max_network_bandwidth, 0, R"(
 Limits the speed of the data exchange over the network in bytes per second. This setting applies to every query.
@@ -12907,7 +12907,7 @@ std::string_view resolveCustomSettingName<SettingsTraits>(std::string_view name)
 /** Settings of query execution.
   * These settings go to users.xml.
   */
-struct SettingsImpl : public BaseSettings<SettingsTraits>, public IHints<2>
+struct SettingsImpl : public BaseSettings<SettingsTraits>
 {
     SettingsImpl() = default;
 
@@ -12929,9 +12929,13 @@ struct SettingsImpl : public BaseSettings<SettingsTraits>, public IHints<2>
     /// This is a common source of mistake (user don't know where to write user-level setting).
     static void checkNoSettingNamesAtTopLevel(const Poco::Util::AbstractConfiguration & config, const String & config_path);
 
-    [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override;
+    [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const;
+    [[nodiscard]] VectorWithMemoryTracking<String> getHints(const String & name) const
+    {
+        return NamePrompter<2>::getHints(name, getAllRegisteredNames());
+    }
 
-    void set(std::string_view name, const Field & value) override;
+    void set(std::string_view name, const Field & value);
 
     [[nodiscard]] bool hasSettingsChangedByCompatibility() const { return num_settings_changed_by_compatibility_setting != 0; }
     void resetSettingsChangedByCompatibility();
