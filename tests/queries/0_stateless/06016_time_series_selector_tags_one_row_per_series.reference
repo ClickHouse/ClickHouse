@@ -1,8 +1,8 @@
 -- the tags table has two rows of the time series
 2	1
--- series
+-- tags
 1	1	{'__name__':'m'}
--- series joined with samples_without_tags
+-- tags joined with samples
 {'__name__':'m'}	3
 -- labels stored in the columns series_tags and _series_tags
 {'__name__':'m','host':'h1','job':'j1'}
