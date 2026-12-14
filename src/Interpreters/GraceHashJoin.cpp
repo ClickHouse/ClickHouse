@@ -22,7 +22,6 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <fmt/format.h>
 
@@ -1792,7 +1791,7 @@ void GraceHashJoin::onBuildPhaseFinish()
 
     /// Also consider the sibling written by the last in-memory split, which may receive no more input.
     std::vector<size_t> candidates(getNumBuckets());
-    std::iota(candidates.begin(), candidates.end(), 0);
+    iota(candidates.data(), candidates.size(), 0uz);
     splitSpilledBuckets(candidates, /*build_finished=*/true);
 
     std::lock_guard hash_join_lock(hash_join_mutex);
