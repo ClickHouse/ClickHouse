@@ -482,7 +482,6 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     bool expression_parsed = false;
     bool delimiter_found = false;
-    /// The `DEFAULT` keyword of the format, which only the streaming parser knows otherwise.
     bool is_default = false;
     ASTPtr ast;
     std::optional<IParser::Pos> ti_start;
