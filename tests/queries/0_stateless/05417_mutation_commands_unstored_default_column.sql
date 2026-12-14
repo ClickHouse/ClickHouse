@@ -17,7 +17,7 @@ DROP TABLE t_compact;
 -- Same with an UPDATE in between of a column the DEFAULT does not read (wide part).
 DROP TABLE IF EXISTS t_wide;
 CREATE TABLE t_wide (id Int64, x Int64) ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_wide SELECT number, number FROM numbers(4);
 ALTER TABLE t_wide ADD COLUMN a Int64 DEFAULT 7;
 ALTER TABLE t_wide UPDATE a = -1 WHERE id IN (1, 2), UPDATE x = x + 1 WHERE 1, MATERIALIZE COLUMN a;
@@ -79,7 +79,7 @@ DROP TABLE t_nested_prefix;
 -- Same with MATERIALIZE COLUMN after an UPDATE of the column that matches no row (wide part).
 DROP TABLE IF EXISTS t_nested_prefix_wide;
 CREATE TABLE t_nested_prefix_wide (id Int64, n Nested(e Int64)) ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_nested_prefix_wide SELECT number, range(number) FROM numbers(3);
 ALTER TABLE t_nested_prefix_wide ADD COLUMN a UInt64 DEFAULT length(n);
 ALTER TABLE t_nested_prefix_wide UPDATE a = 999 WHERE id = 99, MATERIALIZE COLUMN a;
@@ -154,7 +154,7 @@ DROP TABLE t_default_subcolumns_compact;
 -- Same (wide part).
 DROP TABLE IF EXISTS t_default_subcolumns_wide;
 CREATE TABLE t_default_subcolumns_wide (id Int64, x Int64) ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_default_subcolumns_wide SELECT number, number FROM numbers(3);
 ALTER TABLE t_default_subcolumns_wide ADD COLUMN b Tuple(p Int64) DEFAULT tuple(x);
 ALTER TABLE t_default_subcolumns_wide ADD COLUMN arr Array(Int64) DEFAULT range(x);
@@ -214,7 +214,7 @@ DROP TABLE t_nested_input_compact;
 -- Same (wide part).
 DROP TABLE IF EXISTS t_nested_input_wide;
 CREATE TABLE t_nested_input_wide (id Int64, x Int64) ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_nested_input_wide SELECT number, number FROM numbers(3);
 ALTER TABLE t_nested_input_wide ADD COLUMN `n.e` Array(Int64) DEFAULT range(x);
 ALTER TABLE t_nested_input_wide ADD COLUMN a Int64 DEFAULT length(n) * 100 + n.e[-1];
