@@ -56,10 +56,6 @@ public:
     X509Certificate peerCertificate() const;
 #endif
 
-    /// The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS
-    /// handshake of this connection. Empty if the connection is not secure or the client sent no SNI.
-    std::string getTLSServerNameIndication() const;
-
     bool canKeepAlive() const
     {
         std::lock_guard lock(get_stream_mutex);

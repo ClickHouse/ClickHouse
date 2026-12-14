@@ -17,6 +17,11 @@
 namespace DB::QueryPlanOptimizations
 {
 
+namespace
+{
+
+/// Finds the reading below `node` through the steps that keep every row in its stream, and builds the DAG of
+/// these steps, which computes the columns of the sorting input from the columns of the reading.
 ReadFromMergeTree * findReading(QueryPlan::Node & node, std::optional<ActionsDAG> & dag)
 {
     IQueryPlanStep * step = node.step.get();
@@ -45,9 +50,6 @@ ReadFromMergeTree * findReading(QueryPlan::Node & node, std::optional<ActionsDAG
         dag->mergeInplace(expression->clone());
     return reading;
 }
-
-namespace
-{
 
 /// The length of the longest prefix of the primary key which is a deterministic function of `key_names` and can be
 /// split into ranges. Rows with equal values of `key_names` have equal values of this prefix. `in_reverse_order` is

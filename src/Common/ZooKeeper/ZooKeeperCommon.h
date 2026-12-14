@@ -242,30 +242,6 @@ struct ZooKeeperCloseResponse final : ZooKeeperResponse
     [[nodiscard]] OpNum getOpNum() const override { return OpNum::Close; }
 };
 
-/// Asks Keeper to read every whole request that is already buffered on this connection in one wake-up of its handler,
-/// so the client may write several queued requests with one socket write. The client sends it only when no other
-/// request is in flight. It has no body. Keeper answers it itself, without the dispatcher and without Raft.
-struct ZooKeeperEnablePipelinedRequestsRequest final : ZooKeeperRequest
-{
-    [[nodiscard]] String getPath() const override { return {}; }
-    [[nodiscard]] OpNum getOpNum() const override { return OpNum::EnablePipelinedRequests; }
-    void writeImpl(WriteBuffer &) const override {}
-    [[nodiscard]] size_t sizeImpl() const override { return 0; }
-    void readImpl(ReadBuffer &) override {}
-
-    [[nodiscard]] ZooKeeperResponsePtr makeResponse() const override;
-    [[nodiscard]] bool isReadRequest() const override { return false; }
-};
-
-struct ZooKeeperEnablePipelinedRequestsResponse final : ZooKeeperResponse
-{
-    void readImpl(ReadBuffer &) override {}
-    void writeImpl(WriteBuffer &) const override {}
-    [[nodiscard]] size_t sizeImpl() const override { return 0; }
-
-    [[nodiscard]] OpNum getOpNum() const override { return OpNum::EnablePipelinedRequests; }
-};
-
 struct ZooKeeperCreateRequest final : public CreateRequest, ZooKeeperRequest
 {
     /// used only during restore from zookeeper log
