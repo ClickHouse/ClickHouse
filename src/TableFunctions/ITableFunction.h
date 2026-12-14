@@ -103,6 +103,9 @@ public:
     /// in readonly mode and the query is not an insert.
     void checkCreateTemporaryTableAccess(ContextPtr context, bool is_insert_query) const;
 
+    /// Whether this is a `*Cluster` table function (e.g. `s3Cluster`, `urlCluster`). Overridden by `ITableFunctionCluster`.
+    virtual bool isClusterFunction() const { return false; }
+
     virtual ~ITableFunction() = default;
 
 protected:
@@ -121,7 +124,6 @@ private:
     /// gated by their delegated data access, source engines by `checkSourceAccess`.
     virtual bool requiresTableEngineGrant() const { return false; }
 
-    virtual bool isClusterFunction() const { return false; }
     /// The database storage name is used to check privileges.
     /// For example for s3Cluster the database storage name is S3Cluster, and we need to check
     /// privileges as if it was S3.
