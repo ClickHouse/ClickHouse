@@ -1,10 +1,10 @@
 #include <Interpreters/ProcessList.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
-#include <Interpreters/QuerySchedulingGroup.h>
 #include <Core/Settings.h>
 #include <Interpreters/CancellationChecker.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/ProfileEventsExt.h>
 #include <Parsers/ASTAlterQuery.h>
@@ -225,8 +225,7 @@ ProcessList::EntryPtr ProcessList::insert(
         String query_resource_name = workload_entity_storage->getQueryResourceName();
         if (!query_resource_name.empty())
         {
-            // A link of another unit comes from a resource being recreated with another cost unit: run without a slot.
-            // Parts of one query share its query slot, see `QuerySchedulingGroup`.
+            // A link of another unit comes from a resource being recreated with another cost unit: run without a slot
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
                 query_slot = query_context->getSchedulingGroup()->acquireQuerySlot(link, admission_deadline, client_info.current_query_id);
         }

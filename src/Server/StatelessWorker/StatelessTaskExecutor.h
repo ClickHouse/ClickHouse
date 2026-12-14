@@ -6,8 +6,8 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/OpenTelemetryTracingContext.h>
+#include <Core/UUID.h>
 #include <Interpreters/InternalTextLogsQueue.h>
-#include <Interpreters/QuerySchedulingGroup.h>
 #include <base/types.h>
 #include <base/defines.h>
 
@@ -65,19 +65,10 @@ public:
         UInt64 count TSA_GUARDED_BY(mutex) = 0;
     };
 
-    /// The scheduling group of the coordinator's query: its id, `workload` and scheduling settings.
-    struct QueryScheduling
-    {
-        UUID group_id;
-        String workload;
-        ClassifierSettings settings;
-    };
-
     /// Opens the query `unique_query_id` on this worker and returns the token its tasks start under: a new one on every call, so a
     /// retried open leaves the earlier entry unused until it expires. A query not renewed for `lease_ms` is cancelled and dropped.
-    /// With `scheduling`, the tasks of the query join the group of the coordinator's query on this worker: the tasks of all
-    /// distributed plans of one query are scheduled as one query here, together with the coordinator if it runs here too.
-    String openQuery(const String & unique_query_id, UInt64 lease_ms, const std::optional<QueryScheduling> & scheduling = {});
+    /// With `scheduling_group_id`, the tasks of the query join the scheduling group with that id.
+    String openQuery(const String & unique_query_id, UInt64 lease_ms, const std::optional<UUID> & scheduling_group_id = {});
 
     enum class StartResult
     {
@@ -173,8 +164,8 @@ private:
         std::shared_ptr<ForwardedLogsCounter> forwarded_logs = std::make_shared<ForwardedLogsCounter>();
         /// The wake-up of the task's query.
         QueryWakeupPtr query_wakeup;
-        /// The scheduling group of the task's query, if the coordinator sent one.
-        QuerySchedulingGroupPtr scheduling_group;
+        /// Sent by the coordinator, see `openQuery`.
+        std::optional<UUID> scheduling_group_id;
         /// A status reply has carried the task's failure, so a poll no longer replies at once for it.
         std::atomic<bool> failure_reported = false;
     };
@@ -186,7 +177,7 @@ private:
 
     static TaskSetup setupTask(const String & unique_task_id, const DistributedQueryTaskDescription & task_description,
         const String & unique_query_id, const TaskCollectors & collectors, const OpenTelemetry::TracingContext & trace_context,
-        const QuerySchedulingGroupPtr & scheduling_group);
+        const std::optional<UUID> & scheduling_group_id);
 
     /// Schedules a registered task in `thread_pool`; a task that cannot be scheduled ends as failed. `trace_context_` is the
     /// dispatch request's.
@@ -209,8 +200,7 @@ private:
         /// Every task started under the token. An erased task stays as null, so a repeated start is ignored.
         UnorderedMapWithMemoryTracking<String, TaskStatePtr> tasks;
         QueryWakeupPtr wakeup = std::make_shared<QueryWakeup>();
-        /// Held while the query is open here, so its tasks join the same group, also those of a later stage.
-        QuerySchedulingGroupPtr scheduling_group;
+        std::optional<UUID> scheduling_group_id;
     };
 
     /// The entry of `token` if it belongs to `unique_query_id` and is not released, nullptr otherwise.

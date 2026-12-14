@@ -3025,13 +3025,15 @@ QuerySchedulingGroupPtr Context::getSchedulingGroup() const
     {
         if (parent_scheduling_group)
             scheduling_group = parent_scheduling_group;
+        else if (scheduling_group_id)
+            scheduling_group = QuerySchedulingGroup::getOrCreate(*scheduling_group_id, workload, settings);
         else if (is_metadata_query)
         {
             static const ClassifierPtr metadata_exempt_classifier = std::make_shared<ExemptClassifier>();
-            scheduling_group = std::make_shared<QuerySchedulingGroup>(workload, settings, metadata_exempt_classifier);
+            scheduling_group = std::make_shared<QuerySchedulingGroup>(metadata_exempt_classifier);
         }
         else
-            scheduling_group = std::make_shared<QuerySchedulingGroup>(workload, settings, getResourceManager()->acquire(workload, settings));
+            scheduling_group = std::make_shared<QuerySchedulingGroup>(getResourceManager()->acquire(workload, settings));
     }
     return scheduling_group;
 }
@@ -3041,6 +3043,13 @@ void Context::setParentSchedulingGroup(QuerySchedulingGroupPtr group)
     std::lock_guard lock(mutex);
     chassert(!scheduling_group);
     parent_scheduling_group = std::move(group);
+}
+
+void Context::setSchedulingGroupId(const UUID & id)
+{
+    std::lock_guard lock(mutex);
+    chassert(!scheduling_group);
+    scheduling_group_id = id;
 }
 
 void Context::setMetadataQuery()
@@ -4808,6 +4817,7 @@ void Context::makeQueryContext()
     /// A new query gets its own scheduling group on first use; its parts join it with `setParentSchedulingGroup`.
     scheduling_group.reset();
     parent_scheduling_group.reset();
+    scheduling_group_id.reset();
 
     /// A context that becomes a query context without going through a client-facing handshake -
     /// server-initiated queries such as background flushes of `Buffer` tables, streaming consumers

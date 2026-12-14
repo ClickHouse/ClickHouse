@@ -1,7 +1,6 @@
 #include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Server/StatelessWorker/StatelessWorkerTaskSerialization.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/InterserverCredentials.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
@@ -95,21 +94,11 @@ String sendQueryOperation(const String & endpoint_uri, const String & operation,
 }
 
 String openQuery(const String & endpoint_uri, const String & unique_query_id, UInt64 lease_ms, const ContextPtr & context,
-    const QuerySchedulingGroup * scheduling_group)
+    const std::optional<UUID> & scheduling_group_id)
 {
     Poco::URI::QueryParameters parameters{{"lease_ms", std::to_string(lease_ms)}};
-    if (scheduling_group)
-    {
-        const auto & settings = scheduling_group->getSettings();
-        parameters.emplace_back("sched_id", toString(scheduling_group->getId()));
-        parameters.emplace_back("sched_workload", scheduling_group->getWorkload());
-        parameters.emplace_back("sched_weight", fmt::format("{}", settings.weight));
-        parameters.emplace_back("sched_weight_lowering_factor", fmt::format("{}", settings.weight_lowering_factor));
-        parameters.emplace_back("sched_weight_lowering_age_seconds", fmt::format("{}", settings.weight_lowering_age_seconds));
-        parameters.emplace_back("sched_weight_lowering_cpu_seconds", fmt::format("{}", settings.weight_lowering_cpu_seconds));
-        parameters.emplace_back("sched_weight_lowering_io_bytes", fmt::format("{}", settings.weight_lowering_io_bytes));
-        parameters.emplace_back("sched_priority", fmt::format("{}", settings.priority.value));
-    }
+    if (scheduling_group_id)
+        parameters.emplace_back("group_id", toString(*scheduling_group_id));
     const String reply = sendQueryOperation(endpoint_uri, "open_query", unique_query_id, /*token=*/ "", /*timeout_seconds=*/ 10,
         /*max_tries=*/ 3, context, parameters);
     ReadBufferFromString in(reply);

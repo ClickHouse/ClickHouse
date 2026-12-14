@@ -352,24 +352,13 @@ void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & para
     {
         auto unique_query_id = params.get("query_id");
         const UInt64 lease_ms = parse<UInt64>(params.get("lease_ms"));
-        /// The scheduling group of the coordinator's query; an older coordinator does not send it.
-        std::optional<StatelessTaskExecutor::QueryScheduling> scheduling;
-        if (params.has("sched_id"))
-        {
-            scheduling.emplace();
-            scheduling->group_id = parseFromString<UUID>(params.get("sched_id"));
-            scheduling->workload = params.get("sched_workload", "");
-            auto & settings = scheduling->settings;
-            settings.weight = parse<Float64>(params.get("sched_weight", "1"));
-            settings.weight_lowering_factor = parse<Float64>(params.get("sched_weight_lowering_factor", "1"));
-            settings.weight_lowering_age_seconds = parse<Float64>(params.get("sched_weight_lowering_age_seconds", "0"));
-            settings.weight_lowering_cpu_seconds = parse<Float64>(params.get("sched_weight_lowering_cpu_seconds", "0"));
-            settings.weight_lowering_io_bytes = parse<Float64>(params.get("sched_weight_lowering_io_bytes", "0"));
-            settings.priority = Priority{parse<Priority::Value>(params.get("sched_priority", "0"))};
-        }
+        /// An older coordinator does not send it.
+        std::optional<UUID> scheduling_group_id;
+        if (params.has("group_id"))
+            scheduling_group_id = parseFromString<UUID>(params.get("group_id"));
         body->ignoreAll();
         body.reset();
-        const auto token = task_runner->openQuery(unique_query_id, lease_ms, scheduling);
+        const auto token = task_runner->openQuery(unique_query_id, lease_ms, scheduling_group_id);
         fiu_do_on(FailPoints::stateless_worker_open_query_reply_lost,
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of the reply to opening query {}", unique_query_id);

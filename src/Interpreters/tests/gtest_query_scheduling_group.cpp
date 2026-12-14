@@ -23,7 +23,7 @@ ContextMutablePtr makeQuery()
 
 QuerySchedulingGroupPtr makeGroup()
 {
-    return std::make_shared<QuerySchedulingGroup>("all", ClassifierSettings{}, /*classifier_=*/ nullptr);
+    return std::make_shared<QuerySchedulingGroup>(/*classifier_=*/ nullptr);
 }
 
 /// Joins the query whose group has id `group_id`, the way a stateless worker does.
@@ -119,9 +119,35 @@ TEST(QuerySchedulingGroup, PartJoinsRegisteredGroup)
 TEST(QuerySchedulingGroup, ExpiredGroupIsReplaced)
 {
     const auto group_id = UUIDHelpers::generateV4();
-    QuerySchedulingGroup::registerGroup(std::make_shared<QuerySchedulingGroup>("all", ClassifierSettings{}, nullptr, group_id));
+    QuerySchedulingGroup::registerGroup(std::make_shared<QuerySchedulingGroup>(nullptr, group_id));
 
     auto group = join(group_id);
     ASSERT_NE(group, nullptr);
     EXPECT_EQ(join(group_id), group);
+}
+
+/// A task from another server joins the group of its query by id, also with a workload of its own.
+TEST(QuerySchedulingGroup, TaskJoinsGroupById)
+{
+    auto query = makeQuery();
+    QuerySchedulingGroup::registerGroup(query->getSchedulingGroup());
+
+    auto task = makeQuery();
+    task->setSetting("workload", Field("other"));
+    task->setSchedulingGroupId(query->getSchedulingGroup()->getId());
+
+    EXPECT_EQ(task->getSchedulingGroup(), query->getSchedulingGroup());
+}
+
+/// Tasks of one query on a server where the query does not run share one group.
+TEST(QuerySchedulingGroup, TasksWithOneGroupIdShareGroup)
+{
+    const auto group_id = UUIDHelpers::generateV4();
+    auto first = makeQuery();
+    first->setSchedulingGroupId(group_id);
+    auto second = makeQuery();
+    second->setSchedulingGroupId(group_id);
+
+    EXPECT_EQ(first->getSchedulingGroup(), second->getSchedulingGroup());
+    EXPECT_EQ(first->getSchedulingGroup()->getId(), group_id);
 }

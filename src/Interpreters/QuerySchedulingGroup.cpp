@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
+#include <base/defines.h>
 
 #include <algorithm>
 #include <unordered_map>
@@ -22,10 +23,8 @@ namespace ErrorCodes
     extern const int QUERY_SLOT_ACQUISITION_TIMEOUT;
 }
 
-QuerySchedulingGroup::QuerySchedulingGroup(String workload_, const ClassifierSettings & settings_, ClassifierPtr classifier_, const UUID & id_)
+QuerySchedulingGroup::QuerySchedulingGroup(ClassifierPtr classifier_, const UUID & id_)
     : id(id_)
-    , workload(std::move(workload_))
-    , settings(settings_)
     , classifier(std::move(classifier_))
 {
 }
@@ -33,8 +32,7 @@ QuerySchedulingGroup::QuerySchedulingGroup(String workload_, const ClassifierSet
 std::shared_ptr<QuerySlot> QuerySchedulingGroup::acquireQuerySlot(
     ResourceLink link, std::chrono::steady_clock::time_point admission_deadline, const String & query_id)
 {
-    // Members are admitted one at a time: a member that comes while another one waits for admission
-    // waits too and then joins the slot it got, so a group never holds two slots.
+    // Admit one member at a time, so the group never holds two slots.
     std::unique_lock lock{admission_mutex, std::defer_lock};
     if (admission_deadline == std::chrono::steady_clock::time_point::max())
         lock.lock();
@@ -70,7 +68,7 @@ struct Registry
 
     void add(const QuerySchedulingGroupPtr & group) TSA_REQUIRES(mutex)
     {
-        // Drop the entries of finished queries; there are as many entries as distributed queries running here.
+        // Drop the entries of finished queries.
         std::erase_if(groups, [](const auto & entry) { return entry.second.expired(); });
         groups[group->getId()] = group;
     }
@@ -100,12 +98,9 @@ QuerySchedulingGroupPtr QuerySchedulingGroup::getOrCreate(const UUID & id, const
             return group;
     }
 
-    // Acquiring a classifier waits for the scheduler threads, so it is done outside the lock.
-    const auto global_context = Context::getGlobalContextInstance();
-    ClassifierSettings group_settings = settings;
-    group_settings.throw_on_unknown_workload = global_context->getThrowOnUnknownWorkload();
+    // Acquiring a classifier waits for the scheduler threads: do it without the lock.
     auto created = std::make_shared<QuerySchedulingGroup>(
-        workload, group_settings, global_context->getResourceManager()->acquire(workload, group_settings), id);
+        Context::getGlobalContextInstance()->getResourceManager()->acquire(workload, settings), id);
 
     std::lock_guard lock{groups.mutex};
     // Another task of the query may have created the group meanwhile.
