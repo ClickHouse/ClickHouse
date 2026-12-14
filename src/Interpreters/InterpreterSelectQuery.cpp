@@ -1764,7 +1764,7 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
 
     if (options.only_analyze)
     {
-        auto read_nothing = std::make_unique<ReadNothingStep>(source_header);
+        auto read_nothing = ReadNothingStep::create(source_header);
         query_plan.addStep(std::move(read_nothing));
 
         if (expressions.row_policy_info)
