@@ -52,9 +52,9 @@ size_t addFoundRowAllWithFlagPerRow(
     bool is_last_disjunct,
     PODArray<UInt64> & new_known_rows);
 
-/// Fills `LeftBlockState::selected_rows` and `row_replicate_offset` with key-matching pairs of the batch up to the row
-/// limit, and adds their count to `added_rows`. Returns the additional filter column for those pairs. In
-/// `AddedColumns::match_stats`, marks the right row of each pair that passes the filter.
+/// Collects candidate pairs in `LeftBlockState::selected_rows` and `row_replicate_offset`. The row limit counts pairs
+/// before filtering (`added_rows`), but we always finish the current left row even if its pairs exceed the limit.
+/// Returns the filter for those pairs and marks passing right rows in `AddedColumns::match_stats` when enabled.
 ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data);
 
 using Tables = std::span<const std::unique_ptr<HashJoinTable>>;

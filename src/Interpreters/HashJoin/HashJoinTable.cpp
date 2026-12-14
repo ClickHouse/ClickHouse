@@ -167,7 +167,7 @@ void HashJoinTable::freezeForProbing()
             for (size_t i = 0; i < Table::NUM_BUCKETS; ++i)
                 bucket_is_robin_hood[i] = table->isRobinHood(i);
             has_robin_hood_buckets = std::ranges::contains(bucket_is_robin_hood, true);
-            /// The AMAC lookup replaces the prefetching of the ordinary lookup, so it takes over at the same table size.
+            /// AMAC does its own prefetching, so `auto` uses the ordinary prefetch threshold.
             amac_support
                 = table->getBufferSizeInBytes() > getMinBytesForPrefetchInJoin() ? AmacSupport::LargeTable : AmacSupport::SmallTable;
         }

@@ -169,7 +169,7 @@ public:
     void prefetchSearch() const override
     {
         __builtin_prefetch(entries.data() + entries.size() / 2, 0, 3);
-        /// Only the search knows which `RowRef` matches, so prefetch `row_refs` only when it fits in one cache line.
+        /// Only the search knows which `RowRef` matches, so prefetch the start only for short arrays.
         if (row_refs.size() <= CH_CACHE_LINE_SIZE / sizeof(RowRef))
             __builtin_prefetch(row_refs.data(), 0, 3);
     }

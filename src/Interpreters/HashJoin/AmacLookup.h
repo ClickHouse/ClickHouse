@@ -5,10 +5,10 @@
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTable.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
+#include <Common/HashTable/PartitionedFixedHashTable.h>
 
 #include <array>
 #include <bit>
-#include <concepts>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -83,8 +83,7 @@ struct AmacNotFound
 /// A ring slot stores its position in a search batch in a `UInt16`.
 constexpr size_t max_amac_batch_rows = 1uz << 16;
 
-/// AMAC (asynchronous memory access chaining): each visit of an in-flight row takes one memory-dependent step and prefetches the next.
-/// The size matches the cache misses one core can keep in flight. CPUs do not report that limit, so one constant serves every CPU.
+/// AMAC (asynchronous memory access chaining) overlaps cache misses by prefetching the next step of each lookup.
 constexpr size_t amac_ring_size = 32;
 static_assert(amac_ring_size <= 64, "`amacRun` keeps active slots in a 64-bit mask");
 
@@ -162,7 +161,7 @@ struct AmacFindPolicy
     {
     };
 
-    /// Hit stages for `ASOF`: prefetch the lookup vector, then its search root, before matching.
+    /// On an `ASOF` hit, prefetch the lookup vector, then the midpoint of the search.
     enum class AsofStage : UInt8
     {
         FindKey,
@@ -184,8 +183,7 @@ struct AmacFindPolicy
         alignas(64) std::array<StoredKey, amac_ring_size> key{};
         [[no_unique_address]] RingArray<0, store_hash, size_t> hash{};
         [[no_unique_address]] RingArray<1, !one_bucket, UInt8> bucket{};
-        /// A slot in a bucket outside the Robin Hood mode starts at `INT32_MIN`. Its distance stays negative, so the Robin
-        /// Hood miss rule never fires for it.
+        /// Starting at `INT32_MIN` keeps the distance negative and disables the Robin Hood miss rule for linear buckets.
         [[no_unique_address]] RingArray<2, robin_hood, Int32> distance{};
         /// A nonzero offset identifies the cell whose used flag we prefetched.
         [[no_unique_address]] RingArray<3, prefetch_used_flags && !prefetch_asof, size_t> pending_offset{};
@@ -311,7 +309,7 @@ struct AmacFindPolicy
     {
         /// Locality 3: on AArch64, locality 1 compiles to `prfm pldl3keep` and stops at L3.
         __builtin_prefetch(cell, 0, 3);
-        /// Half of 40-byte cells cross a cache line, so prefetch the last byte for cells wider than 24 bytes.
+        /// Half of the 40-byte cells straddle a 64-byte cache line.
         if constexpr (sizeof(Cell) > 24)
             __builtin_prefetch(reinterpret_cast<const char *>(cell) + sizeof(Cell) - 1, 0, 3);
     }
@@ -371,7 +369,7 @@ struct AmacFindPolicy
         const Bucket & bucket = bucketOf(ring, s);
         if constexpr (robin_hood)
         {
-            /// Robin Hood miss rule (`HashTable::findCellRobinHood`): absent once a cell past home is closer to its own home.
+            /// A resident key closer to home than the probe rules out a match (`HashTable::findCellRobinHood`).
             const size_t place = static_cast<size_t>(cell - bucket.cells);
             const Int32 distance = ring.distance[s];
             if (distance > 0 && (common::subIgnoreOverflow(place, hashOf(*cell)) & bucket.mask) < static_cast<size_t>(distance))
@@ -386,12 +384,6 @@ struct AmacFindPolicy
     }
 };
 
-template <typename Map>
-concept AmacWalkableMap = requires(const Map & map)
-{
-    { map.bucket_cells.data() } -> std::same_as<const typename Map::BucketCells *>;
-};
-
 /// Requires a frozen table and at most `max_amac_batch_rows` contiguous rows. `robin_hood` must be true exactly when some
 /// bucket of the table is in the Robin Hood mode.
 template <bool robin_hood, bool prefetch_used_flags = false>
@@ -403,7 +395,7 @@ struct AmacLookup
     {
         using Map = JoinMapOf<TYPE, Maps>;
         using KeyGetter = typename KeyGetterForType<TYPE, const Map>::Type;
-        if constexpr (AmacWalkableMap<Map>)
+        if constexpr (!is_partitioned_fixed_table<Map>)
             return (!robin_hood || GrowerWithRobinHood<typename Map::Impl::grower_type>) && !is_low_cardinality_join_key_getter<KeyGetter>;
         return false;
     }();
@@ -463,7 +455,7 @@ struct AmacLookup
     }
 };
 
-/// Returns the key search of `MapsAll` through `AmacLookup` for a range of rows, or null if `AmacLookup` does not support
-/// `key_type`. The search stops after the search batch in which the right rows of the found keys reach `max_output_rows`.
+/// Returns the `MapsAll` search for a mixed `ON` clause, or null for unsupported key types.
+/// The search finishes the batch in which the number of candidate pairs reaches `max_output_rows`.
 FindKeysFn selectMixedAmacKeys(HashJoin::Type key_type, bool robin_hood, bool fast_path, bool records_key_offsets);
 }

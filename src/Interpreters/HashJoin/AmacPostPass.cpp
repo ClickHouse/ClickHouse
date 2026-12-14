@@ -56,7 +56,6 @@ size_t replicateAmacMatches(JoinRightColumnsData & data)
     return rows;
 }
 
-/// When `keeps_rows_without_match` (`LEFT ANTI`), `row_refs` holds a nonzero word to mark a kept row rather than a right-row ref.
 template <bool keeps_rows_without_match>
 size_t compactAmacMatches(JoinRightColumnsData & data)
 {
@@ -93,8 +92,7 @@ size_t compactAmacMatches(JoinRightColumnsData & data)
     return rows;
 }
 
-/// Permutes `words` in place, one cycle of `matched` at a time. Each swap puts one word in its final place, so at most
-/// `rows` swaps run.
+/// Each iteration of the inner loop fixes at least one position, so it runs at most `rows` times in total.
 void putAmacRowsInOrder(UInt64 * matched, MatchWord * words, size_t rows)
 {
     for (size_t j = 0; j < rows; ++j)

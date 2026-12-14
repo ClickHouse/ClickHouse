@@ -24,7 +24,7 @@ void findMixedKeys(const FindKeysArgs & args)
     {
         words[i] = matchWordOf<Maps>(result);
         if constexpr (records_key_offsets)
-            key_offsets[i] = result.isFound() ? result.getOffset() : 0;
+            key_offsets[i] = result.getOffset();
     };
 
     AmacLookup<robin_hood>::template run<TYPE, Maps, fast_path>(args, on_row);

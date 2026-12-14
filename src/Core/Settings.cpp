@@ -8785,7 +8785,8 @@ Does not apply to:
 - `Join`-engine tables and `joinGet`;
 - joins with several `ON` disjuncts.
 
-Ordinary lookup uses `enable_software_prefetch_in_join`; AMAC lookup ignores it.
+AMAC prefetches hash table cells regardless of `enable_software_prefetch_in_join`.
+For `INNER ANY JOIN` with an additional `ON` filter, `enable_software_prefetch_in_join` still controls whether to prefetch match flags after filtering.
 )", 0, \
         {"26.12", "off", "auto", "New setting to control AMAC for hash join lookups."}) \
     DECLARE(Bool, enable_software_prefetch_in_join, true, R"(

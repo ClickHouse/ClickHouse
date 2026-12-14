@@ -1,7 +1,6 @@
--- Hash joins must agree across `enable_amac_in_hash_join` (`on`, `off`, `auto`) and `hash_join_layout` (`serial`,
--- `parallel`) when linear probing wraps past the end of a 256-cell buffer. Each `UInt64` key below has `intHashCRC32`
--- high byte 255 (the last of 256 parts) and low byte >= 246 (the last 10 of 256 cells). The 100 present keys fill
--- those 10 cells and cells 0..89, so lookups of the 100 absent keys also wrap to cell 0.
+-- Linear probing must wrap correctly in both hash join layouts. Each `UInt64` key below has `intHashCRC32`
+-- high byte 255 (the last of 256 parts) and low byte >= 246 (the last 10 of 256 cells). The 100 present keys
+-- fill those 10 cells and cells 0..89, so lookups of the 100 absent keys also wrap to cell 0.
 
 SET enable_join_fixed_hash_table_conversion = 0;
 SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;

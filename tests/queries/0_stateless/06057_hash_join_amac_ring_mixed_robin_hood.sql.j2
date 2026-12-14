@@ -1,11 +1,8 @@
 -- Tags: long
--- With `hash_join_layout = 'parallel'` and `enable_robin_hood_hash_for_joins = 1`, a part of the hash table switches to the
--- Robin Hood mode past 32768 keys. Each right table puts about 34000 keys into part 42 and about 400 (`UInt64`) or 1200
--- (`String`) into each other part, so only part 42 is in the Robin Hood mode. Hash joins must return the same with
--- `enable_amac_in_hash_join` `on` and `off`, and use AMAC with `on`. Left rows `x % 4` = 0, 1, 2, 3 probe present and
--- absent keys of part 42, then present and absent keys of the other parts.
+-- Only part 42 exceeds the Robin Hood threshold of 32768 keys. Compare AMAC with ordinary lookups
+-- for hits and misses in both Robin Hood and linear parts of the same hash table.
 --
--- The part is hash bits 24-31. A String key shorter than 8 bytes hashes to the low 32 bits of its `cityHash64`. A UInt64
+-- The part is hash bits 24-31. A `String` key shorter than 8 bytes hashes to the low 32 bits of its `cityHash64`. A `UInt64`
 -- key hashes with CRC32C, which is affine over GF(2): 58 is in part 42, and so is 58 XOR any combination of the vectors in
 -- `kernel`, which leave hash bits 24-31 unchanged. Bit `i` of the index adds `kernel[i + 1]`. Right-table keys have even
 -- indexes, absent left keys odd ones. The index is pseudo-random: with a sequential index, the keys of part 42 would all
@@ -80,7 +77,7 @@ SETTINGS enable_amac_in_hash_join = '{{ amac }}', log_comment = 'amac mixed robi
 {%- endfor %}
 {%- endfor %}
 
--- Rows and hits per kind of left row: present and absent in part 42, then in the other parts.
+-- Rows and hits for keys targeting part 42, then for keys distributed across parts.
 {% for keys, left, right in tables -%}
 SELECT '{{ keys }}', l.x % 4 AS kind, count(), countIf(r.v != 0) FROM {{ left }} AS l LEFT ANY JOIN {{ right }} AS r ON l.k = r.k
 GROUP BY kind ORDER BY kind SETTINGS enable_amac_in_hash_join = 'on';

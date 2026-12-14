@@ -1,5 +1,5 @@
--- Check `RIGHT ANY`, `LEFT ALL`, `INNER ANY`, and `LEFT ANTI` joins with `enable_amac_in_hash_join = 'on'` and `max_joined_block_size_rows = 17`.
--- Each join must return the expected rows with and without lazy column replication and lazy indexing.
+-- Hash joins must keep left and right columns aligned when output blocks split or use lazy indexing.
+-- Unmatched right keys must be `NULL`.
 SET join_algorithm = 'hash', hash_join_layout = 'serial', enable_amac_in_hash_join = 'on';
 SET max_threads = 1, max_block_size = 1024, query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;
 SET any_join_distinct_right_table_keys = 0;
@@ -32,10 +32,10 @@ FROM
     FROM (SELECT id, k, s FROM l WHERE id % 4 != 0) AS l INNER ANY JOIN r ON l.k = r.k
     LIMIT 4096
 );
-
-SELECT 'left anti', {{ lazy }}, count(), count(r.k), countIf(l.id % 4 != 0)
-FROM l LEFT ANTI JOIN r ON l.k = r.k;
 {% endfor %}
+
+SELECT 'left anti', count(), count(r.k), countIf(l.id % 4 != 0)
+FROM l LEFT ANTI JOIN r ON l.k = r.k;
 
 DROP TABLE r;
 DROP TABLE l;

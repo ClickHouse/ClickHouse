@@ -112,7 +112,7 @@ public:
     /// `bucket_cells_prefix[b]` is the number of cells in the buckets before `b`. See `computeBucketPrefix`.
     std::vector<size_t> bucket_cells_prefix;
 
-    /// Bucket metadata for cell-walking lookups; 32 bytes aligned to 32 so each entry fits in one cache line.
+    /// Align each bucket's lookup data so it fits in one cache line.
     struct alignas(32) BucketCells
     {
         const Cell * cells;
@@ -121,7 +121,6 @@ public:
         size_t prefix; /// `bucket_cells_prefix` of the bucket
     };
 
-    /// Set by `computeBucketPrefix`; invalidated by any insert.
     DB::VectorWithMemoryTracking<BucketCells> bucket_cells;
 
 
@@ -454,8 +453,7 @@ public:
         return res;
     }
 
-    /// Fills `bucket_cells_prefix` (for `offsetInternal`) and `bucket_cells`.
-    /// Call it after the last insert and before reading them, never concurrently with readers.
+    /// Call after the last insert, before any thread reads `bucket_cells_prefix` or `bucket_cells`.
     void computeBucketPrefix()
     {
         bucket_cells_prefix.assign(NUM_BUCKETS, 0);
@@ -470,7 +468,6 @@ public:
         }
     }
 
-    /// Whether bucket `bucket` is in the Robin Hood mode.
     [[nodiscard]] bool isRobinHood(size_t bucket) const { return impls[bucket].isRobinHood(); }
 
     /// Number of the cell over all buckets. The zero cell gets 0. Any other cell gets its position in the

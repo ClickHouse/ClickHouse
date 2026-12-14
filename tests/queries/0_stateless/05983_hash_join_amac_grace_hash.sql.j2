@@ -19,11 +19,11 @@ INSERT INTO l SELECT number, intHash64(if(number % 2 = 0, intDiv(number, 2), num
     ('right any, distinct right keys', 'RIGHT ANY JOIN', 1, 'r', 'count()', 'sum(cityHash64(if(intDiv(v, 3) < 8192, 2 * intDiv(v, 3), 0), v))'),
 ] -%}
 
-CREATE TABLE results (kind String, mode String, rows UInt64, checksum UInt64) ENGINE = Memory;
+CREATE TABLE results (kind String, rows UInt64, checksum UInt64) ENGINE = Memory;
 
 {% for mode in ['on', 'off'] -%}
 {% for kind, join, distinct, table, expected_rows, expected_checksum in kinds -%}
-INSERT INTO results SELECT '{{ kind }}', '{{ mode }}', count(), sum(cityHash64(l.x, r.v)) FROM l {{ join }} r ON l.k = r.k
+INSERT INTO results SELECT '{{ kind }}', count(), sum(cityHash64(l.x, r.v)) FROM l {{ join }} r ON l.k = r.k
 SETTINGS enable_amac_in_hash_join = '{{ mode }}', any_join_distinct_right_table_keys = {{ distinct }},
     log_comment = 'amac grace hash|{{ kind }}|{{ mode }}';
 {% endfor -%}

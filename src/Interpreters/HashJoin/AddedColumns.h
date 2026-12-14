@@ -274,8 +274,8 @@ public:
     MutableColumns columns;
     IColumn::Offsets offsets_to_replicate;
     IColumn::Filter filter;
-    /// Positions of the left rows to output: ascending, or in output order when `LazyOutput::gather_selected_rows` is set.
-    /// When every left row is output, in any order.
+    /// Left row positions in ascending order, or in output order for `LazyOutput::gather_selected_rows`.
+    /// When all rows are kept, only the count matters.
     IColumn::Offsets matched_rows;
 
     /// for lazy
