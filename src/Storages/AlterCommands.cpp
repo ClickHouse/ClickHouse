@@ -2367,8 +2367,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
     /// Load the table before taking its metadata: a table that is not loaded yet has no virtual columns.
     const auto table_merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
+    const bool is_secondary_replay = isSecondaryDDLReplay(context);
     const bool reject_reserved_names = (table_merge_tree || table->isMergeTree())
-        && !context->getSettingsRef()[Setting::allow_reserved_column_names] && !isSecondaryDDLReplay(context);
+        && !context->getSettingsRef()[Setting::allow_reserved_column_names] && !is_secondary_replay;
 
     const auto metadata = table->getInMemoryMetadataPtr(context, false);
     const auto virtuals = metadata->virtuals;
@@ -2431,8 +2432,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// Only on the initiating execution: a secondary replay of a committed `Replicated` database entry
         /// (e.g. one accepted by an older server during a rolling upgrade) must not fail on it, like the
         /// fresh-definition check of `CREATE TABLE`.
-        if ((command.type == AlterCommand::ADD_CONSTRAINT || command.type == AlterCommand::MODIFY_CONSTRAINT)
-            && !isSecondaryDDLReplay(context))
+        if ((command.type == AlterCommand::ADD_CONSTRAINT || command.type == AlterCommand::MODIFY_CONSTRAINT) && !is_secondary_replay)
             ConstraintsDescription::validateNoSubqueries({command.constraint_decl}, context);
 
         const auto & column_name = command.column_name;
@@ -2874,14 +2874,27 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (!is_parameterized_view && all_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
-    validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns);
+    /// The defaults this `ALTER` writes, and the stored ones of the columns whose type it writes, must be executable,
+    /// which is checked only on the initiating execution, like the constraint check above: a secondary replay must apply
+    /// what its initiator committed, possibly with a version without this check.
+    validateColumnsDefaultsAndGetSampleBlock(
+        default_expr_list,
+        all_columns.getAll(),
+        context,
+        insert_time_default_columns,
+        /*reject_always_failing_defaults=*/!is_secondary_replay);
 
     /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
     /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`).
     if (!stored_default_expr_list->children.empty())
     {
         auto stored_defaults_context = createContextForStoredDefinition(context);
-        validateColumnsDefaultsAndGetSampleBlock(stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns);
+        validateColumnsDefaultsAndGetSampleBlock(
+            stored_default_expr_list,
+            all_columns.getAll(),
+            stored_defaults_context,
+            insert_time_default_columns,
+            /*reject_always_failing_defaults=*/!is_secondary_replay);
     }
 
     /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.

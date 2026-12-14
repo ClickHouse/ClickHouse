@@ -6,6 +6,7 @@
 #include <Compression/CompressionFactory.h>
 #include <algorithm>
 #include <functional>
+#include <tuple>
 #include <unordered_map>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
@@ -13,10 +14,12 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
+#include <Functions/IFunction.h>
 #include <Compression/CompressionCodecQuantized.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
@@ -28,6 +31,7 @@
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/StorageID.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -51,6 +55,8 @@
 #include <Storages/StorageDummy.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
@@ -68,6 +74,7 @@
 #include <Planner/Utils.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
 
 namespace DB
@@ -75,6 +82,7 @@ namespace DB
 
 namespace Setting
 {
+extern const SettingsBool allow_default_expressions_that_always_fail;
 }
 
 namespace ErrorCodes
@@ -1340,7 +1348,8 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
     * expression (2). Referring to it made every error inside the default expression surface as a failure
     * to resolve that alias: `DEFAULT nosuch` reported `Unknown expression or function identifier
     * 'b_tmp_alter15627740530694008313'` - a name the user has never seen - and even offered it as the
-    * hint for itself. The two expressions are only analysed, never executed, so the copy costs nothing.
+    * hint for itself. The two expressions are analysed, and at most executed on empty columns, so the copy costs
+    * nothing.
     */
     if (col_decl.getType())
     {
@@ -1586,7 +1595,13 @@ void assertInsertTimeDefaultsDoNotReferenceVirtuals(
     }
 }
 
-std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns)
+std::optional<Block> validateDefaultsWithAnalyzer(
+    ASTPtr default_expr_list,
+    const NamesAndTypesList & all_columns,
+    ContextPtr context,
+    bool get_sample_block,
+    const NameSet & insert_time_default_columns,
+    bool reject_always_failing_defaults)
 {
     if (!default_expr_list || default_expr_list->children.empty())
     {
@@ -1654,6 +1669,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
         table_column_names,
         insert_time_default_columns);
 
+    /// The check below needs the actions, which are built only for the sample block.
+    chassert(get_sample_block || !reject_always_failing_defaults);
     if (!get_sample_block)
         return {};
 
@@ -1667,9 +1684,10 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
         planner_context,
         empty_correlated_columns_set);
 
-    // Get all projected column names from actions dag and rename/alias each output result to match the original column names in the sample output block.
     const auto & projection_columns = query_node->getProjectionColumns();
     auto & outputs = actions.getOutputs();
+
+    // Rename/alias each output result to match the original column names in the sample output block.
     NamesWithAliases rename_pairs;
     rename_pairs.reserve(outputs.size());
 
@@ -1683,6 +1701,112 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
         if (action.type == ActionsDAG::ActionType::ARRAY_JOIN)
             throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
 
+    /// The analysis above only derives types, so an expression that fails every time it is computed can pass it, e.g. a
+    /// cast, whose type is its target type whatever it converts from. Executing the expressions on empty columns finds it;
+    /// an error that depends on the values cannot happen without rows. A function that may act on its environment even
+    /// for 0 rows (not foldable, e.g. `aiGenerate`) or is not deterministic (e.g. `dictGet`) is not executed: after its
+    /// arguments are executed, a placeholder stands for it. A query computes its header the same way
+    /// (`ActionsDAG::updateHeader`), so what fails here fails every query that computes the column, even in a branch of
+    /// `if` that no row takes.
+    if (reject_always_failing_defaults && !context->getSettingsRef()[Setting::allow_default_expressions_that_always_fail])
+    {
+        auto is_lambda
+            = [](const ActionsDAG::Node & node) { return typeid_cast<const DataTypeFunction *>(node.result_type.get()) != nullptr; };
+        auto is_safe_function
+            = [](const IFunctionBase & function) { return function.isSuitableForConstantFolding() && function.isDeterministic(); };
+        /// A lambda is as safe as its body, and only its caller runs it. With constant arguments, the caller runs it on the
+        /// constant data even without rows, e.g. `arrayMap(x -> aiGenerate(x), ['a'])`, so a caller of an unsafe lambda is
+        /// unsafe too, and a failure in the body of that lambda is not found.
+        auto is_unsafe = [&](const ActionsDAG::Node & node)
+        {
+            if (node.type != ActionsDAG::ActionType::FUNCTION || is_lambda(node))
+                return false;
+            return !is_safe_function(*node.function_base)
+                || std::ranges::any_of(
+                       node.children,
+                       [&](const ActionsDAG::Node * child)
+                       {
+                           return child->type == ActionsDAG::ActionType::FUNCTION && is_lambda(*child)
+                               && !is_safe_function(*child->function_base);
+                       });
+        };
+
+        ActionsDAG::IntermediateExecutionResult node_to_column;
+        for (const auto & node : actions.getNodes())
+            if (node.type == ActionsDAG::ActionType::INPUT)
+                node_to_column[&node] = {node.result_type->createColumn(), node.result_type, node.result_name};
+
+        /// The outputs are evaluated children first, so that a failure is reported for the innermost default that contains it:
+        /// with `b DEFAULT a`, the expression of `d DEFAULT b + 1` contains that of `b`, and a failure in it names `b`. Another
+        /// output's expression reaches the node that computes `b`, not `b`'s output, which can be an `ALIAS` of it (the renaming
+        /// above), so the outputs are keyed by the node under their aliases, and each output is evaluated when the walk over
+        /// all the outputs reaches that node.
+        UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, VectorWithMemoryTracking<size_t>> outputs_of_node;
+        for (size_t i = 0; i != outputs.size(); ++i)
+            outputs_of_node[skipAliases(outputs[i])].push_back(i);
+
+        visitNodesPostOrder(
+            outputs,
+            [&](const ActionsDAG::Node * computing_node)
+            {
+                auto it = outputs_of_node.find(computing_node);
+                if (it == outputs_of_node.end())
+                    return;
+
+                for (const size_t i : it->second)
+                {
+                    try
+                    {
+                        /// Children first: the arguments of an unsafe function are executed before the placeholder replaces
+                        /// it, so that a failure under it is found too (the evaluation does not enter a node that already has
+                        /// a column).
+                        visitNodesPostOrder(
+                            {outputs[i]},
+                            [&](const ActionsDAG::Node * node)
+                            {
+                                if (!is_unsafe(*node))
+                                    return;
+
+                                /// Not a lambda argument: only the function would run it.
+                                ActionsDAG::NodeRawConstPtrs arguments;
+                                for (const auto * child : node->children)
+                                    if (!is_lambda(*child))
+                                        arguments.push_back(child);
+                                std::ignore = ActionsDAG::evaluatePartialResult(
+                                    node_to_column, arguments, /*input_rows_count=*/0, {.throw_on_error = true});
+
+                                /// The constant the analysis computed, or else an empty column: never a made-up value,
+                                /// which a function above could act on, e.g. a zero divisor that does not happen with the
+                                /// real value.
+                                ColumnPtr placeholder = node->column;
+                                if (!placeholder)
+                                    placeholder = node->result_type->createColumn();
+                                node_to_column[node] = {placeholder, node->result_type, node->result_name};
+                            },
+                            [&](const ActionsDAG::Node * node) { return node_to_column.contains(node); });
+
+                        std::ignore = ActionsDAG::evaluatePartialResult(
+                            node_to_column, {outputs[i]}, /*input_rows_count=*/0, {.throw_on_error = true});
+                    }
+                    catch (Exception & e)
+                    {
+                        /// A column with a type also has an output for its default before the conversion to the type,
+                        /// under the made-up name `<column>_tmp_alter<random>` (see `getDefaultExpressionInfoInto`), which
+                        /// is never a column of the table. A failure in the default is found with that output, and is
+                        /// reported for the column.
+                        String column = projection_columns[i].name;
+                        if (!table_column_names.contains(column))
+                            column = column.substr(0, column.rfind("_tmp_alter"));
+                        e.addMessage(
+                            "while checking that the default expression of column {} does not fail every time it is computed (the "
+                            "setting `allow_default_expressions_that_always_fail` disables the check)",
+                            backQuote(column));
+                        throw;
+                    }
+                }
+            });
+    }
+
     Block result_block;
     for (const auto * output : outputs)
         result_block.insert(ColumnWithTypeAndName{output->column, output->result_type, output->result_name});
@@ -1690,7 +1814,13 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     return result_block;
 }
 
-std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns)
+std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(
+    ASTPtr default_expr_list,
+    const NamesAndTypesList & all_columns,
+    ContextPtr context,
+    bool get_sample_block,
+    const NameSet & insert_time_default_columns,
+    bool reject_always_failing_defaults)
 {
     if (!default_expr_list || default_expr_list->children.empty())
     {
@@ -1705,7 +1835,8 @@ std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default
 
     try
     {
-        return validateDefaultsWithAnalyzer(default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns);
+        return validateDefaultsWithAnalyzer(
+            default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns, reject_always_failing_defaults);
     }
     catch (Exception & ex)
     {
@@ -1718,12 +1849,29 @@ std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default
 void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns)
 {
     /// Do not execute the default expressions as they might be heavy, e.g.: access remote servers, etc.
-    validateColumnsDefaultsAndGetSampleBlockImpl(default_expr_list, all_columns, context, /*get_sample_block=*/false, insert_time_default_columns);
+    validateColumnsDefaultsAndGetSampleBlockImpl(
+        default_expr_list,
+        all_columns,
+        context,
+        /*get_sample_block=*/false,
+        insert_time_default_columns,
+        /*reject_always_failing_defaults=*/false);
 }
 
-Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns)
+Block validateColumnsDefaultsAndGetSampleBlock(
+    ASTPtr default_expr_list,
+    const NamesAndTypesList & all_columns,
+    ContextPtr context,
+    const NameSet & insert_time_default_columns,
+    bool reject_always_failing_defaults)
 {
-    auto result = validateColumnsDefaultsAndGetSampleBlockImpl(default_expr_list, all_columns, context, /*get_sample_block=*/true, insert_time_default_columns);
+    auto result = validateColumnsDefaultsAndGetSampleBlockImpl(
+        default_expr_list,
+        all_columns,
+        context,
+        /*get_sample_block=*/true,
+        insert_time_default_columns,
+        reject_always_failing_defaults);
     chassert(result.has_value());
     return std::move(*result);
 }

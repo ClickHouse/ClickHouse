@@ -394,8 +394,16 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
 /// arrayJoin function.
 /// insert_time_default_columns lists the DEFAULT/MATERIALIZED columns whose stored value is computed
 /// from the expression; their expressions must not reference virtual columns.
+/// With `reject_always_failing_defaults`, `validateColumnsDefaultsAndGetSampleBlock` also executes the expressions on empty
+/// columns and rejects those that fail every time they are computed (see the check). Pass it only for a definition the
+/// user writes now. The setting `allow_default_expressions_that_always_fail` of `context` turns it off.
 void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
-Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
+Block validateColumnsDefaultsAndGetSampleBlock(
+    ASTPtr default_expr_list,
+    const NamesAndTypesList & all_columns,
+    ContextPtr context,
+    const NameSet & insert_time_default_columns = {},
+    bool reject_always_failing_defaults = false);
 
 /// Whether a PREWHERE contract (`IStorage::supportedPrewhereColumns`, a set of top-level names)
 /// admits `column_name`: directly, or - when `include_subcolumns` is set

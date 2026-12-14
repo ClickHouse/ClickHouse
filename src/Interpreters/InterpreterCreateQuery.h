@@ -94,8 +94,17 @@ public:
     /// check_defaults_over_virtual_columns rejects DEFAULT/MATERIALIZED expressions over virtual columns;
     /// pass false for objects that never evaluate their own column defaults over an insert block
     /// (ordinary views and external-target materialized views).
+    /// `check_always_failing_defaults` rejects defaults that fail every time they are computed (see
+    /// `validateColumnsDefaultsAndGetSampleBlock`): pass `true` only for a definition the user writes now (not
+    /// `isReplayedTableDefinition`, which also covers replays that `mode` does not show), and not for the objects above.
     /// The codecs declared with `CODEC name (...)` in the list are applied to the columns. `columns_list.columns` must not be null.
-    static ColumnsDescription getColumnsDescription(const ASTColumns & columns_list, ContextPtr context, LoadingStrictnessLevel mode, bool is_restore_from_backup = false, bool check_defaults_over_virtual_columns = true);
+    static ColumnsDescription getColumnsDescription(
+        const ASTColumns & columns_list,
+        ContextPtr context,
+        LoadingStrictnessLevel mode,
+        bool is_restore_from_backup = false,
+        bool check_defaults_over_virtual_columns = true,
+        bool check_always_failing_defaults = false);
     static ConstraintsDescription
     getConstraintsDescription(
         const ASTExpressionList * constraints,

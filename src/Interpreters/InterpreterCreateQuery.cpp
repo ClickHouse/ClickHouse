@@ -786,7 +786,12 @@ void applyCodecDeclarations(
 }
 
 ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
-    const ASTColumns & columns_list, ContextPtr context_, LoadingStrictnessLevel mode, bool is_restore_from_backup, bool check_defaults_over_virtual_columns)
+    const ASTColumns & columns_list,
+    ContextPtr context_,
+    LoadingStrictnessLevel mode,
+    bool is_restore_from_backup,
+    bool check_defaults_over_virtual_columns,
+    bool check_always_failing_defaults)
 {
     if (!columns_list.columns)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Column list is empty");
@@ -839,15 +844,24 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     /// We try to avoid that validation while restoring from a backup because it might be slow or troublesome
     /// (for example, a default expression can contain dictGet() and that dictionary can access remote servers or
     /// require different users to authenticate).
+    /// Defaults that always fail are rejected only in a definition the user writes now, including a full `ATTACH TABLE`: a
+    /// stored or replayed one may predate the check. `mode` excludes loading, replicas of a `Replicated` database and
+    /// recovery from Keeper; the caller also excludes the replays that `mode` does not show, with `check_always_failing_defaults`.
+    const bool is_new_user_definition = isFreshDefinition(mode) && !is_restore_from_backup;
     if (!default_expr_info.expr_list->children.empty()
-        && (default_expr_info.has_columns_with_default_without_type || (isFreshDefinition(mode) && !is_restore_from_backup)))
+        && (default_expr_info.has_columns_with_default_without_type || is_new_user_definition))
     {
         /// Ordinary views never evaluate column defaults over an insert block, so a default over a
         /// virtual column is inert there and must not be rejected.
         NameSet insert_time_default_columns;
         if (check_defaults_over_virtual_columns)
             insert_time_default_columns = default_expr_info.insert_time_default_columns;
-        defaults_sample_block = validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, column_names_and_types, context_, insert_time_default_columns);
+        defaults_sample_block = validateColumnsDefaultsAndGetSampleBlock(
+            default_expr_info.expr_list,
+            column_names_and_types,
+            context_,
+            insert_time_default_columns,
+            /*reject_always_failing_defaults=*/is_new_user_definition && check_always_failing_defaults);
     }
 
     bool skip_checks = !isFreshDefinition(mode);
@@ -1413,10 +1427,16 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             /// An ordinary view and an external-target (`TO`) materialized view never evaluate their own
             /// column defaults over an insert block (a `TO` MV forwards inserts to the target using the
             /// target metadata), so a default over a virtual column is inert there and must not be rejected.
+            /// For the same reason, a default there that always fails is never computed, so it is not rejected either.
             const bool check_defaults_over_virtual_columns
                 = !(create.is_ordinary_view || create.is_materialized_view_with_external_target());
             properties.columns = getColumnsDescription(
-                *create.columns_list, getContext(), mode, is_restore_from_backup, check_defaults_over_virtual_columns);
+                *create.columns_list,
+                getContext(),
+                mode,
+                is_restore_from_backup,
+                check_defaults_over_virtual_columns,
+                /*check_always_failing_defaults=*/is_fresh_definition && check_defaults_over_virtual_columns);
         }
         else if (create.columns_list->codec_declarations)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Codec declarations require a list of columns");
@@ -1595,7 +1615,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             auto validation_context = Context::createCopy(getContext());
             validation_context->setSetting("data_type_default_nullable", false);
             validation_context->setSetting("flatten_nested", false);
-            getColumnsDescription(*copied_columns, validation_context, mode, is_restore_from_backup, /*check_defaults_over_virtual_columns=*/ true);
+            getColumnsDescription(
+                *copied_columns,
+                validation_context,
+                mode,
+                is_restore_from_backup,
+                /*check_defaults_over_virtual_columns=*/true,
+                /*check_always_failing_defaults=*/is_fresh_definition);
         }
 
         if (create.is_clone_as)
