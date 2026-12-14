@@ -1,5 +1,6 @@
 #include <Common/BufferAllocationPolicy.h>
 #include <Core/Defines.h>
+#include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 
 #include <algorithm>
@@ -95,7 +96,8 @@ public:
 
         if (0 == ((buffer_number - 1) % multiply_threshold))
         {
-            current_size *= multiply_factor;
+            if (common::mulOverflow(current_size, multiply_factor, current_size))
+                current_size = max_size;
             current_size = std::min(current_size, max_size);
         }
     }
