@@ -930,7 +930,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
         query_condition_cache_read_ranges,
         createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
-    setEvaluateSkipIndexesPerTask(index_build_context);
+    setEvaluateSkipIndexesPerTask(index_build_context, *pool);
 
     /// Default mode needs the announcement response only for the analyzed ranges, so it is requested only by a follower
     /// whose read-time skip-index reader would otherwise evaluate over whole parts.
@@ -974,7 +974,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
 }
 
 
-void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const
+void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context, const MergeTreeReadPoolBase & pool) const
 {
     const auto & settings = context->getSettingsRef();
     /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
@@ -1010,8 +1010,23 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
         for (const auto & [part_index, _] : index_build_context->read_ranges)
             index_build_context->parts_evaluated_per_task.emplace(
                 part_index, std::make_unique<MergeTreeIndexBuildContext::PartEvaluatedPerTask>());
-    /// Every task evaluating the indexes over its own ranges needs no ranges of the whole part.
-    if (max_granularity == 1)
+    /// The tasks of a part share the analysis of a text index, made over the ranges of the part.
+    if (index_build_context->index_reader_pool->hasTextIndex())
+    {
+        for (const auto & info : pool.getPerPartInfos())
+        {
+            if (!index_build_context->read_ranges.contains(info->part_index_in_query))
+                continue;
+            index_build_context->text_index_parts.emplace(
+                info->part_index_in_query,
+                MergeTreeIndexBuildContext::TextIndexPart{std::make_unique<TextIndexGranulesOfPart>(), info});
+            index_build_context->text_index_parts_order.push_back(info->part_index_in_query);
+        }
+        std::ranges::sort(index_build_context->text_index_parts_order);
+    }
+    /// Every task evaluating the indexes over its own ranges needs no ranges of the whole part, unless they analyze a text
+    /// index over them.
+    else if (max_granularity == 1)
         index_build_context->needs_analyzed_ranges = false;
     LOG_DEBUG(log, "Skip indexes are evaluated per read task (tasks of at least {} marks)",
         index_build_context->min_marks_to_evaluate_skip_indexes_per_task);
@@ -1363,7 +1378,7 @@ Pipe ReadFromMergeTree::readInOrder(
             query_condition_cache_read_ranges,
             createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
-        setEvaluateSkipIndexesPerTask(index_build_context);
+        setEvaluateSkipIndexesPerTask(index_build_context, *in_order_pool);
 
         /// The response tells us exactly which parts this stream owns: phantom parts are skipped
         /// during source construction below, so the pool never sees `getTask` for them.

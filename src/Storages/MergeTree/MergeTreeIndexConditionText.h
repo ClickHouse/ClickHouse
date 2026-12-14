@@ -140,6 +140,9 @@ class MergeTreeIndexTextPreprocessor;
 using MergeTreeIndexTextPreprocessorPtr = std::shared_ptr<MergeTreeIndexTextPreprocessor>;
 
 class MergeTreeIndexTextPostprocessor;
+struct MergeTreeIndexGranuleText;
+struct RowsRange;
+struct TextIndexTaskPostings;
 using MergeTreeIndexTextPostprocessorPtr = std::shared_ptr<MergeTreeIndexTextPostprocessor>;
 
 /// Condition for text index.
@@ -167,6 +170,14 @@ public:
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
     [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
+    /// Like `mayBeTrueOnGranule`, over the rows `range` of the granule (all of them if not set), without changing the
+    /// granule, so that the read tasks of a part can share it. With `task_postings`, the postings of the queries are taken
+    /// from there instead of from the granule, and `range` must be within the rows they were read for.
+    [[nodiscard]] bool mayBeTrueInRange(
+        const MergeTreeIndexGranuleText & granule,
+        const std::optional<RowsRange> & range,
+        const TextIndexTaskPostings * task_postings,
+        const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const;
     [[nodiscard]] std::string getDescription() const override;
 
     [[nodiscard]] bool hasSearchPatterns() const;

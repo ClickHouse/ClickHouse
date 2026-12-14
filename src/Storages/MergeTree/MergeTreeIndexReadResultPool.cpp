@@ -147,14 +147,50 @@ size_t MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes() const
     size_t max_granularity = 0;
     for (const auto & index : skip_indexes.useful_indices)
     {
-        /// An evaluation of a text index costs about the same over any ranges: it looks the tokens up in the dictionary
-        /// of the whole part and may scan the dictionary for patterns. It skips that scan when the scan costs more than
-        /// reading the rows of its ranges, which it usually does over the ranges of one task, losing the pruning.
-        if (index.index->isTextIndex())
-            return 0;
-        max_granularity = std::max<size_t>(max_granularity, index.index->index.granularity);
+        /// The granule of a text index spans the whole part, but the tasks share its analysis (`TextIndexGranulesOfPart`)
+        /// and each reads only the postings of its own rows.
+        const size_t granularity = index.index->isTextIndex() ? 1 : index.index->index.granularity;
+        max_granularity = std::max(max_granularity, granularity);
     }
     return max_granularity;
+}
+
+bool MergeTreeSkipIndexReader::hasTextIndex() const
+{
+    return std::ranges::any_of(skip_indexes.useful_indices, [](const auto & index) { return index.index->isTextIndex(); });
+}
+
+void MergeTreeSkipIndexReader::buildTextIndexGranules(
+    const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const MarkRanges & part_ranges,
+    const StorageMetadataPtr & metadata_snapshot,
+    const NameSet & all_updated_columns,
+    const NameSet & value_updated_columns,
+    TextIndexGranulesOfPart & granules) const
+{
+    const auto & index_granularity = part_info->getIndexGranularity();
+    const bool all_match = index_granularity.getMarksCountWithoutFinal() == part_ranges.getNumberOfMarks();
+    for (const auto & index_and_condition : skip_indexes.useful_indices)
+    {
+        const auto & index = index_and_condition.index;
+        if (!index->isTextIndex() || granules.granules.contains(index->index.name))
+            continue;
+        if (!MergeTreeDataSelectExecutor::canUseIndex(
+                index, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()))
+            continue;
+        if (!index->getDeserializedFormat(*part_info, index->getFileName()))
+            continue;
+
+        const size_t index_marks = index_granularity.getMarksCountForSkipIndex(index->index.granularity);
+        MergeTreeIndexReader reader(
+            index, part_info, index_marks, MarkRanges{{0, index_marks}}, mark_cache.get(), uncompressed_cache.get(),
+            vector_similarity_index_cache.get(), reader_settings, /*interruptible_marks_read=*/ true);
+        MergeTreeIndexGranulePtr granule;
+        reader.read(
+            0, index_and_condition.condition_template->generateForPart(*part_info).get(), granule, all_match ? nullptr : &part_ranges,
+            tryGetIndexReadTask(index_read_tasks, index->index.name), /*text_index_read_postings=*/ false);
+        granules.granules.emplace(index->index.name, std::move(granule));
+    }
 }
 
 bool MergeTreeSkipIndexReader::hasRuntimeFilters() const
@@ -253,7 +289,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             partial_eval_results,
             context->getProcessListElementSafe(),
             log,
-            kept_reader);
+            kept_reader,
+            readers_of_part && index_and_condition.index->isTextIndex() ? readers_of_part->text_index_granules : nullptr);
 
         ranges = intersectWithInput(filtered_ranges, ranges);
         if (ranges.getNumberOfMarks() < total_granules)

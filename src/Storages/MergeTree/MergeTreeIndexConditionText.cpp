@@ -567,6 +567,7 @@ namespace
 /// posting list is a superset of the result and can be used for pruning right away.
 bool queryMayBeTrueInRange(
     const TextIndexAnalyzer::QueryBuilder & query_builder,
+    const TextIndexTaskPostings::Query * task_query,
     const std::optional<RowsRange> & current_range,
     TextSearchMode search_mode)
 {
@@ -587,14 +588,17 @@ bool queryMayBeTrueInRange(
     if (!query_builder.rows_range->intersectWith(*current_range))
         return false;
 
-    if (!query_builder.postings.has_value())
+    /// The postings of a read task cover only its rows, which hold `current_range`.
+    const auto & postings = task_query ? task_query->postings : query_builder.postings;
+    const bool postings_complete = task_query ? task_query->complete : !query_builder.needReadPostings();
+    if (!postings.has_value())
         return true;
 
-    if (search_mode == TextSearchMode::All || !query_builder.needReadPostings())
+    if (search_mode == TextSearchMode::All || postings_complete)
     {
         /// An allocation-free check that the folded posting list has a value in the closed range of rows.
         return roaring::api::roaring_bitmap_intersect_with_range(
-            &query_builder.postings->roaring,
+            &postings->roaring,
             current_range->begin,
             static_cast<UInt64>(current_range->end) + 1);
     }
@@ -602,36 +606,52 @@ bool queryMayBeTrueInRange(
     return true;
 }
 
-bool hasAnyTokensInRange(const TextSearchQuery & query, const TextIndexAnalyzer::QueryBuilder & query_builder, const std::optional<RowsRange> & current_range)
+bool hasAnyTokensInRange(
+    const TextSearchQuery & query,
+    const TextIndexAnalyzer::QueryBuilder & query_builder,
+    const TextIndexTaskPostings::Query * task_query,
+    const std::optional<RowsRange> & current_range)
 {
     if (query.getTokens().empty())
         return false;
 
-    return queryMayBeTrueInRange(query_builder, current_range, TextSearchMode::Any);
+    return queryMayBeTrueInRange(query_builder, task_query, current_range, TextSearchMode::Any);
 }
 
-bool hasAnyPatternsInRange(const TextSearchQuery & query, const TextIndexAnalyzer::QueryBuilder & query_builder, const std::optional<RowsRange> & current_range)
+bool hasAnyPatternsInRange(
+    const TextSearchQuery & query,
+    const TextIndexAnalyzer::QueryBuilder & query_builder,
+    const TextIndexTaskPostings::Query * task_query,
+    const std::optional<RowsRange> & current_range)
 {
     if (query.getPatterns().empty())
         return false;
 
-    return queryMayBeTrueInRange(query_builder, current_range, TextSearchMode::Any);
+    return queryMayBeTrueInRange(query_builder, task_query, current_range, TextSearchMode::Any);
 }
 
-bool hasAllTokensOrEmptyInRange(const TextSearchQuery & query, const TextIndexAnalyzer::QueryBuilder & query_builder, const std::optional<RowsRange> & current_range)
+bool hasAllTokensOrEmptyInRange(
+    const TextSearchQuery & query,
+    const TextIndexAnalyzer::QueryBuilder & query_builder,
+    const TextIndexTaskPostings::Query * task_query,
+    const std::optional<RowsRange> & current_range)
 {
     if (query.getTokens().empty())
         return true;
 
-    return queryMayBeTrueInRange(query_builder, current_range, TextSearchMode::All);
+    return queryMayBeTrueInRange(query_builder, task_query, current_range, TextSearchMode::All);
 }
 
-bool hasAllTokensInRange(const TextSearchQuery & query, const TextIndexAnalyzer::QueryBuilder & query_builder, const std::optional<RowsRange> & current_range)
+bool hasAllTokensInRange(
+    const TextSearchQuery & query,
+    const TextIndexAnalyzer::QueryBuilder & query_builder,
+    const TextIndexTaskPostings::Query * task_query,
+    const std::optional<RowsRange> & current_range)
 {
     if (query.getTokens().empty())
         return false;
 
-    return queryMayBeTrueInRange(query_builder, current_range, TextSearchMode::All);
+    return queryMayBeTrueInRange(query_builder, task_query, current_range, TextSearchMode::All);
 }
 
 }
@@ -642,8 +662,17 @@ bool MergeTreeIndexConditionText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr id
     if (!granule)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index condition got a granule with the wrong type.");
 
-    const auto & analyzer = granule->getAnalyzer();
-    const auto & current_range = granule->getCurrentRange();
+    return mayBeTrueInRange(*granule, /*range=*/ std::nullopt, /*task_postings=*/ nullptr, update_partial_disjunction_result_fn);
+}
+
+bool MergeTreeIndexConditionText::mayBeTrueInRange(
+    const MergeTreeIndexGranuleText & granule,
+    const std::optional<RowsRange> & current_range,
+    const TextIndexTaskPostings * task_postings,
+    const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+{
+    const auto & analyzer = granule.getAnalyzer();
+    const auto task_query = [&](const TextSearchQuery & query) { return task_postings ? task_postings->tryGet(query) : nullptr; };
 
     /// Check like in KeyCondition.
     absl::InlinedVector<BoolMask, 8> rpn_stack;
@@ -659,7 +688,7 @@ bool MergeTreeIndexConditionText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr id
             chassert(element.text_search_queries.size() == 1);
             const auto & text_search_query = element.text_search_queries.front();
             const auto & query_builder = analyzer.getQueryBuilder(*text_search_query);
-            bool exists_in_granule = hasAnyPatternsInRange(*text_search_query, query_builder, current_range);
+            bool exists_in_granule = hasAnyPatternsInRange(*text_search_query, query_builder, task_query(*text_search_query), current_range);
             rpn_stack.emplace_back(exists_in_granule, true);
 
         }
@@ -668,7 +697,7 @@ bool MergeTreeIndexConditionText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr id
             chassert(element.text_search_queries.size() == 1);
             const auto & text_search_query = element.text_search_queries.front();
             const auto & query_builder = analyzer.getQueryBuilder(*text_search_query);
-            bool exists_in_granule = hasAnyTokensInRange(*text_search_query, query_builder, current_range);
+            bool exists_in_granule = hasAnyTokensInRange(*text_search_query, query_builder, task_query(*text_search_query), current_range);
             rpn_stack.emplace_back(exists_in_granule, true);
         }
         else if (element.function == RPNElement::FUNCTION_HAS_ALL_TOKENS)
@@ -676,7 +705,7 @@ bool MergeTreeIndexConditionText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr id
             chassert(element.text_search_queries.size() == 1);
             const auto & text_search_query = element.text_search_queries.front();
             const auto & query_builder = analyzer.getQueryBuilder(*text_search_query);
-            bool exists_in_granule = hasAllTokensInRange(*text_search_query, query_builder, current_range);
+            bool exists_in_granule = hasAllTokensInRange(*text_search_query, query_builder, task_query(*text_search_query), current_range);
             rpn_stack.emplace_back(exists_in_granule, true);
         }
         else if (element.function == RPNElement::FUNCTION_HAS_PHRASE)
@@ -686,7 +715,7 @@ bool MergeTreeIndexConditionText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr id
             chassert(element.text_search_queries.size() == 1);
             const auto & text_search_query = element.text_search_queries.front();
             const auto & query_builder = analyzer.getQueryBuilder(*text_search_query);
-            bool exists_in_granule = hasAllTokensInRange(*text_search_query, query_builder, current_range);
+            bool exists_in_granule = hasAllTokensInRange(*text_search_query, query_builder, task_query(*text_search_query), current_range);
             rpn_stack.emplace_back(exists_in_granule, true);
         }
         else if (element.function == RPNElement::FUNCTION_EQUALS)
@@ -694,7 +723,7 @@ bool MergeTreeIndexConditionText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr id
             chassert(element.text_search_queries.size() == 1);
             const auto & text_search_query = element.text_search_queries.front();
             const auto & query_builder = analyzer.getQueryBuilder(*text_search_query);
-            bool exists_in_granule = hasAllTokensOrEmptyInRange(*text_search_query, query_builder, current_range);
+            bool exists_in_granule = hasAllTokensOrEmptyInRange(*text_search_query, query_builder, task_query(*text_search_query), current_range);
             rpn_stack.emplace_back(exists_in_granule, true);
         }
         else if (element.function == RPNElement::FUNCTION_HAS_ANY_ELEMENTS)
@@ -706,7 +735,7 @@ bool MergeTreeIndexConditionText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr id
             {
                 const auto & query_builder = analyzer.getQueryBuilder(*text_search_query);
 
-                if (hasAllTokensOrEmptyInRange(*text_search_query, query_builder, current_range))
+                if (hasAllTokensOrEmptyInRange(*text_search_query, query_builder, task_query(*text_search_query), current_range))
                 {
                     exists_in_granule = true;
                     break;

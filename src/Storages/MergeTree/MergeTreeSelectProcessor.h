@@ -2,6 +2,7 @@
 
 #include <Storages/MergeTree/IMergeTreeReadPool.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeIndexReader.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeSelectAlgorithms.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
@@ -124,6 +125,23 @@ struct MergeTreeIndexBuildContext
     /// By `part_index_in_query`: one entry per part of `read_ranges`, made before the read starts, so that the tasks look
     /// up their part without locking the map.
     UnorderedMapWithMemoryTracking<size_t, std::unique_ptr<PartEvaluatedPerTask>> parts_evaluated_per_task;
+
+    /// With a text index evaluated per task: by `part_index_in_query`, the text index granules shared by the tasks of each
+    /// part, and the part, made before the read starts like `parts_evaluated_per_task`.
+    struct TextIndexPart
+    {
+        std::unique_ptr<TextIndexGranulesOfPart> granules;
+        MergeTreeReadTaskInfoPtr info;
+    };
+    UnorderedMapWithMemoryTracking<size_t, TextIndexPart> text_index_parts;
+    /// The keys of `text_index_parts`, in the order of the parts.
+    VectorWithMemoryTracking<size_t> text_index_parts_order;
+
+    /// Builds the text index granules of the part before a task evaluates the indexes over its ranges. While another
+    /// thread builds them, builds those of a part no thread has started instead of waiting: the coordinator of parallel
+    /// replicas hands all threads of a replica pieces of the same part, so they would otherwise build them one part after
+    /// another.
+    void prepareTextIndexGranules(size_t part_index, const StorageMetadataPtr & metadata_snapshot) const;
 
     /// Parts whose `read_ranges` were replaced by `addAnalyzedReadRanges`.
     std::unordered_set<size_t> parts_with_analyzed_ranges;

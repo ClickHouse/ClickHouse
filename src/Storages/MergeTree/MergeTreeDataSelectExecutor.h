@@ -23,6 +23,7 @@ namespace DB
 
 class KeyCondition;
 class MergeTreeIndexReader;
+struct TextIndexGranulesOfPart;
 class VectorSimilarityIndexCache;
 struct ProjectionDescription;
 using ProjectionDescriptionRawPtr = const ProjectionDescription *;
@@ -177,7 +178,9 @@ public:
         LoggerPtr log,
         /// A reader of the index kept between calls over ranges of the same part: created over `ranges` when null and
         /// left null when the part has no file of the index, extended to the end of `ranges` otherwise.
-        std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr);
+        std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr,
+        /// For a text index evaluated over the ranges of a read task: the granules built for the tasks of the part.
+        const TextIndexGranulesOfPart * shared_text_index_granules = nullptr);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
