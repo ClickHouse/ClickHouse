@@ -320,14 +320,14 @@ REGISTER_FUNCTION(obfuscateQuery)
 
     FunctionDocumentation::Examples obfuscate_query_examples = {
         {"Basic usage",
-         "SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')",
-         "SELECT fruit, number FROM table WHERE number > 12"},
+         "SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')",
+         "SELECT verification, demur FROM riding WHERE demur > 27"},
         {"With tag to prevent common subexpression elimination",
-         "SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)",
-         "SELECT a FROM b, SELECT c FROM d"},
+         "SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)",
+         "SELECT woodland FROM privilege\tSELECT phrase FROM offense"},
         {"Different rows produce different results",
-         "SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b",
-         "SELECT 1\tSELECT 1"}
+         "SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)",
+         "SELECT carrier FROM repair\nSELECT indigence FROM fav\nSELECT act FROM online"}
     };
 
     FunctionDocumentation::IntroducedIn introduced_in = {26, 4};
@@ -377,13 +377,13 @@ Features:
 
     FunctionDocumentation::Examples obfuscate_query_with_seed_examples = {
         {"Deterministic obfuscation with integer seed",
-         "SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)",
-         "SELECT name FROM users"},
+         "SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)",
+         "SELECT basin, diction FROM squeegee WHERE diction > 25"},
         {"Deterministic obfuscation with string seed",
-         "SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')",
-         "SELECT id, value FROM data"},
+         "SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')",
+         "SELECT bonus, frenzy FROM timbale WHERE frenzy > 27"},
         {"Same seed produces same result",
-         "SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)",
+         "SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)",
          "1"}
     };
 
