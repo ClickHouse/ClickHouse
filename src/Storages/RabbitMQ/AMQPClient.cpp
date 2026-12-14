@@ -320,7 +320,7 @@ Poco::Net::Context::Ptr makeTLSContext(const TLSSettings & tls)
     }
 
     Poco::Net::Context::Params params;
-    params.verificationMode = tls.hasCA() ? Poco::Net::Context::VERIFY_RELAXED : Poco::Net::Context::VERIFY_NONE;
+    params.verificationMode = tls.hasCA() ? Poco::Net::Context::VERIFY_STRICT : Poco::Net::Context::VERIFY_NONE;
     params.caLocation = tls.ca_file;
     params.certificateFile = tls.client_cert_file;
     params.privateKeyFile = tls.client_key_file;

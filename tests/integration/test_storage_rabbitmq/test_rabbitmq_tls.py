@@ -80,7 +80,7 @@ def generate_tls_files():
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
         )
 
-    def make_signed(name, subject, extensions):
+    def make_signed(name, subject, extensions, ca="ca"):
         write(f"{name}-ext.cnf", extensions)
         openssl(
             "req", "-newkey", "rsa:2048", "-nodes", "-batch",
@@ -88,7 +88,7 @@ def generate_tls_files():
         )
         openssl(
             "x509", "-req", "-days", "3650", "-in", path(f"{name}-req.pem"),
-            "-CA", path("ca-cert.pem"), "-CAkey", path("ca-key.pem"), "-CAcreateserial",
+            "-CA", path(f"{ca}-cert.pem"), "-CAkey", path(f"{ca}-key.pem"), "-CAcreateserial",
             "-extfile", path(f"{name}-ext.cnf"), "-out", path(f"{name}-cert.pem"),
         )
 
@@ -108,6 +108,21 @@ def generate_tls_files():
         "basicConstraints=critical,CA:FALSE\n"
         "keyUsage=critical,digitalSignature,keyEncipherment\n"
         "extendedKeyUsage=clientAuth\n",
+    )
+    # A client certificate signed by an intermediate CA, which the broker knows only from the chain the client sends.
+    make_signed(
+        "intermediate",
+        "/O=ClickHouse/CN=rabbitmq-test-intermediate-ca",
+        "basicConstraints=critical,CA:TRUE\n"
+        "keyUsage=critical,keyCertSign,cRLSign\n",
+    )
+    make_signed(
+        "chain-client",
+        "/O=ClickHouse/CN=clickhouse-rabbitmq-chain-client",
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=clientAuth\n",
+        ca="intermediate",
     )
     write("rabbitmq.conf", RABBITMQ_CONF)
 
@@ -135,10 +150,13 @@ def create_table_query(collection, suffix, extra=""):
         """
 
 
-def create_table_with_contents_query(suffix, ca_name):
-    def contents(name):
-        with open(os.path.join(TLS_DIR, name)) as f:
-            return f.read()
+def create_table_with_contents_query(suffix, ca_names, client="client", client_chain=()):
+    def contents(*names):
+        result = ""
+        for name in names:
+            with open(os.path.join(TLS_DIR, name)) as f:
+                result += f.read()
+        return result
 
     return f"""
         CREATE TABLE test.rabbitmq (key UInt64, value UInt64)
@@ -146,9 +164,9 @@ def create_table_with_contents_query(suffix, ca_name):
                 rabbitmq_host_port = 'rabbitmq1:5671', rabbitmq_secure = 1,
                 rabbitmq_username = 'root', rabbitmq_password = 'clickhouse', rabbitmq_format = 'JSONEachRow',
                 rabbitmq_exchange_name = '{suffix}', rabbitmq_queue_base = '{suffix}',
-                rabbitmq_ca_pem = '{contents(ca_name)}',
-                rabbitmq_client_cert_pem = '{contents("client-cert.pem")}',
-                rabbitmq_client_key_pem = '{contents("client-key.pem")}'
+                rabbitmq_ca_pem = '{contents(*ca_names)}',
+                rabbitmq_client_cert_pem = '{contents(f"{client}-cert.pem", *client_chain)}',
+                rabbitmq_client_key_pem = '{contents(f"{client}-key.pem")}'
         """
 
 
@@ -239,12 +257,24 @@ def test_rabbitmq_tls_server_host_name_mismatch(rabbitmq_cluster):
 
 def test_rabbitmq_tls_certificate_contents(rabbitmq_cluster):
     # The same certificates given as contents in the query, without a named collection.
-    instance.query(create_table_with_contents_query(unique_name("tls_contents"), "ca-cert.pem"))
+    instance.query(create_table_with_contents_query(unique_name("tls_contents"), ["ca-cert.pem"]))
+
+
+def test_rabbitmq_tls_certificate_contents_bundle_and_chain(rabbitmq_cluster):
+    # The CA of the broker is not the first one of the bundle, and the client sends the intermediate CA after its leaf.
+    instance.query(
+        create_table_with_contents_query(
+            unique_name("tls_contents_chain"),
+            ["other-ca-cert.pem", "ca-cert.pem"],
+            client="chain-client",
+            client_chain=["intermediate-cert.pem"],
+        )
+    )
 
 
 def test_rabbitmq_tls_certificate_contents_untrusted_server_certificate(rabbitmq_cluster):
     error = instance.query_and_get_error(
-        create_table_with_contents_query(unique_name("tls_contents_other_ca"), "other-ca-cert.pem")
+        create_table_with_contents_query(unique_name("tls_contents_other_ca"), ["other-ca-cert.pem"])
     )
     assert "CANNOT_CONNECT_RABBITMQ" in error
     assert "The certificate of the broker cannot be verified" in error
