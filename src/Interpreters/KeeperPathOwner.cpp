@@ -136,6 +136,8 @@ struct KeeperPathState
     /// The names that the tables that use the path keep in their own nodes: the replicas of a replicated table
     /// in their `host` nodes, and the `KeeperMap` tables in the nodes that they register themselves with.
     VectorWithMemoryTracking<QualifiedTableName> user_table_names;
+    /// A replica has not written its address yet: it does it when it is activated for the first time.
+    bool has_replica_without_address = false;
     /// A replica has taken its name out of its address: its table is being renamed, or it is renamed and has not written
     /// the name that it has yet, see `NamesOfRenamedTablesInKeeper`.
     bool has_replica_without_name = false;
@@ -333,8 +335,14 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
         {
             const auto & host = hosts[i];
             throwIfNeitherReadNorAbsent(host.error, host_paths[i]);
-            if (host.error != Coordination::Error::ZOK || host.data.empty())
+            if (host.error != Coordination::Error::ZOK)
                 continue;
+
+            if (host.data.empty())
+            {
+                state.has_replica_without_address = true;
+                continue;
+            }
 
             ReplicatedMergeTreeAddress address(host.data);
             if (address.table.empty())
@@ -484,11 +492,13 @@ bool findOwnersOfKeeperPath(
             /// The replicas tell the names of their tables themselves, and these are the names that the users
             /// know the tables by now. A replica writes its name only when it is activated. Until a replica has done it,
             /// the record in the root node tells the name of the table that has created the path.
-            /// It is not the name of a table that is renamed since then: a replica that has taken its name out of Keeper
-            /// has no name there until it writes the one that it has.
+            /// The record is a name only then, because it is not updated, and the table could be renamed since it has
+            /// created the path. So it is not the name of a table whose replica has taken its name out of Keeper:
+            /// such a table has no name there until the replica writes the one that the table has. And it is not the name
+            /// of a table whose replicas have no nodes in Keeper anymore: nothing tells what the name of such a table is now.
             if (!state.user_table_names.empty())
                 owners.insert(owners.end(), state.user_table_names.begin(), state.user_table_names.end());
-            else if (recorded_owner && !state.has_replica_without_name)
+            else if (recorded_owner && state.has_replica_without_address && !state.has_replica_without_name)
                 owners.push_back(recorded_owner->name);
             break;
         }
