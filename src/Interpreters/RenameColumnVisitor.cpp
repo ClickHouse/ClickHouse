@@ -111,18 +111,11 @@ LambdaArgumentsOfNames getLambdaArgumentsOfNames(const IAST & expression)
     return std::move(collector.result);
 }
 
-/// The aliases a renamed name can refer to before or after the rename: the old and the new name of the column, and each
-/// part before a dot in them (`x.y.z` can be the field `y.z` of the alias `x`, or `z` of `x.y`).
-NameSet getAliasNamesOfRename(const RenameColumnData & data)
+/// Whether `name` can refer to the alias: `name` or a part of it before a dot is the alias (`x.y.z` can be the field `y.z`
+/// of the alias `x`, or `z` of `x.y`).
+bool canReferToAlias(const String & name, const String & alias)
 {
-    NameSet names;
-    for (const auto & name : {data.column_name, data.rename_to})
-    {
-        names.insert(name);
-        for (size_t dot = name.find('.'); dot != String::npos; dot = name.find('.', dot + 1))
-            names.insert(name.substr(0, dot));
-    }
-    return names;
+    return !alias.empty() && name.starts_with(alias) && (name.size() == alias.size() || name[alias.size()] == '.');
 }
 
 /// A subquery resolves its names against its own tables, so a name in it is never the column.
@@ -143,15 +136,17 @@ VectorWithMemoryTracking<IASTHash> getSubqueryHashes(const IAST & ast)
     return hashes;
 }
 
-/// Outside of subqueries.
-bool hasAlias(const IAST & ast, const NameSet & names)
+/// Whether the expression has an alias that the old or the new name of the column can refer to. Aliases inside subqueries
+/// are not counted.
+bool hasAliasOfRename(const IAST & ast, const RenameColumnData & data)
 {
     checkStackSize();
-    if (names.contains(ast.tryGetAlias()))
+    const auto alias = ast.tryGetAlias();
+    if (canReferToAlias(data.column_name, alias) || canReferToAlias(data.rename_to, alias))
         return true;
     if (ast.as<ASTSubquery>())
         return false;
-    return std::ranges::any_of(ast.children, [&](const auto & child) { return hasAlias(*child, names); });
+    return std::ranges::any_of(ast.children, [&](const auto & child) { return hasAliasOfRename(*child, data); });
 }
 
 [[noreturn]] void throwAliasOfRename(const RenameColumnData & data, const String & alias_in, const String & renamed, const IAST & ast)
@@ -236,13 +231,12 @@ void renameColumnInStoredExpression(ASTPtr & ast, RenameColumnData & data)
             "tables. The expression would become {}",
             backQuote(data.column_name), backQuote(data.rename_to), backQuote(data.column_name), ast->formatForErrorMessage());
 
-    if (ast->getTreeHash(/*ignore_aliases=*/ false) != hash_before && hasAlias(*ast, getAliasNamesOfRename(data)))
+    if (ast->getTreeHash(/*ignore_aliases=*/ false) != hash_before && hasAliasOfRename(*ast, data))
         throwAliasOfRename(data, "an expression of the table", "The expression", *ast);
 }
 
 void renameColumnInColumnDefaults(ColumnsDescription & columns, RenameColumnData & data, bool check)
 {
-    const auto alias_names = getAliasNamesOfRename(data);
     std::optional<String> column_with_alias;
     std::optional<String> column_with_renamed_default;
     ASTPtr renamed_default;
@@ -266,7 +260,7 @@ void renameColumnInColumnDefaults(ColumnsDescription & columns, RenameColumnData
                 renamed_default = expression;
                 column_with_renamed_default = column_to_modify.name;
             }
-            if (!column_with_alias && hasAlias(*expression, alias_names))
+            if (!column_with_alias && hasAliasOfRename(*expression, data))
                 column_with_alias = column_to_modify.name;
         });
     }

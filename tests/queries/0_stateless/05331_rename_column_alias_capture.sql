@@ -116,3 +116,12 @@ ALTER TABLE t_other_name RENAME COLUMN c1 TO z;
 INSERT INTO t_other_name (c0, z) VALUES (1, 10);
 SELECT 'other name', c2 FROM t_other_name;
 DROP TABLE t_other_name;
+
+-- No alias, and a column name that starts with a dot.
+DROP TABLE IF EXISTS t_leading_dot;
+CREATE TABLE t_leading_dot (c0 Int64, `.x` Int64, c2 Int64 DEFAULT c0 + `.x`) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_leading_dot (c0, `.x`) VALUES (1, 10);
+ALTER TABLE t_leading_dot RENAME COLUMN `.x` TO y;
+INSERT INTO t_leading_dot (c0, y) VALUES (2, 20);
+SELECT 'leading dot', c2 FROM t_leading_dot ORDER BY c0;
+DROP TABLE t_leading_dot;
