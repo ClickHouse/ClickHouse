@@ -73,7 +73,7 @@ static DataTypePtr create(const ASTPtr & arguments)
         throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE,
                         "FixedString data type family must have a number (positive integer) as its argument");
 
-    return std::make_shared<DataTypeFixedString>(argument->value.safeGet<UInt64>());
+    return make_intrusive<DataTypeFixedString>(argument->value.safeGet<UInt64>());
 }
 
 

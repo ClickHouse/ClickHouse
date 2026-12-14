@@ -114,8 +114,8 @@ private:
 
 }
 
-/// A non-numeric port arriving over the wire must NOT reach Poco's getservbyname()
-/// (which is trapped to SIGILL in debug/sanitizer builds). For a SECONDARY_QUERY (where the wire
+/// A non-numeric port arriving over the wire must NOT reach the lookup of a service by name
+/// in Poco (`SocketAddress::resolveService`). For a SECONDARY_QUERY (where the wire
 /// initial_address is consumed verbatim) it must be a catchable error instead.
 TEST(ClientInfoRead, MalformedAddressNonNumericPortThrows)
 {

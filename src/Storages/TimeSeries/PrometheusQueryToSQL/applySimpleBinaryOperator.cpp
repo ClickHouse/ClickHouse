@@ -75,6 +75,9 @@ namespace
         /// The metric name `__name__` is already dropped from `group` of the argument.
         bool metric_name_dropped_from_argument = false;
 
+        /// All series of the argument share the same metric name `__name__`.
+        bool single_metric_name_from_argument = false;
+
         /// `group` with the `on(tags)` or `ignoring(tags)` matching rules applied, the key of the JOIN at step 3.
         /// Basically it's either timeSeriesRemoveAllTagsExcept(group, <on_tags>) or timeSeriesRemoveTags(group, <ignoring_tags>).
         ASTPtr join_group;
@@ -120,6 +123,7 @@ namespace
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE});
         side.table_name = context.subqueries.back().name;
         side.metric_name_dropped_from_argument = argument.metric_name_dropped;
+        side.single_metric_name_from_argument = argument.single_metric_name;
 
         bool group_left = operator_node->group_left;
         bool group_right = operator_node->group_right;
@@ -204,8 +208,11 @@ namespace
         const String & left_table,
         bool left_table_has_original_group,
         bool metric_name_dropped_from_left_argument,
+        bool single_metric_name_from_left_argument,
         bool metric_name_dropped_from_join_group,
+        bool single_metric_name_from_join_group,
         bool & metric_name_dropped_from_result,
+        bool & single_metric_name_from_result,
         bool & check_no_duplicate_groups)
     {
         chassert(!operator_node->group_left && !operator_node->group_right);
@@ -227,12 +234,14 @@ namespace
                 make_intrusive<ASTIdentifier>(Strings{left_table, ColumnNames::OriginalGroup}),
                 drop_metric_name,
                 metric_name_dropped_from_result);
+            single_metric_name_from_result = !metric_name_dropped_from_result && single_metric_name_from_left_argument;
         }
         else
         {
             /// Usually we can use `join_group` directly as the result group.
             new_group = make_intrusive<ASTIdentifier>(ColumnNames::JoinGroup);
             metric_name_dropped_from_result = metric_name_dropped_from_join_group;
+            single_metric_name_from_result = single_metric_name_from_join_group;
         }
 
         /// If we use `join_group` in result then it's possible that it has the metric name `__name__`,
@@ -243,7 +252,9 @@ namespace
             /// - here `join_group` has the __name__ tag, but the result shouldn't have it.
             new_group = makeASTFunction("timeSeriesRemoveTag", new_group, make_intrusive<ASTLiteral>(kMetricName));
             metric_name_dropped_from_result = true;
-            check_no_duplicate_groups = true;
+            if (!single_metric_name_from_result)
+                check_no_duplicate_groups = true;
+            single_metric_name_from_result = false;
         }
 
         return new_group;
@@ -258,9 +269,12 @@ namespace
         bool drop_metric_name,
         const String & left_table,
         bool metric_name_dropped_from_left_argument,
+        bool single_metric_name_from_left_argument,
         const String & right_table,
         bool metric_name_dropped_from_right_argument,
+        bool single_metric_name_from_right_argument,
         bool & metric_name_dropped_from_result,
+        bool & single_metric_name_from_result,
         bool & check_no_duplicate_groups)
     {
         bool group_left = operator_node->group_left;
@@ -273,24 +287,42 @@ namespace
             = group_left ? metric_name_dropped_from_left_argument : metric_name_dropped_from_right_argument;
         bool metric_name_dropped_from_side_one
             = group_left ? metric_name_dropped_from_right_argument : metric_name_dropped_from_left_argument;
+        bool single_metric_name_from_side_many
+            = group_left ? single_metric_name_from_left_argument : single_metric_name_from_right_argument;
+        bool single_metric_name_from_side_one
+            = group_left ? single_metric_name_from_right_argument : single_metric_name_from_left_argument;
 
         /// Drop the metric name from the side "many".
         ASTPtr new_group = make_intrusive<ASTIdentifier>(Strings{side_many, ColumnNames::OriginalGroup});
         metric_name_dropped_from_result = metric_name_dropped_from_side_many;
+        single_metric_name_from_result = single_metric_name_from_side_many;
 
         if (drop_metric_name && !metric_name_dropped_from_result)
         {
             new_group = makeASTFunction("timeSeriesRemoveTag", new_group, make_intrusive<ASTLiteral>(kMetricName));
             metric_name_dropped_from_result = true;
-            check_no_duplicate_groups = true;
+            if (!single_metric_name_from_result)
+                check_no_duplicate_groups = true;
+            single_metric_name_from_result = false;
         }
 
         /// Add extra labels from the side "one".
         if (!operator_node->extra_labels.empty())
         {
             /// `tags_to_copy` has `__name__` only if copying the metric name is allowed.
-            if (std::binary_search(tags_to_copy.begin(), tags_to_copy.end(), kMetricName) && !metric_name_dropped_from_side_one)
-                metric_name_dropped_from_result = false;
+            if (std::binary_search(tags_to_copy.begin(), tags_to_copy.end(), kMetricName))
+            {
+                if (metric_name_dropped_from_side_one)
+                {
+                    metric_name_dropped_from_result = true;
+                    single_metric_name_from_result = false;
+                }
+                else
+                {
+                    metric_name_dropped_from_result = false;
+                    single_metric_name_from_result = single_metric_name_from_side_one;
+                }
+            }
 
             new_group = makeASTFunction(
                 "timeSeriesCopyTags",
@@ -545,6 +577,7 @@ namespace
         /// are merged step by step and an exception is thrown only if two of them have values at the same step.
         ASTPtr result_ast;
         bool metric_name_dropped_from_result = false;
+        bool single_metric_name_from_result = false;
         {
             SelectQueryBuilder builder;
 
@@ -552,6 +585,8 @@ namespace
             const String & right = sides[1].table_name;
             bool metric_name_dropped_from_join_group
                 = sides[0].metric_name_dropped_from_join_group || sides[1].metric_name_dropped_from_join_group;
+            bool single_metric_name_from_join_group = !metric_name_dropped_from_join_group
+                && (sides[0].single_metric_name_from_argument || sides[1].single_metric_name_from_argument);
 
             /// A side has several rows with the same `join_group` after steps 1-2 if `join_group` isn't unique and the rows
             /// aren't merged by it alone: either the side isn't merged, or it's merged by `join_group` and `extra_labels_group`.
@@ -575,8 +610,11 @@ namespace
                     left,
                     sides[0].use_original_group,
                     sides[0].metric_name_dropped_from_argument,
+                    sides[0].single_metric_name_from_argument,
                     metric_name_dropped_from_join_group,
+                    single_metric_name_from_join_group,
                     metric_name_dropped_from_result,
+                    single_metric_name_from_result,
                     check_no_duplicate_groups);
             }
             else
@@ -587,9 +625,12 @@ namespace
                     drop_metric_name,
                     left,
                     sides[0].metric_name_dropped_from_argument,
+                    sides[0].single_metric_name_from_argument,
                     right,
                     sides[1].metric_name_dropped_from_argument,
+                    sides[1].single_metric_name_from_argument,
                     metric_name_dropped_from_result,
+                    single_metric_name_from_result,
                     check_no_duplicate_groups);
             }
 
@@ -632,6 +673,7 @@ namespace
 
         res.select_query = std::move(result_ast);
         res.metric_name_dropped = metric_name_dropped_from_result;
+        res.single_metric_name = single_metric_name_from_result;
         return res;
     }
 }
