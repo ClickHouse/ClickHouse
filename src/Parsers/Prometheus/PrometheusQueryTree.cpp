@@ -7,12 +7,9 @@
 #include <Core/DecimalFunctions.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/Prometheus/PrometheusQueryParsingUtil.h>
-#include <base/EnumReflection.h>
-#include <base/arithmeticOverflow.h>
 #include <fmt/ranges.h>
 
 #include <cmath>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -130,7 +127,7 @@ namespace
         if (milliseconds < 0)
             str += "-";
         /// Negated as unsigned, so the most negative duration is not undefined behaviour.
-        UInt64 rest = milliseconds < 0 ? common::negateIgnoreOverflow(static_cast<UInt64>(milliseconds)) : static_cast<UInt64>(milliseconds);
+        UInt64 rest = milliseconds < 0 ? (0 - static_cast<UInt64>(milliseconds)) : static_cast<UInt64>(milliseconds);
         for (const auto & unit : units)
         {
             if (unit.exact_only && (rest % unit.length_ms))
@@ -146,7 +143,7 @@ namespace
     }
 
     template <typename NodeType>
-    NodeType * cloneNodeImpl(const NodeType * node, VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list)
+    NodeType * cloneNodeImpl(const NodeType * node, std::vector<std::unique_ptr<Node>> & node_list)
     {
         checkStackSize();
 
@@ -163,52 +160,52 @@ namespace
     }
 }
 
-Node * PrometheusQueryTree::Scalar::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Scalar::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::StringLiteral::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::StringLiteral::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::InstantSelector::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::InstantSelector::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::RangeSelector::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::RangeSelector::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::Subquery::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Subquery::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::Offset::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Offset::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::Function::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Function::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::UnaryOperator::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::UnaryOperator::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::BinaryOperator::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::BinaryOperator::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::AggregationOperator::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::AggregationOperator::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
@@ -218,7 +215,7 @@ PrometheusQueryTree & PrometheusQueryTree::operator=(const PrometheusQueryTree &
     if (this != &src)
     {
         const Node * new_root = nullptr;
-        VectorWithMemoryTracking<std::unique_ptr<Node>> new_node_list;
+        std::vector<std::unique_ptr<Node>> new_node_list;
         new_node_list.reserve(src.node_list.size());
 
         if (src.root)
@@ -229,7 +226,7 @@ PrometheusQueryTree & PrometheusQueryTree::operator=(const PrometheusQueryTree &
     return *this;
 }
 
-PrometheusQueryTree::PrometheusQueryTree(VectorWithMemoryTracking<std::unique_ptr<Node>> node_list_, const Node * root_, UInt32 time_scale_)
+PrometheusQueryTree::PrometheusQueryTree(std::vector<std::unique_ptr<Node>> node_list_, const Node * root_, UInt32 time_scale_)
     : node_list(std::move(node_list_))
     , root(root_)
     , time_scale(time_scale_)
@@ -407,32 +404,6 @@ void PrometheusQueryTree::parse(std::string_view promql_query_, UInt32 time_scal
 bool PrometheusQueryTree::tryParse(std::string_view promql_query_, UInt32 time_scale_, String * error_message_, size_t * error_pos_)
 {
     return PrometheusQueryParsingUtil::tryParseQuery(promql_query_, time_scale_, *this, error_message_, error_pos_);
-}
-
-
-String PrometheusQueryTree::Node::getTypeAndName() const
-{
-    return String{magic_enum::enum_name(node_type)};
-}
-
-String PrometheusQueryTree::Function::getTypeAndName() const
-{
-    return fmt::format("Function '{}'", function_name);
-}
-
-String PrometheusQueryTree::UnaryOperator::getTypeAndName() const
-{
-    return fmt::format("Unary operator '{}'", operator_name);
-}
-
-String PrometheusQueryTree::BinaryOperator::getTypeAndName() const
-{
-    return fmt::format("Binary operator '{}'", operator_name);
-}
-
-String PrometheusQueryTree::AggregationOperator::getTypeAndName() const
-{
-    return fmt::format("Aggregation operator '{}'", operator_name);
 }
 
 
@@ -734,7 +705,7 @@ int PrometheusQueryTree::BinaryOperator::getPrecedence() const
         return 6;
     if (operator_name == "or")
         return 7;
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{} is not implemented", getTypeAndName());
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Binary operator {} is not implemented", operator_name);
 }
 
 bool PrometheusQueryTree::BinaryOperator::isRightAssociative() const

@@ -19,9 +19,8 @@
 #define Net_HTTPCredentials_INCLUDED
 
 
-#include "Poco/Net/Net.h"
+#include "Poco/Net/HTTPDigestCredentials.h"
 
-#include <string>
 #include <string_view>
 
 
@@ -37,12 +36,43 @@ namespace Net
 
 
     class HTTPRequest;
+    class HTTPResponse;
 
 
     class Net_API HTTPCredentials
-    /// This is a utility class that holds the username and password
-    /// of HTTP authentication and inspects the authentication
-    /// headers of HTTPRequest objects.
+    /// This is a utility class for working with HTTP
+    /// authentication (Basic or Digest) in HTTPRequest objects.
+    ///
+    /// Usage is as follows:
+    /// First, create a HTTPCredentials object containing
+    /// the username and password.
+    ///     Poco::Net::HTTPCredentials creds("user", "s3cr3t");
+    ///
+    /// Second, send the HTTP request with Poco::Net::HTTPClientSession.
+    ///     Poco::Net::HTTPClientSession session("pocoproject.org");
+    ///     Poco::Net::HTTPRequest request(HTTPRequest::HTTP_GET, "/index.html", HTTPMessage::HTTP_1_1);
+    ///     session.sendRequest(request);
+    ///     Poco::Net::HTTPResponse;
+    ///     std::istream& istr = session.receiveResponse(response);
+    ///
+    /// If the server responds with a 401 status, authenticate the
+    /// request and resend it:
+    ///     if (response.getStatus() == Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED)
+    ///     {
+    ///         creds.authenticate(request, response);
+    ///         session.sendRequest(request);
+    ///         ...
+    ///     }
+    ///
+    /// To perform multiple authenticated requests, call updateAuthInfo()
+    /// instead of authenticate() on subsequent requests.
+    ///     creds.updateAuthInfo(request);
+    ///     session.sendRequest(request);
+    ///     ...
+    ///
+    /// Note: Do not forget to read the entire response stream from the 401 response
+    /// before sending the authenticated request, otherwise there may be
+    /// problems if a persistent connection is used.
     {
     public:
         HTTPCredentials();
@@ -82,6 +112,30 @@ namespace Net
         bool empty() const;
         /// Returns true if both username and password are empty, otherwise false.
 
+        void authenticate(HTTPRequest & request, const HTTPResponse & response);
+        /// Inspects WWW-Authenticate header of the response, initializes
+        /// the internal state (in case of digest authentication) and
+        /// adds required information to the given HTTPRequest.
+        ///
+        /// Does nothing if there is no WWW-Authenticate header in the
+        /// HTTPResponse.
+
+        void updateAuthInfo(HTTPRequest & request);
+        /// Updates internal state (in case of digest authentication) and
+        /// replaces authentication information in the request accordingly.
+
+        void proxyAuthenticate(HTTPRequest & request, const HTTPResponse & response);
+        /// Inspects Proxy-Authenticate header of the response, initializes
+        /// the internal state (in case of digest authentication) and
+        /// adds required information to the given HTTPRequest.
+        ///
+        /// Does nothing if there is no Proxy-Authenticate header in the
+        /// HTTPResponse.
+
+        void updateProxyAuthInfo(HTTPRequest & request);
+        /// Updates internal state (in case of digest authentication) and
+        /// replaces proxy authentication information in the request accordingly.
+
         static bool isBasicCredentials(const std::string & header);
         /// Returns true if authentication header is for Basic authentication.
 
@@ -113,8 +167,7 @@ namespace Net
         HTTPCredentials(const HTTPCredentials &);
         HTTPCredentials & operator=(const HTTPCredentials &);
 
-        std::string _username;
-        std::string _password;
+        HTTPDigestCredentials _digest;
     };
 
 
@@ -123,31 +176,31 @@ namespace Net
     //
     inline void HTTPCredentials::setUsername(const std::string & username)
     {
-        _username = username;
+        _digest.setUsername(username);
     }
 
 
     inline const std::string & HTTPCredentials::getUsername() const
     {
-        return _username;
+        return _digest.getUsername();
     }
 
 
     inline void HTTPCredentials::setPassword(const std::string & password)
     {
-        _password = password;
+        _digest.setPassword(password);
     }
 
 
     inline const std::string & HTTPCredentials::getPassword() const
     {
-        return _password;
+        return _digest.getPassword();
     }
 
 
     inline bool HTTPCredentials::empty() const
     {
-        return _username.empty() && _password.empty();
+        return _digest.empty();
     }
 
 
