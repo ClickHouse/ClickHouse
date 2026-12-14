@@ -126,7 +126,7 @@ LogColumnStatistics::LogColumnStatistics(
 
         TargetSource source{std::move(*physical_name), std::nullopt, DB::canStatisticsTrackMinMax(column->type), nested_type};
         if (const auto * date_time = typeid_cast<const DB::DataTypeDateTime64 *>(nested_type.get()))
-            source.bound_type = std::make_shared<DB::DataTypeDateTime64>(date_time->getScale(), "UTC");
+            source.bound_type = DB::make_intrusive<DB::DataTypeDateTime64>(date_time->getScale(), "UTC");
         if (const auto it = std::ranges::find(partition_columns, name); it != partition_columns.end())
             source.partition_index = it - partition_columns.begin();
 
