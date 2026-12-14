@@ -46,7 +46,19 @@ CREATE MATERIALIZED VIEW ${db}.rv_dist REFRESH EVERY 1 YEAR SETTINGS refresh_ret
 run_as_user() { ${CLICKHOUSE_CLIENT} --user "${U}" --async_insert 0 --async_insert_select_as_async_insert 0 -q "$1"; }
 refresh() { ${CLICKHOUSE_CLIENT} -q "SYSTEM REFRESH VIEW ${db}.${1:-rv}; SYSTEM WAIT VIEW ${db}.${1:-rv}"; }
 
-usage() { ${CLICKHOUSE_CLIENT} -q "SELECT ifNull(read_rows, 0), ifNull(written_rows, 0) FROM system.quotas_usage WHERE quota_name = '${Q}'"; }
+# Under parallel replicas, each replica that runs a piece of an INSERT ... SELECT charges its own reads to its quota, and the
+# initial query charges all reads again. In CI the replicas are this same server, so the reads of those pieces are subtracted.
+usage()
+{
+    ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
+    ${CLICKHOUSE_CLIENT} -q "
+        SELECT ifNull(read_rows, 0) - (
+                SELECT sum(read_rows) FROM system.query_log
+                WHERE event_date >= yesterday() AND has(databases, currentDatabase()) AND user = '${U}'
+                    AND type = 'QueryFinish' AND NOT is_initial_query AND query_kind = 'Insert'),
+            ifNull(written_rows, 0)
+        FROM system.quotas_usage WHERE quota_name = '${Q}'"
+}
 read -r prev_read prev_written <<< "$(usage)"
 
 # Prints whether the last query read all 100 rows of `src` exactly once and, if given, wrote the expected number of rows.
