@@ -85,6 +85,7 @@ SELECT count() FROM t_partitioned WHERE k IN (SELECT x FROM set_numbers)
 SETTINGS max_threads = 4, max_threads_for_indexes = 1, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 0, log_comment = '05629_one_index_thread';
 SYSTEM FLUSH LOGS query_log, query_thread_log;
 -- A row of `query_thread_log` spans one job of the pool, so the running sum over its starts and ends counts the concurrent jobs.
+-- The sum is per `query_id`: a parallel replica runs a query of its own, with its own `max_threads_for_indexes`.
 SELECT
     log_comment,
     coalesce(peak_sort_jobs, 0) > 0 AS sorted_on_pool,
@@ -95,7 +96,7 @@ LEFT JOIN
     SELECT initial_query_id, max(running) AS peak_sort_jobs
     FROM
     (
-        SELECT initial_query_id, sum(delta) OVER (PARTITION BY initial_query_id ORDER BY time, delta) AS running
+        SELECT initial_query_id, sum(delta) OVER (PARTITION BY query_id ORDER BY time, delta) AS running
         FROM system.query_thread_log
         ARRAY JOIN [query_start_time_microseconds, event_time_microseconds] AS time, [1, -1] AS delta
         WHERE event_date >= yesterday() AND thread_name = 'SortBlock'
