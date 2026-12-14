@@ -204,10 +204,19 @@ void DOMWriter::writeNodeToString(std::string& str, const Node* pNode)
 
 void DOMWriter::writeNode(const std::string& systemId, const Node* pNode)
 {
-	std::string str;
-	writeNodeToString(str, pNode);
-
+	/// The file is created before the node is written. If writing the node fails, the file keeps
+	/// what was written before the error, so the place of the error is at the end of the file.
 	FileOutput file(systemId);
+	std::string str;
+	try
+	{
+		writeNodeToString(str, pNode);
+	}
+	catch (...)
+	{
+		file.write(str);
+		throw;
+	}
 	file.write(str);
 	file.close();
 }

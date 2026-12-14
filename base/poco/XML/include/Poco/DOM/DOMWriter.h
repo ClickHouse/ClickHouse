@@ -84,8 +84,8 @@ namespace XML
 
         void writeNode(const std::string & systemId, const Node * pNode);
         /// Writes the XML for the given node to the file specified in systemId.
-        /// The file is created, or truncated if it exists, after the XML is ready,
-        /// so it is not touched if the node cannot be written.
+        /// The file is created, or truncated if it exists, before the node is written.
+        /// If the node cannot be written, the file keeps the XML up to the error.
         ///
         /// Throws the exception that corresponds to the error (FileAccessDeniedException
         /// and the like) if the file cannot be opened or written.
