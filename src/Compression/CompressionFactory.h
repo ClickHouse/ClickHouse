@@ -3,6 +3,7 @@
 #include <Columns/IColumn_fwd.h>
 #include <Core/SettingsTierType.h>
 #include <Core/Types.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/Documentation.h>
 #include <Common/IFactoryWithAliases.h>
@@ -25,7 +26,6 @@ static constexpr auto DEFAULT_CODEC_NAME = "Default";
 class ICompressionCodec;
 class IDataType;
 struct Settings;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;
 

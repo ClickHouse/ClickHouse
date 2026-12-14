@@ -104,6 +104,18 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 该限制同样约束将 `WITH` 元素 (公用表表达式和带别名的表达式) 代入查询时所生成的节点数。凡是涉及 `WITH` 元素代入的场景均适用此限制，包括 `SELECT` 查询、`CREATE VIEW` 和 `CREATE MATERIALIZED VIEW`、带完整定义的 `ATTACH`、`ALTER TABLE ... MODIFY QUERY`、`ALTER TABLE ... UPDATE/DELETE` 中的变更表达式和轻量级 `UPDATE`、分布式 `INSERT ... SELECT`，以及将 `WITH` 元素传播到 `UNION` 的各个部分。如果超出该限制，查询将失败并返回 `TOO_BIG_AST` 错误。
 
+## max_external_merge_fan_in {#max_external_merge_fan_in}
+
+<SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "64"},{"label": "新增设置，用于限制外部排序时同时合并的临时文件数量，包括 `full_sorting_merge` 连接所用的排序、外部 `DISTINCT` 以及外部 `LIMIT BY`。剩余的 in-memory 连续序列仅参与最终合并，不计入此限制。值为 `0` 时扇入数不受限制。"}]}]} />
+
+限制外部排序时同时合并的临时文件数量，包括 `full_sorting_merge` 连接所用的排序、外部 `DISTINCT` 以及外部 `LIMIT BY`。剩余的 in-memory 连续序列仅参与最终合并，不计入此限制。文件数量超出限制时，会先在磁盘上进行中间合并以减少文件数；中间合并优先合并最小的文件，以尽量减少需要重写的数据量。
+
+较小的非零值可以减少活跃读取器的数量，但可能会增加磁盘 I/O。此设置不会改变落盘阈值，也不会限制查询的总内存。
+
+可选值为 `0` (表示扇入数不受限制) 或大于等于 `2` 的整数。设置为 `0` 时，所有临时文件都直接进入最终合并，不进行中间合并。
+
 ## max_fetch_partition_retries_count {#max_fetch_partition_retries_count}
 
 <SettingsInfoBlock type="UInt64" default_value="5" />
