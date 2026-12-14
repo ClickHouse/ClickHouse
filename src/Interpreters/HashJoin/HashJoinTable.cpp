@@ -118,7 +118,8 @@ public:
             else if (column->isFixedAndContiguous() && !isColumnConst(*column))
             {
                 const size_t width = column->sizeOfValueIfFixed();
-                columns[num_columns++] = {column->getRawData().data(), width, nullptr};
+                const char * values = column->getRawData().data();
+                columns[num_columns++] = {values, width, nullptr};
                 row_bytes = std::max(row_bytes, width);
             }
         }
@@ -126,7 +127,7 @@ public:
     }
 
     /// Whether the `i`-th row of a pass starts a cache line of the widest of these columns.
-    ALWAYS_INLINE bool startsLine(size_t i) const { return (i & line_rows_mask) == 0; }
+    [[nodiscard]] ALWAYS_INLINE bool startsLine(size_t i) const { return (i & line_rows_mask) == 0; }
 
     ALWAYS_INLINE void prefetch(size_t row) const
     {
