@@ -33,6 +33,9 @@ bool ParserShowIndexesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
         if (!ParserExpressionWithOptionalAlias(false).parse(pos, query->where_expression, expected))
             return false;
 
+    if (query->where_expression)
+        query->children.push_back(query->where_expression);
+
     node = query;
 
     return true;

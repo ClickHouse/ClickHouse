@@ -3,11 +3,13 @@
 #include <Core/MySQL/PacketsConnection.h>
 #include <Interpreters/Session.h>
 
+#include <Common/OpenSSLHelpers.h>
 #include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Poco/RandomStream.h>
-#include <Poco/SHA1Engine.h>
+
+#include <openssl/sha.h>
 
 #include <base/scope_guard.h>
 #include <base/defines.h>
@@ -62,18 +64,13 @@ Native41::Native41(const String & password_, const String & scramble_)
 {
     /// https://dev.mysql.com/doc/internals/en/secure-password-authentication.html
     /// SHA1( password ) XOR SHA1( "20-bytes random data from server" <concat> SHA1( SHA1( password ) ) )
-    Poco::SHA1Engine engine1;
-    engine1.update(password_);
-    const Poco::SHA1Engine::Digest & password_sha1 = engine1.digest();
+    const std::string password_sha1 = encodeSHA1(password_);
+    const std::string password_double_sha1 = encodeSHA1(password_sha1);
 
-    Poco::SHA1Engine engine2;
-    engine2.update(password_sha1.data(), password_sha1.size());
-    const Poco::SHA1Engine::Digest & password_double_sha1 = engine2.digest();
-
-    Poco::SHA1Engine engine3;
-    engine3.update(scramble_.data(), scramble_.size());
-    engine3.update(password_double_sha1.data(), password_double_sha1.size());
-    const Poco::SHA1Engine::Digest & digest = engine3.digest();
+    MessageDigest engine(EVP_sha1());
+    engine.update(scramble_);
+    engine.update(password_double_sha1);
+    const std::string digest = engine.finalize();
 
     scramble.resize(SCRAMBLE_LENGTH);
     for (size_t i = 0; i < SCRAMBLE_LENGTH; ++i)
@@ -98,9 +95,9 @@ void Native41::authenticate(
         return;
     }
 
-    if (auth_response->size() != Poco::SHA1Engine::DIGEST_SIZE)
+    if (auth_response->size() != SHA_DIGEST_LENGTH)
         throw Exception(ErrorCodes::UNKNOWN_EXCEPTION, "Wrong size of auth response. Expected: {} bytes, received: {} bytes.",
-            std::to_string(Poco::SHA1Engine::DIGEST_SIZE), std::to_string(auth_response->size()));
+            std::to_string(SHA_DIGEST_LENGTH), std::to_string(auth_response->size()));
 
     session.authenticate(MySQLNative41Credentials{user_name, scramble, *auth_response}, address);
 }
