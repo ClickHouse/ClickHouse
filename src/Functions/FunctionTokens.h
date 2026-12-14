@@ -75,36 +75,24 @@ public:
             regexp_jit_min_count = settings[Setting::min_count_to_compile_regular_expression];
     }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] bool isVariadic() const override { return Generator::isVariadic(); }
+    bool isVariadic() const override { return Generator::isVariadic(); }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return Generator::getNumberOfArguments(); }
+    size_t getNumberOfArguments() const override { return Generator::getNumberOfArguments(); }
 
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return Generator::getArgumentsThatAreAlwaysConstant(); }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return Generator::getArgumentsThatAreAlwaysConstant(); }
 
-    /// Per-Generator opt-in to declarative signatures: when the Generator defines a
-    /// `signature` static member the framework uses it for type checking and return-type
-    /// resolution; otherwise we fall back to the legacy `Generator::checkArguments` path
-    /// which always returns `Array(String)`.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        if constexpr (requires { Generator::signature; })
-            return Generator::signature;
-        else
-            return {};
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         Generator::checkArguments(*this, arguments);
 
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         Generator generator{};
         /// Only generators that opt in (currently `ExtractAllImpl`) take the JIT compile-count threshold.
@@ -129,8 +117,8 @@ public:
 
         if (col_str)
         {
-            ColumnString::CharsView src_chars = col_str->getChars();
-            ColumnString::OffsetsView src_offsets = col_str->getOffsets();
+            const ColumnString::Chars & src_chars = col_str->getChars();
+            const ColumnString::Offsets & src_offsets = col_str->getOffsets();
 
             res_offsets.reserve(input_rows_count);
             res_strings_offsets.reserve(input_rows_count * 5);    /// Constant 5 - at random.
@@ -215,12 +203,12 @@ static inline void checkArgumentsWithSeparatorAndOptionalMaxSubstrings(
     const IFunction & func, const ColumnsWithTypeAndName & arguments)
 {
     FunctionArgumentDescriptors mandatory_args{
-        {"separator", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
+        {"separator", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"},
         {"s", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}
     };
 
     FunctionArgumentDescriptors optional_args{
-        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
+        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
     };
 
     validateFunctionArguments(func, arguments, mandatory_args, optional_args);
@@ -233,7 +221,7 @@ static inline void checkArgumentsWithOptionalMaxSubstrings(const IFunction & fun
     };
 
     FunctionArgumentDescriptors optional_args{
-        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
+        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
     };
 
     validateFunctionArguments(func, arguments, mandatory_args, optional_args);
