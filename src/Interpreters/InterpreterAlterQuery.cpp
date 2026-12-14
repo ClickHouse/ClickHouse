@@ -732,21 +732,21 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
             /// An explicit `COLUMN_UUID` while the feature is off is a user mistake, but the internal form of
             /// the query (a DDL replay from a host where the feature is on) is accepted and applied as is.
-            if (col_decl.uuid != UUIDHelpers::Nil && !enable_column_uuids && !getContext()->isDDLOrOnClusterInternal())
+            if (col_decl.getUUID() != UUIDHelpers::Nil && !enable_column_uuids && !getContext()->isDDLOrOnClusterInternal())
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting");
 
-            if (col_decl.uuid == UUIDHelpers::Nil
+            if (col_decl.getUUID() == UUIDHelpers::Nil
                 && enable_column_uuids
                 && (is_initiator || database_supports_uuids))
-                col_decl.uuid = UUIDHelpers::generateV4();
+                col_decl.setUUID(UUIDHelpers::generateV4());
 
             /// Only a database this host owns the table in can drop the identity: an `ON CLUSTER` initiator
             /// merely dispatches the statement, and its own database engine need not match the engines of
             /// the hosts that actually own the table.
             if (!is_initiator && database_is_known && !database_supports_uuids)
-                col_decl.uuid = UUIDHelpers::Nil;
+                col_decl.resetUUID();
         }
     }
 

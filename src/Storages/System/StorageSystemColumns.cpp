@@ -404,7 +404,7 @@ protected:
                 if (src_index < columns_mask.size())
                 {
                     if (columns_mask[src_index])
-                        res_columns[res_index++]->insert(column.uuid);
+                        res_columns[res_index++]->insert(columns.getUUID(column.name));
                     ++src_index;
                 }
 

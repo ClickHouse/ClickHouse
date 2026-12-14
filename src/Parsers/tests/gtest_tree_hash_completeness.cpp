@@ -86,7 +86,7 @@ TEST(TreeHashCompleteness, ColumnDeclarationCloneAndJSONRoundTripHashEqual)
 
 TEST(TreeHashCompleteness, ColumnUUIDIsSignificant)
 {
-    /// `uuid` also lives outside `children`: it must be hashed, and it must survive a JSON round trip.
+    /// The identity must be significant for the tree hash and survive a JSON round trip.
     const std::string first = "CREATE TABLE t (x UInt8 COLUMN_UUID '11111111-1111-1111-1111-111111111111') ENGINE = Memory";
     const std::string second = "CREATE TABLE t (x UInt8 COLUMN_UUID '22222222-2222-2222-2222-222222222222') ENGINE = Memory";
     const std::string without = "CREATE TABLE t (x UInt8) ENGINE = Memory";

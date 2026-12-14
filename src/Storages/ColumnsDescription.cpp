@@ -105,7 +105,6 @@ ColumnDescription & ColumnDescription::operator=(const ColumnDescription & other
 
     name = other.name;
     type = other.type;
-    uuid = other.uuid;
     default_desc = other.default_desc;
     comment = other.comment;
     codec = other.codec ? other.codec->clone() : nullptr;
@@ -124,7 +123,6 @@ ColumnDescription & ColumnDescription::operator=(ColumnDescription && other) ///
 
     name = std::move(other.name);
     type = std::move(other.type);
-    uuid = std::move(other.uuid);
     default_desc = std::move(other.default_desc);
     comment = std::move(other.comment);
 
@@ -149,7 +147,6 @@ bool ColumnDescription::operator==(const ColumnDescription & other) const
 
     return name == other.name
         && type->equals(*other.type)
-        && uuid == other.uuid
         && default_desc == other.default_desc
         && statistics == other.statistics
         && ast_to_str(codec) == ast_to_str(other.codec)
@@ -170,7 +167,7 @@ static String formatASTStateAware(IAST & ast, IAST::FormatState & state)
     return buf.str();
 }
 
-void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec, bool include_column_uuid) const
+void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec, bool include_column_uuid, UUID column_uuid) const
 {
     /// NOTE: Serialization format is insane.
 
@@ -229,21 +226,22 @@ void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, 
     /// entry. The generic text forms (ZooKeeper `/columns` nodes created by `CREATE`, `KeeperMap` and
     /// `S3Queue` metadata) deliberately stay UUID-free, so that replicas created by separate queries -
     /// and therefore with their own UUIDs - remain compatible with each other.
-    if (include_column_uuid && uuid != UUIDHelpers::Nil)
+    if (include_column_uuid && column_uuid != UUIDHelpers::Nil)
     {
         writeChar('\t', buf);
         DB::writeText("COLUMN_UUID ", buf);
-        writeEscapedString(quoteString(toString(uuid)), buf);
+        writeEscapedString(quoteString(toString(column_uuid)), buf);
     }
 
     writeChar('\n', buf);
 }
 
-void ColumnDescription::readText(ReadBuffer & buf)
+UUID ColumnDescription::readText(ReadBuffer & buf)
 {
     readBackQuotedString(name, buf);
     assertChar(' ', buf);
 
+    UUID column_uuid = UUIDHelpers::Nil;
     String type_string;
     readEscapedString(type_string, buf);
     type = DataTypeFactory::instance().get(type_string);
@@ -280,11 +278,42 @@ void ColumnDescription::readText(ReadBuffer & buf)
             if (auto col_statistics_desc = col_ast->getStatisticsDesc())
                 statistics = ColumnStatisticsDescription::fromStatisticsDescriptionAST(col_statistics_desc, name, type);
 
-            uuid = col_ast->uuid;
+            column_uuid = col_ast->getUUID();
         }
         else
             throw Exception(ErrorCodes::CANNOT_PARSE_TEXT, "Cannot parse column description");
     }
+
+    return column_uuid;
+}
+
+UUID ColumnsDescription::getUUID(const String & column_name) const
+{
+    if (!column_uuids)
+        return UUIDHelpers::Nil;
+
+    if (auto it = column_uuids->find(column_name); it != column_uuids->end())
+        return it->second;
+    return UUIDHelpers::Nil;
+}
+
+void ColumnsDescription::setUUID(const String & column_name, UUID uuid)
+{
+    if (uuid == UUIDHelpers::Nil)
+    {
+        if (column_uuids)
+            column_uuids->erase(column_name);
+        return;
+    }
+
+    if (!column_uuids)
+        column_uuids = std::make_unique<ColumnUUIDs>();
+    (*column_uuids)[column_name] = uuid;
+}
+
+void ColumnsDescription::resetColumnUUIDs()
+{
+    column_uuids.reset();
 }
 
 ColumnsDescription & ColumnsDescription::operator=(const ColumnsDescription & other)
@@ -293,6 +322,7 @@ ColumnsDescription & ColumnsDescription::operator=(const ColumnsDescription & ot
     {
         columns = other.columns;
         subcolumns = other.subcolumns;
+        column_uuids = other.column_uuids ? std::make_unique<ColumnUUIDs>(*other.column_uuids) : nullptr;
         invalidateGetCache();
     }
     return *this;
@@ -304,6 +334,7 @@ ColumnsDescription & ColumnsDescription::operator=(ColumnsDescription && other) 
     {
         columns = std::move(other.columns);
         subcolumns = std::move(other.subcolumns);
+        column_uuids = std::move(other.column_uuids);
         /// Steal the cache from `other`: it is consistent with the columns we just moved.
         /// Lock `*this` only; `other` is moved-from and has no concurrent users by contract.
         std::lock_guard lock(get_cache_mutex);
@@ -505,6 +536,8 @@ void ColumnsDescription::remove(const String & column_name)
     for (auto list_it = range.first; list_it != range.second;)
     {
         removeSubcolumns(list_it->name);
+        if (column_uuids)
+            column_uuids->erase(list_it->name);
         list_it = columns.get<0>().erase(list_it);
     }
     invalidateGetCache();
@@ -527,6 +560,15 @@ void ColumnsDescription::rename(const String & column_from, const String & colum
     {
         old_name = column_to;
     });
+
+    if (renamed && column_uuids)
+    {
+        if (auto uuid_it = column_uuids->find(column_from); uuid_it != column_uuids->end())
+        {
+            (*column_uuids)[column_to] = uuid_it->second;
+            column_uuids->erase(uuid_it);
+        }
+    }
 
     if (renamed && has_subcolumns)
         addSubcolumns(column_to, it->type);
@@ -601,6 +643,8 @@ void ColumnsDescription::flattenNested()
 
         ColumnDescription column = *it;
         removeSubcolumns(column.name);
+        if (column_uuids)
+            column_uuids->erase(column.name);
         it = columns.get<0>().erase(it);
 
         const DataTypes & elements = type_tuple->getElements();
@@ -613,10 +657,6 @@ void ColumnsDescription::flattenNested()
             /// TODO: what to do with default expressions?
             nested_column.name = Nested::concatenateName(column.name, names[i]);
             nested_column.type = make_intrusive<DataTypeArray>(elements[i]);
-            /// The elements are distinct physical columns, so they must not share the UUID of the
-            /// `Nested` declaration (an identity has to be unique inside a table). A fresh `CREATE`
-            /// mints one for each of them later, in `InterpreterCreateQuery`.
-            nested_column.uuid = UUIDHelpers::Nil;
             /// The declared statistics were built from the unflattened `Nested(...)` type, while the
             /// physical subcolumn is an `Array(...)` of one element. Retarget them at the type they
             /// will actually be built for, otherwise `checkColumnTypeMatchesStatistics` reports a
@@ -1201,12 +1241,16 @@ void ColumnsDescription::resetColumnTTLs()
         old_columns.emplace_back(col);
 
     columns.clear();
+    /// The columns themselves stay, only their TTLs are dropped, so their identities stay too.
+    auto saved_uuids = std::move(column_uuids);
 
     for (auto & col : old_columns)
     {
         col.ttl.reset();
         add(col);
     }
+
+    column_uuids = std::move(saved_uuids);
 }
 
 
@@ -1220,7 +1264,8 @@ String ColumnsDescription::toString(bool include_comments, bool include_codecs, 
     writeCString(" columns:\n", buf);
 
     for (const ColumnDescription & column : columns)
-        column.writeText(buf, ast_format_state, include_comments, include_codecs, include_column_uuids);
+        column.writeText(buf, ast_format_state, include_comments, include_codecs, include_column_uuids,
+                         include_column_uuids ? getUUID(column.name) : UUIDHelpers::Nil);
 
     if (!include_codecs)
         return buf.str();
@@ -1253,9 +1298,10 @@ ColumnsDescription ColumnsDescription::parse(const String & str)
     for (size_t i = 0; i < count; ++i)
     {
         ColumnDescription column;
-        column.readText(buf);
+        UUID column_uuid = column.readText(buf);
         buf.ignore(1); /// ignore new line
         result.add(column);
+        result.setUUID(column.name, column_uuid);
     }
 
     while (!buf.eof())

@@ -289,8 +289,8 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             command.comment = ast_comment.value.safeGet<String>();
         }
 
-        if (ast_col_decl.uuid != UUIDHelpers::Nil)
-            command.uuid = ast_col_decl.uuid;
+        if (UUID column_uuid = ast_col_decl.getUUID(); column_uuid != UUIDHelpers::Nil)
+            command.uuid = column_uuid;
 
         if (ast_col_decl.getCodec())
         {
@@ -338,7 +338,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         const auto & ast_col_decl = command_ast->col_decl->as<ASTColumnDeclaration &>();
         checkColumnDeclarationIsSupportedByAlter(ast_col_decl, "MODIFY COLUMN");
 
-        if (ast_col_decl.uuid != UUIDHelpers::Nil)
+        if (ast_col_decl.getUUID() != UUIDHelpers::Nil)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Cannot change the UUID of a column: `COLUMN_UUID` is only accepted in `ALTER TABLE ... ADD COLUMN`, "
@@ -773,16 +773,7 @@ static std::vector<ColumnDescription> columnsAddedByAlter(
         temporary_metadata.columns.flattenNested();
 
         for (const auto & element : temporary_metadata.columns)
-        {
-            ColumnDescription added_column = element;
-            /// `flattenNested` drops the identity of the `Nested` declaration, because its elements are
-            /// distinct physical columns. Give each of them an identity of its own, derived from the parent
-            /// so that every host applying the same `ON CLUSTER`/replicated ALTER computes the same one.
-            if (added_column.uuid == UUIDHelpers::Nil && column.uuid != UUIDHelpers::Nil)
-                added_column.uuid = UUIDHelpers::makeUUIDv4FromHash(toString(column.uuid) + "." + added_column.name);
-
-            columns_to_add.push_back(std::move(added_column));
-        }
+            columns_to_add.push_back(element);
     }
     else
     {
@@ -861,8 +852,6 @@ void AlterCommand::apply(
 
         column.ttl = ttl;
 
-        column.uuid = uuid;
-
         if (!settings_changes.empty())
         {
             MergeTreeColumnSettings::validate(settings_changes);
@@ -890,6 +879,17 @@ void AlterCommand::apply(
         {
             for (const auto & col : columns_to_add)
                 metadata.columns.add(col, after_column, first);
+        }
+
+        /// `flattenNested` turns one `Nested` declaration into several physical columns; each of them gets
+        /// an identity of its own, derived from the parent, so that every host applying the same
+        /// `ON CLUSTER`/replicated ALTER computes the same one.
+        if (uuid != UUIDHelpers::Nil)
+        {
+            for (const auto & col : columns_to_add)
+                metadata.columns.setUUID(
+                    col.name,
+                    col.name == column_name ? uuid : UUIDHelpers::makeUUIDv4FromHash(toString(uuid) + "." + col.name));
         }
 
         metadata.addImplicitIndicesForColumn(column, context);
@@ -1347,18 +1347,18 @@ void AlterCommand::apply(
         /// derivation is skipped while the view has no identities at all (the feature is disabled, or the
         /// database cannot keep them).
         const bool identities_are_used = std::any_of(metadata.columns.begin(), metadata.columns.end(),
-            [](const ColumnDescription & column) { return column.uuid != UUIDHelpers::Nil; });
+            [&](const ColumnDescription & column) { return metadata.columns.getUUID(column.name) != UUIDHelpers::Nil; });
 
         ColumnsDescription new_columns;
         for (const auto & column : as_select_sample->getNamesAndTypesList())
         {
             const auto * previous_column = metadata.columns.tryGet(column.name);
-            ColumnDescription description(column.name, column.type, previous_column ? previous_column->comment : String{});
-            if (previous_column)
-                description.uuid = previous_column->uuid;
-            else if (identities_are_used)
-                description.uuid = UUIDHelpers::makeUUIDv4FromHash(select->formatForLogging() + "." + column.name);
-            new_columns.add(std::move(description));
+            new_columns.add(ColumnDescription(column.name, column.type, previous_column ? previous_column->comment : String{}));
+
+            UUID column_uuid = previous_column ? metadata.columns.getUUID(column.name) : UUIDHelpers::Nil;
+            if (previous_column == nullptr && identities_are_used)
+                column_uuid = UUIDHelpers::makeUUIDv4FromHash(select->formatForLogging() + "." + column.name);
+            new_columns.setUUID(column.name, column_uuid);
         }
         metadata.columns = std::move(new_columns);
     }

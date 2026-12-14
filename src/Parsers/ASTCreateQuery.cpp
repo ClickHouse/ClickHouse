@@ -1318,7 +1318,7 @@ void ASTCreateQuery::resetColumnUUIDs() const
         for (auto & ast : columns_list->columns->children)
         {
             auto & col_decl = ast->as<ASTColumnDeclaration &>();
-            col_decl.uuid = UUIDHelpers::Nil;
+            col_decl.resetUUID();
         }
     }
 }
@@ -1330,8 +1330,8 @@ void ASTCreateQuery::generateColumnRandomUUIDs() const
         for (auto & ast : columns_list->columns->children)
         {
             auto & col_decl = ast->as<ASTColumnDeclaration &>();
-            if (col_decl.uuid == UUIDHelpers::Nil)
-                col_decl.uuid = UUIDHelpers::generateV4();
+            if (col_decl.getUUID() == UUIDHelpers::Nil)
+                col_decl.setUUID(UUIDHelpers::generateV4());
         }
     }
 }

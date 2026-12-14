@@ -4,6 +4,7 @@
 #include <Parsers/ASTCollation.h>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <IO/Operators.h>
@@ -87,6 +88,61 @@ void ASTColumnDeclaration::resetChild(IndexSlot slot)
     }
 }
 
+namespace
+{
+/// The `COLUMN_UUID` literal of a column declaration, if any. The UUID is a distinct `Field` type that no
+/// other child of a column declaration can produce, so the child does not need an index slot.
+std::optional<size_t> findUUIDLiteralIndex(const ASTs & children)
+{
+    for (size_t i = 0; i < children.size(); ++i)
+        if (const auto * literal = children[i]->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::UUID)
+            return i;
+    return std::nullopt;
+}
+}
+
+UUID ASTColumnDeclaration::getUUID() const
+{
+    if (auto index = findUUIDLiteralIndex(children))
+        return children[*index]->as<ASTLiteral &>().value.safeGet<UUID>();
+    return UUIDHelpers::Nil;
+}
+
+void ASTColumnDeclaration::setUUID(UUID uuid)
+{
+    if (uuid == UUIDHelpers::Nil)
+    {
+        resetUUID();
+        return;
+    }
+
+    if (auto index = findUUIDLiteralIndex(children))
+    {
+        children[*index]->as<ASTLiteral &>().value = Field(uuid);
+        return;
+    }
+
+    /// Appended last, which is also where `formatImpl` prints it, so equivalent ASTs have the same child
+    /// order and therefore the same tree hash.
+    children.push_back(make_intrusive<ASTLiteral>(Field(uuid)));
+}
+
+void ASTColumnDeclaration::resetUUID()
+{
+    const auto index = findUUIDLiteralIndex(children);
+    if (!index)
+        return;
+
+    children.erase(children.begin() + static_cast<ptrdiff_t>(*index));
+    /// Erasing a child shifts the indices of all slots after it.
+    for (IndexSlot slot : magic_enum::enum_values<IndexSlot>())
+    {
+        UInt8 slot_index = getIndex(slot);
+        if (slot_index != kNotSet && slot_index > *index)
+            setIndex(slot, slot_index - 1);
+    }
+}
+
 ASTPtr ASTColumnDeclaration::clone() const
 {
     const auto res = make_intrusive<ASTColumnDeclaration>(*this);
@@ -112,6 +168,8 @@ ASTPtr ASTColumnDeclaration::clone() const
         res->setTTL(node->clone());
     if (auto node = getCollation())
         res->setCollation(node->clone());
+    if (UUID column_uuid = getUUID(); column_uuid != UUIDHelpers::Nil)
+        res->setUUID(column_uuid);
 
     return res;
 }
@@ -122,14 +180,13 @@ void ASTColumnDeclaration::updateTreeHashImpl(SipHash & hash_state, bool ignore_
     /// non-child members carry meaning and must be hashed here: `x UInt8 DEFAULT 1` and
     /// `x UInt8 MATERIALIZED 1` differ only in `default_specifier`.
     /// The expected size is for 64-bit targets; the layout differs on 32-bit ones (the wasm parser build).
-    static_assert(sizeof(void *) != 8 || sizeof(*this) == 88, "If members were added to ASTColumnDeclaration, hash them here unless they are purely cosmetic.");
+    static_assert(sizeof(void *) != 8 || sizeof(*this) == 64, "If members were added to ASTColumnDeclaration, hash them here unless they are purely cosmetic.");
     hash_state.update(default_specifier);
     hash_state.update(null_modifier.has_value());
     if (null_modifier.has_value())
         hash_state.update(*null_modifier);
     hash_state.update(static_cast<UInt8>(ephemeral_default));
     hash_state.update(static_cast<UInt8>(primary_key_specifier));
-    hash_state.update(uuid);
     /// The role each child plays (the type, the default expression, the comment, ...) is recorded
     /// only in `packed_indices`. Without it, `x UInt8 COMMENT 'a'` and `x UInt8 TTL 'a'` would
     /// hash equally: both have the same literal as the only child besides the type.
@@ -219,9 +276,9 @@ void ASTColumnDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings &
         ostr << ')';
     }
 
-    if (uuid != UUIDHelpers::Nil)
+    if (UUID column_uuid = getUUID(); column_uuid != UUIDHelpers::Nil)
     {
-        ostr << ' '  << "COLUMN_UUID"  << ' ' << quoteString(toString(uuid));
+        ostr << ' '  << "COLUMN_UUID"  << ' ' << quoteString(toString(column_uuid));
     }
 }
 
@@ -239,8 +296,8 @@ void ASTColumnDeclaration::writeJSON(WriteBuffer & out) const
     w.writeBool("ephemeral_default", ephemeral_default);
     w.writeBool("primary_key_specifier", primary_key_specifier);
 
-    if (uuid != UUIDHelpers::Nil)
-        w.writeString("uuid", toString(uuid));
+    if (UUID column_uuid = getUUID(); column_uuid != UUIDHelpers::Nil)
+        w.writeString("uuid", toString(column_uuid));
 
     w.writeChild("data_type", getType());
     w.writeChild("default_expression", getDefaultExpression());
@@ -266,9 +323,6 @@ void ASTColumnDeclaration::readJSON(const Poco::JSON::Object & json)
 
     ephemeral_default = r.getBool("ephemeral_default");
     primary_key_specifier = r.getBool("primary_key_specifier");
-
-    if (r.has("uuid"))
-        uuid = parseFromString<UUID>(r.getString("uuid"));
 
     /// `ParserColumnDeclaration` produces this slot only through `ParserDataType`, whose top-level node
     /// is always a data type (`ASTDataType`/`ASTEnumDataType`/`ASTTupleDataType`), and downstream code
@@ -323,6 +377,9 @@ void ASTColumnDeclaration::readJSON(const Poco::JSON::Object & json)
     setStatisticsDesc(r.readSpecialFunctionChild("statistics_desc", "STATISTICS"));
     setTTL(r.readExpressionChild("ttl"));
     setCollation(r.readChildOfType<ASTCollation>("collation"));
+
+    if (r.has("uuid"))
+        setUUID(parseFromString<UUID>(r.getString("uuid")));
 }
 
 void ASTColumnDeclaration::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
@@ -341,5 +398,7 @@ void ASTColumnDeclaration::forEachPointerToChild(std::function<void(IAST **, boo
     callIfSet(TTL);
     callIfSet(COLLATION);
     callIfSet(SETTINGS);
+    if (auto index = findUUIDLiteralIndex(children))
+        f(nullptr, &children[*index]);
 }
 }

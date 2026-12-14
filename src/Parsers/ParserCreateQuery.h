@@ -473,9 +473,6 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
     if (comment_expression)
         column_declaration->setComment(std::move(comment_expression));
 
-    if (column_uuid)
-        column_declaration->uuid = *column_uuid;
-
     if (codec_expression)
         column_declaration->setCodec(std::move(codec_expression));
 
@@ -492,6 +489,10 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
         column_declaration->setCollation(std::move(collation_expression));
 
     column_declaration->primary_key_specifier = primary_key_specifier;
+
+    /// Set last: the identity is a child, and appending it last keeps the canonical child order.
+    if (column_uuid)
+        column_declaration->setUUID(*column_uuid);
 
     return true;
 }

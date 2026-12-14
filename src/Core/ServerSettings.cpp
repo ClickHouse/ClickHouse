@@ -1793,6 +1793,8 @@ If `enable_uuids_for_columns` is `true` then the `uuid` column is visible in `sy
 
 For ON CLUSTER queries like CREATE TABLE ON CLUSTER and ALTER TABLE ON CLUSTER ADD COLUMN the same UUID is created for each column on each host of the cluster.
 
+Columns inferred by a table engine while it is created (`ENGINE = File`, `URL`, `Distributed`) get UUIDs on the server that runs the CREATE. A definition replayed by another host (`ON CLUSTER`, a `Replicated` database) keeps the UUIDs it carries and never mints new ones, so such an inferred table has no UUIDs unless the initiator knew its columns.
+
 If `enable_uuids_for_columns` is `false` then the `uuid` column is not visible in `system.columns`, and an explicit `COLUMN_UUID` in a query is rejected. Tables created with the setting enabled keep their column UUIDs in the metadata and get them back when the setting is enabled again.
 )", 0) \
     DECLARE(UInt64, distributed_cache_stuck_request_no_progress_timeout_ms, 10000, R"(Distributed cache server closes a connection whose request exchanged no data for this many milliseconds, not counting time spent waiting for the client. The value 0 disables this limit; the stuck-request scan stops only when `distributed_cache_max_request_processing_time_ms` is 0 as well.)", 0) \

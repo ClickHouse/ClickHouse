@@ -34,10 +34,6 @@ public:
     String name;
     ColumnDefaultSpecifier default_specifier = ColumnDefaultSpecifier::Empty;
 
-    /// Identity of the column, preserved across `RENAME COLUMN`. `Nil` when the column has no UUID
-    /// (the feature is disabled, the database engine does not support UUIDs, or the metadata predates it).
-    UUID uuid = UUIDHelpers::Nil;
-
     std::optional<bool> null_modifier;
     bool ephemeral_default : 1 = false;
     bool primary_key_specifier : 1 = false;
@@ -109,6 +105,13 @@ public:
     void setTTL(ASTPtr && node) { setChild(TTL, std::move(node)); }
     void setCollation(ASTPtr && node) { setChild(COLLATION, std::move(node)); }
     void setSettings(ASTPtr && node) { setChild(SETTINGS, std::move(node)); }
+
+    /// The identity of the column, preserved across `RENAME COLUMN`. It is kept out of the fixed members as
+    /// a `COLUMN_UUID` literal child, so a declaration without an identity keeps the size - and the parser
+    /// memory footprint - of the versions that predate the feature. `getUUID` returns `Nil` when absent.
+    UUID getUUID() const;
+    void setUUID(UUID uuid);
+    void resetUUID();
 
     String getID(char delim) const override { return "ColumnDeclaration" + (delim + name); }
 

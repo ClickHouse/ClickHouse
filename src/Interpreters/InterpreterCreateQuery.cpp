@@ -598,8 +598,8 @@ ASTPtr InterpreterCreateQuery::formatColumns(const ColumnsDescription & columns)
             column_declaration->setSettings(std::move(settings));
         }
 
-        if (column.uuid != UUIDHelpers::Nil)
-            column_declaration->uuid = column.uuid;
+        if (UUID column_uuid = columns.getUUID(column.name); column_uuid != UUIDHelpers::Nil)
+            column_declaration->setUUID(column_uuid);
 
         columns_list->children.push_back(column_declaration_ptr);
     }
@@ -936,10 +936,10 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
             MergeTreeColumnSettings::validate(column.settings);
         }
 
-        if (col_decl.uuid != UUIDHelpers::Nil)
-            column.uuid = col_decl.uuid;
-
+        const String column_name = column.name;
+        const UUID column_uuid = col_decl.getUUID();
         res.add(std::move(column));
+        res.setUUID(column_name, column_uuid);
     }
 
     if (mode == LoadingStrictnessLevel::CREATE && !already_normalized_on_initiator
@@ -1305,7 +1305,7 @@ void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & cre
 }
 
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
-    ASTCreateQuery & create, LoadingStrictnessLevel mode, bool generate_column_uuids)
+    ASTCreateQuery & create, LoadingStrictnessLevel mode, bool generate_column_uuids, bool reset_column_uuids)
 {
     /// CLONE AS only makes sense with a source table: the partition-attach step performed after table
     /// creation needs real partitions to copy. Reject CLONE AS SELECT / CLONE AS table_function for a
@@ -1454,18 +1454,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         /// The copy is a new table. When column UUIDs are not being assigned (the feature is disabled, or the
         /// database cannot keep them), the copy must not inherit identities that it could not expose either.
         if (!generate_column_uuids)
-        {
-            Names columns_with_uuid;
-            for (const auto & column : properties.columns)
-                if (column.uuid != UUIDHelpers::Nil)
-                    columns_with_uuid.push_back(column.name);
-
-            for (const auto & name : columns_with_uuid)
-                properties.columns.modify(name, [](ColumnDescription & column)
-                {
-                    column.uuid = UUIDHelpers::Nil;
-                });
-        }
+            properties.columns.resetColumnUUIDs();
 
         /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs the access `setEngine` needs.
         auto check_access_to_copied_definition = [&](const IAST & definition)
@@ -1824,15 +1813,16 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     {
         Names columns_without_uuid;
         for (const auto & column : properties.columns)
-            if (column.uuid == UUIDHelpers::Nil)
+            if (properties.columns.getUUID(column.name) == UUIDHelpers::Nil)
                 columns_without_uuid.push_back(column.name);
 
         for (const auto & name : columns_without_uuid)
-            properties.columns.modify(name, [](ColumnDescription & column)
-            {
-                column.uuid = UUIDHelpers::generateV4();
-            });
+            properties.columns.setUUID(name, UUIDHelpers::generateV4());
     }
+
+    /// A database that cannot keep identities must not store the ones a table function copied from its source.
+    if (reset_column_uuids)
+        properties.columns.resetColumnUUIDs();
 
     ASTPtr new_columns = formatColumns(properties.columns);
     ASTPtr new_codec_declarations = formatCodecDeclarations(properties.columns);
@@ -2961,7 +2951,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         for (const auto & child : create.columns_list->columns->children)
         {
             const auto & column = child->as<const ASTColumnDeclaration &>();
-            if (column.uuid != UUIDHelpers::Nil)
+            if (column.getUUID() != UUIDHelpers::Nil)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting, "
@@ -2987,7 +2977,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         = !create.isTemporary() && is_fresh_create && enable_column_uuids && database_supports_uuids;
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
-    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode, generate_column_uuids);
+    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode, generate_column_uuids, reset_column_uuids);
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.
@@ -3401,17 +3391,15 @@ void InterpreterCreateQuery::publishColumnUUIDs(IStorage & storage, const Column
     auto columns = metadata->getColumns();
     Names columns_to_update;
     for (const auto & column : definition)
-        if (column.uuid != UUIDHelpers::Nil && columns.has(column.name) && columns.get(column.name).uuid == UUIDHelpers::Nil)
+        if (UUID column_uuid = definition.getUUID(column.name); column_uuid != UUIDHelpers::Nil
+            && columns.has(column.name) && columns.getUUID(column.name) == UUIDHelpers::Nil)
             columns_to_update.push_back(column.name);
 
     if (columns_to_update.empty())
         return;
 
     for (const auto & name : columns_to_update)
-        columns.modify(name, [&](ColumnDescription & column)
-        {
-            column.uuid = definition.get(name).uuid;
-        });
+        columns.setUUID(name, definition.getUUID(name));
 
     StorageInMemoryMetadata updated_metadata = *metadata;
     updated_metadata.setColumns(std::move(columns));
@@ -3430,9 +3418,9 @@ void InterpreterCreateQuery::applyColumnUUIDPolicyToInferredColumns(
     Names columns_to_update;
     for (const auto & column : columns)
     {
-        if (generate_column_uuids && column.uuid == UUIDHelpers::Nil)
+        if (generate_column_uuids && columns.getUUID(column.name) == UUIDHelpers::Nil)
             columns_to_update.push_back(column.name);
-        else if (reset_column_uuids && column.uuid != UUIDHelpers::Nil)
+        else if (reset_column_uuids && columns.getUUID(column.name) != UUIDHelpers::Nil)
             columns_to_update.push_back(column.name);
     }
 
@@ -3440,10 +3428,7 @@ void InterpreterCreateQuery::applyColumnUUIDPolicyToInferredColumns(
         return;
 
     for (const auto & name : columns_to_update)
-        columns.modify(name, [&](ColumnDescription & column)
-        {
-            column.uuid = generate_column_uuids ? UUIDHelpers::generateV4() : UUIDHelpers::Nil;
-        });
+        columns.setUUID(name, generate_column_uuids ? UUIDHelpers::generateV4() : UUIDHelpers::Nil);
 
     StorageInMemoryMetadata updated_metadata = *metadata;
     updated_metadata.setColumns(columns);

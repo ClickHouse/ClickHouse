@@ -164,7 +164,7 @@ private:
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
     /// `generate_column_uuids` mints a fresh UUID for every column that has none (see `generateColumnRandomUUIDs`),
     /// including the columns that the normalization infers (`CREATE ... AS SELECT`) or copies (`CREATE ... AS table`).
-    TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode, bool generate_column_uuids);
+    TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode, bool generate_column_uuids, bool reset_column_uuids);
     /// Writes `enable_block_number_column` and `enable_block_offset_column` to the definition of a new `MergeTree` table
     /// if the server configuration enables them.
     void materializeBlockColumnSettings(ASTCreateQuery & create) const;
