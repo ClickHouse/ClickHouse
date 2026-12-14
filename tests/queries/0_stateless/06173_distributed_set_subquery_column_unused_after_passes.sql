@@ -4,6 +4,7 @@
 -- of a nested subquery: here it is the argument of `if` that is not chosen. The shard removes this column
 -- from the subquery in the query that it receives, and the initiator still has it, so the names differed
 -- and the query failed with THERE_IS_NO_COLUMN or NOT_FOUND_COLUMN_IN_BLOCK.
+-- Now a shard leaves the subqueries of `IN` as the initiator made them.
 
 DROP TABLE IF EXISTS t_unused_column;
 CREATE TABLE t_unused_column (k UInt32, a UInt16, g Int8) ENGINE = MergeTree ORDER BY k;
@@ -51,5 +52,21 @@ FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY g ORDE
 SELECT 'IN is a key';
 SELECT k IN (SELECT a FROM (SELECT a, a + 1 AS b FROM t_unused_column WHERE k < 3) WHERE if(1, a > 0, b > 0)) AS x, count()
 FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY x ORDER BY x;
+
+SELECT 'IN is inside a lambda';
+SELECT g, countIf(arrayExists(x -> x IN (SELECT a FROM (SELECT a, a + 1 AS b FROM t_unused_column WHERE k < 3) WHERE if(1, a > 0, b > 0)), [k])) AS c
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY g ORDER BY g;
+
+SELECT 'the unused column is an aggregate function';
+SELECT g, countIf(k IN (SELECT a FROM (SELECT a, count() AS b FROM t_unused_column WHERE k < 3 GROUP BY a) WHERE if(1, a > 0, b > 0))) AS c
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY g ORDER BY g;
+
+SELECT 'WITH TOTALS';
+SELECT g, countIf(k IN (SELECT a FROM (SELECT a, a + 1 AS b FROM t_unused_column WHERE k < 3) WHERE if(1, a > 0, b > 0))) AS c
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY g WITH TOTALS ORDER BY g;
+
+SELECT 'the outer query is a subquery';
+SELECT sum(c) FROM (SELECT g, countIf(k IN (SELECT a FROM (SELECT a, a + 1 AS b FROM t_unused_column WHERE k < 3) WHERE if(1, a > 0, b > 0))) AS c
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_unused_column) GROUP BY g);
 
 DROP TABLE t_unused_column;

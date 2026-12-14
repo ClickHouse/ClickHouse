@@ -37,3 +37,19 @@ two levels of subqueries
 IN is a key
 0	1996
 1	4
+IN is inside a lambda
+0	0
+1	2
+2	2
+the unused column is an aggregate function
+0	0
+1	2
+2	2
+WITH TOTALS
+0	0
+1	2
+2	2
+
+0	4
+the outer query is a subquery
+4
