@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
+# Tag long: One psql session per case; a session takes seconds in slow CI configurations.
 # Tag no-fasttest: Needs the postgresql-client package for psql.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

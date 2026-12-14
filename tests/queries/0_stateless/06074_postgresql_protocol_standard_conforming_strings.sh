@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
+# Tag long: One psql session per case; a session takes seconds in slow CI configurations.
 # Tag no-fasttest: Requires postgresql-client
 
 # The PostgreSQL wire reports `standard_conforming_strings = on`, so a client escapes a value by doubling
