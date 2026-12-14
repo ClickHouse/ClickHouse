@@ -166,6 +166,12 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
         {"tls_sni", lc_string_datatype,
             "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. "
             "It shows which host name the client used to address the server. Empty if the connection was not secure or the client sent no SNI."},
+        {"tls_version", lc_string_datatype,
+            "The TLS protocol version negotiated on the connection that logged in, for example `TLSv1.3`. Empty if the connection was not secure."},
+        {"tls_cipher", lc_string_datatype,
+            "The TLS cipher suite negotiated on the connection that logged in, in the notation of OpenSSL. Empty if the connection was not secure."},
+        {"tls_group", lc_string_datatype,
+            "The group used for the key exchange of the TLS handshake on the connection that logged in, in the notation of OpenSSL. Empty if the connection was not secure."},
         {"http_host", lc_string_datatype,
             "HTTP header `Host` of the HTTP request that logged in. It shows which host name (and, possibly, port) the client used to address the server. "
             "Empty if the login was not over HTTP."},
@@ -245,6 +251,9 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
     }
 
     columns[i++]->insertData(client_info.tls_sni.data(), client_info.tls_sni.length());
+    columns[i++]->insertData(client_info.tls_version.data(), client_info.tls_version.length());
+    columns[i++]->insertData(client_info.tls_cipher.data(), client_info.tls_cipher.length());
+    columns[i++]->insertData(client_info.tls_group.data(), client_info.tls_group.length());
     columns[i++]->insertData(client_info.http_host.data(), client_info.http_host.length());
 }
 
