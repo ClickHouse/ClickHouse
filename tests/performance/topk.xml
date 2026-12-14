@@ -41,4 +41,11 @@
         GROUP BY CounterID
         FORMAT Null
     </query>
+
+    <!-- Hash users into 100,000 groups to measure the cost of many small states. -->
+    <query>SELECT intHash32(UserID) % 100000 AS g, topK(5)(FlashMinor2) FROM hits_10m_single GROUP BY g FORMAT Null</query>
+    <query>SELECT intHash32(UserID) % 100000 AS g, topK(5)(PageCharset) FROM hits_10m_single GROUP BY g FORMAT Null</query>
+    <query>SELECT intHash32(UserID) % 100000 AS g, topK(5)(SearchPhrase) FROM hits_10m_single GROUP BY g FORMAT Null</query>
+    <query>SELECT intHash32(UserID) % 100000 AS g, topK(5)(RegionID) FROM hits_10m_single GROUP BY g FORMAT Null</query>
+    <query>SELECT intHash32(UserID) % 100000 AS g, topKWeighted(5)(FlashMinor2, ResolutionWidth) FROM hits_10m_single GROUP BY g FORMAT Null</query>
 </test>
