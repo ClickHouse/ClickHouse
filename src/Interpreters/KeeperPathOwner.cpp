@@ -4,6 +4,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
@@ -39,8 +40,14 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
     extern const int UNFINISHED;
+}
+
+namespace FailPoints
+{
+    extern const char keeper_path_fail_to_withdraw_table_name[];
 }
 
 namespace Setting
@@ -129,6 +136,9 @@ struct KeeperPathState
     /// The names that the tables that use the path keep in their own nodes: the replicas of a replicated table
     /// in their `host` nodes, and the `KeeperMap` tables in the nodes that they register themselves with.
     VectorWithMemoryTracking<QualifiedTableName> user_table_names;
+    /// A replica has taken its name out of its address: its table is being renamed, or it is renamed and has not written
+    /// the name that it has yet, see `NamesOfRenamedTablesInKeeper`.
+    bool has_replica_without_name = false;
 };
 
 /// Whether the value of a node tells that the node is the root of the path of an object.
@@ -327,7 +337,10 @@ KeeperPathState readKeeperPathState(const zkutil::ZooKeeperPtr & zookeeper, cons
                 continue;
 
             ReplicatedMergeTreeAddress address(host.data);
-            state.user_table_names.push_back(QualifiedTableName{.database = address.database, .table = address.table});
+            if (address.table.empty())
+                state.has_replica_without_name = true;
+            else
+                state.user_table_names.push_back(QualifiedTableName{.database = address.database, .table = address.table});
         }
     }
     else if (kind == KeeperPathKind::KeeperMapTable && state.has_metadata && !state.has_metadata_dropped)
@@ -471,9 +484,11 @@ bool findOwnersOfKeeperPath(
             /// The replicas tell the names of their tables themselves, and these are the names that the users
             /// know the tables by now. A replica writes its name only when it is activated. Until a replica has done it,
             /// the record in the root node tells the name of the table that has created the path.
+            /// It is not the name of a table that is renamed since then: a replica that has taken its name out of Keeper
+            /// has no name there until it writes the one that it has.
             if (!state.user_table_names.empty())
                 owners.insert(owners.end(), state.user_table_names.begin(), state.user_table_names.end());
-            else if (recorded_owner)
+            else if (recorded_owner && !state.has_replica_without_name)
                 owners.push_back(recorded_owner->name);
             break;
         }
@@ -524,6 +539,10 @@ bool findOwnersOfKeeperPath(
 
 }
 
+namespace
+{
+
+/// Only a table that is loaded can write its name to Keeper.
 void loadTableThatKeepsNameInKeeper(const StoragePtr & table)
 {
     const auto * stand_in = dynamic_cast<const StorageTableProxy *>(table.get());
@@ -536,21 +555,85 @@ void loadTableThatKeepsNameInKeeper(const StoragePtr & table)
         stand_in->getNested();
 }
 
-void updateNameOfTableInKeeper(const StoragePtr & table)
+/// The table writes the name that it has to Keeper: the new one after a rename, or the one that it had if it is not renamed.
+/// Does not throw: the table repeats a write that has failed.
+void writeNameOfTableToKeeper(const StoragePtr & table, bool is_renamed)
 {
     try
     {
-        /// A table that keeps its name in Keeper is loaded before it is renamed, see `loadTableThatKeepsNameInKeeper`,
-        /// so a table that is not loaded has nothing to update.
         if (auto replicated_table = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip))
-            replicated_table->updateNameInKeeper();
+            replicated_table->updateNameInKeeper(is_renamed);
         else if (auto keeper_map_table = castStorage<StorageKeeperMap>(table, DeferredTable::Skip))
-            keeper_map_table->updateNameInKeeper();
+            keeper_map_table->updateNameInKeeper(is_renamed);
     }
     catch (...)
     {
-        tryLogCurrentException(getLogger("KeeperPathOwner"), "Cannot update the name of a table in Keeper after a rename");
+        tryLogCurrentException(getLogger("KeeperPathOwner"), "Cannot update the name of a table in Keeper");
     }
+}
+
+}
+
+NamesOfRenamedTablesInKeeper::NamesOfRenamedTablesInKeeper(ContextPtr context_)
+    : context(std::move(context_))
+{
+}
+
+NamesOfRenamedTablesInKeeper::~NamesOfRenamedTablesInKeeper()
+{
+    if (is_published)
+        return;
+
+    for (const auto & table : tables)
+        writeNameOfTableToKeeper(table, /* is_renamed= */ false);
+}
+
+void NamesOfRenamedTablesInKeeper::withdraw(const StoragePtr & table)
+{
+    loadTableThatKeepsNameInKeeper(table);
+
+    auto replicated_table = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip);
+    auto keeper_map_table = castStorage<StorageKeeperMap>(table, DeferredTable::Skip);
+    if (!replicated_table && !keeper_map_table)
+        return;
+
+    /// Before the name is taken out: if the query fails after that, the destructor lets the table write the name back.
+    tables.push_back(table);
+
+    if (!context->getAccessControl().doesKeeperPathOfAnotherObjectRequireAlterGrant())
+        return;
+
+    fiu_do_on(FailPoints::keeper_path_fail_to_withdraw_table_name,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before the name of a table is taken out of Keeper");
+    });
+
+    auto component_guard = Coordination::setCurrentComponent("NamesOfRenamedTablesInKeeper::withdraw");
+
+    const auto & settings = context->getSettingsRef();
+    ZooKeeperRetriesControl retries_ctl{
+        "NamesOfRenamedTablesInKeeper::withdraw",
+        getLogger("KeeperPathOwner"),
+        ZooKeeperRetriesInfo{
+            settings[Setting::keeper_max_retries],
+            settings[Setting::keeper_retry_initial_backoff_ms],
+            settings[Setting::keeper_retry_max_backoff_ms],
+            context->getProcessListElement()}};
+
+    retries_ctl.retryLoop([&]
+    {
+        if (replicated_table)
+            replicated_table->withdrawNameInKeeper();
+        else
+            keeper_map_table->withdrawNameInKeeper();
+    });
+}
+
+void NamesOfRenamedTablesInKeeper::publish()
+{
+    is_published = true;
+    for (const auto & table : tables)
+        writeNameOfTableToKeeper(table, /* is_renamed= */ true);
 }
 
 String formatKeeperPathOwner(KeeperPathKind kind, const String & database_name, const String & table_name)
@@ -677,8 +760,9 @@ KeeperPathConditions checkAccessToKeeperPath(
                 path, object, is_database ? "ALTER DATABASE" : "ALTER TABLE");
 
         throw Exception(ErrorCodes::ACCESS_DENIED,
-            "Cannot use the path {} in Keeper for {}: an object uses this path, and its name is not recorded there, "
-            "because a version that does not record it has created the path. So the grant {} ON *.* is required",
+            "Cannot use the path {} in Keeper for {}: an object uses this path, and its name is not recorded there: "
+            "a version that does not record it has created the path, or the table is being renamed and has not written "
+            "the name that it has yet. So the grant {} ON *.* is required",
             path, object, is_database ? "ALTER DATABASE" : "ALTER TABLE");
     }
 

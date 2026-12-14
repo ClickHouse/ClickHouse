@@ -264,6 +264,7 @@ namespace MergeTreeSetting
 namespace FailPoints
 {
     extern const char keeper_path_pause_before_creating_object[];
+    extern const char keeper_path_fail_to_publish_table_name[];
     extern const char replicated_queue_fail_next_entry[];
     extern const char replicated_queue_unfail_entries[];
     extern const char finish_set_quorum_failed_parts[];
@@ -8180,14 +8181,57 @@ void StorageReplicatedMergeTree::rename(const String & new_path_to_table_data, c
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::rename");
     checkTableCanBeRenamed(new_table_id);
+
+    /// A rename in a database with UUIDs does not call this method, and the database does the same around the rename.
+    NamesOfRenamedTablesInKeeper names_in_keeper(getContext());
+    names_in_keeper.withdraw(shared_from_this());
+
     MergeTreeData::rename(new_path_to_table_data, new_table_id);
 
-    updateNameInKeeper();
+    names_in_keeper.publish();
 
     /// TODO: You can update names of loggers.
 }
 
-void StorageReplicatedMergeTree::updateNameInKeeper()
+void StorageReplicatedMergeTree::withdrawNameInKeeper()
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::withdrawNameInKeeper");
+
+    /// A table on a server without Keeper is read-only and has no session to write with,
+    /// and nothing can be defined with a path in Keeper on such a server.
+    if (!getContext()->hasZooKeeper() && !getContext()->hasAuxiliaryZooKeeper(zookeeper_info.zookeeper_name))
+        return;
+
+    /// The replica writes its address when it is activated in a session of Keeper as well,
+    /// see `ReplicatedMergeTreeRestartingThread::activateReplica`.
+    std::lock_guard lock(host_node_mutex);
+
+    /// From now on the address is written without the name, by whoever writes it.
+    is_name_withdrawn = true;
+
+    try
+    {
+        /// The session of the replica can be expired, and the replica gets the next one only when it is activated again.
+        /// The address can be written with any session.
+        auto zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_info.zookeeper_name);
+
+        /// A replica that has lost its nodes in Keeper has no name there.
+        const String host_path = zkutil::joinZooKeeperPath(replica_path, "host");
+        auto code = zookeeper->trySet(host_path, getReplicatedMergeTreeAddress().toString());
+        if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
+            throw Coordination::Exception::fromPath(code, host_path);
+    }
+    catch (...)
+    {
+        /// The table is not going to be renamed. A request that has failed could reach Keeper,
+        /// so the address is written once more, with the name.
+        is_name_withdrawn = false;
+        host_node_is_outdated = true;
+        throw;
+    }
+}
+
+void StorageReplicatedMergeTree::updateNameInKeeper(bool is_renamed)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::updateNameInKeeper");
 
@@ -8196,8 +8240,24 @@ void StorageReplicatedMergeTree::updateNameInKeeper()
     std::lock_guard lock(host_node_mutex);
 
     /// The table has been renamed, so the users know it by the name that it has.
-    published_table_name.clear();
+    if (is_renamed)
+        published_table_name.clear();
 
+    is_name_withdrawn = false;
+    writeHostNode();
+}
+
+void StorageReplicatedMergeTree::repeatWriteOfHostNode()
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::repeatWriteOfHostNode");
+
+    std::lock_guard lock(host_node_mutex);
+    if (host_node_is_outdated)
+        writeHostNode();
+}
+
+void StorageReplicatedMergeTree::writeHostNode()
+{
     /// Until the address is written. The activation of the replica writes it as well.
     host_node_is_outdated = true;
 
@@ -8208,6 +8268,12 @@ void StorageReplicatedMergeTree::updateNameInKeeper()
 
     try
     {
+        fiu_do_on(FailPoints::keeper_path_fail_to_publish_table_name,
+        {
+            if (!is_name_withdrawn)
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before the name of the table is written to Keeper");
+        });
+
         /// A replica that has lost its nodes in Keeper has nowhere to write the address.
         auto code = zookeeper->trySet(zkutil::joinZooKeeperPath(replica_path, "host"), getReplicatedMergeTreeAddress().toString());
         if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
@@ -11089,8 +11155,12 @@ ReplicatedMergeTreeAddress StorageReplicatedMergeTree::getReplicatedMergeTreeAdd
     res.host = host_port.first;
     res.replication_port = host_port.second;
     res.queries_port = getContext()->getTCPPort();
-    res.database = table_id.database_name;
-    res.table = published_table_name.empty() ? table_id.table_name : published_table_name;
+    /// A table that is being renamed has no name in Keeper, see `withdrawNameInKeeper`.
+    if (!is_name_withdrawn)
+    {
+        res.database = table_id.database_name;
+        res.table = published_table_name.empty() ? table_id.table_name : published_table_name;
+    }
     res.scheme = getContext()->getInterserverScheme();
     return res;
 }

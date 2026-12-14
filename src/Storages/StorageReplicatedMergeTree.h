@@ -211,11 +211,15 @@ public:
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
-    /// Writes the address of the replica, which has the name of the table, to the `host` node of the replica.
-    /// It is for a table that has been renamed. A rename in a database with UUIDs does not call `rename`,
-    /// so it is called after such a rename as well: the name tells who uses the path of the table in Keeper,
-    /// see `KeeperPathOwner.h`. Does not throw: a write that has failed is repeated, see `host_node_is_outdated`.
-    void updateNameInKeeper();
+    /// The address of the replica in its `host` node has the name of the table, and the name tells who uses the path
+    /// of the table in Keeper. These two are for a rename of the table, see `NamesOfRenamedTablesInKeeper`.
+    /// A rename in a database with UUIDs does not call `rename`, so the database calls them around such a rename.
+    ///
+    /// Before the rename: writes the address without the name. Throws if the address cannot be written.
+    void withdrawNameInKeeper();
+    /// After the rename, or instead of it if the table is not renamed (`is_renamed` is false): writes the address
+    /// with the name that the table has. Does not throw: a write that has failed is repeated, see `host_node_is_outdated`.
+    void updateNameInKeeper(bool is_renamed);
 
     ActionLock getActionLock(StorageActionBlockType action_type) override;
 
@@ -424,10 +428,17 @@ private:
     /// A rename could not write the address. The write is repeated when the replica is activated in the next session
     /// of Keeper, or when the session of the replica is checked the next time, see `ReplicatedMergeTreeRestartingThread`.
     std::atomic<bool> host_node_is_outdated{false};
+    /// The table is being renamed: the address is written without the name of the table, see `withdrawNameInKeeper`.
+    bool is_name_withdrawn TSA_GUARDED_BY(host_node_mutex) = false;
     /// The name that the table is going to be renamed to, for a table that is being created with a temporary name
     /// (see `KeeperPathClaim`). The address has it as the name of the table until the table is renamed: it is the name
     /// that the users know the table by. Nothing else reads the name of the table from the address.
     String published_table_name TSA_GUARDED_BY(host_node_mutex);
+
+    /// Writes the address to the `host` node, if the replica has a session of Keeper. Does not throw.
+    void writeHostNode() TSA_REQUIRES(host_node_mutex);
+    /// Repeats a write of the address that has failed.
+    void repeatWriteOfHostNode();
 
     zkutil::ZooKeeperPtr tryGetZooKeeper() const;
     zkutil::ZooKeeperPtr getZooKeeper() const;

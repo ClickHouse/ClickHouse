@@ -290,13 +290,15 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     String old_metadata_path = getObjectMetadataPath(table_name);
     String new_metadata_path = to_database.getObjectMetadataPath(to_table_name);
 
-    /// A table that keeps its name in Keeper writes the new one after the rename, and it has to be loaded for it.
-    /// It is loaded here, before the locks of the databases, and before anything is renamed.
+    /// The tables that keep their names in Keeper take them out of it before the rename, and write the new ones after it.
+    /// These are requests to Keeper, so they are done without the locks of the databases: the names are taken out here,
+    /// before the locks and before anything is renamed, and the object is destroyed after the locks are released.
+    NamesOfRenamedTablesInKeeper names_in_keeper(local_context);
     if (auto table_to_rename = tryGetTableNoWait(table_name))
-        loadTableThatKeepsNameInKeeper(table_to_rename);
+        names_in_keeper.withdraw(table_to_rename);
     if (exchange)
         if (auto other_table_to_rename = other_db.tryGetTableNoWait(to_table_name))
-            loadTableThatKeepsNameInKeeper(other_table_to_rename);
+            names_in_keeper.withdraw(other_table_to_rename);
 
     auto detach = [](DatabaseAtomic & db, const String & table_name_, bool has_symlink) TSA_REQUIRES(db.mutex)
     {
@@ -429,9 +431,7 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
         other_db_lock.unlock();
     db_lock.unlock();
 
-    updateNameOfTableInKeeper(table);
-    if (exchange)
-        updateNameOfTableInKeeper(other_table);
+    names_in_keeper.publish();
 }
 
 void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,

@@ -133,7 +133,7 @@ bool ReplicatedMergeTreeRestartingThread::runImpl()
     {
         /// A rename of the table could not write the new name to Keeper.
         if (storage.host_node_is_outdated)
-            storage.updateNameInKeeper();
+            storage.repeatWriteOfHostNode();
         return true;
     }
 

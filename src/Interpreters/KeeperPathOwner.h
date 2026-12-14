@@ -25,7 +25,7 @@ namespace DB
 /// So the objects that use a path keep their names there:
 /// - Every table keeps the name that the users know it by in a node of its own: a replica of a replicated table
 ///   in its `host` node, and a `KeeperMap` table in the node that it registers itself with (`metadata/tables/<id>`).
-///   The table writes the name when it is created, and updates it when it is renamed, see `updateNameOfTableInKeeper`.
+///   The table writes the name when it is created, and updates it when it is renamed, see `NamesOfRenamedTablesInKeeper`.
 ///   A replica also writes it every time it is activated in a session of Keeper, and a `KeeperMap` table when it is
 ///   used for the first time after the server has started. These are the names of the tables that use the path.
 ///   A table that is created with a temporary name and renamed afterwards (see `KeeperPathClaim`) writes the name
@@ -117,18 +117,47 @@ struct KeeperPathClaim
 /// and of a `KeeperMap` table as it is written to the node that the table registers itself with.
 String formatKeeperPathOwner(KeeperPathKind kind, const String & database_name, const String & table_name);
 
-/// A table of a database with `lazy_load_tables` is not loaded until it is used, and only a table that is loaded can write
-/// its name to Keeper. So a table that keeps its name there is loaded before it is renamed, or before its database is:
-/// otherwise the name in Keeper would be the one that the table had before, for as long as nothing uses the table.
-/// It is called before anything is renamed, without the locks of the database: if the table cannot be loaded,
-/// the exception is thrown, and the table is not renamed. Other tables are left as they are.
-void loadTableThatKeepsNameInKeeper(const StoragePtr & table);
+/// The names in Keeper of the tables that a query renames.
+///
+/// A table that keeps its name in its path in Keeper is known to the check of the path by this name. A rename cannot
+/// change the name of the table and the name in Keeper at once: the name in Keeper is changed by a request to Keeper,
+/// which can fail. A name that the table does not have anymore must not let anyone use the path. So with
+/// `access_control_improvements.keeper_path_of_another_object_requires_alter_grant`:
+/// - Before anything is renamed, the table takes its name out of Keeper (`withdraw`). If it cannot, the exception
+///   is thrown, and the table is not renamed.
+/// - After the rename the table writes the name that it has (`publish`). A write that has failed is repeated:
+///   by a replica when it checks its session of Keeper the next time or is activated in the next one,
+///   and by a `KeeperMap` table when it is used the next time.
+/// - In between the table has no name in Keeper, and so the path of the table requires the grant on everything.
+/// Without the setting the names are not checked, and a table only writes its name after the rename.
+///
+/// A table of a database with `lazy_load_tables` is not loaded until it is used, and only a table that is loaded
+/// can write its name to Keeper. So such a table, if it keeps its name there, is loaded by `withdraw`, with the setting
+/// or without it: otherwise the name in Keeper would be the one that the table had before, for as long as nothing uses
+/// the table. If the table cannot be loaded, the exception is thrown, and the table is not renamed.
+/// The tables of other engines are left as they are.
+///
+/// The requests to Keeper are done without the locks of the database. So `withdraw` is called before the locks
+/// are taken, and the object is created before them, to be destroyed after they are released.
+class NamesOfRenamedTablesInKeeper
+{
+public:
+    explicit NamesOfRenamedTablesInKeeper(ContextPtr context_);
 
-/// Lets a table that keeps its name in its path in Keeper write the name that it has now. It is called after a rename
-/// of the table, without the locks of the database. It does not throw: the rename is done already. A replica
-/// that could not write its name does it when it is activated in the next session of Keeper, and a `KeeperMap` table
-/// when it is used the next time.
-void updateNameOfTableInKeeper(const StoragePtr & table);
+    /// If the tables are not renamed (`publish` is not called), they write the names that they have. Does not throw.
+    ~NamesOfRenamedTablesInKeeper();
+
+    /// For every table that is going to be renamed, before anything is renamed.
+    void withdraw(const StoragePtr & table);
+
+    /// After the rename. Does not throw: the rename is done already.
+    void publish();
+
+private:
+    ContextPtr context;
+    VectorWithMemoryTracking<StoragePtr> tables;
+    bool is_published = false;
+};
 
 /// Checks that the query of `context` may use `path` of the Keeper `zookeeper_name` for the object of `kind`
 /// with the name `database_name`.`table_name` (a database has no `table_name`).

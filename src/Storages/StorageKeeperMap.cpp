@@ -102,6 +102,7 @@ namespace FailPoints
     extern const char keepermap_fail_drop_data[];
     extern const char keeper_map_delete_pause_before_multi[];
     extern const char keeper_path_pause_before_creating_object[];
+    extern const char keeper_path_fail_to_publish_table_name[];
     extern const char keepermap_create_pause_before_drop_lock_version[];
 }
 
@@ -109,6 +110,7 @@ namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
+    extern const int FAULT_INJECTED;
     extern const int KEEPER_EXCEPTION;
     extern const int LOGICAL_ERROR;
     extern const int LIMIT_EXCEEDED;
@@ -1791,47 +1793,93 @@ void StorageKeeperMap::checkTableCanBeRenamed(const StorageID & new_name) const
 void StorageKeeperMap::rename(const String & /*new_path_to_table_data*/, const StorageID & new_table_id)
 {
     checkTableCanBeRenamed(new_table_id);
+
+    /// A rename in a database with UUIDs does not call this method, and the database does the same around the rename.
+    NamesOfRenamedTablesInKeeper names_in_keeper(getContext());
+    names_in_keeper.withdraw(shared_from_this());
+
     renameInMemory(new_table_id);
-    updateNameInKeeper();
+
+    names_in_keeper.publish();
 }
 
-void StorageKeeperMap::updateNameInKeeper() const
+void StorageKeeperMap::withdrawNameInKeeper() const
+{
+    /// The name is read and written under the mutex: the last write has the last name.
+    std::lock_guard lock(name_in_keeper_mutex);
+
+    /// From now on the node is written without the name, by whoever writes it.
+    name_in_keeper_is_withdrawn = true;
+
+    try
+    {
+        writeNameToKeeperOrThrow();
+    }
+    catch (...)
+    {
+        /// The table is not going to be renamed. A request that has failed could reach Keeper,
+        /// so the name is written once more: `name_in_keeper_is_outdated` is set.
+        name_in_keeper_is_withdrawn = false;
+        throw;
+    }
+}
+
+void StorageKeeperMap::updateNameInKeeper(bool is_renamed) const
 {
     /// The name is read and written under the mutex: the last write has the last name.
     std::lock_guard lock(name_in_keeper_mutex);
 
     /// The table has been renamed, so the users know it by the name that it has.
-    published_table_name.clear();
+    if (is_renamed)
+        published_table_name.clear();
 
+    name_in_keeper_is_withdrawn = false;
     writeNameToKeeper();
 }
 
 void StorageKeeperMap::writeNameToKeeper() const
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::writeNameToKeeper");
-
     try
     {
-        const auto table_id = getStorageID();
-        const String name_for_keeper = formatKeeperPathOwner(
-            KeeperPathKind::KeeperMapTable,
-            table_id.database_name,
-            published_table_name.empty() ? table_id.table_name : published_table_name);
-
-        /// If the write fails, it is repeated when the table is used the next time.
-        name_in_keeper_is_outdated = true;
-
-        auto client = getClient();
-        String name_in_keeper;
-        if (client->tryGet(zk_table_path, name_in_keeper) && name_in_keeper != name_for_keeper)
-            client->set(zk_table_path, name_for_keeper);
-
-        name_in_keeper_is_outdated = false;
+        writeNameToKeeperOrThrow();
     }
     catch (...)
     {
         LOG_WARNING(log, "Cannot update the name of the table in Keeper (the node {}): {}", zk_table_path, getCurrentExceptionMessage(false));
     }
+}
+
+void StorageKeeperMap::writeNameToKeeperOrThrow() const
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::writeNameToKeeper");
+
+    /// A table that is being renamed has no name in Keeper: its node is empty,
+    /// as the node of a table of a version that does not write the name.
+    String name_for_keeper;
+    if (!name_in_keeper_is_withdrawn)
+    {
+        const auto table_id = getStorageID();
+        name_for_keeper = formatKeeperPathOwner(
+            KeeperPathKind::KeeperMapTable,
+            table_id.database_name,
+            published_table_name.empty() ? table_id.table_name : published_table_name);
+    }
+
+    /// If the write fails, it is repeated when the table is used the next time.
+    name_in_keeper_is_outdated = true;
+
+    fiu_do_on(FailPoints::keeper_path_fail_to_publish_table_name,
+    {
+        if (!name_in_keeper_is_withdrawn)
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before the name of the table is written to Keeper");
+    });
+
+    auto client = getClient();
+    String name_in_keeper;
+    if (client->tryGet(zk_table_path, name_in_keeper) && name_in_keeper != name_for_keeper)
+        client->set(zk_table_path, name_for_keeper);
+
+    name_in_keeper_is_outdated = false;
 }
 
 void StorageKeeperMap::checkMutationIsPossible(const MutationCommands & commands, const Settings & /*settings*/) const
