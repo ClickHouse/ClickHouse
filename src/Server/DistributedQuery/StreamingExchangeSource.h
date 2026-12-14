@@ -48,8 +48,7 @@ public:
         : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_)
         , output_is_serialized(output_is_serialized_)
         , advisory(advisory_)
-        , native_revision(formats_.native_revision)
-        , exchange_protocol_version(formats_.exchange_protocol_version)
+        , formats(formats_)
         , host(std::move(host_))
         , port(port_)
         , query_id(std::move(query_id_))
@@ -106,8 +105,7 @@ private:
     const bool output_is_serialized;
     const bool advisory;
     /// The revision of the blocks it reads and the protocol version it speaks (see `DistributedPlanFormats`).
-    const UInt64 native_revision;
-    const UInt64 exchange_protocol_version;
+    const DistributedPlanFormats formats;
     const String host;
     const UInt16 port;
     const String query_id;

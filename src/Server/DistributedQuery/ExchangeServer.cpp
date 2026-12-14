@@ -276,7 +276,7 @@ void ExchangeServer::handleConnection(Poco::Net::StreamSocket socket, ExchangeCo
 
     send_sink_hello();
 
-    connections->addConnection(source_hello.query_id, source_hello.stream_name, socket);
+    connections->addConnection(source_hello.query_id, source_hello.stream_name, socket, source_hello.source_version);
 }
 
 }

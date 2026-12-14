@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 #include <Core/Block_fwd.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Formats/NativeReaderTypeCache.h>
 #include <Formats/NativeWriterTypeCache.h>
 #include <Processors/Chunk.h>
@@ -23,8 +24,10 @@ namespace StreamingExchangeProtocol
 {
     /// Wire-format version, bumped on any change to packet layouts. The source sends the version of the
     /// formats of its query in SourceHello, and the sink answers in it if it is between
-    /// `MIN_SUPPORTED_PROTOCOL_VERSION` and its own. Version 3 carries a `auth_token` in `SourceHelloBody`
-    /// for authenticating the connecting source (empty when authentication is not used).
+    /// `MIN_SUPPORTED_PROTOCOL_VERSION` and its own. Every reader and writer of the packets takes the
+    /// version of its stream (`DistributedPlanFormats::exchange_protocol_version`), so a layout change
+    /// branches on it. Version 3 carries a `auth_token` in `SourceHelloBody` for authenticating the
+    /// connecting source (empty when authentication is not used).
     static constexpr UInt64 PROTOCOL_VERSION = 3;
     static constexpr UInt64 MIN_SUPPORTED_PROTOCOL_VERSION = 3;
 
@@ -73,6 +76,7 @@ namespace StreamingExchangeProtocol
         String auth_token;
 
         static UInt64 readVersion(ReadBuffer & in);
+        /// Reads the fields after the version in the layout of `source_version`.
         void readAfterVersion(ReadBuffer & in);
         void write(WriteBuffer & out) const;
     };
@@ -92,18 +96,18 @@ namespace StreamingExchangeProtocol
     /// columns of `header` compressed with `codec`. A chunk without rows or columns is a data packet
     /// too; only `writeEndOfStreamPacket` ends the stream. The body size in the packet header is known
     /// only after the block is serialized; the caller fills it in with `finishDataPacket` once it can
-    /// address the written bytes. Returns the offset of the packet in `out`. The block is written at
-    /// `native_revision` (see `DistributedPlanFormats`). A sender passes its own `type_cache` with every
-    /// packet, so that the type name and the serialization of each column type are made only once (see
-    /// `NativeWriterTypeCache`).
+    /// address the written bytes. Returns the offset of the packet in `out`. The packet is written in the
+    /// layout of `formats.exchange_protocol_version` and the block at `formats.native_revision`. A sender
+    /// passes its own `type_cache` with every packet, so that the type name and the serialization of each
+    /// column type are made only once (see `NativeWriterTypeCache`).
     size_t writeDataPacket(
         const Chunk & chunk, const SharedHeader & header, WriteBuffer & out, const CompressionCodecPtr & codec,
-        UInt64 native_revision, NativeWriterTypeCache * type_cache = nullptr);
+        const DistributedPlanFormats & formats, NativeWriterTypeCache * type_cache = nullptr);
 
     /// Appends the end-of-stream packet to `out`: the end-of-stream flag, no rows, no columns and
     /// nothing else. The packet is complete, its header carries the body size. Returns the offset of
     /// the packet in `out`.
-    size_t writeEndOfStreamPacket(WriteBuffer & out);
+    size_t writeEndOfStreamPacket(WriteBuffer & out, const DistributedPlanFormats & formats);
 
     /// Writes the body size into the header of the packet that starts at `packet` and is
     /// `packet_bytes` long in total.
@@ -122,7 +126,8 @@ namespace StreamingExchangeProtocol
         bool end_of_stream = false;
         UInt64 num_rows = 0;
     };
-    DataPacketPrefix readDataPacketPrefix(const char * body, size_t body_size, const String & stream_name);
+    DataPacketPrefix readDataPacketPrefix(
+        const char * body, size_t body_size, const String & stream_name, const DistributedPlanFormats & formats);
 
     /// One parsed Data packet body. The end-of-stream packet has a chunk without rows.
     struct DataPacket
@@ -133,10 +138,11 @@ namespace StreamingExchangeProtocol
     /// Parses a Data packet body written by `writeDataPacket`: the flags, the counts, the aggregation
     /// chunk number and the compressed Native block with the columns of `header`. A final packet must
     /// be the empty end-of-stream marker, checked as in `readDataPacketPrefix`. `stream_name` is for
-    /// messages. The block is read at `native_revision`. A receiver passes its own `type_cache` with every
-    /// packet, so that the column types are parsed only once (see `NativeReaderTypeCache`).
+    /// messages. The packet is read in the layout of `formats.exchange_protocol_version` and the block at
+    /// `formats.native_revision`. A receiver passes its own `type_cache` with every packet, so that the
+    /// column types are parsed only once (see `NativeReaderTypeCache`).
     DataPacket readDataPacketBody(
-        ReadBuffer & body, const Block & header, const String & stream_name, UInt64 native_revision,
+        ReadBuffer & body, const Block & header, const String & stream_name, const DistributedPlanFormats & formats,
         NativeReaderTypeCache * type_cache = nullptr);
 
     /// The peer address for messages; a socket whose peer is gone may not know it anymore.
