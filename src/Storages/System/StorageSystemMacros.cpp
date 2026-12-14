@@ -4,31 +4,13 @@
 #include <DataTypes/DataTypeString.h>
 #include <Core/NamesAndTypes.h>
 #include <Access/ContextAccess.h>
-#include <base/find_symbols.h>
 #include <Common/Macros.h>
-#include <Core/ServerSettings.h>
 #include <Interpreters/Context.h>
 #include <Storages/System/StorageSystemMacros.h>
-
-#include <boost/algorithm/string/trim.hpp>
 
 
 namespace DB
 {
-
-namespace ServerSetting
-{
-    extern const ServerSettingsString public_macros;
-}
-
-Strings StorageSystemMacros::getPublicMacros(const ContextPtr & context)
-{
-    Strings public_macros;
-    splitInto<','>(public_macros, context->getServerSettings()[ServerSetting::public_macros].value);
-    for (auto & macro : public_macros)
-        boost::algorithm::trim(macro);
-    return public_macros;
-}
 
 bool StorageSystemMacros::canReadAllMacros(const ContextPtr & context)
 {
@@ -48,11 +30,10 @@ void StorageSystemMacros::fillData(MutableColumns & res_columns, ContextPtr cont
 {
     auto macros = context->getMacros();
     const bool can_read_all = canReadAllMacros(context);
-    const Strings public_macros = getPublicMacros(context);
 
     for (const auto & macro : macros->getMacroMap())
     {
-        if (!can_read_all && std::ranges::find(public_macros, macro.first) == public_macros.end())
+        if (!can_read_all && !macros->isPublic(macro.first))
             continue;
 
         res_columns[0]->insert(macro.first);

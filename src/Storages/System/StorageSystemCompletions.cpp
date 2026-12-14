@@ -25,6 +25,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/System/StorageSystemCompletions.h>
+#include <Storages/System/StorageSystemMacros.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
@@ -316,8 +317,12 @@ static void fillDataWithClusters(MutableColumns & res_columns, const ContextPtr 
 static void fillDataWithMacros(MutableColumns & res_columns, const ContextPtr & context)
 {
     const auto & macros = context->getMacros();
+    const bool can_read_all = StorageSystemMacros::canReadAllMacros(context);
     for (const auto & [macro_name, _] : macros->getMacroMap())
     {
+        if (!can_read_all && !macros->isPublic(macro_name))
+            continue;
+
         res_columns[0]->insert(macro_name);
         res_columns[1]->insert(MACRO_CONTEXT);
         res_columns[2]->insertDefault();

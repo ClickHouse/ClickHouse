@@ -71,8 +71,15 @@ public:
     [[nodiscard]] String getValue(std::string_view key) const;
     [[nodiscard]] std::optional<String> tryGetValue(std::string_view key) const;
 
+    /// The macros that every user can read, from the server setting `public_macros`. Set together with the
+    /// values, so that a config reload changes both at once.
+    void setPublicMacros(std::string_view comma_separated_names);
+    [[nodiscard]] const Names & getPublicMacros() const { return public_macros; }
+    [[nodiscard]] bool isPublic(std::string_view name) const;
+
 private:
     MacroMap macros;
+    Names public_macros;
     bool enable_special_macros = true;
 };
 

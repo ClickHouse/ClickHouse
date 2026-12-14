@@ -349,6 +349,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 parquet_metadata_cache_size;
     extern const ServerSettingsUInt64 parquet_metadata_cache_max_entries;
     extern const ServerSettingsDouble parquet_metadata_cache_size_ratio;
+    extern const ServerSettingsString public_macros;
     extern const ServerSettingsUInt64 io_thread_pool_queue_size;
     extern const ServerSettingsBool jemalloc_enable_global_profiler;
     extern const ServerSettingsBool jemalloc_collect_global_profile_samples_in_trace_log;
@@ -2240,8 +2241,11 @@ try
     DateLUT::serverTimezoneInstance();
     LOG_TRACE(log, "Initialized DateLUT with time zone '{}'.", getDateLUTTimeZone(DateLUT::serverTimezoneInstance()));
 
-    if (config().has("macros"))
-        global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
+    {
+        auto macros = config().has("macros") ? std::make_unique<Macros>(config(), "macros", log) : std::make_unique<Macros>();
+        macros->setPublicMacros(server_settings[ServerSetting::public_macros].value);
+        global_context->setMacros(std::move(macros));
+    }
 
     /** Directory with 'flags': files indicating temporary settings for the server set by system administrator.
       * Flags may be cleared automatically after being applied by the server.
@@ -2993,7 +2997,11 @@ try
             /// File-only, so `remote_servers` ignores the command line: `Cluster` takes the server's own `tcp_port` from this configuration
             /// to find its local replicas, and with `-- --tcp_port` the replicas on the file's port would become remote.
             global_context->setClustersConfig(loaded_config, has_zookeeper);
-            global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
+            {
+                auto macros = std::make_unique<Macros>(config(), "macros", log);
+                macros->setPublicMacros(new_server_settings[ServerSetting::public_macros].value);
+                global_context->setMacros(std::move(macros));
+            }
             global_context->setExternalAuthenticatorsConfig(config());
 
             global_context->setDashboardsConfig(config());

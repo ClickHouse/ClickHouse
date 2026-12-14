@@ -8331,6 +8331,17 @@ std::shared_ptr<Cluster> Context::getCluster(const std::string & cluster_name) c
 }
 
 
+std::shared_ptr<Cluster> Context::getClusterExpandingMacros(std::string & cluster_name) const
+{
+    String expanded_name = getMacros()->expand(cluster_name);
+    auto res = tryGetCluster(expanded_name);
+    if (!res)
+        throw Exception(ErrorCodes::CLUSTER_DOESNT_EXIST, "Requested cluster '{}' not found", cluster_name);
+    cluster_name = std::move(expanded_name);
+    return res;
+}
+
+
 std::shared_ptr<Cluster> Context::getCluster(const std::string & cluster_name, bool treat_local_port_as_remote) const
 {
     if (!treat_local_port_as_remote)

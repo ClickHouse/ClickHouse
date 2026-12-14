@@ -622,8 +622,7 @@ struct BackupsWorker::BackupStarter
         chassert(!backup_coordination);
         if (on_cluster && !is_internal_backup)
         {
-            backup_query->cluster = backup_context->getMacros()->expand(backup_query->cluster);
-            cluster = backup_context->getCluster(backup_query->cluster);
+            cluster = backup_context->getClusterExpandingMacros(backup_query->cluster);
             backup_settings.cluster_host_ids = cluster->getHostIDs();
             setCurrentDatabaseForOtherHosts(*backup_query, *cluster, backup_settings.shard_num, backup_settings.replica_num, backup_context->getCurrentDatabase());
 
@@ -1285,8 +1284,7 @@ struct BackupsWorker::RestoreStarter
         chassert(!restore_coordination);
         if (on_cluster && !is_internal_restore)
         {
-            restore_query->cluster = restore_context->getMacros()->expand(restore_query->cluster);
-            cluster = restore_context->getCluster(restore_query->cluster);
+            cluster = restore_context->getClusterExpandingMacros(restore_query->cluster);
             restore_settings.cluster_host_ids = cluster->getHostIDs();
             setCurrentDatabaseForOtherHosts(*restore_query, *cluster, restore_settings.shard_num, restore_settings.replica_num, restore_context->getCurrentDatabase());
         }

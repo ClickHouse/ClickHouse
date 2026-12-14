@@ -46,7 +46,6 @@ user_query "EXPLAIN SELECT demangle('_Z3foov')"
 user_query "SELECT if(id > 100, demangle(x), '') FROM t WHERE 0"
 user_query "SELECT demangle(x) FROM t SETTINGS apply_mutations_on_fly = 1"
 user_query "SELECT file('a.txt')"
-user_query "SELECT getMacro('test')"
 
 echo "--- introspection functions are disabled"
 error ${CLICKHOUSE_CLIENT} --allow_introspection_functions 0 -q "SELECT demangle('_Z3foov')"

@@ -124,8 +124,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     ClusterPtr cluster = params.cluster;
     if (!cluster)
     {
-        query->cluster = context->getMacros()->expand(query->cluster);
-        cluster = context->getCluster(query->cluster);
+        cluster = context->getClusterExpandingMacros(query->cluster);
     }
 
     span.addAttribute("clickhouse.cluster", query->cluster);

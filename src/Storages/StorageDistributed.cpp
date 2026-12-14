@@ -2721,9 +2721,9 @@ void registerStorageDistributed(StorageFactory & factory)
             const ContextPtr & structure_context = from_existing_metadata ? context : local_context;
             /// Expanded first, so this resolves the same cluster the constructor will: a Replicated
             /// database's implicit cluster is found by the expanded name only.
-            const String expanded_cluster_name = structure_context->getMacros()->expand(cluster_name);
+            String expanded_cluster_name = cluster_name;
             columns = getStructureOfRemoteTable(
-                *structure_context->getCluster(expanded_cluster_name),
+                *structure_context->getClusterExpandingMacros(expanded_cluster_name),
                 StorageID{remote_database, remote_table},
                 structure_context,
                 /* table_func_ptr = */ nullptr);

@@ -215,7 +215,10 @@ void registerDatabaseCluster(DatabaseFactory & factory)
         /// and a database whose cluster has disappeared from the configuration must not prevent the
         /// server from starting.
         if (!is_metadata_replay)
-            args.context->getCluster(args.context->getMacros()->expand(cluster_name));
+        {
+            String expanded_cluster_name = cluster_name;
+            args.context->getClusterExpandingMacros(expanded_cluster_name);
+        }
 
         auto database = std::make_shared<DatabaseCluster>(
             args.context,

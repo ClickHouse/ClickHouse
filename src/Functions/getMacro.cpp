@@ -34,7 +34,6 @@ private:
     MultiVersion<Macros>::Version macros;
     bool is_distributed;
     FunctionAccessCheck access_check;
-    Strings public_macros;
     bool can_read_all_macros;
 
 public:
@@ -48,7 +47,6 @@ public:
         : macros(context->getMacros())
         , is_distributed(context->isDistributed())
         , access_check(context)
-        , public_macros(StorageSystemMacros::getPublicMacros(context))
         , can_read_all_macros(StorageSystemMacros::canReadAllMacros(context))
     {
     }
@@ -65,22 +63,6 @@ public:
     {
         access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "macros", Strings{"macro", "substitution"});
         access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "macros");
-    }
-
-    /// Everyone can read `system.macros`, but it shows a user without the grant on it only the public macros.
-    /// A name that is not a constant is not known to be public.
-    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
-    {
-        if (can_read_all_macros)
-            return;
-
-        const auto * name_column = arguments.empty() ? nullptr : checkAndGetColumnConst<ColumnString>(arguments[0].column.get());
-        if (name_column && std::ranges::find(public_macros, name_column->getValue<String>()) != public_macros.end())
-            return;
-
-        throw Exception(ErrorCodes::ACCESS_DENIED,
-            "Not enough privileges. To read a macro that is not in the server setting `public_macros`, "
-            "it's necessary to have the grant SELECT(macro, substitution) ON system.macros");
     }
 
     [[nodiscard]] bool isDeterministic() const override { return false; }
@@ -110,7 +92,15 @@ public:
         if (!arg_string)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The argument of function {} must be constant String", getName());
 
-        return result_type->createColumnConst(input_rows_count, macros->getValue(arg_string->getDataAt(0)));
+        const std::string_view macro_name = arg_string->getDataAt(0);
+
+        /// Everyone can read `system.macros`, but it shows a user without the grant on it only the public macros.
+        if (!can_read_all_macros && !macros->isPublic(macro_name))
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "Not enough privileges. To read a macro that is not in the server setting `public_macros`, "
+                "it's necessary to have the grant SELECT(macro, substitution) ON system.macros");
+
+        return result_type->createColumnConst(input_rows_count, macros->getValue(macro_name));
     }
 };
 

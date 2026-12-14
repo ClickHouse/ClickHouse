@@ -7,6 +7,9 @@
 #include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <IO/WriteHelpers.h>
+#include <base/find_symbols.h>
+
+#include <boost/algorithm/string/trim.hpp>
 
 
 namespace DB
@@ -200,4 +203,19 @@ Names Macros::expand(const Names & source_names, size_t level) const
 
     return result_names;
 }
+
+void Macros::setPublicMacros(std::string_view comma_separated_names)
+{
+    public_macros.clear();
+    splitInto<','>(public_macros, comma_separated_names);
+    for (auto & name : public_macros)
+        boost::algorithm::trim(name);
+    std::erase(public_macros, "");
+}
+
+bool Macros::isPublic(std::string_view name) const
+{
+    return std::ranges::find(public_macros, name) != public_macros.end();
+}
+
 }
