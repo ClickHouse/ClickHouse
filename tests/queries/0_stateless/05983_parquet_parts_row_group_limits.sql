@@ -102,8 +102,8 @@ SELECT count(), sum(length(x)) FROM t_parquet_rg_dictionary_merge;
 -- value of 256 KiB from a shared dictionary, and a row group takes as many of them as fit into the limit for bytes,
 -- not all the 512 rows, whose 128 MiB of the full values do not fit into the memory limit of the query.
 -- The written part itself takes about 17 MB (with the bounds of the strings in the statistics of every row group),
--- and it can be buffered in memory while it is written (a packed part, or the buffers of a write to object storage),
--- so the limit leaves room for it.
+-- and it can be buffered in memory while it is written (a packed part), so the limit leaves room for it.
+-- The table is on the local disk: a write to object storage buffers up to 32 MiB of an upload part in memory.
 CREATE TABLE t_parquet_rg_dictionary_src (id UInt64, v LowCardinality(String)) ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
@@ -111,7 +111,7 @@ INSERT INTO t_parquet_rg_dictionary_src SELECT number, toLowCardinality(material
 
 CREATE TABLE t_parquet_rg_dictionary_dst (id UInt64, v LowCardinality(String)) ENGINE = MergeTree ORDER BY id
 SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000000, parquet_row_group_granularity_bytes = 524288,
-    min_bytes_for_full_part_storage = 0;
+    min_bytes_for_full_part_storage = 0, storage_policy = 'default';
 
 -- The statistics of a column of strings are calculated from the full values of all the rows of a block, in any part format.
 INSERT INTO t_parquet_rg_dictionary_dst SELECT * FROM t_parquet_rg_dictionary_src
@@ -141,6 +141,7 @@ SELECT 'memory';
 -- The size of the values for the limit for bytes is calculated without the full values of all the rows of a block
 -- in memory at once: here every row has the same value of 256 KiB from the shared dictionary, and the 64 MiB
 -- of the full values of the block do not fit into the memory limit of the query.
+-- The table is on the local disk: a write to object storage buffers up to 32 MiB of an upload part in memory.
 CREATE TABLE t_parquet_rg_memory_src (id UInt64, v Tuple(s LowCardinality(String), f BFloat16))
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
@@ -149,7 +150,8 @@ INSERT INTO t_parquet_rg_memory_src SELECT number, tuple(toLowCardinality(materi
 
 CREATE TABLE t_parquet_rg_memory_dst (id UInt64, v Tuple(s LowCardinality(String), f BFloat16))
 ENGINE = MergeTree ORDER BY id
-SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000, parquet_row_group_granularity_bytes = 524288;
+SETTINGS min_rows_for_parquet_part = 1, parquet_row_group_granularity_rows = 1000, parquet_row_group_granularity_bytes = 524288,
+    min_bytes_for_full_part_storage = 0, storage_policy = 'default';
 
 INSERT INTO t_parquet_rg_memory_dst SELECT * FROM t_parquet_rg_memory_src
 SETTINGS max_threads = 1, max_insert_threads = 1, max_memory_usage = 30000000;
