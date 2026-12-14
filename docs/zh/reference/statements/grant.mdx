@@ -15,10 +15,6 @@ import { CloudNotSupportedBadge } from "/snippets/zh/components/CloudNotSupporte
 
 要撤销特权，请使用 [REVOKE](/zh/reference/statements/revoke) 语句。您也可以使用 [SHOW GRANTS](/zh/reference/statements/show#show-grants) 语句列出已授予的特权。
 
-<Note>
-  ClickHouse Cloud 不支持 `GRANT ALL` 或 `GRANT TABLE ENGINE`。如需通过其他方式授予对服务或数据库的广泛访问权限，请参阅 [ClickHouse Cloud 中的 GRANT](#grant-in-clickhouse-cloud)。
-</Note>
-
 ## 权限授予语法 {#granting-privilege-syntax}
 
 ```sql
@@ -75,28 +71,16 @@ GRANT SELECT(x,y) ON db.table TO john WITH GRANT OPTION
 
 `john` 不能执行 `SELECT z FROM db.table`。`SELECT * FROM db.table` 也不允许。处理该查询时，ClickHouse 不会返回任何数据，连 `x` 和 `y` 也不会返回。唯一的例外是表中只有 `x` 和 `y` 两列。在这种情况下，ClickHouse 会返回全部数据。
 
-此外，`john` 还拥有 `GRANT OPTION` 特权，因此可以将相同或更小范围的特权授予其他用户。
+此外，`john` 还拥有 `GRANT OPTION` 特权，因此可以将相同或更小范围的权限授予其他用户。
 
 始终允许访问 `system` 数据库 (因为处理查询时会使用该数据库) 。
 
 <Note>
-  虽然新用户默认可以访问许多系统表，但在没有授权的情况下，他们默认可能无法访问所有系统表。在 ClickHouse Cloud 中，部分系统表的访问受到限制；请参阅 [ClickHouse Cloud 中的 GRANT](#grant-in-clickhouse-cloud)。
+  虽然新用户默认可以访问许多系统表，但在没有授权的情况下，他们默认可能无法访问所有系统表。
+  此外，出于安全原因，Cloud 用户对某些系统表 (例如 `system.zookeeper`) 的访问会受到限制。
 </Note>
 
-你可以在一条查询中向多个账户授予多项特权。查询 `GRANT SELECT, INSERT ON *.* TO john, robin` 允许账户 `john` 和 `robin` 对服务器上所有数据库中的所有表执行 `INSERT` 和 `SELECT` 查询。
-
-## ClickHouse Cloud 中的 GRANT {#grant-in-clickhouse-cloud}
-
-本页其余内容同时适用于 ClickHouse Cloud 和自管理 ClickHouse。在 [ClickHouse Cloud 的差异](/zh/products/cloud/guides/cloud-compatibility)中，与 `GRANT` 相关的有以下几点：
-
-* 不支持 [`ALL`](#all) 和 [`TABLE ENGINE`](#table-engine) 特权。任何用户 (包括 `default`) 执行 `GRANT ALL` 和 `GRANT TABLE ENGINE` 都会失败。
-* 出于安全考虑，对部分系统表 (例如 `system.zookeeper`) 的访问受到限制。
-
-可通过以下方式替代 `GRANT ALL`：
-
-* 如需授予用户对服务的完整管理权限，请授予 `default_role`。请参阅[管理数据库用户](/zh/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions)。
-* 如需为某个角色授予您在单个数据库上可授予的全部特权，请使用 `GRANT CURRENT GRANTS ON db.* TO role`。该语句会复制您在执行时所拥有的特权。请参阅[如何在 ClickHouse Cloud 中创建对单个数据库具有完全访问权限的用户和角色](/zh/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database)。
-* 如需更细粒度的访问控制，请使用 [`CREATE ROLE`](/zh/reference/statements/create/role) 创建角色，并仅授予其所需的[特权](#privileges)。在 Cloud 控制台中，您还可以通过[自定义角色](/zh/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles)管理数据库访问权限。
+你可以在一条查询中向多个账户授予多项权限。查询 `GRANT SELECT, INSERT ON *.* TO john, robin` 允许账户 `john` 和 `robin` 对服务器上所有数据库中的所有表执行 `INSERT` 和 `SELECT` 查询。
 
 ## 通配符授权 {#wildcard-grants}
 
@@ -183,15 +167,6 @@ ClickHouse 的特权层级如下所示：
       * `SHOW ROW POLICIES`
       * `SHOW SETTINGS PROFILES`
       * `SHOW USERS`
-  * [`AI FUNCTIONS`](#ai-functions)
-    * `aiClassify`
-    * `aiEmbed`
-    * `aiExtract`
-    * `aiFilter`
-    * `aiGenerate`
-    * `aiRedact`
-    * `aiSimilarity`
-    * `aiTranslate`
   * [`ALTER`](#alter)
     * `ALTER DATABASE`
       * `ALTER DATABASE SETTINGS`
@@ -243,25 +218,20 @@ ClickHouse 的特权层级如下所示：
     * `CREATE DATABASE`
     * `CREATE DICTIONARY`
     * `CREATE FUNCTION`
+    * `CREATE RESOURCE`
     * `CREATE TABLE`
     * `CREATE VIEW`
-  * `CREATE RESOURCE`
-  * `CREATE WORKLOAD`
+    * `CREATE WORKLOAD`
   * [`dictGet`](#dictget)
   * [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect)
   * [`DROP`](#drop)
     * `DROP DATABASE`
     * `DROP DICTIONARY`
     * `DROP FUNCTION`
+    * `DROP RESOURCE`
     * `DROP TABLE`
     * `DROP VIEW`
-  * `DROP RESOURCE`
-  * `DROP WORKLOAD`
-  * `HANDLER ADMIN`
-    * `ALTER HANDLER`
-    * `CREATE HANDLER`
-    * `DROP HANDLER`
-    * `SHOW HANDLERS`
+    * `DROP WORKLOAD`
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -297,11 +267,9 @@ ClickHouse 的特权层级如下所示：
     * `JDBC`
     * `KAFKA`
     * `MONGO`
-    * `MSSQL`
     * `MYSQL`
     * `NATS`
     * `ODBC`
-    * `ORACLE`
     * `POSTGRES`
     * `RABBITMQ`
     * `REDIS`
@@ -372,7 +340,7 @@ ClickHouse 的特权层级如下所示：
     * `SYSTEM UNLOAD PRIMARY KEY`
     * `SYSTEM VIRTUAL PARTS UPDATE`
     * `SYSTEM WAIT LOADING PARTS`
-  * [`TABLE ENGINE`](#table-engine)
+  * [`表引擎`](#table-engine)
   * [`TRUNCATE`](#truncate)
   * `UNDROP TABLE`
 * [`NONE`](#none)
@@ -647,7 +615,7 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
   * `SYSTEM RESTART REPLICA`。级别：`TABLE`。别名：`RESTART REPLICA`
   * `SYSTEM BACKGROUND`。级别：`GROUP`
     * `SYSTEM STREAMING ENGINES`。级别：`TABLE`
-    * `SYSTEM VIEWS`。级别：`VIEW`。别名：`SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
+    * `SYSTEM VIEWS`。级别：`VIEW`。别名：`SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
   * `SYSTEM FLUSH`。级别：`GROUP`
     * `SYSTEM FLUSH DISTRIBUTED`。级别：`TABLE`。别名：`FLUSH DISTRIBUTED`
     * `SYSTEM FLUSH LOGS`。级别：`GLOBAL`。别名：`FLUSH LOGS`
@@ -666,25 +634,6 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
   * `addressToSymbol`。级别：`GLOBAL`
   * `demangle`。级别：`GLOBAL`
 
-### AI FUNCTIONS {#ai-functions}
-
-允许使用 [AI 函数](/zh/reference/functions/regular-functions/ai-functions)。调用 AI 函数时，还需要具有所选凭证的 `NAMED COLLECTION` 特权。
-
-* `AI FUNCTIONS`。级别：`GROUP`
-  * `aiClassify`。级别：`GLOBAL`
-  * `aiEmbed`。级别：`GLOBAL`
-  * `aiExtract`。级别：`GLOBAL`
-  * `aiFilter`。级别：`GLOBAL`
-  * `aiGenerate`。级别：`GLOBAL`
-  * `aiRedact`。级别：`GLOBAL`
-  * `aiSimilarity`。级别：`GLOBAL`
-  * `aiTranslate`。级别：`GLOBAL`
-
-示例：
-
-* `GRANT AI FUNCTIONS ON *.* TO john`
-* `GRANT aiGenerate, aiClassify ON *.* TO john`
-
 ### SOURCES {#sources}
 
 允许使用外部数据源。适用于基于数据源的[数据库引擎](/zh/reference/engines/database-engines/index)、[表引擎](/zh/reference/engines/table-engines/index)和[表函数](/zh/reference/functions/table-functions/index)。
@@ -698,18 +647,15 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
 * `AZURE`
 * `BIGQUERY`
 * `DISK`
-* `ELASTICSEARCH`
 * `FILE`
 * `HDFS`
 * `HIVE`
 * `JDBC`
 * `KAFKA`
 * `MONGO`
-* `MSSQL`
 * `MYSQL`
 * `NATS`
 * `ODBC`
-* `ORACLE`
 * `POSTGRES`
 * `RABBITMQ`
 * `REDIS`
@@ -766,7 +712,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
 <Warning>
-  源过滤器将 **正则表达式** 用作参数，因此以下授权
+  source 过滤器将 **regexp** 用作参数，因此以下授权
   `GRANT READ ON URL('http://www.google.com') TO john;`
 
   会允许执行下面这些查询：
@@ -796,19 +742,8 @@ GRANT READ ON S3('s3://foo/.*') TO john WITH GRANT OPTION
 GRANT CURRENT GRANTS(READ ON S3) TO alice
 ```
 
-**撤销：**
-
-```sql
--- Revokes only this filter, other filters on S3 are kept
-REVOKE READ ON S3('s3://foo/.*') FROM john
-
--- Revokes READ on S3, including all filters
-REVOKE READ ON S3 FROM john
-```
-
 **重要限制：**
 
-* **过滤器按字符串进行比较：** `REVOKE` 仅会移除与已授予的过滤器完全相同的过滤器。撤销 `S3('s3://foo/bar/.*')` 会抛出异常，而不会缩小 `S3('s3://foo/.*')` 这一授权的范围。
 * **不允许部分撤销：** 你不能只撤销已授权过滤模式中的一部分。如有需要，必须先撤销整个授权，再使用新的模式重新授权。
 * **不允许通配符授权：** 你不能使用 `GRANT READ ON *('regexp')` 或类似仅使用通配符的模式。必须指定具体的 source。
 
@@ -857,8 +792,6 @@ REVOKE READ ON S3 FROM john
 
 <CloudNotSupportedBadge />
 
-ClickHouse Cloud 不支持 `GRANT TABLE ENGINE`。有关 Cloud 中的其他差异，请参见 [ClickHouse Cloud 中的 GRANT](#grant-in-clickhouse-cloud)。
-
 允许在创建表时使用指定的表引擎。适用于[表引擎](/zh/reference/engines/table-engines/index)。
 
 **示例**
@@ -872,7 +805,7 @@ ClickHouse Cloud 不支持 `GRANT TABLE ENGINE`。有关 Cloud 中的其他差�
   来更改这一行为。
 </Note>
 
-某些带有外部数据源的表引擎可能需要对相应数据源具有 `READ`/`WRITE` 权限。请参见 [数据源](#sources)。
+某些带有外部源的表引擎可能需要对相应源具有 `READ`/`WRITE` 权限。请参见 [Sources](#sources)。
 
 例如，对于 AzureBlobStorage 表引擎，可能需要以下授权。
 
@@ -885,7 +818,8 @@ ClickHouse Cloud 不支持 `GRANT TABLE ENGINE`。有关 Cloud 中的其他差�
 将受管实体上的所有特权授予某个用户账户或角色。
 
 <Note>
-  ClickHouse Cloud 不支持 `GRANT ALL`。如需替代方案，请参见 [ClickHouse Cloud 中的 GRANT](#grant-in-clickhouse-cloud)。
+  ClickHouse Cloud 不支持 `ALL` 特权，其中 `default` 用户的权限受限。用户可以通过授予 `default_role`，向某个用户授予最大权限。更多详情请参见[此处](/zh/products/cloud/guides/security/cloud-access-management/manage-cloud-users)。
+  用户也可以使用 `GRANT CURRENT GRANTS`，并以 `default` 用户身份执行，以获得与 `ALL` 类似的效果。
 </Note>
 
 ### NONE {#none}

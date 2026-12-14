@@ -17,8 +17,6 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/DumpASTNode.h>
 #include <Parsers/ASTAlterQuery.h>
-#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
-#include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/Context.h>
@@ -67,11 +65,6 @@ public:
     /// TODO: Add `parent` to the IAST
     void visitDDLWithParent(ASTPtr parent, ASTPtr & ast) const
     {
-        /// The expressions of a row policy or of a masking policy are stored, and are evaluated later
-        /// in the context of the query reading the table: `currentDatabase` is the database of that query.
-        if (ast->as<ASTCreateRowPolicyQuery>() || ast->as<ASTCreateMaskingPolicyQuery>())
-            return;
-
         visitDDLChildren(ast);
 
         if (!tryVisitDynamicCast<ASTAlterQuery>(parent, ast) &&
@@ -165,10 +158,6 @@ private:
                 tryVisit<ASTSelectQuery>(child);
             else if (child->as<ASTSelectIntersectExceptQuery>())
                 tryVisit<ASTSelectIntersectExceptQuery>(child);
-            /// A parenthesized operand with its own `SETTINGS` clause stays wrapped into a union of its own
-            /// (see `ParserUnionQueryElement`), as does a parenthesized union that is not lifted into this one.
-            else if (child->as<ASTSelectWithUnionQuery>())
-                tryVisit<ASTSelectWithUnionQuery>(child);
         }
     }
 
@@ -590,6 +579,10 @@ private:
 
     void visitDDL(ASTPtr & /* parent */, ASTSystemQuery & query, ASTPtr &) const
     {
+        if (query.type != ASTSystemQuery::Type::RELOAD_DICTIONARY
+            && query.type != ASTSystemQuery::Type::UNLOAD_DICTIONARY)
+            return;
+
         if (!query.table || query.database || only_replace_current_database_function)
             return;
 
