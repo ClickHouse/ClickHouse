@@ -98,7 +98,7 @@ int verifyCertificateWithStore(X509_STORE_CTX * original_ctx, X509 * certificate
     }
     /// Revocation checks follow `store`, not the store the connection's context was created with.
     X509_VERIFY_PARAM * param = X509_STORE_CTX_get0_param(verify_ctx.get());
-    constexpr unsigned long crl_flags = X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL;
+    constexpr UInt64 crl_flags = X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL;
     X509_VERIFY_PARAM_clear_flags(param, crl_flags);
     X509_VERIFY_PARAM_set_flags(param, X509_VERIFY_PARAM_get_flags(X509_STORE_get0_param(store)) & crl_flags);
     X509_STORE_CTX_set_verify_cb(verify_ctx.get(), X509_STORE_CTX_get_verify_cb(original_ctx));
