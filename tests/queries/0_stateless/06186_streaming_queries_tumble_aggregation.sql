@@ -36,7 +36,7 @@ SELECT window_start, c
 FROM (SELECT windowStart() AS window_start, count() AS c FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE)
 WHERE window_start >= '2020-01-01 00:01:00' LIMIT 2;
 
--- max_rows_to_group_by counts the keys of one window.
+-- max_rows_to_group_by limits the keys of a window per thread: a window can hold up to max_rows_to_group_by * max_threads keys.
 SELECT k, count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k LIMIT 1 SETTINGS max_rows_to_group_by = 1, max_threads = 1; -- { serverError TOO_MANY_ROWS }
 
 -- An aggregation needs a TUMBLE window, and takes no GROUP BY modifier or overflow mode that depends on the end of the input.
