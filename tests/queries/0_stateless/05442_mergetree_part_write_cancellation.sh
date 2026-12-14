@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# no-random-detach: the INSERT that is killed must find the table; a reattach before it makes it fail with `UNKNOWN_TABLE`.
 #
 # A KILLed INSERT must stop while the MergeTree writer is still writing the columns of a large block,
 # for both Compact and Wide parts. The INSERT writes one block of many 1-row granules, which takes
