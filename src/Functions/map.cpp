@@ -297,8 +297,8 @@ public:
         {
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(data_keys.get()))
             {
-                auto null_map = nullable->getNullMapData();
-                if (!memoryIsZero(null_map.data(), 0, null_map.size()))
+                auto null_map = nullable->tryGetNullMapData();
+                if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS, "The nested column of first argument in function {} must not contain NULLs", getName());
 
@@ -617,7 +617,7 @@ private:
     static std::optional<NullMapView> getNullMap(const IColumn & column)
     {
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
-            return nullable->getNullMapData();
+            return nullable->tryGetNullMapData();
         return std::nullopt;
     }
 

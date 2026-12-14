@@ -10,6 +10,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <QueryPipeline/DistributedTopKCoordinator.h>
 #include <Common/Exception.h>
+#include <Common/iota.h>
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 #include <poll.h>
@@ -57,7 +58,7 @@ Block makeSequentialCandidates(size_t rows)
     auto primary = ColumnUInt64::create();
     auto & data = primary->getData();
     data.resize(rows);
-    std::iota(data.begin(), data.end(), 0);
+    DB::iota(data.data(), data.size(), UInt64(0));
 
     Block result;
     result.insert(ColumnWithTypeAndName(std::move(primary), make_intrusive<DataTypeUInt64>(), "primary"));
