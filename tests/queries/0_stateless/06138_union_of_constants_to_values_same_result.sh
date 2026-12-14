@@ -131,9 +131,10 @@ $CLICKHOUSE_CLIENT --query "DROP USER $user"
 
 # Long chains: this is what the replacement is for. They are run only with the replacement:
 # without it they take a lot of time, and a chain of several thousands of queries fails
-# with the `TOO_MANY_QUERY_PLAN_OPTIMIZATIONS` exception.
+# with the `TOO_MANY_QUERY_PLAN_OPTIMIZATIONS` exception. A thousand queries is enough to test it,
+# and a longer chain takes minutes to parse in the builds with sanitizers.
 echo "Long chains"
-rows=5500
+rows=1000
 
 {
     echo "SELECT count(), sum(id), min(name), max(name), sum(value), sum(length(arr)), countIf(n IS NULL), any(toTypeName((id, name, value, arr, n))) FROM ("

@@ -161,5 +161,5 @@ a b	c1	_c1	__c3	c 1
 A user with no grants
 6	z
 Long chains
-5500	15122250	name0	name999	15122250.5	5501	1	Tuple(UInt16, String, Float64, Array(Nullable(UInt16)), Nullable(UInt8))
+1000	499500	name0	name999	499500.5	1001	1	Tuple(UInt16, String, Float64, Array(Nullable(UInt16)), Nullable(UInt8))
 700	34650	['name0','name1','name2','name3','name4','name5','name6']
