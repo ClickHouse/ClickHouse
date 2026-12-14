@@ -149,7 +149,8 @@ public:
             ExpressionUsage expr_usage;
 
             auto * function_node = column_node->getExpression()->as<FunctionNode>();
-            if (function_node && function_node->getFunctionName() == "nested")
+            /// names of several dimensions give an array of tuples: no element to prune
+            if (function_node && function_node->getFunctionName() == "nested" && isTuple(column_node->getColumnType()))
             {
                 const auto & args = function_node->getArguments().getNodes();
                 if (args.size() >= 2)
