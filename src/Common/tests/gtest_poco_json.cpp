@@ -126,11 +126,18 @@ TEST(PocoJSON, stringify)
 ]
 })");
 
-    EXPECT_EQ(array->stringify(2, 0), R"([
-  1.5,  true,  null,  {
-  "z" : 1,  "a" : "é\/\n"  },  [
-  ],  {
-  }  ])");
+    /// With the step of zero there is no line break after an element, only the indent before it.
+    /// Ordinary literals, one element each: the style check refuses a comma followed by two spaces
+    /// in a source line, also inside a raw string.
+    EXPECT_EQ(
+        array->stringify(2, 0),
+        "[\n  1.5,"
+        "  true,"
+        "  null,"
+        "  {\n  \"z\" : 1,"
+        "  \"a\" : \"é\\/\\n\"  },"
+        "  [\n  ],"
+        "  {\n  }  ]");
 
     EXPECT_EQ(Poco::JSON::Stringifier::stringify(array, 1), R"([
  1.5,
