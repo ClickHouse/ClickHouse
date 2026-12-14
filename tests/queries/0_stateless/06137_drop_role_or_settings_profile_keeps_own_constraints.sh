@@ -10,10 +10,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 s="_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
-users="henry$s, bob$s, iris$s, jane$s, kate$s, leo$s, nina$s, olga$s, vera$s, walt$s, admin$s"
-roles="r_iris$s, r_outer$s, r_inner$s"
+users="henry$s, bob$s, iris$s, jane$s, kate$s, leo$s, nina$s, pat$s, olga$s, vera$s, walt$s, admin$s"
+roles="r_iris$s, r_outer$s, r_inner$s, r_pat$s"
 profiles="p_henry$s, p_free$s, p_bob$s, p_iris$s, p_to$s, p_kate_max$s, p_kate_min$s, p_leo_bound$s, p_leo_val$s"
-profiles+=", p_nina_compat$s, p_nina_bound$s, p_olga$s, p_default$s, p_vera$s, p_new$s"
+profiles+=", p_nina_compat$s, p_nina_bound$s, p_pat$s, p_olga$s, p_default$s, p_vera$s, p_new$s"
 
 function cleanup()
 {
@@ -63,6 +63,11 @@ ${CLICKHOUSE_CLIENT} -m -q "
     CREATE SETTINGS PROFILE p_nina_bound$s SETTINGS network_zstd_compression_level MIN 1 MAX 3;
     ALTER USER nina$s SETTINGS PROFILE 'p_nina_compat$s', PROFILE 'p_nina_bound$s';
     GRANT DROP SETTINGS PROFILE ON *.* TO nina$s;
+
+    CREATE SETTINGS PROFILE p_pat$s SETTINGS merge_tree_parts_to_delay_insert = 150 MAX 500 TO pat$s;
+    CREATE ROLE r_pat$s SETTINGS merge_tree_parts_to_delay_insert = '150' MAX 500;
+    GRANT r_pat$s TO pat$s;
+    GRANT DROP ROLE ON r_pat$s TO pat$s;
 
     CREATE SETTINGS PROFILE p_olga$s SETTINGS custom_drop_keeps_constraints$s = 1 CONST TO olga$s;
     GRANT DROP SETTINGS PROFILE ON *.* TO olga$s;
@@ -143,6 +148,10 @@ setting_of leo max_query_size
 setting_of nina network_zstd_compression_level
 run_as nina "DROP SETTINGS PROFILE p_nina_compat$s"
 setting_of nina network_zstd_compression_level
+
+# The value stays: the role writes it as a string, the profile as a number.
+run_as pat "DROP ROLE r_pat$s"
+setting_of pat merge_tree_parts_to_delay_insert
 
 # A user without constraints, and a SQL-defined and a config-defined user both bound by a `CONST` custom setting.
 run_as admin "CREATE ROLE OR REPLACE r_inner$s"

@@ -11,8 +11,6 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/SettingSource.h>
-#include <Common/SettingsChanges.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
 
 #include <algorithm>
@@ -245,45 +243,6 @@ void SettingsConstraints::checkRemovedSettings(const SettingsProfileElements & o
     {
         auto it = constraints.find(name);
         if (!kept_names.contains(name) && it != constraints.end() && it->second != Constraint{})
-            throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION, "Setting {} should not be changed", name);
-    }
-}
-
-void SettingsConstraints::checkConstrainedSettingsKept(
-    const Settings & values,
-    const SettingsChanges & changes,
-    const SettingsConstraints & new_constraints,
-    const Settings & new_values,
-    const SettingsChanges & new_changes) const
-{
-    /// Changes are applied in order, so the last value of a setting is the one in effect.
-    auto last_values = [](const SettingsChanges & list)
-    {
-        UnorderedMapWithMemoryTracking<String, Field> res;
-        for (const auto & change : list)
-            res[resolveSettingName(change.name)] = change.value;
-        return res;
-    };
-    auto old_values = last_values(changes);
-    auto kept_values = last_values(new_changes);
-
-    auto value_of = [](const auto & by_name, const String & name) -> std::optional<Field>
-    {
-        if (auto it = by_name.find(name); it != by_name.end())
-            return it->second;
-        return std::nullopt;
-    };
-
-    for (const auto & [name, constraint] : constraints)
-    {
-        if (constraint == Constraint{})
-            continue;
-        auto it = new_constraints.constraints.find(name);
-        bool kept = it != new_constraints.constraints.end() && it->second == constraint;
-        if (kept)
-            kept = Settings::hasBuiltin(name) ? values.get(name) == new_values.get(name)
-                                              : value_of(old_values, name) == value_of(kept_values, name);
-        if (!kept)
             throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION, "Setting {} should not be changed", name);
     }
 }
@@ -657,6 +616,36 @@ Field castValueOfSetting(const String & name, const Field & value)
         return settingCastValueUtil(name, value);
     else
         return SettingsT::castValueUtil(name, value);
+}
+
+/// Whether `name` has the same value in both, an absent value included.
+static bool hasSameValueOfSetting(const Settings & lhs, const Settings & rhs, const String & name)
+{
+    if (Settings::hasBuiltin(name))
+        return lhs.get(name) == rhs.get(name);
+    Field lhs_value;
+    Field rhs_value;
+    bool has_lhs = getCurrentValueOfSetting(lhs, name, lhs_value);
+    bool has_rhs = getCurrentValueOfSetting(rhs, name, rhs_value);
+    if (!has_lhs || !has_rhs)
+        return has_lhs == has_rhs;
+    /// A profile keeps a `merge_tree_` value as written, so `'8192'` and `8192` are the same value.
+    return castValueOfSetting<Settings>(name, lhs_value) == castValueOfSetting<Settings>(name, rhs_value);
+}
+
+void SettingsConstraints::checkConstrainedSettingsKept(
+    const Settings & values, const SettingsConstraints & new_constraints, const Settings & new_values) const
+{
+    for (const auto & [name, constraint] : constraints)
+    {
+        if (constraint == Constraint{})
+            continue;
+        auto it = new_constraints.constraints.find(name);
+        bool kept = it != new_constraints.constraints.end() && it->second == constraint
+            && hasSameValueOfSetting(values, new_values, name);
+        if (!kept)
+            throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION, "Setting {} should not be changed", name);
+    }
 }
 
 /// Casts `change.value` to the setting's declared type and returns the result. Returns Null if we should skip the setting: either because

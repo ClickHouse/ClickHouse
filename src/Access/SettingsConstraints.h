@@ -128,13 +128,8 @@ public:
     void checkRemovedSettings(const SettingsProfileElements & old_elements, const SettingsProfileElements & new_elements) const;
 
     /// Refuses a change after which a setting these constraints bind is bound differently or gets a different value.
-    /// `values`/`new_values`: a session's settings before/after; `changes`/`new_changes`: custom and `merge_tree_` values.
-    void checkConstrainedSettingsKept(
-        const Settings & values,
-        const SettingsChanges & changes,
-        const SettingsConstraints & new_constraints,
-        const Settings & new_values,
-        const SettingsChanges & new_changes) const;
+    /// `values` and `new_values` are the settings of a session before and after the change.
+    void checkConstrainedSettingsKept(const Settings & values, const SettingsConstraints & new_constraints, const Settings & new_values) const;
 
     /// Checks whether resetting the specified settings to their defaults violates these constraints.
     /// `after_reset` holds the values the resets land on, which `compatibility` may have derived.

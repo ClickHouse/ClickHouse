@@ -32,6 +32,8 @@ leo: max_query_size = 900
 nina: network_zstd_compression_level = 1
 nina: DROP SETTINGS PROFILE p_nina_compat: refused
 nina: network_zstd_compression_level = 1
+pat: DROP ROLE r_pat: ok
+pat: merge_tree_parts_to_delay_insert = 150
 admin: CREATE ROLE OR REPLACE r_inner: ok
 admin: DROP ROLE r_iris, r_outer, r_inner: ok
 admin: DROP SETTINGS PROFILE p_iris, p_to, p_kate_max, p_leo_val: ok

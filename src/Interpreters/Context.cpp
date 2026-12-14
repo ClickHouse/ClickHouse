@@ -4362,9 +4362,7 @@ void Context::checkSettingsConstraintsForRemoval(AccessEntityType type, const St
     try
     {
         before->getSettingsConstraintsAndCurrentProfiles()->constraints.checkConstrainedSettingsKept(
-            before->getSettingsRef(), elements->first.toSettingsChanges(),
-            after->getSettingsConstraintsAndCurrentProfiles()->constraints, after->getSettingsRef(),
-            elements->second.toSettingsChanges());
+            before->getSettingsRef(), after->getSettingsConstraintsAndCurrentProfiles()->constraints, after->getSettingsRef());
     }
     catch (Exception & e)
     {
