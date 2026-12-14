@@ -657,18 +657,17 @@ size_t DelimitedTextBatchReader::readStrings(IColumn & column, const FileColumn 
         const size_t window_end = std::min(to, row + STRINGS_WINDOW);
         const size_t window_rows = window_end - row;
 
-        /// The values of the window are not longer than the text from the first of them to the last one.
-        const size_t max_size = fields.end(window_end - 1) - fields.begin(row);
-
-        const size_t old_chars_size = chars.size();
         const size_t old_rows = offsets.size();
-        chars.resize(old_chars_size + max_size);
         offsets.resize(old_rows + window_rows);
         if (null_map)
             null_map->resize_fill(old_rows + window_rows);
 
         /// The values are copied 16 bytes at a time: the text has `BUFFER_SLACK` after a field, and the array has padding.
-        char * out = reinterpret_cast<char *>(chars.data()) + old_chars_size;
+        /// The memory is reserved for a value when there is not enough of it, as `insertData` does. It is not reserved for
+        /// the window at once: a bound that does not need a pass over the fields is the size of the text from the first
+        /// of the fields to the last one, which has the other fields of the rows as well, and every column would reserve it.
+        char * out = reinterpret_cast<char *>(chars.data()) + chars.size();
+        const char * out_capacity_end = reinterpret_cast<char *>(chars.data()) + chars.capacity();
         auto * out_offsets = offsets.data() + old_rows;
 
         size_t i = row;
@@ -707,6 +706,13 @@ size_t DelimitedTextBatchReader::readStrings(IColumn & column, const FileColumn 
             if (is_plain) [[likely]]
             {
                 const size_t size = end - begin;
+                if (size > static_cast<size_t>(out_capacity_end - out)) [[unlikely]]
+                {
+                    chars.resize_assume_reserved(out - reinterpret_cast<char *>(chars.data()));
+                    chars.reserve(chars.size() + size);
+                    out = reinterpret_cast<char *>(chars.data()) + chars.size();
+                    out_capacity_end = reinterpret_cast<char *>(chars.data()) + chars.capacity();
+                }
                 memcpySmallAllowReadWriteOverflow15(out, begin, size);
                 out += size;
                 out_offsets[i - row] = out - reinterpret_cast<char *>(chars.data());

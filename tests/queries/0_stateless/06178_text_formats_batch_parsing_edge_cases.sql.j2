@@ -323,4 +323,15 @@ SELECT id, l, hex(l) FROM format(CSV, 'id UInt32, l LowCardinality(String)', con
 SELECT id, f, hex(f) FROM format(CSV, 'id UInt32, f FixedString(3)', concat(
     '1,abc\r\n', '2,"de"\r\n', '3,\r\n', '4,g\n', repeat('0,fff\r\n', 60))) WHERE id != 0;
 
+SELECT 'TSV and CSV: memory for rows with short and long strings';
+-- A column of short strings does not reserve memory for the text of the other columns of the rows.
+SELECT sum(cityHash64(*)) FROM format(TSV,
+    arrayStringConcat(arrayMap(i -> concat('s', toString(i), ' String'), range(201)), ', '),
+    repeat(concat(repeat('x\t', 200), repeat('y', 100000), '\n'), 40))
+SETTINGS max_memory_usage = '100Mi';
+SELECT sum(cityHash64(*)) FROM format(CSV,
+    arrayStringConcat(arrayMap(i -> concat('s', toString(i), ' Nullable(String)'), range(201)), ', '),
+    repeat(concat(repeat('x,', 200), '"', repeat('y', 100000), '"\n'), 40))
+SETTINGS max_memory_usage = '100Mi';
+
 {% endfor -%}

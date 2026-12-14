@@ -247,6 +247,9 @@ CSV: ends of rows
 2	de\0	646500
 3	\0\0\0	000000
 4	g\0\0	670000
+TSV and CSV: memory for rows with short and long strings
+12243784935269621152
+12243784935269621152
 --- input_format_text_batch_parsing = 1
 TSV: integers
 1	1	2	3	4
@@ -496,3 +499,6 @@ CSV: ends of rows
 2	de\0	646500
 3	\0\0\0	000000
 4	g\0\0	670000
+TSV and CSV: memory for rows with short and long strings
+12243784935269621152
+12243784935269621152
