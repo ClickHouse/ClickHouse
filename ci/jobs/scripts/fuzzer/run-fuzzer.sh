@@ -98,6 +98,8 @@ function configure
     cp -av --dereference "$repo_dir"/tests/config/config.d/jemalloc_flush_profile.yaml $CONFIG_DIR/config.d
     # 128MB caches, so evictions happen under the fuzzer's load.
     cp -av --dereference "$repo_dir"/tests/config/config.d/small_caches.xml $CONFIG_DIR/config.d
+    # What the isolated server sees, as in the stateless tests: without `/usr`, sanitizer reports cannot run `llvm-symbolizer`.
+    cp -av --dereference "$repo_dir"/tests/config/config.d/filesystem_isolation.xml $CONFIG_DIR/config.d
     cp -av --dereference "$repo_dir"/tests/config/server.crt "$repo_dir"/tests/config/server.key $CONFIG_DIR
     cp -av --dereference "$repo_dir"/tests/config/users.d/ci_logs_sender.yaml $CONFIG_DIR/users.d
     cp -av --dereference "$repo_dir"/ci/jobs/scripts/fuzzer/query-fuzzer-tweaks-users.xml $CONFIG_DIR/users.d
