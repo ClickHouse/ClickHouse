@@ -2765,8 +2765,7 @@ TEST(IOTestAwsS3Client, WebIdentityRefreshInFiber)
         {
             /// The request is read as the mock below reads it, so closing the connection does not reset it. The SDK
             /// takes an empty answer for no credentials and does not retry it.
-            const DB::Settings settings;
-            DB::HTMLForm form(settings, request, *request.getStream());
+            DB::readRequestBody(request);
             sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "");
             return;
         }

@@ -8,7 +8,6 @@
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 
 
-
 namespace DB
 {
 

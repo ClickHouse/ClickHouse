@@ -4,8 +4,6 @@
 #include <memory>
 #include <string>
 
-#include <Core/Settings.h>
-#include <Server/HTTP/HTMLForm.h>
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
 #include <Poco/Net/MessageHeader.h>
@@ -117,14 +115,22 @@ public:
         last_request_info->headers = request;
 
         /// The parameters arrive form-encoded in the POST body, as the AWS SDK sends them.
-        const DB::Settings settings;
-        DB::HTMLForm form(settings, request, *request.getStream());
-        last_request_info->query_params.assign(form.begin(), form.end());
+        Poco::URI form;
+        form.setRawQuery(DB::readRequestBody(request));
+        last_request_info->query_params = form.getQueryParameters();
 
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
 
         /// The response element names follow the action: `AssumeRole` or `AssumeRoleWithWebIdentity`.
-        const std::string action = form.get("Action", "AssumeRole");
+        std::string action = "AssumeRole";
+        for (const auto & [name, value] : last_request_info->query_params)
+        {
+            if (name == "Action")
+            {
+                action = value;
+                break;
+            }
+        }
         std::string result_xml = fmt::format(R"(
 <{0}Response xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
 <{0}Result>
