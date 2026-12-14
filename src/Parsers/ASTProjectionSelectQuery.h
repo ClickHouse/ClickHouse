@@ -2,7 +2,6 @@
 
 #include <Core/Names.h>
 #include <Parsers/IAST.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -26,7 +25,6 @@ public:
     String getID(char) const override { return "ProjectionSelectQuery"; }
 
     ASTPtr clone() const override;
-    void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
     ASTPtr & refSelect() { return getExpression(Expression::SELECT); }
 
@@ -56,7 +54,7 @@ protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
 
 private:
-    UnorderedMapWithMemoryTracking<Expression, size_t> positions;
+    std::unordered_map<Expression, size_t> positions;
 
     ASTPtr & getExpression(Expression expr);
 };

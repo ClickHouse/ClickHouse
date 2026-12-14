@@ -1,3 +1,6 @@
+-- Tags: zookeeper
+-- Tag zookeeper: uses ReplicatedMergeTree.
+
 -- A read with parallel replicas with a custom key is sent to the replicas as query text. A replica must not return
 -- the rows excluded by `additional_table_filters` when it would match the filter differently: by the short table
 -- name against its own current database, or by an alias the shipped query renames.
@@ -30,4 +33,31 @@ SELECT DISTINCT v FROM t ORDER BY v
 SETTINGS additional_table_filters = {'t': 'v < 9'}, enable_parallel_replicas = 2,
     parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v'; -- { serverError SUPPORT_IS_DISABLED }
 
+SELECT 'old analyzer, MergeTree';
+SELECT DISTINCT v FROM t ORDER BY v
+SETTINGS enable_analyzer = 0, additional_table_filters = {'t': 'v < 9'}, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v';
+
+SELECT count(), sum(v) FROM t
+SETTINGS enable_analyzer = 0, additional_table_filters = {'t': 'v < 9'}, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v';
+
+SELECT DISTINCT v FROM t ORDER BY v
+SETTINGS enable_analyzer = 0, additional_table_filters = {'t': 'v < 9'}, enable_parallel_replicas = 2,
+    parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v'; -- { serverError SUPPORT_IS_DISABLED }
+
+DROP TABLE IF EXISTS tr;
+CREATE TABLE tr (k UInt32, v UInt32) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/05961_tr', 'r1') ORDER BY k;
+INSERT INTO tr SELECT number, number % 12 FROM numbers(60);
+
+SELECT 'old analyzer, ReplicatedMergeTree';
+SELECT DISTINCT v FROM tr ORDER BY v
+SETTINGS enable_analyzer = 0, additional_table_filters = {'tr': 'v < 9'}, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v';
+
+SELECT count(), sum(v) FROM tr
+SETTINGS enable_analyzer = 0, additional_table_filters = {'tr': 'v < 9'}, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v';
+
+SELECT DISTINCT v FROM tr ORDER BY v
+SETTINGS enable_analyzer = 0, additional_table_filters = {'tr': 'v < 9'}, enable_parallel_replicas = 2,
+    parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v'; -- { serverError SUPPORT_IS_DISABLED }
+
+DROP TABLE tr;
 DROP TABLE t;

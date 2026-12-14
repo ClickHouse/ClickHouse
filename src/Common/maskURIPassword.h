@@ -28,6 +28,12 @@ inline constexpr std::string_view URI_AUTHORITY_TERMINATORS = "/?#";
 /// Replace the password `findURIPasswordRange` finds with `[HIDDEN]`. Returns whether anything was masked.
 bool maskURIPassword(String & uri, std::string_view authority_terminators = "/");
 
+/// For the callers of this branch that still pass a pointer.
+inline bool maskURIPassword(String * uri, std::string_view authority_terminators = "/")
+{
+    return maskURIPassword(*uri, authority_terminators);
+}
+
 /// Hides the secret option values and the URI password of a MongoDB connection string or option list; returns whether any was hidden.
 /// As the driver reads them, an option name is case-insensitive and not percent-decoded, and a value runs to the next '&'.
 bool maskMongoDBConnectionString(String & str);

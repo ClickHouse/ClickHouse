@@ -12,14 +12,16 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 
 이 설정은 ClickHouse 서버를 구성하는 데 사용되며 ClickHouse 소스에서 자동으로 생성됩니다.
 
-## tmp_path {#tmp_path}
+<div id="tmp_path">
+  ## tmp_path
+</div>
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/tmp/" changeable_without_restart="No" />
 
 대규모 쿼리를 처리할 때 사용할 임시 데이터를 저장하는 로컬 파일 시스템 경로입니다.
 
 <Note>
-  * `tmp_policy` 또는 `temporary_data_in_cache`가 설정되어 있으면 `tmp_path`는 사용되지 않습니다.
+  * 임시 데이터 저장소를 구성하는 옵션으로는 tmp&#95;path, tmp&#95;policy, temporary&#95;data&#95;in&#95;cache 중 하나만 사용할 수 있습니다.
   * 끝의 슬래시는 필수입니다.
 </Note>
 
@@ -29,7 +31,9 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 <tmp_path>/var/lib/clickhouse/tmp/</tmp_path>
 ```
 
-## tmp_policy {#tmp_policy}
+<div id="tmp_policy">
+  ## tmp_policy
+</div>
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />
 
@@ -44,8 +48,7 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 </Note>
 
 <Note>
-  * `tmp_policy`가 설정되어 있으면 `tmp_path`는 사용되지 않습니다.
-  * `tmp_policy`는 [`temporary_data_in_cache`](/ko/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache)와 함께 사용할 수 있습니다. 이때 임시 데이터는 캐시에 기록되며, 캐시에 공간이 없어 저장하지 못한 데이터는 정책의 볼륨에 기록됩니다.
+  * 임시 데이터 저장소를 구성할 때 사용할 수 있는 옵션은 `tmp_path`, `tmp_policy`, `temporary_data_in_cache` 중 하나뿐입니다.
   * `move_factor`, `keep_free_space_bytes`, `max_data_part_size_bytes`는 무시됩니다.
   * 정책에는 *정확히 하나의 볼륨*이 있어야 합니다
 
