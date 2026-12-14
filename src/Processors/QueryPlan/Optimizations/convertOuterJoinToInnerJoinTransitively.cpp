@@ -188,6 +188,8 @@ void collectNullRejectedColumnsFromFilter(const FilterStep & filter, NameSet & n
         null_rejected_columns.insert(input->result_name);
 }
 
+}
+
 void collectNullRejectedColumnsFromJoinConditions(const JoinStepLogical & join, NameSet & left, NameSet & right)
 {
     const auto & actions = join.getActionsDAG();
@@ -230,10 +232,16 @@ void collectNullRejectedColumnsFromJoinConditions(const JoinStepLogical & join, 
         }
     };
 
+    /// An equality compared in a `Variant`/`Dynamic`/`JSON` common type matches a NULL key to a NULL key.
+    auto matches_null_key = [](const JoinActionRef & operand)
+    { return operand && (isVariant(operand.getType()) || isDynamic(operand.getType()) || isObject(operand.getType())); };
+
     for (const auto & expression : join_operator.expression)
     {
         auto [op, lhs, rhs] = expression.asBinaryPredicate();
         if (!is_null_rejecting_operator(op))
+            continue;
+        if (op == JoinConditionOperator::Equals && (matches_null_key(lhs) || matches_null_key(rhs)))
             continue;
 
         for (const auto & operand : {lhs, rhs})
@@ -255,6 +263,9 @@ void collectNullRejectedColumnsFromJoinConditions(const JoinStepLogical & join, 
         }
     }
 }
+
+namespace
+{
 
 /// Split a constraint on the join's output header between its two inputs.
 std::pair<NameSet, NameSet> splitNullRejectedColumnsOnJoin(const JoinStepLogical & join, const NameSet & null_rejected_columns)

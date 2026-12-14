@@ -490,6 +490,9 @@ void skipDeduplicationAfterSetOperationJoin(QueryPlan::Node & node);
 /// above but handles all filter shapes where this one matches a subset.
 void convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
 
+/// Adds to `left`/`right` the input columns of each side in which a NULL never reaches the output of the join.
+void collectNullRejectedColumnsFromJoinConditions(const JoinStepLogical & join, NameSet & left, NameSet & right);
+
 /// A separate tree traverse to apply sorting properties after *InOrder optimizations.
 void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
 

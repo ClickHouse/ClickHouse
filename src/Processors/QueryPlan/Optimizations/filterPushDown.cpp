@@ -844,6 +844,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     VectorWithMemoryTracking<JoinActionRefPair> equivalent_expressions;
     /// a null key of a plain equality matches nothing, same for a key equivalent to it
     NameSet null_rejecting_equivalent_columns;
+    /// input columns of each stream in which a null never reaches the join output
+    NameSet left_stream_null_rejected_columns;
+    NameSet right_stream_null_rejected_columns;
 
     bool has_single_clause = table_join_ptr && table_join_ptr->getClauses().size() == 1;
     if (has_single_clause && !filled_join)
@@ -906,6 +909,18 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
                 || null_rejecting_equivalent_columns.contains(rhs.getColumnName()))
                 null_rejecting_equivalent_columns.insert({lhs.getColumnName(), rhs.getColumnName()});
         }
+
+        collectNullRejectedColumnsFromJoinConditions(*logical_join, left_stream_null_rejected_columns, right_stream_null_rejected_columns);
+        /// A pushed filter reads its stream's columns by name, so keep only the names its header carries once.
+        auto keep_unique_names = [](NameSet & columns, const Block & header)
+        {
+            UnorderedMapWithMemoryTracking<String, size_t> occurrences;
+            for (const auto & column : header)
+                ++occurrences[column.name];
+            std::erase_if(columns, [&](const auto & name) { return occurrences[name] != 1; });
+        };
+        keep_unique_names(left_stream_null_rejected_columns, *left_stream_input_header);
+        keep_unique_names(right_stream_null_rejected_columns, *right_stream_input_header);
     }
 
     auto get_available_columns_for_filter = [&](bool push_to_left_stream, bool filter_push_down_input_columns_available, bool require_stable_types = false)
@@ -1241,6 +1256,8 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         equivalent_right_stream_column_to_left_stream_column,
         cross_type_equivalent_columns,
         null_rejecting_equivalent_columns,
+        left_stream_null_rejected_columns,
+        right_stream_null_rejected_columns,
         equivalent_expression_nodes,
         left_stream_only_matched,
         right_stream_only_matched,
@@ -1518,6 +1535,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             auto left_partial_filter_dag = tryToExtractPartialPredicate(filter->getExpression(), filter->getFilterColumnName(), left_stream_stable_columns_to_push_down);
             if (left_partial_filter_dag.has_value())
             {
+                ActionsDAG::skipNullKeysBeforeThrowingAtoms(*left_partial_filter_dag, left_stream_null_rejected_columns);
                 const auto partial_predicate_column_name = left_partial_filter_dag->getOutputs().front()->result_name;
                 addFilterOnTop(*child_node, 0, nodes, std::move(*left_partial_filter_dag));
                 ++updated_steps;
@@ -1534,6 +1552,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             auto right_partial_filter_dag = tryToExtractPartialPredicate(filter->getExpression(), filter->getFilterColumnName(), right_stream_stable_columns_to_push_down);
             if (right_partial_filter_dag.has_value())
             {
+                ActionsDAG::skipNullKeysBeforeThrowingAtoms(*right_partial_filter_dag, right_stream_null_rejected_columns);
                 const auto partial_predicate_column_name = right_partial_filter_dag->getOutputs().front()->result_name;
                 addFilterOnTop(*child_node, 1, nodes, std::move(*right_partial_filter_dag));
                 ++updated_steps;
