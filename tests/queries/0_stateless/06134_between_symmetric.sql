@@ -90,8 +90,9 @@ SELECT now() BETWEEN symmetric AT LOCAL AND now() + INTERVAL 1 HOUR FROM (SELECT
 
 -- 16. MergeTree primary-key pruning with force_primary_key = 1
 CREATE TABLE t_between_pk (id UInt32) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_between_pk SELECT number FROM numbers(100);
+INSERT INTO t_between_pk SELECT number FROM numbers(300);
 SELECT id FROM t_between_pk WHERE id BETWEEN SYMMETRIC 20 AND 18 ORDER BY id SETTINGS force_primary_key = 1;
+SELECT id FROM t_between_pk WHERE id BETWEEN SYMMETRIC 256 AND 254 ORDER BY id SETTINGS force_primary_key = 1;
 DROP TABLE t_between_pk;
 
 -- 17. Mixed Date / DateTime bounds must not drop matching rows during PK pruning

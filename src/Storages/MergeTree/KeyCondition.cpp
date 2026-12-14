@@ -5683,49 +5683,51 @@ void KeyCondition::extractAtomsFromFunction(const RPNBuilderTreeNode & node, con
             return;
 
         const auto * key_dag = key_arg.getDAGNode();
-        if (!key_dag || !isInteger(removeNullable(removeLowCardinality(key_dag->result_type))))
+        if (!key_dag || !isNativeInteger(removeNullable(removeLowCardinality(key_dag->result_type))))
             return;
 
         auto col_a = arg_a.getConstantColumn();
         auto col_b = arg_b.getConstantColumn();
-        if (!isInteger(removeNullable(col_a.type)) || !col_a.type->equals(*col_b.type))
+        if (!isNativeInteger(removeNullable(col_a.type)) || !isNativeInteger(removeNullable(col_b.type)))
             return;
+
         const Field field_a = (*col_a.column)[0];
         const Field field_b = (*col_b.column)[0];
-
-        if (field_a.isNull() || field_b.isNull() || field_a.isNaN() || field_b.isNaN())
+        if (field_a.isNull() || field_b.isNull())
             return;
 
-        auto extract_interval = [&](const ColumnWithTypeAndName & lo, const ColumnWithTypeAndName & hi) -> std::optional<RPNElement>
+        const auto compare_greater = [](const Field & lhs, const Field & rhs) -> bool
         {
-            AtomGroup lo_group;
-            AtomGroup hi_group;
-            extractComparisonAtomsForKeyArgument(key_arg, info, "greaterOrEquals", lo, /*allow_relaxed_pruning=*/ true, lo_group);
-            extractComparisonAtomsForKeyArgument(key_arg, info, "lessOrEquals", hi, /*allow_relaxed_pruning=*/ true, hi_group);
-
-            if (lo_group.atoms.size() == 1 && hi_group.atoms.size() == 1)
-            {
-                auto & lo_atom = lo_group.atoms[0];
-                auto & hi_atom = hi_group.atoms[0];
-                if (lo_atom.key_columns == hi_atom.key_columns
-                    && lo_atom.function == RPNElement::FUNCTION_IN_RANGE
-                    && hi_atom.function == RPNElement::FUNCTION_IN_RANGE)
-                {
-                    if (auto intersected = lo_atom.range.intersectWith(hi_atom.range))
-                    {
-                        lo_atom.range = std::move(*intersected);
-                        return std::move(lo_atom);
-                    }
-                }
-            }
-            return std::nullopt;
+            if (lhs.getType() == Field::Types::Int64 && rhs.getType() == Field::Types::UInt64)
+                return lhs.safeGet<Int64>() >= 0 && static_cast<UInt64>(lhs.safeGet<Int64>()) > rhs.safeGet<UInt64>();
+            if (lhs.getType() == Field::Types::UInt64 && rhs.getType() == Field::Types::Int64)
+                return rhs.safeGet<Int64>() < 0 || lhs.safeGet<UInt64>() > static_cast<UInt64>(rhs.safeGet<Int64>());
+            return lhs > rhs;
         };
 
-        if (auto forward = extract_interval(col_a, col_b))
-            group.atoms.push_back(std::move(*forward));
-        else if (auto reverse = extract_interval(col_b, col_a))
-            group.atoms.push_back(std::move(*reverse));
+        const ColumnWithTypeAndName & lo = compare_greater(field_a, field_b) ? col_b : col_a;
+        const ColumnWithTypeAndName & hi = compare_greater(field_a, field_b) ? col_a : col_b;
 
+        AtomGroup lo_group;
+        AtomGroup hi_group;
+        extractComparisonAtomsForKeyArgument(key_arg, info, "greaterOrEquals", lo, /*allow_relaxed_pruning=*/ true, lo_group);
+        extractComparisonAtomsForKeyArgument(key_arg, info, "lessOrEquals", hi, /*allow_relaxed_pruning=*/ true, hi_group);
+
+        if (lo_group.atoms.size() == 1 && hi_group.atoms.size() == 1)
+        {
+            auto & lo_atom = lo_group.atoms[0];
+            auto & hi_atom = hi_group.atoms[0];
+            if (lo_atom.key_columns == hi_atom.key_columns
+                && lo_atom.function == RPNElement::FUNCTION_IN_RANGE
+                && hi_atom.function == RPNElement::FUNCTION_IN_RANGE)
+            {
+                if (auto intersected = lo_atom.range.intersectWith(hi_atom.range))
+                {
+                    lo_atom.range = std::move(*intersected);
+                    group.atoms.push_back(std::move(lo_atom));
+                }
+            }
+        }
         return;
     }
     const auto atom_it = atom_map.find(func_name);
