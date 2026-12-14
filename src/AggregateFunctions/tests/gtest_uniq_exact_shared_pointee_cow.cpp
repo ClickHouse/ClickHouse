@@ -10,10 +10,7 @@ using namespace DB;
 namespace
 {
 using Key = UInt64;
-constexpr size_t initial_size_degree = 4;
-using SingleLevelSet = HashSetWithStackMemory<Key, HashCRC32<Key>, initial_size_degree>;
-using TwoLevelSet = TwoLevelHashSet<Key, HashCRC32<Key>>;
-using TestSet = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+using TestSet = UniqExactSet<Key, HashCRC32<Key>>;
 
 void fillSet(TestSet & set, size_t start, size_t count)
 {

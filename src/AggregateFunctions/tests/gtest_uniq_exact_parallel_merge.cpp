@@ -3,6 +3,8 @@
 #include <Common/ThreadPool.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <IO/WriteBufferFromString.h>
+
 #include <gtest/gtest.h>
 
 using namespace DB;
@@ -11,10 +13,7 @@ namespace
 {
 /// Instantiate the same concrete type used by AggregateFunctionUniqExact<UInt64>.
 using Key = UInt64;
-constexpr size_t initial_size_degree = 4;
-using SingleLevelSet = HashSetWithStackMemory<Key, HashCRC32<Key>, initial_size_degree>;
-using TwoLevelSet = TwoLevelHashSet<Key, HashCRC32<Key>>;
-using TestSet = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+using TestSet = UniqExactSet<Key, HashCRC32<Key>>;
 
 void fillSet(TestSet & set, size_t start, size_t count)
 {
@@ -24,6 +23,25 @@ void fillSet(TestSet & set, size_t start, size_t count)
         set.insert<Key, SetLevelHint::unknown>(std::move(key));
     }
 }
+}
+
+/// Force a probe chain across the end of both the initial and the grown table.
+/// Compare the bytes with the original hash set after each insertion.
+TEST(UniqExactSmallSet, SerializedOrderAcrossGrowth)
+{
+    UniqExactSet<Key, TrivialHash> set;
+    HashSetWithStackMemory<Key, TrivialHash, 4> reference;
+    for (const Key key : {63, 127, 191, 255, 319, 383, 447, 511, 0, 0, 63, 575, 639})
+    {
+        set.insert<const Key &, SetLevelHint::singleLevel>(key);
+        reference.insert(key);
+
+        WriteBufferFromOwnString actual;
+        WriteBufferFromOwnString expected;
+        set.write(actual);
+        reference.write(expected);
+        EXPECT_EQ(actual.str(), expected.str()) << key;
+    }
 }
 
 /// Test pairwise merge (the existing path) with thread pool.

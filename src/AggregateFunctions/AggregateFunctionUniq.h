@@ -152,11 +152,7 @@ struct AggregateFunctionUniqExactData
 {
     using Key = T;
 
-    /// When creating, the hash table must be small.
-    static constexpr size_t initial_size_degree = 4;
-    using SingleLevelSet = HashSetWithStackMemory<Key, HashCRC32<Key>, initial_size_degree>;
-    using TwoLevelSet = TwoLevelHashSet<Key, HashCRC32<Key>>;
-    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+    using Set = UniqExactSet<Key, HashCRC32<Key>>;
 
     Set set;
 
@@ -173,11 +169,7 @@ struct AggregateFunctionUniqExactData<std::string_view, is_able_to_parallelize_m
 {
     using Key = UInt128;
 
-    /// When creating, the hash table must be small.
-    static constexpr size_t initial_size_degree = 3;
-    using SingleLevelSet = HashSetWithStackMemory<Key, UInt128TrivialHash, initial_size_degree>;
-    using TwoLevelSet = TwoLevelHashSet<Key, UInt128TrivialHash>;
-    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+    using Set = UniqExactSet<Key, UInt128TrivialHash>;
 
     Set set;
 
@@ -194,11 +186,7 @@ struct AggregateFunctionUniqExactData<IPv6, is_able_to_parallelize_merge_>
 {
     using Key = UInt128;
 
-    /// When creating, the hash table must be small.
-    static constexpr size_t initial_size_degree = 3;
-    using SingleLevelSet = HashSetWithStackMemory<Key, UInt128TrivialHash, initial_size_degree>;
-    using TwoLevelSet = TwoLevelHashSet<Key, UInt128TrivialHash>;
-    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+    using Set = UniqExactSet<Key, UInt128TrivialHash>;
 
     Set set;
 
