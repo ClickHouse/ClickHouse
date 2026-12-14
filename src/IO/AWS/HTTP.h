@@ -82,8 +82,8 @@ std::pair<std::string_view, bool> splitFIPSRegion(std::string_view region);
 /// is in the commercial partition. A new partition is added here only.
 std::string_view getDNSSuffixOfRegion(std::string_view region);
 
-/// The endpoint of a service of AWS in a region by the endpoint rules of the AWS SDKs: `https://glue.us-east-1.amazonaws.com`.
-/// The FIPS variant of a region asks for the FIPS endpoint of the region: `https://glue-fips.us-east-1.amazonaws.com`.
+/// The endpoint of a service of AWS in a region by the endpoint rules of the AWS SDKs: the host `glue.us-east-1.amazonaws.com` over HTTPS.
+/// The FIPS variant of a region asks for the FIPS endpoint of the region: the host `glue-fips.us-east-1.amazonaws.com`.
 /// A region that cannot be a label of a host name is refused with `BAD_ARGUMENTS`.
 String getRegionalEndpoint(std::string_view service, std::string_view region_or_fips_variant);
 

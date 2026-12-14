@@ -20,11 +20,6 @@
 #include <sstream>
 
 
-namespace DB::ErrorCodes
-{
-    extern const int BAD_ARGUMENTS;
-}
-
 namespace DataLake::Glue
 {
 
