@@ -29,15 +29,21 @@ trap cleanup EXIT
 # names, so the hook reaches `_tmp_replace_*` first.
 $CLICKHOUSE_CLIENT -q "CREATE TABLE idle (x UInt64) ENGINE = MergeTree ORDER BY x"
 
-$CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $CTAS_FP"
-
-$CLICKHOUSE_CLIENT -q "CREATE TABLE t ENGINE = MergeTree ORDER BY x AS SELECT number AS x FROM numbers(10)" >"$CTAS_OUT" 2>&1 &
-ctas_pid=$!
-
-# The query has filled its temporary table and waits before renaming it to `t`.
-$CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $CTAS_FP PAUSE"
-
-tmp_table=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database = currentDatabase() AND startsWith(name, '_tmp_replace_')")
+# The failpoint is server-global: another `CREATE OR REPLACE` (e.g. of the union table of a system log at its first
+# flush) can take the pause, and then the `CREATE` below renames its table at once. Repeat until the pause is ours.
+for _ in {1..10}
+do
+    $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $CTAS_FP"
+    $CLICKHOUSE_CLIENT -q "CREATE TABLE t ENGINE = MergeTree ORDER BY x AS SELECT number AS x FROM numbers(10)" >"$CTAS_OUT" 2>&1 &
+    ctas_pid=$!
+    # The query has filled its temporary table and waits before renaming it to `t`.
+    $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $CTAS_FP PAUSE"
+    tmp_table=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database = currentDatabase() AND startsWith(name, '_tmp_replace_')")
+    [ -n "$tmp_table" ] && break
+    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $CTAS_FP"
+    wait $ctas_pid
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t SYNC"
+done
 
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $HOOK_FP"
 
@@ -69,6 +75,8 @@ function start_paused_hook()
 }
 
 start_paused_hook
+# The reattach is paused before its `DETACH`.
+kill -0 "$hook_pid" 2>/dev/null && echo "paused"
 
 # A slow reader starts using the temporary table after the check, so that a hook which detached it has to wait for
 # the reader, while the `CREATE` renames the table.
@@ -82,6 +90,7 @@ do
     [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '$READER_QUERY_ID' AND read_rows > 0")" -ge 1 ] && break
     sleep 0.1
 done
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '$READER_QUERY_ID' AND read_rows > 0"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $HOOK_FP"
 
@@ -93,8 +102,10 @@ do
     sleep 0.1
 done
 
+# The `CREATE` still waits before the rename.
+$CLICKHOUSE_CLIENT -q "EXISTS TABLE t"
 $CLICKHOUSE_CLIENT -q "SYSTEM NOTIFY FAILPOINT $CTAS_FP"
-wait $ctas_pid
+wait "$ctas_pid"
 
 $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '$READER_QUERY_ID' SYNC" >/dev/null
 wait $reader_pid
