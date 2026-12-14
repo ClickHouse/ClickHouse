@@ -21,3 +21,11 @@ BAD_ARGUMENTS
 BAD_ARGUMENTS
 It does not let duplicate entries:
 BAD_ARGUMENTS
+An invalid header rejects the query before it runs:
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+[3]
+0
+0

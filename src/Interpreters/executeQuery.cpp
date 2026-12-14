@@ -2682,6 +2682,36 @@ static void checkQueryIsAllowedOnIntrospectionPort(const IAST & ast, const Conte
             ASTSystemQuery::typeToString(system_query->type));
 }
 
+/// Throws if the `http_response_headers` setting is invalid.
+static void fillHTTPResponseHeaders(const Settings & settings, QueryResultDetails & result_details)
+{
+    const Map & additional_http_headers = settings[Setting::http_response_headers].value;
+    for (const auto & key_value : additional_http_headers)
+    {
+        if (key_value.getType() != Field::Types::Tuple
+            || key_value.safeGet<Tuple>().size() != 2)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the `http_response_headers` setting must be a Map");
+
+        if (key_value.safeGet<Tuple>().at(0).getType() != Field::Types::String)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be Strings");
+
+        if (key_value.safeGet<Tuple>().at(1).getType() != Field::Types::String)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting must be Strings");
+
+        String key = key_value.safeGet<Tuple>().at(0).safeGet<String>();
+        String value = key_value.safeGet<Tuple>().at(1).safeGet<String>();
+
+        if (key.empty() || !std::all_of(key.begin(), key.end(), isHTTPTokenChar))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be valid HTTP header names");
+
+        if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting cannot contain ASCII control characters");
+
+        if (!result_details.additional_headers.emplace(key, value).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are duplicate entries in the `http_response_headers` setting");
+    }
+}
+
 
 static BlockIO executeQueryImpl(
     const char * begin,
@@ -3248,6 +3278,9 @@ static BlockIO executeQueryImpl(
                 if (query_with_output && query_with_output->out_file)
                     context->setSetting("framing_output_format", String("None"));
             }
+
+            if (client_interface == ClientInfo::Interface::HTTP && !internal)
+                fillHTTPResponseHeaders(settings, result_details);
 
             const bool run_query_in_background = settings[Setting::run_query_in_background].value;
 
@@ -5191,6 +5224,9 @@ void executeQuery(
     }
     catch (...)
     {
+        /// The headers are for a successful result only.
+        result_details.additional_headers.clear();
+
         if (handle_exception_in_output_format)
         {
             update_format_on_exception_if_needed();
@@ -5215,35 +5251,6 @@ void executeQuery(
     /// settings, now that they are final, before the framing format is created and the pipeline is
     /// executed - so the queues match the framing decision and no queue captures packets nobody drains.
     syncFramingQueuesWithSettings(context, framing_queues);
-
-    const Map & additional_http_headers = context->getSettingsRef()[Setting::http_response_headers].value;
-    if (!additional_http_headers.empty())
-    {
-        for (const auto & key_value : additional_http_headers)
-        {
-            if (key_value.getType() != Field::Types::Tuple
-                || key_value.safeGet<Tuple>().size() != 2)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the `http_response_headers` setting must be a Map");
-
-            if (key_value.safeGet<Tuple>().at(0).getType() != Field::Types::String)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be Strings");
-
-            if (key_value.safeGet<Tuple>().at(1).getType() != Field::Types::String)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting must be Strings");
-
-            String key = key_value.safeGet<Tuple>().at(0).safeGet<String>();
-            String value = key_value.safeGet<Tuple>().at(1).safeGet<String>();
-
-            if (key.empty() || !std::all_of(key.begin(), key.end(), isHTTPTokenChar))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be valid HTTP header names");
-
-            if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting cannot contain ASCII control characters");
-
-            if (!result_details.additional_headers.emplace(key, value).second)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are duplicate entries in the `http_response_headers` setting");
-        }
-    }
 
     if (streams.dispatched)
     {
