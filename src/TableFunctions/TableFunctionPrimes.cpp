@@ -60,7 +60,7 @@ private:
 
 ColumnsDescription TableFunctionPrimes::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
-    return ColumnsDescription{{{"prime", make_intrusive<DataTypeUInt64>()}}};
+    return ColumnsDescription{{{"prime", std::make_shared<DataTypeUInt64>()}}};
 }
 
 UInt64 TableFunctionPrimes::evaluateArgument(ContextPtr context, ASTPtr & argument) const
@@ -72,7 +72,7 @@ UInt64 TableFunctionPrimes::evaluateArgument(ContextPtr context, ASTPtr & argume
     if (!isNativeNumber(type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
-    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
     if (!converted)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -249,7 +249,7 @@ WHERE prime BETWEEN 1e6 AND 1e6 + 100
 ```
 - This value-range optimization does not apply to bounded table functions (`primes(N)`, `primes(offset, count[, step])`) with `WHERE`, because those variants define a finite table by prime index and the filter must be evaluated after generating that table to preserve semantics.
 - Using a non-zero offset and/or step greater than 1 (`primes(offset, count)` / `primes(offset, count, step)`) may be slower because additional primes may need to be generated and skipped internally. If you don't need an offset or step, omit them.
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         {.allow_readonly = true}
     );
 }
