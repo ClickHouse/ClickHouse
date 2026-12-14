@@ -8,6 +8,7 @@
 #include <Columns/ColumnString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Storages/System/StorageSystemMacros.h>
 #include <Common/Macros.h>
 #include <Core/Field.h>
 
@@ -16,6 +17,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int ILLEGAL_COLUMN;
 }
 
@@ -32,6 +34,8 @@ private:
     MultiVersion<Macros>::Version macros;
     bool is_distributed;
     FunctionAccessCheck access_check;
+    Strings public_macros;
+    bool can_read_all_macros;
 
 public:
     static constexpr auto name = "getMacro";
@@ -41,7 +45,11 @@ public:
     }
 
     explicit FunctionGetMacro(const ContextPtr & context)
-        : macros(context->getMacros()), is_distributed(context->isDistributed()), access_check(context)
+        : macros(context->getMacros())
+        , is_distributed(context->isDistributed())
+        , access_check(context)
+        , public_macros(StorageSystemMacros::getPublicMacros(context))
+        , can_read_all_macros(StorageSystemMacros::canReadAllMacros(context))
     {
     }
 
@@ -57,6 +65,22 @@ public:
     {
         access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "macros", Strings{"macro", "substitution"});
         access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "macros");
+    }
+
+    /// Everyone can read `system.macros`, but it shows a user without the grant on it only the public macros.
+    /// A name that is not a constant is not known to be public.
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (can_read_all_macros)
+            return;
+
+        const auto * name_column = arguments.empty() ? nullptr : checkAndGetColumnConst<ColumnString>(arguments[0].column.get());
+        if (name_column && std::ranges::find(public_macros, name_column->getValue<String>()) != public_macros.end())
+            return;
+
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges. To read a macro that is not in the server setting `public_macros`, "
+            "it's necessary to have the grant SELECT(macro, substitution) ON system.macros");
     }
 
     [[nodiscard]] bool isDeterministic() const override { return false; }
@@ -99,7 +123,7 @@ Returns the value of a macro from the server configuration file.
 Macros are defined in the [`<macros>`](/reference/settings/server-settings/settings/other#macros) section of the configuration file and can be used to distinguish servers by convenient names even if they have complicated hostnames.
 If the function is executed in the context of a distributed table, it generates a normal column with values relevant to each shard.
 
-Requires the `SELECT` privilege on `system.macros`, just like reading that table.
+Every user can read the macros listed in the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros) (by default `replica`, `shard` and `cluster`). The other macros require the `SELECT` privilege on `system.macros`, which shows them only to the users who have it.
 Requires either no row policy on `system.macros` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax = "getMacro(name)";

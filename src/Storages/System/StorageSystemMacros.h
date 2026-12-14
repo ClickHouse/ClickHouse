@@ -18,6 +18,12 @@ public:
 
     static ColumnsDescription getColumnsDescription();
 
+    /// The macros that every user can read: the server setting `public_macros`.
+    static Strings getPublicMacros(const ContextPtr & context);
+
+    /// Whether the user of the context can read every macro, not only the public ones.
+    static bool canReadAllMacros(const ContextPtr & context);
+
 protected:
     using IStorageSystemOneBlock::IStorageSystemOneBlock;
 
