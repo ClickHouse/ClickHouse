@@ -15,6 +15,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
 }
 
@@ -252,6 +253,16 @@ catch (const DB::Exception & e)
     error_stream << getExceptionMessage(e, print_stack_trace, true) << "\n" << flush;
     auto code = DB::getCurrentExceptionCode();
     return static_cast<UInt8>(code) ? code : 1;
+}
+catch (const po::error & e)
+{
+    /// A wrong value of an option that is passed in the environment of the SSH session is a mistake of the user,
+    /// and is reported as `clickhouse-client` does. It is a `std::logic_error`, so it must not reach
+    /// `getCurrentExceptionMessage`, which takes it for a logical error of the server.
+    cleanup();
+
+    error_stream << "Bad arguments: " << e.what() << "\n" << flush;
+    return ErrorCodes::BAD_ARGUMENTS;
 }
 catch (...)
 {
