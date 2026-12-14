@@ -2,6 +2,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/PartitionedRecordBuffer.h>
 #include <Common/ThreadStatus.h>
+#include <base/arithmeticOverflow.h>
 #include <base/unit.h>
 
 #include <gtest/gtest.h>
@@ -370,7 +371,7 @@ TEST(PartitionedRecordBuffer, AppendFixedMatchesAppend)
         UInt64 state = 42;
         for (auto & partition : partitions)
         {
-            state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+            state = common::addIgnoreOverflow(common::mulIgnoreOverflow(state, 6364136223846793005ULL), 1442695040888963407ULL);
             partition = (state >> 33) % num_partitions;
         }
         const auto write = [](size_t i, char * to) { std::memcpy(to, std::to_string(100000000 + i).data(), bytes); };
