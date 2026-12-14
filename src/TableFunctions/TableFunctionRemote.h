@@ -29,7 +29,7 @@ public:
 
     void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override;
 
-    void checkCanBeUsedToCreateTable(const ContextPtr & context) const override;
+    void checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const override;
 
 private:
 

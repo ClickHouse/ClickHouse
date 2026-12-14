@@ -117,8 +117,10 @@ public:
     /// The grants on the FILE source for the files in `user_files` that a dictionary's source reads and its layout writes.
     static AccessRightsElements getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null = false);
 
+    /// `is_restore_with_known_structure`: see `ITableFunction::checkCanBeUsedToCreateTable`.
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
-        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
+        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition,
+        bool is_restore_with_known_structure);
 
     /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
     /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.

@@ -9,6 +9,7 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
+#include <Common/logger_useful.h>
 
 #include <algorithm>
 
@@ -17,6 +18,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
@@ -67,7 +69,7 @@ void TableFunctionRemote::evaluateArgumentsOfTableDefinition(ASTFunction & ast_f
     }
 }
 
-void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context) const
+void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const
 {
     /// `executeImpl` checks the access to the target on a local shard. But for `CREATE TABLE ... AS remote(...)` it is
     /// called with the global context, which is allowed everything, and with `ON CLUSTER` or in a `Replicated` database
@@ -87,7 +89,25 @@ void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context
     {
         /// With a table function as the target, `remote_table_id` names nothing. The function is analyzed as the user,
         /// which checks the access of the user to what the function reads, also when the columns of the table are given.
-        getStructureOfRemoteTable(*cluster, remote_table_id, context, remote_table_function_ptr);
+        try
+        {
+            getStructureOfRemoteTable(*cluster, remote_table_id, context, remote_table_function_ptr);
+        }
+        catch (const Exception & e)
+        {
+            /// The same concession as the `Remote` table engine makes (see `registerStorageRemote`). What the function
+            /// reads may be absent where a table is restored, e.g. the table that `merge` matched has been dropped since
+            /// the backup, and a table whose columns are in the backup is restored anyway: a target that cannot be
+            /// analyzed cannot be read either. A refusal of the access is never forgiven.
+            if (!is_restore_with_known_structure || e.code() == ErrorCodes::ACCESS_DENIED)
+                throw;
+
+            LOG_WARNING(
+                getLogger("TableFunctionRemote"),
+                "Could not analyze the table function that the table function `{}` reads from during RESTORE, "
+                "the table is restored with the columns from the backup. Error: {}",
+                name, getExceptionMessage(e, /* with_stacktrace= */ true));
+        }
         return;
     }
 
