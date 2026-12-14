@@ -149,7 +149,12 @@ size_t nativeColumnBytesForRowGroups(const IColumn & column)
         return nativeColumnBytesForRowGroups(map->getNestedColumn());
 
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-        return nullable->getNullMapColumn().byteSize() + nativeColumnBytesForRowGroups(nullable->getNestedColumn());
+    {
+        /// A column without a null map has no NULLs, but its values are written with the same definition levels.
+        const auto * null_map = nullable->tryGetNullMapColumn();
+        const size_t null_map_bytes = null_map ? null_map->byteSize() : nullable->size();
+        return null_map_bytes + nativeColumnBytesForRowGroups(nullable->getNestedColumn());
+    }
 
     return column.byteSize();
 }
