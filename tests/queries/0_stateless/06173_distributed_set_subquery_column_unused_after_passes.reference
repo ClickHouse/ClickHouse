@@ -14,3 +14,26 @@ parallel replicas
 0	0
 1	1
 2	1
+NOT IN
+0	668
+1	664
+2	664
+a tuple
+0	0
+1	2
+2	2
+a union
+0	0
+1	2
+2	4
+the subquery is inside another IN
+0	0
+1	2
+2	2
+two levels of subqueries
+0	0
+1	2
+2	2
+IN is a key
+0	1996
+1	4
