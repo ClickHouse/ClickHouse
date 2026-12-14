@@ -1,0 +1,252 @@
+---
+slug: /cloud/billing/marketplace/vercel-marketplace
+title: 'Vercel Marketplace'
+description: 'Использование ClickHouse Cloud и ClickHouse Managed Postgres из Vercel Marketplace: быстрый старт, смена тарифного плана, выставление счетов и устранение неполадок.'
+keywords: ['vercel', 'marketplace', 'billing', 'postgres', 'next.js', 'integration']
+doc_type: 'guide'
+hidden: true
+---
+
+Интеграция с ClickHouse в [Vercel Marketplace](https://vercel.com/marketplace/clickhouse) позволяет создавать сервисы ClickHouse Cloud и базы данных Managed Postgres прямо из Vercel и подключать их к вашим проектам Vercel. Vercel добавляет сведения о подключении в ваши проекты в виде переменных окружения, а оплата производится через счёт на оплату от Vercel.
+
+## Обзор {#overview}
+
+Интеграция включает два продукта:
+
+| Продукт    | Что вы получаете                        | Облачный провайдер |
+| ---------- | --------------------------------------- | ------------------ |
+| ClickHouse | Сервис ClickHouse Cloud для аналитики   | AWS                |
+| Postgres   | База данных ClickHouse Managed Postgres | AWS                |
+
+Для организации, созданной через Vercel Marketplace:
+
+* Входом в систему, участниками и ролями, тарифным планом и биллингом управляет Vercel.
+* Использовать единый вход SAML или приглашать участников из ClickHouse Cloud нельзя. Участники берутся из вашей команды Vercel.
+* Другие продукты ClickHouse Cloud, такие как ClickStack, Langfuse и Inference, включить нельзя.
+* При установке интеграции создаётся новая организация ClickHouse Cloud. В отличие от маркетплейсов AWS, GCP и Azure, связать существующую организацию нельзя.
+
+Регион выбирается при создании ресурса. ClickHouse доступен в следующих регионах Vercel: Вашингтон (округ Колумбия), Кливленд, Портленд, Монреаль, Дублин, Лондон, Франкфурт, Мумбаи, Сингапур, Сидней, Токио и Сеул. Postgres доступен в тех же регионах, кроме Монреаля. Актуальный список приведён в форме создания ресурса в Vercel.
+
+## Предварительные требования {#prerequisites}
+
+* Команда в Vercel.
+* Роль в этой команде с правом на установку интеграций.
+
+## Быстрый старт: ClickHouse {#quick-start-clickhouse}
+
+<Steps>
+  <Step title="Установите интеграцию" id="clickhouse-install">
+    Откройте [интеграцию с ClickHouse](https://vercel.com/marketplace/clickhouse) в Vercel Marketplace, нажмите **Install**, примите [условия предоставления услуг](https://clickhouse.com/legal/agreements/terms-of-service) и выберите тарифный план. См. также [политику конфиденциальности](https://clickhouse.com/legal/privacy-policy).
+  </Step>
+
+  <Step title="Создайте ресурс" id="clickhouse-create-resource">
+    Выберите **ClickHouse**, укажите регион и создайте ресурс. ClickHouse создаст для вашей установки сервис ClickHouse Cloud в выбранном регионе AWS. После создания изменить регион нельзя.
+  </Step>
+
+  <Step title="Подключите проект" id="clickhouse-connect-project">
+    Подключите ресурс к проекту Vercel. Vercel добавит в проект следующие переменные окружения:
+
+    | Переменная            | Значение                                                                       |
+    | --------------------- | ------------------------------------------------------------------------------ |
+    | `CLICKHOUSE_HOST`     | Полный URL сервиса, например `https://abc.us-east-1.aws.clickhouse.cloud:8443` |
+    | `CLICKHOUSE_USER`     | Имя пользователя                                                               |
+    | `CLICKHOUSE_PASSWORD` | Пароль                                                                         |
+
+    Чтобы использовать их локально, свяжите каталог с проектом Vercel, а затем загрузите переменные:
+
+    ```bash
+    npx vercel link
+    npx vercel env pull .env.local
+    ```
+  </Step>
+
+  <Step title="Выполните запрос из Next.js" id="clickhouse-nextjs">
+    Установите [официальный JavaScript-клиент](/ru/integrations/language-clients/js/index):
+
+    ```bash
+    npm install @clickhouse/client
+    ```
+
+    Используйте его в серверном компоненте (Server Component). Благодаря `connection()` запрос выполняется при обработке HTTP-запроса, а не во время сборки:
+
+    ```tsx
+    // app/page.tsx
+    import { createClient } from '@clickhouse/client';
+    import { connection } from 'next/server';
+    import { Suspense } from 'react';
+
+    const client = createClient({
+      url: process.env.CLICKHOUSE_HOST,
+      username: process.env.CLICKHOUSE_USER,
+      password: process.env.CLICKHOUSE_PASSWORD,
+    });
+
+    async function Version() {
+      await connection();
+      const result = await client.query({
+        query: 'SELECT version() AS version',
+        format: 'JSONEachRow',
+      });
+      const rows = await result.json<{ version: string }>();
+      return <p>ClickHouse {rows[0].version}</p>;
+    }
+
+    export default function Page() {
+      return (
+        <Suspense fallback={<p>Loading…</p>}>
+          <Version />
+        </Suspense>
+      );
+    }
+    ```
+  </Step>
+</Steps>
+
+Чтобы начать с готового рабочего приложения, используйте
+[шаблон `vercel-clickhouse`](https://github.com/ClickHouse/examples/tree/main/applications/vercel-clickhouse).
+Кнопка **Deploy with Vercel** в нём выделяет и настраивает сервис, а затем развёртывает счётчик просмотров страниц.
+
+## Быстрый старт: Postgres {#quick-start-postgres}
+
+<Steps>
+  <Step title="Установите интеграцию" id="postgres-install">
+    Если вы ещё этого не сделали, установите [интеграцию с ClickHouse](https://vercel.com/marketplace/clickhouse) из Vercel Marketplace. В рамках одной установки можно использовать ресурсы обоих продуктов.
+  </Step>
+
+  <Step title="Создайте ресурс" id="postgres-create-resource">
+    Выберите **Postgres**, укажите регион и создайте ресурс. ClickHouse создаст базу данных Managed Postgres в этом регионе AWS. После создания регион изменить нельзя.
+  </Step>
+
+  <Step title="Подключите проект" id="postgres-connect-project">
+    Подключите ресурс к проекту Vercel. Vercel добавит в проект следующие переменные окружения — все они предназначены для прямого подключения к базе данных:
+
+    | Переменная     | Значение           |
+    | -------------- | ------------------ |
+    | `DATABASE_URL` | Строка подключения |
+    | `PGHOST`       | Хост               |
+    | `PGPORT`       | Порт               |
+    | `PGUSER`       | Имя пользователя   |
+    | `PGPASSWORD`   | Пароль             |
+    | `PGDATABASE`   | Имя базы данных    |
+
+    Бессерверные функции могут открывать множество кратковременных соединений. Чтобы объединить их в пул, используйте [PgBouncer](/ru/products/managed-postgres/connection#pgbouncer): скопируйте в консоли строку подключения с включённым параметром **via PgBouncer**, сохраните её в проекте как собственную переменную, например `DATABASE_POOLED_URL`, и считывайте в приведённом ниже фрагменте кода эту переменную вместо `DATABASE_URL`.
+  </Step>
+
+  <Step title="Выполните запрос из Next.js" id="postgres-nextjs">
+    Установите [`pg`](https://node-postgres.com), его типы и [`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package):
+
+    ```bash
+    npm install pg @vercel/functions
+    npm install -D @types/pg
+    ```
+
+    Для локального запуска загрузите переменные так же, как в быстром старте ClickHouse.
+
+    В этом примере пул используется в серверном компоненте. Подключение выполняется с `sslmode=require` в том значении, которое этот параметр имеет в `libpq` (`uselibpqcompat=true`): соединение шифруется, но сертификат сервера не проверяется. Другие варианты TLS описаны в разделе [Настройка TLS](/ru/products/managed-postgres/connection#tls).
+
+    ```tsx
+    // app/page.tsx
+    import { attachDatabasePool } from '@vercel/functions';
+    import { connection } from 'next/server';
+    import { Pool } from 'pg';
+    import { Suspense } from 'react';
+
+    const url = new URL(process.env.DATABASE_URL!);
+    url.searchParams.delete('sslrootcert');
+    url.searchParams.set('sslmode', 'require');
+    url.searchParams.set('uselibpqcompat', 'true');
+
+    const pool = new Pool({
+      connectionString: url.toString(),
+    });
+
+    // Бездействующий клиент может быть отключён сервером, например при отработке отказа.
+    // Без этого обработчика ошибка привела бы к аварийному завершению процесса.
+    pool.on('error', (err) => {
+      console.error('Idle client error:', err.message);
+    });
+
+    // Закрывает бездействующие соединения до того, как Vercel приостановит функцию, чтобы избежать их утечки.
+    attachDatabasePool(pool);
+
+    async function Version() {
+      await connection();
+      const { rows } = await pool.query('SELECT version()');
+      return <p>{rows[0].version}</p>;
+    }
+
+    export default function Page() {
+      return (
+        <Suspense fallback={<p>Loading…</p>}>
+          <Version />
+        </Suspense>
+      );
+    }
+    ```
+  </Step>
+</Steps>
+
+Чтобы начать с готового рабочего приложения, воспользуйтесь
+[шаблоном `vercel-postgres`](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
+Кнопка **Deploy with Vercel** в нём выделяет и настраивает базу данных и разворачивает приложение со списком задач.
+
+## Управление в Vercel и в консоли ClickHouse Cloud {#managed-in-vercel-and-console}
+
+| Задача                                                                          | Где                      |
+| ------------------------------------------------------------------------------- | ------------------------ |
+| Вход в систему и управление участниками                                         | Vercel                   |
+| Смена тарифного плана, просмотр счетов на оплату, управление способами оплаты   | Vercel                   |
+| Создание и удаление ресурсов                                                    | Vercel                   |
+| Подключение ресурсов к проектам и управление переменными окружения              | Vercel                   |
+| Выполнение запросов, управление таблицами, пользователями и настройками сервиса | Консоль ClickHouse Cloud |
+| Просмотр использования ресурсов и мониторинг сервиса                            | Консоль ClickHouse Cloud |
+
+Чтобы открыть консоль, нажмите **Open in ClickHouse** на странице ресурса в Vercel. Вход в консоль выполняется через ваш аккаунт Vercel. ClickHouse назначает участнику уровень доступа при его добавлении и при каждом изменении его роли в Vercel: участники, чья роль в Vercel позволяет управлять интеграциями, получают роль «Администратор», а участники с ролями Billing и Viewer — доступ только для чтения. Участник, удалённый в консоли, снова появится в ней, как только в следующий раз откроет ClickHouse из Vercel. Управлять участниками и ролями следует в Vercel.
+
+## Тарифы и цены {#plans-and-pricing}
+
+Интеграция доступна на тарифах Basic, Scale и Enterprise. Тариф распространяется на всю установку: её сервисы ClickHouse и базы данных Postgres работают по одному тарифу и оплачиваются по одному счёту. Состав и стоимость каждого тарифа см. на странице [цен](https://clickhouse.com/pricing).
+
+## Изменение тарифного плана {#change-plan}
+
+Тарифный план меняется в Vercel: в настройках интеграции откройте **Installation Settings** &gt; **Update Billing Plan**. Изменение вступает в силу сразу, без переустановки интеграции.
+
+Перейти на более низкий тарифный план может не получиться, если организация использует возможности более высокого плана. В этом случае Vercel укажет причину отказа и адрес страницы тарифных планов в консоли ClickHouse Cloud.
+
+## Удаление и повторная установка {#uninstall-and-reinstall}
+
+Удаление ресурса или интеграции приводит к удалению сервиса или базы данных. Восстановить их будет невозможно, поэтому заранее экспортируйте нужные данные. При удалении интеграции удаляются все ресурсы этой установки.
+
+После удаления Vercel хранит установку до 24 часов, чтобы ClickHouse мог выставить итоговый счёт на оплату за использование ресурсов до этого момента. До истечения этого срока повторная установка интеграции может быть недоступна.
+
+## Выставление счетов на оплату {#invoicing}
+
+Vercel выставляет вам счета на оплату за использование ClickHouse. Помимо ежемесячного счёта на оплату, счёт на оплату может быть выставлен и в середине месяца, если использование достигает платёжного порога (на момент написания — USD 1,000).
+
+Поэтому за один расчётный период может быть выставлено несколько счетов на оплату. Все счета на оплату отображаются в Vercel. Начисления появляются в Vercel только после выставления счёта на оплату. Чтобы посмотреть текущее использование, откройте консоль ClickHouse Cloud.
+
+Если счёт на оплату не оплачен, ClickHouse может остановить ресурсы, и в Vercel они будут отображаться как приостановленные.
+
+## Устранение неполадок {#troubleshooting}
+
+### Соединение не устанавливается сразу после создания {#connection-after-creation}
+
+Vercel сразу помечает новый ресурс как готовый, хотя сервис ClickHouse или база данных Postgres ещё запускается. В течение нескольких минут первые соединения могут не устанавливаться, а развертывание, которое подключается в этот период, может возвращать ошибки. Подождите несколько минут и повторите попытку.
+
+### Не удаётся повторно установить интеграцию {#reinstall-blocked}
+
+Пока предыдущая установка удаляется, повторно установить интеграцию может быть невозможно. Это ограничение действует до 24 часов после удаления — пока ClickHouse не выставит итоговый счёт на оплату. После этого установите интеграцию заново. См. раздел [Удаление и повторная установка](#uninstall-and-reinstall).
+
+### В проекте отсутствуют переменные окружения {#missing-environment-variables}
+
+Убедитесь, что ресурс подключён к проекту, а переменные включены для окружения, в которое выполняется развертывание. Затем разверните проект повторно: развертыванию доступны только те переменные, которые существовали на момент его сборки.
+
+Без этих переменных клиент ClickHouse подключается к `localhost:8123`, а фрагмент кода для Postgres завершается с ошибкой `Invalid URL`.
+
+### Не удаётся использовать единый вход SAML или приглашать участников {#members-and-sso}
+
+Входом в систему и участниками организации управляет Vercel. Добавляйте и удаляйте участников в своей команде Vercel.
+
+## Поддержка {#support}
+
+По вопросам работы сервиса и биллинга обращайтесь в [ClickHouse Support](https://clickhouse.com/support/program). С вопросами об аккаунте и тарифном плане, связанными с вашей установкой Vercel, в первую очередь обращайтесь в Vercel.

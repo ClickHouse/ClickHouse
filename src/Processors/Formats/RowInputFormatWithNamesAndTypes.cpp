@@ -362,6 +362,7 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::resetParser()
     column_mapping->not_presented_columns.clear();
     column_mapping->names_of_columns.clear();
     end_of_stream = false;
+    is_header_detected = false;
 }
 
 template <typename FormatReaderImpl>
@@ -410,7 +411,7 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnost
         else
         {
             static const String skipped_column_str = "<SKIPPED COLUMN>";
-            static const DataTypePtr skipped_column_type = std::make_shared<DataTypeNothing>();
+            static const DataTypePtr skipped_column_type = make_intrusive<DataTypeNothing>();
             static const MutableColumnPtr skipped_column = skipped_column_type->createColumn();
             if (!deserializeFieldAndPrintDiagnosticInfo(skipped_column_str, skipped_column_type, *skipped_column, out, file_column))
                 return false;

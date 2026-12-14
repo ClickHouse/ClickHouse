@@ -3,6 +3,7 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadStatus.h>
 #include <Common/FailPoint.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Interpreters/Context.h>
@@ -56,6 +57,14 @@ MutateFromLogEntryTask::~MutateFromLogEntryTask()
     zero_copy_lock.reset();
 }
 
+ContextMutablePtr MutateFromLogEntryTask::createTaskContext() const
+{
+    auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
+    context->makeQueryContextForMutate(*storage.getSettings());
+    context->setCurrentQueryId(getQueryId());
+    return context;
+}
+
 ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
 {
     const String & source_part_name = entry.source_parts.at(0);
@@ -75,7 +84,7 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
 
     auto part_log_writer = [this](const ExecutionStatus & execution_status)
     {
-        auto profile_counters_snapshot = std::make_shared<ProfileEvents::Counters::Snapshot>(profile_counters.getPartiallyAtomicSnapshot());
+        auto profile_counters_snapshot = std::make_shared<ProfileEvents::Counters::Snapshot>(thread_group->performance_counters.getPartiallyAtomicSnapshot());
         storage.writePartLog(
             PartLogElement::MUTATE_PART, execution_status, stopwatch_ptr->elapsed(),
             entry.new_part_name, new_part, future_mutated_part->parts, merge_mutate_entry.get(), std::move(profile_counters_snapshot),
@@ -179,8 +188,18 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
 
     Strings mutation_ids;
     commands = std::make_shared<MutationCommands>(storage.queue.getMutationCommands(source_part, new_part_info.mutation, mutation_ids));
-    LOG_TRACE(log, "Mutating part {} with mutation commands from {} mutations ({}): {}",
-              entry.new_part_name, commands->size(), fmt::join(mutation_ids, ", "), commands->ast(true)->formatForLogging());
+    if (log->is(Poco::Message::PRIO_TRACE))
+    {
+        /// The commands of hundreds of pending mutations can be megabytes long (e.g. long `IN` lists): do not log commands that are too large.
+        constexpr size_t max_commands_length_to_log = 4096;
+        const String commands_text = commands->ast(true)->formatForLogging();
+        if (commands_text.size() <= max_commands_length_to_log)
+            LOG_TRACE(log, "Mutating part {} with mutation commands from {} mutations ({}): {}",
+                      entry.new_part_name, commands->size(), fmt::join(mutation_ids, ", "), commands_text);
+        else
+            LOG_TRACE(log, "Mutating part {} with {} mutation commands ({} bytes, not logged) from {} mutations ({})",
+                      entry.new_part_name, commands->size(), commands_text.size(), mutation_ids.size(), fmt::join(mutation_ids, ", "));
+    }
 
     /// mutation_ids can be empty here.
     mutation_ids_for_log = mutation_ids;
@@ -259,14 +278,14 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
         }
     }
 
-    task_context = Context::createCopy(storage.getContext()->getBackgroundContext());
-    task_context->makeQueryContextForMutate(*storage.getSettings());
-    task_context->setCurrentQueryId(getQueryId());
+    /// The mutation has been listed in `system.merges` since the task was created; from now on the new element lists it.
+    waiting_merge_list_entry.reset();
 
     merge_mutate_entry = storage.getContext()->getMergeList().insert(
         storage.getStorageID(),
         future_mutated_part,
-        task_context);
+        task_context,
+        thread_group);
 
     storage.writePartLog(
         PartLogElement::MUTATE_PART_START, {}, 0,
@@ -325,6 +344,7 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
     /// LOGICAL_ERROR if the old guard is still alive. Resetting the task here
     /// releases these guards before the fallback fetch can run.
     auto hardlinked_files = mutate_task->getHardlinkedFiles();
+    auto affected_rows = mutate_task->getAffectedRows();
     mutate_task->updateProfileEvents();
     mutate_task.reset();
 
@@ -368,6 +388,9 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
 
         throw;
     }
+
+    /// Register the number of affected rows by each delete and update command.
+    storage.queue.addAffectedRowsToMutations(affected_rows);
 
     if (zero_copy_lock)
     {
