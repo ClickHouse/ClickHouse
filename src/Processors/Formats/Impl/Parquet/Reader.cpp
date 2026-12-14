@@ -1183,6 +1183,35 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         return ch_name;
     };
 
+    /// Pass pre-parsed geo_meta to SchemaConverter only when allow_geoparquet_parser is set,
+    /// so that spatial_filter_push_down alone does not change column types to Geometry.
+    /// geo_meta is not moved so Phase B can still look up covering_bbox entries directly.
+    /// Pass std::nullopt when allow_geoparquet_parser is disabled so SchemaConverter skips
+    /// geo type resolution entirely (it will not re-parse).
+    SchemaConverter schemer(
+        *file_footer,
+        options,
+        &extended_sample_block,
+        options.format.parquet.allow_geoparquet_parser ? geo_meta : std::nullopt);
+    schemer.column_mapper = format_filter_info->column_mapper.get();
+    schemer.assignFieldIdsFromNameMapping();
+
+    /// The `geo` metadata names columns of the file, so its covering applies only if the reader reads them under these names.
+    auto is_read_under_file_name = [&](const String & path)
+    {
+        if (!schemer.column_mapper)
+            return true;
+        const std::optional<size_t> idx = findSchemaElement(file_metadata(), path);
+        if (!idx)
+            return false;
+        const std::optional<Int64> field_id = schemer.getFieldId(file_metadata().schema.at(*idx));
+        if (!field_id)
+            return schemer.name_mapped_field_ids.empty();
+        const auto & names = schemer.column_mapper->getFieldIdToClickHouseName();
+        auto name = names.find(*field_id);
+        return name != names.end() && name->second == path;
+    };
+
     /// The filter geometry column's `covering.bbox` columns, as raw names (see above).
     auto covering_bbox_columns = [&](const SpatialFilter & sf) -> std::optional<std::array<String, 4>>
     {
@@ -1190,9 +1219,12 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         if (geo_it == geo_meta->end() || !geo_it->second.covering_bbox.has_value())
             return std::nullopt;
         const auto & bbox_cov = *geo_it->second.covering_bbox;
-        return std::array<String, 4>{
+        std::array<String, 4> columns{
             bbox_cov.xmin_column, bbox_cov.ymin_column,
             bbox_cov.xmax_column, bbox_cov.ymax_column};
+        if (!is_read_under_file_name(geo_it->first) || !std::ranges::all_of(columns, is_read_under_file_name))
+            return std::nullopt;
+        return columns;
     };
 
     /// Phase A: inject covering.bbox sub-columns into extended_sample_block BEFORE
@@ -1244,16 +1276,6 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     const auto & row_level_filter = format_filter_info->row_level_filter;
     const auto & prewhere_info = format_filter_info->prewhere_info;
 
-    /// Pass pre-parsed geo_meta to SchemaConverter only when allow_geoparquet_parser is set,
-    /// so that spatial_filter_push_down alone does not change column types to Geometry.
-    /// geo_meta is not moved so Phase B can still look up covering_bbox entries directly.
-    /// Pass std::nullopt when allow_geoparquet_parser is disabled so SchemaConverter skips
-    /// geo type resolution entirely (it will not re-parse).
-    SchemaConverter schemer(
-        *file_footer,
-        options,
-        &extended_sample_block,
-        options.format.parquet.allow_geoparquet_parser ? geo_meta : std::nullopt);
     auto add_prewhere_outputs = [&](const ActionsDAG & actions)
     {
         for (const auto * node : actions.getOutputs())
@@ -1264,7 +1286,6 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         add_prewhere_outputs(row_level_filter->actions);
     if (prewhere_info)
         add_prewhere_outputs(prewhere_info->prewhere_actions);
-    schemer.column_mapper = format_filter_info->column_mapper.get();
     schemer.prepareForReading();
     primitive_columns = std::move(schemer.primitive_columns);
     for (PrimitiveColumnInfo & column_info : primitive_columns)
@@ -3511,6 +3532,16 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     if (num_rows == 0)
         return;
 
+    /// A column of a row group is served from the columns cache only with all its chunks, and a chunk is written
+    /// only whole, see `addToColumnsCacheWrite` and `flushColumnsCacheWrites`. So when the column index (or the range
+    /// of the rows that lazy materialization asks for) leaves only a part of the row group, none of its columns can
+    /// be written. The writes are dropped here, before they decide how the row group is read (see below): it would
+    /// be decoded in whole chunks of the cache, which are larger blocks than the settings ask for (65536 strings of
+    /// 1 KB take 64 MiB), and the chunks decoded before the first incomplete one would be put into the cache,
+    /// evicting other entries, only to be removed again.
+    if (num_rows != size_t(std::max<Int64>(0, row_group.meta->num_rows)))
+        row_group.columns_cache_writes.clear();
+
     size_t rows_per_subgroup = num_rows;
     if (options.format.parquet.max_block_size > 0)
         rows_per_subgroup = std::min(rows_per_subgroup, size_t(options.format.parquet.max_block_size));
@@ -5496,9 +5527,13 @@ bool Reader::initColumnsCacheIdentities()
     /// and the same column can be read as different types. The owning table (the nil UUID for a
     /// table function) is a part of the identity too: the same file read by a table and by a table
     /// function gives different entries, so an entry never takes the access rules of another path
-    /// in `system.columns_cache`.
+    /// in `system.columns_cache`. An Iceberg name mapping decides which tuple element a column of a
+    /// file without field ids is read into, so its hash is a part of the identity too.
     columns_cache_identities.assign(extended_sample_block.columns(), 0);
     bool any_column = false;
+    const IcebergNameMapping * name_mapping = format_filter_info && format_filter_info->column_mapper
+        ? format_filter_info->column_mapper->getIcebergNameMapping().get()
+        : nullptr;
     /// A tuple can have elements absent from the file, filled with these defaults.
     const UInt64 defaults_hash = format_filter_info && format_filter_info->column_mapper
         ? format_filter_info->column_mapper->getIcebergInitialDefaultsHash()
@@ -5514,6 +5549,8 @@ bool Reader::initColumnsCacheIdentities()
 
         SipHash hash;
         hash.update(cache_options.file_identity);
+        if (name_mapping)
+            hash.update(name_mapping->hash);
         hash.update(info.input_type->getName());
         hash.update(info.output_type->getName());
         hash.update(info.nullable_group);
