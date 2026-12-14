@@ -103,7 +103,7 @@ BlockIO InterpreterUpdateQuery::execute()
     /// The spelling must be canonical before the query is enqueued for ON CLUSTER or a Replicated
     /// database: the replaying host may not carry this session's settings.
     if (settings[Setting::use_legacy_to_time])
-        replaceLegacyToTime(*query_ptr);
+        replaceLegacyToTime(*query_ptr, getContext());
 
     auto & update_query = query_ptr->as<ASTUpdateQuery &>();
 

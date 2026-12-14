@@ -73,7 +73,7 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
     if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
         for (const auto & [filter_type, filter] : query.filters)
             if (filter)
-                replaceLegacyToTime(*filter);
+                replaceLegacyToTime(*filter, getContext());
 
     /// Must be done before replication: a DDL worker resolves a bare table name in its own current database.
     query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
