@@ -85,16 +85,16 @@ ColumnsDescription TableFunctionMergeTreeCodecBlockCounts::getActualTableStructu
 
 ColumnsDescription TableFunctionMergeTreeCodecBlockCounts::getColumns()
 {
-    auto codec_map = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt64>());
+    auto codec_map = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>());
 
     ColumnsDescription columns;
-    columns.add({"part_name", std::make_shared<DataTypeString>(), "Active data part the column belongs to."});
-    columns.add({"column", std::make_shared<DataTypeString>(), "Column name."});
+    columns.add({"part_name", make_intrusive<DataTypeString>(), "Active data part the column belongs to."});
+    columns.add({"column", make_intrusive<DataTypeString>(), "Column name."});
     columns.add(
         {"substream",
-         std::make_shared<DataTypeString>(),
+         make_intrusive<DataTypeString>(),
          "Physical stream of the column the counts are for. Matches `system.parts_columns.substreams`."});
-    auto nullable_uint64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    auto nullable_uint64 = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
     columns.add(
         {"data_compressed_bytes", nullable_uint64, "Size of compressed data in the substream, in bytes. NULL for `Compact` parts."});
     columns.add(
@@ -137,7 +137,7 @@ Parts that do not record their substreams in `columns_substreams.txt` are not li
 
 Every reported value is derived from the table's data, so reading any column of the result requires the `SELECT` privilege on all columns of the table. A grant that covers only some of the columns is not enough. The privilege is also required to resolve the structure of the function, e.g. by `DESCRIBE`. A user who is not allowed to see the table at all, that is, one without the `SHOW TABLES` privilege on it, gets `ACCESS_DENIED` whether or not it exists, so the function does not tell such a user which tables exist.
 
-If a row policy applies to the table for the current user, reading `codec_block_counts` throws `ACCESS_DENIED`, because the counts would cover rows the policy hides. The other columns stay readable, `system.parts_columns` reports them regardless of row policies.
+If a row policy applies to the table for the current user, reading the function throws `ACCESS_DENIED`. Every column describes whole parts, including the rows the policy hides. For example, the part name contains the partition ID.
 
 ## Syntax {#syntax}
 
