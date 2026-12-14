@@ -212,9 +212,24 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
         /// evicted during insertion leave a ghost charge for a non-resident key, permanently
         /// shrinking the user's `query_plan_cache_size_in_bytes_quota` until the key is re-inserted
         /// or the cache is cleared.
-        if (key.user_id.has_value())
-            per_user_bytes[*key.user_id] += entry_weight;
+        ///
+        /// Install the weight record first and charge the user second: both allocate a map node and
+        /// can throw. A record without a charge is rolled back below by erasing it (which cannot
+        /// throw); the reverse order would leave a charge with no record to release it, so a failed
+        /// admission would permanently consume the user's quota.
         entry_weights[key] = {key.user_id, entry_weight, entry_ptr.get()};
+        if (key.user_id.has_value())
+        {
+            try
+            {
+                per_user_bytes[*key.user_id] += entry_weight;
+            }
+            catch (...)
+            {
+                entry_weights.erase(key);
+                throw;
+            }
+        }
     }
 
     try
