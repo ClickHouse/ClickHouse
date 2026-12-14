@@ -5,6 +5,7 @@
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/SecretString.h>
+#include <Interpreters/Context.h>
 
 #include <array>
 
@@ -73,8 +74,8 @@ std::shared_ptr<S3Credentials> getS3CredentialsFromNamedCollection(const DB::Nam
 
 std::shared_ptr<S3Credentials> getS3CredentialsFromNamedCollection(const String & collection_name)
 {
-    DB::NamedCollectionFactory::instance().loadIfNot();
-    const auto collection = DB::NamedCollectionFactory::instance().get(collection_name);
+    /// The database was authorized when it was created. Its readers need no grants on the collection.
+    const auto collection = DB::NamedCollectionFactory::instance().get(collection_name, DB::Context::getGlobalContextInstance());
     return getS3CredentialsFromNamedCollection(*collection);
 }
 

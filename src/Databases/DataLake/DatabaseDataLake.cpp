@@ -2483,8 +2483,6 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             /// because their definition is written by the user.
             const auto & collection_name = engine_args[1]->as<ASTIdentifier &>().name();
             const bool validate_collection = !is_loading_from_existing_metadata && !args.create_query.attach_short_syntax;
-            if (validate_collection)
-                args.context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
 
             /// Register before looking up the collection so a concurrent `DROP NAMED COLLECTION` cannot slip between
             /// validation and attachment. Replaying metadata only needs the name and can precede collection loading.
@@ -2492,8 +2490,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             storage_credentials_collection = collections.addDatabaseDependency(collection_name, args.database_name);
             if (validate_collection)
             {
-                collections.loadIfNot();
-                const auto collection = collections.get(collection_name);
+                const auto collection = collections.get(collection_name, args.context);
                 args.context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection->getName());
                 std::ignore = DataLake::getS3CredentialsFromNamedCollection(*collection);
 
