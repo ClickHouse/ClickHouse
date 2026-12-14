@@ -74,6 +74,7 @@ extern const SettingsBool use_concurrency_control;
 extern const SettingsBool parallel_replicas_local_plan;
 extern const SettingsString cluster_for_parallel_replicas;
 extern const SettingsBool make_distributed_plan;
+extern const SettingsBool enable_shared_storage_snapshot_in_query;
 extern const SettingsBool parallel_replicas_plan_based;
 extern const SettingsUInt64 query_plan_max_step_description_length;
 }
@@ -149,11 +150,14 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
     if (select_query_options.shard_num)
         result_context->addSpecialScalar(
             "_shard_num",
-            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_num), std::make_shared<DataTypeUInt32>(), "_shard_num"}});
+            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_num), make_intrusive<DataTypeUInt32>(), "_shard_num"}});
     if (select_query_options.shard_count)
         result_context->addSpecialScalar(
             "_shard_count",
-            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), std::make_shared<DataTypeUInt32>(), "_shard_count"}});
+            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
+
+    if (select_query_options.allow_compound_table_identifier_qualification)
+        result_context->setAllowCompoundTableIdentifierQualification(*select_query_options.allow_compound_table_identifier_qualification);
 
     const auto & settings = result_context->getSettingsRef();
     // If `automatic_parallel_replicas_mode` is not zero, the heuristic for automatic parallel replicas decides whether
@@ -245,6 +249,18 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         /// matter: everything on this path only tests it against zero, and the outer one is known non-zero.
         eligibility_context->setSetting("automatic_parallel_replicas_mode", Field{0});
         eligibility_context->setSetting("enable_parallel_replicas", Field{1});
+
+        /// Adopting the plan hands its reads the index analysis of the single-node plan, which is only valid
+        /// for the very snapshot it was made on, and `transplantAnalysisToAllReads` declines otherwise. Without
+        /// a query-wide snapshot every plan takes its own, so the plan built here could never be adopted, and
+        /// statistics collected for it in `automatic_parallel_replicas_mode = 2` would never be used.
+        if (!eligibility_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
+        {
+            LOG_TRACE(
+                logger,
+                "Setting 'enable_shared_storage_snapshot_in_query' is disabled. Skipping building query plan with parallel replicas.");
+            return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::Settings};
+        }
 
         if (!eligibility_context->canUseParallelReplicasOnInitiator())
         {

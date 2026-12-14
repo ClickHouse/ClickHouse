@@ -52,9 +52,10 @@ $CLICKHOUSE_LOCAL -q "
 echo "-- ... and logged"
 # The log entry can be written after the response is sent, so retry until it appears.
 # Only the first use of each obsolete setting since the server start is logged, so the entry can be older than this test.
+# So the query reads system.text_log back to the server start, which can exceed max_rows_to_read.
 while clickhouse_test_time_left; do
     $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS text_log"
-    res=$($CLICKHOUSE_CLIENT -q "SELECT count() > 0 FROM system.text_log WHERE event_time >= now() - uptime() - 60 AND level = 'Warning' AND message LIKE 'Obsolete setting \`max_memory_usage_for_all_queries\` is changed%'")
+    res=$($CLICKHOUSE_CLIENT -q "SELECT count() > 0 FROM system.text_log WHERE event_time >= now() - uptime() - 60 AND level = 'Warning' AND message LIKE 'Obsolete setting \`max_memory_usage_for_all_queries\` is changed%' SETTINGS max_rows_to_read = 0")
     [ "$res" = 1 ] && break
     sleep 0.5
 done
