@@ -1354,6 +1354,17 @@ bool resolveCredentialSource(
     return authentication_in_collection || authentication_assigned_by_query;
 }
 
+SecretArgumentsSpec natsSecretArguments()
+{
+    return {
+        /// NATS(named_collection, nats_password = 'password', nats_credentials = '...', ...)
+        .secret_settings = NATS::SETTINGS_TO_HIDE,
+        .settings_as_arguments = true,
+        .custom = [](FunctionSecretArgumentsFinder & finder) { finder.maskPositionalsAfterCollectionName(); },
+        .destination_keys = {"nats_url", "nats_server_list"},
+    };
+}
+
 }
 
 void registerStorageNATS(StorageFactory & factory);
@@ -1377,6 +1388,7 @@ void registerStorageNATS(StorageFactory & factory)
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
+            natsSecretArguments(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
@@ -1493,12 +1505,7 @@ void registerStorageNATS(StorageFactory & factory)
     factory.registerStorage(
         "NATS",
         creator_fn,
-        SecretArgumentsSpec{
-            /// NATS(named_collection, nats_password = 'password', nats_credentials = '...', ...)
-            .secret_settings = NATS::SETTINGS_TO_HIDE,
-            .settings_as_arguments = true,
-            .custom = [](FunctionSecretArgumentsFinder & finder) { finder.maskPositionalsAfterCollectionName(); },
-        },
+        natsSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::NATS,
