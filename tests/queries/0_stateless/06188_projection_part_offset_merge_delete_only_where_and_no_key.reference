@@ -1,0 +1,11 @@
+filter on a stored column
+5000
+5000
+0
+no sorting key
+15000
+15000
+0
+merged, rebuilt
+t_proj_filter_stored	1	0
+t_proj_no_key	1	0

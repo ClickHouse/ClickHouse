@@ -1627,6 +1627,15 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
     return RowsReduction::OnlyDrops;
 }
 
+/// such a filter keeps its value for the rows that a merge keeps
+static bool readsOnlyStoredColumns(const IAST & ast, const ColumnsDescription & columns)
+{
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+        return columns.hasPhysical(identifier->name());
+
+    return std::ranges::all_of(ast.children, [&](const auto & child) { return readsOnlyStoredColumns(*child, columns); });
+}
+
 static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & columns)
 {
     if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && columns.hasAlias(identifier->name()))
@@ -1806,9 +1815,9 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             && !projection.with_block_number
             && !projection.with_block_offset
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
-            && !projection.where_clause_ast
-            && !some_source_column_expired
-            && global_ctx->metadata_snapshot->hasSortingKey();
+            && (!projection.where_clause_ast
+                || readsOnlyStoredColumns(*projection.where_clause_ast, global_ctx->metadata_snapshot->getColumns()))
+            && !some_source_column_expired;
 
         /// The IGNORE mode is checked here purely for backward compatibility.
         /// However, if the projection contains `_parent_part_offset`, it must still be rebuilt,
@@ -3937,11 +3946,11 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         /// If projection needs part offset mapping, add _part_index column to build this mapping.
         /// Without a sorting key the merge concatenates the source parts, so nothing is recorded:
         /// `_parent_part_offset` is shifted by the starting offset of the part (see MergeTreeSequentialSource).
-        /// Such projections are merged only if the merge cannot drop rows, see prepareProjectionsToMergeAndRebuild.
+        /// a merge that may drop rows records the mapping even then
         if (projection->with_parent_part_offset)
         {
             chassert(global_ctx->merged_part_offsets == nullptr);
-            if (global_ctx->metadata_snapshot->hasSortingKey())
+            if (global_ctx->metadata_snapshot->hasSortingKey() || global_ctx->rows_reduction != RowsReduction::None)
             {
                 chassert(std::find(merging_column_names.begin(), merging_column_names.end(), "_part_index") == merging_column_names.end());
                 global_ctx->merged_part_offsets = make_merged_part_offsets();

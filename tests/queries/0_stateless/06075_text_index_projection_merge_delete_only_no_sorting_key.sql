@@ -1,6 +1,5 @@
 -- A table without a sorting key with a text index and a projection with `_part_offset`.
--- The merged rows are a concatenation of the source parts, so there is no offset mapping to filter projection rows by:
--- a merge that drops rows merges the text index, but rebuilds the projection.
+-- a merge that drops rows records the offset mapping, so it merges both the text index and the projection
 
 SET use_skip_indexes_on_data_read = 1;
 SET use_query_condition_cache = 0;

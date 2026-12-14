@@ -1,0 +1,57 @@
+-- a merge that only drops rows merges a projection with a filter on stored columns, and a projection of a table without a sorting key
+
+SET lightweight_deletes_sync = 2;
+
+DROP TABLE IF EXISTS t_proj_filter_stored;
+DROP TABLE IF EXISTS t_proj_no_key;
+
+CREATE TABLE t_proj_filter_stored
+(
+    id UInt64,
+    version UInt64,
+    v UInt64,
+    PROJECTION p (SELECT id, v, _part_offset WHERE id % 2 = 0 ORDER BY v)
+)
+ENGINE = ReplacingMergeTree(version) ORDER BY id
+SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, deduplicate_merge_projection_mode = 'rebuild';
+
+INSERT INTO t_proj_filter_stored SELECT number, 1, number * 7 FROM numbers(10000);
+INSERT INTO t_proj_filter_stored SELECT number, 2, number * 7 + 1 FROM numbers(0, 10000, 3);
+
+OPTIMIZE TABLE t_proj_filter_stored FINAL;
+
+SELECT 'filter on a stored column';
+SELECT count() FROM t_proj_filter_stored WHERE id % 2 = 0 SETTINGS optimize_use_projections = 0;
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_filter_stored, p);
+SELECT count() FROM (SELECT id, v, _part_offset FROM t_proj_filter_stored WHERE id % 2 = 0 EXCEPT SELECT id, v, _parent_part_offset FROM mergeTreeProjection(currentDatabase(), t_proj_filter_stored, p));
+
+CREATE TABLE t_proj_no_key
+(
+    id UInt64,
+    v UInt64,
+    PROJECTION p (SELECT id, v, _part_offset ORDER BY v)
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, lightweight_mutation_projection_mode = 'rebuild';
+
+INSERT INTO t_proj_no_key SELECT number, number * 7 FROM numbers(10000);
+INSERT INTO t_proj_no_key SELECT number, number * 7 FROM numbers(10000, 10000);
+
+DELETE FROM t_proj_no_key WHERE id % 4 = 0;
+OPTIMIZE TABLE t_proj_no_key FINAL;
+
+SELECT 'no sorting key';
+SELECT count() FROM t_proj_no_key;
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_proj_no_key, p);
+SELECT count() FROM (SELECT id, v, _part_offset FROM t_proj_no_key EXCEPT SELECT id, v, _parent_part_offset FROM mergeTreeProjection(currentDatabase(), t_proj_no_key, p));
+
+SYSTEM FLUSH LOGS part_log;
+
+SELECT 'merged, rebuilt';
+SELECT table, ProfileEvents['MergedProjections'], ProfileEvents['RebuiltProjections'] FROM system.part_log
+WHERE database = currentDatabase() AND table IN ('t_proj_filter_stored', 't_proj_no_key') AND event_type = 'MergeParts' AND error = 0
+    AND part_name NOT LIKE '%.proj' AND length(merged_from) > 1
+ORDER BY table, event_time_microseconds DESC LIMIT 1 BY table;
+
+DROP TABLE t_proj_filter_stored;
+DROP TABLE t_proj_no_key;
