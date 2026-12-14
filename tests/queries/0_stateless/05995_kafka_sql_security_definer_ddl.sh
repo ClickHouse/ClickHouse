@@ -4,7 +4,7 @@
 # Tag no-replicated-database: users are not replicated, so the definers exist on one replica only
 
 # DDL and access control of `SQL SECURITY` on the Kafka engine. No broker is contacted, since no
-# materialized view reads the tables.
+# materialized view reads the tables, and the direct `SELECT`s are refused before they connect.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -18,7 +18,7 @@ source="kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', kafka_form
 
 cleanup()
 {
-    for t in k k2 k3 k4 k_none k_src k_src_over k_nc0 k_nc1 k_nc2 k_nc3 k_nc4 k_nc5 k_nc6 k_nc7 k_nc8 k_nc9 k_nc10 k_nc11 k_creator k_bk; do
+    for t in k k2 k3 k4 k_none k_src k_src_over k_nc0 k_nc1 k_nc2 k_nc3 k_nc4 k_nc5 k_nc6 k_nc7 k_nc8 k_nc9 k_nc10 k_nc11 k_bl1 k_bl2 k_creator k_bk; do
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS $t SYNC" 2>/dev/null
     done
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_schema" 2>/dev/null
@@ -27,6 +27,8 @@ cleanup()
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_string" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_file" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_src" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_bs" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_bl" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_def6, ${u}_def7, ${u}_creator, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
 }
 trap cleanup EXIT
@@ -220,6 +222,20 @@ $CLICKHOUSE_CLIENT -q "DETACH TABLE k_nc2 PERMANENTLY"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE k_nc2"
 has_definer k_nc2 "${u}_def4"
 expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_CLIENT -q "ALTER TABLE k_nc2 MODIFY SQL SECURITY DEFINER DEFINER = ${u}_def4"
+
+echo "-- a SQL named collection that overrides the broker list of a table with a definer"
+# The check of `CREATE` does not look at the properties of librdkafka, so the broker list is checked when a consumer is
+# built. A direct `SELECT` builds one, and the check refuses it before it connects.
+bl_source="kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', kafka_format = 'JSONEachRow'"
+direct_select="SETTINGS stream_like_engine_allow_direct_select = 1"
+$CLICKHOUSE_CLIENT -q "CREATE NAMED COLLECTION ${nc}_bs AS kafka_group_name = 'g', \`kafka.bootstrap_servers\` = '127.0.0.2:9092'"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE k_bl1 (x String) ENGINE = Kafka(${nc}_bs) SETTINGS $bl_source DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+expect_error BAD_ARGUMENTS "sets the Kafka broker list" $CLICKHOUSE_CLIENT -q "SELECT * FROM k_bl1 $direct_select"
+# Set by `ALTER NAMED COLLECTION` while the table exists.
+$CLICKHOUSE_CLIENT -q "CREATE NAMED COLLECTION ${nc}_bl AS kafka_group_name = 'g'"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE k_bl2 (x String) ENGINE = Kafka(${nc}_bl) SETTINGS $bl_source DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+$CLICKHOUSE_CLIENT -q "ALTER NAMED COLLECTION ${nc}_bl SET \`kafka.metadata_broker_list\` = '127.0.0.2:9092'"
+expect_error BAD_ARGUMENTS "sets the Kafka broker list" $CLICKHOUSE_CLIENT -q "SELECT * FROM k_bl2 $direct_select"
 
 echo "-- RESTORE with restore_replace_external_engines_to_null: a Null table without the clause"
 backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}')"
