@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <mutex>
+#include <span>
 #include <unordered_map>
 #include <base/types.h>
 #include <boost/noncopyable.hpp>
@@ -17,6 +18,7 @@ namespace google
 namespace protobuf
 {
     class Descriptor;
+    class FileDescriptor;
 }
 }
 
@@ -64,14 +66,23 @@ public:
     class ImporterWithSourceTree;
     struct DescriptorHolder
     {
-        DescriptorHolder(std::shared_ptr<ImporterWithSourceTree> importer_, const google::protobuf::Descriptor * message_descriptor_)
-            : importer(std::move(importer_))
+        DescriptorHolder(std::shared_ptr<const void> owner_, const google::protobuf::Descriptor * message_descriptor_)
+            : owner(std::move(owner_))
             , message_descriptor(message_descriptor_)
         {}
     private:
-        std::shared_ptr<ImporterWithSourceTree> importer;
+        std::shared_ptr<const void> owner;
     public:
         const google::protobuf::Descriptor * message_descriptor;
+    };
+
+    struct FileDescriptorHolder
+    {
+        std::shared_ptr<const void> owner;
+        const google::protobuf::FileDescriptor * file_descriptor;
+
+        DescriptorHolder messageByName(const String & name) const;
+        DescriptorHolder messageByIndexes(std::span<const size_t> indexes) const;
     };
 
     /// Parses the format schema, then parses the corresponding proto file, and

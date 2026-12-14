@@ -112,8 +112,7 @@ bool isProtectedSetting(const String & name)
 /// `format_schema` after this validation, and the schema-source modes write cached schema
 /// files. `SELECT 1 FORMAT Protobuf SETTINGS format_schema_source = 'query', format_schema =
 /// 'SELECT ...'` would otherwise smuggle an unvalidated query through the read-only tool.
-/// `format_avro_schema_registry_url` is the schema source of `AvroConfluent`: reading or writing
-/// that format contacts the registry at the URL, which an unconfirmed query must not do.
+/// Schema registry URL settings let formats contact a remote registry, which an unconfirmed query must not do.
 bool isFormatSchemaSetting(const String & name)
 {
     return name == "format_schema"
@@ -122,7 +121,8 @@ bool isFormatSchemaSetting(const String & name)
         || name == "output_format_schema"
         || name == "format_template_resultset"
         || name == "format_template_row"
-        || name == "format_avro_schema_registry_url";
+        || name == "format_avro_schema_registry_url"
+        || name == "format_protobuf_schema_registry_url";
 }
 
 /// The settings that carry SQL or a table name the server applies to the query after this

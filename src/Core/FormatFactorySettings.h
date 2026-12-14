@@ -1020,6 +1020,9 @@ Read data types in binary format instead of type names in RowBinaryWithNamesAndT
 Write data types in binary format instead of type names in RowBinaryWithNamesAndTypes output format
 )", 0, \
         {"24.7", false, false, "Added new setting to allow to write type names in binary format in RowBinaryWithNamesAndTypes output format"}) \
+    DECLARE(URI, format_protobuf_schema_registry_url, "", R"(
+Confluent-compatible Schema Registry URL for `ProtobufConfluent` input and for `Protobuf` or `ProtobufSingle` input with `format_schema_source = 'schema_registry'`.
+)", 0) \
     DECLARE(URI, format_avro_schema_registry_url, "", R"(
 For AvroConfluent format: Confluent Schema Registry URL.
 )", 0) \
@@ -1573,6 +1576,7 @@ Possible values:
 - 'file' (default): The `format_schema` is the name of a schema file located in the `format_schemas` directory.
 - 'string': The `format_schema` is the literal content of the schema.
 - 'query': The `format_schema` is a query to retrieve the schema.
+- 'schema_registry': For `Protobuf` and `ProtobufSingle` input, `format_schema` is the numeric schema ID in `format_protobuf_schema_registry_url`. Set `format_schema_message_name` to the top-level message name.
 When `format_schema_source` is set to 'query', the following conditions apply:
 - The query must return exactly one value: a single row with a single string column.
 - The result of the query is treated as the schema content.

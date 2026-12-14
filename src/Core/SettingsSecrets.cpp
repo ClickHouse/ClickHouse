@@ -38,9 +38,10 @@ bool maskURLCredentials(String & value)
 /// for table engine settings.
 ///
 /// A `constexpr` array rather than a map, which would be constructed by a static initializer.
-constexpr std::array<std::pair<std::string_view, ValueMaskingFunc>, 3> SETTINGS_TO_HIDE
+constexpr std::array<std::pair<std::string_view, ValueMaskingFunc>, 4> SETTINGS_TO_HIDE
 {{
     {"format_avro_schema_registry_url", maskURLCredentials},
+    {"format_protobuf_schema_registry_url", maskURLCredentials},
     {"url_base", maskURLCredentials},
     {"s3_base", maskURLCredentials},
 }};
