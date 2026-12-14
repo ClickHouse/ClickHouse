@@ -44,7 +44,9 @@ struct BackupInfo
     /// Gets the named collection specified by id_arg, checks access rights,
     /// and applies any key-value overrides from kv_args.
     /// Returns nullptr if id_arg is empty (i.e., no named collection is used).
-    NamedCollectionPtr getNamedCollection(ContextPtr context) const;
+    /// `destination_keys` are the keys that choose where the backup engine sends the stored credentials,
+    /// see `checkNamedCollectionOverride`.
+    NamedCollectionPtr getNamedCollection(ContextPtr context, const std::vector<String> & destination_keys) const;
 };
 
 }

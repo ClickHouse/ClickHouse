@@ -20,6 +20,8 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Core/ServerSettings.h>
 
+#include <unordered_map>
+
 
 namespace DB
 {
@@ -337,6 +339,27 @@ void StorageDictionary::alter(const AlterCommands & params, ContextPtr alter_con
     external_dictionaries_loader.reloadConfig(getStorageID().getInternalDictionaryName());
 }
 
+namespace
+{
+
+/// The keys of a named collection that choose where a dictionary source sends the stored credentials.
+const NamedCollectionDestinationKeys & getDictionarySourceDestinationKeys(const String & source_type)
+{
+    static const std::unordered_map<String, NamedCollectionDestinationKeys> destination_keys{
+        {"clickhouse", {"host", "port", "secure"}},
+        {"http", {"url", "endpoint", "headers"}},
+        {"mongodb", {"uri", "host", "port"}},
+        {"mysql", {"host", "port"}},
+        {"postgresql", {"host", "port"}},
+        {"ytsaurus", {"http_proxy_urls"}},
+    };
+    static const NamedCollectionDestinationKeys no_destination_keys;
+    const auto it = destination_keys.find(source_type);
+    return it == destination_keys.end() ? no_destination_keys : it->second;
+}
+
+}
+
 void registerStorageDictionary(StorageFactory & factory)
 {
     factory.registerStorage("Dictionary", [](const StorageFactory::Arguments & args)
@@ -370,7 +393,10 @@ void registerStorageDictionary(StorageFactory & factory)
             /// The source type is chosen as in `DictionarySourceFactory::create`.
             const auto & source_type = source_keys.front() == "settings" ? source_keys.back() : source_keys.front();
             checkNamedCollectionOverridesInDictionarySource(
-                *abstract_dictionary_configuration, "dictionary.source." + source_type, local_context);
+                *abstract_dictionary_configuration,
+                "dictionary.source." + source_type,
+                local_context,
+                getDictionarySourceDestinationKeys(source_type));
             auto result_storage = std::make_shared<StorageDictionary>(dictionary_id, abstract_dictionary_configuration, local_context);
 
             bool lazy_load = local_context->getServerSettings()[ServerSetting::dictionaries_lazy_load];
