@@ -73,10 +73,15 @@ SETTINGS parallel_replicas_local_plan = 0;
 
 SELECT k FROM (SELECT k FROM t_in WHERE k IN (SELECT k FROM t_in2 WHERE k % 7 = 0)) ORDER BY k DESC LIMIT 3 SETTINGS parallel_replicas_local_plan = 0;
 
--- The unused set of a subquery that returns no rows is not built. Without `use_index_for_in_with_subqueries = 0`, the index
--- analysis builds it anyway.
-SELECT 'limit 0 on the broadcast side', count(), sum(k) FROM t_in AS a
-ALL LEFT JOIN (SELECT k FROM t_in2 WHERE k IN (SELECT toUInt64(throwIf(number = 0)) FROM numbers(1)) LIMIT 0) AS b USING k
+-- The set of a subquery that returns no rows is not built: it is not moved to the root of the plan, so the top step is not
+-- `CreatingSets`. Without `use_index_for_in_with_subqueries = 0`, the index analysis builds it anyway.
+SELECT 'limit 0 on the broadcast side';
+SELECT arrayFirst(x -> match(x, '^[A-Z][A-Za-z]*$'), groupArray(explain))
+FROM (EXPLAIN description = 0 SELECT count(), sum(b.k) FROM t_in AS a
+    ALL LEFT JOIN (SELECT k FROM t_in2 WHERE k IN (SELECT k FROM t_in2 WHERE k < 10) LIMIT 0) AS b USING k
+    SETTINGS use_index_for_in_with_subqueries = 0, parallel_replicas_local_plan = 0);
+SELECT count(), sum(b.k) FROM t_in AS a
+ALL LEFT JOIN (SELECT k FROM t_in2 WHERE k IN (SELECT k FROM t_in2 WHERE k < 10) LIMIT 0) AS b USING k
 SETTINGS use_index_for_in_with_subqueries = 0, parallel_replicas_local_plan = 0;
 
 -- The sets of a subquery read a materialized CTE, which is materialized before them.
