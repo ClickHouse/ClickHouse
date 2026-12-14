@@ -38,6 +38,10 @@ namespace
             if (left.full_name.size() != right.full_name.size())
                 return left.full_name.size() < right.full_name.size();
 
+            /// Wildcards before exact names: `db*` covers `db`, so its element must be applied first.
+            if (left.wildcard != right.wildcard)
+                return left.wildcard;
+
             /// Grants before partial revokes.
             if (left.is_partial_revoke != right.is_partial_revoke)
                 return right.is_partial_revoke; /// if left is grant, right is partial revoke, we assume left < right
@@ -113,7 +117,8 @@ namespace
                     const auto & element = sorted[i];
                     if (element.access_flags)
                     {
-                        const bool all_granted = sorted.size() == 1 && element.access_flags.contains(AccessFlags::allFlags());
+                        /// Keep `ALL` as one element: every version parses it, unlike a list of this version's access types.
+                        const bool all_granted = element.access_flags.contains(AccessFlags::allFlags());
                         if (all_granted)
                         {
                             /// Easy case: one Element is converted to one AccessRightsElement.
@@ -976,7 +981,9 @@ private:
         auto grants = flags - parent_fl - grants_go;
 
         /// Inserts into result only meaningful nodes (e.g. wildcards or leafs).
-        if (target_node && (target_node->isLeaf() || target_node->wildcard_grant))
+        const bool node_meaningful = node && (node->isLeaf() || node->wildcard_grant);
+        const bool node_go_meaningful = node_go && (node_go->isLeaf() || node_go->wildcard_grant);
+        if (node_meaningful || node_go_meaningful)
         {
             boost::container::small_vector<String, 3> new_full_name = full_name;
 
@@ -992,17 +999,25 @@ private:
                 }
             }
 
-            if (node && revokes)
+            if (node_meaningful && revokes)
                 res.push_back(ProtoElement{revokes, new_full_name, false, true, node->wildcard_grant});
 
-            if (node_go && revokes_go)
+            if (node_go_meaningful && revokes_go)
                 res.push_back(ProtoElement{revokes_go, new_full_name, true, true, node_go->wildcard_grant});
 
-            if (node && grants)
+            if (node_meaningful && grants)
                 res.push_back(ProtoElement{grants, new_full_name, false, false, node->wildcard_grant});
 
-            if (node_go && grants_go)
+            if (node_go_meaningful && grants_go)
                 res.push_back(ProtoElement{grants_go, new_full_name, true, false, node_go->wildcard_grant});
+        }
+
+        /// The two tries compress child names independently: a child of one can be a strict name
+        /// prefix of a child of the other, and only exactly-named pairs can be walked together.
+        if (node && node_go && node_go->children)
+        {
+            for (auto & child_go : *node_go->children)
+                node->getLeaf(child_go.node_name, child_go.level, !child_go.isLeaf());
         }
 
         if (node && node->children)
@@ -1024,19 +1039,8 @@ private:
         {
             for (auto & child : *node_go->children)
             {
-                if (node && node->children)
-                {
-                    auto starts_with = [&child](const Node & n)
-                    {
-                        if (child.isLeaf())
-                            return n.isLeaf();
-
-                        return !n.isLeaf() && child.node_name[0] == n.node_name[0];
-                    };
-
-                    if (auto it = std::find_if(node->children->begin(), node->children->end(), starts_with); it != node->children->end())
-                        continue; /// already processed
-                }
+                if (node && node->tryGetChildNode(child.node_name))
+                    continue; /// already processed
 
                 String new_path = path;
                 new_path.append(child.node_name);
@@ -1564,7 +1568,11 @@ AccessRights AccessRights::getGrantableRights() const
             continue;
 
         if (element.is_partial_revoke)
+        {
+            /// A right with a revoked grant option is not grantable, so remove the right itself.
+            element.grant_option = false;
             result.revoke(element);
+        }
         else
             result.grant(element);
     }

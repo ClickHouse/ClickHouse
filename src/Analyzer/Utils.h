@@ -10,6 +10,7 @@
 
 #include <Columns/IColumn_fwd.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -21,6 +22,8 @@ using ColumnNodePtr = std::shared_ptr<ColumnNode>;
 
 class TableNode;
 using TableNodePtr = std::shared_ptr<TableNode>;
+
+class QueryNode;
 
 struct IdentifierResolveScope;
 
@@ -73,6 +76,11 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node);
 /// A correlated subquery must be evaluated exactly once, so optimizations that clone or
 /// distribute an expression must not do so when the expression contains one.
 bool containsCorrelatedSubquery(const QueryTreeNodePtr & node);
+
+/// Returns the nodes of the clauses of the query other than FROM, PREWHERE and WHERE, not descending into subqueries, and
+/// copies PREWHERE or WHERE when it shares a node with them, so that a rewrite of the filter does not change the other clauses.
+/// With `keep_subqueries`, the copy shares the subqueries of the filter with the original.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries);
 
 /* Checks, if column source is not registered in scopes that appear
  * before nearest query scope.

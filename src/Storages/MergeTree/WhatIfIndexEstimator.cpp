@@ -1,6 +1,10 @@
 #include <Storages/MergeTree/WhatIfIndexEstimator.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/Utils.h>
+#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HypotheticalObjectStore.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -64,10 +68,36 @@ void collectReadSteps(const QueryPlan::Node * node, std::vector<ReadFromMergeTre
         collectReadSteps(child, steps);
 }
 
-/// Resolve the source table from the query
+/// the one `MergeTree` table in the `FROM` clauses of the query, as the plan has one read step
+std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr & query_tree)
+{
+    std::shared_ptr<MergeTreeData> result;
+    const auto root = std::static_pointer_cast<ITableExpressionNode>(query_tree);
+    for (const auto & node : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
+    {
+        StoragePtr storage;
+        if (const auto * table = node->as<TableNode>())
+            storage = table->getStorage();
+        else if (const auto * table_function = node->as<TableFunctionNode>())
+            storage = table_function->getStorage();
+
+        auto data = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+        if (!data)
+            continue;
+        if (result)
+            return nullptr;
+        result = std::move(data);
+    }
+    return result;
+}
+
+/// the same for the old analyzer, which has no query tree
 StoragePtr tryResolveSingleTable(const ASTPtr & query, const ContextPtr & context)
 {
-    const auto * union_query = query->as<ASTSelectWithUnionQuery>();
+    /// a cte in FROM is a subquery, as in the old interpreter
+    auto query_with_subqueries = query->clone();
+    ApplyWithSubqueryVisitor::visit(query_with_subqueries);
+    const auto * union_query = query_with_subqueries->as<ASTSelectWithUnionQuery>();
     if (!union_query || !union_query->list_of_selects || union_query->list_of_selects->children.size() != 1)
         return nullptr;
     const auto * select = union_query->list_of_selects->children.front()->as<ASTSelectQuery>();
@@ -352,9 +382,11 @@ WhatIfResult estimateHypotheticalIndexes(
     QueryPlan plan;
     ContextPtr plan_context = local_context;
 
+    QueryTreeNodePtr analyzed_query;
     if (local_context->getSettingsRef()[Setting::allow_experimental_analyzer])
     {
         InterpreterSelectQueryAnalyzer interpreter(select_query_copy, local_context, query_options);
+        analyzed_query = interpreter.getQueryTree()->clone();
         interpreter.applyDistributedPlanFallbackIfNeeded();
         plan_context = interpreter.getContext();
         plan = std::move(interpreter).extractQueryPlan();
@@ -377,9 +409,11 @@ WhatIfResult estimateHypotheticalIndexes(
 
     if (read_steps.empty())
     {
-        auto storage = tryResolveSingleTable(select_query, local_context);
         const auto & store = local_context->getHypotheticalObjectStore();
-        if (const auto * mt = castStorage<MergeTreeData>(storage, DeferredTable::Load).get())
+        const auto mt = analyzed_query
+            ? tryResolveSingleMergeTree(analyzed_query)
+            : castStorage<MergeTreeData>(tryResolveSingleTable(select_query, local_context), DeferredTable::Load);
+        if (mt)
         {
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)

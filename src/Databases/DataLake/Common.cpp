@@ -16,6 +16,8 @@
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 
+#include <Common/checkStackSize.h>
+
 namespace DB::ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
@@ -32,9 +34,23 @@ String trim(const String & str)
     return (start == String::npos || end == String::npos) ? "" : str.substr(start, end - start + 1);
 }
 
-std::vector<String> splitTypeArguments(const String & type_str)
+namespace
 {
-    std::vector<String> args;
+
+std::string_view trimView(std::string_view str)
+{
+    size_t start = str.find_first_not_of(' ');
+    size_t end = str.find_last_not_of(' ');
+    if (start == std::string_view::npos || end == std::string_view::npos)
+        return {};
+    return str.substr(start, end - start + 1);
+}
+
+}
+
+std::vector<std::string_view> splitTypeArguments(std::string_view type_str)
+{
+    std::vector<std::string_view> args;
     int angle_depth = 0;
     int paren_depth = 0;
     size_t start = 0;
@@ -52,28 +68,32 @@ std::vector<String> splitTypeArguments(const String & type_str)
             paren_depth--;
         else if (c == ',' && angle_depth == 0 && paren_depth == 0)
         {
-            args.push_back(trim(type_str.substr(start, i - start)));
+            args.push_back(trimView(type_str.substr(start, i - start)));
             start = i + 1;
         }
     }
 
-    args.push_back(trim(type_str.substr(start)));
+    args.push_back(trimView(type_str.substr(start)));
     return args;
 }
 
-DB::DataTypePtr getType(const String & type_name, bool nullable, const String & prefix)
+DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String & prefix)
 {
-    String name = trim(type_name);
+    /// Catalog controls nesting depth of this type string.
+    checkStackSize();
+
+    /// Views keep memory linear in nesting depth.
+    std::string_view name = trimView(type_name);
 
     if (name.starts_with("array<") && name.ends_with(">"))
     {
-        String inner = name.substr(6, name.size() - 7);
+        std::string_view inner = name.substr(6, name.size() - 7);
         return std::make_shared<DB::DataTypeArray>(getType(inner, nullable));
     }
 
     if (name.starts_with("map<") && name.ends_with(">"))
     {
-        String inner = name.substr(4, name.size() - 5);
+        std::string_view inner = name.substr(4, name.size() - 5);
         auto args = splitTypeArguments(inner);
 
         if (args.size() != 2)
@@ -84,7 +104,7 @@ DB::DataTypePtr getType(const String & type_name, bool nullable, const String & 
 
     if (name.starts_with("struct<") && name.ends_with(">"))
     {
-        String inner = name.substr(7, name.size() - 8);
+        std::string_view inner = name.substr(7, name.size() - 8);
         auto args = splitTypeArguments(inner);
 
         std::vector<String> field_names;
@@ -93,11 +113,11 @@ DB::DataTypePtr getType(const String & type_name, bool nullable, const String & 
         for (const auto & arg : args)
         {
             size_t colon = arg.find(':');
-            if (colon == String::npos)
+            if (colon == std::string_view::npos)
                 throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Invalid data type {}", type_name);
 
-            String field_name = trim(arg.substr(0, colon));
-            String field_type = trim(arg.substr(colon + 1));
+            String field_name(trimView(arg.substr(0, colon)));
+            std::string_view field_type = arg.substr(colon + 1);
             String full_field_name = prefix.empty() ? field_name : prefix + "." + field_name;
 
             field_names.push_back(full_field_name);
@@ -106,8 +126,8 @@ DB::DataTypePtr getType(const String & type_name, bool nullable, const String & 
         return std::make_shared<DB::DataTypeTuple>(field_types, field_names);
     }
 
-    return nullable ? DB::makeNullable(DB::Iceberg::IcebergSchemaProcessor::getSimpleType(name))
-                    : DB::Iceberg::IcebergSchemaProcessor::getSimpleType(name);
+    auto type = DB::Iceberg::IcebergSchemaProcessor::getSimpleType(String(name));
+    return nullable ? DB::makeNullable(type) : type;
 }
 
 std::pair<std::string, std::string> parseTableName(const std::string & name)
