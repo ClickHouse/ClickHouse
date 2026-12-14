@@ -65,6 +65,11 @@ function cleanup()
         DROP NAMED COLLECTION IF EXISTS $nc_mysql_dict;
         DROP NAMED COLLECTION IF EXISTS $nc_pg_dict;
     "
+    for collection in $(${CLICKHOUSE_CLIENT} --query "SELECT name FROM system.named_collections WHERE name LIKE '${CLICKHOUSE_TEST_UNIQUE_NAME}\\_key\\_%'"); do
+        ${CLICKHOUSE_CLIENT} --multiquery --query "
+            SET ast_fuzzer_any_query = 0, ignore_drop_queries_probability = 0;
+            DROP NAMED COLLECTION IF EXISTS $collection;"
+    done
 }
 trap cleanup EXIT
 cleanup
@@ -120,8 +125,10 @@ ${CLICKHOUSE_CLIENT} --user "$user" --multiquery --query "
 echo 'Adding SQL to a source over a collection that stores which data to read requires the secrets privilege'
 # The user cannot read the other table himself, and the source would read it with the stored credentials.
 ${CLICKHOUSE_CLIENT} --user "$user" --multiquery --query "SELECT * FROM dict_source_b; -- { serverError ACCESS_DENIED }"
-while IFS= read -r query; do
-    [ -n "$query" ] || continue
+# Fails the test unless the statement is refused for the missing secrets privilege.
+function expect_secrets_required()
+{
+    local query=$1
     if error=$(${CLICKHOUSE_CLIENT} --user "$user" --query "$query" 2>&1); then
         echo "Expected the secrets privilege to be required: $query"
         exit 1
@@ -130,6 +137,10 @@ while IFS= read -r query; do
         echo "$error"
         exit 1
     fi
+}
+while IFS= read -r query; do
+    [ -n "$query" ] || continue
+    expect_secrets_required "$query"
 done <<EOF
 CREATE DICTIONARY dict_sql (id UInt64, value UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME $nc WHERE 'id = 1')) LAYOUT(FLAT()) LIFETIME(0)
 CREATE DICTIONARY dict_sql (id UInt64, value UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME $nc WHERE '1 UNION ALL SELECT id + 1, value FROM ${CLICKHOUSE_DATABASE}.dict_source_b')) LAYOUT(FLAT()) LIFETIME(0)
@@ -141,6 +152,17 @@ CREATE DICTIONARY dict_sql (id UInt64, value UInt64) PRIMARY KEY id SOURCE(CLICK
 CREATE DICTIONARY dict_sql (id UInt64, value UInt64) PRIMARY KEY id SOURCE(MYSQL(NAME $nc_mysql_dict WHERE 'id = 1')) LAYOUT(FLAT()) LIFETIME(0)
 CREATE DICTIONARY dict_sql (id UInt64, value UInt64) PRIMARY KEY id SOURCE(POSTGRESQL(NAME $nc_pg_dict WHERE 'id = 1')) LAYOUT(FLAT()) LIFETIME(0)
 EOF
+# Each stored key that chooses the data counts on its own, for each source that declares it.
+for source_keys in "CLICKHOUSE:db database table query where" "MYSQL:db database table query where" "POSTGRESQL:db database schema table query where"; do
+    source=${source_keys%%:*}
+    for key in ${source_keys#*:}; do
+        collection="${CLICKHOUSE_TEST_UNIQUE_NAME}_key_${source}_${key}"
+        ${CLICKHOUSE_CLIENT} --multiquery --query "
+            CREATE NAMED COLLECTION $collection AS host = '127.0.0.1', port = 1, user = 'u', password = 'p', \`$key\` = 'x';
+            GRANT NAMED COLLECTION ON $collection TO $user;"
+        expect_secrets_required "CREATE DICTIONARY dict_sql (id UInt64, value UInt64) PRIMARY KEY id SOURCE($source(NAME $collection INVALIDATE_QUERY 'SELECT 1')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 1)"
+    done
+done
 
 echo 'SQL needs no secrets privilege when no stored key chooses the data, or when they are OVERRIDABLE'
 ${CLICKHOUSE_CLIENT} --user "$user" --multiquery --query "
