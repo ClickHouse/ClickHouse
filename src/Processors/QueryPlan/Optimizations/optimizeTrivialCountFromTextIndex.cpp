@@ -430,12 +430,9 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
 
     String description = makeStepDescription(*search_query);
 
-    ContextMutablePtr query_context;
     if (!matched->reading->getQueryInfo().is_internal && matched->reading->getContext()->hasQueryContext())
-    {
-        query_context = matched->reading->getContext()->getQueryContext();
-        query_context->addUsedDataSkippingIndex(matched->reading->getMergeTreeData().getStorageID(), search_query->index.index->index.name);
-    }
+        matched->reading->getContext()->getQueryContext()->addUsedDataSkippingIndex(
+            matched->reading->getMergeTreeData().getStorageID(), search_query->index.index->index.name);
 
     auto & source_node = nodes.emplace_back();
     source_node.step = std::make_unique<ReadFromTextIndexCount>(
@@ -443,8 +440,7 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
         std::move(*search_query),
         matched->reading->getReaderSettings(),
         *count_column,
-        matched->reading->getNumStreams(),
-        std::move(query_context));
+        matched->reading->getNumStreams());
     source_node.step->setStepDescription(description, settings.max_step_description_length);
 
     if (is_fully_materialized)
