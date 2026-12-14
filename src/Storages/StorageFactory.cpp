@@ -206,16 +206,16 @@ public:
         }
     }
 
-    bool isAlias(const String & name) const { return findScope(name) != nullptr; }
+    [[nodiscard]] bool isAlias(const String & name) const { return findScope(name) != nullptr; }
 
-    bool binds(const ASTIdentifier & identifier) const
+    [[nodiscard]] bool binds(const ASTIdentifier & identifier) const
     {
         const auto * scope = identifier.compound() ? nullptr : findScope(identifier.name());
         return scope && scope->binding.contains(identifier.name());
     }
 
     /// On the right side of `IN`, an alias of a name is resolved like that name.
-    bool bindsValue(const ASTIdentifier & identifier) const
+    [[nodiscard]] bool bindsValue(const ASTIdentifier & identifier) const
     {
         UnorderedSetWithMemoryTracking<const IAST *> checked;
         VectorWithMemoryTracking<std::pair<const ExpressionAliases *, const ASTIdentifier *>> to_check{{this, &identifier}};
@@ -243,7 +243,7 @@ private:
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const IAST *>> expressions;
     Names binding;
 
-    const ExpressionAliases * findScope(const String & name) const
+    [[nodiscard]] const ExpressionAliases * findScope(const String & name) const
     {
         for (const auto * scope = this; scope; scope = scope->parent)
         {
@@ -325,13 +325,6 @@ std::optional<String> findNonDeterministicName(
         return findNonDeterministicNameInExpression(arguments[1], bindLambdaParameters(arguments, bound), lambda_aliases, context);
     }
 
-    if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2)
-    {
-        const auto * set = arguments[1]->as<ASTIdentifier>();
-        if ((set && !bound.contains(set->name()) && !(aliases && aliases->bindsValue(*set))) || arguments[1]->as<ASTTableIdentifier>())
-            return "reads a table with IN";
-    }
-
     const auto properties = tryGetFunctionProperties(function->name, context);
     /// The arguments of a lambda called by its alias are expressions.
     const bool is_known = properties || (aliases && aliases->isAlias(function->name));
@@ -344,6 +337,13 @@ std::optional<String> findNonDeterministicName(
     std::optional<ExpressionAliases> expression_aliases;
     if (!reads_names && !aliases)
         aliases = &expression_aliases.emplace(*node, nullptr);
+
+    if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2)
+    {
+        const auto * set = arguments[1]->as<ASTIdentifier>();
+        if ((set && !bound.contains(set->name()) && !(aliases && aliases->bindsValue(*set))) || arguments[1]->as<ASTTableIdentifier>())
+            return "reads a table with IN";
+    }
 
     for (const auto & argument : arguments)
     {
