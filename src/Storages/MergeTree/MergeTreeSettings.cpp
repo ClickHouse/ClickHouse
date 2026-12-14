@@ -3156,8 +3156,9 @@ The codec combinator `FirstApplicable` selects a codec for the data type of ever
 e.g. `FirstApplicable(PCO, ZSTD(3))` compresses numbers with `PCO` and other data with `ZSTD(3)`. At least one of its
 alternatives must be applicable to any data type, and lossy codecs are not allowed among them.
 
-Since version 26.12, a codec that applies only to floating-point types, such as `FPC` or `ALP`, is rejected here
-unless it is inside `FirstApplicable`, because the other columns could not be compressed with it.
+Since version 26.12, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is
+rejected here unless it is inside `FirstApplicable`, because the other columns could not be compressed with it.
+`Delta` and `Gorilla` are accepted: without a data type they compress values of one byte.
 Enabling `allow_suspicious_codecs` skips this check.
 
 Default value: an empty string (not defined).

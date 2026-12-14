@@ -4,8 +4,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A floating-point-only codec as the `<merge_tree>` config default `default_compression_codec`: CREATE rejects it,
-# but a table that uses it without storing it still loads at startup.
+# A codec applicable only to some data types (`FPC`) as the `<merge_tree>` config default `default_compression_codec`:
+# CREATE rejects it, but a table that uses it without storing it still loads at startup.
 
 dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "$dir"

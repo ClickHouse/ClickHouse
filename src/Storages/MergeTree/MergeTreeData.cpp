@@ -7127,7 +7127,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             if (!codec.empty())
                 CompressionCodecFactory::instance().validateCodecString(
                     codec, is_initial_alter ? CodecValidationSettings(settings) : CodecValidationSettings::trusted(),
-                    /*reject_floating_point_only=*/ std::string_view(setting_name) == "default_compression_codec");
+                    /*reject_type_specific_codecs=*/ std::string_view(setting_name) == "default_compression_codec");
         }
     }
 

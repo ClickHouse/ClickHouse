@@ -45,6 +45,11 @@ struct CompressionCodecFamilyProperties
     /// alternatives: the choice must not depend on catching the exception the creator throws for a wrong type.
     std::function<bool(const IDataType & type)> is_applicable_to_type = {};
 
+    /// With `is_applicable_to_type`: the codec takes the width of its values from its argument, and from the data type only
+    /// when there is none, e.g. `Delta(1)` compresses data of any type as values of one byte. Created without a data type it
+    /// takes one byte and keeps the width in its description, so it can be used where the data type is not known.
+    bool fixes_width_without_type = false;
+
     /// The settings that enable particular variants of the family in addition to the setting of the family itself, see
     /// `ICompressionCodec::getVariantGateSettingName`. Declared here so that `getGateSettingNames` lists them.
     Strings variant_gate_setting_names = {};
@@ -109,9 +114,9 @@ public:
     /// Validate a full codec expression given as a string, e.g. "ZSTD(3)" or "Delta, LZ4", without a column
     /// data type. This is the form stored in the codec-valued MergeTree settings (`marks_compression_codec`,
     /// `primary_key_compression_codec`, `default_compression_codec`). The suspicious-codec sanity checks do not apply to this form.
-    /// With `reject_floating_point_only`, a floating-point-only codec is rejected unless `allow_suspicious_codecs` is set.
+    /// With `reject_type_specific_codecs`, a codec applicable only to some data types is rejected unless `allow_suspicious_codecs` is set.
     void validateCodecString(
-        const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_floating_point_only) const;
+        const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_type_specific_codecs) const;
 
     /// Get codec by AST and possible column_type. Some codecs can use
     /// information about type to improve inner settings, but every codec should
@@ -210,13 +215,13 @@ private:
 
     ASTPtr validateCodecAndGetPreprocessedASTImpl(
         const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
-        bool reject_floating_point_only) const;
+        bool reject_type_specific_codecs) const;
 
     /// Validates `FirstApplicable` in the codec chain `ast`: every alternative must be a valid codec by itself, and
     /// the chain resolved for every substream of `column_type` (or for no type) must pass the usual validation.
     void validateCodecWithFirstApplicable(
         const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
-        bool reject_floating_point_only) const;
+        bool reject_type_specific_codecs) const;
 
     /// Validates an alternative of `FirstApplicable` by itself, without a data type. With `reject_lossy`, throws if it
     /// has a lossy codec: where the data type is unknown, the combinator is selected again for the type of every column,

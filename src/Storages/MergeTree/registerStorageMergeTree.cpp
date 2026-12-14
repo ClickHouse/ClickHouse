@@ -1038,11 +1038,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             {
                 if (codec.empty())
                     return;
-                /// A config default that existing tables already use keeps loading, even if it is floating-point-only.
+                /// A config default that existing tables already use keeps loading, even if it is applicable only to some data types.
                 if (is_fresh_definition || !is_stored_in_definition(name))
                     CompressionCodecFactory::instance().validateCodecString(
                         codec, CodecValidationSettings(local_settings),
-                        /*reject_floating_point_only=*/ is_fresh_definition && name == "default_compression_codec");
+                        /*reject_type_specific_codecs=*/ is_fresh_definition && name == "default_compression_codec");
             };
 
             validate_codec_setting("marks_compression_codec", (*storage_settings)[MergeTreeSetting::marks_compression_codec].value);

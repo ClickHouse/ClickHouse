@@ -2343,7 +2343,8 @@ void validateSubcolumnCodecCommand(
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Subcolumn codecs are experimental. Set enable_subcolumn_codecs = 1 to use them");
 
     CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
-        command.codec, subcolumn.type, CodecValidationSettings(context->getSettingsRef()));
+        command.codec, subcolumn.type,
+        isSecondaryDDLReplay(context) ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef()));
 }
 
 void checkQuantizedCodecIsSupported(const AlterCommand & command, const StoragePtr & table, const ContextPtr & context)
@@ -2396,7 +2397,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet modified_columns;
     NameSet cleared_columns;
     NameSet renamed_columns;
-    const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
+    /// A secondary replay re-executes what its initiator already validated.
+    const CodecValidationSettings codec_validation_settings = isSecondaryDDLReplay(context)
+        ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef());
     for (size_t i = 0; i < size(); ++i)
     {
         const auto & command = (*this)[i];

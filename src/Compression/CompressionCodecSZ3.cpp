@@ -51,7 +51,6 @@ protected:
     /// SZ3 must be applied to raw floating-point data, so it can not follow another (e.g. delta) codec;
     /// this flag makes the codec-stack validation reject such combinations (like ALP/Gorilla/FPC).
     [[nodiscard]] bool isFloatingPointTimeSeriesCodec() const override { return true; }
-    [[nodiscard]] bool requiresFloatingPointType() const override { return true; }
     [[nodiscard]] bool needsVectorDimensionUpfront() const override { return true; }
     [[nodiscard]] String getDescription() const override { return "SZ3 is a lossy compressor for floating-point data with error bounds."; }
 
