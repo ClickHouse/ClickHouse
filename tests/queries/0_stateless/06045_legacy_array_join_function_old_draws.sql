@@ -1,5 +1,5 @@
 -- `legacy_array_join_function_nondeterministic_evaluation` gives the results of the old `arrayJoin` function
-SET query_plan_merge_filters = 1, query_plan_lower_array_join_function = 1;
+SET query_plan_merge_filters = 1;
 SET legacy_array_join_function_nondeterministic_evaluation = 1;
 
 -- a non-deterministic lambda inside a lambda: one draw per source row

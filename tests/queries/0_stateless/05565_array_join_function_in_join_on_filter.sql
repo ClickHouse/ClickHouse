@@ -1,6 +1,5 @@
 -- rowNumberInBlock in a one-sided JOIN ON condition sees the rows that arrayJoin makes, as in WHERE, with and without plan optimizations
 
-SET query_plan_lower_array_join_function = 1;
 SET legacy_array_join_function_nondeterministic_evaluation = 0;
 SET max_threads = 1;
 -- rowNumberInBlock() = 1 has no columns, a swap of the tables moves it to the other side

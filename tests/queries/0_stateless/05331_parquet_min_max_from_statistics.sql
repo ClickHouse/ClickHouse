@@ -75,7 +75,7 @@ SELECT b, min(i), max(i) FROM file(currentDatabase() || '_05331_1.parquet') GROU
 SELECT min(i), count() FROM file(currentDatabase() || '_05331_1.parquet') SETTINGS log_comment = '05331-count';
 SELECT minIf(i, s > 0), max(i) FROM file(currentDatabase() || '_05331_1.parquet') SETTINGS log_comment = '05331-min_if';
 SELECT min(i), max(i) FROM file(currentDatabase() || '_05331_1.parquet') SETTINGS aggregate_functions_null_for_empty = 1, log_comment = '05331-null_for_empty';
-SELECT min(i), max(i) FROM (SELECT i, arrayJoin(if(i >= 5000, [1], [])) AS z FROM file(currentDatabase() || '_05331_1.parquet')) SETTINGS query_plan_lower_array_join_function = 0, log_comment = '05331-array_join';
+SELECT min(i), max(i) FROM (SELECT i, arrayJoin(if(i >= 5000, [1], [])) AS z FROM file(currentDatabase() || '_05331_1.parquet')) SETTINGS legacy_array_join_function_nondeterministic_evaluation = 1, log_comment = '05331-array_join';
 SELECT min(i), max(i) FROM t_05331_policy SETTINGS log_comment = '05331-row_policy';
 SELECT min(i), max(i) FROM file(currentDatabase() || '_05331_1.parquet') SETTINGS optimize_min_max_from_files = 0, log_comment = '05331-disabled';
 

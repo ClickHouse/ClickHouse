@@ -14,7 +14,7 @@ SELECT '-- equals';
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT id FROM t_text_left_aj LEFT ARRAY JOIN ids AS x WHERE x = '7') WHERE explain ILIKE '%Granules: 1/10%';
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT id FROM t_text_left_aj WHERE arrayJoin(emptyArrayToSingle(ids)) = '7') WHERE explain ILIKE '%Granules: 1/10%';
 SELECT groupArray(x) FROM (SELECT x FROM t_text_left_aj LEFT ARRAY JOIN ids AS x WHERE x = '7') SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(x) FROM (SELECT arrayJoin(emptyArrayToSingle(ids)) AS x FROM t_text_left_aj WHERE x = '7') SETTINGS query_plan_lower_array_join_function = 0;
+SELECT groupArray(x) FROM (SELECT arrayJoin(emptyArrayToSingle(ids)) AS x FROM t_text_left_aj WHERE x = '7') SETTINGS legacy_array_join_function_nondeterministic_evaluation = 1;
 
 SELECT '-- in';
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT id FROM t_text_left_aj LEFT ARRAY JOIN ids AS x WHERE x IN ('7', '130')) WHERE explain ILIKE '%Granules: 2/10%';

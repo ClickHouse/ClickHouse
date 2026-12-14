@@ -1,7 +1,5 @@
 -- the planner turns arrayJoin(emptyArrayToSingle(x)) into LEFT ARRAY JOIN x, with the same rows as the function
 
-SET query_plan_lower_array_join_function = 1;
-
 DROP TABLE IF EXISTS t_left_aj;
 
 CREATE TABLE t_left_aj (id UInt64, arr Array(String), narr Array(Nullable(UInt8)), lc Array(LowCardinality(String)))
@@ -22,7 +20,7 @@ SELECT id, emptyArrayToSingle(arr) AS e, arrayJoin(e) AS a FROM t_left_aj ORDER 
 SELECT arrayJoin(emptyArrayToSingle(CAST([], 'Array(UInt8)')));
 
 SELECT '-- the same rows from the function';
-SET query_plan_lower_array_join_function = 0;
+SET legacy_array_join_function_nondeterministic_evaluation = 1;
 SELECT id, arrayJoin(emptyArrayToSingle(arr)) AS a FROM t_left_aj ORDER BY id, a;
 SELECT id, arrayJoin(emptyArrayToSingle(narr)) AS a FROM t_left_aj ORDER BY id, a;
 SELECT id, arrayJoin(emptyArrayToSingle(lc)) AS a, toTypeName(a) FROM t_left_aj ORDER BY id, a;

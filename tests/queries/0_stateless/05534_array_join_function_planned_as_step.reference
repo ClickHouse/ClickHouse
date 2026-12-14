@@ -6,7 +6,7 @@
 1
 -- additional_result_filter
 1
--- query_plan_lower_array_join_function = 0 keeps the function
+-- legacy_array_join_function_nondeterministic_evaluation = 1 keeps the function
 0
 -- same rows with and without the step
 1	1	0

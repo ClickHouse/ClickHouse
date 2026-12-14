@@ -11,7 +11,7 @@
 -- data. The correlated scalar subquery below is decorrelated into exactly this
 -- shape (ORDER BY over an arrayJoin-derived column, re-array-joined above).
 --
--- query_plan_lower_array_join_function = 0 keeps the arrayJoin inside the
+-- legacy_array_join_function_nondeterministic_evaluation = 1 keeps the arrayJoin inside the
 -- expression, which is the path under test (lowering moves it into an ARRAY JOIN step).
 
 SELECT DISTINCT s
@@ -21,7 +21,7 @@ FROM
     WHERE isNotNull((SELECT DISTINCT s FROM (SELECT toFixedString(NULL, 16) ORDER BY s ASC NULLS LAST) LIMIT 1 SETTINGS optimize_distinct_in_order = 1))
 )
 ORDER BY s
-SETTINGS optimize_distinct_in_order = 1, query_plan_lower_array_join_function = 0;
+SETTINGS optimize_distinct_in_order = 1, legacy_array_join_function_nondeterministic_evaluation = 1;
 
 -- The scan over the DAG outputs must skip (not abort on) the unsupported ARRAY JOIN output:
 -- an arrayJoin result listed before a preserved sorted key must not wipe the valid sort prefix
@@ -32,7 +32,7 @@ FROM
     EXPLAIN PIPELINE
     SELECT DISTINCT arrayJoin([1, 2]) AS x, a
     FROM (SELECT number AS a FROM numbers(5) ORDER BY a)
-    SETTINGS optimize_distinct_in_order = 1, optimize_read_in_order = 1, query_plan_lower_array_join_function = 0
+    SETTINGS optimize_distinct_in_order = 1, optimize_read_in_order = 1, legacy_array_join_function_nondeterministic_evaluation = 1
 )
 WHERE explain ILIKE '%DistinctSortedStreamTransform%';
 
@@ -43,6 +43,6 @@ FROM
     SELECT arrayJoin([1, 2]) AS x, a
     FROM (SELECT number AS a FROM numbers(5) ORDER BY a)
     LIMIT 1 BY a
-    SETTINGS optimize_read_in_order = 1, query_plan_lower_array_join_function = 0
+    SETTINGS optimize_read_in_order = 1, legacy_array_join_function_nondeterministic_evaluation = 1
 )
 WHERE explain ILIKE '%LimitBySortedStreamTransform%';

@@ -1,7 +1,7 @@
 <test>
     <!-- #112241: the arrayJoin() FUNCTION form (unlike the ARRAY JOIN clause) expands inside the projection
          Expression, building the whole |A|*|B|*|C| cross product before anything filters it.
-         query_plan_lower_array_join_function lowers each arrayJoin function into a real ArrayJoinStep, so the
+         The plan lowers each arrayJoin function into a real ArrayJoinStep, so the
          expansion streams through the ArrayJoin pipeline and a filter on an element can fuse and prune before
          expansion. Queries use no PR-specific setting, so the comparison is PR (lowering on by default) vs
          master (no lowering). -->

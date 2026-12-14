@@ -20,7 +20,7 @@ SELECT v * 3 + 1 FROM (SELECT groupArray(number) AS arr FROM numbers(1000)) ARRA
     SETTINGS compile_expressions = 1, min_count_to_compile_expression = 0, log_comment = '05876_array_join' FORMAT Null;
 -- The `arrayJoin` stays in the expression step directly above the aggregation.
 SELECT arrayJoin(arr) * 3 + 1 FROM (SELECT groupArray(number) AS arr FROM numbers(1000))
-    SETTINGS compile_expressions = 1, min_count_to_compile_expression = 0, query_plan_lower_array_join_function = 0,
+    SETTINGS compile_expressions = 1, min_count_to_compile_expression = 0, legacy_array_join_function_nondeterministic_evaluation = 1,
     log_comment = '05876_array_join_function' FORMAT Null;
 -- The subquery runs once per outer row.
 SELECT t.n, l.s, l.a FROM (SELECT number AS n FROM numbers(100)) AS t

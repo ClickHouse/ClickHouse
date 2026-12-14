@@ -13,7 +13,7 @@ INSERT INTO t_aj_window SELECT
 FROM numbers(300);
 
 -- small windows, so most windows start inside a block; arrayJoin() stays in the expression; the filter is fused
-SET max_block_size = 7, query_plan_lower_array_join_function = 0, query_plan_fuse_filter_into_array_join = 1, serialize_query_plan = 0, make_distributed_plan = 0, enable_parallel_replicas = 0;
+SET max_block_size = 7, legacy_array_join_function_nondeterministic_evaluation = 1, query_plan_fuse_filter_into_array_join = 1, serialize_query_plan = 0, make_distributed_plan = 0, enable_parallel_replicas = 0;
 
 SELECT (SELECT count(), sum(cityHash64(tuple(id, x, y, z, k.1, k.2))) FROM t_aj_window LEFT ARRAY JOIN a AS x, b AS y, c AS z, m AS k)
      = (SELECT count(), sum(cityHash64(tuple(id, e.1, e.2, e.3, e.4, e.5))) FROM (SELECT id, arrayJoin(arrayZip(emptyArrayToSingle(a), emptyArrayToSingle(b), emptyArrayToSingle(c), emptyArrayToSingle(mapKeys(m)), emptyArrayToSingle(mapValues(m)))) AS e FROM t_aj_window));

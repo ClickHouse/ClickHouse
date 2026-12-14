@@ -1,6 +1,5 @@
 -- With arrayJoin lowered to a step, a non-deterministic function that does not depend on the joined value is drawn once
 -- per output row, like with the ARRAY JOIN clause. The setting restores the old draw once per source row.
-SET query_plan_lower_array_join_function = 1;
 
 SELECT uniqExact(r), count() FROM (SELECT arrayJoin([1, 2, 3]) AS e, rand64() AS r FROM numbers(2));
 SELECT uniqExact(r), count() FROM (SELECT arrayJoin([1, 2, 3]) AS e, rand64() AS r FROM numbers(2)) SETTINGS legacy_array_join_function_nondeterministic_evaluation = 1;

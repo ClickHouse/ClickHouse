@@ -34,9 +34,9 @@ SELECT sum(cityHash64(payload)) FROM t_aj_row ARRAY JOIN arr AS x WHERE x = toSt
 SELECT sum(cityHash64(payload)) FROM t_aj_row ARRAY JOIN arr AS x WHERE x = toString(n) SETTINGS query_plan_fuse_filter_into_array_join = 0;
 
 -- lowered chain: the outer element is a row column for the inner step
-SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM (SELECT arrayJoin(arr) AS a, arrayJoin(arrayReverse(arr)) AS b FROM t_aj_row WHERE a < b) SETTINGS query_plan_lower_array_join_function = 1) WHERE explain ILIKE '%Element filter column%';
-SELECT count() FROM (SELECT arrayJoin(arr) AS a, arrayJoin(arrayReverse(arr)) AS b FROM t_aj_row WHERE a < b) SETTINGS query_plan_lower_array_join_function = 1;
-SELECT count() FROM (SELECT arrayJoin(arr) AS a, arrayJoin(arrayReverse(arr)) AS b FROM t_aj_row WHERE a < b) SETTINGS query_plan_lower_array_join_function = 1, query_plan_fuse_filter_into_array_join = 0;
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM (SELECT arrayJoin(arr) AS a, arrayJoin(arrayReverse(arr)) AS b FROM t_aj_row WHERE a < b)) WHERE explain ILIKE '%Element filter column%';
+SELECT count() FROM (SELECT arrayJoin(arr) AS a, arrayJoin(arrayReverse(arr)) AS b FROM t_aj_row WHERE a < b);
+SELECT count() FROM (SELECT arrayJoin(arr) AS a, arrayJoin(arrayReverse(arr)) AS b FROM t_aj_row WHERE a < b) SETTINGS query_plan_fuse_filter_into_array_join = 0;
 
 -- no element read: not fused
 SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_aj_row ARRAY JOIN arr AS x WHERE n = 1 SETTINGS query_plan_filter_push_down = 0) WHERE explain ILIKE '%Element filter column%';
